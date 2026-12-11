@@ -98,6 +98,7 @@ def _ifc_values(project: Path, manifest: dict[str, Any]) -> tuple[list[float], l
 def test_without_edits_dxf_and_ifc_are_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.bim.furniture_recon.dxf_outline import apply_reconstructed_outlines
 
+    monkeypatch.setattr("samcloud.dxf.plan_sync.sync_enabled", lambda: False)  # the assistant hooks alone (see test_dxf_plan_sync)
     hooked = make_project(tmp_path / "hooked", with_cloud=False)
     reference = make_project(tmp_path / "reference", with_cloud=False)
     plan_before = _cache(hooked).joinpath("plan_model.json").read_bytes()
@@ -127,10 +128,10 @@ def test_accepted_edit_reaches_dxf_and_ifc(tmp_path: Path, monkeypatch: pytest.M
 
     project = make_project(tmp_path, with_cloud=False)
     _patch_job_inputs(monkeypatch, project)
-    edit_id = _accept(project, EditOp("set_opening", "O002", {"width_m": 1.5}), EditOp("rename_room", "R002", {"name": "Gast"}))
+    edit_id = _accept(project, EditOp("set_opening", "O002", {"width_m": 1.5}), EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
     exported, manifest = _export(project, "en")
     texts = _dxf_texts(exported)
-    assert "LABEL=Window 1.50 m" in texts and any(text.startswith("Gast  ") for text in texts)
+    assert "LABEL=Window 1.50 m" in texts and any(text.startswith("Guest room  ") for text in texts)  # name_en in English
     assert manifest["assistant"][0]["applied"] == [edit_id] and manifest["assistant"][0]["stale"] == []
     assert manifest["assistant"][0]["error"] is None
     ifc_manifest = bim_jobs.run_ifc_export(project, LEVEL_ID)
@@ -306,7 +307,7 @@ def test_share_contains_active_edits_without_prompt_or_chat(tmp_path: Path, monk
 
     project = make_project(tmp_path, with_cloud=False)
     kept = _accept(project, EditOp("set_opening", "O002", {"width_m": 1.5}), prompt="Mach das Fenster 1.5 m breit")
-    undone = _accept(project, EditOp("rename_room", "R002", {"name": "Gast"}), prompt="Nenne den Raum Gast")
+    undone = _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}), prompt="Nenne den Raum Gast")
     History.load(project, LEVEL_ID).undo(undone)
     (project / "products" / "assistant" / LEVEL_ID / "chat.json").write_text(json.dumps([{"role": "user", "text": "geheim"}]), encoding="utf-8")
     (project / "products" / "classified").mkdir(parents=True)

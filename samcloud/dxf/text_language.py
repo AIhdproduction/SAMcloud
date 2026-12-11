@@ -57,7 +57,7 @@ TEXT_ATTRIBUTE_TAGS = frozenset({"LABEL", "label", "TYP", "KRONE", "STAMM", "HOE
 PATTERN_ORDER: tuple[str, ...] = (
     "room_area", "room_generic", "door_head", "door", "passage_head", "passage", "window", "tree_label",
     "tree_crown_text", "tree_trunk_text", "shrub_text", "roof_flat", "roof_ridge", "tree_crown_attr",
-    "tree_trunk_attr", "tree_height_attr", "height_label",
+    "tree_trunk_attr", "tree_height_attr", "building_number", "height_label",
 )
 
 # Raw source spellings (English fine labels, Cyclone class names) that are neither the de nor the en display name.
@@ -68,7 +68,7 @@ SOURCE_ALIASES: dict[str, str] = {
     "shower tray": "shower", "computer monitor": "monitor", "computer screen": "monitor", "flat screen": "screen",
     "ceiling lamp": "ceiling_light", "chandelier": "pendant_light", "ceiling spotlight": "spotlight",
     "track light": "spotlight", "downlight": "spotlight", "sprinkler": "sprinkler", "ceiling projector": "projector",
-    "table (desk)": "desk", "side walk": "sidewalk", "low vegetation": "low_vegetation",
+    "table (desk)": "desk", "side walk": "sidewalk", "gehweg": "sidewalk", "low vegetation": "low_vegetation",
     "hcs construction material": "construction_material", "road surface": "road_surface",
 }
 
@@ -249,7 +249,9 @@ def translate_result(result: DxfPlanResult, lang: str) -> tuple[DxfPlanResult, l
         for entity in entities:
             kind = entity.get("type")
             if kind == "text" and isinstance(entity.get("text"), str):
-                translated = _translate_reporting(entity["text"], language, missing)
+                translated = _room_label(entity, language)
+                if translated is None:
+                    translated = _translate_reporting(entity["text"], language, missing)
                 output.append(entity if translated == entity["text"] else {**entity, "text": translated})
             elif kind == "insert" and isinstance(entity.get("attributes"), dict):
                 attributes = dict(entity["attributes"])
@@ -265,6 +267,23 @@ def translate_result(result: DxfPlanResult, lang: str) -> tuple[DxfPlanResult, l
                 output.append(entity)
         layers[layer] = output
     return replace(result, layers=layers), list(missing)
+
+
+def _room_label(entity: dict[str, Any], language: str) -> str | None:
+    """The room label of a text entity that carries its own names (``_room_names`` {"de", "en"}, set when a room was
+    renamed with both names) in ``language``; None for every other text (the tables translate it)."""
+    names = entity.get("_room_names")
+    name = names.get(language) if isinstance(names, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    tables = _tables()
+    for key, pattern in tables.compiled:
+        if key != "room_area":
+            continue
+        match = pattern.match(entity["text"])
+        if match is not None:
+            return tables.patterns[language][key].format(name=name.strip(), area=match.group("area"))
+    return None
 
 
 def localize_result(result: Any, lang: str | None) -> Any:

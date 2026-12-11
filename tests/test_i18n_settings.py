@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator
 
 import pytest
 import yaml
-from nicegui import app, ui
+from nicegui import app, run, ui
 from nicegui.testing.user import User
 from nicegui.testing.user_simulation import user_simulation
 
@@ -58,6 +58,8 @@ def _record_reloads(user: User, monkeypatch: pytest.MonkeyPatch) -> list[dict[st
 
 @asynccontextmanager
 async def _settings_user(project: Path | None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[User]:
+    # The settings form only needs the UI event loop.
+    monkeypatch.setattr(run, "setup", lambda: None)
     monkeypatch.setattr(app_state, "active_project_directory", project)
     async with user_simulation(root=lambda: None) as user:
         ui.page("/settings")(_settings_route)
@@ -158,6 +160,58 @@ async def test_settings_page_renders_in_german(tmp_path: Path, monkeypatch: pyte
             control_points = [e for e in user.find(kind=ui.select).elements if e.props.get("label") == "Passpunkte"]
         assert len(control_points) == 1
         assert control_points[0].options["automatic"] == "Automatisch (Targets erkennen)"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("usage", "model", "off", "saved_model"), [
+    ("commercial", "moge2", False, "moge2"),
+    ("commercial", "small", False, "small"),
+    ("non_commercial", "moge2", True, "off"),
+])
+async def test_depth_settings_save_and_reload(tmp_path, monkeypatch, usage, model, off, saved_model) -> None:
+    project = _make_project(tmp_path)
+    async with _settings_user(project, monkeypatch) as user:
+        usage_select = _element(user, "depth-usage")
+        assert usage_select.value == "non_commercial"
+        assert "CC-BY-NC-4.0" in usage_select.options["non_commercial"]
+        await user.should_not_see(marker="depth-model")
+        with user:
+            usage_select.value = usage
+            if usage == "commercial":
+                model_select = _element(user, "depth-model")
+                assert model_select.value == "moge2"
+                assert set(model_select.options) == {"moge2", "small"}
+                model_select.value = model
+            _element(user, "depth-off").value = off
+        user.find("Save settings").click()
+        saved = _saved_project(project)["settings"]["refinement"]
+        assert (saved["depth_usage"], saved["depth_model"]) == (usage, saved_model)
+        await user.open("/settings")
+        assert _element(user, "depth-usage").value == usage
+        assert _element(user, "depth-off").value is off
+        if usage == "commercial":
+            assert _element(user, "depth-model").value == model
+        else:
+            await user.should_not_see(marker="depth-model")
+
+
+@pytest.mark.parametrize("saved", [{}, {"depth_model": "auto"}, {"depth_model": "small"}, {"depth_model": "large"}])
+def test_saving_other_settings_preserves_inherited_and_legacy_models(saved) -> None:
+    config = {"usage": "commercial", "commercial_model": "v2_small"}
+    refinement = dict(saved)
+    values = settings_page._depth_form_values(config, refinement)
+    expected = ("non_commercial", "small", False) if saved.get("depth_model") == "large" else ("commercial", "small", False)
+    assert values == expected
+    settings_page._save_depth_choice(refinement, config, *values)
+    assert refinement == saved
+
+
+@pytest.mark.parametrize(("usage", "model"), [("other", "moge2"), ("commercial", "base")])
+def test_invalid_depth_form_values_leave_project_unchanged(usage, model) -> None:
+    refinement = {"depth_model": "small"}
+    with pytest.raises(ValueError, match="Select a supported depth"):
+        settings_page._save_depth_choice(refinement, {}, usage, model, False)
+    assert refinement == {"depth_model": "small"}
 
 
 @pytest.mark.anyio

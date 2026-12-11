@@ -20,7 +20,11 @@ from nicegui import ui
 from nicegui.testing.user import User
 from nicegui.testing.user_simulation import user_simulation
 
-from dxf_synthetic import write_classified_ply_from_las, write_indoor_building, write_outdoor_scene
+from dxf_synthetic import (
+    write_classified_ply_from_las,
+    write_indoor_building,
+    write_outdoor_scene,
+)
 from samcloud.app import dxf_controller as controller_module
 from samcloud.app.dxf_controller import DxfPageController
 from samcloud.app.pages import dxf as dxf_page
@@ -29,13 +33,30 @@ from samcloud.dxf import jobs, pipeline, preview, writer
 from samcloud.dxf.pipeline import save_cached_result
 from samcloud.dxf.cancel import CancelToken
 from samcloud.dxf.job_runner import DxfJobRunner
-from samcloud.dxf.las_source import Frame, classified_ply_source, iter_source_chunks, read_las_header_origin, read_las_info
+from samcloud.dxf.las_source import (
+    Frame,
+    classified_ply_source,
+    iter_source_chunks,
+    read_las_header_origin,
+    read_las_info,
+)
 from samcloud.classification.custom import project_classes_path
 from samcloud.engine.export_las import export_las as export_classified_las
 from samcloud.engine.ply_io import write_classified_ply
 from samcloud.dxf.overlay import composite
-from samcloud.dxf.result import BackgroundImage, DxfPlanResult, LayerStatus, vector_payload, visible_cells, visible_entity_indices
-from samcloud.ortho import build as ortho_build, colorize as ortho_colorize, dsm as ortho_dsm
+from samcloud.dxf.result import (
+    BackgroundImage,
+    DxfPlanResult,
+    LayerStatus,
+    vector_payload,
+    visible_cells,
+    visible_entity_indices,
+)
+from samcloud.ortho import (
+    build as ortho_build,
+    colorize as ortho_colorize,
+    dsm as ortho_dsm,
+)
 from samcloud.ortho.plan import clean_plan_cache_dir
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -62,14 +83,26 @@ def _make_project(root: Path, name: str, kind: str) -> tuple[Path, Path]:
     else:
         raise ValueError(kind)
     class_set = "indoor" if kind == "indoor" else "outdoor"
-    document = {"project": {"name": name}, "settings": {"classification": {"class_set": class_set}}, "workflow": {}}
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    document = {
+        "project": {"name": name},
+        "settings": {"classification": {"class_set": class_set}},
+        "workflow": {},
+    }
+    (project / "project.samcloud.yml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
     return project, las
 
 
 def _write_las_without_provenance(path: Path) -> None:
     rng = np.random.default_rng(7)
-    xyz = np.column_stack((rng.uniform(0.0, 20.0, 3000), rng.uniform(0.0, 12.0, 3000), rng.normal(0.0, 0.01, 3000)))
+    xyz = np.column_stack(
+        (
+            rng.uniform(0.0, 20.0, 3000),
+            rng.uniform(0.0, 12.0, 3000),
+            rng.normal(0.0, 0.01, 3000),
+        )
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     header = laspy.LasHeader(point_format=7, version="1.4")
     header.scales = np.array([0.001, 0.001, 0.001])
@@ -91,7 +124,9 @@ def _prepare_indoor(project: Path, las: Path) -> list[str]:
 
 def _generate(project: Path, las: Path, level_ids: list[str | None], mode: str) -> None:
     for level_id in level_ids:
-        jobs.run_generate(project, las, level_id, _no_progress, CancelToken(), _LOGGER, mode=mode)
+        jobs.run_generate(
+            project, las, level_id, _no_progress, CancelToken(), _LOGGER, mode=mode
+        )
 
 
 @pytest.fixture
@@ -107,9 +142,20 @@ def heavy_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return record
 
     for module, name in (
-        (jobs, "create_preview"), (jobs, "estimate_alignment"), (jobs, "detect_levels"), (jobs, "generate_plan"),
-        (jobs, "export_plan"), (jobs, "build_orthophoto"), (preview, "create_preview"), (pipeline, "generate_plan"),
-        (writer, "export_plan"), (jobs, "segment_ortho"), (jobs, "generate_clean_plan"), (ortho_build, "build_orthophoto"), (ortho_colorize, "colorize"), (ortho_dsm, "read_cloud"),
+        (jobs, "create_preview"),
+        (jobs, "estimate_alignment"),
+        (jobs, "detect_levels"),
+        (jobs, "generate_plan"),
+        (jobs, "export_plan"),
+        (jobs, "build_orthophoto"),
+        (preview, "create_preview"),
+        (pipeline, "generate_plan"),
+        (writer, "export_plan"),
+        (jobs, "segment_ortho"),
+        (jobs, "generate_clean_plan"),
+        (ortho_build, "build_orthophoto"),
+        (ortho_colorize, "colorize"),
+        (ortho_dsm, "read_cloud"),
     ):
         monkeypatch.setattr(module, name, recorder(f"{module.__name__}.{name}"))
     monkeypatch.setattr(DxfJobRunner, "start", recorder("DxfJobRunner.start"))
@@ -125,7 +171,9 @@ _dxf_route.__module__ = "tests.dxf_gui_route"
 
 
 @asynccontextmanager
-async def _dxf_user(project: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[User]:
+async def _dxf_user(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[User]:
     monkeypatch.setattr(app_state, "active_project_directory", project)
     monkeypatch.setattr(dxf_page, "_RUNNERS", {})
     async with user_simulation(root=lambda: None) as user:
@@ -136,7 +184,9 @@ async def _dxf_user(project: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
 
 def _element(user: User, marker: str) -> Any:
     elements = user.find(marker=marker).elements
-    assert len(elements) == 1, f"expected one element marked {marker!r}, found {len(elements)}"
+    assert len(elements) == 1, (
+        f"expected one element marked {marker!r}, found {len(elements)}"
+    )
     return next(iter(elements))
 
 
@@ -146,14 +196,20 @@ def _set(user: User, marker: str, value: Any) -> None:
 
 
 def _no_error_logs(caplog: pytest.LogCaptureFixture) -> None:
-    errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+    errors = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
     assert not errors, errors
 
 
 # --------------------------------------------------------------------------- 1. nothing runs automatically
 
 
-def test_controller_settings_never_start_heavy_work(tmp_path: Path, heavy_calls: list[str]) -> None:
+def test_controller_settings_never_start_heavy_work(
+    tmp_path: Path, heavy_calls: list[str]
+) -> None:
     project, las = _make_project(tmp_path, "Calls", "indoor")
     controller = DxfPageController(project)
     controller.refresh_state()
@@ -171,8 +227,17 @@ def test_controller_settings_never_start_heavy_work(tmp_path: Path, heavy_calls:
     controller.set_layer_mode("A-WALL", "footprint")
     controller.set_layer_z_band("A-COLS", 0.5, 1.5)
     controller.reset_layer_override("A-COLS")
-    for key, value in (("image_opacity", 0.3), ("dxf_opacity", 0.6), ("image_source", "classes"), ("coordinates", "original"),
-                       ("wall_centerlines", False), ("door_swing_arc", True), ("side_axis", "y"), ("slab_center", 2.0), ("slab_thickness", 1.0)):
+    for key, value in (
+        ("image_opacity", 0.3),
+        ("dxf_opacity", 0.6),
+        ("image_source", "classes"),
+        ("coordinates", "original"),
+        ("wall_centerlines", False),
+        ("door_swing_arc", True),
+        ("side_axis", "y"),
+        ("slab_center", 2.0),
+        ("slab_thickness", 1.0),
+    ):
         controller.set_view_option(key, value)
     controller.delete_level(level["id"])
     controller.set_las_path(las)
@@ -188,17 +253,33 @@ def test_controller_settings_never_start_heavy_work(tmp_path: Path, heavy_calls:
 @pytest.mark.anyio
 @pytest.mark.parametrize("with_cache", [True, False])
 async def test_page_open_and_every_setting_start_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, with_cache: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    with_cache: bool,
 ) -> None:
     project, las = _make_project(tmp_path, "Haus", "indoor")
     level_ids = _prepare_indoor(project, las)
     if with_cache:
         _generate(project, las, level_ids, "indoor")
     calls: list[str] = []
-    for module, name in ((jobs, "create_preview"), (jobs, "estimate_alignment"), (jobs, "detect_levels"), (jobs, "generate_plan"),
-                         (jobs, "export_plan"), (pipeline, "generate_plan"), (writer, "export_plan")):
-        monkeypatch.setattr(module, name, lambda *_a, _n=f"{module.__name__}.{name}", **_k: calls.append(_n))
-    monkeypatch.setattr(DxfJobRunner, "start", lambda *_a, **_k: calls.append("DxfJobRunner.start"))
+    for module, name in (
+        (jobs, "create_preview"),
+        (jobs, "estimate_alignment"),
+        (jobs, "detect_levels"),
+        (jobs, "generate_plan"),
+        (jobs, "export_plan"),
+        (pipeline, "generate_plan"),
+        (writer, "export_plan"),
+    ):
+        monkeypatch.setattr(
+            module,
+            name,
+            lambda *_a, _n=f"{module.__name__}.{name}", **_k: calls.append(_n),
+        )
+    monkeypatch.setattr(
+        DxfJobRunner, "start", lambda *_a, **_k: calls.append("DxfJobRunner.start")
+    )
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Side view and levels")
         await user.should_see("DXF review")
@@ -219,7 +300,9 @@ async def test_page_open_and_every_setting_start_nothing(
         _set(user, f"level-name-{first}", "EG")
         user.find(marker=f"level-name-{first}").trigger("blur")
         _set(user, f"level-floor-{first}", 0.05)
-        user.find(marker="side-canvas").trigger("level_move", {"id": first, "edge": "ceiling", "z": 2.55})
+        user.find(marker="side-canvas").trigger(
+            "level_move", {"id": first, "edge": "ceiling", "z": 2.55}
+        )
         user.find(marker="side-canvas").trigger("add_level", {"z": 7.0})
         _set(user, "scale-factor", 1.0)
         user.find(marker="scale-apply").click()
@@ -232,12 +315,23 @@ async def test_page_open_and_every_setting_start_nothing(
         await user.should_see("DXF review")
     assert calls == []
     _no_error_logs(caplog)
-    stored = json.loads((project / "products" / "dxf" / "state.json").read_text(encoding="utf-8"))
+    stored = json.loads(
+        (project / "products" / "dxf" / "state.json").read_text(encoding="utf-8")
+    )
     assert stored["overrides"]["cell_size"] == pytest.approx(0.04)
     assert stored["overrides"]["layers"]["A-WALL"]["mode"] == "footprint"
-    assert stored["view"]["wall_centerlines"] is False and stored["view"]["door_swing_arc"] is True
-    assert stored["view"]["side_axis"] == "y" and stored["view"]["coordinates"] == "original"
-    assert any(level["name"] == "EG" and level["ceiling_z"] == pytest.approx(2.55) for level in stored["levels"])
+    assert (
+        stored["view"]["wall_centerlines"] is False
+        and stored["view"]["door_swing_arc"] is True
+    )
+    assert (
+        stored["view"]["side_axis"] == "y"
+        and stored["view"]["coordinates"] == "original"
+    )
+    assert any(
+        level["name"] == "EG" and level["ceiling_z"] == pytest.approx(2.55)
+        for level in stored["levels"]
+    )
     assert len(stored["levels"]) == 3
     if with_cache:
         assert stored["view"]["image_opacity"] == pytest.approx(0.4)
@@ -250,13 +344,18 @@ async def test_page_open_and_every_setting_start_nothing(
 
 @pytest.mark.anyio
 async def test_setting_change_marks_cache_stale_and_disables_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project, las = _make_project(tmp_path, "Stale", "indoor")
     level_ids = _prepare_indoor(project, las)
     _generate(project, las, level_ids, "indoor")
     controller = DxfPageController(project)
-    assert all(not controller.is_stale(level) and controller.export_enabled(level) for level in level_ids)
+    assert all(
+        not controller.is_stale(level) and controller.export_enabled(level)
+        for level in level_ids
+    )
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="review-canvas")
         await user.should_not_see(marker="review-stale")
@@ -268,11 +367,15 @@ async def test_setting_change_marks_cache_stale_and_disables_export(
         assert not _element(user, "export-all").enabled
     _no_error_logs(caplog)
     controller = DxfPageController(project)
-    assert controller.is_stale(level_ids[0]) and not controller.export_enabled(level_ids[0])
+    assert controller.is_stale(level_ids[0]) and not controller.export_enabled(
+        level_ids[0]
+    )
     controller.set_cell_size(None)
     assert not controller.is_stale(level_ids[0])
     controller.rename_level(level_ids[1], "Attic")
-    assert controller.is_stale(level_ids[1]) and not controller.export_enabled(level_ids[1])
+    assert controller.is_stale(level_ids[1]) and not controller.export_enabled(
+        level_ids[1]
+    )
     controller.set_scale_factor(1.1)
     assert controller.is_stale(level_ids[0]) and not controller.all_exports_enabled()
 
@@ -282,23 +385,49 @@ async def test_setting_change_marks_cache_stale_and_disables_export(
 
 @pytest.mark.parametrize("image_opacity", [0.0, 0.5, 1.0])
 @pytest.mark.parametrize("dxf_opacity", [0.0, 0.5, 1.0])
-def test_composite_matches_reference_values(image_opacity: float, dxf_opacity: float) -> None:
+def test_composite_matches_reference_values(
+    image_opacity: float, dxf_opacity: float
+) -> None:
     image = np.array([[[200, 100, 50], [200, 100, 50]]], dtype=np.uint8)
     overlay = np.array([[[0, 0, 255, 255], [0, 0, 255, 0]]], dtype=np.uint8)
-    expected_base = {0.0: (255.0, 255.0, 255.0), 0.5: (227.5, 177.5, 152.5), 1.0: (200.0, 100.0, 50.0)}[image_opacity]
-    covered = tuple(0.0 * dxf_opacity + value * (1.0 - dxf_opacity) for value in expected_base)
-    covered = (covered[0], covered[1], 255.0 * dxf_opacity + expected_base[2] * (1.0 - dxf_opacity))
+    expected_base = {
+        0.0: (255.0, 255.0, 255.0),
+        0.5: (227.5, 177.5, 152.5),
+        1.0: (200.0, 100.0, 50.0),
+    }[image_opacity]
+    covered = tuple(
+        0.0 * dxf_opacity + value * (1.0 - dxf_opacity) for value in expected_base
+    )
+    covered = (
+        covered[0],
+        covered[1],
+        255.0 * dxf_opacity + expected_base[2] * (1.0 - dxf_opacity),
+    )
     reference = {
-        (0.0, 0.0): (255, 255, 255), (0.0, 0.5): (128, 128, 255), (0.0, 1.0): (0, 0, 255),
-        (0.5, 0.0): (228, 178, 153), (0.5, 0.5): (114, 89, 204), (0.5, 1.0): (0, 0, 255),
-        (1.0, 0.0): (200, 100, 50), (1.0, 0.5): (100, 50, 153), (1.0, 1.0): (0, 0, 255),
+        (0.0, 0.0): (255, 255, 255),
+        (0.0, 0.5): (128, 128, 255),
+        (0.0, 1.0): (0, 0, 255),
+        (0.5, 0.0): (228, 178, 153),
+        (0.5, 0.5): (114, 89, 204),
+        (0.5, 1.0): (0, 0, 255),
+        (1.0, 0.0): (200, 100, 50),
+        (1.0, 0.5): (100, 50, 153),
+        (1.0, 1.0): (0, 0, 255),
     }[(image_opacity, dxf_opacity)]
     result = composite(image, overlay, image_opacity, dxf_opacity)
     assert np.allclose(result[0, 0], reference, atol=1)
     assert np.allclose(result[0, 0], covered, atol=1)
     assert np.allclose(result[0, 1], expected_base, atol=1)
-    dark = composite(image, overlay, image_opacity, dxf_opacity, background=controller_module.REVIEW_BACKGROUND)
-    dark_base = np.array([200, 100, 50]) * image_opacity + np.array(controller_module.REVIEW_BACKGROUND) * (1 - image_opacity)
+    dark = composite(
+        image,
+        overlay,
+        image_opacity,
+        dxf_opacity,
+        background=controller_module.REVIEW_BACKGROUND,
+    )
+    dark_base = np.array([200, 100, 50]) * image_opacity + np.array(
+        controller_module.REVIEW_BACKGROUND
+    ) * (1 - image_opacity)
     assert np.allclose(dark[0, 1], dark_base, atol=1)
 
 
@@ -307,13 +436,26 @@ def test_snapshot_uses_compositing(tmp_path: Path) -> None:
     _generate(project, las, [None], "outdoor")
     controller = DxfPageController(project)
     path = controller.save_snapshot(None, "rgb", image_opacity=0.0, dxf_opacity=0.0)
-    assert path.parent == project / "products" / "dxf" / "snapshots" and path.suffix == ".png"
+    assert (
+        path.parent == project / "products" / "dxf" / "snapshots"
+        and path.suffix == ".png"
+    )
     import cv2
 
     pixels = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-    assert np.all(np.abs(pixels.astype(int) - np.array(controller_module.REVIEW_BACKGROUND)) <= 1)
-    full = cv2.imread(str(controller.save_snapshot(None, "classes", image_opacity=1.0, dxf_opacity=1.0)))
-    assert full.shape == pixels.shape and not np.array_equal(cv2.cvtColor(full, cv2.COLOR_BGR2RGB), pixels)
+    assert np.all(
+        np.abs(pixels.astype(int) - np.array(controller_module.REVIEW_BACKGROUND)) <= 1
+    )
+    full = cv2.imread(
+        str(
+            controller.save_snapshot(
+                None, "classes", image_opacity=1.0, dxf_opacity=1.0
+            )
+        )
+    )
+    assert full.shape == pixels.shape and not np.array_equal(
+        cv2.cvtColor(full, cv2.COLOR_BGR2RGB), pixels
+    )
 
 
 # --------------------------------------------------------------------------- 4. job runner (real subprocess)
@@ -341,12 +483,16 @@ def test_job_runner_progress_completion_and_cancel_keeps_cache(tmp_path: Path) -
     assert seen[0]["state"] == "running" and seen[0]["action"] == "preview"
     assert seen[-1]["state"] == "done" and seen[-1]["fraction"] == pytest.approx(1.0)
     assert (project / "products" / "dxf" / "preview.npz").is_file()
-    assert any("%]" in line for line in runner.log_tail(200)), "progress callback lines missing from job.log"
+    assert any("%]" in line for line in runner.log_tail(200)), (
+        "progress callback lines missing from job.log"
+    )
 
     controller.start_job("generate")
     assert _wait_for_job(runner)[-1]["state"] == "done"
     cache = project / "products" / "dxf" / "site"
-    before = {path.name: path.read_bytes() for path in cache.iterdir() if path.is_file()}
+    before = {
+        path.name: path.read_bytes() for path in cache.iterdir() if path.is_file()
+    }
     assert "result.json" in before
 
     controller.start_job("generate")
@@ -362,17 +508,30 @@ def test_job_runner_progress_completion_and_cancel_keeps_cache(tmp_path: Path) -
 
 
 def test_vector_payload_culling_returns_only_intersecting_cells() -> None:
-    entities = [{"type": "line", "start": [float(x), 1.0], "end": [float(x) + 0.5, 1.0]} for x in range(10)]
+    entities = [
+        {"type": "line", "start": [float(x), 1.0], "end": [float(x) + 0.5, 1.0]}
+        for x in range(10)
+    ]
     entities.append({"type": "line", "start": [9.6, 10.0], "end": [10.0, 10.0]})
     result = DxfPlanResult(
-        "Cull", "site", "outdoor", "sam3_outdoor", 1.0, Frame(np.zeros(3)), "fp", {"S-CURB": entities},
-        {"S-CURB": LayerStatus("S-CURB", "ok", None, len(entities))}, {"S-CURB": 140},
+        "Cull",
+        "site",
+        "outdoor",
+        "sam3_outdoor",
+        1.0,
+        Frame(np.zeros(3)),
+        "fp",
+        {"S-CURB": entities},
+        {"S-CURB": LayerStatus("S-CURB", "ok", None, len(entities))},
+        {"S-CURB": 140},
         BackgroundImage(None, None, (0.0, 0.0, 10.0, 10.0)),
     )
     payload = vector_payload(result, grid_size=10)
     layer = payload["layers"]["S-CURB"]
     left, bottom = layer["bounds"][0], layer["bounds"][1]
-    assert layer["cell_size"] == pytest.approx(1.0) and (left, bottom) == pytest.approx((0.0, 1.0))
+    assert layer["cell_size"] == pytest.approx(1.0) and (left, bottom) == pytest.approx(
+        (0.0, 1.0)
+    )
     viewport = (2.1, 1.1, 4.9, 1.9)
     cells = visible_cells(layer, viewport)
     assert cells == ["2:0", "3:0", "4:0"]
@@ -392,7 +551,9 @@ def test_vector_payload_culling_returns_only_intersecting_cells() -> None:
 
 
 @pytest.mark.anyio
-async def test_missing_profile_requires_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_missing_profile_requires_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     project, _las = _make_project(tmp_path, "Scanner", "no_profile")
     controller = DxfPageController(project)
     assert controller.profile_required
@@ -409,17 +570,24 @@ async def test_missing_profile_requires_selection(tmp_path: Path, monkeypatch: p
 
 
 @pytest.mark.anyio
-async def test_flurseg_indoor_is_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_flurseg_indoor_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     project, _las = _make_project(tmp_path, "Strasse", "flurseg")
     controller = DxfPageController(project)
     assert controller.profile == "flurseg_v1" and controller.blocked_message is None
     controller.set_mode_override("indoor")
-    assert controller.blocked_message is not None and "outdoor" in controller.blocked_message
+    assert (
+        controller.blocked_message is not None
+        and "outdoor" in controller.blocked_message
+    )
     assert not controller.export_enabled(None)
     with pytest.raises(ValueError, match="FlurSeg"):
         controller.start_job("preview")
     async with _dxf_user(project, monkeypatch) as user:
-        await user.should_see("The FlurSeg v1 profile supports outdoor projects only", marker="blocked")
+        await user.should_see(
+            "The FlurSeg v1 profile supports outdoor projects only", marker="blocked"
+        )
         await user.should_not_see("Preparation")
         _set(user, "mode-select", "outdoor")
         await user.should_see("Preparation")
@@ -428,20 +596,30 @@ async def test_flurseg_indoor_is_blocked(tmp_path: Path, monkeypatch: pytest.Mon
 
 @pytest.mark.anyio
 async def test_dxf_page_without_classified_cloud_explains_and_starts_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, heavy_calls: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    heavy_calls: list[str],
 ) -> None:
     project = (tmp_path / "NoLas").resolve()
     project.mkdir()
     document = {"project": {"name": "NoLas"}, "workflow": {}}
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
-    assert controller_module.dxf_unavailable_reason(project) == controller_module.DXF_NOT_CLASSIFIED_HINT
+    (project / "project.samcloud.yml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+    assert (
+        controller_module.dxf_unavailable_reason(project)
+        == controller_module.DXF_NOT_CLASSIFIED_HINT
+    )
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Classify the point cloud first", marker="dxf-not-ready")
         await user.should_not_see("Preparation")
         await user.should_not_see(marker="las-path")
         await user.should_not_see(marker="dxf-export-las")
     assert heavy_calls == []
-    assert not (project / "products" / "dxf").exists(), "the not-ready page must not create DXF state or caches"
+    assert not (project / "products" / "dxf").exists(), (
+        "the not-ready page must not create DXF state or caches"
+    )
     _no_error_logs(caplog)
 
 
@@ -459,27 +637,59 @@ def _make_ply_project(root: Path, name: str, kind: str) -> tuple[Path, Path]:
     else:
         raise ValueError(kind)
     project = (root / name).resolve()
-    ply = write_classified_ply_from_las(reference, project / "products" / "classified" / "classified.ply", mode=mode, strict=False)
-    document = {"project": {"name": name}, "settings": {"classification": {"class_set": mode, "engine": "sam3"}}, "workflow": {}}
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    ply = write_classified_ply_from_las(
+        reference,
+        project / "products" / "classified" / "classified.ply",
+        mode=mode,
+        strict=False,
+    )
+    document = {
+        "project": {"name": name},
+        "settings": {"classification": {"class_set": mode, "engine": "sam3"}},
+        "workflow": {},
+    }
+    (project / "project.samcloud.yml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
     return project, ply
 
 
-def _export_las_project(root: Path, name: str, ply: Path, kind: str) -> tuple[Path, Path]:
+def _export_las_project(
+    root: Path, name: str, ply: Path, kind: str
+) -> tuple[Path, Path]:
     """Create a second project whose classified LAS is written from the PLY by the real LAS export (no PLY kept)."""
     mode = "indoor" if kind == "indoor" else "outdoor"
     project = (root / name).resolve()
     las = project / "products" / "classified" / "classified.las"
-    export_classified_las(ply, las, project_classes_path(project), 100_000, "LOCAL", "LOCAL", mode, None, "sam3")
-    document = {"project": {"name": name}, "settings": {"classification": {"class_set": mode, "engine": "sam3"}}, "workflow": {}}
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    export_classified_las(
+        ply,
+        las,
+        project_classes_path(project),
+        100_000,
+        "LOCAL",
+        "LOCAL",
+        mode,
+        None,
+        "sam3",
+    )
+    document = {
+        "project": {"name": name},
+        "settings": {"classification": {"class_set": mode, "engine": "sam3"}},
+        "workflow": {},
+    }
+    (project / "project.samcloud.yml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
     return project, las
 
 
 def _layer_summary(project: Path, level_id: str | None) -> dict[str, tuple[str, int]]:
     result = DxfPageController(project).cached_result(level_id)
     assert result is not None
-    return {name: (status.state, status.entity_count) for name, status in result.statuses.items()}
+    return {
+        name: (status.state, status.entity_count)
+        for name, status in result.statuses.items()
+    }
 
 
 @pytest.mark.parametrize("kind", ["outdoor", "indoor"])
@@ -494,7 +704,9 @@ def test_classified_ply_source_matches_las(tmp_path: Path, kind: str) -> None:
     assert ply_info.class_histogram == las_info.class_histogram
     assert ply_info.mode == las_info.mode == kind
     assert ply_info.profile is not None and las_info.profile is not None
-    assert ply_info.profile.profile_name == las_info.profile.profile_name == f"sam3_{kind}"
+    assert (
+        ply_info.profile.profile_name == las_info.profile.profile_name == f"sam3_{kind}"
+    )
     assert ply_info.has_rgb
     np.testing.assert_allclose(ply_info.bounds_min, las_info.bounds_min, atol=2e-3)
     np.testing.assert_allclose(ply_info.bounds_max, las_info.bounds_max, atol=2e-3)
@@ -503,15 +715,26 @@ def test_classified_ply_source_matches_las(tmp_path: Path, kind: str) -> None:
 
     las_chunk = next(iter_source_chunks(las, 10_000_000))
     ply_chunk = next(iter_source_chunks(ply, 10_000_000))
-    np.testing.assert_allclose(np.column_stack((ply_chunk.x, ply_chunk.y, ply_chunk.z)),
-                               np.column_stack((las_chunk.x, las_chunk.y, las_chunk.z)), atol=2e-3)
-    np.testing.assert_array_equal(np.asarray(ply_chunk.classification), np.asarray(las_chunk.classification))
-    np.testing.assert_array_equal(np.asarray(ply_chunk.red), np.asarray(las_chunk.red) // 257 * 257)
+    np.testing.assert_allclose(
+        np.column_stack((ply_chunk.x, ply_chunk.y, ply_chunk.z)),
+        np.column_stack((las_chunk.x, las_chunk.y, las_chunk.z)),
+        atol=2e-3,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(ply_chunk.classification), np.asarray(las_chunk.classification)
+    )
+    np.testing.assert_array_equal(
+        np.asarray(ply_chunk.red), np.asarray(las_chunk.red) // 257 * 257
+    )
 
     controller = DxfPageController(ply_project)
     assert controller.las_path == ply.resolve()
     assert controller.source_is_ply and "PLY" in controller.source_label
-    assert not controller.profile_required and controller.profile == f"sam3_{kind}" and controller.mode == kind
+    assert (
+        not controller.profile_required
+        and controller.profile == f"sam3_{kind}"
+        and controller.mode == kind
+    )
 
     if kind == "indoor":
         las_levels = _prepare_indoor(las_project, las)
@@ -532,10 +755,14 @@ def test_classified_ply_source_matches_las(tmp_path: Path, kind: str) -> None:
     assert not DxfPageController(ply_project).is_stale(pairs[0][1])
 
     target = pairs[0][1]
-    jobs.run_export(ply_project, ply, target, _no_progress, CancelToken(), _LOGGER, mode=kind)
+    jobs.run_export(
+        ply_project, ply, target, _no_progress, CancelToken(), _LOGGER, mode=kind
+    )
     manifest = DxfPageController(ply_project).last_export()
     assert manifest is not None and manifest["audit"] == "passed" and manifest["files"]
-    assert not (ply_project / "products" / "classified" / "classified.las").exists(), "no LAS export may be needed"
+    assert not (ply_project / "products" / "classified" / "classified.las").exists(), (
+        "no LAS export may be needed"
+    )
 
 
 def test_project_point_source_prefers_newer_las(tmp_path: Path) -> None:
@@ -551,30 +778,61 @@ def test_project_point_source_prefers_newer_las(tmp_path: Path) -> None:
     assert DxfPageController(project).source_is_ply
 
 
-def test_classified_ply_maps_sentinel_and_unknown_like_las_export(tmp_path: Path) -> None:
+def test_classified_ply_maps_sentinel_and_unknown_like_las_export(
+    tmp_path: Path,
+) -> None:
     project = (tmp_path / "Codes").resolve()
     ply = project / "products" / "classified" / "classified.ply"
     ply.parent.mkdir(parents=True)
-    xyz = np.column_stack((np.linspace(0.13, 4.71, 4), np.linspace(0.27, 2.93, 4), np.linspace(0.011, 0.093, 4)))
-    write_classified_ply(ply, xyz, np.full((4, 3), 120, dtype=np.uint8), np.array([255, 0, 1, 2], dtype=np.uint8))
-    document = {"project": {"name": "Codes"}, "settings": {"classification": {"class_set": "outdoor", "engine": "sam3"}}, "workflow": {}}
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    xyz = np.column_stack(
+        (
+            np.linspace(0.13, 4.71, 4),
+            np.linspace(0.27, 2.93, 4),
+            np.linspace(0.011, 0.093, 4),
+        )
+    )
+    write_classified_ply(
+        ply,
+        xyz,
+        np.full((4, 3), 120, dtype=np.uint8),
+        np.array([255, 0, 1, 2], dtype=np.uint8),
+    )
+    document = {
+        "project": {"name": "Codes"},
+        "settings": {"classification": {"class_set": "outdoor", "engine": "sam3"}},
+        "workflow": {},
+    }
+    (project / "project.samcloud.yml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
     source = classified_ply_source(ply)
     codes = source.profile.codes_for_scalar_classes()
     chunk = next(iter_source_chunks(ply, 100))
-    assert np.asarray(chunk.classification).tolist() == [0, 1, int(codes[1]), int(codes[2])]
-    np.testing.assert_allclose(np.column_stack((chunk.x, chunk.y, chunk.z)), xyz, atol=1e-6)
+    assert np.asarray(chunk.classification).tolist() == [
+        0,
+        1,
+        int(codes[1]),
+        int(codes[2]),
+    ]
+    np.testing.assert_allclose(
+        np.column_stack((chunk.x, chunk.y, chunk.z)), xyz, atol=1e-6
+    )
 
 
 @pytest.mark.anyio
 async def test_dxf_page_with_only_classified_ply_uses_it_directly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, heavy_calls: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    heavy_calls: list[str],
 ) -> None:
     project, _ply = _make_ply_project(tmp_path, "PlyOnly", "outdoor")
     assert controller_module.dxf_unavailable_reason(project) is None
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Preparation")
-        await user.should_see("classified point cloud (PLY, read directly)", marker="point-source")
+        await user.should_see(
+            "classified point cloud (PLY, read directly)", marker="point-source"
+        )
         await user.should_not_see(marker="profile-required")
         await user.should_not_see("Export LAS")
         await user.should_not_see("No classified point cloud found")
@@ -587,7 +845,12 @@ async def test_dxf_page_with_only_classified_ply_uses_it_directly(
 
 
 @pytest.mark.anyio
-async def test_simple_outdoor_compute_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, heavy_calls: list[str]) -> None:
+async def test_simple_outdoor_compute_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    heavy_calls: list[str],
+) -> None:
     project, _las = _make_project(tmp_path, "SimpleOutdoor", "outdoor")
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Compute everything", marker="run-all")
@@ -600,7 +863,9 @@ async def test_simple_outdoor_compute_layout(tmp_path: Path, monkeypatch: pytest
 
 
 @pytest.mark.anyio
-async def test_simple_indoor_requires_storey_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_simple_indoor_requires_storey_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     project, _las = _make_project(tmp_path, "SimpleIndoor", "indoor")
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Detect storeys", marker="prepare-levels")
@@ -610,13 +875,20 @@ async def test_simple_indoor_requires_storey_detection(tmp_path: Path, monkeypat
 
 @pytest.mark.anyio
 async def test_simple_indoor_storey_picker_starts_selected_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project, las = _make_project(tmp_path, "Picker", "indoor")
     level_ids = _prepare_indoor(project, las)
     calls: list[tuple[str, str | None]] = []
 
-    def start_job(self: DxfPageController, action: str, level_id: str | None = None, **_kwargs: object) -> None:
+    def start_job(
+        self: DxfPageController,
+        action: str,
+        level_id: str | None = None,
+        **_kwargs: object,
+    ) -> None:
         calls.append((action, level_id))
 
     monkeypatch.setattr(DxfPageController, "start_job", start_job)
@@ -631,7 +903,9 @@ async def test_simple_indoor_storey_picker_starts_selected_target(
 
 
 @pytest.mark.anyio
-async def test_simple_indoor_single_storey_is_preselected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_simple_indoor_single_storey_is_preselected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     project, las = _make_project(tmp_path, "SingleStorey", "indoor")
     level_ids = _prepare_indoor(project, las)
     DxfPageController(project).delete_level(level_ids[1])
@@ -644,19 +918,27 @@ async def test_simple_indoor_single_storey_is_preselected(tmp_path: Path, monkey
 @pytest.mark.anyio
 @pytest.mark.parametrize("with_clean_plan", [True, False])
 async def test_result_card_uses_cached_clean_plan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, with_clean_plan: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    with_clean_plan: bool,
 ) -> None:
     project, las = _make_project(tmp_path, "Result", "outdoor")
     if with_clean_plan:
         _generate(project, las, [None], "outdoor")
         pointcloud = DxfPageController(project).cached_result(None)
         assert pointcloud is not None
-        save_cached_result(replace(pointcloud, variant="ortho"), clean_plan_cache_dir(project, None))
+        save_cached_result(
+            replace(pointcloud, variant="ortho"), clean_plan_cache_dir(project, None)
+        )
     async with _dxf_user(project, monkeypatch) as user:
         if with_clean_plan:
             await user.should_see(marker="review-canvas")
         else:
-            await user.should_see("Press Compute everything to create the plan.", marker="result-placeholder")
+            await user.should_see(
+                "Press Compute everything to create the plan.",
+                marker="result-placeholder",
+            )
     _no_error_logs(caplog)
 
 
@@ -665,13 +947,17 @@ def _result_project(tmp_path: Path, name: str) -> Path:
     _generate(project, las, [None], "outdoor")
     pointcloud = DxfPageController(project).cached_result(None)
     assert pointcloud is not None
-    save_cached_result(replace(pointcloud, variant="ortho"), clean_plan_cache_dir(project, None))
+    save_cached_result(
+        replace(pointcloud, variant="ortho"), clean_plan_cache_dir(project, None)
+    )
     return project
 
 
 @pytest.mark.anyio
 async def test_result_fullscreen_toggle_switches_wrapper_class(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "ResultFullscreen")
     async with _dxf_user(project, monkeypatch) as user:
@@ -691,7 +977,9 @@ async def test_result_fullscreen_toggle_switches_wrapper_class(
 
 @pytest.mark.anyio
 async def test_result_slider_controls_orthophoto_opacity_not_dxf(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "ResultOpacity")
     async with _dxf_user(project, monkeypatch) as user:
@@ -708,7 +996,9 @@ async def test_result_slider_controls_orthophoto_opacity_not_dxf(
         _set(user, "result-background", "none")
         assert not _element(user, "result-image-opacity").enabled
         assert canvas.props["dxf-opacity"] == pytest.approx(1.0)
-    stored = json.loads((project / "products" / "dxf" / "state.json").read_text(encoding="utf-8"))
+    stored = json.loads(
+        (project / "products" / "dxf" / "state.json").read_text(encoding="utf-8")
+    )
     assert stored["view"]["result_image_opacity"] == pytest.approx(0.4)
     assert stored["view"].get("dxf_opacity", 1.0) == pytest.approx(1.0)
     _no_error_logs(caplog)
@@ -716,7 +1006,12 @@ async def test_result_slider_controls_orthophoto_opacity_not_dxf(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["indoor", "outdoor"])
-async def test_dxf_page_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str) -> None:
+async def test_dxf_page_renders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+) -> None:
     project, las = _make_project(tmp_path, f"Smoke_{kind}", kind)
     if kind == "indoor":
         _generate(project, las, _prepare_indoor(project, las)[:1], "indoor")
@@ -734,11 +1029,15 @@ async def test_dxf_page_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
             await user.should_see("Site plan")
         canvas = _element(user, "review-canvas")
         assert canvas.props["payload-url"].startswith("/api/dxf/payload/")
-        assert canvas.props["image-opacity"] == pytest.approx(1.0) and canvas.props["dxf-opacity"] == pytest.approx(1.0)
+        assert canvas.props["image-opacity"] == pytest.approx(1.0) and canvas.props[
+            "dxf-opacity"
+        ] == pytest.approx(1.0)
     _no_error_logs(caplog)
 
 
-def test_review_http_routes_serve_cache_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_review_http_routes_serve_cache_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from samcloud.app import application
 
     project, las = _make_project(tmp_path, "Routes", "outdoor")
@@ -748,9 +1047,13 @@ def test_review_http_routes_serve_cache_only(tmp_path: Path, monkeypatch: pytest
     assert application.dxf_review_background("site", "rgb").status_code == 404
     _generate(project, las, [None], "outdoor")
     payload = json.loads(application.dxf_review_payload("site").body)
-    assert "S-GRND" in payload["layers"] and payload["layers"]["S-GRND"]["cell_size"] > 0
+    assert (
+        "S-GRND" in payload["layers"] and payload["layers"]["S-GRND"]["cell_size"] > 0
+    )
     image = application.dxf_review_background("site", "rgb")
-    assert Path(image.path) == project / "products" / "dxf" / "site" / "background_rgb.png"
+    assert (
+        Path(image.path) == project / "products" / "dxf" / "site" / "background_rgb.png"
+    )
     assert application.dxf_review_background("site", "depth").status_code == 400
 
 
@@ -766,23 +1069,33 @@ def test_end_to_end_indoor_and_outdoor_exports(tmp_path: Path) -> None:
     _generate(project, las, level_ids, "indoor")
     controller = DxfPageController(project)
     assert controller.all_exports_enabled()
-    jobs.run_export(project, las, None, _no_progress, CancelToken(), _LOGGER, mode="indoor")
+    jobs.run_export(
+        project, las, None, _no_progress, CancelToken(), _LOGGER, mode="indoor"
+    )
     export = project / "products" / "dxf" / "export"
     for name in ("Musterhaus_1.dxf", "Musterhaus_2.dxf"):
         document = ezdxf.readfile(export / name)
         assert not document.audit().has_errors
         assert len(document.modelspace()) > 1
     manifest = controller.last_export()
-    assert manifest is not None and manifest["audit"] == "passed" and len(manifest["files"]) == 2
+    assert (
+        manifest is not None
+        and manifest["audit"] == "passed"
+        and len(manifest["files"]) == 2
+    )
 
     site, site_las = _make_project(tmp_path, "Platz", "outdoor")
     _generate(site, site_las, [None], "outdoor")
-    jobs.run_export(site, site_las, None, _no_progress, CancelToken(), _LOGGER, mode="outdoor")
+    jobs.run_export(
+        site, site_las, None, _no_progress, CancelToken(), _LOGGER, mode="outdoor"
+    )
     document = ezdxf.readfile(site / "products" / "dxf" / "export" / "Platz_site.dxf")
     assert not document.audit().has_errors
 
 
-def test_two_point_scale_uses_unscaled_distance_and_rescales_levels(tmp_path: Path) -> None:
+def test_two_point_scale_uses_unscaled_distance_and_rescales_levels(
+    tmp_path: Path,
+) -> None:
     project, _las = _make_project(tmp_path, "Scale", "indoor")
     controller = DxfPageController(project)
     controller.add_level(2.0, 4.0)
@@ -803,50 +1116,111 @@ def _tiny_glb(guid: str = "guid-1", ifc_class: str = "IfcWall") -> bytes:
 
     positions = struct.pack("<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
     document = {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": guid, "mesh": 0, "extras": {"ifc_class": ifc_class, "name": "Wall A"}}],
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {
+                "name": guid,
+                "mesh": 0,
+                "extras": {"ifc_class": ifc_class, "name": "Wall A"},
+            }
+        ],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
-        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0, 0, 0],
+                "max": [1, 1, 0],
+            }
+        ],
         "bufferViews": [{"buffer": 0, "byteLength": len(positions)}],
         "buffers": [{"byteLength": len(positions)}],
     }
     raw = json.dumps(document).encode("utf-8")
     raw += b" " * (-len(raw) % 4)
     total = 12 + 8 + len(raw) + 8 + len(positions)
-    return (struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I4s", len(raw), b"JSON") + raw
-            + struct.pack("<I4s", len(positions), b"BIN\x00") + positions)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total)
+        + struct.pack("<I4s", len(raw), b"JSON")
+        + raw
+        + struct.pack("<I4s", len(positions), b"BIN\x00")
+        + positions
+    )
 
 
 def _write_bim(project: Path, key: str = "site") -> Path:
     folder = project / "products" / "bim" / key
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "model.glb").write_bytes(_tiny_glb())
-    (folder / f"{project.name}_{key}.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
-    (folder / "props.json").write_text(json.dumps({
-        "schema_version": 1, "ifc_file": f"{project.name}_{key}.ifc", "classes": {"IfcWall": 2, "IfcSpace": 1},
-        "elements": {
-            "guid-1": {"ifc_class": "IfcWall", "name": "Wall A", "predefined_type": "SOLIDWALL", "storey": "1",
-                       "psets": {"Pset_WallCommon": {"IsExternal": True}}},
-            "guid-2": {"ifc_class": "IfcWall", "name": "Wall B", "predefined_type": "SOLIDWALL", "storey": "1", "psets": {}},
-            "guid-3": {"ifc_class": "IfcSpace", "name": "Room", "predefined_type": "INTERNAL", "storey": "1", "psets": {}},
-        },
-    }), encoding="utf-8")
-    (folder / "qa.json").write_text(json.dumps({"ids_failures": 2, "elements": 3, "summary": {}}), encoding="utf-8")
+    (folder / f"{project.name}_{key}.ifc").write_text(
+        "ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8"
+    )
+    (folder / "props.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "ifc_file": f"{project.name}_{key}.ifc",
+                "classes": {"IfcWall": 2, "IfcSpace": 1},
+                "elements": {
+                    "guid-1": {
+                        "ifc_class": "IfcWall",
+                        "name": "Wall A",
+                        "predefined_type": "SOLIDWALL",
+                        "storey": "1",
+                        "psets": {"Pset_WallCommon": {"IsExternal": True}},
+                    },
+                    "guid-2": {
+                        "ifc_class": "IfcWall",
+                        "name": "Wall B",
+                        "predefined_type": "SOLIDWALL",
+                        "storey": "1",
+                        "psets": {},
+                    },
+                    "guid-3": {
+                        "ifc_class": "IfcSpace",
+                        "name": "Room",
+                        "predefined_type": "INTERNAL",
+                        "storey": "1",
+                        "psets": {},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (folder / "qa.json").write_text(
+        json.dumps({"ids_failures": 2, "elements": 3, "summary": {}}), encoding="utf-8"
+    )
     import hashlib
 
     plan_model = project / "products" / "dxf" / key / "ortho" / "plan_model.json"
     plan_model.parent.mkdir(parents=True, exist_ok=True)
     plan_model.write_text("{}", encoding="utf-8")
-    (folder / "export.json").write_text(json.dumps({
-        "ifc": f"{project.name}_{key}.ifc", "glb": "model.glb", "props": "props.json",
-        "plan_model_sha256": hashlib.sha256(b"{}").hexdigest(),
-    }), encoding="utf-8")
+    (folder / "export.json").write_text(
+        json.dumps(
+            {
+                "ifc": f"{project.name}_{key}.ifc",
+                "glb": "model.glb",
+                "props": "props.json",
+                "plan_model_sha256": hashlib.sha256(b"{}").hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
     return folder
 
 
 def _emit(element: Any, event_type: str, args: Any) -> None:
     """Deliver a browser event (as the Vue component would) to the Python listeners of an element."""
-    listeners = [listener for listener in element._event_listeners.values() if listener.type == event_type]
+    listeners = [
+        listener
+        for listener in element._event_listeners.values()
+        if listener.type == event_type
+    ]
     assert listeners, f"no {event_type} listener registered"
     for listener in listeners:
         element._handle_event({"listener_id": listener.id, "args": args})
@@ -859,12 +1233,17 @@ def test_tiny_glb_fixture_is_valid_glb() -> None:
     magic, version, length = struct.unpack_from("<4sII", data)
     assert (magic, version, length) == (b"glTF", 2, len(data))
     json_length = struct.unpack_from("<I", data, 12)[0]
-    document = json.loads(data[20:20 + json_length])
-    assert document["nodes"][0]["name"] == "guid-1" and document["nodes"][0]["extras"]["ifc_class"] == "IfcWall"
+    document = json.loads(data[20 : 20 + json_length])
+    assert (
+        document["nodes"][0]["name"] == "guid-1"
+        and document["nodes"][0]["extras"]["ifc_class"] == "IfcWall"
+    )
 
 
 @pytest.mark.anyio
-async def test_nav_label_is_dxf_ifc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_nav_label_is_dxf_ifc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     project = _result_project(tmp_path, "IfcNav")
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("DXF/IFC", marker="nav-dxf")
@@ -873,7 +1252,9 @@ async def test_nav_label_is_dxf_ifc(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.anyio
 async def test_ifc_card_shows_empty_state_and_disabled_download_without_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "IfcEmpty")
     async with _dxf_user(project, monkeypatch) as user:
@@ -887,18 +1268,31 @@ async def test_ifc_card_shows_empty_state_and_disabled_download_without_files(
 
 @pytest.mark.anyio
 async def test_ifc_card_with_files_lists_classes_and_toggles_hidden_classes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "IfcFiles")
     _write_bim(project)
     async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(
+            marker="ifc-viewer"
+        )  # the IFC model loads in a worker thread
         viewer = _element(user, "ifc-viewer")
         assert viewer.props["src"].startswith("/api/bim/site/model.glb?v=")
-        assert viewer.props["class-by-node"] == {"guid-1": "walls", "guid-2": "walls", "guid-3": "spaces"}
-        assert viewer.props["hidden-classes"] == ["spaces"]  # spaces are hidden by default
+        assert viewer.props["class-by-node"] == {
+            "guid-1": "walls",
+            "guid-2": "walls",
+            "guid-3": "spaces",
+        }
+        assert viewer.props["hidden-classes"] == [
+            "spaces"
+        ]  # spaces are hidden by default
         assert _element(user, "ifc-class-walls").value is True
         assert _element(user, "ifc-class-spaces").value is False
-        await user.should_not_see(marker="ifc-class-doors")  # only categories present in props.json
+        await user.should_not_see(
+            marker="ifc-class-doors"
+        )  # only categories present in props.json
         await user.should_see("IDS: 2 failures", marker="ifc-qa")
         assert _element(user, "download-ifc").enabled
         await user.should_see("IFC export: up to date")
@@ -917,11 +1311,16 @@ async def test_ifc_card_with_files_lists_classes_and_toggles_hidden_classes(
 
 @pytest.mark.anyio
 async def test_ifc_section_slider_and_pick_shows_properties(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "IfcSection")
     _write_bim(project)
     async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(
+            marker="ifc-viewer"
+        )  # the IFC model loads in a worker thread
         viewer = _element(user, "ifc-viewer")
         assert viewer.props["clip-height"] is None
         _set(user, "ifc-section", 2.0)
@@ -943,36 +1342,76 @@ async def test_ifc_section_slider_and_pick_shows_properties(
             _emit(viewer, "pick", {"global_id": None, "ifc_class": ""})
         await user.should_see("Click an element in the model.")
         with user:
-            _emit(viewer, "ready", {"elements": 3, "min_height": 0.0, "max_height": 2.6, "up_converted": False})
+            _emit(
+                viewer,
+                "ready",
+                {
+                    "elements": 3,
+                    "min_height": 0.0,
+                    "max_height": 2.6,
+                    "up_converted": False,
+                },
+            )
         slider = _element(user, "ifc-section")
-        assert float(slider.props["max"]) == pytest.approx(2.6) and float(slider.props["min"]) == pytest.approx(0.0)
+        assert float(slider.props["max"]) == pytest.approx(2.6) and float(
+            slider.props["min"]
+        ) == pytest.approx(0.0)
     _no_error_logs(caplog)
 
 
-def _bim_route_response(project: Path, monkeypatch: pytest.MonkeyPatch, route: Any, key: str) -> Any:
+def _bim_route_response(
+    project: Path, monkeypatch: pytest.MonkeyPatch, route: Any, key: str
+) -> Any:
     monkeypatch.setattr(app_state, "active_project_directory", project)
     return route(key)
 
 
-def test_bim_api_routes_404_when_missing_and_200_with_media_types(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bim_api_routes_404_when_missing_and_200_with_media_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from samcloud.app import application
 
     project = (tmp_path / "BimApi").resolve()
     project.mkdir()
     for route in (application.bim_model, application.bim_props, application.bim_ifc):
-        assert _bim_route_response(project, monkeypatch, route, "site").status_code == 404
+        assert (
+            _bim_route_response(project, monkeypatch, route, "site").status_code == 404
+        )
     _write_bim(project)
     model = _bim_route_response(project, monkeypatch, application.bim_model, "site")
     assert model.status_code == 200 and model.media_type == "model/gltf-binary"
     assert model.headers["cache-control"] == "no-cache"
     assert Path(model.path).read_bytes() == _tiny_glb()
-    props_response = _bim_route_response(project, monkeypatch, application.bim_props, "site")
-    assert props_response.status_code == 200 and props_response.media_type == "application/json"
-    ifc_response = _bim_route_response(project, monkeypatch, application.bim_ifc, "site")
-    assert ifc_response.status_code == 200 and Path(ifc_response.path).name == "BimApi_site.ifc"
-    assert "attachment" in ifc_response.headers["content-disposition"] and "BimApi_site.ifc" in ifc_response.headers["content-disposition"]
-    assert _bim_route_response(project, monkeypatch, application.bim_model, "7").status_code == 404
-    assert _bim_route_response(project, monkeypatch, application.bim_model, "..").status_code == 400
+    props_response = _bim_route_response(
+        project, monkeypatch, application.bim_props, "site"
+    )
+    assert (
+        props_response.status_code == 200
+        and props_response.media_type == "application/json"
+    )
+    ifc_response = _bim_route_response(
+        project, monkeypatch, application.bim_ifc, "site"
+    )
+    assert (
+        ifc_response.status_code == 200
+        and Path(ifc_response.path).name == "BimApi_site.ifc"
+    )
+    assert (
+        "attachment" in ifc_response.headers["content-disposition"]
+        and "BimApi_site.ifc" in ifc_response.headers["content-disposition"]
+    )
+    assert (
+        _bim_route_response(
+            project, monkeypatch, application.bim_model, "7"
+        ).status_code
+        == 404
+    )
+    assert (
+        _bim_route_response(
+            project, monkeypatch, application.bim_model, ".."
+        ).status_code
+        == 400
+    )
     monkeypatch.setattr(app_state, "active_project_directory", None)
     assert application.bim_model("site").status_code == 404
 
@@ -981,31 +1420,65 @@ def _write_opening_props(folder: Path) -> None:
     """props.json with a window (sill/head via bbox, mullions, glazed), a ceiling and internal Raumlot psets."""
     elements = {
         "guid-w": {
-            "ifc_class": "IfcWindow", "name": "Window O002", "predefined_type": "WINDOW", "storey": "1",
+            "ifc_class": "IfcWindow",
+            "name": "Window O002",
+            "predefined_type": "WINDOW",
+            "storey": "1",
             "psets": {
                 "Lining": {"LiningDepth": 0.06},
-                "Panel 1": {"PanelPosition": "LEFT"}, "Panel 2": {"PanelPosition": "RIGHT"},
+                "Panel 1": {"PanelPosition": "LEFT"},
+                "Panel 2": {"PanelPosition": "RIGHT"},
                 "Pset_WindowCommon": {"Reference": "O002", "IsExternal": True},
                 "Qto_WindowBaseQuantities": {"Width": 1.9, "Height": 1.52},
-                "Raumlot_User": {"PlanOpeningId": "O002", "MullionCount": 1.0, "Glazed": True},
-                "Raumlot_Location": {"StoreyElevation": 2.0, "BBoxMinZ": 2.9, "BBoxMaxZ": 4.42},
+                "Raumlot_User": {
+                    "PlanOpeningId": "O002",
+                    "MullionCount": 1.0,
+                    "Glazed": True,
+                },
+                "Raumlot_Location": {
+                    "StoreyElevation": 2.0,
+                    "BBoxMinZ": 2.9,
+                    "BBoxMaxZ": 4.42,
+                },
             },
         },
-        "guid-c": {"ifc_class": "IfcCovering", "name": "Ceiling Living", "predefined_type": "CEILING", "storey": "1", "psets": {}},
-        "guid-1": {"ifc_class": "IfcWall", "name": "Wall A", "predefined_type": "SOLIDWALL", "storey": "1", "psets": {}},
+        "guid-c": {
+            "ifc_class": "IfcCovering",
+            "name": "Ceiling Living",
+            "predefined_type": "CEILING",
+            "storey": "1",
+            "psets": {},
+        },
+        "guid-1": {
+            "ifc_class": "IfcWall",
+            "name": "Wall A",
+            "predefined_type": "SOLIDWALL",
+            "storey": "1",
+            "psets": {},
+        },
     }
-    (folder / "props.json").write_text(json.dumps({"schema_version": 1, "ifc_file": "x.ifc", "elements": elements}), encoding="utf-8")
+    (folder / "props.json").write_text(
+        json.dumps({"schema_version": 1, "ifc_file": "x.ifc", "elements": elements}),
+        encoding="utf-8",
+    )
 
 
 @pytest.mark.anyio
 async def test_ifc_panel_ceilings_hidden_slider_greyed_window_details_and_show_all(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "IfcPolish")
     _write_opening_props(_write_bim(project))
     async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(
+            marker="ifc-viewer"
+        )  # the IFC model loads in a worker thread
         viewer = _element(user, "ifc-viewer")
-        assert viewer.props["hidden-classes"] == ["ceilings"]  # ceilings hidden by default
+        assert viewer.props["hidden-classes"] == [
+            "ceilings"
+        ]  # ceilings hidden by default
         assert _element(user, "ifc-class-ceilings").value is False
         # section slider is greyed out until the switch is on
         slider = _element(user, "ifc-section")
@@ -1016,7 +1489,9 @@ async def test_ifc_panel_ceilings_hidden_slider_greyed_window_details_and_show_a
         assert slider.props.get("label-value") == "1.20 m"
         _set(user, "ifc-section-on", False)
         assert slider.props.get("disable") is True
-        assert "max-height" in _element(user, "ifc-props")._style  # the property panel scrolls
+        assert (
+            "max-height" in _element(user, "ifc-props")._style
+        )  # the property panel scrolls
         with user:
             _emit(viewer, "pick", {"global_id": "guid-w", "ifc_class": "IfcWindow"})
         await user.should_see("Sill height (BRH)")
@@ -1048,31 +1523,58 @@ def test_stage_text_is_translated_for_workflow_steps(german_ui: None) -> None:
 
     stage = "Step 4/7: Refine openings – starting"
     assert dxf_page._stage_label(stage) == "Schritt 4/7: Öffnungen verfeinern – startet"
-    assert dxf_page._stage_label("Step 7/7: Export IFC – skipped (up to date)") == "Schritt 7/7: IFC exportieren – übersprungen (aktuell)"
-    assert dxf_page._stage_label("Segmenting tiles 3/9") == "Segmenting tiles 3/9"  # unknown stages unchanged
+    assert (
+        dxf_page._stage_label("Step 7/7: Export IFC – skipped (up to date)")
+        == "Schritt 7/7: IFC exportieren – übersprungen (aktuell)"
+    )
+    assert (
+        dxf_page._stage_label("Segmenting tiles 3/9") == "Segmenting tiles 3/9"
+    )  # unknown stages unchanged
     assert dxf_page._action_label("refine_openings") == "Öffnungen verfeinern"
 
 
 def test_refine_openings_inner_stages_are_translated(german_ui: None) -> None:
     from samcloud.app.pages import dxf as dxf_page
 
-    assert dxf_page._stage_label("Scoring photographs 3/10") == "Fotos werden bewertet 3/10"
-    assert dxf_page._stage_label("Step 4/7: Refine openings – Voting photographs 2/8") == "Schritt 4/7: Öffnungen verfeinern – Fotos stimmen ab 2/8"
-    assert dxf_page._stage_label("Refined 9 openings (photo)") == "9 Öffnungen verfeinert (photo)"
-    assert dxf_page._stage_label("Detecting windows and doors") == "Fenster und Türen werden erkannt"
-    assert dxf_page._stage_label("Reading points 12.5 M") == "Punkte werden gelesen: 12.5 Mio."
+    assert (
+        dxf_page._stage_label("Scoring photographs 3/10")
+        == "Fotos werden bewertet 3/10"
+    )
+    assert (
+        dxf_page._stage_label("Step 4/7: Refine openings – Voting photographs 2/8")
+        == "Schritt 4/7: Öffnungen verfeinern – Fotos stimmen ab 2/8"
+    )
+    assert (
+        dxf_page._stage_label("Refined 9 openings (photo)")
+        == "9 Öffnungen verfeinert (photo)"
+    )
+    assert (
+        dxf_page._stage_label("Detecting windows and doors")
+        == "Fenster und Türen werden erkannt"
+    )
+    assert (
+        dxf_page._stage_label("Reading points 12.5 M")
+        == "Punkte werden gelesen: 12.5 Mio."
+    )
 
 
 def test_refine_openings_inner_stages_stay_english_in_english_ui() -> None:
     from samcloud.app.pages import dxf as dxf_page
 
-    for stage in ("Selecting photographs", "Scoring photographs 3/10", "Refined 9 openings (photo)", "Plan already contains the refined openings"):
+    for stage in (
+        "Selecting photographs",
+        "Scoring photographs 3/10",
+        "Refined 9 openings (photo)",
+        "Plan already contains the refined openings",
+    ):
         assert dxf_page._stage_label(stage) == stage
 
 
 @pytest.mark.anyio
 async def test_checklist_has_refine_openings_row_for_indoor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project, las = _make_project(tmp_path, "IfcChecklist", "indoor")
     level_ids = _prepare_indoor(project, las)
@@ -1080,4 +1582,58 @@ async def test_checklist_has_refine_openings_row_for_indoor(
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see("Refine openings: missing")
         await user.should_see("IFC export: missing")
+    _no_error_logs(caplog)
+
+
+@pytest.mark.anyio
+async def test_ifc_card_storey_panel_hides_whole_storeys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = _result_project(tmp_path, "IfcStoreys")
+    folder = _write_bim(project)
+    props = json.loads((folder / "props.json").read_text(encoding="utf-8"))
+    props["elements"]["guid-1"]["psets"]["Raumlot_Location"] = {"StoreyElevation": 0.0}
+    props["elements"]["guid-2"].update(
+        storey="2", psets={"Raumlot_Location": {"StoreyElevation": 2.8}}
+    )
+    (folder / "props.json").write_text(json.dumps(props), encoding="utf-8")
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(
+            marker="ifc-viewer"
+        )  # the IFC model loads in a worker thread
+        viewer = _element(user, "ifc-viewer")
+        assert viewer.props["storey-by-node"] == {
+            "guid-1": "1",
+            "guid-2": "2",
+            "guid-3": "1",
+        }
+        assert viewer.props["hidden-storeys"] == []
+        assert (
+            _element(user, "ifc-storey-1").value is True
+            and _element(user, "ifc-storey-2").value is True
+        )
+        _set(user, "ifc-storey-2", False)
+        assert viewer.props["hidden-storeys"] == ["2"]
+        assert viewer.props["hidden-classes"] == ["spaces"]  # category filter untouched
+        user.find(marker="ifc-storeys-none").click()
+        assert viewer.props["hidden-storeys"] == ["1", "2"]
+        assert _element(user, "ifc-storey-1").value is False
+        user.find(marker="ifc-storeys-all").click()
+        assert viewer.props["hidden-storeys"] == []
+    _no_error_logs(caplog)
+
+
+@pytest.mark.anyio
+async def test_ifc_card_single_storey_has_no_storey_panel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = _result_project(tmp_path, "IfcOneStorey")
+    _write_bim(project)
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="ifc-viewer")
+        await user.should_not_see(marker="ifc-storeys-all")
     _no_error_logs(caplog)

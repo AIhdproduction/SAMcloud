@@ -171,3 +171,195 @@ def test_gpu_and_numpy_paths_give_the_same_points(tmp_path: Path, behind: bool) 
     assert abs(a[3]["accepted"] - b[3]["accepted"]) <= max(2, a[3]["accepted"] // 1000)
     if len(a[0]) and len(b[0]):
         assert np.allclose(a[0].mean(axis=0), b[0].mean(axis=0), atol=1e-3)
+
+
+# --- label source switches (off by default) ---------------------------------------------------------------
+
+LABEL_A, LABEL_B, CEILING_ID, FLOOR_ID, WALL_ID = 7, 9, 2, 1, 3
+
+
+def _renamed_scene(tmp_path: Path, prefixes: list[str]):
+    """``_scene`` with view names ``<prefix>/camN.jpg`` (cubemap-face style folders; '' keeps the plain name)."""
+    stereo = tmp_path / "stereo"
+    views = []
+    for view, prefix in zip(_views(), prefixes):
+        name = f"{prefix}/{view.name}" if prefix else view.name
+        views.append(View(view.index, name, view.rotation, view.translation, view.fx, view.fy, view.cx, view.cy,
+                          view.width, view.height))
+    priors = {}
+    for view in views:
+        photometric, geometric = _depth_for(view, None)
+        priors[view.name] = photometric
+        path = stereo / "depth_maps" / f"{view.name}.geometric.bin"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_colmap_array(path, geometric)
+    return stereo, views, priors, _wall_points(np.random.default_rng(7))
+
+
+def _uniform_labels(views, values) -> dict[str, np.ndarray]:
+    from test_plane_fill import SIZE as size
+
+    return {view.name: np.full((size, size), value, np.uint8) for view, value in zip(views, values)}
+
+
+@pytest.mark.parametrize("device", ["numpy", "cpu"])
+def test_multiview_majority_label_overrides_a_lone_reference_label(tmp_path: Path, device: str) -> None:
+    if device == "cpu":
+        pytest.importorskip("torch")
+    stereo, views, priors, existing = _scene(tmp_path)
+    labels = _uniform_labels(views, (LABEL_A, LABEL_B, LABEL_B, LABEL_B))
+    settings = {**SETTINGS, "device": device, "reference_names": [views[0].name]}
+
+    _xyz, _rgb, cls, _votes, report = fill_from_depth_prior(views, stereo, priors.get, existing, settings,
+                                                            label_reader=labels.get)
+    assert len(cls) and np.all(cls == LABEL_A) and "labels_multiview_changed" not in report
+
+    xyz, _rgb, cls, _votes, report = fill_from_depth_prior(
+        views, stereo, priors.get, existing, {**settings, "label_mode": "multiview_majority"}, label_reader=labels.get)
+    assert len(cls) and np.all(cls == LABEL_B)
+    assert report["labels_multiview_changed"] == len(cls) and np.any(_inside_hole(xyz))
+
+    # excluded classes (window) never win a vote; the reference label stays
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(
+        views, stereo, priors.get, existing, {**settings, "label_mode": "multiview_majority"}, label_reader=labels.get,
+        exclude_label_ids=(LABEL_B,))
+    assert len(cls) and np.all(cls == LABEL_A)
+
+
+def test_unknown_label_mode_is_rejected(tmp_path: Path) -> None:
+    stereo, views, priors, existing = _scene(tmp_path)
+    with pytest.raises(ValueError, match="label_mode"):
+        fill_from_depth_prior(views, stereo, priors.get, existing, {**SETTINGS, "label_mode": "vote"})
+
+
+@pytest.mark.parametrize("device", ["numpy", "cpu"])
+def test_updown_faces_do_not_decide_wall(tmp_path: Path, device: str) -> None:
+    if device == "cpu":
+        pytest.importorskip("torch")
+    ids = {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID}
+    for face, expected in (("up", CEILING_ID), ("down", FLOOR_ID)):
+        stereo, views, priors, existing = _renamed_scene(tmp_path / face, [face, "", "", ""])
+        settings = {**SETTINGS, "device": device, "reference_names": [views[0].name], "label_class_ids": ids}
+        wall_labels = _uniform_labels(views, (WALL_ID, WALL_ID, WALL_ID, WALL_ID))
+
+        _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(views, stereo, priors.get, existing, settings,
+                                                                label_reader=wall_labels.get)
+        assert len(cls) and np.all(cls == WALL_ID)  # default: the face's own label
+
+        # the camera looks head-on at the surface: for an up/down face that surface is horizontal
+        _xyz, _rgb, cls, _votes, report = fill_from_depth_prior(
+            views, stereo, priors.get, existing, {**settings, "updown_faces_no_wall": True}, label_reader=wall_labels.get)
+        assert len(cls) and np.all(cls == expected) and report["labels_updown_geometry"] == len(cls)
+
+        # with the multiview majority the side views decide instead of the geometry
+        _xyz, _rgb, cls, _votes, report = fill_from_depth_prior(
+            views, stereo, priors.get, existing,
+            {**settings, "updown_faces_no_wall": True, "label_mode": "multiview_majority"}, label_reader=wall_labels.get)
+        assert len(cls) and np.all(cls == WALL_ID) and report["labels_updown_geometry"] == 0
+
+        # non-structural labels of an up/down face are untouched
+        other = _uniform_labels(views, (LABEL_A, LABEL_A, LABEL_A, LABEL_A))
+        _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(
+            views, stereo, priors.get, existing, {**settings, "updown_faces_no_wall": True}, label_reader=other.get)
+        assert len(cls) and np.all(cls == LABEL_A)
+
+
+def test_updown_votes_are_ignored_for_structure_classes(tmp_path: Path) -> None:
+    ids = {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID}
+    stereo, views, priors, existing = _renamed_scene(tmp_path, ["", "up", "up", ""])
+    labels = _uniform_labels(views, (WALL_ID, CEILING_ID, CEILING_ID, LABEL_A))
+    settings = {**SETTINGS, "device": "numpy", "reference_names": [views[0].name], "label_class_ids": ids,
+                "label_mode": "multiview_majority"}
+
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(views, stereo, priors.get, existing, settings,
+                                                            label_reader=labels.get)
+    assert len(cls) and np.all(cls == CEILING_ID)  # two up-face votes outvote wall
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(
+        views, stereo, priors.get, existing, {**settings, "updown_faces_no_wall": True}, label_reader=labels.get)
+    assert len(cls) and np.all(cls == WALL_ID)
+
+
+def test_updown_face_names() -> None:
+    from samcloud.colmap.depth_fill import _updown_face
+
+    assert _updown_face("up/panorama_000302.jpg") == "up"
+    assert _updown_face("down\\panorama_000302.jpg") == "down"
+    assert _updown_face("left/panorama_000302.jpg") is None
+    assert _updown_face("up.jpg") is None
+
+
+def test_final_labels_geometry_rule_keeps_vertical_surfaces_wall() -> None:
+    from samcloud.colmap.depth_fill import _final_labels
+
+    settings = {"label_class_ids": {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID}}
+    stats: dict = {}
+    labels = _final_labels(np.array([WALL_ID, WALL_ID, CEILING_ID, LABEL_A], np.uint8), None, None,
+                           np.array([0.95, 0.2, 0.2, 0.95], np.float32), "up", settings, stats)
+    assert labels.tolist() == [CEILING_ID, WALL_ID, WALL_ID, LABEL_A] and stats["labels_updown_geometry"] == 2
+    labels = _final_labels(np.array([WALL_ID], np.uint8), None, None, np.array([0.95], np.float32), "down", settings, {})
+    assert labels.tolist() == [FLOOR_ID]
+
+
+@pytest.mark.parametrize("device", ["numpy", "cpu"])
+def test_updown_geometry_votes_keep_the_floor(tmp_path: Path, device: str) -> None:
+    """A down face sees floor; "drop" lets one clutter vote win, "geometry" keeps the down faces' floor votes."""
+    if device == "cpu":
+        pytest.importorskip("torch")
+    ids = {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID}
+    stereo, views, priors, existing = _renamed_scene(tmp_path, ["down", "down", "down", ""])
+    labels = _uniform_labels(views, (FLOOR_ID, FLOOR_ID, FLOOR_ID, LABEL_A))
+    settings = {**SETTINGS, "device": device, "reference_names": [views[0].name], "label_class_ids": ids,
+                "label_mode": "multiview_majority", "updown_faces_no_wall": True}
+
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(views, stereo, priors.get, existing, settings,
+                                                            label_reader=labels.get)
+    assert len(cls) and np.all(cls == LABEL_A)  # the defect of "drop": the lone side vote decides
+
+    _xyz, _rgb, cls, _votes, report = fill_from_depth_prior(
+        views, stereo, priors.get, existing, {**settings, "updown_vote_mode": "geometry"}, label_reader=labels.get)
+    assert len(cls) and np.all(cls == FLOOR_ID) and report["labels_updown_geometry"] == 0
+
+
+@pytest.mark.parametrize("device", ["numpy", "cpu"])
+def test_updown_geometry_votes_turn_up_face_wall_into_ceiling(tmp_path: Path, device: str) -> None:
+    """Up faces calling a head-on (horizontal) surface "wall" vote ceiling in "geometry" mode."""
+    if device == "cpu":
+        pytest.importorskip("torch")
+    ids = {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID}
+    stereo, views, priors, existing = _renamed_scene(tmp_path, ["up", "up", "up", ""])
+    labels = _uniform_labels(views, (WALL_ID, WALL_ID, WALL_ID, WALL_ID))
+    settings = {**SETTINGS, "device": device, "reference_names": [views[0].name], "label_class_ids": ids,
+                "label_mode": "multiview_majority", "updown_faces_no_wall": True, "updown_vote_mode": "geometry"}
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(views, stereo, priors.get, existing, settings,
+                                                            label_reader=labels.get)
+    assert len(cls) and np.all(cls == CEILING_ID)
+    # without the up/down rule the geometry mode changes nothing
+    _xyz, _rgb, cls, _votes, _report = fill_from_depth_prior(
+        views, stereo, priors.get, existing, {**settings, "updown_faces_no_wall": False}, label_reader=labels.get)
+    assert len(cls) and np.all(cls == WALL_ID)
+
+
+def test_geometry_vote_labels_hysteresis() -> None:
+    from samcloud.colmap.depth_fill import _geometry_vote_labels
+
+    settings = {"label_class_ids": {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID},
+                "updown_horizontal_deg": 30.0, "updown_vertical_deg": 70.0}
+    labels = np.array([FLOOR_ID, FLOOR_ID, FLOOR_ID, WALL_ID, LABEL_A], np.int64)
+    facing = np.array([0.97, 0.55, 0.12, 0.93, 0.05], np.float32)  # horizontal, in between, vertical, horizontal
+    out = _geometry_vote_labels(labels, facing, "down", settings)
+    assert out.tolist() == [FLOOR_ID, FLOOR_ID, WALL_ID, FLOOR_ID, LABEL_A]
+    out = _geometry_vote_labels(labels, facing, "up", settings)
+    assert out.tolist() == [CEILING_ID, FLOOR_ID, WALL_ID, CEILING_ID, LABEL_A]
+    torch = pytest.importorskip("torch")
+    out_t = _geometry_vote_labels(torch.as_tensor(labels), torch.as_tensor(facing), "up", settings)
+    assert out_t.tolist() == out.tolist()
+
+
+def test_unknown_updown_vote_mode_is_rejected(tmp_path: Path) -> None:
+    stereo, views, priors, existing = _renamed_scene(tmp_path, ["down", "down", "", ""])
+    labels = _uniform_labels(views, (FLOOR_ID, FLOOR_ID, FLOOR_ID, FLOOR_ID))
+    settings = {**SETTINGS, "reference_names": [views[0].name], "updown_faces_no_wall": True,
+                "label_class_ids": {"wall": WALL_ID, "ceiling": CEILING_ID, "floor": FLOOR_ID},
+                "label_mode": "multiview_majority", "updown_vote_mode": "vote"}
+    with pytest.raises(ValueError, match="updown_vote_mode"):
+        fill_from_depth_prior(views, stereo, priors.get, existing, settings, label_reader=labels.get)

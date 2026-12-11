@@ -50,8 +50,8 @@ def test_run_all_indoor_runs_refine_between_plan_and_dxf_export(monkeypatch: pyt
     assert calls == ["ortho", "segment", "clean_plan", "refine", "export", "export_ifc"]
     names = [stage.split(": ", 1)[1].split(" – ")[0] for stage in stages if stage.startswith("Step ")]
     ordered = list(dict.fromkeys(names))
-    assert ordered == ["Build orthophoto", "Segment orthophoto", "Generate clean plan", "Refine openings", "Export DXF", "Export IFC"]
-    assert any(stage.startswith("Step 4/6: Refine openings") for stage in stages)
+    assert ordered == ["Build orthophoto", "Segment orthophoto", "Generate clean plan", "Refine openings", "AI review", "Export DXF", "Export IFC"]
+    assert any(stage.startswith("Step 4/7: Refine openings") for stage in stages)
 
 
 def test_run_all_outdoor_has_no_refine_step(monkeypatch: pytest.MonkeyPatch) -> None:

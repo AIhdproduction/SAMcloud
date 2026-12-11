@@ -24,6 +24,7 @@ Extra acceptance rules for the new faces (physical, not project specific):
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import logging
 import math
 from typing import Any
 
@@ -32,6 +33,8 @@ import numpy as np
 
 from .raster_grid import RasterGrid
 from .wall_lines import WallFace, _close_corners, _merge_axis_faces, projection_faces
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +486,11 @@ class UnobservedEdgeSettings:
     max_observed_share: float = 0.30
     min_height_bins: int = 2
     skip_low_bins: int = 2
+    # A ceiling piece in OBSERVED space (the edge of a ceiling hole above open floor or furniture) is a wall only with vertical
+    # evidence of wall height: points in at least observed_min_height_bins height bins (above skip_low_bins) within 6 cm on at least
+    # observed_min_vertical_support of its samples.  0 = off (old behaviour: only pieces facing unobserved space are tested).
+    observed_min_vertical_support: float = 0.0
+    observed_min_height_bins: int = 5
 
     @classmethod
     def from_mapping(cls, data: Any) -> "UnobservedEdgeSettings":
@@ -513,6 +521,7 @@ def drop_unobserved_edge_pieces(pieces: list[WallFace], bitmask: np.ndarray | No
         count += (bits & 1).astype(np.int16)
         bits >>= 1
     vertical = count >= settings.min_height_bins
+    tall = count >= settings.observed_min_height_bins
     observed_mask = np.asarray(observed, dtype=bool)
 
     def lookup(mask: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -534,10 +543,16 @@ def drop_unobserved_edge_pieces(pieces: list[WallFace], bitmask: np.ndarray | No
         normal = np.asarray((-direction[1], direction[0]))
         base = start[None, :] + np.linspace(0.05, 0.95, 19)[:, None] * (end - start)[None, :]
         support = np.zeros(len(base), dtype=bool)
+        tall_support = np.zeros(len(base), dtype=bool)
         for offset in np.linspace(-0.06, 0.06, 7) * units_per_metre:
             support |= lookup(vertical, base + offset * normal)
+            tall_support |= lookup(tall, base + offset * normal)
         observed_sides = [float(np.mean(lookup(observed_mask, np.vstack([base + sign * offset * units_per_metre * normal for offset in (0.08, 0.15, 0.25)])))) for sign in (1.0, -1.0)]
         if float(support.mean()) < settings.min_vertical_support and min(observed_sides) < settings.max_observed_share:
+            dropped += 1
+            continue
+        if settings.observed_min_vertical_support > 0.0 and float(tall_support.mean()) < settings.observed_min_vertical_support:
+            _LOGGER.info("ceiling wall piece %s dropped: wall-height vertical evidence on %.2f of it", [tuple(round(v, 2) for v in c) for c in piece.line.coords], float(tall_support.mean()))
             dropped += 1
             continue
         kept.append(piece)

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+from html import escape
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,6 @@ from typing import Any, Callable
 
 import ezdxf
 from ezdxf import colors
-from ezdxf.disassemble import recursive_decompose
 from ezdxf.path import make_path
 
 from samcloud.core.paths import PROJECT_ROOT
@@ -154,6 +154,36 @@ def _text_item(entity: Any) -> tuple[float, float, float, float, str] | None:
         return None
 
 
+def _flatten_entities(entities: Any, parent_layer: str | None = None, depth: int = 0) -> Any:
+    """(entity, layer) of every drawable entity with block references resolved, like a CAD viewer shows them: block content on
+    layer "0" inherits the layer of its INSERT (a door block on A-DOOR switches with A-DOOR), invisible ATTRIBs are not drawn."""
+    for entity in entities:
+        try:
+            own = str(entity.dxf.layer)
+        except Exception:  # noqa: BLE001
+            own = "0"
+        layer = parent_layer if parent_layer is not None and own == "0" else own
+        if entity.dxftype() != "INSERT":
+            yield entity, layer
+            continue
+        if depth > 8:
+            continue
+        for attrib in getattr(entity, "attribs", []) or []:
+            try:
+                if attrib.is_invisible:
+                    continue
+                attrib_layer = str(attrib.dxf.layer)
+            except Exception:  # noqa: BLE001
+                continue
+            yield attrib, layer if attrib_layer == "0" else attrib_layer
+        try:
+            children = list(entity.virtual_entities())
+        except Exception as error:  # noqa: BLE001 - a broken block is skipped, the rest of the plan stays
+            LOGGER.debug("project share: block %s skipped: %s", getattr(entity.dxf, "name", "?"), error)
+            continue
+        yield from _flatten_entities([child for child in children if child.dxftype() != "ATTDEF"], layer, depth + 1)
+
+
 def dxf_to_json(dxf_path: Path | str, *, flatten_distance: float = 0.01) -> dict[str, Any]:
     """Convert a DXF modelspace to compact, origin-relative 2D JSON."""
     document = ezdxf.readfile(str(dxf_path))
@@ -162,10 +192,9 @@ def dxf_to_json(dxf_path: Path | str, *, flatten_distance: float = 0.01) -> dict
     def record(name: str) -> dict[str, list[Any]]:
         return records.setdefault(name, {"polylines": [], "texts": []})
 
-    for entity in recursive_decompose(document.modelspace()):
+    for entity, layer_name in _flatten_entities(document.modelspace()):
         try:
             kind = entity.dxftype()
-            layer_name = str(entity.dxf.layer)
             if kind in {"TEXT", "MTEXT", "ATTRIB"}:
                 item = _text_item(entity)
                 if item is not None:
@@ -244,6 +273,74 @@ def ifc_view_json(level_key: str, ifc_dir: Path | str, lang: str) -> dict[str, A
             "labels": {name: translations.get(name, name) for name in order}, "counts": counts,
             "hidden": sorted(cfg.get("hidden", set())), "colors": dict(cfg.get("colors", {})),
             "by_node": dict(cfg.get("by_node", {}))}
+
+
+def _locale_text(language: str, key: str, fallback: str, **params: Any) -> str:
+    """Read one app locale value for a static share without changing the active app language."""
+    namespace, _, remainder = key.partition(".")
+    path = PROJECT_ROOT / "samcloud" / "app" / "locales" / language / f"{namespace}.json"
+    try:
+        value: Any = json.loads(path.read_text(encoding="utf-8"))
+        for part in remainder.split("."):
+            value = value[part]
+        if isinstance(value, str) and value:
+            return value.format(**params) if params else value
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return fallback.format(**params) if params else fallback
+
+
+_SHARE_IFC_TEXT_KEYS = {
+    "button": "viewer.ifc.button", "tooltip": "viewer.ifc.tooltip", "classes": "viewer.ifc.classes",
+    "model": "viewer.ifc.model", "opacity": "viewer.ifc.opacity", "all": "viewer.ifc.all",
+    "none": "viewer.ifc.none", "loading": "viewer.ifc.loading", "failed": "viewer.ifc.failed",
+    "unaligned": "viewer.ifc.unaligned",
+}
+
+
+def ifc_overlay_json(project_dir: Path | str, language: str) -> dict[str, Any] | None:
+    """Precompute the static point-cloud IFC overlay from the shared app implementation."""
+    from samcloud.app import ifc_overlay
+
+    directory = Path(project_dir)
+    translate = lambda key, fallback, **params: _locale_text(language, key, fallback, **params)
+    models: list[dict[str, Any]] = []
+    for key in ifc_overlay.overlay_models(directory):
+        payload = ifc_overlay.overlay_payload(directory, key, translate=translate)
+        if not payload.get("available"):
+            continue
+        label = next((item["label"] for item in payload["models"] if item["key"] == key), key)
+        models.append({
+            "key": key, "label": label, "glb_url": f"../data/ifc/{key}/model.glb",
+            "matrix": payload["matrix"], "frame": payload["frame"], "outdoor": payload["outdoor"],
+            "categories": payload["categories"], "by_node": payload["by_node"],
+        })
+    if not models:
+        return None
+    return {"version": 1, "opacity": 0.6, "number_locale": _locale_text(language, "viewer.number_locale", "de-CH"), "models": models,
+            "texts": {name: translate(key, key) for name, key in _SHARE_IFC_TEXT_KEYS.items()}}
+
+
+def _add_ifc_overlay_markup(pc_index: Path, overlay: dict[str, Any]) -> None:
+    """Add the optional IFC controls to the generated point-cloud page only."""
+    html = pc_index.read_text(encoding="utf-8")
+    button = escape(str(overlay["texts"]["button"]))
+    tooltip = escape(str(overlay["texts"]["tooltip"]))
+    markup = (f'      <button type="button" data-action="ifc" id="ifc-button" title="{tooltip}">{button}</button>\n'
+              '      <aside id="ifc-panel" class="share-ifc-panel" aria-live="polite"></aside>\n')
+    anchor = '      <label class="share-size">'
+    if anchor not in html:
+        raise RuntimeError("project share point-cloud toolbar markup is missing")
+    pc_index.write_text(html.replace(anchor, markup + anchor, 1), encoding="utf-8")
+
+
+def _copy_pc_ifc_loader(package_dir: Path) -> None:
+    """Copy the loader and its matching Three.js module for the optional PC overlay."""
+    for source, relative in (("libs/three.js/build/three.module.js", "lib/three/build/three.module.js"),
+                             ("libs/three.js/loaders/GLTFLoader.js", "lib/three/loaders/GLTFLoader.js")):
+        target = package_dir / "pc" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(export.POTREE_ASSETS / source, target)
 
 
 def _text(key: str, fallback: str, **params: Any) -> str:
@@ -438,6 +535,14 @@ def build_project_package(project_dir: Path | str, package_dir: Path | str, *, c
 
     assemble = progress_for_phase(4)
     export.assemble_package(directory, package / "pc", points=points, original_points=original, metadata=metadata, progress=assemble, register=True)
+    overlay = ifc_overlay_json(directory, language)
+    pc_index = package / "pc" / "index.html"
+    if overlay is not None and pc_index.is_file():
+        overlay_path = package / "pc" / "data" / "ifc_overlay.json"
+        overlay_path.parent.mkdir(parents=True, exist_ok=True)
+        overlay_path.write_text(json.dumps(overlay, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        _copy_pc_ifc_loader(package)
+        _add_ifc_overlay_markup(pc_index, overlay)
     _copy_tree(PROJECT_TEMPLATE_DIRECTORY, package)
     for name in _THREE_FILES:
         target = package / "lib" / "three" / name

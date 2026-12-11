@@ -38,6 +38,8 @@ class VerticalEvidence:
     soffit: np.ndarray | None = None
     wall_bits: np.ndarray | None = None
     floor_points: np.ndarray | None = None  # cells with measured floor-class points at floor height
+    # Height bins of wall-class points only (no door / window / column): where the wall itself was measured.
+    wall_only_bits: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)

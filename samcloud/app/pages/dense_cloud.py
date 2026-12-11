@@ -33,13 +33,14 @@ def render() -> None:
             ui.label(t("dense.no_project"))
             return
         class_set = project["settings"].get("classification", {}).get("class_set", "outdoor")
-        classes = _load_classes(class_set)
-        color_hexes = _class_color_hexes(project, len(classes) + 1, class_set)
-        las_codes = class_las_codes(class_set, _class_config())
+        config = _class_config()
+        classes = config[class_set]
+        color_hexes = _class_color_hexes(project, len(classes) + 1, class_set, config)
+        las_codes = class_las_codes(class_set, config)
         labels = [t("classes.Unknown / noise"), *[_class_label(name) for name in classes]]
-        class_names_de = _class_config().get("labels_de", {}).get(class_set) or labels
-        instance_labels_de = _class_config().get("instance_labels_de", {})
-        fine_term_names_de = _fine_term_names_de(_fine_labels_path(project), _class_config())
+        class_names_de = config.get("labels_de", {}).get(class_set) or labels
+        instance_labels_de = config.get("instance_labels_de", {})
+        fine_term_names_de = _fine_term_names_de(_fine_labels_path(project), config)
         with ui.column().classes("w-full gap-4"):
             with ui.card().classes("w-full"):
                 with ui.row().classes("items-center gap-3"):
@@ -155,10 +156,6 @@ def _class_config() -> dict:
     return load_project_classes(state.active_project_directory)
 
 
-def _load_classes(class_set: str) -> list[str]:
-    return _class_config()[class_set]
-
-
 def _set_class_visibility(
     visibility: list[bool], class_id: int, value: bool | None, apply_visibility
 ) -> None:
@@ -167,17 +164,17 @@ def _set_class_visibility(
     apply_visibility()
 
 
-def _default_color_hexes(count: int, class_set: str | None = None) -> list[str]:
+def _default_color_hexes(count: int, class_set: str | None = None, config: dict | None = None) -> list[str]:
     """classes.json colours (Nomivox) when defined, else the Cyclone-style palette."""
-    configured = class_default_colors(class_set, _class_config()) if class_set else None
+    configured = class_default_colors(class_set, config if config is not None else _class_config()) if class_set else None
     if configured is not None and len(configured) == count:
         return configured
     return [_rgb_to_hex(color) for color in default_class_colors(count)]
 
 
-def _class_color_hexes(project: dict, count: int, class_set: str | None = None) -> list[str]:
+def _class_color_hexes(project: dict, count: int, class_set: str | None = None, config: dict | None = None) -> list[str]:
     """Return saved class colors or the default palette."""
-    defaults = _default_color_hexes(count, class_set)
+    defaults = _default_color_hexes(count, class_set, config)
     saved = project.get("settings", {}).get("classification", {}).get("class_colors", {})
     if not isinstance(saved, dict):
         return defaults

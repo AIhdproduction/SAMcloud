@@ -61,10 +61,15 @@ control points.
 | GPS alignment | COLMAP `model_aligner` into a local ENU frame (metres, z up) |
 | Dense stereo | Shared dense settings (`capture_profiles.drone_gps` in `config/colmap.yml` for overrides) |
 | Classification | SAM3 or FlurSeg, then multi-view voting |
-| Improve & filter (step 6) | Floating-point removal; the indoor-only stages are skipped |
+| Improve & filter (step 6) | Floating-point removal; the indoor-only stages are skipped. An optional outdoor depth model (depth fill and surface fusion, `dense_reconstruction.outdoor_depth` in `config/colmap.yml`) is off by default |
 | Geometric refinement | Runs automatically, because the model is georeferenced |
 | LAS export | `LOCAL`, `EPSG:4326` (WGS84) or `EPSG:2056` (LV95 + LN02, needs the swisstopo CHGeo2004 grid) |
 | DXF export | One site plan; the clean orthophoto variant adds contours and spot heights |
+| Outdoor model (DXF + IFC) | After a processing run the environment chain (`samcloud/drone/run_environment.py`) builds terrain, pavement, curbs, buildings, trees, stairs and markings from the classified cloud and writes `outdoor.dxf`, `outdoor.ifc`, `classified.laz` and `environment.glb` to `products/environment/`. FlurSeg projects get no DXF or IFC |
+
+Outdoor model details: [buildings](../outdoor_buildings.md), [roof forms](../roof_forms.md),
+[green roofs](../green_roof.md), [facade orthophotos, windows and road markings](../facade_ortho.md),
+[stairs](../outdoor_stairs.md), [attributes, terrain and labels](../outdoor_attributes.md).
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
 [Geometric refinement](../../README.md#step-3-geometric-refinement),

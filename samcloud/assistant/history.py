@@ -6,7 +6,7 @@ Files in ``<project>/products/assistant/<level_id>/`` (:func:`samcloud.assistant
 
       {"version": 1, "edits": [{"id", "timestamp", "prompt", "provider", "model", "ops": [...], "changes": [...],
                                 "signatures": {element_id: signature}, "status": "active" | "undone" | "stale",
-                                "stale_reason"}]}
+                                "stale_reason", "source" (optional, e.g. "ai_review"; missing = chat)}]}
 
   It never holds a key or credential field (they are scrubbed recursively before writing).
 * ``plan_model.base.json``: the automatic plan the edits are applied on (taken on the first accept and again whenever
@@ -374,8 +374,12 @@ class History:
         """
         return self.accept_with_report(proposal, prompt=prompt, provider=provider, model=model).edit_id
 
-    def accept_with_report(self, proposal: Proposal, *, prompt: str, provider: str, model: str) -> AcceptReport:
-        """Like :meth:`accept`, returning ``AcceptReport(edit_id, rebased {old id: new id}, notes)`` for the UI."""
+    def accept_with_report(self, proposal: Proposal, *, prompt: str, provider: str, model: str,
+                           source: str | None = None) -> AcceptReport:
+        """Like :meth:`accept`, returning ``AcceptReport(edit_id, rebased {old id: new id}, notes)`` for the UI.
+
+        ``source`` (optional) tells who made the edit, e.g. ``"ai_review"`` for the automatic review; it is stored as
+        ``"source"`` in the edit record (records without it come from the chat)."""
         self.last_rebase = {}
         self.last_notes = []
         if not proposal.ops:
@@ -416,6 +420,8 @@ class History:
             }
             if rebase:
                 record["rebased"] = dict(rebase)
+            if source:
+                record["source"] = str(source)[:40]
             self.data["edits"].append(record)
             self._commit(plan)
             self.last_rebase = dict(rebase)
@@ -440,6 +446,22 @@ class History:
             plan, applied, stale = self._rebuild(base, cloud=cloud)
             self._commit(plan)
             return UndoReport(edit_id, applied, stale, True)
+
+    # ------------------------------------------------------------------------------------------------------- metadata
+    def annotate(self, edit_id: str, **fields: Any) -> dict[str, Any]:
+        """Store extra metadata on one edit record (e.g. ``auto`` = the Auto apply verdict, ``feedback`` = the user's
+        "better / not better"); the plan and the edit's ops stay untouched.  Values are scrubbed like every record.
+        Returns a copy of the updated record; raises ``assistant.history.unknown_edit`` for an unknown id."""
+        reserved = {"id", "ops", "changes", "signatures", "status", "timestamp"}
+        with _locked(self.directory):
+            self._read()
+            record = self.edit(str(edit_id))
+            for key, value in fields.items():
+                if key in reserved:
+                    continue
+                record[str(key)] = _scrub(copy.deepcopy(value))
+            self._write()
+            return copy.deepcopy(record)
 
     # ----------------------------------------------------------------------------------------------------------- lock
     def is_locked(self) -> bool:
@@ -476,18 +498,29 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
     backend = backend if backend is not None else indoor_backend()
     signatures = record.get("signatures") or {}
     mapping: dict[str, str] = {}
+    already_gone: set[str] = set()
     for old_id, signature in signatures.items():
         try:
             new_id = backend.resolve_signature(plan, signature, preferred_id=old_id, strict=True)
         except EditError as error:
             raise HistoryError(error.message, key="assistant.history.ambiguous", params=dict(error.params)) from error
         if new_id is None:
+            targeting = [data for data in record.get("ops") or [] if isinstance(data, dict) and data.get("target") == old_id]
+            if targeting and all(str(data.get("op") or "").startswith("delete_") for data in targeting):
+                already_gone.add(old_id)  # Deleting an element the recompute no longer has is already done (the
+                continue                 # edit's other ops still apply; an edit with nothing else is stale as before)
             raise EditError(f"Element {old_id} of this edit is no longer in the plan.", key="assistant.history.element_gone", params={"id": old_id})
         mapping[old_id] = new_id
+    ops = [data for data in record.get("ops") or [] if isinstance(data, dict)]
+    if already_gone and all(data.get("target") in already_gone for data in ops):
+        gone = sorted(already_gone)[0]  # nothing of this edit is left to do: reported as before (stale, element gone)
+        raise EditError(f"Element {gone} of this edit is no longer in the plan.", key="assistant.history.element_gone", params={"id": gone})
     if len(set(mapping.values())) != len(mapping):
         raise HistoryError("Two targets of this edit now match the same element.", key="assistant.history.ambiguous")
     proposal = backend.new_proposal(plan)
     for data in record.get("ops") or []:
+        if isinstance(data, dict) and data.get("target") in already_gone:
+            continue
         op = backend.op_from_dict(copy.deepcopy(data))
         if op.target is not None:
             op.target = mapping.get(op.target, op.target)

@@ -54,7 +54,7 @@ smoothing:
   iterations: 2
   own_max_share: 0.25
   majority_min_share: 0.6
-  protected_classes: [utility pole, traffic sign, overhead power line, fence, curb]
+  protected_classes: [utility pole, traffic sign, power line, fence, curb]
 
 flat_roof:
   source_classes: [ground, road, sidewalk, curb, water]
@@ -76,7 +76,72 @@ rules:
   vehicle: {max_hag: 4.5}
   # Roof railings and parapet fences are evaluated relative to their local support.
   fence: {max_hag: 3.0, max_height_above_support: 3.0}
-  overhead power line: {min_hag: 3.0, max_planarity: 0.4}
+  # planarity limit removed: photogrammetric cable points are smeared; thresholds to be re-tested in class review
+  power line: {min_hag: 3.0}
   traffic sign: {max_hag: 6.0}
-  construction container: {max_hag: 6.0}
   construction machinery: {max_hag: 10.0}
+
+# Outdoor classification cleanup chain (samcloud/engine/geometry/outdoor_cleanup), round-3 decision.
+# ON by default since 2026-11-28 (outdoor refinement only; false = previous refine output, byte-identical).
+# The step order is fixed in code; every step can be switched off on its own. Values below = adopted defaults.
+outdoor_cleanup:
+  enabled: true
+  # Central recipient whitelists: fallbacks of the steps (SAM second class, neighbour vote) assign only these.
+  recipients:
+    reassign:            # rule reassignment targets per source class (also used by the unknown pass and the guard)
+      curb: [outdoor wall, stairs, sidewalk, road, ground, building]
+      fence: [ground, sidewalk, road, low vegetation, construction material, building]
+    unknown_all: [ground, sidewalk, road, outdoor wall, stairs]   # no building: rejected building points stay out
+    ground_window: [ground, sidewalk, road, building, stairs]
+    terrain_manhole: [ground, road, sidewalk]
+    pole_gate: [building, sidewalk, ground, road, low vegetation, fence, beam, steel structure, construction material, stairs]
+    paving: [road, sidewalk]   # paving_unify: the only classes it reads and assigns (road-like first)
+  # 1 lawn per terrain-level green segment; only mowed-lawn colours (Lab chroma of the 3x3 cell block) are forced
+  lawn_segments: {enabled: true, cell_m: 0.5, t_hag: 0.35, exg_min: 0.05, r_lo: 0.035, r_hi: 0.07, a_min_m2: 4.0,
+                  t_max: 11.0, min_seg_cells: 8, majority_patch_m2: 2.0, chroma_min: 38.0, chroma_win: 3}
+  # 2 flat-roof rule also for steel structure, slightly tilted roofs
+  flat_roof: {enabled: true, extra_source_classes: [steel structure], min_normal_z: 0.8}
+  # 3a raised manhole components -> window or building (SAM second class)
+  raised_manhole: {enabled: true, voxel_m: 0.3, min_median_hag: 0.5, min_window_share: null}
+  # 3b curb at most max_rel_m above the lowest pavement within window_m
+  curb_pave_rel: {enabled: true, max_rel_m: 0.25, window_m: 1.0, cell_m: 0.5}
+  # 4 fence rule: flat planar points below carpet_hag are ground, not fence
+  fence_carpet: {enabled: true, carpet_hag: 0.2}
+  # 4w recipient whitelist + unknown pass (radius unknown_radius_vox x unknown_voxel_m) + majority guard
+  reassign_whitelist: {enabled: true, unknown_pass: true, unknown_voxel_m: 0.3, unknown_radius_vox: 5, majority_guard: true}
+  # 4w2 unknown pass for every rule-made unknown
+  unknown_all: {enabled: true, radii_m: [0.6, 1.2]}
+  # 6a window components lying flat at ground level
+  ground_window: {enabled: true, voxel_m: 0.3, max_median_hag: 0.5, horizontal_nz: 0.85, horizontal_share: 0.5}
+  # 6b terrain manhole covers (shape-aware: whole rectangular/round plates of cover size stay)
+  terrain_manhole: {enabled: true, max_extent: 1.6, area_min: 0.08, area_max: 2.0, disc_radius: 0.6, shape_aware: true,
+                    rect_fill_min: 0.85, circle_fill_min: 0.8, cover_max_long: 3.5, cover_max_short: 2.0,
+                    cover_max_area: 6.0, shape_min_horizontal: 0.9, homog_dL: 4.0, fill_shape: true}
+  # 6c utility pole / column gate + attach of removed fragments to kept masts
+  pole_gate: {enabled: true, angle_deg: 20.0, linearity: 0.5, min_height: {utility pole: 1.5, column: 1.0},
+              max_flat_share: 0.4, own_normals: true, min_share: 0.2, attach_m: 1.0}
+  # 6d fence corridor: construction material along fence lines -> fence
+  fence_corridor: {enabled: true, width_m: 0.5, s_in: 0.6, dz_top: 0.3, t_max: 1.1, g_min: 0.2, carpet_hag: 0.3}
+  # 6d2 carpet-strip protection: centre line of thin carpet bands removed by the fence rule stays fence
+  carpet_strip: {enabled: true, carpet_hag: 0.2, cell_m: 0.25, max_width_m: 1.6, min_len_m: 4.0, centre_half_width_m: 0.2}
+  # 6e power-line span gate
+  power_line_gate: {enabled: true, min_len_m: 4.0, linearity: 0.9, host_dist_m: 0.5, max_host_share: 0.5, min_share: 0.2}
+  # 7a thin wall strips with real wall evidence (vertical extent + vertical share) that the majority would remove
+  #    as a whole (>= min_erosion_share) keep their points through the majority (lock_points all; vertical = upright points only)
+  wall_protect: {enabled: true, classes: [outdoor wall], min_points: 30, min_vertical_extent_m: 0.25,
+                 min_vertical_share: 0.4, vertical_nz: 0.6, lock_points: all,
+                 min_erosion_share: 0.5}
+  # 9 raised sidewalk terraces: slab footprint filled as sidewalk
+  terrace_fill: {enabled: true, mode: sidewalk_fill, step_min: 0.3, exclude_ramp: true}
+  # 10 paving unification road <-> sidewalk (after the terrace fill): minimum cut on a 0.25 m cell grid; class boundaries
+  #    are cheap at height steps, curbs, colour and texture changes, so mixed gradients inside one surface become one
+  #    class. Thin curb/step-bounded strips are locked; small segments without a physical border join the other class.
+  #    Reads and assigns only recipients.paving (default [road, sidewalk]).
+  paving_unify: {enabled: true, cell_m: 0.25, lam: 2.0, label_weight: 2.0, texture_floor: 0.1, texture_sigma: 0.5,
+                 curb_factor: 0.1, strip_protect: true, strip_max_width_m: 2.0, strip_min_len_m: 4.0,
+                 merge_area_m2: 150.0, merge_phys_share: 0.3,
+                 # surface pass: road/sidewalk segments sharing a largely open border (physical share < 0.65, same
+                 # pavement texture, sidewalk side not raised >= raised_m) become one surface; its class: narrow
+                 # (<= sidewalk_max_width_m) -> sidewalk, wide (>= road_min_width_m) with vehicles -> road, else evidence
+                 surface_merge: true, surface_max_phys_share: 0.65, surface_texture_delta: 0.3, raised_m: 0.08,
+                 sidewalk_max_width_m: 3.0, road_min_width_m: 5.0}

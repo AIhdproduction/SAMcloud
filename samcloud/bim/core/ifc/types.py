@@ -222,6 +222,7 @@ def door_type(
     """IfcDoorType with lining and panel properties, one per distinct key."""
     params = element.params
     frame_depth = params.frame_depth or DEFAULT_FRAME_DEPTH
+    lining_thickness = params.lining_thickness or LINING_THICKNESS
     operation, user_defined = door_operation(element)
     key: tuple[object, ...] = (
         "IfcDoorType",
@@ -232,6 +233,8 @@ def door_type(
         round(height, 6),
         round(frame_depth, 6),
     )
+    if params.lining_thickness is not None:
+        key = (*key, round(lining_thickness, 6))
     if key in ctx.types:
         return ctx.types[key]
     f = ctx.file
@@ -248,7 +251,7 @@ def door_type(
         GlobalId="0",
         Name="Lining",
         LiningDepth=float(frame_depth),
-        LiningThickness=LINING_THICKNESS,
+        LiningThickness=float(lining_thickness),
     )
     panel = f.create_entity(
         "IfcDoorPanelProperties",

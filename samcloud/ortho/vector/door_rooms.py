@@ -60,7 +60,26 @@ class DoorRoomSettings:
     wall_pocket_max_m2: float = 1.0  # a corner pocket bounded by walls and one room is closed up to this area (0 = off)
     wall_face_reach_m: float = 0.60  # a pocket between rooms reaches the wall faces within this distance even where the measured support ends (floor hidden behind furniture)
     pocket_open_share: float = 0.20  # a corner pocket outside every measured room is closed only when at most this share of its outline is open (neither wall nor room): a corner behind furniture is enclosed, a pocket open to unseen space is not
+    # A passage joins at most ONE room on each side: the room in front of its middle (the room behind a crossing wall that the span
+    # overshoots stays apart), and the joined room includes the passage floor (two rooms meeting only through the passage stay one
+    # floor instead of losing a part).  Off until validated (2026-12-02).
+    passage_front_only: bool = False
+    # A room outline leaves no needle spike (a vertex whose edges enclose less than 2 degrees: the thin wedge a door half-slab or a
+    # wall end leaves): such vertices are removed (samcloud.bim.outline_guard.clean_outline).  Off until validated (2026-12-02).
+    clean_spikes: bool = False
     passage_front_reach_m: float = 0.15  # a room is in front of a passage when it comes this close to the probes just beyond the passage's wall faces (face position noise of a few cm plus the floor_grow tolerance of the room outline)
+    # A room found on BOTH sides of a door (its outline wraps past the end of the door line where the wall beside the door was not
+    # measured) is cut along the door line extended up to this far beyond the door width: the floor beyond a door is the next room's
+    # (0 = only the door_overshoot_m cut).
+    door_split_reach_m: float = 1.00
+    # The open boundary of two rooms (merge_contact_m) is measured this far clear of the wall bodies: where a room outline runs along
+    # a wall face (a floor strip a few cm wide between a room and the wall) the two rooms are not open to each other.
+    merge_wall_clear_m: float = 0.10
+    # A strip of a leftover floor piece thinner than twice this that runs along ANOTHER room than the rest of the piece goes to that
+    # room (a floor strip along a facade that reaches the next room through the unmeasured end of a partition). 0 = off.
+    sliver_m: float = 0.05
+    # A leftover floor piece on one side of a door never joins the room on the other side of that door (False = old behaviour).
+    door_side_pieces: bool = True
 
 
 def opening_slab(opening: Any) -> Polygon:
@@ -331,6 +350,23 @@ def door_bounded_rooms(
             split_off.extend(parts[1:])
         cores = kept_cores
         stats["door_room_cores_cut"] = len(split_off)
+    stats["door_room_cores_cut_reach"] = 0
+    if settings.door_split_reach_m > settings.door_overshoot_m and doors:
+        probe_reach = settings.contact_m * upm
+        for door in doors:
+            plus, minus = door_probes(door, probe_reach)[1]  # the middle pair, just beyond both wall faces
+            reach_cut: Any = None
+            for index, core in enumerate(cores):
+                if core.distance(plus) > probe_reach or core.distance(minus) > probe_reach:
+                    continue  # the room lies on one side of the door only
+                if reach_cut is None:
+                    reach_cut = door_line(door, settings.door_split_reach_m * upm).buffer(settings.line_buffer_m * upm, cap_style=2)
+                parts = sorted((part for part in _polygons(core.difference(reach_cut)) if part.area >= settings.min_piece_m2 * upm * upm), key=lambda item: -item.area)
+                if len(parts) <= 1:
+                    continue
+                cores[index] = parts[0]
+                split_off.extend(parts[1:])
+                stats["door_room_cores_cut_reach"] += len(parts) - 1
     # --- measured support: the interior is where points were measured; unobserved ground (outside the wall line, a stairwell
     # behind a wall, the void where a wall is missing) never becomes room floor, whatever the wall bodies leave open
     limit: Any = None
@@ -384,9 +420,30 @@ def door_bounded_rooms(
     members: list[list[Polygon]] = [[] for _ in cores]
     new_rooms: list[list[Polygon]] = []
     tolerance = settings.contact_m * upm
+    split_pieces: list[Polygon] = []
+    for piece in pieces:
+        parts = _split_slivers(piece, cores, tolerance, settings, upm)
+        stats["door_room_slivers"] = stats.get("door_room_slivers", 0) + len(parts) - 1
+        split_pieces.extend(parts)
+    pieces = split_pieces
     unattached: list[Polygon] = []
+    door_sides = [door_probes(item, tolerance)[1] for item in doors] if settings.door_side_pieces else []  # the middle probe pair of each door
+    side_reach = 2.0 * tolerance
+    stats["door_room_pieces_kept_behind_door"] = 0
     for piece in sorted(pieces, key=lambda item: -item.area):
         contacts = [_contact(piece, core, tolerance) for core in cores]
+        # A piece on one side of a door never joins the room on the other side of it (it touches that room only around the end of the
+        # door line, where the wall beside the door was not measured): it belongs to the room behind the door when it touches one.
+        for plus, minus in door_sides:
+            near_plus, near_minus = piece.distance(plus) <= side_reach, piece.distance(minus) <= side_reach
+            if near_plus == near_minus:
+                continue
+            own, other = (plus, minus) if near_plus else (minus, plus)
+            for index, core in enumerate(cores):
+                if contacts[index] > 0.0 and core.distance(other) <= side_reach and core.distance(own) > side_reach:
+                    if any(value >= settings.min_contact_m * upm for number, value in enumerate(contacts) if number != index):
+                        contacts[index] = 0.0
+                        stats["door_room_pieces_kept_behind_door"] += 1
         best = max(range(len(cores)), key=lambda index: contacts[index])
         if contacts[best] >= settings.min_contact_m * upm:
             members[best].append(piece)
@@ -430,7 +487,7 @@ def door_bounded_rooms(
     rooms_out = [unary_union([room, *halves[index]]) if room is not None else None for index, room in enumerate(all_rooms)]
     # --- rooms that are open to each other along a boundary wider than any door (no wall, no door line) are one room
     door_cut = unary_union([door_line(item, 0.15 * upm) for item in doors]).buffer(0.10 * upm) if doors else GeometryCollection()
-    blocked = unary_union([door_cut, walls.buffer(0.01 * upm)]) if not walls.is_empty else door_cut
+    blocked = unary_union([door_cut, walls.buffer(max(settings.merge_wall_clear_m, 0.01) * upm)]) if not walls.is_empty else door_cut
     probes = [door_probes(item, tolerance) for item in doors]
     stats["door_room_open_merged"] = _merge_open_rooms(rooms_out, blocked, settings.merge_contact_m * upm, tolerance * 2.0, probes)
     # --- a passage is plain floor: the rooms on both sides of it are one room
@@ -442,6 +499,7 @@ def door_bounded_rooms(
     merged_count = _merge_through_passages(
         rooms_out, [free(slab) for slab in passage_slabs], tolerance * 2.0, [free(shape) for shape in reveal_list],
         fronts=fronts, front_reach=settings.passage_front_reach_m * upm, min_part=settings.min_room_m2 * upm * upm,
+        front_only=settings.passage_front_only,
     )
     stats["door_room_merged"] = merged_count
     # --- pockets between a room and a wall / room outline (ragged around furniture) belong to the room they touch most
@@ -505,10 +563,53 @@ def door_bounded_rooms(
             if (other.area, other_index) < (room.area, index) and cleaned.intersection(other).area > 1e-6 * upm * upm:
                 cleaned = cleaned.difference(other)
         polygon = _largest_polygon(cleaned)
+        if polygon is not None and polygon.area > 0.0 and settings.clean_spikes:
+            from samcloud.bim.outline_guard import clean_outline
+
+            repaired, fixes = clean_outline(polygon, None, units_per_metre=upm)
+            if fixes and repaired is not None and abs(repaired.area - polygon.area) <= 0.02 * polygon.area:
+                polygon = repaired
+                stats["door_room_spikes_removed"] = stats.get("door_room_spikes_removed", 0) + 1
         if polygon is not None and polygon.area > 0.0:
             result.append(polygon)
     stats["door_room_area_added_m2"] = float(sum(polygon.area for polygon in result) - sum(core.area for core in cores)) / (upm * upm)
     return result, stats
+
+
+def _split_slivers(piece: Polygon, cores: list[Polygon], tolerance: float, settings: DoorRoomSettings, upm: float) -> list[Polygon]:
+    """``piece`` split where a thin strip of it (narrower than 2 * ``sliver_m``) runs along another room than the rest of it.
+
+    A leftover floor piece can be one polygon only through a thin strip: the strip between a room and the facade that reaches the
+    next room through the unmeasured end of a partition.  Handed out whole, the next room gets a tail along the first room and the two
+    rooms look open to each other along it.  Each such strip goes to the room it runs along; the piece stays whole when nothing would
+    change or when a remaining part would touch no room.
+    """
+    radius = settings.sliver_m * upm
+    minimum = settings.min_contact_m * upm
+    if radius <= 0.0 or len(cores) < 2:
+        return [piece]
+    contacts = [_contact(piece, core, tolerance) for core in cores]
+    if sum(value >= minimum for value in contacts) < 2:
+        return [piece]
+    body = piece.buffer(-radius, join_style=2).buffer(radius, join_style=2).intersection(piece)
+    reference = body if not body.is_empty and body.area >= settings.min_piece_m2 * upm * upm else piece
+    body_contacts = [_contact(reference, core, tolerance) for core in cores]
+    main = max(range(len(cores)), key=lambda index: body_contacts[index])
+    slivers = piece.difference(body) if not body.is_empty else piece
+    moved: list[Polygon] = []
+    for sliver in _polygons(slivers):
+        if sliver.area < settings.min_piece_m2 * upm * upm:
+            continue
+        values = [_contact(sliver, core, tolerance) for core in cores]
+        best = max(range(len(cores)), key=lambda index: values[index])
+        if best != main and values[best] >= minimum and values[best] > values[main]:
+            moved.append(sliver)
+    if not moved:
+        return [piece]
+    rest = [part for part in _polygons(piece.difference(unary_union(moved))) if part.area >= settings.min_piece_m2 * upm * upm]
+    if any(max(_contact(part, core, tolerance) for core in cores) < minimum for part in rest):
+        return [piece]
+    return moved + rest
 
 
 def door_probes(opening: Any, margin: float) -> list[tuple[Point, Point]]:
@@ -596,6 +697,7 @@ def _separate_parts(geometry: Any, minimum: float) -> int:
 def _merge_through_passages(
     rooms: list[Any], passages: list[Any], reach: float, reveals: Iterable[Any] = (),
     fronts: list[list[tuple[Point, Point]]] | None = None, front_reach: float = 0.0, min_part: float = 0.0,
+    front_only: bool = False,
 ) -> int:
     """Merge (in place; a merged-away entry becomes None) all rooms that touch the same passage opening.
 
@@ -620,8 +722,18 @@ def _merge_through_passages(
                 across = []
         if fronts is not None and number < len(fronts):
             touching = [index for index in touching if any(rooms[index].distance(point) <= front_reach for pair in fronts[number] for point in pair)]
+            if front_only and fronts[number]:
+                middle = fronts[number][len(fronts[number]) // 2]
+                chosen: list[int] = []
+                for point in middle:
+                    near = [index for index in touching if rooms[index].distance(point) <= front_reach]
+                    if near:
+                        best = min(near, key=lambda index: rooms[index].distance(point))
+                        if best not in chosen:
+                            chosen.append(best)
+                touching = chosen
         for other in touching[1:]:
-            joined = unary_union([rooms[touching[0]], rooms[other], *across])
+            joined = unary_union([rooms[touching[0]], rooms[other], *across, *([passage] if front_only else [])])
             if min_part > 0.0:
                 bridge = unary_union([passage, *across])
                 parts = _separate_parts(unary_union([rooms[touching[0]], rooms[other], bridge]).buffer(reach, join_style=2), min_part)

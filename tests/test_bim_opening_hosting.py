@@ -41,13 +41,14 @@ def _export(tmp_path: Path, plan: BuildingPlan):
 
 
 def test_bridge_that_would_cross_a_wall_gets_a_lintel_host(tmp_path: Path) -> None:
-    # two collinear pieces with a 0.9 m gap; a stub wall ends inside the gap, so bridging the pieces would cross it
+    # two collinear pieces with a 0.95 m gap (the opening of a standard 0.90 m door with its frame); a stub wall ends
+    # inside the gap, so bridging the pieces would cross it
     walls = [
         _wall("W001", (0, 0), (4.0, 0)),
-        _wall("W002", (4.9, 0), (9, 0)),
-        _wall("W003", (4.45, -3), (4.45, 0.02)),
+        _wall("W002", (4.95, 0), (9, 0)),
+        _wall("W003", (4.475, -3), (4.475, 0.02)),
     ]
-    plan = _plan(walls, [_door("O001", (4.45, 0.0), 0.9, 0.0)])
+    plan = _plan(walls, [_door("O001", (4.475, 0.0), 0.95, 0.0)])
     scene = build_scene(plan)
     report = scene.derived["samcloud_build"]
 
@@ -55,7 +56,7 @@ def test_bridge_that_would_cross_a_wall_gets_a_lintel_host(tmp_path: Path) -> No
     assert report["openings_lintel"] == 1
     assert any("lintel" in w for w in report["warnings"])
     opening = next(e for e in scene.elements.values() if type(e).__name__ == "OpeningElement")
-    assert opening.params.width == pytest.approx(0.9)
+    assert opening.params.width == pytest.approx(0.95)
 
     result = _export(tmp_path, plan)
     assert ifc_opening_ids(result.ifc_path) == {"O001": "door"}

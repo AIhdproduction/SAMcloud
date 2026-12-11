@@ -22,7 +22,7 @@ from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, P
 
 from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
-from samcloud.core.configuration import load_yaml
+from samcloud.core.configuration import apply_config_overlay, load_yaml
 from samcloud.core.paths import CONFIG_DIRECTORY
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback, check_cancel, report_progress
 from samcloud.dxf.las_source import Frame, iter_source_chunks
@@ -70,8 +70,9 @@ from samcloud.bim.furniture_footprint import TightFootprintSettings, instance_po
 from samcloud.ortho.vector.upper_points import UpperPointSettings, detect_upper_cabinets_from_points, load_class_points, measured_z_band
 from samcloud.bim.depth_evidence.plan_use import PlanDepth, open_plan_depth, plan_depth_fingerprint
 from samcloud.ortho.vector.room_names import RoomNameSettings, name_halls, name_rooms, room_label_text, tag_for_name
-from samcloud.ortho.vector.builtin_fronts import BuiltinFrontSettings, _absorb_einb, _absorb_furniture, resolve_builtin_fronts, tall_furniture_mask
+from samcloud.ortho.vector.builtin_fronts import BuiltinFrontSettings, _absorb_einb, _absorb_furniture, _strip_label, resolve_builtin_fronts, tall_furniture_mask
 from samcloud.ortho.vector.niche import NicheSettings, content_mask, resolve_recessed_niches
+from samcloud.ortho.vector.wardrobe_fronts import WardrobeFrontSettings, add_wardrobe_fronts
 from samcloud.ortho.vector.door_zones import DoorZoneSettings, drop_misplaced_builtins
 from samcloud.ortho.vector.footprints import _NON_FOOTPRINT_INSTANCE_LABELS, ISLAND_LABELS, FootprintFit, FurnitureSolidSettings, IslandSettings, LabelSizeSettings, clutter_rectangle, detect_kitchen_island, fit_footprint, furniture_solid_parts, height_step_details, object_instances, clip_to_room, refine_dining_instances, refit_clipped, wall_axis_rectangle, wall_band_of
 from samcloud.ortho.vector.wall_sides import two_faced_walls, wall_side_evidence
@@ -91,6 +92,7 @@ from samcloud.ortho.vector.labels import class_display_name, label_entities, loa
 from samcloud.ortho.vector.door_rooms import DoorRoomSettings, door_bounded_rooms
 from samcloud.ortho.vector.opening_bands import passage_reveals
 from samcloud.ortho.vector.door_leaf_faces import DoorLeafFaceSettings, drop_door_leaf_faces, leaf_face_mask
+from samcloud.ortho.vector.furniture_faces import FurnitureFaceSettings, drop_furniture_faces, furniture_evidence_mask
 from samcloud.ortho.vector.sanitary_facing import SanitaryFacingSettings, orient_sanitary_inserts
 from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, place_object_labels, regularize_furniture, rooms_from_wall_cells
 from samcloud.ortho.vector.lines import boundary_lines, trace_lines
@@ -98,7 +100,7 @@ from samcloud.ortho.vector.raster_grid import RasterGrid, mask_to_polygons
 from samcloud.ortho.vector.regularize import regularize_polygons
 from samcloud.ortho.vector.trees import TrunkCollector, TrunkSettings, detect_crowns, tree_annotation_entities, tree_entities
 from samcloud.ortho.vector.vertical import VerticalEvidence, VerticalSettings, detect_door_leaf, extract_builtins, filter_builtins_to_rooms, tidy_builtins, vertical_evidence
-from samcloud.ortho.vector.ceiling import CeilingSettings, ceiling_rooms, ceiling_wall_pieces, snap_exterior_faces_to_flucht
+from samcloud.ortho.vector.ceiling import CeilingSettings, FluchtPointSideSettings, apply_point_side_moves, ceiling_rooms, ceiling_wall_pieces, snap_exterior_faces_to_flucht
 from samcloud.ortho.vector.structure import analyse_plan_structure, apply_plan_structure
 
 _LOGGER = logging.getLogger(__name__)
@@ -137,6 +139,7 @@ class CleanPlanSettings:
     indoor_island: IslandSettings = IslandSettings()
     indoor_niche: NicheSettings = NicheSettings()
     indoor_builtin_fronts: BuiltinFrontSettings = BuiltinFrontSettings()
+    indoor_wardrobe_fronts: WardrobeFrontSettings = WardrobeFrontSettings()
     indoor_door_zone: DoorZoneSettings = DoorZoneSettings()
     indoor_upper_cabinets: UpperCabinetSettings = UpperCabinetSettings()
     indoor_upper_points: UpperPointSettings = UpperPointSettings()
@@ -154,6 +157,8 @@ class CleanPlanSettings:
     plan_polish: PlanPolishSettings = PlanPolishSettings()
     indoor_door_rooms: DoorRoomSettings = DoorRoomSettings()
     indoor_door_leaf_faces: DoorLeafFaceSettings = DoorLeafFaceSettings()
+    indoor_furniture_faces: FurnitureFaceSettings = FurnitureFaceSettings()
+    indoor_flucht_point_side: FluchtPointSideSettings = FluchtPointSideSettings()
     outdoor_trunk: TrunkSettings = TrunkSettings()
     outdoor_hedges: HedgeSettings = HedgeSettings()
     outdoor_spots: SpotSettings = SpotSettings()
@@ -162,11 +167,13 @@ class CleanPlanSettings:
 
 
 def load_clean_plan_settings(path: Path | str | None = None) -> CleanPlanSettings:
-    """Load clean plan settings from the clean_plan section of ortho_plan.yaml."""
+    """Load clean plan settings from the clean_plan section of ortho_plan.yaml (the global file honours ``SAMCLOUD_CONFIG_OVERLAY``)."""
     config_path = Path(path) if path is not None else CONFIG_DIRECTORY / "ortho_plan.yaml"
     if not config_path.is_file():
         return CleanPlanSettings()
     data = load_yaml(config_path)
+    if path is None and isinstance(data, dict):
+        data = apply_config_overlay("ortho_plan.yaml", data)
     if not isinstance(data, dict):
         return CleanPlanSettings()
     section = data.get("clean_plan")
@@ -228,6 +235,7 @@ def load_clean_plan_settings(path: Path | str | None = None) -> CleanPlanSetting
         indoor_island=section_of("indoor_island", IslandSettings),
         indoor_niche=section_of("indoor_niche", NicheSettings),
         indoor_builtin_fronts=section_of("indoor_builtin_fronts", BuiltinFrontSettings),
+        indoor_wardrobe_fronts=section_of("indoor_wardrobe_fronts", WardrobeFrontSettings),
         indoor_door_zone=section_of("indoor_door_zone", DoorZoneSettings),
         indoor_upper_cabinets=section_of("indoor_upper_cabinets", UpperCabinetSettings),
         indoor_upper_points=section_of("indoor_upper_points", UpperPointSettings),
@@ -245,6 +253,8 @@ def load_clean_plan_settings(path: Path | str | None = None) -> CleanPlanSetting
         plan_polish=section_of("plan_polish", PlanPolishSettings),
         indoor_door_rooms=section_of("indoor_door_rooms", DoorRoomSettings),
         indoor_door_leaf_faces=section_of("indoor_door_leaf_faces", DoorLeafFaceSettings),
+        indoor_furniture_faces=section_of("indoor_furniture_faces", FurnitureFaceSettings),
+        indoor_flucht_point_side=section_of("indoor_flucht_point_side", FluchtPointSideSettings),
         outdoor_trunk=section_of("outdoor_trunk", TrunkSettings),
         outdoor_hedges=section_of("outdoor_hedges", HedgeSettings),
         outdoor_spots=section_of("outdoor_spots", SpotSettings),
@@ -322,6 +332,21 @@ def clean_plan_fingerprint(
     metric = metric_scale_decision(project)
     if metric.known_scale:  # metric / explicitly scaled clouds plan with their known unit; unscaled projects keep their fingerprint
         payload["metric_scale"] = metric.fingerprint_key()
+    from samcloud.cad_snap.config import cad_snap_fingerprint
+
+    snap_key = cad_snap_fingerprint(project)
+    if snap_key is not None:  # only with the 3D-line snap enabled: other projects keep their fingerprint
+        payload["cad_snap"] = snap_key
+    from samcloud.bim.photo_fit import photo_fit_fingerprint
+
+    photo_key = photo_fit_fingerprint()
+    if photo_key is not None:  # only with the photo-fit enabled: other projects keep their fingerprint
+        payload["photo_fit"] = photo_key
+    from samcloud.bim.plane_shell import plane_shell_fingerprint
+
+    shell_key = plane_shell_fingerprint(project)
+    if shell_key is not None:  # only with the plane shell enabled: other projects keep their fingerprint
+        payload["plane_shell"] = shell_key
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -942,6 +967,15 @@ def _generate_indoor_clean_plan(
         _LOGGER.info("clean plan: %d wall face(s) along an open door leaf dropped: %s", len(door_leaf_faces), door_leaf_faces)
         # nor is the panel wall evidence for the rooms (clipped clear of every kept wall face and its extension)
         wall_evidence = wall_evidence & ~leaf_face_mask(door_leaf_faces, grid, units_per_metre, kept_faces=faces, settings=plan_settings.indoor_door_leaf_faces)
+    # Furniture is never a wall: a free-standing face whose structural points end clearly below the ceiling (a desk, shelf
+    # or cabinet the classification called wall) is dropped; parapets and half-height partitions attached to walls stay.
+    faces, furniture_faces = drop_furniture_faces(faces, wall_points, bands["wall"][1] / 0.94, units_per_metre, plan_settings.indoor_furniture_faces)
+    if furniture_faces:
+        _LOGGER.info("clean plan: %d furniture-high wall face(s) dropped: %s", len(furniture_faces), furniture_faces)
+        wall_evidence = wall_evidence & ~furniture_evidence_mask(
+            furniture_faces, vertical.wall_bits, plan_settings.indoor_vertical.bins, bands["wall"][1] / 0.94, grid, units_per_metre,
+            kept_faces=faces, settings=plan_settings.indoor_furniture_faces,
+        )
     theta = _indoor_wall_axis([face.line for face in faces if face.kind == "line" and face.line is not None], [face.axis_snapped for face in faces if face.kind == "line" and face.line is not None])
     ceiling_height = bands["wall"][1] / 0.94
     rooms_data = ceiling_rooms(
@@ -977,12 +1011,19 @@ def _generate_indoor_clean_plan(
     two_faced = two_faced_walls([face.line.coords for face in faces if face.kind == "line" and face.line is not None], side_evidence, wall_points)
     # ... but never off its own wall: a face that is mostly measured wall where it was fitted is not taken to a line without one.
     flucht_evidence = WallEvidence(wall_bits=vertical.wall_bits, all_bits=vertical.bitmask, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height)
+    wall_only_evidence = WallEvidence(wall_bits=vertical.wall_only_bits, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height)
+    point_side_groups: list[dict[str, object]] = []
+    point_side_moves: list[dict[str, object]] = []  # applied once the openings are found on the fitted faces (window frames)
     faces_kept_in_place = snap_exterior_faces_to_flucht(
         faces, free_space | closed_floor, grid, units_per_metre,
         wall_share=(lambda line, any_class: measured_wall_share(line, flucht_evidence, grid, units_per_metre, plan_settings.walls, any_class)) if vertical.wall_bits is not None else None,
         min_wall_share=plan_settings.walls.face_min_share, rooms=rooms_data.polygons, room_reach=plan_settings.walls.room_gap_m * units_per_metre,
         wall_stretches=(lambda line: measured_wall_stretches(line, flucht_evidence, grid, units_per_metre, plan_settings.walls, plan_settings.indoor_face_min_length)) if vertical.wall_bits is not None else None,
+        wall_only_share=(lambda line: measured_wall_share(line, wall_only_evidence, grid, units_per_metre, plan_settings.walls)) if vertical.wall_only_bits is not None else None,
+        point_side=plan_settings.indoor_flucht_point_side, point_side_report=point_side_groups, deferred_point_side=point_side_moves,
     )
+    if point_side_groups:
+        _LOGGER.info("clean plan: %d exterior Flucht(en) put on the point side of the wall: %s", len(point_side_groups), point_side_groups)
     if faces_kept_in_place:
         _LOGGER.info("clean plan: %d measured wall face(s) kept off the Flucht of their group: %s", len(faces_kept_in_place), faces_kept_in_place)
     structural_walls = face_buffer_polygons(faces, 0.015 * units_per_metre)
@@ -1007,6 +1048,13 @@ def _generate_indoor_clean_plan(
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
+    if point_side_moves and openings_3d_info.get("applied"):
+        # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
+        # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
+        # of their wall, their openings with them.
+        openings = apply_point_side_moves(point_side_moves, openings, units_per_metre)
+        structural_walls = face_buffer_polygons(faces, 0.015 * units_per_metre)
+        _LOGGER.info("clean plan: %d window front(s) moved to the point side with their openings", len(point_side_moves))
     windows = [opening for opening in openings if opening.kind == "WINDOW"]
     faces, wall_extended_pieces, wall_extended_length = extend_faces_for_window_gaps(faces, windows, wall_evidence | vertical.full, grid, units_per_metre, passable=free_space | closed_floor)
     enriched: list[Opening] = []
@@ -1360,7 +1408,7 @@ def _generate_indoor_clean_plan(
         content=content_mask(tall_mask, height_map, units_per_metre, plan_settings.indoor_niche),
         free_floor=free_space | closed_floor, fine_classes=fine_classes, fine_names=fine_names, grid=grid, units_per_metre=units_per_metre,
         wall_points=wall_points, settings=plan_settings.indoor_niche,
-        exclude=kitchen_evidence,
+        exclude=kitchen_evidence, doors=door_mask, openings=openings,
     )
     footprint_metrics["niches"] = niche_stats["niches"]
     footprint_metrics["niche_count"] = niche_stats["niche_count"]
@@ -1494,6 +1542,17 @@ def _generate_indoor_clean_plan(
                     height_of=_height_sampler(height_map, grid),
                 ))
 
+    if double_walls_done and plan_settings.indoor_wardrobe_fronts.enabled:
+        # A tall wardrobe front standing in front of a measured wall (its inside never seen) becomes a built-in unit up to the wall face.
+        wardrobe_points, wardrobe_classes, _ = load_class_points(
+            point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, classes=tuple(code for code in range(256) if code not in (3, 4)), min_z=0.0,
+        )
+        footprint_metrics.update(_plan_stage(plan_stage_failures, "wardrobe_fronts", lambda: add_wardrobe_fronts(
+            output_layers, plan_wall_pieces, wardrobe_points, wardrobe_classes, free_space | closed_floor, grid, units_per_metre, ceiling_height,
+            label_of=lambda strip: {"Einbau": "Schrank"}.get(name := _strip_label(strip, fine_classes, fine_names, grid), name),
+            settings=plan_settings.indoor_wardrobe_fronts,
+        ), default={}, layers=output_layers))
+
     report_progress(progress, 0.72, "Labelling enclosed room areas")
     tagged_points = _collect_room_tags(output_layers, units_per_metre)
     room_names = name_rooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
@@ -1569,12 +1628,30 @@ def _generate_indoor_clean_plan(
     if double_walls_done and plan_settings.plan_polish.enabled and plan_settings.plan_polish.kitchen and plan_settings.plan_polish.kitchen_layout:
         # CAD kitchen: the counter is drawn by its front and end lines (its back is the wall face).
         footprint_metrics["kitchen_counter_lines"] = counter_lines(output_layers, kitchen_walls, units_per_metre)
+    # Optional snap of walls, jambs and rooms to measured 3D lines (config/cad_snap.yml, on by default for indoor wall + opening_jamb): done once here, so the
+    # DXF result and plan_model.json (IFC) below are built from the same geometry.  Disabled -> nothing changes.
+    snapped = _snap_plan_to_lines3d(project, level, frame, metric_units_per_metre, output_layers, openings, sorted_rooms, plan_wall_pieces, plan_wall_bodies, structural_walls)
+    if snapped is not None:
+        output_layers, openings, sorted_rooms, plan_wall_pieces, plan_wall_bodies, structural_walls, footprint_metrics["cad_snap"] = snapped
+    # Optional bounded photo-fit of walls / jambs against the oriented photos (config/photo_refine.yml, off by default): on the
+    # same shared geometry as cad_snap, so DXF and IFC stay consistent.  Disabled -> nothing changes; never fatal.
+    fitted = _photo_fit_plan(project, level, frame, metric_units_per_metre, units_per_metre, output_layers, openings, sorted_rooms, plan_wall_pieces, plan_wall_bodies, structural_walls, window_mask=window_mask, grid=grid)
+    if fitted is not None:
+        output_layers, openings, sorted_rooms, plan_wall_pieces, plan_wall_bodies, structural_walls, footprint_metrics["photo_fit"] = fitted
     # Structure beyond plain walls (room floor / ceiling, wall heights, columns, beams, stairs) from the classified points; never fatal.
     structure = analyse_plan_structure(
         point_source or _find_point_source(project, ortho.stats), frame, level, metric_units_per_metre,
         [polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep],
         list(plan_wall_bodies) if plan_wall_bodies else list(structural_walls), output_layers, openings, cancel,
     )
+    # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
+    # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
+    # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.
+    shell_walls_report = None
+    shelled = _plane_shell_walls(project, level, frame, metric_units_per_metre, units_per_metre, output_layers, openings, sorted_rooms,
+                                 plan_wall_pieces, plan_wall_bodies, structural_walls, structure, plan_depth)
+    if shelled is not None:
+        output_layers, openings, sorted_rooms, plan_wall_pieces, plan_wall_bodies, structural_walls, footprint_metrics["plane_shell"], shell_walls_report = shelled
     if structure is not None:
         footprint_metrics["structure"] = structure.add_dxf_entities(output_layers)
     styles, colors, linetypes, hatches = _layer_presentation(indoor_layers)
@@ -1616,13 +1693,202 @@ def _generate_indoor_clean_plan(
             instances_path=project / "products" / "classified" / "instances.json", source_extra={"scale_source": plan_scale_info.scale_source, "scale": {**plan_scale_info.as_dict(), "detector_units_per_metre": units_per_metre}, **({"openings_3d": openings_3d_info} if openings_3d_info else {})},
             instance_points=instance_points, tight_settings=plan_settings.indoor_tight_footprint, depth=plan_depth, class_points=row_points,
         )
+        shell_points = structure.points if structure is not None else None  # apply_plan_structure releases them
         apply_plan_structure(plan_model, structure)  # wall heights, room floor / ceiling, columns, beams, stairs (never fatal)
+        # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and
+        # thickness; writes the plan_model `plane_shell` block.  Disabled -> nothing changes; never fatal.
+        _plane_shell_plan(project, plan_model, shell_points, frame, plan_depth, shell_walls_report)
+        shell_points = None
         save_plan_model(plan_model, cache_dir)
         _store_pass1_snapshot(cache_dir, openings_3d_info, result.settings_fingerprint)
     except Exception:
         _LOGGER.warning("plan_model.json sidecar could not be written; DXF unaffected; IFC export will be stale", exc_info=True)
     report_progress(progress, 1.0, "Indoor clean DXF plan generation complete")
     return result
+
+
+def _plane_shell_plan(project: Path, plan_model: Any, points: Any, frame: Frame, depth: Any, walls: dict[str, Any] | None = None) -> None:
+    """Room-level plane shell, height part, on the finished plan model (samcloud.bim.plane_shell); no-op when disabled, never fatal."""
+    from samcloud.bim.plane_shell import load_plane_shell_settings
+
+    settings = load_plane_shell_settings()
+    if not settings.enabled:
+        return
+    try:
+        from samcloud.bim.plane_shell import shell_for_project
+
+        summary = shell_for_project(project, plan_model, points, frame, settings=settings, depth=depth, walls=walls)
+        if summary is not None:
+            plan_model.source["plane_shell"] = summary
+    except Exception:  # noqa: BLE001 - the plan keeps its measured heights / walls
+        _LOGGER.warning("plane shell failed; plan kept without it", exc_info=True)
+        plan_model.plane_shell = None
+
+
+def _plane_shell_walls(
+    project: Path, level: Level, frame: Frame, metric_units_per_metre: float, detector_units_per_metre: float,
+    output_layers: dict[str, list[dict[str, Any]]], openings: list[Opening], rooms: list[Polygon], wall_pieces: list[dict[str, Any]] | None,
+    wall_bodies: list[Polygon], structural_walls: list[Polygon], structure: Any, depth: Any,
+) -> tuple[Any, ...] | None:
+    """Plane-shell wall moves on the shared plan inputs (samcloud.bim.plane_shell) or None when disabled; never fatal."""
+    from samcloud.bim.plane_shell import load_plane_shell_settings
+
+    settings = load_plane_shell_settings()
+    if not settings.enabled or not settings.walls_enabled:
+        return None
+    try:
+        from samcloud.bim.photo_fit import PlanInputs, default_plan_check
+        from samcloud.bim.plane_shell import depth_free_share, project_lines, shell_wall_moves
+
+        def in_metres(item: PlanInputs) -> PlanInputs:
+            return replace(
+                item, layers=_layers_in_metres(item.layers, detector_units_per_metre, metric_units_per_metre),
+                openings=_openings_in_metres(list(item.openings), detector_units_per_metre, metric_units_per_metre),
+                wall_pieces=_pieces_in_metres(item.wall_pieces, detector_units_per_metre, metric_units_per_metre),
+            )
+
+        inputs = PlanInputs(
+            output_layers, list(openings), list(rooms), wall_pieces, list(wall_bodies), [] if wall_bodies else list(structural_walls),
+            metric_units_per_metre, float(level.floor_z), None if level.ceiling_z is None else float(level.ceiling_z),
+            float(detector_units_per_metre) / max(float(metric_units_per_metre), 1e-12),
+        )
+        try:
+            lines = project_lines(project, frame, metric_units_per_metre, float(level.floor_z), settings)
+        except Exception:  # noqa: BLE001 - optional evidence
+            _LOGGER.warning("plane shell: lines3d unusable, walls from points only", exc_info=True)
+            lines = None
+        points = structure.points if structure is not None else None
+        moved, report = shell_wall_moves(
+            inputs, points, lines, settings, free_share=depth_free_share(depth, metric_units_per_metre),
+            plan_check=default_plan_check(project, level, frame, convert=in_metres),
+        )
+    except Exception:  # noqa: BLE001 - the plan keeps its walls
+        _LOGGER.warning("plane shell (walls) failed; plan kept unchanged", exc_info=True)
+        return None
+    applied = sum(1 for entry in report.values() if entry.get("status") == "applied")
+    summary = {"walls_applied": applied if moved is not inputs else 0, "walls": len(report)}
+    if moved is inputs:
+        for entry in report.values():  # nothing reached the shared plan
+            if entry.get("status") == "applied":
+                entry["status"] = "not_applied"
+        return output_layers, openings, rooms, wall_pieces, wall_bodies, structural_walls, summary, report
+    new_rooms = list(moved.rooms)
+    for entity in moved.layers.get("A-ANNO", []):  # room labels carry the area: recompute it from the moved room
+        title = entity.get("_room_name")
+        if title is None or entity.get("point") is None:
+            continue
+        point = Point(entity["point"][:2])
+        for before, after in zip(rooms, new_rooms, strict=True):
+            if before.contains(point) and entity.get("text") == room_label_text(title, float(before.area) / max(metric_units_per_metre, 1e-9) ** 2):
+                entity["text"] = room_label_text(title, float(after.area) / max(metric_units_per_metre, 1e-9) ** 2)
+                break
+    walls = list(moved.extra_polygons or []) if not wall_bodies else structural_walls
+    return moved.layers, list(moved.openings), new_rooms, moved.wall_pieces, list(moved.wall_bodies), walls, summary, report
+
+
+def _snap_plan_to_lines3d(
+    project: Path, level: Level, frame: Frame, metric_units_per_metre: float, output_layers: dict[str, list[dict[str, Any]]],
+    openings: list[Opening], rooms: list[Polygon], wall_pieces: list[dict[str, Any]] | None, wall_bodies: list[Polygon], structural_walls: list[Polygon],
+) -> tuple[Any, ...] | None:
+    """Snapped plan inputs (samcloud.cad_snap) or None when the snap is disabled; never fatal (failures keep the plan)."""
+    from samcloud.cad_snap.config import load_cad_snap_settings
+
+    settings = load_cad_snap_settings()
+    if not settings.enabled:
+        return None
+    try:
+        from samcloud.cad_snap.indoor import snap_indoor_plan
+
+        outcome = snap_indoor_plan(
+            project, frame=frame, units_per_metre=metric_units_per_metre, floor_z=level.floor_z, ceiling_z=level.ceiling_z,
+            layers=output_layers, openings=list(openings), rooms=list(rooms), wall_pieces=wall_pieces, wall_bodies=list(wall_bodies),
+            extra_polygons=[] if wall_bodies else list(structural_walls), settings=settings, report_dir=clean_plan_cache_dir(project, level),
+        )
+    except Exception:  # noqa: BLE001 - the unsnapped plan stays complete
+        _LOGGER.warning("cad_snap failed; plan kept unsnapped", exc_info=True)
+        return None
+    if outcome is None:
+        return None
+    summary = {name: {"snapped": value["snapped"], "elements": value["elements"]} for name, value in outcome.report.get("summary", {}).items()}
+    if not outcome.applied:
+        return output_layers, openings, rooms, wall_pieces, wall_bodies, structural_walls, {"status": outcome.report.get("status"), "applied": False, **summary}
+    for entity in outcome.layers.get("A-ANNO", []):  # room labels carry the area: recompute it from the snapped room
+        title = entity.get("_room_name")
+        if title is None or entity.get("point") is None:
+            continue
+        point = Point(entity["point"][:2])
+        for before, after in zip(rooms, outcome.rooms, strict=True):
+            if before.contains(point) and entity.get("text") == room_label_text(title, float(before.area) / max(metric_units_per_metre, 1e-9) ** 2):
+                entity["text"] = room_label_text(title, float(after.area) / max(metric_units_per_metre, 1e-9) ** 2)
+                break
+    walls = outcome.extra_polygons if not wall_bodies else structural_walls
+    return outcome.layers, outcome.openings, outcome.rooms, outcome.wall_pieces, outcome.wall_bodies, walls, {"status": outcome.report.get("status"), "applied": True, **summary}
+
+
+def _photo_fit_plan(
+    project: Path, level: Level, frame: Frame, metric_units_per_metre: float, detector_units_per_metre: float,
+    output_layers: dict[str, list[dict[str, Any]]], openings: list[Opening], rooms: list[Polygon], wall_pieces: list[dict[str, Any]] | None,
+    wall_bodies: list[Polygon], structural_walls: list[Polygon], window_mask: np.ndarray | None = None, grid: RasterGrid | None = None,
+) -> tuple[Any, ...] | None:
+    """Photo-fitted plan inputs (samcloud.bim.photo_fit) or None when the photo-fit is disabled; never fatal (failures keep the plan).
+
+    ``window_mask`` (window-class cells of the top-view class raster on ``grid``) is the window evidence of the coverage
+    guard: a fit that lowers the share of those cells covered by the window openings is not applied.
+    """
+    from samcloud.bim.photo_fit import load_photo_fit_settings
+
+    settings = load_photo_fit_settings()
+    if not settings.enabled:
+        return None
+    try:
+        from samcloud.bim.photo_fit import PlanInputs, default_plan_check, refine_plan, window_point_coverage
+
+        opening_coverage = None
+        if window_mask is not None and grid is not None and np.shape(window_mask) == (grid.height, grid.width) and np.asarray(window_mask).any():
+            rows, cols = np.nonzero(window_mask)
+            window_cells = np.column_stack((grid.min_x + (cols + 0.5) * grid.pixel_size, grid.max_y - (rows + 0.5) * grid.pixel_size))
+            reach = 0.02 * float(detector_units_per_metre)  # 2 cm: the cells lie on the frames / glass of the opening
+
+            def opening_coverage(item: PlanInputs) -> float:
+                return window_point_coverage(item.openings, window_cells, reach)
+
+        def in_metres(item: PlanInputs) -> PlanInputs:
+            return replace(
+                item, layers=_layers_in_metres(item.layers, detector_units_per_metre, metric_units_per_metre),
+                openings=_openings_in_metres(list(item.openings), detector_units_per_metre, metric_units_per_metre),
+                wall_pieces=_pieces_in_metres(item.wall_pieces, detector_units_per_metre, metric_units_per_metre),
+            )
+
+        inputs = PlanInputs(
+            output_layers, list(openings), list(rooms), wall_pieces, list(wall_bodies), [] if wall_bodies else list(structural_walls),
+            metric_units_per_metre, float(level.floor_z), None if level.ceiling_z is None else float(level.ceiling_z),
+            float(detector_units_per_metre) / max(float(metric_units_per_metre), 1e-12),
+        )
+        overrides = refine_plan(
+            project, inputs, settings=settings, frame=frame, level_id=level.id, report_dir=Path(project) / "reports",
+            plan_check=default_plan_check(project, level, frame, convert=in_metres), opening_coverage=opening_coverage,
+        )
+    except Exception:  # noqa: BLE001 - the unfitted plan stays complete
+        _LOGGER.warning("photo_fit failed; plan kept unfitted", exc_info=True)
+        return None
+    if overrides is None:
+        return None
+    summary = {"status": overrides.status, "applied": bool(overrides.applied), "walls": len(overrides.walls), "openings": len(overrides.openings)}
+    if not overrides.applied:
+        return output_layers, openings, rooms, wall_pieces, wall_bodies, structural_walls, summary
+    new_rooms = list(overrides.rooms or rooms)
+    for entity in (overrides.layers or {}).get("A-ANNO", []):  # room labels carry the area: recompute it from the fitted room
+        title = entity.get("_room_name")
+        if title is None or entity.get("point") is None:
+            continue
+        point = Point(entity["point"][:2])
+        for before, after in zip(rooms, new_rooms, strict=True):
+            if before.contains(point) and entity.get("text") == room_label_text(title, float(before.area) / max(metric_units_per_metre, 1e-9) ** 2):
+                entity["text"] = room_label_text(title, float(after.area) / max(metric_units_per_metre, 1e-9) ** 2)
+                break
+    walls = list(overrides.extra_polygons or []) if not wall_bodies else structural_walls
+    return (overrides.layers, list(overrides.opening_objects or openings), new_rooms, overrides.wall_pieces,
+            list(overrides.wall_bodies or []), walls, summary)
 
 
 def pass1_snapshot_is_current(cache_dir: Path, fingerprint: str) -> bool:
@@ -1815,6 +2081,8 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
     # Height bins of wall-class (structural) points only: a wall face must be backed by wall points
     # over most of the storey height, a furniture front or upper cabinet is not.
     wall_bits = np.zeros((grid.height, grid.width), dtype=np.uint32)
+    # ... and of the wall class alone (no door / window / column): where the wall itself was measured (point side).
+    wall_only_bits = np.zeros((grid.height, grid.width), dtype=np.uint32)
     ceiling_count = np.zeros((grid.height, grid.width), dtype=np.uint16)
     floor_cells = np.zeros((grid.height, grid.width), dtype=bool)
     ceiling_z = np.full((grid.height, grid.width), -np.inf, dtype=np.float32)
@@ -1841,6 +2109,9 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
             if structural_range.any():
                 wall_bin = np.clip((z_all[structural_range] / max(height, 1e-9) * vertical_settings.bins).astype(np.int32), 0, vertical_settings.bins - 1)
                 np.bitwise_or.at(wall_bits, (rows_all[structural_range], cols_all[structural_range]), (np.uint32(1) << wall_bin.astype(np.uint32)))
+                wall_class = classes[structural_range] == 100
+                if wall_class.any():
+                    np.bitwise_or.at(wall_only_bits, (rows_all[structural_range][wall_class], cols_all[structural_range][wall_class]), (np.uint32(1) << wall_bin[wall_class].astype(np.uint32)))
         ceiling_points = inside_all & (classes == 101) & (z_all >= 0.95 * height) & (z_all <= 1.08 * height)
         if ceiling_points.any():
             np.add.at(ceiling_count, (rows_all[ceiling_points], cols_all[ceiling_points]), 1)
@@ -1876,7 +2147,7 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
     wall_cells = (wall_counts > 0) & ((spans >= 0.25 * height) | (bin_counts >= 3))
     points = np.vstack(measured_points) if measured_points else np.empty((0, 3), dtype=float)
     vertical = _with_ceiling_evidence(vertical_bits, height, vertical_settings, ceiling_count, ceiling_z, soffit, wall_bits)
-    return wall_cells, section, low, high, points, replace(vertical, floor_points=floor_cells)
+    return wall_cells, section, low, high, points, replace(vertical, floor_points=floor_cells, wall_only_bits=wall_only_bits)
 
 
 def _with_ceiling_evidence(bits: np.ndarray, height: float, settings: VerticalSettings, ceiling_count: np.ndarray, ceiling_z: np.ndarray, soffit: np.ndarray, wall_bits: np.ndarray | None = None) -> VerticalEvidence:

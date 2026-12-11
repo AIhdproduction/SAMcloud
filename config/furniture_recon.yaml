@@ -41,10 +41,12 @@ leg_prior_inset_m: 0.05
 # seat height of a chair whose seat is hidden (under a table) while its back is seen
 chair_seat_prior_m: 0.46
 # connected points of the item's own fine-term family up to this far outside its plan outline still belong to it
-# (a table top or wardrobe the plan outline cut short); never points inside another item's outline; 0 = off
-grow_m: 0.40
+# (a table top or wardrobe the plan outline cut short); never points inside another item's outline; 0 = off.
+# 1.0 (was 0.40) so a lowboard / shelf gets the length of its whole (completed) instance; the growth stays inside
+# the instance's own robust extent (grow_extent_margin_m) and never enters another item
+grow_m: 1.0
 # the grown area may add at most this share of the plan outline area (more = a neighbour, growth dropped)
-max_grow_ratio: 1.6
+max_grow_ratio: 2.5  # Was 1.6 (a half-drawn lowboard needs 2x)
 # grown points stay inside the robust (p2..p98) 3D extent of the item's own instance grown by this margin
 grow_extent_margin_m: 0.10
 # the grown fit replaces the plain one only if it adds at most this volume factor, or gains at least this much coverage

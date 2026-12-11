@@ -96,10 +96,33 @@ def test_indoor_tiers_and_tool_lists(tmp_path: Path) -> None:
     # elements tier: exactly the phase 1 tools; full tier: the same plus the full-control operations
     assert [s.name for s in tool_specs(domain, TIER_ELEMENTS)] == READ_TOOLS + PHASE1_EDIT_TOOLS
     assert tool_names() == READ_TOOLS + PHASE1_EDIT_TOOLS
-    assert [s.name for s in tool_specs(domain, TIER_FULL)] == READ_TOOLS + PHASE1_EDIT_TOOLS + list(FULL_OP_NAMES)
+    # accuracy metric + photo evidence of the review, then its storey-level read tools (full tier)
+    review_tools = ["element_fit", "element_photos", "room_check", "wall_continuation", "wall_behind", "photos_at",
+                    # weak point clouds: cloud quality map + photo evidence (samcloud.assistant.review_tools_photo)
+                    "cloud_quality", "photo_evidence",
+                    # round 4: object dossiers (full tier only, like every review read tool)
+                    "object_dossier", "unmodelled_clusters", "lines_near", "occluded_edge", "best_photos",
+                    # whole-scene overview + the P1e visual flow tools (review_visual_flow on by default)
+                    "scene_overview", "photo_overlay", "mismatch_hotspots", "rerender_check",
+                    # TRELLIS shape probe of one unclean furniture item (optional helper)
+                    "furniture_shape_probe"]
+    assert [s.name for s in tool_specs(domain, TIER_FULL)] == READ_TOOLS + review_tools + PHASE1_EDIT_TOOLS + list(FULL_OP_NAMES)
     assert set(FULL_OP_NAMES) == {"add_wall", "set_room_polygon", "split_room", "merge_rooms", "move_opening_to_wall",
                                   "move_ceiling_object", "delete_ceiling_object", "set_ceiling_object_height", "apply_to_kind",
-                                  "rename_rooms_bulk"}
+                                  "rename_rooms_bulk",
+                                  # review ops (samcloud.assistant.edits_review)
+                                  "set_wall_height", "extend_wall", "convert_wall_to_furniture", "resize_furniture",
+                                  "resize_ceiling_object", "merge_walls", "split_wall",
+                                  # round 2: rooms, floors / ceilings, furniture heights (edits_review_rooms)
+                                  "add_room", "set_room_heights", "set_furniture_z", "add_opening", "set_opening_kind",
+                                  # round 4: facade alignment of the object dossiers (edits_review_align)
+                                  "align_walls_to_line",
+                                  # photo evidence where the cloud is thin (edits_photo)
+                                  "fit_furniture_from_photos", "refit_wall_from_photos",
+                                  # custom elements of primitives (edits_custom)
+                                  "add_custom_element",
+                                  # clean furniture parts from measured values (edits_review_structure)
+                                  "set_furniture_structure"}
     assert set(op_schemas()) == set(OPS) and not set(OPS) & set(FULL_OPS)  # OPS / op_schemas unchanged
     assert op_spec("add_wall") is FULL_OPS["add_wall"] and op_spec("move_wall") is OPS["move_wall"] and op_spec("x") is None
 
@@ -191,7 +214,7 @@ def test_merge_rooms_needs_the_wall_removed() -> None:
     with pytest.raises(EditError) as raised:
         Proposal(plan).apply(EditOp("merge_rooms", "R001", {"rooms": ["R002"]}))
     assert raised.value.key == "assistant.edit.not_adjacent"
-    proposal = _apply(plan, ("delete_wall", "W005", {}), ("merge_rooms", "R001", {"rooms": ["R002"], "name": "Wohnraum"}))
+    proposal = _apply(plan, ("delete_wall", "W005", {}), ("merge_rooms", "R001", {"rooms": ["R002"], "name": "Wohnraum", "name_en": "Living room"}))
     merged = _room(proposal.plan, "R001")
     assert [room.id for room in proposal.plan.rooms] == ["R001"]
     assert merged.area_m2 == pytest.approx(7.7 * 4.7, abs=1e-3) and merged.name == "Wohnraum"
@@ -286,7 +309,7 @@ def test_full_ops_replay_after_a_renumbering_recompute(tmp_path: Path) -> None:
     project = make_project(tmp_path, with_cloud=False)
     path = plan_model_path(project, LEVEL_ID)
     history = History.load(project, LEVEL_ID)
-    merge = _apply(load_plan_model(path), ("delete_wall", "W005", {}), ("merge_rooms", "R001", {"rooms": ["R002"], "name": "Wohnraum"}))
+    merge = _apply(load_plan_model(path), ("delete_wall", "W005", {}), ("merge_rooms", "R001", {"rooms": ["R002"], "name": "Wohnraum", "name_en": "Living room"}))
     history.accept(merge, prompt="ein Raum", provider="openai", model="fake")
     bulk = _apply(load_plan_model(path), ("apply_to_kind", None, {"kind": "wall", "op": "set_wall_thickness",
                                                                   "params": {"thickness_m": 0.28}, "filter": {"wall_kind": "exterior"}}))

@@ -7,19 +7,22 @@ hole (no photograph saw it) stays unknown and is reported under ``unconfirmed``/
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 import scipy.ndimage as ndi
 
 from samcloud.bim.plan_model import BuildingPlan
+from samcloud.lines3d.boundaries import KIND_HEAD, KIND_JAMB, KIND_IDS
 
 from .config import Settings
 from .evidence import LineEvidence
 from .model import RefinedOpening
-from .walls import WallLine, opening_placement
+from .walls import WallLine, opening_placement, plan_frame
 
 
 class SeedLike(Protocol):
@@ -41,6 +44,486 @@ class Detection:
     rejected: list[dict[str, Any]] = field(default_factory=list)
     closed: list[dict[str, Any]] = field(default_factory=list)  # door candidates classified as no opening (the wall closes)
     duplicates: list[RefinedOpening] = field(default_factory=list)  # candidates the dedupe rejected (a framed door among them is restored by classify)
+
+
+# --------------------------------------------------------------------------
+# class-aware 3D line edges (WP5; behind ``line_edges.enabled``, default off)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LineEdge:
+    """One jamb / head 3D line projected onto a wall line (u/v in metres along/across the line)."""
+
+    kind: int
+    u0: float
+    u1: float
+    v0: float
+    v1: float
+    n_views: int
+    share: float
+    length_m: float
+
+
+def _column(values: Any, count: int, dtype: Any, fill: Any) -> np.ndarray:
+    array = np.asarray(
+        values if values is not None else np.full(count, fill), dtype=dtype
+    ).reshape(-1)
+    if array.size == count:
+        return array
+    padded = np.full(count, fill, dtype=dtype)
+    size = min(count, array.size)
+    padded[:size] = array[:size]
+    return padded
+
+
+def line_edges_for_wall(
+    arrays: dict[str, Any], line: WallLine, plan: BuildingPlan, config: Settings
+) -> list[LineEdge]:
+    """The jamb / head 3D lines of ``arrays`` that lie on ``line`` (endpoints projected into the wall plane)."""
+    section = getattr(config, "line_edges", None)
+    if section is None or not isinstance(arrays, dict):
+        return []
+    endpoints = arrays.get("endpoints")
+    if endpoints is None:
+        return []
+    endpoints = np.asarray(endpoints, dtype=np.float64)
+    if endpoints.ndim != 3 or endpoints.shape[1:] != (2, 3) or len(endpoints) == 0:
+        return []
+    count = int(len(endpoints))
+    kinds = _column(arrays.get("kind"), count, np.int64, -1)
+    shares = _column(arrays.get("kind_share"), count, np.float64, 0.0)
+    views = _column(arrays.get("n_views"), count, np.int64, 1)
+    allowed = {
+        KIND_IDS[str(name).strip()]
+        for name in (getattr(section, "kinds", None) or [])
+        if str(name).strip() in KIND_IDS
+    }
+    if not allowed:
+        return []
+    upm = float(plan.units_per_metre)
+    floor = float(plan.floor_z)
+    max_distance = float(section.max_distance_m)
+    min_length = float(section.min_length_m)
+    min_share = float(section.min_kind_share)
+    sin_tilt = math.sin(math.radians(float(section.max_tilt_deg)))
+    local = np.asarray(
+        plan_frame(plan).to_local(endpoints.reshape(-1, 3)), dtype=np.float64
+    ).reshape(-1, 2, 3)
+    origin = np.asarray(line.a, dtype=np.float64)[:2]
+    direction = np.asarray(line.d, dtype=np.float64)[:2]
+    normal = np.asarray(line.n, dtype=np.float64)[:2]
+    result: list[LineEdge] = []
+    for index in range(count):
+        kind = int(kinds[index])
+        if kind not in allowed:
+            continue
+        share = float(shares[index])
+        if not math.isfinite(share) or share < min_share:
+            continue
+        pair = local[index]
+        delta = pair[:, :2] - origin[None, :]
+        du = (delta @ direction) / upm
+        across = (delta @ normal) / upm
+        v = (pair[:, 2] - floor) / upm
+        length_m = float(np.linalg.norm(pair[1] - pair[0])) / upm
+        if not math.isfinite(length_m) or length_m < min_length:
+            continue
+        if float(np.max(np.abs(across))) > max_distance:
+            continue
+        dz = float(v[1] - v[0])
+        du_span = float(du[1] - du[0])
+        if kind == KIND_JAMB:
+            if abs(dz) < sin_tilt * length_m or abs(du_span) > sin_tilt * length_m:
+                continue
+        elif kind == KIND_HEAD:
+            if abs(dz) > sin_tilt * length_m:
+                continue
+        result.append(
+            LineEdge(
+                kind=kind,
+                u0=float(np.min(du)),
+                u1=float(np.max(du)),
+                v0=float(np.min(v)),
+                v1=float(np.max(v)),
+                n_views=int(views[index]),
+                share=share,
+                length_m=length_m,
+            )
+        )
+    return result
+
+
+def line_edges_from_arrays(
+    arrays: dict[str, Any] | None,
+    lines: list[WallLine],
+    plan: BuildingPlan,
+    config: Settings,
+) -> dict[str, list[LineEdge]]:
+    """Per wall line id the class-aware jamb / head edges found in ``arrays`` (empty without lines / kinds)."""
+    if not arrays:
+        return {}
+    result: dict[str, list[LineEdge]] = {}
+    for line in lines:
+        found = line_edges_for_wall(arrays, line, plan, config)
+        if found:
+            result[line.id] = found
+    return result
+
+
+def _weighted_median(values: list[float], weights: list[float]) -> float | None:
+    pairs = [
+        (float(value), max(float(weight), 1.0))
+        for value, weight in zip(values, weights)
+        if math.isfinite(float(value))
+    ]
+    if not pairs:
+        return None
+    pairs.sort(key=lambda pair: pair[0])
+    total = sum(weight for _value, weight in pairs)
+    running = 0.0
+    for value, weight in pairs:
+        running += weight
+        if running >= 0.5 * total:
+            return value
+    return pairs[-1][0]
+
+
+def _edge_values(candidates: list[LineEdge], axis: str) -> list[float]:
+    if axis == "jamb":
+        return [0.5 * (edge.u0 + edge.u1) for edge in candidates]
+    return [0.5 * (edge.v0 + edge.v1) for edge in candidates]
+
+
+def _accept_edge(
+    candidates: list[LineEdge],
+    estimate: float,
+    grid: float | None,
+    agree: float,
+    min_views: int,
+    axis: str,
+) -> bool:
+    if not math.isfinite(estimate):
+        return False
+    if grid is not None and math.isfinite(grid) and abs(estimate - grid) <= agree:
+        return True
+    values = _edge_values(candidates, axis)
+    near = sum(
+        max(1, edge.n_views)
+        for edge, value in zip(candidates, values)
+        if abs(value - estimate) <= max(agree, 0.05)
+    )
+    return near >= min_views
+
+
+def apply_line_edges(
+    items: list[dict[str, Any]], edges: list[LineEdge], config: Settings
+) -> list[dict[str, Any]]:
+    """Refine window/door sides, sill and head of ``items`` in place from jamb/head ``edges``.
+
+    Every candidate edge is robustly estimated by a weighted median (weight ``max(1, n_views)``); an edge is
+    accepted only when it agrees with the grid estimate or is backed by at least ``min_views`` independent
+    views, so a single-view outlier far from the grid is rejected.  Returns a short applied summary.
+    """
+    section = getattr(config, "line_edges", None)
+    if section is None or not edges:
+        return []
+    search = float(section.search_m)
+    agree = float(section.agree_m)
+    min_views = int(section.min_views)
+    min_width = 0.05
+    min_height = float(getattr(config.windows, "min_height_m", min_width))
+    applied: list[dict[str, Any]] = []
+    for item in items:
+        kind = item.get("type")
+        if kind not in ("window", "door"):
+            continue
+        u0, u1 = float(item["u0"]), float(item["u1"])
+        if not (math.isfinite(u0) and math.isfinite(u1)) or u1 <= u0:
+            continue
+        centre = 0.5 * (u0 + u1)
+        window = kind == "window"
+        if window:
+            current_head: float | None = float(item.get("v1", 0.0))
+        else:
+            head_points, head_photo = item.get("head_pts"), item.get("head_ph")
+            current_head = (
+                float(head_points)
+                if head_points is not None
+                else (float(head_photo) if head_photo is not None else None)
+            )
+        left: list[LineEdge] = []
+        right: list[LineEdge] = []
+        heads: list[LineEdge] = []
+        for edge in edges:
+            if edge.kind == KIND_JAMB:
+                u_mid = 0.5 * (edge.u0 + edge.u1)
+                if u_mid < centre and abs(u_mid - u0) <= search:
+                    left.append(edge)
+                elif u_mid > centre and abs(u_mid - u1) <= search:
+                    right.append(edge)
+            elif edge.kind == KIND_HEAD:
+                if (
+                    current_head is not None
+                    and abs(0.5 * (edge.v0 + edge.v1) - current_head) <= search
+                    and min(edge.u1, u1) - max(edge.u0, u0) > 0
+                ):
+                    heads.append(edge)
+        left_estimate = _weighted_median(
+            _edge_values(left, "jamb"), [max(1, edge.n_views) for edge in left]
+        )
+        right_estimate = _weighted_median(
+            _edge_values(right, "jamb"), [max(1, edge.n_views) for edge in right]
+        )
+        head_estimate = _weighted_median(
+            _edge_values(heads, "head"), [max(1, edge.n_views) for edge in heads]
+        )
+        left_ok = left_estimate is not None and _accept_edge(
+            left, left_estimate, u0, agree, min_views, "jamb"
+        )
+        right_ok = right_estimate is not None and _accept_edge(
+            right, right_estimate, u1, agree, min_views, "jamb"
+        )
+        head_ok = head_estimate is not None and _accept_edge(
+            heads, head_estimate, current_head, agree, min_views, "head"
+        )
+        if not (left_ok or right_ok or head_ok):
+            continue
+        new_u0 = float(left_estimate) if left_ok and left_estimate is not None else u0
+        new_u1 = (
+            float(right_estimate) if right_ok and right_estimate is not None else u1
+        )
+        if (
+            not (math.isfinite(new_u0) and math.isfinite(new_u1))
+            or new_u1 - new_u0 < min_width
+        ):
+            continue
+        accepted_jambs = (left if left_ok else []) + (right if right_ok else [])
+        if window:
+            new_v0 = float(item.get("v0", 0.0))
+            new_v1 = float(item.get("v1", 0.0))
+            if accepted_jambs:
+                new_v0 = min(edge.v0 for edge in accepted_jambs)
+                if head_estimate is None:
+                    jamb_head = _weighted_median(
+                        [edge.v1 for edge in accepted_jambs],
+                        [max(1, edge.n_views) for edge in accepted_jambs],
+                    )
+                    if jamb_head is not None:
+                        new_v1 = float(jamb_head)
+            if head_ok and head_estimate is not None:
+                new_v1 = float(head_estimate)
+            if (
+                not (math.isfinite(new_v0) and math.isfinite(new_v1))
+                or new_v1 - new_v0 < min_height
+            ):
+                continue
+            item["u0"], item["u1"], item["v0"], item["v1"] = (
+                new_u0,
+                new_u1,
+                new_v0,
+                new_v1,
+            )
+        else:
+            item["u0"], item["u1"] = new_u0, new_u1
+            if head_ok and head_estimate is not None:
+                item["head_pts"] = float(head_estimate)
+            elif accepted_jambs:
+                item["head_pts"] = _weighted_median(
+                    [edge.v1 for edge in accepted_jambs],
+                    [max(1, edge.n_views) for edge in accepted_jambs],
+                )
+        record = {
+            "left": bool(left_ok),
+            "right": bool(right_ok),
+            "head": bool(head_ok),
+            "u0": round(new_u0, 3),
+            "u1": round(new_u1, 3),
+        }
+        item["line_edges"] = record
+        applied.append({"type": kind, **record})
+    return applied
+
+
+# --------------------------------------------------------------------------
+# window / mirror plane evidence (WP5; behind ``window_mirror_evidence.enabled``, default off)
+# --------------------------------------------------------------------------
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_photo_evidence(project_root: Path | str, config: Settings) -> dict[str, Any]:
+    """Window / mirror plane products of a project (empty lists when the files are missing or unreadable)."""
+    root = Path(project_root)
+    windows: list[dict[str, Any]] = []
+    window_evidence = root / "reports" / "window_evidence.json"
+    if window_evidence.is_file():
+        for plane in _read_json(window_evidence).get("planes", []) or []:
+            if not isinstance(plane, dict):
+                continue
+            polygon = plane.get("polygon")
+            if polygon:
+                windows.append({"polygon": polygon, "area_m2": plane.get("area_m2")})
+    else:
+        window_report = root / "reports" / "window_filter.json"
+        if window_report.is_file():
+            for plane in _read_json(window_report).get("window_planes", []) or []:
+                if not isinstance(plane, dict):
+                    continue
+                polygon = plane.get("polygon")
+                if polygon:
+                    windows.append(
+                        {"polygon": polygon, "area_m2": plane.get("opening_area")}
+                    )
+    mirrors: list[dict[str, Any]] = []
+    mirror_evidence = root / "reports" / "mirror_evidence.json"
+    if mirror_evidence.is_file():
+        for plane in _read_json(mirror_evidence).get("planes", []) or []:
+            if not isinstance(plane, dict):
+                continue
+            for polygon in plane.get("frame_polygons") or []:
+                mirrors.append({"polygon": polygon, "area_m2": plane.get("area_m2")})
+    else:
+        for candidate in (
+            root / "products" / "dense" / "surface_fusion.json",
+            root / "processing_cache" / "dense" / "surface_fusion.json",
+        ):
+            if not candidate.is_file():
+                continue
+            for mirror in _read_json(candidate).get("mirrors", []) or []:
+                if not isinstance(mirror, dict):
+                    continue
+                for polygon in mirror.get("frame_polygons") or []:
+                    mirrors.append({"polygon": polygon, "area_m2": mirror.get("area")})
+            break
+    return {"windows": windows, "mirrors": mirrors}
+
+
+def _polygon_uv(
+    polygon: Any, line: WallLine, plan: BuildingPlan
+) -> tuple[np.ndarray, np.ndarray] | None:
+    points = np.asarray(polygon, dtype=np.float64).reshape(-1, 3)
+    if len(points) < 3 or not np.isfinite(points).all():
+        return None
+    local = np.asarray(plan_frame(plan).to_local(points), dtype=np.float64)
+    upm = float(plan.units_per_metre)
+    delta = local[:, :2] - np.asarray(line.a, dtype=np.float64)[None, :2]
+    u = (delta @ np.asarray(line.d, dtype=np.float64)[:2]) / upm
+    v = (local[:, 2] - float(plan.floor_z)) / upm
+    return u, v
+
+
+def _bbox(u: np.ndarray, v: np.ndarray) -> tuple[float, float, float, float]:
+    return float(np.min(u)), float(np.max(u)), float(np.min(v)), float(np.max(v))
+
+
+def _overlap_ratio(
+    bbox: tuple[float, float, float, float], rect: tuple[float, float, float, float]
+) -> float:
+    u0, u1, v0, v1 = bbox
+    r0, r1, s0, s1 = rect
+    area = (r1 - r0) * (s1 - s0)
+    if area <= 0:
+        return 0.0
+    overlap = max(0.0, min(u1, r1) - max(u0, r0)) * max(0.0, min(v1, s1) - max(v0, s0))
+    return overlap / area
+
+
+def _bbox_area(u: np.ndarray, v: np.ndarray) -> float:
+    return float((np.max(u) - np.min(u)) * (np.max(v) - np.min(v)))
+
+
+def apply_photo_evidence(
+    evidence: dict[str, LineEvidence],
+    product: dict[str, Any] | None,
+    plan: BuildingPlan,
+    config: Settings,
+    rejected: list[dict[str, Any]],
+) -> None:
+    """Snap windows to detected window planes and veto photo-only windows that a mirror plane explains."""
+    section = getattr(config, "window_mirror_evidence", None)
+    if section is None or not bool(getattr(section, "enabled", False)) or not product:
+        return
+    min_area = float(section.min_area_m2)
+    min_overlap = float(section.min_overlap)
+    max_shift = float(section.max_shift_m)
+    reject_photo_mirror = bool(section.reject_photo_only_mirror)
+    min_height = float(getattr(config.windows, "min_height_m", 0.05))
+    entries = list(product.get("windows") or [])
+    mirror_entries = list(product.get("mirrors") or [])
+    for ev in evidence.values():
+        line = ev.line
+        window_boxes: list[tuple[float, float, float, float]] = []
+        for entry in entries:
+            projected = _polygon_uv(entry.get("polygon"), line, plan)
+            if projected is None:
+                continue
+            u, v = projected
+            area = entry.get("area_m2")
+            if area is None or not math.isfinite(float(area)):
+                area = _bbox_area(u, v)
+            if float(area) < min_area:
+                continue
+            window_boxes.append(_bbox(u, v))
+        mirror_boxes: list[tuple[float, float, float, float]] = []
+        for entry in mirror_entries:
+            projected = _polygon_uv(entry.get("polygon"), line, plan)
+            if projected is None:
+                continue
+            u, v = projected
+            area = entry.get("area_m2")
+            if area is None or not math.isfinite(float(area)):
+                area = _bbox_area(u, v)
+            if float(area) < min_area:
+                continue
+            mirror_boxes.append(_bbox(u, v))
+        kept: list[dict[str, Any]] = []
+        for item in ev.items:
+            if item.get("type") != "window":
+                kept.append(item)
+                continue
+            rect = (
+                float(item["u0"]),
+                float(item["u1"]),
+                float(item["v0"]),
+                float(item["v1"]),
+            )
+            for box in window_boxes:
+                if _overlap_ratio(box, rect) < min_overlap:
+                    continue
+                item["photo_evidence"] = "window-plane"
+                if (
+                    abs(box[0] - rect[0]) <= max_shift
+                    and abs(box[1] - rect[1]) <= max_shift
+                    and abs(box[2] - rect[2]) <= max_shift
+                    and abs(box[3] - rect[3]) <= max_shift
+                    and box[1] > box[0]
+                    and box[3] - box[2] >= min_height
+                ):
+                    item["u0"], item["u1"], item["v0"], item["v1"] = box
+                    rect = box
+                break
+            veto = any(_overlap_ratio(box, rect) >= min_overlap for box in mirror_boxes)
+            if veto and item.get("src") == "photo" and reject_photo_mirror:
+                rejected.append(
+                    {
+                        "what": "window",
+                        "u": [
+                            round(float(item["u0"]), 2),
+                            round(float(item["u1"]), 2),
+                        ],
+                        "reason": "mirror plane: no window opening",
+                    }
+                )
+                continue
+            kept.append(item)
+        ev.items = kept
 
 
 def runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -485,6 +968,69 @@ def _line_of_point(evidence: dict[str, LineEvidence], point: list[float], plan: 
     return best
 
 
+def crossing_bodies(line_id: str, evidence: dict[str, LineEvidence], units_per_metre: float, end_reach_m: float = 0.15, end_zone_m: float = 0.6) -> list[tuple[float, float]]:
+    """(u0, u1) in metres along ``line_id`` where the body of a crossing wall line stands at an end of it (``junction_gaps``).
+
+    A line counts when it runs at more than 60 degrees to this line, its centreline (continued by half this line's
+    thickness plus ``end_reach_m`` beyond its ends: a wall that stops at this line's face) meets this line's centreline,
+    and less than ``end_zone_m`` (no door fits there) of this line is left beyond that wall body: the corner where this
+    line ends.  Crossings in the middle of the line are left alone (a wall line drawn too long must not cut a doorway).
+    The interval is that wall's thickness measured along this line.
+    """
+    upm = max(float(units_per_metre), 1e-9)
+    line = evidence[line_id].line
+    a1, d1 = np.asarray(line.a, float), np.asarray(line.d, float)
+    bodies: list[tuple[float, float]] = []
+    for other_id, other_ev in evidence.items():
+        if other_id == line_id:
+            continue
+        other = other_ev.line
+        a2, d2 = np.asarray(other.a, float), np.asarray(other.d, float)
+        cross = float(d1[0] * d2[1] - d1[1] * d2[0])
+        if abs(cross) < math.sin(math.radians(60.0)):
+            continue
+        rel = a2 - a1
+        s = float(rel[0] * d2[1] - rel[1] * d2[0]) / cross  # along this line (plan units)
+        t = float(rel[0] * d1[1] - rel[1] * d1[0]) / cross  # along the other line
+        reach = float(line.thickness) / 2.0 + end_reach_m * upm
+        if not (-reach <= t <= float(other.length) + reach):
+            continue
+        u = s / upm
+        if not (-0.3 <= u <= float(line.length_m) + 0.3):
+            continue
+        half = float(other.thickness) / 2.0 / abs(cross) / upm
+        if u - half > end_zone_m and u + half < float(line.length_m) - end_zone_m:
+            continue
+        bodies.append((u - half, u + half))
+    return sorted(bodies)
+
+
+def junction_split_gaps(gaps: list[tuple[int, int]], bodies: list[tuple[float, float]], cell: float, touch_cells: int = 2) -> list[tuple[int, int, bool, bool]]:
+    """Split floor gaps (inclusive cell runs) at crossing wall bodies: (c0, c1 inclusive, start bounded, end bounded).
+
+    The columns inside a crossing wall are no doorway (a gap running through a wall body measured the other wall's
+    absence on this line, not a door); a gap end that meets such a body is bounded by that wall's face, not by the
+    unobserved end of the line.
+    """
+    result: list[tuple[int, int, bool, bool]] = []
+    for g0, g1 in gaps:
+        pieces = [(g0, g1, False, False)]
+        for u0, u1 in bodies:
+            b0, b1 = int(math.floor(u0 / cell)), int(math.ceil(u1 / cell)) - 1
+            split: list[tuple[int, int, bool, bool]] = []
+            for c0, c1, left, right in pieces:
+                if b1 < c0 - touch_cells or b0 > c1 + touch_cells:
+                    split.append((c0, c1, left, right))
+                    continue
+                if b0 > c0:
+                    split.append((c0, min(c1, b0 - 1), left, True))
+                if b1 < c1:
+                    split.append((max(c0, b1 + 1), c1, True, right))
+            pieces = [piece for piece in split if piece[1] >= piece[0]]
+        result.extend(pieces)
+    return result
+
+
 def detect_doors(evidence: dict[str, LineEvidence], seeds: list[SeedLike], plan: BuildingPlan, config: Settings, rejected: list[dict[str, Any]]) -> list[Any]:
     """Doors from plan seeds snapped to point-cloud floor gaps plus unseeded gaps with door/see-through evidence.
 
@@ -523,9 +1069,13 @@ def detect_doors(evidence: dict[str, LineEvidence], seeds: list[SeedLike], plan:
         gap_ev["lintel"] = round(lintel_fill(ev, c0, c1, config), 3)
         ev.items.append({"type": "door", "u0": u0, "u1": u1, "head_pts": head_points, "head_ph": head_photo, "ev": gap_ev, "wsrc": width_source, "seed": seed.id, "plan_w": plan_width, "plan_kind": seed.kind})
         used.append((line_id, c0, c1))
+    junction = bool(getattr(cfg, "junction_gaps", False))
     for line_id, ev in evidence.items():
-        for gap in gap_runs(ev, config):
-            c0, c1 = gap[0], gap[1] + 1
+        gaps = [(g0, g1, False, False) for g0, g1 in gap_runs(ev, config)]
+        if junction:
+            gaps = junction_split_gaps([(g0, g1) for g0, g1, _, _ in gaps], crossing_bodies(line_id, evidence, plan.units_per_metre, end_zone_m=float(cfg.min_width_m)), cell)
+        for g0, g1, start_bounded, end_bounded in gaps:
+            c0, c1 = g0, g1 + 1
             width = (c1 - c0) * cell
             if any(l == line_id and min(c1, e1) - max(c0, e0) > 0 for l, e0, e1 in used):
                 continue
@@ -536,7 +1086,7 @@ def detect_doors(evidence: dict[str, LineEvidence], seeds: list[SeedLike], plan:
                 if width >= cfg.min_width_m:
                     rejected.append({"line": line_id, "what": "floor gap", "u": span, "reason": f"width {width:.2f} m outside {cfg.min_width_m}-{cfg.max_width_m} (likely unobserved/occluded wall)"})
                 continue
-            if c0 <= cfg.end_margin_cells or c1 >= ev.nu - cfg.end_margin_cells:
+            if (c0 <= cfg.end_margin_cells and not start_bounded) or (c1 >= ev.nu - cfg.end_margin_cells and not end_bounded):
                 rejected.append({"line": line_id, "what": "floor gap", "u": span, "reason": "touches wall end (sliver / unobserved end)"})
                 continue
             gap_ev = evaluate_gap(ev, c0, c1, config)
@@ -680,6 +1230,10 @@ def _window_record(item: dict[str, Any], line: WallLine, plan: BuildingPlan, con
     else:
         evidence = f"B window-prob {item['mw']:.2f}, obs {item['obsf']:.2f}, n {item['n']:.1f}, occ {item['occ']:.2f}; points {'yes' if item['src'] == 'photo+points' else 'sparse'}"
         confidence = round(min(0.99, item["mw"] * min(1, item["n"] / 4) * ((1 - cfg.confidence_points_bonus) + cfg.confidence_points_bonus * (item["src"] == "photo+points"))), 3)
+    if item.get("line_edges"):
+        evidence += "; line-edge refined"
+    if item.get("photo_evidence"):
+        evidence += f"; {item['photo_evidence']}"
     return RefinedOpening(
         id="", kind=kind, center=centre, width_m=round(width, 3), axis_angle=round(angle, 4), wall_thickness_m=round(thickness, 3), host_wall_id=host,
         sill_m=round(sill, 3), head_m=round(head, 3), height_source=item["src"], mullion_count=len(mullions),
@@ -712,6 +1266,10 @@ def _door_record(item: dict[str, Any], line: WallLine, plan: BuildingPlan, confi
     confidence = round(min(0.99, cfg.confidence_base + (cfg.confidence_door_fraction if gap["dfrac"] >= cfg.door_fraction_min else 0) + (cfg.confidence_photo_door if gap["evb"] >= cfg.door_prob_min else 0) + (cfg.confidence_snapped if item["wsrc"] == "snapped" else 0) + (cfg.confidence_measured_head if source != "default" else 0)), 3)
     if glazed:
         evidence += f"; window-class {item.get('pw_in', 0):.2f} inside gap -> glazed door"
+    if item.get("line_edges"):
+        evidence += "; line-edge refined"
+    if item.get("photo_evidence"):
+        evidence += f"; {item['photo_evidence']}"
     return RefinedOpening(
         id="", kind=kind, center=centre, width_m=round(width, 3), axis_angle=round(angle, 4), wall_thickness_m=round(thickness, 3), host_wall_id=host,
         sill_m=0.0, head_m=head, height_source=source, mullion_count=0, mullion_u=[], glazed=glazed, evidence=evidence, confidence=confidence, line=line.id,
@@ -806,12 +1364,31 @@ def build_detection(evidence: dict[str, LineEvidence], orphan_seeds: list[Any], 
     return Detection(kept, curtains, rejected, duplicates=duplicates)
 
 
-def detect_openings(evidence: dict[str, LineEvidence], seeds: list[SeedLike], plan: BuildingPlan, config: Settings) -> Detection:
-    """Run all photograph + point rules on the line evidence and return the refined openings."""
+def detect_openings(
+    evidence: dict[str, LineEvidence],
+    seeds: list[SeedLike],
+    plan: BuildingPlan,
+    config: Settings,
+    *,
+    line_edges: dict[str, list[LineEdge]] | None = None,
+    photo_evidence: dict[str, Any] | None = None,
+) -> Detection:
+    """Run all photograph + point rules on the line evidence and return the refined openings.
+
+    ``line_edges`` and ``photo_evidence`` are the optional WP5 refinements (both default None: the result is
+    byte-identical to the previous behaviour).  They are loaded by the pipeline only when their switch is on.
+    """
     rejected: list[dict[str, Any]] = []
     for ev in evidence.values():
         ev.items, ev.curtains, ev.bands = [], [], []
         detect_windows(ev, config, rejected)
     orphans = detect_doors(evidence, seeds, plan, config, rejected)
+    if line_edges:
+        for line_id, edges in line_edges.items():
+            ev = evidence.get(line_id)
+            if ev is not None:
+                apply_line_edges(ev.items, edges, config)
+    if photo_evidence:
+        apply_photo_evidence(evidence, photo_evidence, plan, config, rejected)
     classify_glazing_and_split(evidence, config, rejected, plan)
     return build_detection(evidence, orphans, plan, config, rejected)

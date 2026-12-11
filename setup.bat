@@ -70,5 +70,22 @@ echo SAM3 weights are access-gated and are not downloaded automatically.
 echo Request access at https://huggingface.co/facebook/sam3, download sam3.pt,
 echo and place it in models\sam3.pt before running classification.
 echo.
+echo Optional component: TRELLIS (indoor furniture helper of the AI review).
+echo   Needs WSL2 and an NVIDIA GPU, about 40 GB on the data drive, and a Hugging Face account
+echo   for the gated DINOv3 image encoder. SAMcloud works fully without it.
+choice /c YN /n /m "Install the TRELLIS helper now? [Y/N] "
+if errorlevel 2 goto after_trellis
+venv\Scripts\python.exe tools\trellis\setup_trellis.py
+if %errorlevel% equ 2 echo WSL2 is missing: see the message above, restart and run setup.bat again.
+if %errorlevel% equ 3 echo DINOv3 access is missing: see the message above.
+:after_trellis
+
+echo.
+choice /c YN /n /t 15 /d N /m "Install local AI (Strata)? [Y/N] "
+if not "%errorlevel%"=="1" goto after_strata
+echo Strata is a local AI server. Get the official release from the Strata project page and install it
+echo to D:\Strata (or %%LOCALAPPDATA%%\Strata^). Start it on a free local port, then choose the provider
+echo "Other" in the SAMcloud settings and enter its local URL.
+:after_strata
 echo Setup complete. Run start.bat to open SAMcloud.
 pause

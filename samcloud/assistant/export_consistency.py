@@ -1,0 +1,589 @@
+"""DXF = IFC = plan model: the exports of one plan agree element by element within tolerance.
+
+Two levels:
+
+* :func:`model_consistency` (in memory, no files, every turn of the score guard): the plan model against the IFC scene
+  the exporter builds from it (:func:`samcloud.bim.scene_builder.build_scene`, the source of the IFC file and of the
+  DXF furniture outlines): the same walls (axis ends, thickness), openings (host, position along the wall, width),
+  rooms (area, centre), furniture and custom elements (centre, oriented size, angle, bottom / top), the same counts and
+  one storey per level.  The guard takes back an edit that creates a NEW deviation (a deviation that exists before the
+  review is reported, not blamed on an edit).
+* :func:`files_consistency` (after the re-export, ``samcloud/dxf/ai_review.refresh_exports``): the DXF file
+  (``ezdxf``: furniture outlines with their element id in XDATA, door / window symbols) and the IFC file
+  (``ifcopenshell``: products by ``Tag``, storeys, furniture size properties) against the plan model and each other.
+
+Tolerances: ``review_dxf_ifc_tol_m`` (0.02 m) for positions / sizes, ``review_dxf_ifc_tol_deg`` (0.5 deg) for angles.
+Result: ``{"ok", "checked", "mismatches": [{"element", "kind", "what", "a", "b", "delta", "source"}], "counts"}``.
+Read only; never raises (an unreadable export is reported as a mismatch of kind ``file``).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+LOGGER = logging.getLogger(__name__)
+
+TOL_M = 0.02
+TOL_DEG = 0.5
+MAX_MISMATCHES = 60
+
+
+def _rect(ring: Any) -> dict[str, Any] | None:
+    """Centre, oriented size [long, short] and angle (deg, 0..180) of a footprint ring (minimum rotated rectangle)."""
+    from shapely.geometry import Polygon
+
+    try:
+        polygon = Polygon([(float(p[0]), float(p[1])) for p in ring]).buffer(0)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if polygon.is_empty or polygon.area <= 0:
+        return None
+    corners = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords)[:4]
+    edges = [corners[(i + 1) % 4] - corners[i] for i in range(2)]
+    lengths = [float(np.linalg.norm(edge)) for edge in edges]
+    long_edge = edges[int(np.argmax(lengths))]
+    angle = math.degrees(math.atan2(long_edge[1], long_edge[0])) % 180.0
+    centre = polygon.centroid
+    return {"centre": [float(centre.x), float(centre.y)], "size": [max(lengths), min(lengths)], "angle": angle,
+            "area": float(polygon.area)}
+
+
+def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
+    """The comparable elements of a plan model (plan metres, heights above the floor)."""
+    upm = float(getattr(plan, "units_per_metre", 1.0) or 1.0)
+    floor = float(getattr(plan, "floor_z", 0.0) or 0.0)
+    rows: dict[str, dict[str, Any]] = {}
+    for wall in getattr(plan, "walls", None) or []:
+        a, b = (np.asarray(wall.centreline[0], float)[:2] / upm, np.asarray(wall.centreline[-1], float)[:2] / upm)
+        rows[str(wall.id)] = {"kind": "wall", "a": a.tolist(), "b": b.tolist(), "thickness": float(wall.thickness_m)}
+    walls = {str(wall.id): wall for wall in getattr(plan, "walls", None) or []}
+    for opening in getattr(plan, "openings", None) or []:
+        host = walls.get(str(getattr(opening, "host_wall_id", "") or ""))
+        station = None
+        if host is not None:
+            p0 = np.asarray(host.centreline[0], float)[:2] / upm
+            p1 = np.asarray(host.centreline[-1], float)[:2] / upm
+            axis = (p1 - p0) / (np.linalg.norm(p1 - p0) or 1.0)
+            station = float((np.asarray(opening.center, float)[:2] / upm - p0) @ axis)
+        rows[str(opening.id)] = {"kind": "opening", "host": str(getattr(opening, "host_wall_id", "") or ""),
+                                 "station": station, "width": float(opening.width_m)}
+    for room in getattr(plan, "rooms", None) or []:
+        outline = (room.polygon or {}).get("exterior") if isinstance(getattr(room, "polygon", None), dict) else None
+        rect = _rect([[x / upm, y / upm] for x, y in outline]) if outline else None
+        if rect is not None:
+            rows[str(room.id)] = {"kind": "room", "centre": rect["centre"], "area": rect["area"]}
+    for item in getattr(plan, "furniture", None) or []:
+        rect = _rect([[x / upm, y / upm] for x, y in item.footprint or []])
+        if rect is None:
+            continue
+        bottom = None if item.z_min is None else (float(item.z_min) - floor) / upm
+        top = None if item.z_max is None else (float(item.z_max) - floor) / upm
+        rows[str(item.id)] = {"kind": "custom" if "custom" in (item.fit or {}) else "furniture", **rect,
+                              "bottom": bottom, "top": top}
+    return rows
+
+
+def scene_rows(scene: Any, plan: Any) -> dict[str, dict[str, Any]]:
+    """The same rows from the IFC scene of the exporter (elements by ``tag`` = plan id)."""
+    elevation = float(getattr(plan, "floor_z", 0.0) or 0.0) / float(getattr(plan, "units_per_metre", 1.0) or 1.0)
+    rows: dict[str, dict[str, Any]] = {}
+    walls_by_uid: dict[str, Any] = {}
+    for element in scene.elements.values():
+        kind = element.kind.value
+        params = element.params
+        tag = str(element.tag or element.id)
+        if kind == "wall":
+            walls_by_uid[str(element.id)] = element
+            rows[tag] = {"kind": "wall", "a": [float(v) for v in params.start], "b": [float(v) for v in params.end],
+                         "thickness": float(params.thickness)}
+    for element in scene.elements.values():
+        kind = element.kind.value
+        params = element.params
+        tag = str(element.tag or element.id)
+        if kind == "opening":
+            host = walls_by_uid.get(str(params.host_wall_id))
+            rows[tag] = {"kind": "opening", "host": str(host.tag) if host is not None else "",
+                         "station": float(params.position_along_axis), "width": float(params.width)}
+        elif kind == "space":
+            rect = _rect(params.outline)
+            if rect is not None:
+                rows[tag] = {"kind": "room", "centre": rect["centre"], "area": rect["area"]}
+        elif kind == "furniture":
+            extra = getattr(params, "model_extra", None) or {}
+            rect = _rect(extra.get("footprint") or getattr(params, "footprint", None) or [])
+            if rect is None:
+                continue
+            bottom, top = extra.get("z_bottom"), extra.get("z_top")
+            rows[tag] = {"kind": "furniture", **rect,
+                         "bottom": None if bottom is None else float(bottom) - elevation,
+                         "top": None if top is None else float(top) - elevation}
+    return rows
+
+
+def _angle_delta(a: float, b: float) -> float:
+    delta = abs(float(a) - float(b)) % 180.0
+    return min(delta, 180.0 - delta)
+
+
+def compare_rows(a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], *, tol_m: float = TOL_M,
+                 tol_deg: float = TOL_DEG, source: str = "plan/ifc") -> list[dict[str, Any]]:
+    """Element-wise differences beyond tolerance (missing on either side, positions, sizes, angles, heights)."""
+    found: list[dict[str, Any]] = []
+
+    def add(element: str, kind: str, what: str, left: Any, right: Any, delta: float | None = None) -> None:
+        found.append({"element": element, "kind": kind, "what": what, "a": left, "b": right,
+                      "delta": None if delta is None else round(float(delta), 4), "source": source})
+
+    for element in sorted(set(a) | set(b)):
+        left, right = a.get(element), b.get(element)
+        if left is None or right is None:
+            row = left or right
+            add(element, str(row.get("kind")), "missing in " + (source.split("/")[0] if left is None else
+                                                                source.split("/")[-1]), left is not None,
+                right is not None)
+            continue
+        kind = str(left.get("kind"))
+        if kind == "wall":
+            for key in ("a", "b"):
+                distance = float(np.linalg.norm(np.asarray(left[key]) - np.asarray(right[key])))
+                if distance > tol_m:
+                    add(element, kind, f"axis end {key}", left[key], right[key], distance)
+            if abs(left["thickness"] - right["thickness"]) > tol_m:
+                add(element, kind, "thickness", left["thickness"], right["thickness"],
+                    left["thickness"] - right["thickness"])
+        elif kind == "opening":
+            if left.get("host") and right.get("host") and left["host"] != right["host"]:
+                add(element, kind, "host wall", left["host"], right["host"])
+            if left.get("station") is not None and right.get("station") is not None and abs(
+                    left["station"] - right["station"]) > tol_m:
+                add(element, kind, "position along the wall", left["station"], right["station"],
+                    left["station"] - right["station"])
+            if abs(left["width"] - right["width"]) > tol_m:
+                add(element, kind, "width", left["width"], right["width"], left["width"] - right["width"])
+        elif kind == "room":
+            distance = float(np.linalg.norm(np.asarray(left["centre"]) - np.asarray(right["centre"])))
+            if distance > tol_m:
+                add(element, kind, "centre", left["centre"], right["centre"], distance)
+            if abs(left["area"] - right["area"]) > tol_m * max(1.0, math.sqrt(left["area"])) * 4:
+                add(element, kind, "area", left["area"], right["area"], left["area"] - right["area"])
+        else:
+            distance = float(np.linalg.norm(np.asarray(left["centre"]) - np.asarray(right["centre"])))
+            if distance > tol_m:
+                add(element, kind, "position", left["centre"], right["centre"], distance)
+            for index, name in ((0, "length"), (1, "width")):
+                if abs(left["size"][index] - right["size"][index]) > tol_m:
+                    add(element, kind, name, left["size"][index], right["size"][index],
+                        left["size"][index] - right["size"][index])
+            if min(left["size"]) > 0 and left["size"][0] - left["size"][1] > tol_m and _angle_delta(
+                    left["angle"], right["angle"]) > tol_deg:
+                add(element, kind, "angle", left["angle"], right["angle"], _angle_delta(left["angle"], right["angle"]))
+            for key in ("bottom", "top"):
+                if left.get(key) is not None and right.get(key) is not None and abs(left[key] - right[key]) > tol_m:
+                    add(element, kind, key, left[key], right[key], left[key] - right[key])
+    return found
+
+
+def _settings_tol(settings: Any) -> tuple[float, float]:
+    try:
+        tol_m = float(getattr(settings, "review_dxf_ifc_tol_m", TOL_M) or TOL_M)
+        tol_deg = float(getattr(settings, "review_dxf_ifc_tol_deg", TOL_DEG) or TOL_DEG)
+    except (TypeError, ValueError):
+        return TOL_M, TOL_DEG
+    return tol_m, tol_deg
+
+
+def _result(mismatches: list[dict[str, Any]], checked: int, counts: dict[str, Any]) -> dict[str, Any]:
+    return {"ok": not mismatches, "checked": checked, "mismatches": mismatches[:MAX_MISMATCHES],
+            "mismatch_count": len(mismatches), "counts": counts}
+
+
+def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> dict[str, Any]:
+    """Plan model against the exporter's IFC scene (in memory)."""
+    tol_m, tol_deg = _settings_tol(settings)
+    try:
+        if scene is None:
+            from samcloud.bim.scene_builder import build_scene
+
+            scene = build_scene(plan)
+    except Exception as error:  # noqa: BLE001 - the exporter failed: that is a deviation of its own
+        return _result([{"element": "-", "kind": "file", "what": f"IFC scene not built ({type(error).__name__})",
+                         "a": None, "b": None, "delta": None, "source": "plan/ifc"}], 0, {})
+    left, right = plan_rows(plan), scene_rows(scene, plan)
+    mismatches = compare_rows(left, right, tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
+    storeys = len(getattr(scene, "storeys", {}) or {})
+    if storeys != 1:
+        mismatches.append({"element": "-", "kind": "storey", "what": f"{storeys} storeys in the IFC scene of one level",
+                           "a": 1, "b": storeys, "delta": None, "source": "plan/ifc"})
+    counts = {"plan": _count(left), "ifc": _count(right), "storeys": storeys}
+    return _result(mismatches, len(left), counts)
+
+
+def _count(rows: dict[str, dict[str, Any]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for row in rows.values():
+        out[str(row.get("kind"))] = out.get(str(row.get("kind")), 0) + 1
+    return out
+
+
+def mismatch_keys(result: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(str(row.get("element")), str(row.get("what"))) for row in result.get("mismatches") or []}
+
+
+# ------------------------------------------------------------------------------------------------------ files
+def ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], int]:
+    """(rows by Tag, storeys) of an IFC file: furniture size from its property set, the other kinds by presence."""
+    import ifcopenshell
+    import ifcopenshell.util.element as element_util
+    import ifcopenshell.util.placement as placement_util
+
+    model = ifcopenshell.open(str(path))
+    rows: dict[str, dict[str, Any]] = {}
+    for space in model.by_type("IfcSpace"):  # a space has no Tag: matched by its name
+        rows[f"room:{space.LongName or space.Name}"] = {"kind": "room"}
+    for product in model.by_type("IfcProduct"):
+        tag = str(getattr(product, "Tag", "") or "") if hasattr(product, "Tag") else ""
+        if not tag:
+            continue
+        name = product.is_a()
+        if name in ("IfcWall", "IfcWallStandardCase"):
+            rows[tag] = {"kind": "wall"}
+        elif name in ("IfcDoor", "IfcWindow"):
+            rows[tag] = {"kind": "opening"}
+        elif name == "IfcSpace":
+            rows[tag] = {"kind": "room"}
+        elif name in ("IfcFurniture", "IfcBuildingElementProxy", "IfcFurnishingElement", "IfcSanitaryTerminal",
+                      "IfcElectricAppliance", "IfcLightFixture", "IfcAudioVisualAppliance", "IfcSpaceHeater"):
+            props: dict[str, Any] = {}
+            for values in (element_util.get_psets(product) or {}).values():
+                props.update(values)
+            try:
+                origin = placement_util.get_local_placement(product.ObjectPlacement)[:3, 3]
+            except Exception:  # noqa: BLE001 - no placement
+                origin = None
+            rows[tag] = {"kind": "furniture", "length": props.get("Length"), "width": props.get("Width"),
+                         "height": props.get("Height"), "origin": None if origin is None else origin.tolist()}
+    return rows, len(model.by_type("IfcBuildingStorey"))
+
+
+def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any = None, *,
+                      dxf_path: Path | None = None, ifc_path: Path | None = None) -> dict[str, Any]:
+    """The exported DXF and IFC files against the plan model and each other (after the re-export)."""
+    tol_m, _tol_deg = _settings_tol(settings)
+    project = Path(project)
+    mismatches: list[dict[str, Any]] = []
+    expected = plan_rows(plan)
+    counts: dict[str, Any] = {"plan": _count(expected)}
+    if ifc_path is None:
+        candidates = sorted((project / "products" / "bim" / str(scope)).glob("*.ifc"))
+        ifc_path = candidates[0] if candidates else None
+    ifc: dict[str, dict[str, Any]] = {}
+    if ifc_path is None or not Path(ifc_path).is_file():
+        mismatches.append({"element": "-", "kind": "file", "what": "no IFC file", "a": None, "b": None, "delta": None,
+                           "source": "ifc"})
+    else:
+        try:
+            ifc, storeys = ifc_rows(Path(ifc_path))
+            try:  # the IFC Tag is the scene id of the exporter: back to the plan ids
+                from samcloud.bim.scene_builder import build_scene
+
+                tags = {str(element.id): str(element.tag or element.id) for element in build_scene(plan).elements.values()}
+                ifc = {tags.get(key, key): row for key, row in ifc.items()}
+            except Exception as error:  # noqa: BLE001 - compared by the raw tags
+                LOGGER.info("export consistency: scene ids unavailable (%s)", type(error).__name__)
+            counts["ifc"] = _count(ifc)
+            counts["storeys"] = storeys
+            if storeys != 1:
+                mismatches.append({"element": "-", "kind": "storey", "what": f"{storeys} storeys in the IFC of one "
+                                   "level", "a": 1, "b": storeys, "delta": None, "source": "plan/ifc"})
+        except Exception as error:  # noqa: BLE001 - an unreadable IFC is a deviation
+            mismatches.append({"element": "-", "kind": "file", "what": f"IFC unreadable ({type(error).__name__})",
+                               "a": None, "b": None, "delta": None, "source": "ifc"})
+    names = {str(room.id): f"room:{room.name}" for room in getattr(plan, "rooms", None) or []}
+    for element, row in expected.items():
+        kind = "furniture" if row["kind"] in ("furniture", "custom") else row["kind"]
+        if kind == "room":
+            if ifc and names.get(element) not in ifc:
+                mismatches.append({"element": element, "kind": "room", "what": "missing in ifc", "a": True,
+                                   "b": False, "delta": None, "source": "plan/ifc"})
+            continue
+        if ifc and element not in ifc and kind in ("wall", "opening", "furniture"):
+            mismatches.append({"element": element, "kind": row["kind"], "what": "missing in ifc", "a": True, "b": False,
+                               "delta": None, "source": "plan/ifc"})
+        found = ifc.get(element)
+        if found and kind == "furniture" and found.get("height") is not None and row.get("top") is not None:
+            height = float(row["top"]) - float(row.get("bottom") or 0.0)
+            if abs(float(found["height"]) - height) > tol_m:
+                mismatches.append({"element": element, "kind": row["kind"], "what": "height", "a": height,
+                                   "b": float(found["height"]), "delta": round(height - float(found["height"]), 4),
+                                   "source": "plan/ifc"})
+    for element, row in ifc.items():
+        if element not in expected and row["kind"] in ("wall", "opening", "furniture"):
+            mismatches.append({"element": element, "kind": row["kind"], "what": "missing in plan", "a": False,
+                               "b": True, "delta": None, "source": "plan/ifc"})
+    if dxf_path is not None and Path(dxf_path).is_file():
+        try:
+            from samcloud.assistant.quality.indoor_layout import read_dxf_objects
+
+            dxf = read_dxf_objects(Path(dxf_path))
+            drawn = {shape["id"]: shape for shape in dxf["shapes"] if shape.get("id")}
+            counts["dxf_furniture"] = len(drawn)
+            for element, row in expected.items():
+                if row["kind"] not in ("furniture", "custom"):
+                    continue
+                shape = drawn.get(element)
+                if shape is None:
+                    mismatches.append({"element": element, "kind": row["kind"], "what": "missing in dxf", "a": True,
+                                       "b": False, "delta": None, "source": "plan/dxf"})
+                    continue
+                geometry = shape["geometry"]
+                ring = list(geometry.exterior.coords) if geometry.geom_type == "Polygon" else list(geometry.coords)
+                rect = _rect(ring)
+                if rect is not None:
+                    found = compare_rows({element: row}, {element: {**row, **rect}}, tol_m=tol_m, source="plan/dxf")
+                    mismatches.extend(item for item in found if item["what"] in ("position", "length", "width",
+                                                                                  "angle"))
+            for element in drawn:
+                if element not in expected:
+                    mismatches.append({"element": element, "kind": "furniture", "what": "missing in plan", "a": False,
+                                       "b": True, "delta": None, "source": "plan/dxf"})
+            if ifc:
+                for element, row in ifc.items():
+                    if row["kind"] == "furniture" and element not in drawn and element in expected:
+                        mismatches.append({"element": element, "kind": "furniture", "what": "in ifc, not in dxf",
+                                           "a": True, "b": False, "delta": None, "source": "dxf/ifc"})
+        except Exception as error:  # noqa: BLE001 - an unreadable DXF is a deviation
+            mismatches.append({"element": "-", "kind": "file", "what": f"DXF unreadable ({type(error).__name__})",
+                               "a": None, "b": None, "delta": None, "source": "dxf"})
+    return _result(mismatches, len(expected), counts)
+
+
+# ------------------------------------------------------------------------------------------------------ outdoor
+# IFC classes whose products the outdoor DXF draws as an extruded outline (custom elements / furniture): compared in
+# position, size, angle, bottom and top; every other tagged product is compared by presence.
+OUTDOOR_GEOMETRY_CLASSES = ("IfcBuildingElementProxy", "IfcFurniture", "IfcFurnishingElement")
+# products drawn without element tags (the TIN of the terrain)
+OUTDOOR_UNTAGGED_PREFIXES = ("terrain-",)
+OUTDOOR_SPATIAL = ("IfcSite", "IfcBuildingStorey", "IfcSpace", "IfcOpeningElement")
+
+
+def _hull_rect(points_xy: Any) -> dict[str, Any] | None:
+    """:func:`_rect` of the convex hull of a point set (the same rectangle for an outline and for a body's vertices)."""
+    from shapely.geometry import MultiPoint
+
+    points = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    if len(points) < 3:
+        return None
+    hull = MultiPoint([tuple(point) for point in points]).convex_hull
+    if hull.geom_type != "Polygon":
+        return None
+    return _rect(list(hull.exterior.coords)[:-1])
+
+
+def outdoor_dxf_rows(path: Path) -> dict[str, dict[str, Any]]:
+    """{element id: {"ifc_class", "guid", "members", "points" (xy of its tagged outlines), "bottom", "top"}} of the
+    entities with XDATA ``SAMCLOUD`` in an outdoor DXF (LWPOLYLINE: elevation = bottom, thickness = height)."""
+    import ezdxf
+
+    rows: dict[str, dict[str, Any]] = {}
+    for entity in ezdxf.readfile(str(path)).modelspace():
+        if not entity.has_xdata("SAMCLOUD"):
+            continue
+        values = [str(tag.value) for tag in entity.get_xdata("SAMCLOUD")]
+        if not values or not values[0]:
+            continue
+        row = rows.setdefault(values[0], {"ifc_class": values[1] if len(values) > 1 else "",
+                                          "guid": values[2] if len(values) > 2 else "", "members": set(),
+                                          "points": [], "bottom": None, "top": None})
+        if len(values) > 3 and values[3]:
+            row["members"].update(values[3].split())
+        if entity.dxftype() == "LWPOLYLINE" and entity.closed:
+            elevation = float(entity.dxf.elevation if not hasattr(entity.dxf.elevation, "z") else entity.dxf.elevation.z)
+            thickness = float(entity.dxf.thickness or 0.0)
+            row["points"].extend([float(x), float(y)] for x, y in entity.get_points("xy"))
+            row["bottom"] = elevation if row["bottom"] is None else min(row["bottom"], elevation)
+            if thickness > 0:
+                top = elevation + thickness
+                row["top"] = top if row["top"] is None else max(row["top"], top)
+    return rows
+
+
+def outdoor_ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], set[str], Any]:
+    """({Tag: {"ifc_class", "guid", "product"}}, the GlobalIds of all products, the opened model) of an outdoor IFC."""
+    import ifcopenshell
+
+    model = ifcopenshell.open(str(path))
+    rows: dict[str, dict[str, Any]] = {}
+    guids: set[str] = set()
+    for product in model.by_type("IfcProduct"):
+        guids.add(str(product.GlobalId))
+        tag = str(getattr(product, "Tag", "") or "") if hasattr(product, "Tag") else ""
+        if not tag or any(product.is_a(name) for name in OUTDOOR_SPATIAL):
+            continue
+        rows[tag] = {"ifc_class": product.is_a(), "guid": str(product.GlobalId), "product": product}
+    return rows, guids, model
+
+
+def _covered(tag: str, dxf: dict[str, dict[str, Any]], members: set[str]) -> bool:
+    """An IFC product is in the DXF by its id, as a member of a drawn element, or as a derived part of a drawn element
+    (``building-1-roof-face-2`` / ``building-1-wall`` -> ``building-1``, ``curb-4-gutter`` -> ``curb-4``)."""
+    if tag in dxf or tag in members:
+        return True
+    if "/" in tag and tag.split("/", 1)[0] in dxf:  # <stair id>/flight/<n>, <stair id>/landing/<n> are parts of the stair
+        return True
+    parts = tag.split("-")
+    for cut in range(len(parts) - 1, 0, -1):
+        parent = "-".join(parts[:cut])
+        if parent in dxf and not parent.startswith("assistant"):
+            return True
+    return False
+
+
+def outdoor_files_consistency(dxf_path: Path | str, ifc_path: Path | str, settings: Any = None) -> dict[str, Any]:
+    """The outdoor DXF against the outdoor IFC element by element (2 cm / 0.5 deg): every tagged IFC product is in
+    the DXF and every tagged DXF element in the IFC; custom elements / furniture (:data:`OUTDOOR_GEOMETRY_CLASSES`)
+    agree in position, size, angle, bottom and top.  Never raises (an unreadable file is a mismatch of kind ``file``)."""
+    tol_m, tol_deg = _settings_tol(settings)
+    mismatches: list[dict[str, Any]] = []
+
+    def add(element: str, kind: str, what: str, a: Any, b: Any, delta: Any = None) -> None:
+        mismatches.append({"element": element, "kind": kind, "what": what, "a": a, "b": b,
+                           "delta": None if delta is None else round(float(delta), 4), "source": "dxf/ifc"})
+
+    try:
+        dxf = outdoor_dxf_rows(Path(dxf_path))
+    except Exception as error:  # noqa: BLE001 - an unreadable DXF is a deviation
+        return _result([{"element": "-", "kind": "file", "what": f"DXF unreadable ({type(error).__name__})",
+                         "a": None, "b": None, "delta": None, "source": "dxf"}], 0, {})
+    try:
+        ifc, guids, model = outdoor_ifc_rows(Path(ifc_path))
+    except Exception as error:  # noqa: BLE001 - an unreadable IFC is a deviation
+        return _result([{"element": "-", "kind": "file", "what": f"IFC unreadable ({type(error).__name__})",
+                         "a": None, "b": None, "delta": None, "source": "ifc"}], 0, {})
+    members: set[str] = set()
+    for row in dxf.values():
+        members |= row["members"]
+    checked = 0
+    geometry = 0
+    for tag, row in sorted(ifc.items()):
+        if tag.startswith(OUTDOOR_UNTAGGED_PREFIXES):
+            continue
+        checked += 1
+        if not _covered(tag, dxf, members):
+            add(tag, row["ifc_class"], "missing in dxf", True, False)
+            continue
+        if row["ifc_class"] not in OUTDOOR_GEOMETRY_CLASSES or tag not in dxf:
+            continue
+        geometry += 1
+        mismatches.extend(_outdoor_geometry(tag, row, dxf[tag], model, tol_m, tol_deg))
+    for element, row in sorted(dxf.items()):
+        if element in ifc or row.get("guid") in guids:
+            continue
+        checked += 1
+        add(element, row.get("ifc_class") or "-", "missing in ifc", True, False)
+    counts = {"dxf_elements": len(dxf), "ifc_products": len(ifc), "geometry_compared": geometry}
+    return _result(mismatches, checked, counts)
+
+
+def _outdoor_geometry(tag: str, ifc_row: dict[str, Any], dxf_row: dict[str, Any], model: Any, tol_m: float,
+                      tol_deg: float) -> list[dict[str, Any]]:
+    """Position / size / angle / bottom / top of one custom element: IFC body (world mesh -> LV95) vs DXF outlines."""
+    from samcloud.drone.qa_cad import _ifc_to_lv95, _world_mesh
+
+    kind = ifc_row["ifc_class"]
+    mesh = _world_mesh(ifc_row["product"], subtract_openings=False)
+    if mesh is None:
+        return [{"element": tag, "kind": kind, "what": "no IFC body", "a": None, "b": None, "delta": None,
+                 "source": "dxf/ifc"}]
+    vertices = _ifc_to_lv95(model, mesh[0])
+    ifc_rect = _hull_rect(vertices[:, :2])
+    dxf_rect = _hull_rect(dxf_row["points"])
+    if ifc_rect is None or dxf_rect is None:
+        return [{"element": tag, "kind": kind, "what": "no comparable outline", "a": ifc_rect is not None,
+                 "b": dxf_rect is not None, "delta": None, "source": "dxf/ifc"}]
+    left = {"kind": "custom", **dxf_rect, "bottom": dxf_row.get("bottom"), "top": dxf_row.get("top")}
+    right = {"kind": "custom", **ifc_rect, "bottom": float(vertices[:, 2].min()), "top": float(vertices[:, 2].max())}
+    return compare_rows({tag: left}, {tag: right}, tol_m=tol_m, tol_deg=tol_deg, source="dxf/ifc")
+
+
+class _IdentityFrame:
+    """A local frame whose LV95 coordinates are the scene coordinates (the in-memory check needs no georeference)."""
+
+    @staticmethod
+    def to_lv95(points: Any) -> np.ndarray:
+        return np.asarray(points, dtype=float)
+
+
+def outdoor_model_consistency(scene: Any, settings: Any = None) -> dict[str, Any]:
+    """In memory (every turn of the score guard outdoors): the elements of an edited site scene (= the IFC
+    products) against what the outdoor DXF builders draw for them.  Custom elements / furniture: the outline of the DXF
+    builder (:mod:`samcloud.outdoor_model.custom`) against the element's bodies (position, size, angle, bottom, top);
+    an element of a kind no DXF builder draws is ``missing in dxf``."""
+    tol_m, tol_deg = _settings_tol(settings)
+    drawn_kinds = {"tree", "shrub", "vegetation_area", "pavement", "terrain", "building", "wall", "window", "door",
+                   "opening", "beam", "column", "site_wall", "fence", "curb", "manhole", "marking", "furniture", "stair"}
+    mismatches: list[dict[str, Any]] = []
+    try:
+        from samcloud.outdoor_model import custom
+
+        elements = list(getattr(scene, "elements", {}).values())
+        built = custom.to_dxf_entities(elements, _IdentityFrame())
+    except Exception as error:  # noqa: BLE001 - the builder failed: a deviation of its own
+        return _result([{"element": "-", "kind": "file", "what": f"DXF entities not built ({type(error).__name__})",
+                         "a": None, "b": None, "delta": None, "source": "scene/dxf"}], 0, {})
+    drawn: dict[str, dict[str, Any]] = {}
+    for layer, entities in built.items():
+        if layer.endswith(custom.TEXT_SUFFIX):
+            continue
+        for entity in entities:
+            row = drawn.setdefault(str(entity.get("_element_id")), {"points": [], "bottom": None, "top": None})
+            row["points"].extend(point[:2] for point in entity["points"])
+            bottom, top = float(entity["elevation"]), float(entity["elevation"]) + float(entity.get("thickness") or 0)
+            row["bottom"] = bottom if row["bottom"] is None else min(row["bottom"], bottom)
+            row["top"] = top if row["top"] is None else max(row["top"], top)
+    checked = 0
+    counts: dict[str, int] = {}
+    for element in elements:
+        kind = str(getattr(getattr(element, "kind", ""), "value", getattr(element, "kind", "")))
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind not in drawn_kinds:
+            checked += 1
+            mismatches.append({"element": str(element.id), "kind": kind, "what": "missing in dxf (no DXF builder)",
+                               "a": True, "b": False, "delta": None, "source": "scene/dxf"})
+            continue
+        if kind != "furniture":
+            continue
+        checked += 1
+        row = drawn.get(str(element.id))
+        if row is None:
+            mismatches.append({"element": str(element.id), "kind": kind, "what": "missing in dxf", "a": True,
+                               "b": False, "delta": None, "source": "scene/dxf"})
+            continue
+        ring, bottom, top = custom.outline(element)
+        parts = [part.get("footprint") or [] for part in (custom._extra(element).get("parts") or [])
+                 if isinstance(part, dict)]
+        body = [point[:2] for points in [ring.tolist() if ring is not None else [], *parts] for point in points]
+        scene_rect, dxf_rect = _hull_rect(body), _hull_rect(row["points"])
+        if scene_rect is None or dxf_rect is None:
+            continue
+        mismatches.extend(compare_rows({str(element.id): {"kind": "custom", **dxf_rect, "bottom": row["bottom"],
+                                                           "top": row["top"]}},
+                                       {str(element.id): {"kind": "custom", **scene_rect, "bottom": bottom,
+                                                          "top": top}},
+                                       tol_m=tol_m, tol_deg=tol_deg, source="dxf/ifc"))
+    return _result(mismatches, checked, counts)
+
+
+# Known exporter-side causes (outside samcloud/assistant, not changed here; reported in the handover):
+EXPORTER_NOTES = {
+    "opening width": "samcloud/bim/scene_builder.py:2368 _standard_door snaps door widths to standard sizes",
+    "opening position": "samcloud/bim/scene_builder.py:2391-2397 _clear_join_cut / _clip_at_junctions trim openings",
+}
+
+__all__ = ["EXPORTER_NOTES", "OUTDOOR_GEOMETRY_CLASSES", "compare_rows", "files_consistency", "ifc_rows",
+           "mismatch_keys", "model_consistency", "outdoor_dxf_rows", "outdoor_files_consistency", "outdoor_ifc_rows",
+           "outdoor_model_consistency", "plan_rows", "scene_rows"]

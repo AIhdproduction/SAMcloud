@@ -163,7 +163,8 @@ def test_shrub_and_vegetation_footprint_use_their_base_height(tmp_path: Path) ->
     file = _export(scene, tmp_path / "vegetation.ifc")
 
     shrub_mesh = file.by_type("IfcTriangulatedFaceSet")[0]
-    assert {point[2] for point in shrub_mesh.Coordinates.CoordList} == {42.0, 44.0}
+    zs = {point[2] for point in shrub_mesh.Coordinates.CoordList}  # dome-shaped body from the base to the top
+    assert min(zs) == 42.0 and max(zs) == 44.0 and len(zs) > 2
     vegetation = next(
         product
         for product in file.by_type("IfcGeographicElement")

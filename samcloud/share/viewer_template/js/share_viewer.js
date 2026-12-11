@@ -435,6 +435,220 @@
     let cloud = null;
     let markersVisible = true;
     const markerObjects = [];
+    const ifcButton = byId("ifc-button");
+    const ifcPanel = byId("ifc-panel");
+    let toggleIfcOverlay = null;
+
+    function installIfcOverlay() {
+      if (!ifcButton || !ifcPanel) return;
+      const ifcScene = new THREE.Scene();
+      ifcScene.add(new THREE.HemisphereLight(0xffffff, 0x50606e, 0.85));
+      const sunlight = new THREE.DirectionalLight(0xffffff, 0.55);
+      sunlight.position.set(0.45, -0.7, 1.0);
+      ifcScene.add(sunlight);
+      const state = { config: null, model: null, visible: false, loading: false, opacity: 0.6, hidden: new Set(), loader: null };
+      const text = key => String((state.config && state.config.texts && state.config.texts[key]) || key);
+      const setStatus = value => { statusBox.textContent = value; };
+      const applyVisibility = () => {
+        if (!state.model) return;
+        for (const [category, objects] of state.model.byCategory) {
+          for (const object of objects) object.visible = !state.hidden.has(category);
+        }
+        state.model.group.visible = state.visible;
+      };
+      const applyOpacity = () => {
+        if (!state.model) return;
+        const transparent = state.opacity < 0.99;
+        for (const material of state.model.materials.values()) {
+          material.opacity = state.opacity;
+          material.transparent = transparent;
+          material.depthWrite = !transparent;
+          material.needsUpdate = true;
+        }
+      };
+      const disposeModel = () => {
+        if (!state.model) return;
+        ifcScene.remove(state.model.group);
+        state.model.group.traverse(object => {
+          if (object.geometry) object.geometry.dispose();
+        });
+        for (const material of state.model.materials.values()) material.dispose();
+        state.model = null;
+      };
+      const renderPanel = () => {
+        ifcPanel.replaceChildren();
+        if (!state.model) return;
+        const config = state.config;
+        const model = state.model.payload;
+        const title = document.createElement("strong");
+        title.textContent = text("classes");
+        ifcPanel.append(title);
+        if ((config.models || []).length > 1) {
+          const label = document.createElement("label");
+          label.className = "share-ifc-model";
+          label.append(document.createTextNode(text("model") + " "));
+          const select = document.createElement("select");
+          select.dataset.ifcModel = "1";
+          for (const item of config.models) {
+            const option = document.createElement("option");
+            option.value = item.key;
+            option.textContent = item.label || item.key;
+            option.selected = item.key === model.key;
+            select.append(option);
+          }
+          label.append(select);
+          ifcPanel.append(label);
+        }
+        const opacity = document.createElement("label");
+        opacity.className = "share-ifc-opacity";
+        opacity.append(document.createTextNode(text("opacity") + " "));
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0.1";
+        slider.max = "1";
+        slider.step = "0.05";
+        slider.value = String(state.opacity);
+        slider.dataset.ifcOpacity = "1";
+        opacity.append(slider);
+        ifcPanel.append(opacity);
+        const actions = document.createElement("div");
+        actions.className = "share-ifc-actions";
+        for (const [label, visible] of [[text("all"), true], [text("none"), false]]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.dataset.ifcAll = String(visible);
+          actions.append(button);
+        }
+        ifcPanel.append(actions);
+        for (const item of model.categories || []) {
+          const row = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.dataset.ifcCategory = item.key;
+          input.checked = !state.hidden.has(item.key);
+          const swatch = document.createElement("i");
+          swatch.style.background = item.color || "#adb5bd";
+          const name = document.createElement("span");
+          name.textContent = item.label || item.key;
+          const count = document.createElement("small");
+          count.textContent = Number(item.count || 0).toLocaleString(config.number_locale || "de-CH");
+          row.append(input, swatch, name, count);
+          ifcPanel.append(row);
+        }
+        if (model.frame === "identity") {
+          const note = document.createElement("p");
+          note.className = "share-ifc-note";
+          note.textContent = text("unaligned");
+          ifcPanel.append(note);
+        }
+      };
+      const buildModel = (payload, gltf) => {
+        const group = new THREE.Group();
+        const matrix = Array.isArray(payload.matrix) && payload.matrix.length === 16 ? payload.matrix : null;
+        if (!matrix) throw new Error("Invalid IFC overlay matrix");
+        group.matrixAutoUpdate = false;
+        group.matrix.set(...matrix);
+        group.add(gltf.scene);
+        const colors = Object.fromEntries((payload.categories || []).map(item => [item.key, item.color]));
+        const byCategory = new Map();
+        const materials = new Map();
+        const materialFor = category => {
+          if (!materials.has(category)) {
+            materials.set(category, new THREE.MeshLambertMaterial({ color: colors[category] || "#adb5bd", side: THREE.DoubleSide,
+              polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
+          }
+          return materials.get(category);
+        };
+        gltf.scene.traverse(mesh => {
+          if (!mesh.isMesh) return;
+          let node = mesh;
+          let category = null;
+          while (node && !category) {
+            category = (payload.by_node || {})[node.name] || (node.userData && node.userData.category) || null;
+            node = node.parent;
+          }
+          category = category || "other";
+          if (mesh.material && mesh.material.dispose) mesh.material.dispose();
+          mesh.material = materialFor(category);
+          const meshes = byCategory.get(category) || [];
+          meshes.push(mesh);
+          byCategory.set(category, meshes);
+        });
+        group.updateMatrixWorld(true);
+        ifcScene.add(group);
+        state.model = { group, payload, byCategory, materials };
+        state.hidden = new Set((payload.categories || []).filter(item => item.visible === false).map(item => item.key));
+        applyOpacity();
+        applyVisibility();
+        renderPanel();
+      };
+      const loadModel = async key => {
+        if (state.loading) return;
+        state.loading = true;
+        const oldStatus = statusBox.textContent;
+        setStatus(text("loading"));
+        try {
+          if (!state.config) state.config = await getJson("data/ifc_overlay.json");
+          const payload = (state.config.models || []).find(item => item.key === key) || state.config.models[0];
+          if (!payload) throw new Error("No IFC model is available");
+          if (!state.loader) {
+            const module = await import("../lib/three/loaders/GLTFLoader.js");
+            state.loader = new module.GLTFLoader();
+          }
+          const gltf = await new Promise((resolve, reject) => state.loader.load(absolute(payload.glb_url), resolve, undefined, reject));
+          disposeModel();
+          buildModel(payload, gltf);
+          setStatus(oldStatus);
+        } catch (error) {
+          setStatus(text("failed").replace("{error}", error && error.message ? error.message : String(error)));
+          state.visible = false;
+          ifcButton.classList.remove("is-selected");
+          ifcPanel.classList.remove("is-open");
+        } finally {
+          state.loading = false;
+        }
+      };
+      toggleIfcOverlay = async () => {
+        state.visible = !state.visible;
+        ifcButton.classList.toggle("is-selected", state.visible);
+        ifcPanel.classList.toggle("is-open", state.visible);
+        if (state.visible && !state.model) await loadModel(null);
+        applyVisibility();
+      };
+      ifcPanel.addEventListener("change", event => {
+        const target = event.target;
+        if (target.dataset.ifcCategory !== undefined) {
+          if (target.checked) state.hidden.delete(target.dataset.ifcCategory);
+          else state.hidden.add(target.dataset.ifcCategory);
+          applyVisibility();
+        } else if (target.dataset.ifcModel !== undefined) {
+          loadModel(target.value);
+        }
+      });
+      ifcPanel.addEventListener("input", event => {
+        if (event.target.dataset.ifcOpacity === undefined) return;
+        state.opacity = Number(event.target.value);
+        applyOpacity();
+      });
+      ifcPanel.addEventListener("click", event => {
+        const all = event.target.dataset && event.target.dataset.ifcAll;
+        if (all === undefined || !state.model) return;
+        state.hidden.clear();
+        if (all !== "true") for (const item of state.model.payload.categories || []) state.hidden.add(item.key);
+        applyVisibility();
+        renderPanel();
+      });
+      viewer.addEventListener("render.pass.scene", () => {
+        if (!state.visible || !state.model) return;
+        const renderer = viewer.renderer;
+        const autoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        renderer.render(ifcScene, viewer.scene.getActiveCamera());
+        renderer.autoClear = autoClear;
+      });
+    }
+    installIfcOverlay();
 
     let touched = false;  // after the first user touch no automatic fit may overwrite the view
     /* The camera must start ABOVE the data looking down at 45 degrees: set that orientation, then fit. The first
@@ -579,6 +793,7 @@
         cloud.material.activeAttributeName = action === "rgb" ? "rgba" : "classification";
         select(["rgb", "classification"], action);
       }
+      if (action === "ifc" && toggleIfcOverlay) toggleIfcOverlay();
       if (action === "legend") legendBox.classList.toggle("is-open");
       if (action === "reset") { touched = false; fit(true); touched = true; }
       if (action === "markers" && !event.target.disabled) {

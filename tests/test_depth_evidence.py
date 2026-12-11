@@ -375,3 +375,12 @@ def test_pipeline_hook_runs_before_cache_cleanup_and_is_guarded() -> None:
     guarded = source[source.rindex("try:", 0, hook):hook]
     after = source[hook:cleanup]
     assert "try:" in guarded and "except Exception" in after  # a failure only logs a warning
+
+
+def test_cache_cleanup_also_removes_sam_mirror_rasters() -> None:
+    from pathlib import Path
+
+    source = (Path(core.__file__).resolve().parents[2] / "engine" / "pipeline.py").read_text(encoding="utf-8")
+    cleanup = source.index("remove_generated(generated, dense_dir.parent)")
+    loop = source[source.rindex("for generated in", 0, cleanup):cleanup]
+    assert 'dense_dir / "sam_mirror"' in loop and 'dense_dir / "depth_prior"' in loop

@@ -26,3 +26,20 @@ def test_gable_building_has_ifc_envelope_openings_and_dxf(tmp_path):
 def test_failed_building_is_qa_only():
     elements, qa=build_building_elements([_model("failed")],{}, {})
     assert not elements and qa[0].category=="building"
+
+
+def test_dxf_outline_of_a_concave_building_follows_its_ground_boundary():
+    from shapely.geometry import Polygon
+
+    from samcloud.buildings.extrude import extrude_lod1
+
+    footprint = Polygon([(0, 0), (14, 0), (14, 6), (6, 6), (6, 12), (0, 12)])  # L: not star-shaped around its centroid
+    vertices, faces, roles = extrude_lod1(footprint, 5.0, 0.0)
+    model = BuildingModel(3, "1.2", vertices, faces, roles, "ok")
+    elements, _qa = build_building_elements([model], {}, {})
+    frame = LocalFrame((2600000, 1200000, 500))
+    ring = np.asarray(to_dxf_entities(elements, frame)["S-BLDG"][0]["points"], float)
+    outline = Polygon(ring[:, :2] - (2600000, 1200000))
+    assert outline.is_valid
+    assert abs(outline.area - footprint.area) < 1e-6
+    assert outline.symmetric_difference(footprint).area < 1e-6

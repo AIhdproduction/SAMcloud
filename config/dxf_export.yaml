@@ -25,6 +25,9 @@ levels:
   floor_point_tolerance: 0.05
   min_floor_to_ceiling: 2.0
   max_floor_to_ceiling: 6.0
+  # Reject floor labels near the lower ceiling. A thin slab can support a floor with its own upper ceiling.
+  fake_floor_below_ceiling_m: 0.50
+  fake_floor_above_ceiling_m: 0.10
   stair_cluster_eps: 0.35
   stair_cluster_min_samples: 8
 geometry:
@@ -47,3 +50,11 @@ geometry:
   indoor_default_height: 6.0
   vector_grid_size: 64
   fill_under_canopy: false
+symbols:
+  # Door plan symbol: the leaf is a closed rectangle this thick (m) beside the thin swing arc, so leaf and arc are
+  # easy to tell apart; 0 draws the leaf as one line.
+  door_leaf_thickness_m: 0.04
+plan_sync:
+  # Indoor 2D DXF from the plan model (DXF = IFC): walls, doors/windows, rooms and furniture are drawn from the same
+  # scene as the IFC, every entity carries its element id as XDATA "SAMCLOUD"; false = the cached orthophoto drawing.
+  enabled: true

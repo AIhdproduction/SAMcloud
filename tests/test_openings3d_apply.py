@@ -195,7 +195,7 @@ def test_dxf_window_and_door_inserts_carry_the_measured_data(two_passes, tmp_pat
     for reference in references:
         values = {a.dxf.tag: a.dxf.text for a in reference.attribs}
         assert values["BRH"] == "1.05" and values["STH"] == "2.00" and values["MULLIONS"] == "1"
-    door_refs = [r for r in document.modelspace().query("INSERT") if r.dxf.name == "DOOR"]
+    door_refs = [r for r in document.modelspace().query("INSERT") if r.dxf.name.startswith("DOOR")]  # DOOR_T<leaf share> variants
     for reference in door_refs:
         values = {a.dxf.tag: a.dxf.text for a in reference.attribs}
         assert values["H"] == "2.15"

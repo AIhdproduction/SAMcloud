@@ -518,7 +518,7 @@ def _add_openings(
             points, _ = _mode_points(points, opening_codes, layer, project_mode, level, cell_size)
             specs, reason = opening_specs(points, bridged, kind="window" if layer.name == "A-WIND" else "door", cluster_eps=config.geometry.opening_cluster_eps, max_distance=config.geometry.opening_max_distance)
             all_specs.extend(specs)
-            entities = opening_entities(specs, swing_arc=settings.door_swing_arc)
+            entities = opening_entities(specs, swing_arc=settings.door_swing_arc, leaf_thickness=config.symbols.door_leaf_thickness_m)
             output[layer.name] = entities
             statuses[layer.name] = LayerStatus(layer.name, "ok" if entities else "empty", reason, dxf_entity_count(entities))
         except Exception as error:

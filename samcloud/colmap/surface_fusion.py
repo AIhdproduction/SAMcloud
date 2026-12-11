@@ -103,6 +103,8 @@ DEFAULTS: dict[str, Any] = {
     "dedupe_m": 0.01,
     "drop_free_space": True,
     "drop_behind_surface": True,
+    "keep_not_converged": False,  # snap mode: True keeps points the Newton steps cannot bring onto the surface, unmoved
+    "unsnapped_classes": [],  # snap mode: these classes keep their position and are never dropped by the snap (foliage)
     # visibility: COLMAP depth only, Depth-Anything has no say here
     "visibility_check": True,
     "visibility_margin_m": 0.03,
@@ -149,6 +151,9 @@ DEFAULTS: dict[str, Any] = {
     "plane_max_failures": 15,
     "plane_merge_m": {"ceiling": 0.25, "floor": 0.10},
     "clip_to_levels": True,
+    # "single": clip only a class with exactly one real level (old behaviour); "outer": clip below the lowest real floor
+    # level and above the highest real ceiling level whatever their number.
+    "clip_to_levels_mode": "single",
     "plane_level_min_share": 0.05,
     "plane_max_planes": 40,
     "plane_hypotheses": 256,
@@ -555,8 +560,13 @@ def fuse_views(
     mirror_planes: dict[str, Any] | None = None,
     progress: Callable[[int, int], None] | None = None,
     depth_filter_report: dict[str, int] | None = None,
+    mirror_mask_provider: Callable[[View, np.ndarray], tuple[np.ndarray | None, Any]] | None = None,
 ) -> int:
-    """Integrate every view; disk reads run one view ahead in a background thread."""
+    """Integrate every view; disk reads run one view ahead in a background thread.
+
+    ``mirror_mask_provider(view, geometric)`` (optional, off by default) returns an extra mirror mask and
+    plane for any view (e.g. projected mirror polygons); it is ORed with ``mirror_masks``.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     def load(view: View):
@@ -580,9 +590,20 @@ def fuse_views(
             if loaded is None:
                 continue
             geometric, prior, labels, image = loaded
+            view_mask = (mirror_masks or {}).get(view.name)
+            view_plane = (mirror_planes or {}).get(view.name)
+            if mirror_mask_provider is not None:
+                extra_mask, extra_plane = mirror_mask_provider(view, geometric)
+                if extra_mask is not None:
+                    if view_mask is None:
+                        view_mask = extra_mask
+                    else:
+                        from samcloud.colmap.mirror_filter import _resized
+
+                        view_mask = _resized(np.asarray(view_mask, dtype=bool), extra_mask.shape) | extra_mask
+                    view_plane = view_plane if view_plane is not None else extra_plane
             combined = view_depth(view, geometric, prior, labels, excluded, settings, device=tsdf.device,
-                                  mirror_mask=(mirror_masks or {}).get(view.name),
-                                  mirror_plane=(mirror_planes or {}).get(view.name), edge_report=depth_filter_report)
+                                  mirror_mask=view_mask, mirror_plane=view_plane, edge_report=depth_filter_report)
             if combined is None:
                 continue
             tsdf.integrate(view, *combined, image=image,
@@ -635,7 +656,10 @@ def snap_points(points: np.ndarray, tsdf: Tsdf, settings: dict[str, Any], chunk:
             stats["residual_sum_cm"] += float(distance.sum()) * 100
             stuck = np.zeros(len(part), dtype=bool)
             stuck[np.flatnonzero(movable)] = distance > float(settings["max_residual_m"])
-            keep[start:start + chunk] &= ~stuck
+            if settings.get("keep_not_converged", False):  # measured points the field cannot place stay as measured
+                out[start:start + chunk][stuck] = np.asarray(points[start:start + chunk], dtype=np.float64)[stuck]
+            else:
+                keep[start:start + chunk] &= ~stuck
             stats["not_converged"] += int(stuck.sum())
         if settings.get("drop_free_space", True):
             keep[start:start + chunk] &= ~free
@@ -729,7 +753,12 @@ def visibility_mask(points: np.ndarray, views: list[View], stereo_dir: Path, set
             return None
         prior = prior_reader(view.name) if count_seen and prior_reader is not None else None
         array = read_colmap_array(path)
-        mask = mirror_mask_reader(view, array.shape[:2]) if mirror_mask_reader is not None else None
+        if mirror_mask_reader is None:
+            mask = None
+        elif getattr(mirror_mask_reader, "accepts_depth", False):
+            mask = mirror_mask_reader(view, array.shape[:2], array)
+        else:
+            mask = mirror_mask_reader(view, array.shape[:2])
         return array, prior, mask
 
     def confirm(view: View, depth, weight, local) -> None:
@@ -1425,6 +1454,9 @@ def _level_points(planes: list[dict[str, Any]]) -> dict[str, int]:
     return totals
 
 
+CLIP_TO_LEVELS_MODES = ("single", "outer")
+
+
 def levels_mask(points: np.ndarray, plane_report: dict[str, Any], settings: dict[str, Any]) -> np.ndarray:
     """With one floor and one ceiling height, nothing exists below the floor or above the ceiling.
 
@@ -1450,6 +1482,17 @@ def levels_mask(points: np.ndarray, plane_report: dict[str, Any], settings: dict
     ceiling = real_levels("ceiling")
     floor = real_levels("floor")
     margin = float(settings["plane_snap_m"])
+    mode = str(settings.get("clip_to_levels_mode", "single"))
+    if mode not in CLIP_TO_LEVELS_MODES:
+        raise ValueError(f"surface_fusion.clip_to_levels_mode must be one of {CLIP_TO_LEVELS_MODES}, not {mode!r}")
+    if mode == "outer":
+        # nothing is seen below the lowest floor or above the highest ceiling, however many levels there are
+        # (a plinth band snapped to a second "floor" 10 cm up must not keep reflections a metre below the floor)
+        if ceiling:
+            keep &= points[:, 2] <= max(ceiling) + margin
+        if floor:
+            keep &= points[:, 2] >= min(floor) - margin
+        return keep
     if len(ceiling) == 1:
         keep &= points[:, 2] <= ceiling[0] + margin
     if len(floor) == 1:
@@ -1535,14 +1578,50 @@ def _class_ids(class_names: list[str] | None) -> dict[str, int]:
     return {name: index + 1 for index, name in enumerate(short)}
 
 
-def _guarded_mirror_report(builder, mirrors, removed_by_mirror) -> dict[str, Any]:
+def _guarded_mirror_report(builder, mirrors, removed_by_mirror, **options) -> dict[str, Any]:
     """Mirror numbers are report-only: a failure here must never discard the fused cloud."""
     try:
-        return builder(mirrors, removed_by_mirror)
+        return builder(mirrors, removed_by_mirror, **options)
     except Exception as error:
         print(f"WARNING: Mirror report failed: {error}")
         return {"mirrors": [], "mirror_points_removed": int(np.asarray(removed_by_mirror).sum()),
                 "mirror_report_error": str(error)}
+
+
+STAGE_MASKS_NAME = "surface_fusion_stages.npz"
+
+
+class _StageRecorder:
+    """Debug aid (off by default): surviving source indices + labels after every internal stage."""
+
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.stages: list[tuple[str, np.ndarray, np.ndarray]] = []
+
+    def record(self, name: str, indices: np.ndarray, labels: np.ndarray) -> None:
+        if self.enabled:
+            self.stages.append((name, np.asarray(indices, dtype=np.int64).copy(),
+                                np.asarray(labels, dtype=np.uint8).copy()))
+
+    def save(self, path: Path, mode: str, input_xyz: np.ndarray | None, input_labels: np.ndarray | None) -> None:
+        if not self.enabled:
+            return
+        try:
+            arrays: dict[str, np.ndarray] = {
+                "stage_names": np.asarray([name for name, _, _ in self.stages]),
+                "mode": np.asarray(mode),
+                "indices_refer_to": np.asarray("input cloud rows" if mode != "extract" else "extracted field points"),
+            }
+            if input_xyz is not None:
+                arrays["input_xyz"] = np.asarray(input_xyz, dtype=np.float32)
+            if input_labels is not None:
+                arrays["input_labels"] = np.asarray(input_labels, dtype=np.uint8)
+            for position, (name, indices, labels) in enumerate(self.stages):
+                arrays[f"{position:02d}_{name}_indices"] = indices
+                arrays[f"{position:02d}_{name}_labels"] = labels
+            np.savez_compressed(path, **arrays)
+        except Exception as error:  # noqa: BLE001 - a debug file must never fail the fusion
+            print(f"WARNING: Surface fusion stage masks were not saved: {error}")
 
 
 def consolidate_classified_cloud(
@@ -1557,8 +1636,19 @@ def consolidate_classified_cloud(
     class_names: list[str] | None = None,
     progress: Callable[[int, int], None] | None = None,
     mirrors: list[Any] | None = None,
+    debug_stage_masks: bool | None = None,
+    evidence_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Fuse all depth maps into a TSDF and rewrite the classified cloud as one surface layer (in place)."""
+    """Fuse all depth maps into a TSDF and rewrite the classified cloud as one surface layer (in place).
+
+    ``debug_stage_masks`` (or the setting of the same name, default off) saves the surviving source
+    indices and labels after every internal stage to ``surface_fusion_stages.npz`` next to
+    ``surface_fusion.json``, to find the stage where points vanish.
+
+    ``evidence_dir`` (the project's reports folder): when the openings switch ``window_mirror_evidence.enabled`` is on,
+    ``mirror_evidence.json`` is written there and the mirror report carries ``frame_polygons`` (the detect.py fallback).
+    With the switch off nothing extra is written.
+    """
     started = time.perf_counter()
     import cv2
     import torch
@@ -1577,6 +1667,11 @@ def consolidate_classified_cloud(
         return {"enabled": True, "reason": "empty cloud"}
     input_point_count = len(points)
     source_indices = np.arange(len(points))
+    stages = _StageRecorder(bool(settings.get("debug_stage_masks", False)) if debug_stage_masks is None
+                            else bool(debug_stage_masks))
+    stage_input_xyz = points.astype(np.float32) if stages.enabled else None
+    stage_input_labels = (np.asarray(vertex["scalar_class"], dtype=np.uint8).copy()
+                          if stages.enabled and "scalar_class" in vertex.dtype.names else None)
     mirror_settings = {
         **settings.get("mirror_filter", {}),
         "depth_edge_filter": settings.get("depth_edge_filter", {}),
@@ -1585,13 +1680,20 @@ def consolidate_classified_cloud(
         "visibility_margin_rel": settings.get("visibility_margin_rel", 0.01),
         "max_geometric_depth": settings.get("max_geometric_depth", np.inf),
     }
+    write_evidence = False
+    if evidence_dir is not None:
+        from samcloud.colmap.mirror_filter import evidence_switch_enabled
+
+        write_evidence = evidence_switch_enabled()
     supplied_mirrors = mirrors is not None
     mirrors = [] if mirrors is None else mirrors
     mirror_masks: dict[str, np.ndarray] = {}
     mirror_planes: dict[str, Any] = {}
     removed_by_mirror = np.zeros(len(points), dtype=bool)
+    protected_counts: dict[str, int] = {}
+    band_configured = float(mirror_settings.get("protect_band_m", 0.0) or 0.0) > 0
     if bool(mirror_settings.get("enabled", True)):
-        from samcloud.colmap.mirror_filter import detect_mirrors, mirror_report, phantom_mask
+        from samcloud.colmap.mirror_filter import detect_mirrors, mirror_band_mask, mirror_report, phantom_mask
 
         if not supplied_mirrors:
             mirrors = detect_mirrors(views, stereo_dir, dense_dir / "sam_mirror", mirror_settings, labels_dir)
@@ -1602,14 +1704,65 @@ def consolidate_classified_cloud(
         if mirrors:
             removed_by_mirror = phantom_mask(points, mirrors, views, stereo_dir, mirror_settings,
                                              masks_dir=dense_dir / "sam_mirror")
+            if band_configured and bool(mirror_settings.get("protect_phantom", False)):
+                # the mirror surface itself is never a reflection: band points survive the phantom removal
+                spared = removed_by_mirror & mirror_band_mask(points, mirrors, mirror_settings)
+                protected_counts["phantom"] = int(spared.sum())
+                removed_by_mirror &= ~spared
             keep = ~removed_by_mirror
             vertex, points, source_indices = vertex[keep], points[keep], source_indices[keep]
+    if stages.enabled:
+        stages.record("phantom", source_indices, vertex["scalar_class"] if "scalar_class" in vertex.dtype.names
+                      else np.zeros(len(source_indices), np.uint8))
     mirror_reader = None
     if mirrors and bool(mirror_settings.get("enabled", True)) and bool(mirror_settings.get("visibility_ignore_masks", True)):
         from samcloud.colmap.mirror_filter import mirror_mask_reader
 
-        mirror_reader = mirror_mask_reader(dense_dir / "sam_mirror", int(mirror_settings.get("mirror_dilate_px", 6)))
+        mirror_reader = mirror_mask_reader(dense_dir / "sam_mirror", int(mirror_settings.get("mirror_dilate_px", 6)),
+                                           mirrors=mirrors, settings=mirror_settings)
+    mirrors_active = bool(mirrors) and bool(mirror_settings.get("enabled", True))
+    polygon_masks = mirrors_active and bool(mirror_settings.get("polygon_mask_all_views", False))
+    mirror_mask_provider = None
+    if polygon_masks:
+        from samcloud.colmap.mirror_filter import polygon_view_mask
+
+        def mirror_mask_provider(view: View, geometric: np.ndarray):
+            return polygon_view_mask(view, tuple(np.asarray(geometric).shape[:2]), mirrors, geometric, mirror_settings)
+    protect_band = mirrors_active and band_configured
     mode = str(settings.get("mode", "extract"))
+    # Optional: the band test at the input positions, carried by source index through every stage
+    # (protect_band_track_input), and band points exempt from the TSDF snap / plane snapping (protect_snap).
+    band_source = None
+    band_mirror_index = None
+    snap_protect = "off"
+    track_band = False
+    if protect_band and mode != "extract":
+        from samcloud.colmap.mirror_filter import mirror_band_index, protect_snap_mode
+
+        snap_protect = protect_snap_mode(mirror_settings)
+        track_band = bool(mirror_settings.get("protect_band_track_input", False))
+        if track_band or snap_protect != "off":
+            band_mirror_index = np.full(input_point_count, -1, dtype=np.int64)
+            band_mirror_index[source_indices] = mirror_band_index(points, mirrors, mirror_settings)
+            band_source = band_mirror_index >= 0
+
+    def mirror_protected(stage: str, xyz_now: np.ndarray, removed: np.ndarray,
+                         rows: np.ndarray | None = None) -> np.ndarray:
+        """Points in the mirror protection band among ``removed`` (all False unless protect_band_m > 0).
+
+        ``rows`` (source indices of ``xyz_now``) adds the band flag of the input positions when
+        ``protect_band_track_input`` is on.
+        """
+        if not protect_band:
+            return np.zeros(len(xyz_now), dtype=bool)
+        from samcloud.colmap.mirror_filter import mirror_band_mask
+
+        band = mirror_band_mask(xyz_now, mirrors, mirror_settings)
+        if track_band and band_source is not None and rows is not None:
+            band |= band_source[np.asarray(rows, dtype=np.int64)]
+        rescued = np.asarray(removed, dtype=bool) & band
+        protected_counts[stage] = protected_counts.get(stage, 0) + int(rescued.sum())
+        return rescued
     ids = _class_ids(class_names)
     excluded = tuple(ids[n.lower()] for n in settings.get("exclude_classes") or [] if n.lower() in ids)
 
@@ -1638,7 +1791,8 @@ def consolidate_classified_cloud(
     depth_filter_report: dict[str, int] = {}
     used = fuse_views(views, stereo_dir, prior_reader, tsdf, settings, label_reader=read_labels,
                       image_reader=read_image, excluded=excluded, mirror_masks=mirror_masks,
-                      mirror_planes=mirror_planes, progress=progress, depth_filter_report=depth_filter_report)
+                      mirror_planes=mirror_planes, progress=progress, depth_filter_report=depth_filter_report,
+                      mirror_mask_provider=mirror_mask_provider)
     report: dict[str, Any] = {
         "enabled": True, "mode": mode,
         "settings": {key: settings[key] for key in DEFAULTS if key != "enabled"},
@@ -1649,10 +1803,19 @@ def consolidate_classified_cloud(
                               "dropped_share": depth_filter_report.get("dropped", 0) / max(depth_filter_report.get("valid", 0), 1)},
     }
     if mirrors:
-        report.update(_guarded_mirror_report(mirror_report, mirrors, removed_by_mirror))
+        report.update(_guarded_mirror_report(mirror_report, mirrors, removed_by_mirror,
+                                             **({"frame_polygons": True} if write_evidence else {})))
     else:
         report.update({"mirrors": [], "mirror_points_removed": 0})
     report["visibility_mirror_masks"] = mirror_reader is not None
+    if write_evidence:
+        try:
+            from samcloud.colmap.mirror_filter import write_mirror_evidence
+
+            write_mirror_evidence(Path(evidence_dir) / "mirror_evidence.json", list(mirrors),
+                                  float(settings.get("units_per_metre", 1.0) or 1.0))
+        except Exception as error:  # noqa: BLE001 - optional product
+            report["mirror_evidence_error"] = str(error)
     template = vertex[:0]
     if mode == "extract":
         xyz, rgb, lab = tsdf.extract(float(settings["min_weight"]))
@@ -1670,8 +1833,29 @@ def consolidate_classified_cloud(
         lap('tsdf_fusion')
         xyz, keep, stats, normals = snap_points(points, tsdf, settings)
         del tsdf
+        unsnapped = [ids[n.lower()] for n in settings.get("unsnapped_classes") or [] if n.lower() in ids]
+        if unsnapped and "scalar_class" in vertex.dtype.names:
+            rows = np.isin(np.asarray(vertex["scalar_class"]), unsnapped)
+            xyz[rows] = points[rows]
+            keep = keep | rows
+            stats["unsnapped"] = int(rows.sum())
         if device == "cuda":
             torch.cuda.empty_cache()
+        if snap_protect != "off" and band_mirror_index is not None:
+            # mirror surface points: never dropped by the snap, at their input position or on their mirror plane
+            from samcloud.colmap.mirror_filter import project_onto_mirrors
+
+            owner = band_mirror_index[source_indices]
+            band_rows = owner >= 0
+            if band_rows.any():
+                protected_counts["snap"] = int(band_rows.sum())
+                keep = keep | band_rows
+                if snap_protect == "plane":
+                    xyz[band_rows] = project_onto_mirrors(points[band_rows], mirrors, owner[band_rows])
+                else:
+                    xyz[band_rows] = points[band_rows]
+                for number, mirror in enumerate(mirrors):
+                    normals[owner == number] = np.asarray(mirror.normal, dtype=normals.dtype)
         selected = source_indices[dedupe_first(xyz, keep, float(settings["dedupe_m"]))]
         report.update(stats)
         rgb = np.column_stack((vertex["red"], vertex["green"], vertex["blue"])) if "red" in vertex.dtype.names else None
@@ -1680,21 +1864,34 @@ def consolidate_classified_cloud(
         xyz, lab, normals = xyz[selected_local], lab[selected_local], normals[selected_local]
         rgb = rgb[selected_local] if rgb is not None else np.full((len(selected), 3), 200, np.uint8)
     lap('snap')
+    stages.record("snap", selected, lab)
     if settings.get("visibility_check", True):
         visible, vis_stats = visibility_mask(xyz, views, stereo_dir, settings, device=device,
                                              mirror_mask_reader=mirror_reader)
+        visible |= mirror_protected("visibility", xyz, ~visible, selected)
         report.update(vis_stats)
         xyz, rgb, lab, selected = xyz[visible], rgb[visible], lab[visible], selected[visible]
         normals = normals[visible] if normals is not None else None
     lap('visibility')
+    stages.record("visibility", selected, lab)
     wall_index = np.full(len(xyz), -1, dtype=np.int64)
     if settings.get("plane_classes"):
-        xyz, report["planes"] = snap_to_planes(xyz, lab, ids, settings, device=device, normals=normals)
+        plane_labels = lab
+        if snap_protect != "off" and band_source is not None:
+            band_rows = band_source[selected]
+            if band_rows.any():
+                # mirror surface points are no plane members: not snapped onto (and not fitted into) a wall plane
+                plane_labels = np.array(lab, copy=True)
+                plane_labels[band_rows] = 255
+                protected_counts["planes"] = int(band_rows.sum())
+        xyz, report["planes"] = snap_to_planes(xyz, plane_labels, ids, settings, device=device, normals=normals)
         wall_index = report["planes"].pop("_wall_index")
+        stages.record("planes", selected, lab)
         inside = levels_mask(xyz, report["planes"], settings)
         report["removed_outside_levels"] = int((~inside).sum())
         xyz, rgb, lab, selected = xyz[inside], rgb[inside], lab[inside], selected[inside]
         wall_index = wall_index[inside]
+        stages.record("levels", selected, lab)
     lap('planes')
     seen = None
     if settings.get("visibility_check", True) and settings.get("plane_classes"):
@@ -1704,6 +1901,7 @@ def consolidate_classified_cloud(
         visible, vis_stats, seen = visibility_mask(xyz, views, stereo_dir, settings, device=device,
                                                    prior_reader=prior_reader, count_seen=True, evidence=evidence,
                                                    mirror_mask_reader=mirror_reader)
+        visible |= mirror_protected("visibility_pass2", xyz, ~visible, selected)
         report["removed_visibility_after_planes"] = vis_stats["removed_visibility"]
         report["removed_hidden"] = vis_stats["removed_hidden"]
         report["removed_unconfirmed"] = vis_stats["removed_unconfirmed"]
@@ -1713,13 +1911,16 @@ def consolidate_classified_cloud(
         xyz, rgb, lab, selected = xyz[visible], rgb[visible], lab[visible], selected[visible]
         wall_index, seen = wall_index[visible], seen[visible]
         evidence = {name: values[visible] for name, values in evidence.items()}
+        stages.record("visibility_pass2", selected, lab)
         marched, march_stats = raymarch_mask(xyz, lab, ids, views, stereo_dir, settings, evidence, device=device,
                                              prior_reader=prior_reader)
+        marched = marched & ~mirror_protected("raymarch", xyz, marched, selected)
         report.update(march_stats)
         if marched.any():
             keep_march = ~marched
             xyz, rgb, lab, selected = xyz[keep_march], rgb[keep_march], lab[keep_march], selected[keep_march]
             wall_index, seen = wall_index[keep_march], seen[keep_march]
+        stages.record("raymarch", selected, lab)
     lap('visibility_after_planes')
     if settings.get("plane_classes"):
         from samcloud.colmap.behind_wall import behind_wall_mask
@@ -1749,15 +1950,24 @@ def consolidate_classified_cloud(
     else:
         report.update({"behind_wall_removed": 0, "behind_wall_planes": []})
     lap('behind_wall')
+    stages.record("behind_wall", selected, lab)
     if settings.get("class_coherence", True):
         lab, coherent, class_stats = class_coherence(xyz, lab, ids, settings, device=device)
+        coherent |= mirror_protected("coherence", xyz, ~coherent, selected)
         report.update(class_stats)
         xyz, rgb, lab, selected = xyz[coherent], rgb[coherent], lab[coherent], selected[coherent]
     lap('class_coherence')
+    stages.record("coherence", selected, lab)
     dense_enough = sparse_point_mask(xyz, settings, device=device)
+    dense_enough |= mirror_protected("haze", xyz, ~dense_enough, selected)
     report["removed_sparse"] = int((~dense_enough).sum())
+    if protect_band:
+        report["mirror_protected"] = dict(protected_counts)
+    if polygon_masks:
+        report["mirror_polygon_masks_all_views"] = True
     xyz, rgb, lab, selected = xyz[dense_enough], rgb[dense_enough], lab[dense_enough], selected[dense_enough]
     lap('haze')
+    stages.record("haze", selected, lab)
     result = np.zeros(len(xyz), dtype=template.dtype)
     for axis, name in enumerate(("x", "y", "z")):
         result[name] = xyz[:, axis]
@@ -1785,5 +1995,8 @@ def consolidate_classified_cloud(
                 report["scores_filtered"] = True
     lap('write')
     report['seconds'] = timings
+    if stages.enabled:
+        stages.save(dense_dir / STAGE_MASKS_NAME, mode, stage_input_xyz, stage_input_labels)
+        report["debug_stage_masks"] = STAGE_MASKS_NAME
     (dense_dir / "surface_fusion.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

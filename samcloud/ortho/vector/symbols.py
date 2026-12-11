@@ -10,7 +10,7 @@ import ezdxf
 
 @dataclass(frozen=True, slots=True)
 class SymbolDef:
-    """Neutral unit block geometry, with an invisible ``LABEL`` attribute."""
+    """Neutral unit block geometry, optionally with a visible ``LABEL`` attribute."""
 
     entities: tuple[dict[str, object], ...]
     label_visible: bool = False
@@ -33,6 +33,56 @@ def _rounded_rectangle(left: float, bottom: float, right: float, top: float, rad
     for cx, cy, start in ((right - radius, top - radius, 0.0), (left + radius, top - radius, 90.0), (left + radius, bottom + radius, 180.0), (right - radius, bottom + radius, 270.0)):
         points.extend((cx + radius * math.cos(math.radians(start + offset)), cy + radius * math.sin(math.radians(start + offset))) for offset in (0.0, 30.0, 60.0))
     return _polyline(points, closed=True)
+
+
+# Door plan symbol: a thin swing ARC (radius = leaf length) and the leaf drawn as a closed rectangle of real leaf
+# thickness, so leaf and arc are told apart at a glance.  The DOOR block is unit-scale (an INSERT scales x and y by the
+# opening width), so the leaf thickness in block units depends on the width: the writer defines one block per
+# thickness share (``DOOR_T044`` = leaf 0.044 of the width) and the viewer expands the same geometry.
+DOOR_LEAF_THICKNESS_M = 0.04  # default of dxf_export.yaml symbols.door_leaf_thickness_m
+DOOR_REFERENCE_WIDTH_M = 0.9  # width the static SYMBOLS["DOOR"] is drawn for (no width known)
+DOOR_ATTRIBUTE_KIND = "DOOR"
+
+
+def door_leaf_thickness_m() -> float:
+    """Configured leaf thickness (m) from ``config/dxf_export.yaml`` (``symbols.door_leaf_thickness_m``)."""
+    from samcloud.dxf.config import load_dxf_config
+
+    try:
+        return float(load_dxf_config().symbols.door_leaf_thickness_m)
+    except (ValueError, OSError):
+        return DOOR_LEAF_THICKNESS_M
+
+
+def door_leaf_ratio(width: float, units_per_metre: float = 1.0, thickness_m: float | None = None) -> float:
+    """Leaf thickness in DOOR block units, quantised to 1/1000 of the width (0: leaf drawn as one line).
+
+    ``width`` is the INSERT x scale (opening width in plan units), ``units_per_metre`` the plan units per metre.
+    """
+    thickness = door_leaf_thickness_m() if thickness_m is None else float(thickness_m)
+    span = abs(float(width))
+    if thickness <= 0.0 or span <= 1e-9:
+        return 0.0
+    ratio = thickness * max(float(units_per_metre), 1e-9) / span
+    return round(min(ratio, 0.25), 3)
+
+
+def door_block_name(ratio: float) -> str:
+    """Block name of a DOOR variant: ``DOOR`` for a line leaf, ``DOOR_T<permille>`` for a rectangle leaf."""
+    permille = int(round(float(ratio) * 1000.0))
+    return "DOOR" if permille <= 0 else f"DOOR_T{permille:03d}"
+
+
+def door_symbol(ratio: float) -> SymbolDef:
+    """Unit DOOR geometry: hinge at (0, 0), closed leaf along +x, open leaf along +y.
+
+    The leaf is the closed rectangle x 0..ratio, y 0..1 (it stands inside the opening on the swing side), the swing
+    is one true ARC from the closed position (1, 0) to the open leaf tip (0, 1).  ``ratio`` 0 keeps the old single leaf
+    line.
+    """
+    ratio = max(0.0, float(ratio))
+    leaf: dict[str, object] = _polyline([(0.0, 0.0), (ratio, 0.0), (ratio, 1.0), (0.0, 1.0)], closed=True) if ratio > 0.0 else {"type": "line", "start": [0.0, 0.0], "end": [0.0, 1.0]}
+    return SymbolDef((leaf, {"type": "arc", "center": [0.0, 0.0], "radius": 1.0, "start_angle": 0.0, "end_angle": 90.0}), label_visible=True)
 
 
 SYMBOLS: dict[str, SymbolDef] = {
@@ -62,11 +112,8 @@ SYMBOLS: dict[str, SymbolDef] = {
         {"type": "line", "start": [0.0, -0.5], "end": [0.0, -0.25]},
         {"type": "line", "start": [0.0, 0.5], "end": [0.0, 0.25]},
     )),
-    "DOOR": SymbolDef((
-        {"type": "line", "start": [0.0, 0.0], "end": [0.0, 1.0]},
-        {"type": "arc", "center": [0.0, 0.0], "radius": 1.0, "start_angle": 0.0, "end_angle": 90.0},
-    )),
-    "WINDOW": SymbolDef((_polyline([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], closed=True), {"type": "line", "start": [0.0, 0.4], "end": [1.0, 0.4]}, {"type": "line", "start": [0.0, 0.6], "end": [1.0, 0.6]})),
+    "DOOR": door_symbol(round(DOOR_LEAF_THICKNESS_M / DOOR_REFERENCE_WIDTH_M, 3)),
+    "WINDOW": SymbolDef((_polyline([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], closed=True), {"type": "line", "start": [0.0, 0.4], "end": [1.0, 0.4]}, {"type": "line", "start": [0.0, 0.6], "end": [1.0, 0.6]}), label_visible=True),
     "WC": SymbolDef((_polyline([(-0.4, -0.5), (0.4, -0.5), (0.4, -0.25), (-0.4, -0.25)], closed=True), _ellipse(0.0, 0.15, 0.32, 0.5))),
     "WASHBASIN": SymbolDef((_rounded_rectangle(-0.45, -0.3, 0.45, 0.3, 0.12), _ellipse(0.0, 0.0, 0.28, 0.16))),
     "SINK": SymbolDef((_polyline([(-0.5, -0.35), (0.5, -0.35), (0.5, 0.35), (-0.5, 0.35)], closed=True), _polyline([(-0.35, -0.22), (0.35, -0.22), (0.35, 0.22), (-0.35, 0.22)], closed=True), {"type": "circle", "center": [0.0, 0.0], "radius": 0.05})),
@@ -362,18 +409,30 @@ def add_symbol_blocks(doc: ezdxf.document.Drawing, names: Iterable[str] | None =
     for name in requested:
         if name in doc.blocks:
             continue
-        definition = SYMBOLS[name]
-        block = doc.blocks.new(name)
-        for entity in definition.entities:
-            _add_entity(block, entity)
-        flags = 0 if definition.label_visible else 1
-        block.add_attdef("LABEL", (0.0, -0.65), "", height=0.08, dxfattribs={"flags": flags})
-        if name == "FURNITURE":
-            block.add_attdef("class", (0.0, -0.78), "", height=0.08)
-            block.add_attdef("height", (0.0, -0.9), "", height=0.08)
-        # Measured opening data (3D refinement): invisible attributes, heights in metres.
-        for tag in OPENING_ATTRIBUTE_TAGS.get(name, ()):
-            block.add_attdef(tag, (0.0, -0.78), "", height=0.08, dxfattribs={"flags": 1})
+        _new_block(doc, name, SYMBOLS[name], name)
+
+
+def ensure_door_block(doc: ezdxf.document.Drawing, width: float, units_per_metre: float = 1.0, thickness_m: float | None = None) -> str:
+    """Define (once) the DOOR variant for an INSERT of x scale ``width`` and return its block name."""
+    ratio = door_leaf_ratio(width, units_per_metre, thickness_m)
+    name = door_block_name(ratio)
+    if name not in doc.blocks:
+        _new_block(doc, name, door_symbol(ratio), DOOR_ATTRIBUTE_KIND)
+    return name
+
+
+def _new_block(doc: ezdxf.document.Drawing, name: str, definition: SymbolDef, kind: str) -> None:
+    block = doc.blocks.new(name)
+    for entity in definition.entities:
+        _add_entity(block, entity)
+    flags = 0 if definition.label_visible else 1
+    block.add_attdef("LABEL", (0.0, -0.65), "", height=0.08, dxfattribs={"layer": "0", "flags": flags})
+    if kind == "FURNITURE":
+        block.add_attdef("class", (0.0, -0.78), "", height=0.08)
+        block.add_attdef("height", (0.0, -0.9), "", height=0.08)
+    # Measured opening data (3D refinement): invisible attributes, heights in metres.
+    for tag in OPENING_ATTRIBUTE_TAGS.get(kind, ()):
+        block.add_attdef(tag, (0.0, -0.78), "", height=0.08, dxfattribs={"flags": 1})
 
 
 def _add_entity(block: ezdxf.layouts.BlockLayout, entity: dict[str, object]) -> None:

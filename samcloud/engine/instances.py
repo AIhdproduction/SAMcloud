@@ -875,7 +875,70 @@ def write_instance_product(classified_ply: Path, instance_id, metadata, debug_pl
         write_debug_ply(classified_ply, classified_ply.with_name("classified_instances.ply"))
 
 
-def snapshot_instances(classified_ply: Path, source_path: Path | None = None, metadata=None) -> bool:
+_RECONCILE_MIN_CLASS_SHARE = 0.2
+
+
+def _reconcile_metadata(instance_id, point_class, metadata, class_names=None) -> list:
+    """Make the metadata cover every PLY ID with a class the points actually carry.
+
+    A sidecar that belongs to another run (e.g. the renumbered final ``instances.json`` next to the step-5 cloud)
+    names other objects under the same numbers.  IDs it does not know, and IDs whose recorded class hardly occurs
+    among their points, get class and label from the majority class of their points; the label is never a bare number.
+    """
+    ids = np.asarray(instance_id, dtype=np.uint32)
+    classes = np.asarray(point_class).astype(np.int64)
+    active = ids > 0
+    if not np.any(active):
+        return list(metadata or [])
+    present, inverse = np.unique(ids[active], return_inverse=True)
+    votes = np.zeros((len(present), 256), dtype=np.int64)
+    np.add.at(votes, (inverse, np.clip(classes[active], 0, 255)), 1)
+    totals = votes.sum(axis=1)
+    majority = votes.argmax(axis=1)
+    records = [dict(item) for item in (metadata or []) if isinstance(item, dict)]
+    by_id = {int(item["id"]): row for row, item in enumerate(records) if "id" in item}
+    known_names = {}
+    for item in records:
+        if item.get("class_id") is not None and item.get("class_name") and not str(item["class_name"]).isdigit():
+            known_names.setdefault(int(item["class_id"]), str(item["class_name"]))
+
+    def class_label(class_id: int) -> str:
+        names = list(class_names or [])
+        if 1 <= class_id <= len(names):
+            return str(names[class_id - 1]).split(",", 1)[0].strip()
+        return known_names.get(class_id) or f"class {class_id}"
+
+    missing, contradicting = [], []
+    for row, identifier in enumerate(present.tolist()):
+        class_id = int(majority[row])
+        index = by_id.get(int(identifier))
+        if index is not None:
+            recorded = records[index].get("class_id")
+            share = votes[row, int(recorded)] / max(int(totals[row]), 1) if recorded is not None and 0 <= int(recorded) < 256 else 1.0
+            if share >= _RECONCILE_MIN_CLASS_SHARE:
+                label = records[index].get("label")
+                if label is not None and str(label).strip().isdigit():  # a bare number never names an object
+                    records[index]["label"] = class_label(int(recorded))
+                continue
+            contradicting.append(int(identifier))
+        else:
+            missing.append(int(identifier))
+        name = class_label(class_id)
+        entry = {"id": int(identifier), "class_id": class_id, "class_name": name, "label": name,
+                 "point_count": int(totals[row])}
+        if index is None:
+            by_id[int(identifier)] = len(records)
+            records.append(entry)
+        else:
+            records[index] = entry
+    if missing or contradicting:
+        print(f"WARNING: Instance metadata does not match the cloud ({len(present)} IDs): {len(missing)} missing, "
+              f"{len(contradicting)} with another class; class and label taken from the points' majority class.")
+    return records
+
+
+def snapshot_instances(classified_ply: Path, source_path: Path | None = None, metadata=None,
+                       class_names=None) -> bool:
     """Set aside IDs before step 6 replaces the point set; absent IDs are a no-op."""
     classified_ply = Path(classified_ply)
     source_path = Path(source_path) if source_path is not None else classified_ply.with_name(SOURCE_NAME)
@@ -895,6 +958,7 @@ def snapshot_instances(classified_ply: Path, source_path: Path | None = None, me
     if metadata is None:
         json_path = classified_ply.with_name(JSON_NAME)
         metadata = json.loads(json_path.read_text(encoding="utf-8")).get("instances", []) if json_path.is_file() else []
+    metadata = _reconcile_metadata(instance_id, classes, metadata, class_names)
     temporary = _atomic_path(source_path)
     try:
         with open(temporary, "wb") as handle:

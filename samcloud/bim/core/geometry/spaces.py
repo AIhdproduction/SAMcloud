@@ -256,6 +256,16 @@ def _assign(
     chosen[space_id] = (index, method, notes)
 
 
+def _shell_floor(space: SpaceElement) -> float | None:
+    """``FloorElevation`` property of a space (absolute metres, set only for plane-shell floors), else None."""
+    prop = (getattr(space, "properties", None) or {}).get("FloorElevation")
+    try:
+        value = float(getattr(prop, "value", None))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _explicit_space_geometry(
     space: SpaceElement,
     storey_id: str | None,
@@ -309,6 +319,10 @@ def _explicit_space_geometry(
         ),
     )
     floor_z, ceiling_z, source = _levels(room, slabs, ceilings, walls, storey, origin)
+    shell_floor = _shell_floor(space)
+    if shell_floor is not None and ceiling_z > shell_floor:
+        # measured room floor of the plane shell (samcloud.bim.plane_shell): the space height is ceiling - that floor
+        floor_z = shell_floor
     if source == "none":
         issues.append("space height unknown: no ceiling, storey height or wall")
     elif source != "ceiling":

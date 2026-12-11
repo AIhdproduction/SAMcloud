@@ -20,7 +20,7 @@ from samcloud.bim.core.ifc.elements import (
     write_slabs,
     write_walls,
 )
-from samcloud.bim.core.ifc.outdoor import write_outdoor
+from samcloud.bim.core.ifc.outdoor import apply_custom_styles, write_outdoor, write_outdoor_attribute_supplement
 from samcloud.bim.core.ifc.georef import crs_label, write_georeferencing
 from samcloud.bim.core.ifc.ids import finalize_guids, normalize_relation_order
 from samcloud.bim.core.ifc.properties import write_properties
@@ -152,6 +152,8 @@ def write_ifc(
     write_space_boundaries(ctx)
     write_properties(ctx)
     write_furniture(ctx)
+    write_outdoor_attribute_supplement(ctx)  # Outdoor walls / windows / doors / site furniture with all model values
+    apply_custom_styles(ctx)  # Outdoor custom elements (proxies) get their outdoor style; indoor scenes are untouched
     normalize_relation_order(ctx)
     finalize_guids(ctx)
 

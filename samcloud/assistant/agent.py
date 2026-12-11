@@ -9,7 +9,7 @@ system prompt is built from the domain's vocabulary and the tier (proposal or fu
 Guards before every request: provider configured and a model chosen, tool support (Ollama), cost limits
 (:func:`samcloud.assistant.costs.check_limits` with an upper estimate; Ollama is never limited) and at most
 ``settings.max_tool_calls`` tool calls per turn.  Images (section slices) are only sent when ``settings.text_only`` is
-off and the model reports image support; photos and panoramas are never sent.
+auto (default) / off and the model reports image support; photos and panoramas are never sent.
 
 Context budget: every request is kept inside :data:`CONTEXT_BUDGET_RATIO` of the model's effective context window
 (:func:`context_window`; Ollama: the ``num_ctx`` the adapter sends).  When a prompt would be larger, older tool results
@@ -29,7 +29,14 @@ from typing import Any, Callable, Iterator
 
 from samcloud.app.i18n import current_language, t
 from samcloud.assistant import prompts
-from samcloud.assistant.costs import CostLedger, check_limits, cost_of, estimate_request_cost, price_for
+from samcloud.assistant.costs import (
+    UNLIMITED_PROVIDERS,
+    CostLedger,
+    check_limits,
+    cost_of,
+    estimate_request_cost,
+    price_for,
+)
 from samcloud.assistant.credentials import KEY_FIELDS, redact
 from samcloud.assistant.domains.base import normalize_tier
 from samcloud.assistant.edits import Proposal
@@ -37,6 +44,7 @@ from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import (
     CHARS_PER_TOKEN,
     ChatMessage,
+    ToolCall,
     ModelInfo,
     ProviderError,
     ToolSpec,
@@ -48,11 +56,14 @@ from samcloud.assistant.qa import QaResult, run_qa
 from samcloud.assistant.tools import (
     MANUAL_NOT_ALLOWED_KEY,
     NO_EVIDENCE_KEY,
+    ToolResult,
     compact,
     dispatch,
     short_args,
+    tool_defs,
     tool_specs,
 )
+from samcloud.assistant.tool_budget import ToolBudget
 
 LOGGER = logging.getLogger(__name__)
 
@@ -62,16 +73,70 @@ IMAGE_CHARS_ESTIMATE = 6000  # an attached image counted as this many characters
 QA_DIRNAME = "qa_tmp"
 MAX_QA_CORRECTIONS = 1
 
-DEFAULT_CONTEXT_TOKENS = 32768  # context window assumed when the provider does not report one
-CONTEXT_BUDGET_RATIO = 0.70  # share of the context window a prompt may use
+DEFAULT_CONTEXT_TOKENS = (
+    32768  # context window assumed when the provider does not report one
+)
+# share of the context window a prompt may use. Measured with Ollama qwen3.5:27b (2026-11-29): the character estimate
+# (CHARS_PER_TOKEN 3.0) counts ~7 % more tokens than the model really gets for rules + tools (3.2 characters per token)
+# and an image crop costs ~270 tokens against the 2000 of IMAGE_CHARS_ESTIMATE, so 0.80 still leaves room to spare.
+CONTEXT_BUDGET_RATIO = 0.80
+OUTPUT_SHARE = 5  # the answer gets at most 1/OUTPUT_SHARE of the window (16k: 3276 tokens, 32k and more: max_output_tokens)
 OUTPUT_MARGIN_TOKENS = 256
 MIN_OUTPUT_TOKENS = 256
-MIN_CHARS_PER_TOKEN = 2.0  # calibration never goes below this (protects against odd usage numbers)
-ELEMENT_CAPS: tuple[int, ...] = (prompts.MAX_CONTEXT_ELEMENTS, 40, 20, 10, 0)  # element-list sizes, largest first
-HALF_ELEMENT_CAP = 40  # the element list is first cut to this size, then older chat turns are dropped
-FRESH_ELEMENT_CAP = 10  # element list of the fresh-context retry (selection and nearest elements)
+MIN_CHARS_PER_TOKEN = (
+    2.0  # calibration never goes below this (protects against odd usage numbers)
+)
+ELEMENT_CAPS: tuple[int, ...] = (
+    prompts.MAX_CONTEXT_ELEMENTS,
+    40,
+    20,
+    10,
+    0,
+)  # element-list sizes, largest first
+HALF_ELEMENT_CAP = (
+    40  # the element list is first cut to this size, then older chat turns are dropped
+)
+FRESH_ELEMENT_CAP = (
+    10  # element list of the fresh-context retry (selection and nearest elements)
+)
 KEEP_RECENT_TOOL_RESULTS = 2  # newest tool results compressed last
-TOOL_RESULT_CHARS: tuple[int, ...] = (1500, 400)  # compression steps of tool results (characters)
+TOOL_RESULT_CHARS: tuple[int, ...] = (
+    1500,
+    400,
+)  # compression steps of tool results (characters)
+KEEP_RECENT_EXCHANGES = 1  # newest tool exchanges (model call + its results) kept when older ones are dropped to fit
+# review: the system rules (with the goal block), the question and the tool list may use this share of the prompt
+# budget; the rest is room for the tool loop (results, photos). Over it the tool descriptions are shortened (names,
+# types, enums and required fields stay); the system rules and the question are never shortened.
+STATIC_SHARE = 0.60
+TOOL_DESCRIPTION_CHARS: tuple[int, ...] = (
+    200,
+    100,
+)  # tool description length per compaction level
+PARAMETER_DESCRIPTION_CHARS: tuple[int, ...] = (
+    80,
+    0,
+)  # parameter description length per level (0 = left out)
+QA_CORRECTION_CALLS = (
+    8  # review: tool calls the QA correction round gets on top of the ones used
+)
+LIMIT_GRACE_CALLS = (
+    4  # review: tool calls refused after the limit before the turn stops
+)
+REFUSED_GRACE_CALLS = (
+    8  # review: refused calls (one pool used up) before the model is asked for its final answer
+)
+LIMIT_HINT = (
+    "The tool-call limit of this turn is reached: no more measuring or looking. If you planned edits, apply them now "
+    "(the edit and photo tools keep a reserved budget) and confirm them with rerender_check; otherwise call no more "
+    "tools. Then give your final answer: the REVIEW line for the objects of this turn. Your edits so far are kept and "
+    "go through the QA."
+)
+DROPPED_NOTE = (
+    "(Context limit: the {count} oldest tool calls of this turn and their results were removed to make room. "
+    "Every edit you made so far is kept and stays applied; do not repeat it. Continue with what is not "
+    "done yet.)"
+)
 
 
 @dataclass
@@ -104,6 +169,25 @@ class TurnResult:
     applied: bool = False
     edit_id: str | None = None
     tier: str = "elements"
+    # element changes of a proposal the QA rejected (discarded after the correction round); the point cloud the turn
+    # loaded (not serialised; the automatic review hands it to its next turn); model turns of an agentic provider
+    rejected_changes: int = 0
+    # The QA findings that rejected edits of this turn (whole turn or salvage drops), for the report / log
+    rejected_findings: list[dict[str, Any]] = field(default_factory=list)
+    cloud: Any = field(default=None, repr=False, compare=False)
+    model_turns: int = 0
+    # automatic review: {element id: reason} of the applied edit calls and the turn's tool counters
+    edit_reasons: dict[str, str] = field(default_factory=dict)
+    tool_stats: dict[str, int] = field(default_factory=dict)
+    # automatic review: the turn's tool budget (samcloud.assistant.tool_budget.ToolBudget.to_dict: pools, refusals)
+    tool_budget: dict[str, Any] = field(default_factory=dict)
+    # apply mode "Auto": the verdict of samcloud.assistant.auto_apply (numbers + text for the answer box)
+    auto: dict[str, Any] | None = None
+    # the provider session of this turn (agentic providers), whether it continued a stored one, the tools offered
+    session_id: str = ""
+    session_resumed: bool = False
+    session_seeded: bool = False
+    tool_names: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -112,14 +196,38 @@ class TurnResult:
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe view for the UI (no proposal object, no plan data beyond the summary)."""
         return {
-            "reply": self.reply, "summary": self.summary, "needs_confirmation": self.needs_confirmation,
-            "asks_manual": self.asks_manual, "has_proposal": self.proposal is not None,
-            "qa": None if self.qa is None else {"ok": self.qa.ok, "new_findings": self.qa.new_findings, "summary": self.qa.summary},
-            "usage": {"input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens},
-            "cost_usd": self.cost_usd, "tool_log": self.tool_log, "error": self.error, "error_kind": self.error_kind,
-            "provider": self.provider, "model": self.model, "notes": list(self.notes),
-            "retried_fresh": self.retried_fresh, "context_window": self.context_window,
-            "prompt_tokens": self.prompt_tokens, "applied": self.applied, "edit_id": self.edit_id, "tier": self.tier,
+            "reply": self.reply,
+            "summary": self.summary,
+            "needs_confirmation": self.needs_confirmation,
+            "asks_manual": self.asks_manual,
+            "has_proposal": self.proposal is not None,
+            "qa": None
+            if self.qa is None
+            else {
+                "ok": self.qa.ok,
+                "new_findings": self.qa.new_findings,
+                "summary": self.qa.summary,
+            },
+            "usage": {
+                "input_tokens": self.usage.input_tokens,
+                "output_tokens": self.usage.output_tokens,
+                "cache_read_tokens": self.usage.cache_read_tokens,
+                "cache_write_tokens": self.usage.cache_write_tokens,
+            },
+            "rejected_changes": self.rejected_changes,
+            "cost_usd": self.cost_usd,
+            "tool_log": self.tool_log,
+            "error": self.error,
+            "error_kind": self.error_kind,
+            "provider": self.provider,
+            "model": self.model,
+            "notes": list(self.notes),
+            "retried_fresh": self.retried_fresh,
+            "context_window": self.context_window,
+            "prompt_tokens": self.prompt_tokens,
+            "applied": self.applied,
+            "edit_id": self.edit_id,
+            "tier": self.tier,
         }
 
 
@@ -150,6 +258,7 @@ _CONTEXT_PROBLEMS = (ProviderError, _ContextFull, _EmptyAnswer)
 
 # ------------------------------------------------------------------------------------------------------ context budget
 
+
 @dataclass
 class ContextBudget:
     """Token budget of the requests of one turn."""
@@ -173,12 +282,16 @@ class ContextBudget:
 def context_budget(window: int, max_tokens: int) -> ContextBudget:
     """Budget for a context window: prompts up to :data:`CONTEXT_BUDGET_RATIO` of it, the answer always fits."""
     window = max(1024, int(window))
-    max_output = max(MIN_OUTPUT_TOKENS, min(int(max_tokens), window // 4))
-    prompt = min(int(window * CONTEXT_BUDGET_RATIO), window - max_output - OUTPUT_MARGIN_TOKENS)
-    return ContextBudget(window=window, prompt_tokens=max(512, prompt), max_output=max_output)
+    max_output = max(MIN_OUTPUT_TOKENS, min(int(max_tokens), window // OUTPUT_SHARE))
+    prompt = min(
+        int(window * CONTEXT_BUDGET_RATIO), window - max_output - OUTPUT_MARGIN_TOKENS
+    )
+    return ContextBudget(
+        window=window, prompt_tokens=max(512, prompt), max_output=max_output
+    )
 
 
-def context_window(provider: Any, info: ModelInfo) -> int:
+def context_window(provider: Any, info: ModelInfo, settings: Any = None) -> int:
     """Effective context window (tokens): what the adapter uses (Ollama ``num_ctx``), else the model's reported context
     length, else :data:`DEFAULT_CONTEXT_TOKENS`."""
     method = getattr(provider, "context_window_for", None)
@@ -189,16 +302,22 @@ def context_window(provider: Any, info: ModelInfo) -> int:
             value = 0
         if value > 0:
             return value
-    if info.context_length:
-        return int(info.context_length)
-    return DEFAULT_CONTEXT_TOKENS
+    from samcloud.assistant.review_budget import context_for
+
+    return context_for(getattr(provider, "name", ""), info.context_length, settings)
 
 
 class _Conversation:
     """The messages of one attempt: system rules, context (element list), chat history, the question, the tool loop."""
 
-    def __init__(self, system: str, context_for: Callable[[int], str], element_cap: int, history: list[ChatMessage],
-                 prompt: str) -> None:
+    def __init__(
+        self,
+        system: str,
+        context_for: Callable[[int], str],
+        element_cap: int,
+        history: list[ChatMessage],
+        prompt: str,
+    ) -> None:
         self.system = ChatMessage("system", system)
         self._context_for = context_for
         self.element_cap = element_cap
@@ -206,9 +325,16 @@ class _Conversation:
         self.history = list(history)
         self.prompt = ChatMessage("user", prompt)
         self.loop: list[ChatMessage] = []
+        self.dropped = 0  # tool calls removed from the loop to fit the budget (their edits stay in the proposal)
+        self.drop_note: ChatMessage | None = None
+        self.full_tools: list[ToolSpec] | None = (
+            None  # the tool list before its descriptions were shortened
+        )
+        self.tool_level = 0  # compaction level of the tool descriptions (0 = full)
 
     def messages(self) -> list[ChatMessage]:
-        return [self.system, self.context, *self.history, self.prompt, *self.loop]
+        context = [self.context] if self.context.content else []
+        return [self.system, *context, *self.history, self.prompt, *self.loop]
 
     def shrink_elements(self, floor: int = 0) -> bool:
         smaller = [cap for cap in ELEMENT_CAPS if floor <= cap < self.element_cap]
@@ -229,10 +355,16 @@ def compress_tool_result(text: str, limit: int) -> str:
         value = None
     if value is not None:
         for max_list in (10, 4, 2):
-            candidate = json.dumps(compact(value, digits=2, max_list=max_list), ensure_ascii=False, separators=(",", ":"))
+            candidate = json.dumps(
+                compact(value, digits=2, max_list=max_list),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
             if len(candidate) <= limit:
                 return candidate
-    return json.dumps({"truncated": True, "preview": text[: max(0, limit - 40)]}, ensure_ascii=False)
+    return json.dumps(
+        {"truncated": True, "preview": text[: max(0, limit - 40)]}, ensure_ascii=False
+    )
 
 
 def _compress(messages: list[ChatMessage], limit: int) -> bool:
@@ -244,9 +376,99 @@ def _compress(messages: list[ChatMessage], limit: int) -> bool:
     return changed
 
 
-def _shrink_steps(conv: _Conversation) -> Iterator[None]:
-    """Reductions in the order of least loss; yields after each one."""
+def _short_text(text: Any, limit: int) -> str:
+    """``text`` in at most ``limit`` characters: whole sentences when one ends in the last two thirds, else cut."""
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    cut = value[:limit]
+    stop = max(cut.rfind(". "), cut.rfind("; "))
+    if stop >= limit // 3:
+        return cut[: stop + 1]
+    return cut[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _strip_descriptions(value: Any, limit: int) -> Any:
+    """A JSON schema with every ``description`` text cut to ``limit`` characters (0 = left out); names, types, enums,
+    ranges and required fields stay."""
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "description" and isinstance(item, str):
+                if limit > 0:
+                    result[key] = _short_text(item, limit)
+            else:
+                result[key] = _strip_descriptions(item, limit)
+        return result
+    if isinstance(value, list):
+        return [_strip_descriptions(item, limit) for item in value]
+    return value
+
+
+def compact_tool_specs(tools: list[ToolSpec], level: int) -> list[ToolSpec]:
+    """The tool list with shorter descriptions: level 1 = first sentences (:data:`TOOL_DESCRIPTION_CHARS`) and short
+    parameter notes, level 2 = one short sentence and no parameter notes; level 0 = unchanged."""
+    index = min(int(level), len(TOOL_DESCRIPTION_CHARS)) - 1
+    if index < 0:
+        return list(tools)
+    return [
+        ToolSpec(
+            spec.name,
+            _short_text(spec.description, TOOL_DESCRIPTION_CHARS[index]),
+            _strip_descriptions(spec.parameters, PARAMETER_DESCRIPTION_CHARS[index]),
+        )
+        for spec in tools
+    ]
+
+
+def _compact_tools(conv: _Conversation, tools: list[ToolSpec]) -> bool:
+    """One compaction level more for ``tools`` (changed in place); False when the shortest level is reached."""
+    if conv.full_tools is None:
+        conv.full_tools = list(tools)
+    if conv.tool_level >= len(TOOL_DESCRIPTION_CHARS):
+        return False
+    conv.tool_level += 1
+    tools[:] = compact_tool_specs(conv.full_tools, conv.tool_level)
+    return True
+
+
+def _drop_oldest_exchange(conv: _Conversation) -> bool:
+    """Remove the oldest tool exchange of the loop (the model's tool calls and the results / photos after them; the
+    newest :data:`KEEP_RECENT_EXCHANGES` stay). The edits of those calls stay in the proposal; a note tells the model."""
+    loop = conv.loop
+    starts = [
+        index for index, message in enumerate(loop) if message.role == "assistant"
+    ]
+    ranges = [
+        (start, starts[k + 1] if k + 1 < len(starts) else len(loop))
+        for k, start in enumerate(starts)
+        if loop[start].tool_calls
+    ]
+    if len(ranges) <= KEEP_RECENT_EXCHANGES:
+        return False
+    start, end = ranges[0]
+    conv.dropped += max(1, len(loop[start].tool_calls))
+    del loop[start:end]
+    if conv.drop_note is None:
+        conv.drop_note = ChatMessage("user", "")
+        loop.insert(0, conv.drop_note)
+    conv.drop_note.content = DROPPED_NOTE.format(count=conv.dropped)
+    return True
+
+
+def _shrink_steps(
+    conv: _Conversation, tool_list: list[ToolSpec] | None = None
+) -> Iterator[None]:
+    """Reductions in the order of least loss; yields after each one.  Photos and details go first (older photos, older
+    tool results, the chat history, the newest photos, older tool exchanges), then the tool descriptions; the system
+    rules (the review's goal block) and the question are never shortened."""
     tools = [message for message in conv.loop if message.role == "tool"]
+    pictures = [message for message in conv.loop if message.images]
+    if (
+        len(pictures) > 1
+    ):  # photos of earlier steps first: the model has looked at them already
+        _strip_images(pictures[:-1])
+        yield
     if _compress(tools[:-KEEP_RECENT_TOOL_RESULTS], TOOL_RESULT_CHARS[0]):
         yield
     while conv.shrink_elements(floor=HALF_ELEMENT_CAP):
@@ -262,16 +484,96 @@ def _shrink_steps(conv: _Conversation) -> Iterator[None]:
     if any(message.images for message in conv.loop):
         _strip_images(conv.loop)
         yield
+    while _drop_oldest_exchange(conv):
+        yield
+    while tool_list is not None and _compact_tools(conv, tool_list):
+        yield
     while conv.shrink_elements():
         yield
 
 
+def _fit_static(
+    conv: _Conversation, tools: list[ToolSpec], budget: ContextBudget
+) -> int:
+    """Shorten the tool descriptions (in place) until system rules + question + tools use at most :data:`STATIC_SHARE`
+    of the prompt budget, so the tool loop keeps room; returns the compaction level.  The system rules (with the goal
+    block) and the question stay complete."""
+    if conv.full_tools is None:
+        conv.full_tools = list(tools)
+    limit = budget.prompt_tokens * STATIC_SHARE
+    while budget.tokens(
+        _prompt_chars([conv.system, conv.prompt], tools)
+    ) > limit and _compact_tools(conv, tools):
+        pass
+    return conv.tool_level
+
+
+def turn_tools(
+    domain: Any,
+    tier: str,
+    *,
+    images_allowed: bool,
+    review: bool,
+    window: int,
+    extra_tools: list[Any] | None = None,
+) -> tuple[list[ToolSpec], dict[str, Any]]:
+    """(tool specs, {name: extra tool}) of a turn: the domain tools (a review with a small window gets the lean set,
+    :data:`LEAN_REVIEW_WINDOW`) plus the run's own tools that do not clash with them."""
+    tools = tool_specs(
+        domain,
+        tier,
+        images_allowed=images_allowed,
+        review=review,
+        lean=review and int(window) < LEAN_REVIEW_WINDOW,
+    )
+    known = {spec.name for spec in tools}
+    extra = {
+        tool.spec.name: tool
+        for tool in (extra_tools or [])
+        if tool.spec.name not in known
+    }
+    return [*tools, *(tool.spec for tool in extra.values())], extra
+
+
+def review_context_plan(
+    system: str, tools: list[ToolSpec], prompt: str | int, window: int, max_tokens: int
+) -> dict[str, int]:
+    """Estimated tokens of a review turn before its tool loop, with the same budget and tool shortening as
+    :func:`run_turn`: ``{"window", "prompt_budget", "max_output", "system", "tools", "tool_level", "prompt", "room"}``;
+    ``room`` is what is left for tool results and photos.  ``prompt`` is the question or its estimated tokens."""
+    budget = context_budget(window, max_tokens)
+    question = prompt if isinstance(prompt, str) else ""
+    conv = _Conversation(system, lambda cap: "", 0, [], question)
+    tools = list(tools)
+    prompt_tokens = (
+        budget.tokens(len(question)) if isinstance(prompt, str) else int(prompt)
+    )
+    if not isinstance(
+        prompt, str
+    ):  # an estimate: the question counted as that many characters
+        conv.prompt.content = " " * int(prompt_tokens * budget.chars_per_token)
+    level = _fit_static(conv, tools, budget)
+    system_tokens = budget.tokens(len(system))
+    tool_tokens = budget.tokens(_prompt_chars([], tools))
+    return {
+        "window": budget.window,
+        "prompt_budget": budget.prompt_tokens,
+        "max_output": budget.max_output,
+        "system": system_tokens,
+        "tools": tool_tokens,
+        "tool_level": level,
+        "prompt": prompt_tokens,
+        "room": budget.prompt_tokens - system_tokens - tool_tokens - prompt_tokens,
+    }
+
+
 def _fit(conv: _Conversation, tools: list[ToolSpec], budget: ContextBudget) -> int:
-    """Shrink ``conv`` until its estimated size fits ``budget.prompt_tokens``; returns the estimated prompt tokens."""
+    """Shrink ``conv`` (and, last, the tool descriptions of ``tools``, in place) until its estimated size fits
+    ``budget.prompt_tokens``; returns the estimated prompt tokens.  The system message is never changed."""
     tokens = budget.tokens(_prompt_chars(conv.messages(), tools))
     if tokens <= budget.prompt_tokens:
         return tokens
-    for _ in _shrink_steps(conv):
+    for _ in _shrink_steps(conv, tools):
         tokens = budget.tokens(_prompt_chars(conv.messages(), tools))
         if tokens <= budget.prompt_tokens:
             return tokens
@@ -280,13 +582,29 @@ def _fit(conv: _Conversation, tools: list[ToolSpec], budget: ContextBudget) -> i
 
 # ----------------------------------------------------------------------------------------------------------- helpers
 
+
 def _secrets(creds: dict[str, Any] | None) -> tuple[str, ...]:
-    """The non-empty key values of ``creds`` (the Ollama address is not a secret) for :func:`redact`."""
-    return tuple(str(creds.get(name) or "").strip() for name in KEY_FIELDS.values()
-                 if creds and str(creds.get(name) or "").strip())
+    """The non-empty key / token values of ``creds`` (the Ollama address is not a secret) for :func:`redact`."""
+    return tuple(
+        str(creds.get(name) or "").strip()
+        for name in KEY_FIELDS.values()
+        if creds and str(creds.get(name) or "").strip()
+    )
 
 
-def _history(history_messages: list[Any] | None, secrets: tuple[str, ...] = (), turns: int = HISTORY_TURNS) -> list[ChatMessage]:
+def _effort_of(settings: Any) -> str:
+    """The provider effort / thinking level of the settings ("" = the provider's default)."""
+    try:
+        return str(getattr(settings, "effort", "") or "").strip()
+    except Exception:  # noqa: BLE001 - odd settings objects fall back to the provider default
+        return ""
+
+
+def _history(
+    history_messages: list[Any] | None,
+    secrets: tuple[str, ...] = (),
+    turns: int = HISTORY_TURNS,
+) -> list[ChatMessage]:
     """The last ``turns`` previous user / assistant message pairs (short, text only) as chat messages."""
     count = max(0, int(turns)) * 2
     if count == 0:
@@ -296,7 +614,10 @@ def _history(history_messages: list[Any] | None, secrets: tuple[str, ...] = (), 
         if isinstance(item, ChatMessage):
             role, text = item.role, item.content
         elif isinstance(item, dict):
-            role, text = str(item.get("role") or ""), str(item.get("text") or item.get("content") or "")
+            role, text = (
+                str(item.get("role") or ""),
+                str(item.get("text") or item.get("content") or ""),
+            )
         else:
             continue
         if role not in ("user", "assistant") or not text.strip():
@@ -314,7 +635,10 @@ def _prompt_chars(messages: list[ChatMessage], tools: list[ToolSpec]) -> int:
         for call in message.tool_calls:
             total += len(call.name) + len(json.dumps(call.arguments, default=str))
         total += IMAGE_CHARS_ESTIMATE * len(message.images)
-    total += sum(len(spec.name) + len(spec.description) + len(json.dumps(spec.parameters)) for spec in tools)
+    total += sum(
+        len(spec.name) + len(spec.description) + len(json.dumps(spec.parameters))
+        for spec in tools
+    )
     return total
 
 
@@ -324,7 +648,9 @@ def _strip_images(messages: list[ChatMessage]) -> None:
             message.images = []
 
 
-def _error_result(result: TurnResult, message: str, kind: str, secrets: tuple[str, ...] = ()) -> TurnResult:
+def _error_result(
+    result: TurnResult, message: str, kind: str, secrets: tuple[str, ...] = ()
+) -> TurnResult:
     result.error = redact(message, secrets)
     result.error_kind = kind
     result.proposal = None
@@ -335,18 +661,26 @@ def _error_result(result: TurnResult, message: str, kind: str, secrets: tuple[st
     return result
 
 
-def _add_cost(result: TurnResult, usage: Usage, price: Any, ledger: CostLedger | None) -> None:
+def _add_cost(
+    result: TurnResult, usage: Usage, price: Any, ledger: CostLedger | None
+) -> None:
     result.usage.input_tokens += int(usage.input_tokens or 0)
     result.usage.output_tokens += int(usage.output_tokens or 0)
+    result.usage.cache_read_tokens += int(getattr(usage, "cache_read_tokens", 0) or 0)
+    result.usage.cache_write_tokens += int(getattr(usage, "cache_write_tokens", 0) or 0)
     cost = cost_of(usage, price)
     if cost is None:
         return
     result.cost_usd = (result.cost_usd or 0.0) + cost
+    if result.provider in UNLIMITED_PROVIDERS:
+        return  # Ollama / the Claude subscription are not billed per token: nothing for the daily ledger
     if ledger is not None and cost > 0:
         try:
             ledger.add(cost)
         except OSError as error:
-            LOGGER.warning("assistant: cost ledger not written (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant: cost ledger not written (%s)", type(error).__name__
+            )
 
 
 def _is_context_problem(error: BaseException) -> bool:
@@ -357,7 +691,9 @@ def _is_context_problem(error: BaseException) -> bool:
 
 def _describe_context_problem(error: BaseException, budget: ContextBudget) -> str:
     if isinstance(error, _ContextFull):
-        return t("assistant.agent.context_full", tokens=error.tokens, window=budget.window)
+        return t(
+            "assistant.agent.context_full", tokens=error.tokens, window=budget.window
+        )
     if isinstance(error, _EmptyAnswer):
         return t("assistant.agent.empty_answer")
     return str(error)
@@ -379,11 +715,38 @@ def _domain_qa(domain: Any, proposal: Any, base: Any, work_dir: Path) -> QaResul
 
 # ---------------------------------------------------------------------------------------------------------- run_turn
 
-def run_turn(*, project: Path | str, level_id: str, prompt: str, selection: list[dict[str, Any]] | None, settings: Any,
-             creds: dict[str, Any], provider: Any = None, allow_manual: bool = False,
-             history_messages: list[Any] | None = None, plan: Any = None, ledger: CostLedger | None = None,
-             cloud: Any = None, domain: Any = None, tier: str | None = None) -> TurnResult:
+
+def run_turn(
+    *,
+    project: Path | str,
+    level_id: str,
+    prompt: str,
+    selection: list[dict[str, Any]] | None,
+    settings: Any,
+    creds: dict[str, Any],
+    provider: Any = None,
+    allow_manual: bool = False,
+    history_messages: list[Any] | None = None,
+    plan: Any = None,
+    ledger: CostLedger | None = None,
+    cloud: Any = None,
+    domain: Any = None,
+    tier: str | None = None,
+    system_extra: str | None = None,
+    review: bool = False,
+    extra_tools: list[Any] | None = None,
+    session: Any = None,
+) -> TurnResult:
     """One assistant turn; never raises for provider / tool / QA problems and never writes ``plan_model.json``.
+
+    ``extra_tools`` are tools of this run that do not belong to the domain (the automatic review's helper scripts):
+    objects with ``spec`` (a :class:`ToolSpec`) and ``handler(ctx, call) -> ToolResult``.  They are offered next to the
+    domain's tools; what they change, they change through the normal edit tools on the turn's proposal, so the QA
+    after the answer judges it like every other edit.
+
+    ``review`` marks a turn of the automatic review: every edit tool needs a ``reason`` (an edit without one is
+    refused), the chat notes about the user's confirmation are left out of the tool descriptions and the per-turn
+    context message is the review's own prompt (no second element list).
 
     It only reads the plan; re-applying accepted edits after a pipeline recompute (``ensure_applied``) is done by
     :meth:`samcloud.assistant.service.AssistantService.ask`, never here.  Every text it returns or sends is redacted with
@@ -393,31 +756,88 @@ def run_turn(*, project: Path | str, level_id: str, prompt: str, selection: list
     project's :class:`CostLedger` (default: the one of ``project``); ``cloud`` an already loaded point cloud.
     ``domain`` is the project's :class:`~samcloud.assistant.domains.base.AssistantDomain` (default: the indoor plan of
     the level); ``tier`` the tool tier (default: :func:`~samcloud.assistant.domains.registry.resolve_tier` of the
-    domain and the settings).
+    domain and the settings); ``system_extra`` is appended to the system prompt (e.g. the automatic review rules).
+
+    Agentic providers (``provider.agentic``, the Claude subscription) run the tool loop themselves through
+    ``provider.run_agent``; the tools, the QA (with its one correction round) and the cost accounting stay the same.
+
+    ``session`` (:class:`samcloud.assistant.review_session.ChatSession`, optional): the stored provider session to
+    continue (``resume_id``: only a provider whose ``run_agent`` takes ``resume`` and only when every tool of this turn
+    was offered in that session) and the compact summary (``seed``) that starts a new session instead -- for every
+    other provider, an incompatible tool list or a resume that fails.  The outcome is written back to ``session`` and
+    to ``TurnResult.session_id`` / ``session_resumed`` / ``session_seeded``.
     """
     project = Path(project)
     language = current_language()
     model = str(getattr(settings, "model", "") or "").strip()
     provider_name = str(getattr(settings, "provider", "") or "")
+    if provider_name == "other" and not model:
+        model = str(getattr(settings, "other_model", "") or "").strip()
     result = TurnResult(provider=provider_name, model=model)
     secrets = _secrets(creds)
     try:
-        return _run(result, project=project, level_id=str(level_id), prompt=redact(str(prompt or ""), secrets), selection=list(selection or []),
-                    settings=settings, creds=creds or {}, provider=provider, allow_manual=allow_manual,
-                    history_messages=history_messages, plan=plan, ledger=ledger, cloud=cloud, language=language,
-                    domain=domain, tier=tier)
+        return _run(
+            result,
+            project=project,
+            level_id=str(level_id),
+            prompt=redact(str(prompt or ""), secrets),
+            selection=list(selection or []),
+            settings=settings,
+            creds=creds or {},
+            provider=provider,
+            allow_manual=allow_manual,
+            history_messages=history_messages,
+            plan=plan,
+            ledger=ledger,
+            cloud=cloud,
+            language=language,
+            domain=domain,
+            tier=tier,
+            system_extra=system_extra,
+            review=bool(review),
+            extra_tools=list(extra_tools or []),
+            session=session,
+        )
     except ProviderError as error:
         return _error_result(result, str(error), error.kind, secrets)
     except _Stop as stop:
         return _error_result(result, stop.message, stop.kind, secrets)
     except Exception as error:  # noqa: BLE001 - a turn must never crash the page
         LOGGER.exception("assistant: turn failed (%s)", type(error).__name__)
-        return _error_result(result, t("assistant.agent.unexpected", detail=redact(type(error).__name__, secrets)), "error", secrets)
+        return _error_result(
+            result,
+            t(
+                "assistant.agent.unexpected",
+                detail=redact(type(error).__name__, secrets),
+            ),
+            "error",
+            secrets,
+        )
 
 
-def _run(result: TurnResult, *, project: Path, level_id: str, prompt: str, selection: list[dict[str, Any]], settings: Any,
-         creds: dict[str, Any], provider: Any, allow_manual: bool, history_messages: list[Any] | None, plan: Any,
-         ledger: CostLedger | None, cloud: Any, language: str, domain: Any = None, tier: str | None = None) -> TurnResult:
+def _run(
+    result: TurnResult,
+    *,
+    project: Path,
+    level_id: str,
+    prompt: str,
+    selection: list[dict[str, Any]],
+    settings: Any,
+    creds: dict[str, Any],
+    provider: Any,
+    allow_manual: bool,
+    history_messages: list[Any] | None,
+    plan: Any,
+    ledger: CostLedger | None,
+    cloud: Any,
+    language: str,
+    domain: Any = None,
+    tier: str | None = None,
+    system_extra: str | None = None,
+    review: bool = False,
+    extra_tools: list[Any] | None = None,
+    session: Any = None,
+) -> TurnResult:
     model = result.model
     secrets = _secrets(creds)
     if not prompt.strip():
@@ -438,7 +858,10 @@ def _run(result: TurnResult, *, project: Path, level_id: str, prompt: str, selec
         info = ModelInfo(id=model)
     if info.supports_tools is False:
         raise _Stop(t("assistant.agent.no_tools", model=model), "no_tools")
-    images_allowed = (not bool(getattr(settings, "text_only", True))) and info.supports_images is True
+    from samcloud.assistant.settings import images_allowed as _images_allowed
+
+    # text_only auto (default) / false: a model that sees images gets them; explicit text_only true: never
+    images_allowed = _images_allowed(settings, info.supports_images)
     price = price_for(info, settings)
 
     # the domain and the model this turn works on (read only)
@@ -456,22 +879,65 @@ def _run(result: TurnResult, *, project: Path, level_id: str, prompt: str, selec
         plan = domain.load_base()
     if ledger is None:
         ledger = CostLedger(project)
+    if session is not None:
+        from samcloud.assistant.review_session import supports_resume
 
-    budget = context_budget(context_window(provider, info), int(getattr(settings, "max_output_tokens", 4096) or 4096))
+        if not (session.resume_id and supports_resume(provider)):
+            # no session to continue with this provider: a new session that starts with the compact summary
+            if session.resume_id:
+                session.fallback = "provider"
+            session.resume_id = ""
+            if session.seed:
+                system_extra = f"{system_extra}\n\n{session.seed}" if system_extra else session.seed
+                session.seeded = True
+                result.session_seeded = True
+
+    budget = context_budget(
+        context_window(provider, info, settings),
+        int(getattr(settings, "max_output_tokens", 4096) or 4096),
+    )
     result.context_window = budget.window
     try:
         turns = max(0, int(getattr(settings, "context_history_turns", HISTORY_TURNS)))
     except (TypeError, ValueError):
         turns = HISTORY_TURNS
-    attempt = dict(project=project, level_id=level_id, prompt=prompt, selection=selection, settings=settings,
-                   provider=provider, allow_manual=allow_manual, plan=plan, ledger=ledger, cloud=cloud, language=language,
-                   images_allowed=images_allowed, price=price, budget=budget, secrets=secrets, domain=domain, tier=tier)
+    attempt = dict(
+        project=project,
+        level_id=level_id,
+        prompt=prompt,
+        selection=selection,
+        settings=settings,
+        provider=provider,
+        allow_manual=allow_manual,
+        plan=plan,
+        ledger=ledger,
+        cloud=cloud,
+        language=language,
+        images_allowed=images_allowed,
+        price=price,
+        budget=budget,
+        secrets=secrets,
+        domain=domain,
+        tier=tier,
+        system_extra=system_extra,
+        review=review,
+        extra_tools=extra_tools,
+    )
     try:
-        return _attempt(result, history=_history(history_messages, secrets, turns), element_cap=ELEMENT_CAPS[0], **attempt)
+        return _attempt(
+            result,
+            history=_history(history_messages, secrets, turns),
+            element_cap=ELEMENT_CAPS[0],
+            session=session,
+            **attempt,
+        )
     except _CONTEXT_PROBLEMS as error:
         if not _is_context_problem(error):
             raise
-        LOGGER.info("assistant: context / repetition problem (%s); asking again in a fresh context", type(error).__name__)
+        LOGGER.info(
+            "assistant: context / repetition problem (%s); asking again in a fresh context",
+            type(error).__name__,
+        )
 
     # the same question with the same selection once more: no chat history, short element list, no tool history
     result.retried_fresh = True
@@ -481,28 +947,126 @@ def _run(result: TurnResult, *, project: Path, level_id: str, prompt: str, selec
     except _CONTEXT_PROBLEMS as error:
         if not _is_context_problem(error):
             raise
-        raise _Stop(t("assistant.agent.context_failed", detail=_describe_context_problem(error, budget)), "context") from None
+        raise _Stop(
+            t(
+                "assistant.agent.context_failed",
+                detail=_describe_context_problem(error, budget),
+            ),
+            "context",
+        ) from None
     result.notes = [t("assistant.agent.retried_fresh"), *result.notes]
     return result
 
 
-def _attempt(result: TurnResult, *, project: Path, level_id: str, prompt: str, selection: list[dict[str, Any]], settings: Any,
-             provider: Any, allow_manual: bool, plan: Any, ledger: CostLedger, cloud: Any, language: str,
-             images_allowed: bool, price: Any, budget: ContextBudget, secrets: tuple[str, ...],
-             history: list[ChatMessage], element_cap: int, domain: Any, tier: str) -> TurnResult:
+def _attempt(
+    result: TurnResult,
+    *,
+    project: Path,
+    level_id: str,
+    prompt: str,
+    selection: list[dict[str, Any]],
+    settings: Any,
+    provider: Any,
+    allow_manual: bool,
+    plan: Any,
+    ledger: CostLedger,
+    cloud: Any,
+    language: str,
+    images_allowed: bool,
+    price: Any,
+    budget: ContextBudget,
+    secrets: tuple[str, ...],
+    history: list[ChatMessage],
+    element_cap: int,
+    domain: Any,
+    tier: str,
+    system_extra: str | None = None,
+    review: bool = False,
+    extra_tools: list[Any] | None = None,
+    session: Any = None,
+) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
     model = result.model
-    ctx = domain.tool_context(plan, settings=settings, allow_manual=allow_manual, images_allowed=images_allowed, tier=tier)
+    ctx = domain.tool_context(
+        plan,
+        settings=settings,
+        allow_manual=allow_manual,
+        images_allowed=images_allowed,
+        tier=tier,
+    )
     if cloud is not None:
         ctx.cloud = cloud
+    if review:
+        ctx.require_reason = True
+    result.edit_reasons = ctx.edit_reasons
+    result.tool_stats = ctx.stats
     base = ctx.proposal.base
-    tools = tool_specs(domain, tier, images_allowed=images_allowed)
-    conv = _Conversation(prompts.system_prompt(language, vocabulary=domain.vocabulary(language), tier=tier),
-                         lambda cap: domain.context_message(plan, selection, language, max_elements=cap),
-                         element_cap, history, prompt)
+    # a review with a small context window (local model at 16k-24k tokens) gets the lean tool set
+    tools, extra = turn_tools(
+        domain,
+        tier,
+        images_allowed=images_allowed,
+        review=review,
+        window=budget.window,
+        extra_tools=extra_tools,
+    )
+    result.tool_names = [spec.name for spec in tools]
+    conv = _Conversation(
+        prompts.system_prompt(
+            language, vocabulary=domain.vocabulary(language), tier=tier
+        ),
+        # the review prompt carries its own batch / storey context: no second element list
+        (lambda cap: "")
+        if review
+        else (
+            lambda cap: domain.context_message(
+                plan, selection, language, max_elements=cap
+            )
+        ),
+        element_cap,
+        history,
+        prompt,
+    )
+    if system_extra:
+        # the automatic review brings its complete, self-contained system prompt (no chat rules about asking the user)
+        conv.system.content = (
+            system_extra if review else f"{conv.system.content}\n\n{system_extra}"
+        )
+    if review:  # the tool loop keeps room: shorter tool descriptions instead of a cut goal block
+        _fit_static(conv, tools, budget)
     max_calls = max(0, int(getattr(settings, "max_tool_calls", 20) or 0))
     timeout = float(getattr(settings, "request_timeout_s", 120.0) or 120.0)
+    # the review splits the calls into pools: exploration can never use up the edit / photo calls (tool_budget)
+    tool_budget = _review_budget(settings, max_calls, domain, tier, extra) if review else None
+    if tool_budget is not None:
+        result.tool_budget = tool_budget.to_dict()
+    if getattr(provider, "agentic", False):
+        return _attempt_agentic(
+            result,
+            ctx=ctx,
+            conv=conv,
+            tools=tools,
+            provider=provider,
+            settings=settings,
+            project=project,
+            level_id=level_id,
+            ledger=ledger,
+            language=language,
+            price=price,
+            budget=budget,
+            secrets=secrets,
+            domain=domain,
+            base=base,
+            max_calls=max_calls,
+            timeout=timeout,
+            images_allowed=images_allowed,
+            review=review,
+            extra=extra,
+            session=session,
+            tool_budget=tool_budget,
+        )
     calls_used = 0
+    refused = 0  # review: calls the tool budget refused in this turn
     qa_corrections = 0
     qa: QaResult | None = None
     reply = ""
@@ -515,57 +1079,623 @@ def _attempt(result: TurnResult, *, project: Path, level_id: str, prompt: str, s
         messages = conv.messages()
         chars = _prompt_chars(messages, tools)
         estimate = estimate_request_cost(chars, budget.max_output, price)
-        reason = check_limits(settings, estimate, ledger, provider=result.provider, model=model)
+        reason = check_limits(
+            settings, estimate, ledger, provider=result.provider, model=model
+        )
         if reason:
             raise _Stop(reason, "cost_limit")
-        response = provider.chat(messages, tools, model=model, max_tokens=budget.max_output, timeout=timeout)
+        effort = _effort_of(settings)
+        effort_kwargs = {"effort": effort} if effort else {}
+        response = provider.chat(
+            messages,
+            tools,
+            model=model,
+            max_tokens=budget.max_output,
+            timeout=timeout,
+            **effort_kwargs,
+        )
         _add_cost(result, response.usage, price, ledger)
         budget.calibrate(chars, int(response.usage.input_tokens or 0))
         answer = response.message
         answer.images = []
-        conv.loop.append(ChatMessage("assistant", answer.content or "", list(answer.tool_calls)))
+        conv.loop.append(  # provider blocks (Anthropic thinking) go back unchanged with the tool results
+            ChatMessage(
+                "assistant",
+                answer.content or "",
+                list(answer.tool_calls),
+                blocks=list(getattr(answer, "blocks", None) or []),
+            )
+        )
 
         if answer.tool_calls:
             images: list[bytes] = []
+            limit_hit = False
             for call in answer.tool_calls:
-                if calls_used >= max_calls:
-                    raise _Stop(t("assistant.agent.too_many_tools", count=max_calls), "too_many_tools")
+                if tool_budget is not None:
+                    if not tool_budget.take(call.name):
+                        refused += 1
+                        result.tool_budget = tool_budget.to_dict()
+                        if refused > REFUSED_GRACE_CALLS + LIMIT_GRACE_CALLS:
+                            raise _Stop(
+                                t("assistant.agent.too_many_tools", count=tool_budget.hard_cap),
+                                "too_many_tools",
+                            )
+                        limit_hit = True
+                        conv.loop.append(
+                            ChatMessage(
+                                "tool",
+                                json.dumps({"error": "tool budget of this turn", "hint": tool_budget.hint()}),
+                                tool_call_id=call.id,
+                            )
+                        )
+                        continue
+                elif calls_used >= max_calls:
+                    if not review or calls_used >= max_calls + LIMIT_GRACE_CALLS:
+                        raise _Stop(
+                            t("assistant.agent.too_many_tools", count=max_calls),
+                            "too_many_tools",
+                        )
+                    # the review keeps what it did: the call is refused and the model is asked for its final answer
+                    calls_used += 1
+                    limit_hit = True
+                    conv.loop.append(
+                        ChatMessage(
+                            "tool",
+                            json.dumps(
+                                {"error": "tool-call limit reached", "hint": LIMIT_HINT}
+                            ),
+                            tool_call_id=call.id,
+                        )
+                    )
+                    continue
                 calls_used += 1
-                outcome = dispatch(ctx, call)
-                result.tool_log.append({"tool": call.name, "args": redact(short_args(call.arguments), secrets), "ok": not outcome.error,
-                                        "error_key": outcome.error_key})
-                conv.loop.append(ChatMessage("tool", outcome.content, tool_call_id=call.id))
+                started = getattr(provider, "tool_started", None)
+                if callable(started):
+                    started(call)
+                try:
+                    outcome = _dispatch(ctx, call, extra)
+                finally:
+                    finished_hook = getattr(provider, "tool_finished", None)
+                    if callable(finished_hook):
+                        finished_hook(call)
+                result.tool_log.append(
+                    {
+                        "tool": call.name,
+                        "args": redact(short_args(call.arguments), secrets),
+                        "ok": not outcome.error,
+                        "error_key": outcome.error_key,
+                    }
+                )
+                conv.loop.append(
+                    ChatMessage("tool", outcome.content, tool_call_id=call.id)
+                )
                 if images_allowed:
                     images.extend(outcome.images)
+                if tool_budget is not None:
+                    tool_budget.note_result(call.name, not outcome.error)
+                    result.tool_budget = tool_budget.to_dict()
             if images and images_allowed:
-                conv.loop.append(ChatMessage("user", prompts.images_note(language), images=images))
+                conv.loop.append(
+                    ChatMessage("user", prompts.images_note(language), images=images)
+                )
+            if limit_hit:
+                conv.loop.append(ChatMessage("user", LIMIT_HINT))
             continue
 
         reply = (answer.content or "").strip()
-        if not reply and (response.stop_reason == "max_tokens" or not ctx.proposal.summary()):
+        # an empty answer is a context problem (fresh retry), except in the review when edits are already made: they go
+        # through the QA instead of being thrown away with a retry (e.g. an empty answer after the tool-call limit)
+        if (
+            not reply
+            and not (review and ctx.proposal.summary())
+            and (response.stop_reason == "max_tokens" or not ctx.proposal.summary())
+        ):
             raise _EmptyAnswer()
+        if review:  # The open attempt targets of the turn apply their best variant before the QA
+            for tool in (extra or {}).values():
+                finish_turn = getattr(getattr(getattr(tool, "handler", None), "__self__", None), "finish_turn", None)
+                if callable(finish_turn):
+                    try:
+                        finish_turn(ctx)
+                    except Exception as error:  # noqa: BLE001 - the turn goes on without the best variant
+                        LOGGER.info("assistant: attempts not finished (%s)", type(error).__name__)
         if not ctx.proposal.summary():
             qa = None
             break
-        qa = _domain_qa(domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME)
+        qa = _domain_qa(
+            domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME
+        )
         if qa.ok:
             break
+        if review and uncorrectable_findings(qa.new_findings):
+            # A finding no edit tool can fix (doors / openings, export, IDS) gets no correction round: the group
+            # salvage keeps every edit that passes, the finding is reported as not correctable
+            note = not_correctable_note(qa.new_findings)
+            if _salvage(result, ctx, domain, base, assistant_dir(project, level_id) / QA_DIRNAME):
+                ctx.proposal.notes = [*list(getattr(ctx.proposal, "notes", []) or []), note]
+                return _finish(result, ctx, result.qa, reply, secrets)
+            ctx.proposal.notes = [*list(getattr(ctx.proposal, "notes", []) or []), note]
+            return _qa_rejected(result, ctx, qa, reply, secrets)
         if qa_corrections < MAX_QA_CORRECTIONS:
             qa_corrections += 1
-            conv.loop.append(ChatMessage("user", prompts.qa_feedback(qa.new_findings, language)))
+            conv.loop.append(
+                ChatMessage("user", prompts.qa_feedback(qa.new_findings, language))
+            )
+            if review:  # the correction gets real tool calls, also when the turn used up its limit
+                max_calls = max(max_calls, calls_used) + QA_CORRECTION_CALLS
+                if tool_budget is not None:
+                    tool_budget.extend(QA_CORRECTION_CALLS)
+                    refused = 0
+                    result.tool_budget = tool_budget.to_dict()
             continue
         # still failing after the correction round: the proposal is discarded, the findings are reported
-        result.qa = qa
-        result.reply = t("assistant.agent.qa_failed", findings=prompts.format_findings(qa.new_findings))
-        if reply:
-            result.reply = f"{result.reply}\n\n{reply}"
-        result.proposal = None
-        result.summary = []
-        result.needs_confirmation = False
-        result.notes = list(ctx.proposal.notes)
-        result.reply = redact(result.reply, secrets)
-        return result
+        if review and _salvage(
+            result, ctx, domain, base, assistant_dir(project, level_id) / QA_DIRNAME
+        ):
+            return _finish(result, ctx, result.qa, reply, secrets)
+        return _qa_rejected(result, ctx, qa, reply, secrets)
 
+    return _finish(result, ctx, qa, reply, secrets)
+
+
+def _review_budget(settings: Any, max_calls: int, domain: Any, tier: str, extra: dict[str, Any] | None) -> ToolBudget:
+    """The tool budget of a review turn: ``max_calls`` for exploration plus the edit / photo reserves of the settings
+    (:class:`samcloud.assistant.tool_budget.ToolBudget`)."""
+    try:
+        edit_names = [tool.name for tool in tool_defs(domain, tier) if getattr(tool, "is_edit", False)]
+    except Exception as error:  # noqa: BLE001 - without the list every call counts as exploration
+        LOGGER.info("assistant: edit tool names unavailable (%s)", type(error).__name__)
+        edit_names = []
+    return ToolBudget.for_turn(settings, max_calls, edit_names=edit_names, script_names=list(extra or {}))
+
+
+def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolResult:
+    """Run one tool call: a tool of ``extra`` (a run's own tools, also under a prefixed name) through its handler,
+    everything else through :func:`samcloud.assistant.tools.dispatch`.  Never raises."""
+    name = str(call.name or "")
+    tool = None
+    if extra:
+        tool = extra.get(name) or (
+            extra.get(name.rsplit("__", 1)[-1]) if "__" in name else None
+        )
+    if tool is None:
+        return dispatch(ctx, call)
+    arguments = call.arguments if isinstance(call.arguments, dict) else {}
+    try:
+        result = tool.handler(
+            ctx, ToolCall(id=call.id, name=tool.spec.name, arguments=dict(arguments))
+        )
+        if not isinstance(result, ToolResult):
+            result = ToolResult(
+                json.dumps(compact(result), ensure_ascii=False, separators=(",", ":"))
+            )
+    except Exception as error:  # noqa: BLE001 - a tool must never crash the turn
+        LOGGER.warning(
+            "assistant: tool %s failed (%s)", tool.spec.name, type(error).__name__
+        )
+        result = ToolResult(
+            json.dumps(
+                {
+                    "error": f"The tool {tool.spec.name} failed ({type(error).__name__}).",
+                    "key": "assistant.agent.tool_failed",
+                }
+            ),
+            [],
+            True,
+            "assistant.agent.tool_failed",
+        )
+    ctx.stats["calls"] = ctx.stats.get("calls", 0) + 1
+    if result.error:
+        ctx.stats["errors"] = ctx.stats.get("errors", 0) + 1
+        ctx.last_error_key = result.error_key
+    return result
+
+
+LEAN_REVIEW_WINDOW = 28000  # tokens: below this a review turn uses the lean tool set (tools.REVIEW_LEAN_DROP)
+AGENT_TIMEOUT_FACTOR = 5  # an agentic turn (whole tool loop in one session) may take this many request timeouts
+AGENT_EXTRA_TURNS = 6  # model turns of an agentic session on top of the tool-call limit
+
+
+def tool_prefix(provider: Any) -> str:
+    """The prefix an agentic provider puts in front of every tool name (the Claude subscription: ``mcp__samcloud__``);
+    empty for the others.  The model must be told: the rules name the tools without it."""
+    prefix = getattr(provider, "tool_prefix", None)
+    if isinstance(prefix, str):
+        return prefix
+    if str(getattr(provider, "name", "") or "") == "claude_code":
+        from samcloud.assistant.providers.claude_code import MCP_SERVER
+
+        return f"mcp__{MCP_SERVER}__"
+    return ""
+
+
+_PREFIX_NOTE = (
+    "Tool names in this session: every tool named in these rules is called with the prefix {prefix} "
+    "(element_fit is {prefix}element_fit, move_wall is {prefix}move_wall, and so on). A name without the "
+    "prefix does not exist. All the listed tools are available; if a call fails, read the error and "
+    "correct the call instead of giving up on the tool."
+)
+
+
+def _agentic_prompt(conv: _Conversation, *, resumed: bool = False) -> str:
+    """Context, short chat history and the question as one prompt (the agentic session starts fresh each turn; a
+    resumed session already holds the earlier conversation, so the history is left out)."""
+    parts = [conv.context.content]
+    for message in [] if resumed else conv.history:
+        parts.append(f"[{message.role}] {message.content}")
+    parts.append(conv.prompt.content)
+    return "\n\n".join(part for part in parts if part)
+
+
+def _attempt_agentic(
+    result: TurnResult,
+    *,
+    ctx: Any,
+    conv: _Conversation,
+    tools: list[ToolSpec],
+    provider: Any,
+    settings: Any,
+    project: Path,
+    level_id: str,
+    ledger: CostLedger,
+    language: str,
+    price: Any,
+    budget: ContextBudget,
+    secrets: tuple[str, ...],
+    domain: Any,
+    base: Any,
+    max_calls: int,
+    timeout: float,
+    images_allowed: bool = False,
+    review: bool = False,
+    extra: dict[str, Any] | None = None,
+    session: Any = None,
+    tool_budget: ToolBudget | None = None,
+) -> TurnResult:
+    """The turn with an agentic provider: one ``run_agent`` session; the tool calls go through :func:`dispatch` on the
+    proposal, the QA runs after the answer and may send one correction message into the same session.
+
+    ``session``: continue a stored provider session (``resume``) when every tool of this turn was offered in it; else,
+    or when the resume fails before any tool ran, a new session seeded with the session's compact summary."""
+    resume = ""
+    if session is not None and session.resume_id:
+        from samcloud.assistant.review_session import tools_compatible
+
+        if tools_compatible(session.tools, [spec.name for spec in tools]):
+            resume = str(session.resume_id)
+        else:
+            session.fallback = "tools"
+
+    def seed() -> None:
+        if session is not None and session.seed and not session.seeded:
+            conv.system.content = f"{conv.system.content}\n\n{session.seed}"
+            session.seeded = True
+            result.session_seeded = True
+
+    if session is not None and not resume:
+        seed()
+    prompt_text = _agentic_prompt(conv, resumed=bool(resume))
+    chars = _prompt_chars([conv.system, ChatMessage("user", prompt_text)], tools)
+    result.prompt_tokens = max(result.prompt_tokens, budget.tokens(chars))
+    reason = check_limits(
+        settings,
+        estimate_request_cost(chars, budget.max_output, price),
+        ledger,
+        provider=result.provider,
+        model=result.model,
+    )
+    if reason:
+        raise _Stop(reason, "cost_limit")
+    state: dict[str, Any] = {
+        "calls": 0,
+        "qa": None,
+        "corrections": 0,
+        "rejected": False,
+    }
+
+    def handler(call: ToolCall) -> tuple[Any, bool]:
+        if tool_budget is not None:
+            if not tool_budget.take(call.name):
+                result.tool_budget = tool_budget.to_dict()
+                return (
+                    json.dumps({"error": "tool budget of this turn", "hint": tool_budget.hint()}),
+                    True,
+                )
+        elif state["calls"] >= max_calls:
+            return (
+                json.dumps(
+                    {
+                        "error": t("assistant.agent.too_many_tools", count=max_calls),
+                        "hint": "Stop calling tools and give your final answer now.",
+                    }
+                ),
+                True,
+            )
+        state["calls"] += 1
+        outcome = _dispatch(ctx, call, extra)
+        result.tool_log.append(
+            {
+                "tool": call.name,
+                "args": redact(short_args(call.arguments), secrets),
+                "ok": not outcome.error,
+                "error_key": outcome.error_key,
+            }
+        )
+        if tool_budget is not None:
+            tool_budget.note_result(call.name, not outcome.error)
+            result.tool_budget = tool_budget.to_dict()
+        images = list(outcome.images) if images_allowed else []
+        if images:
+            return (outcome.content, images), bool(outcome.error)
+        return outcome.content, bool(outcome.error)
+
+    def followup(_text: str) -> str | None:
+        if not ctx.proposal.summary():
+            state["qa"] = None
+            return None
+        qa = _domain_qa(
+            domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME
+        )
+        state["qa"] = qa
+        if qa.ok:
+            return None
+        if review and uncorrectable_findings(qa.new_findings):  # No correction round, straight to the salvage
+            state["rejected"] = True
+            return None
+        if state["corrections"] < MAX_QA_CORRECTIONS:
+            state["corrections"] += 1
+            if tool_budget is not None:
+                tool_budget.extend(QA_CORRECTION_CALLS)
+            return prompts.qa_feedback(qa.new_findings, language)
+        state["rejected"] = True
+        return None
+
+    agent_timeout = (
+        float(getattr(settings, "agent_timeout_s", 0) or 0)
+        or timeout * AGENT_TIMEOUT_FACTOR
+    )
+    prefix = tool_prefix(provider)
+    if prefix:
+        conv.system.content = f"{conv.system.content}\n\n" + _PREFIX_NOTE.format(
+            prefix=prefix
+        )
+    effort = _effort_of(settings)
+    effort_kwargs = {"effort": effort} if effort else {}
+
+    def run_once(resume_id: str) -> Any:
+        resume_kwargs = {"resume": resume_id} if resume_id else {}
+        return provider.run_agent(
+            conv.system.content,
+            prompt_text,
+            tools,
+            handler,
+            model=result.model,
+            max_tokens=budget.max_output,
+            timeout=agent_timeout,
+            max_turns=(tool_budget.hard_cap if tool_budget is not None else max_calls) + AGENT_EXTRA_TURNS,
+            followup=followup,
+            **effort_kwargs,
+            **resume_kwargs,
+        )
+
+    try:
+        run = run_once(resume)
+    except ProviderError as error:
+        # a stored session that cannot be continued (gone, other machine, CLI refused it): when nothing ran yet, the
+        # same question in a new session that starts with the compact summary; auth / limits / timeouts stay errors
+        if not resume or state["calls"] or error.kind in ("auth", "rate_limited", "timeout", "cost_limit"):
+            raise
+        LOGGER.info("assistant: stored session not resumed (%s); new session with the summary", type(error).__name__)
+        if session is not None:
+            session.fallback = "resume_failed"
+        resume = ""
+        seed()
+        prompt_text = _agentic_prompt(conv)
+        run = run_once("")
+    resumed = bool(resume) and bool(getattr(run, "resumed", True))
+    result.session_id = str(getattr(run, "session_id", "") or "")
+    result.session_resumed = resumed
+    if session is not None:
+        session.resumed = resumed
+        session.session_id = result.session_id
+    _add_cost(result, run.usage, price, ledger)
+    result.model_turns += int(getattr(run, "num_turns", 0) or 0)
+    reply = str(getattr(run, "text", "") or "").strip()
+    qa = state["qa"]
+    if (
+        ctx.proposal.summary() and qa is None
+    ):  # the session ended without the QA (e.g. max turns): check it now
+        qa = _domain_qa(
+            domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME
+        )
+        state["rejected"] = not qa.ok
+    if ctx.proposal.summary() and (state["rejected"] or (qa is not None and not qa.ok)):
+        if review and _salvage(
+            result, ctx, domain, base, assistant_dir(project, level_id) / QA_DIRNAME
+        ):
+            return _finish(result, ctx, result.qa, reply, secrets)
+        return _qa_rejected(result, ctx, qa, reply, secrets)
+    return _finish(result, ctx, qa, reply, secrets)
+
+
+UNCORRECTABLE_RULES = frozenset({  # CAD QA rule ids no edit tool reaches (exact ids of samcloud.drone.qa_cad)
+    "12_openings", "13_ids", "20_ifc_attribute_sets", "21_ifc_attributes_vs_dxf", "11_georeferencing", "qa_failed", "exports",
+})
+
+
+def uncorrectable_findings(findings: Any) -> bool:
+    """True when every new QA finding belongs to a rule no edit tool can fix (doors / openings in the export, the
+    IDS / attribute / export checks, a QA that could not run), compared by the exact rule id.  An empty list is not
+    uncorrectable."""
+    rows = [item for item in (findings or []) if isinstance(item, dict)]
+    if not rows:
+        return False
+    return all(str(item.get("check") or "").strip() in UNCORRECTABLE_RULES for item in rows)
+
+
+def not_correctable_note(findings: Any) -> str:
+    checks = sorted({str(item.get("check") or "") for item in (findings or []) if isinstance(item, dict)})
+    return (f"QA: {', '.join(checks)} cannot be corrected with the edit tools (export / openings); the edits that pass "
+            "were kept by the group salvage, the rest dropped")
+
+
+SALVAGE_MAX_OPS = (
+    30  # a rejected review turn with more edit calls than this is salvaged in groups (bisection), not one by one
+)
+SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may spend (the rest is dropped)
+
+
+def _salvage(
+    result: TurnResult, ctx: Any, domain: Any, base: Any, work_dir: Path
+) -> bool:
+    """Automatic review only: the QA still rejects the turn's proposal after the correction round.  Instead of dropping
+    every change of the batch because of one bad edit, the edit calls are applied again one by one on the base and each
+    is kept when the proposal still passes the QA with it.  True when at least one edit survives: ``ctx.proposal`` is
+    then the passing proposal, ``result.qa`` its QA and ``result.rejected_changes`` the element changes that were dropped."""
+    ops = list(getattr(ctx.proposal, "ops", None) or [])
+    if len(ops) < 2:
+        return False
+    if len(ops) > SALVAGE_MAX_OPS:  # A large turn used to be dropped as a whole (a live drone run: 59 + 35 changes)
+        return _salvage_groups(result, ctx, domain, base, work_dir, ops)
+    before = len(ctx.proposal.summary())
+    cloud = ctx.cloud_or_none()
+    kept: list[Any] = []
+    proposal, passed = None, None
+    for op in ops:
+        trial = domain.new_proposal(base)
+        try:
+            for item in (*kept, op):
+                trial.apply(item, cloud=cloud, replay=True)
+            check = _domain_qa(domain, trial, base, work_dir)
+        except Exception as error:  # noqa: BLE001 - an edit that no longer applies alone is dropped
+            LOGGER.info(
+                "assistant: salvage dropped %s (%s)",
+                getattr(op, "op", "?"),
+                type(error).__name__,
+            )
+            continue
+        if check.ok:
+            kept.append(op)
+            proposal, passed = trial, check
+        elif len(result.rejected_findings) < 12:  # Why this edit call was dropped
+            result.rejected_findings.extend(list(check.new_findings or [])[:2])
+    if proposal is None or not proposal.summary():
+        return False
+    dropped = len(ops) - len(kept)
+    proposal.notes = [
+        *list(getattr(proposal, "notes", []) or []),
+        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass",
+    ]
+    ctx.proposal = proposal
+    result.qa = passed
+    result.rejected_changes = max(0, before - len(proposal.summary()))
+    return True
+
+
+def _salvage_groups(
+    result: TurnResult, ctx: Any, domain: Any, base: Any, work_dir: Path, ops: list[Any]
+) -> bool:
+    """The salvage of a large rejected turn.  The edit calls are grouped by target (in their order) and the
+    groups are tried by bisection: a chunk that passes the QA together with the kept ones is kept, a failing chunk is
+    split until single groups fail; at most :data:`SALVAGE_MAX_QA_RUNS` QA runs, the rest is dropped.  Same result
+    fields as :func:`_salvage`; the findings of the dropped groups go to ``result.rejected_findings``."""
+    groups: list[list[Any]] = []
+    index_of: dict[str, int] = {}
+    for op in ops:
+        target = getattr(op, "target", None)
+        key = f"t:{target}" if target not in (None, "") else f"o:{id(op)}"
+        if key not in index_of:
+            index_of[key] = len(groups)
+            groups.append([])
+        groups[index_of[key]].append(op)
+    before = len(ctx.proposal.summary())
+    cloud = ctx.cloud_or_none()
+    kept: list[Any] = []
+    state: dict[str, Any] = {"runs": 0, "proposal": None, "qa": None, "findings": []}
+
+    def trial(chunk: list[list[Any]]) -> bool:
+        if state["runs"] >= SALVAGE_MAX_QA_RUNS:
+            return False
+        state["runs"] += 1
+        proposal = domain.new_proposal(base)
+        try:
+            for item in (*kept, *(op for group in chunk for op in group)):
+                proposal.apply(item, cloud=cloud, replay=True)
+            check = _domain_qa(domain, proposal, base, work_dir)
+        except Exception as error:  # noqa: BLE001 - a chunk that no longer applies is split / dropped
+            LOGGER.info("assistant: group salvage chunk failed (%s)", type(error).__name__)
+            return False
+        if check.ok:
+            kept.extend(op for group in chunk for op in group)
+            state["proposal"], state["qa"] = proposal, check
+            return True
+        if len(chunk) == 1:
+            state["findings"].extend(list(check.new_findings or [])[:4])
+        return False
+
+    def walk(chunk: list[list[Any]]) -> None:
+        if not chunk or trial(chunk) or len(chunk) == 1 or state["runs"] >= SALVAGE_MAX_QA_RUNS:
+            return
+        middle = len(chunk) // 2
+        walk(chunk[:middle])
+        walk(chunk[middle:])
+
+    walk(groups)
+    proposal = state["proposal"]
+    result.rejected_findings = list(state["findings"])[:12]
+    if proposal is None or not proposal.summary():
+        return False
+    dropped = len(ops) - len(kept)
+    proposal.notes = [
+        *list(getattr(proposal, "notes", []) or []),
+        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped (group salvage, {state['runs']} QA runs), "
+        "the others pass",
+    ]
+    ctx.proposal = proposal
+    result.qa = state["qa"]
+    result.rejected_changes = max(0, before - len(proposal.summary()))
+    return True
+
+
+def _qa_rejected(
+    result: TurnResult, ctx: Any, qa: QaResult, reply: str, secrets: tuple[str, ...]
+) -> TurnResult:
+    """The proposal still fails the QA after the correction round: it is discarded and the findings are reported
+    (with concrete feedback per finding - the check, before / after and what would pass)."""
+    result.qa = qa
+    result.rejected_changes = len(ctx.proposal.summary())
+    result.rejected_findings = list(qa.new_findings or [])[:12]
+    result.reply = t(
+        "assistant.agent.qa_failed", findings=prompts.format_findings(qa.new_findings)
+    )
+    try:
+        from samcloud.assistant.rejections import qa_feedback_text
+
+        feedback = qa_feedback_text(qa.new_findings or [])
+        if feedback:
+            result.reply = f"{result.reply}\n{feedback}"
+    except Exception:  # noqa: BLE001 - the plain findings stay
+        pass
+    if reply:
+        result.reply = f"{result.reply}\n\n{reply}"
+    result.proposal = None
+    result.summary = []
+    result.needs_confirmation = False
+    result.notes = list(ctx.proposal.notes)
+    result.reply = redact(result.reply, secrets)
+    result.cloud = getattr(ctx, "cloud", None)
+    return result
+
+
+def _finish(
+    result: TurnResult,
+    ctx: Any,
+    qa: QaResult | None,
+    reply: str,
+    secrets: tuple[str, ...],
+) -> TurnResult:
+    """Fill ``result`` from the turn's proposal (passed QA or no change)."""
+    result.cloud = getattr(ctx, "cloud", None)
     summary = ctx.proposal.summary()
     result.qa = qa
     result.notes = list(ctx.proposal.notes)
@@ -581,4 +1711,11 @@ def _attempt(result: TurnResult, *, project: Path, level_id: str, prompt: str, s
     return result
 
 
-__all__ = ["ContextBudget", "TurnResult", "compress_tool_result", "context_budget", "context_window", "run_turn"]
+__all__ = [
+    "ContextBudget",
+    "TurnResult",
+    "compress_tool_result",
+    "context_budget",
+    "context_window",
+    "run_turn",
+]

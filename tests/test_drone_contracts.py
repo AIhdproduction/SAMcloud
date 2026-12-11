@@ -85,6 +85,20 @@ def test_load_drone_config_yaml_merge_and_defaults(tmp_path):
     assert merged["buildings"] == file_cfg["buildings"]
 
 
+def test_openings_measure_reveal_defaults_agree():
+    from samcloud.buildings import openings
+
+    yaml_path = CONFIG_DIRECTORY / "drone_outdoor.yaml"
+    with open(yaml_path, encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+    assert cfg["openings"]["measure_reveal"] is False
+    assert c._DEFAULT_CONFIG["openings"]["measure_reveal"] is False
+    assert openings.DEFAULT_GRID["measure_reveal"] is False
+    assert c.load_drone_config()["openings"]["measure_reveal"] is False
+    assert openings.grid_settings({})["measure_reveal"] is False
+    assert openings.grid_settings(c.load_drone_config()["openings"])["measure_reveal"] is False
+
+
 def test_class_codes_match_cyclone_codes():
     with open(CONFIG_DIRECTORY / "cyclone_codes.yaml", encoding="utf-8") as fh:
         codes = yaml.safe_load(fh)["codes"]

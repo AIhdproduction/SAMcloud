@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 import cv2
 import numpy as np
@@ -134,6 +134,110 @@ def ceiling_wall_pieces(rooms: Iterable[Polygon], measured_faces: Iterable[WallF
     return deduplicated, stats
 
 
+@dataclass(frozen=True)
+class FluchtPointSideSettings:
+    """Exterior Flucht on the point side (``indoor_flucht_point_side`` in ortho_plan.yaml).
+
+    A window front has few wall points: its longest fitted face often runs through the window frames and glass (the
+    window plane in the middle of the wall) or the lintel soffit, while the short wall pieces between the windows (the
+    piers at the reveals) and the wall beside them show the room face.  When the longest face of a joined group is not
+    backed by wall-class points, the group line is fitted through the faces that are, so the wall face lies on the
+    point side; the window-plane faces join that line (never a second parallel wall).  Only for one wall: the
+    wall-backed faces must span most of the group along the wall and lie in one plane (two overlapping wall-backed faces
+    at different offsets are the two faces of a wall or two walls: the group keeps its longest face), and they must not
+    run alongside the longest face over most of its length (then they are its other face).
+    """
+
+    # Off by default (2026-12-05): on the window front of an indoor test project it lifts within20 0.80 -> 0.83 and sharpens the
+    # faces, but the windows move with the wall to its room face while the glass stays in the deeper reveal, so the
+    # window coverage of the plan drops (0.56 -> 0.32).  Switch on once the wall keeps its outer face at the windows.
+    enabled: bool = False
+    min_wall_share: float = 0.5  # a face is wall-backed when wall-class points stand over wall height along this share
+    min_backed_length_m: float = 0.80  # total length of wall-backed faces needed to move the Flucht (less: unchanged)
+    min_extent_share: float = 0.4  # the wall-backed faces span at least this share of the group along the wall ...
+    layer_tolerance_m: float = 0.06  # ... and wall-backed faces overlapping along the wall lie within this of each other
+    # A wall-backed face running alongside the longest face over more than this share of it is the other face of the
+    # same wall (or a wall behind a front), not a pier between windows: the group keeps its longest face.
+    max_parallel_overlap: float = 0.5
+    fit_min_extent_m: float = 2.0  # wall-backed faces spread at least this far along the wall also set its direction ...
+    max_angle_deg: float = 2.0  # ... when that direction differs at most this much from the longest face
+
+
+def _one_wall_backed_plane(
+    faces: list[WallFace], backed: list[WallFace], reference: WallFace, units_per_metre: float, settings: FluchtPointSideSettings,
+) -> bool:
+    """True when the wall-backed faces span most of the group along the wall and do not form two parallel planes."""
+    origin = np.asarray(reference.line.coords[0], dtype=float)[:2]
+    axis = _direction(reference.line)
+
+    def span(face: WallFace) -> tuple[float, float]:
+        values = sorted(float((np.asarray(point, dtype=float)[:2] - origin) @ axis) for point in face.line.coords)
+        return values[0], values[-1]
+
+    group = [span(face) for face in faces]
+    walls = [span(face) for face in backed]
+    group_extent = max(end for _, end in group) - min(start for start, _ in group)
+    backed_extent = max(end for _, end in walls) - min(start for start, _ in walls)
+    if backed_extent < settings.min_extent_share * group_extent:
+        return False
+    start, end = span(reference)
+    alongside = sum(max(0.0, min(end, high) - max(start, low)) for low, high in walls)
+    if alongside > settings.max_parallel_overlap * (end - start):
+        return False
+    for first in range(len(backed)):
+        for second in range(first + 1, len(backed)):
+            low, high = max(walls[first][0], walls[second][0]), min(walls[first][1], walls[second][1])
+            if high - low <= 0.10 * units_per_metre:
+                continue
+            middle = 0.5 * (low + high)
+            offsets = [_offset_at(backed[index].line, origin, axis, middle) for index in (first, second)]
+            if abs(offsets[0] - offsets[1]) > settings.layer_tolerance_m * units_per_metre:
+                return False
+    return True
+
+
+def _offset_at(line: LineString, origin: np.ndarray, axis: np.ndarray, along: float) -> float:
+    """Offset (along the normal of ``axis``) of the infinite line through ``line`` at position ``along`` of ``axis``."""
+    start = np.asarray(line.coords[0], dtype=float)[:2]
+    direction = _direction(line)
+    if float(direction @ axis) < 0.0:
+        direction = -direction
+    step = (along - float((start - origin) @ axis)) / max(float(direction @ axis), 1e-9)
+    return float((start + direction * step - origin) @ np.asarray((-axis[1], axis[0])))
+
+
+def _point_side_line(
+    faces: list[WallFace], shares: list[float], reference: WallFace, units_per_metre: float, settings: FluchtPointSideSettings,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(origin, axis) of the group line through the wall-backed faces, weighted by share (5 cm samples)."""
+    origin = np.asarray(reference.line.coords[0], dtype=float)[:2]
+    axis = _direction(reference.line)
+    samples, weights = [], []
+    for face, share in zip(faces, shares, strict=True):
+        start, end = (np.asarray(face.line.coords[index], dtype=float)[:2] for index in (0, -1))
+        count = max(2, int(np.ceil(np.linalg.norm(end - start) / (0.05 * units_per_metre))) + 1)
+        points = start[None, :] + np.linspace(0.0, 1.0, count)[:, None] * (end - start)[None, :]
+        samples.append(points)
+        weights.append(np.full(count, float(share)))
+    points, weight = np.vstack(samples), np.concatenate(weights)
+    normal = np.asarray((-axis[1], axis[0]))
+    along = (points - origin) @ axis
+    if float(along.max() - along.min()) >= settings.fit_min_extent_m * units_per_metre:
+        centre = (points * weight[:, None]).sum(axis=0) / weight.sum()
+        centred = (points - centre) * np.sqrt(weight)[:, None]
+        _, _, vectors = np.linalg.svd(centred, full_matrices=False)
+        fitted = vectors[0] / np.linalg.norm(vectors[0])
+        if float(fitted @ axis) < 0.0:
+            fitted = -fitted
+        if abs(float(fitted[0] * axis[1] - fitted[1] * axis[0])) <= math.sin(math.radians(settings.max_angle_deg)):
+            return centre, fitted
+    across = (points - origin) @ normal
+    order = np.argsort(across)
+    cumulative = np.cumsum(weight[order]) / weight.sum()
+    offset = float(across[order][int(np.searchsorted(cumulative, 0.5))])
+    return origin + normal * offset, axis
+
+
 # A face with wall-height evidence over at least this share of its length is mostly measured wall.
 _MEASURED_FACE_SHARE = 0.5
 
@@ -143,6 +247,10 @@ def snap_exterior_faces_to_flucht(
     wall_share: Callable[[LineString, bool], float] | None = None, min_wall_share: float = 0.25,
     wall_stretches: Callable[[LineString], list[tuple[float, float]]] | None = None,
     rooms: Iterable[Polygon] = (), room_reach: float = 0.0,
+    wall_only_share: Callable[[LineString], float] | None = None,
+    point_side: FluchtPointSideSettings = FluchtPointSideSettings(),
+    point_side_report: list[dict[str, object]] | None = None,
+    deferred_point_side: list[dict[str, object]] | None = None,
 ) -> list[dict[str, object]]:
     """Put physically joined parallel exterior faces on the longest face's Flucht.
 
@@ -177,6 +285,19 @@ def snap_exterior_faces_to_flucht(
     face or stretch only stays where the ceiling of a room reaches it (within
     ``room_reach`` over at least half of its length); a plane seen through a
     window (balcony, the house next door) goes with its group as before.
+    The group line lies on the point side of the wall: with ``wall_only_share``
+    (share of a line along which wall-class points alone - no door, window or
+    column points - stand over wall height) and ``point_side`` enabled, a group
+    whose longest face is not wall-backed (a window front: the longest fit runs
+    through frames, glass or the lintel soffit) takes the line of its
+    wall-backed faces (the piers at the reveals, the wall beside the windows,
+    see :class:`FluchtPointSideSettings`), and every face that is not
+    wall-backed joins that line (it never stays behind as a second wall).  A
+    group whose longest face is wall-backed is unchanged.  ``point_side_report``
+    collects the groups moved this way.  With ``deferred_point_side`` (a list)
+    such a group is snapped as without the point side and its move is appended
+    there, to be applied by :func:`apply_point_side_moves` later (the clean plan
+    applies it once the measured 3D openings were placed on these faces).
     Returns the faces and stretches kept in place.
     """
     kept_in_place: list[dict[str, object]] = []
@@ -218,10 +339,45 @@ def snap_exterior_faces_to_flucht(
         reference = max((candidates[index] for index in group), key=lambda face: face.line.length)
         origin = np.asarray(reference.line.coords[0], dtype=float)
         axis = _direction(reference.line)
+        backed: set[int] | None = None  # point side: the wall-backed faces of the group (None = longest face decides)
+        deferred: dict[str, object] | None = None
+        if wall_only_share is not None and point_side.enabled:
+            shares = {index: float(wall_only_share(candidates[index].line)) for index in group}
+            reference_index = next(index for index in group if candidates[index] is reference)
+            wall_backed = {index for index in group if shares[index] >= point_side.min_wall_share}
+            backed_length = sum(candidates[index].line.length for index in wall_backed)
+            ordered = sorted(wall_backed)
+            if (
+                shares[reference_index] < point_side.min_wall_share and backed_length >= point_side.min_backed_length_m * units_per_metre
+                and _one_wall_backed_plane([candidates[index] for index in group], [candidates[index] for index in ordered], reference, units_per_metre, point_side)
+            ):
+                origin, axis = _point_side_line([candidates[index] for index in ordered], [shares[index] for index in ordered], reference, units_per_metre, point_side)
+                backed = wall_backed
+                if point_side_report is not None:
+                    point_side_report.append({
+                        "group": [[[float(x), float(y)] for x, y in candidates[index].line.coords] for index in sorted(group)],
+                        "wall_backed": [[[float(x), float(y)] for x, y in candidates[index].line.coords] for index in ordered],
+                        "line": [[float(value) for value in origin], [float(value) for value in origin + axis]],
+                    })
+                if deferred_point_side is not None:
+                    # Deferred: the group goes onto its longest face now (as without the point side) and the move is
+                    # recorded; the faces this pass splits off are added to it below.
+                    deferred = {
+                        "faces": [candidates[index] for index in sorted(group)], "backed": [candidates[index] for index in ordered],
+                        "origin": np.asarray(origin, dtype=float), "axis": np.asarray(axis, dtype=float), "limit": limit,
+                    }
+                    deferred_point_side.append(deferred)
+                    origin = np.asarray(reference.line.coords[0], dtype=float)
+                    axis = _direction(reference.line)
+                    backed = None
+        appended_from = len(faces)
         for index in group:
             face = candidates[index]
             values = [float(np.dot(np.asarray(point, dtype=float) - origin, axis)) for point in face.line.coords]
             moved = LineString([tuple(origin + axis * value) for value in values])
+            if backed is not None and index not in backed:
+                face.line = moved  # frames / glass / soffit of a window front join the wall line: never a second parallel wall
+                continue
             if wall_share is not None and face is not reference and moved.distance(face.line) > limit:
                 own, there = float(wall_share(face.line, False)), float(wall_share(moved, True))
                 if there < min_wall_share:
@@ -254,7 +410,46 @@ def snap_exterior_faces_to_flucht(
                             faces[:] = [item for item in faces if item is not face]  # the whole face is one measured stretch (now a face of its own)
                         continue
             face.line = moved
+        if deferred is not None:
+            deferred["faces"] = [*deferred["faces"], *faces[appended_from:]]
     return kept_in_place
+
+
+def apply_point_side_moves(moves: list[dict[str, object]], openings: list[Any], units_per_metre: float) -> list[Any]:
+    """Apply deferred point-side Flucht moves (see :func:`snap_exterior_faces_to_flucht`) and move the openings with them.
+
+    Every face of a group goes onto its point-side line (a wall-backed face farther than the join limit from it stays,
+    as in the direct move); an opening whose centre lies on one of those faces (within 5 cm, parallel) is projected onto
+    the line with it.  Returns the openings (unchanged objects where nothing moved).
+    """
+    if not moves:
+        return list(openings)
+    result = list(openings)
+    for move in moves:
+        origin, axis, limit = np.asarray(move["origin"], dtype=float), np.asarray(move["axis"], dtype=float), float(move["limit"])
+        backed = {id(face) for face in move["backed"]}
+        old_lines: list[LineString] = []
+        for face in move["faces"]:
+            if face.line is None:
+                continue
+            moved = LineString([tuple(origin + axis * float(np.dot(np.asarray(point, dtype=float)[:2] - origin, axis))) for point in face.line.coords])
+            if id(face) in backed and moved.distance(face.line) > limit:
+                continue
+            old_lines.append(face.line)
+            face.line = moved
+        if not old_lines:
+            continue
+        angle = math.atan2(float(axis[1]), float(axis[0])) % math.pi
+        for index, opening in enumerate(result):
+            centre = np.asarray(opening.center, dtype=float)[:2]
+            opening_axis = np.asarray((math.cos(float(opening.axis_angle)), math.sin(float(opening.axis_angle))))
+            if abs(float(opening_axis[0] * axis[1] - opening_axis[1] * axis[0])) > math.sin(math.radians(5.0)):
+                continue
+            if min(line.distance(Point(*centre)) for line in old_lines) > 0.05 * units_per_metre:
+                continue
+            projected = origin + axis * float(np.dot(centre - origin, axis))
+            result[index] = replace(opening, center=(float(projected[0]), float(projected[1])), axis_angle=angle)
+    return result
 
 
 def _floor_separates_faces(first: LineString, second: LineString, free_floor: np.ndarray, grid: RasterGrid) -> bool:

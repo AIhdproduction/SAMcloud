@@ -143,6 +143,101 @@ def choose_minor_interval(
 # ---------------------------------------------------------------------------------- builder
 
 
+WALL_SETTLE_DEFAULTS = {"band_m": 0.5, "inner_m": 0.0, "spike_m": 0.3, "radius_m": 2.5, "min_ring": 3, "inside": False, "inside_k": 12,
+                        "inside_max_m": 15.0}
+
+
+def settle_tin_at_walls(tin, footprints: Sequence, settings: dict | None = None):
+    """:func:`settle_wall_band` on the final TIN around the building footprints, before the buildings take their
+    wall bottoms from it (walls, terrain and markings follow the settled ground; nothing opens under a wall).
+    Returns ``(tin, report)``; the TIN is changed in place only when vertices were lowered."""
+    # source footprints may lie up to ~0.5 m off the final walls; under the building every TIN vertex is judged against
+    # the ground around it (it is never visible, but the wall bottoms and the terrain edge at the wall interpolate it)
+    cfg = {"inner_m": 0.5, "inside": True, **(settings or {})}
+    vertices = np.asarray(tin.vertices, dtype=np.float64)
+    new, report = settle_wall_band(vertices, np.asarray(tin.triangles), np.asarray(tin.labels), footprints, keep_xy=_pavement_xy(tin), settings=cfg)
+    if report["lowered"]:
+        tin.vertices = new
+    return tin, report
+
+
+def _pavement_xy(tin) -> set[tuple[int, int]]:
+    """mm-rounded plan positions of every vertex of a pavement or step triangle of the TIN (shared with pavement / steps)."""
+    labels = np.asarray(getattr(tin, "labels", ()))
+    triangles = np.asarray(getattr(tin, "triangles", ()), dtype=np.int64).reshape(-1, 3)
+    if not len(labels) or not len(triangles):
+        return set()
+    codes = [c.TIN_LABELS[name] for name in (*PAVEMENT_LABELS, "step") if name in c.TIN_LABELS]
+    used = np.unique(triangles[np.isin(labels, codes)])
+    xy = np.rint(np.asarray(tin.vertices, dtype=float)[used, :2] * 1000.0).astype(np.int64)
+    return {(int(a), int(b)) for a, b in xy}
+
+
+def settle_wall_band(vertices: np.ndarray, triangles: np.ndarray, labels: np.ndarray, footprints: Sequence, *,
+                     keep_xy: set | None = None, settings: dict | None = None) -> tuple[np.ndarray, dict]:
+    """Terrain vertices in the ``band_m`` strip outside the wall footprints that stand more than ``spike_m``
+    above even the 90th percentile of the ground ``band_m`` .. ``radius_m`` away (within ``radius_m``, at least
+    ``min_ring`` vertices) are lowered to the median of that ground.  A raised strip narrower than the band is no terrain
+    (wall foot, plinth or green-roof edge cells in the DTM); a real terrace / slope reaches into the ring and is kept.
+    Vertices shared with pavement or step triangles (``keep_xy``, mm plan positions) and step triangles stay."""
+    import shapely
+    from scipy.spatial import cKDTree
+    from shapely.ops import unary_union
+
+    cfg = {**WALL_SETTLE_DEFAULTS, **{k: v for k, v in (settings or {}).items() if k in WALL_SETTLE_DEFAULTS}}
+    v = np.array(vertices, dtype=np.float64, copy=True)
+    report = {"lowered": 0, "max_drop_m": 0.0}
+    polygons = [p for p in footprints if p is not None and not p.is_empty]
+    if not polygons or len(v) == 0:
+        return v, report
+    union = unary_union(polygons)
+    band_m, radius, inner = float(cfg["band_m"]), float(cfg["radius_m"]), float(cfg["inner_m"])
+    core = union.buffer(-inner, join_style=2) if inner > 0 else union
+    band = union.buffer(band_m, join_style=2).difference(core)
+    ring = union.buffer(band_m + radius, join_style=2).difference(union.buffer(band_m, join_style=2))
+    in_band = np.flatnonzero(shapely.contains_xy(band, v[:, 0], v[:, 1]) | shapely.intersects_xy(core.boundary, v[:, 0], v[:, 1]))
+    in_ring = np.flatnonzero(shapely.contains_xy(ring, v[:, 0], v[:, 1]))
+    if not len(in_band) or len(in_ring) < int(cfg["min_ring"]):
+        return v, report
+    step_code = c.TIN_LABELS.get("step")
+    tri = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    fixed = set(np.unique(tri[np.asarray(labels) == step_code]).tolist()) if step_code is not None and len(tri) else set()
+    keep_xy = keep_xy or set()
+    tree = cKDTree(v[in_ring, :2])
+    ground = v[in_ring, 2].copy()
+    drops = []
+    for index, neighbours in zip(in_band, tree.query_ball_point(v[in_band, :2], radius)):
+        if len(neighbours) < int(cfg["min_ring"]) or int(index) in fixed:
+            continue
+        if (int(round(v[index, 0] * 1000.0)), int(round(v[index, 1] * 1000.0))) in keep_xy:
+            continue
+        heights = ground[neighbours]
+        if v[index, 2] - float(np.percentile(heights, 90)) > float(cfg["spike_m"]):
+            target = float(np.median(heights))
+            drops.append(v[index, 2] - target)
+            v[index, 2] = target
+    if bool(cfg["inside"]):  # vertices under the building: the k nearest ground vertices of the ring (any distance up to inside_max_m)
+        under = np.setdiff1d(np.flatnonzero(shapely.contains_xy(core, v[:, 0], v[:, 1])), in_band)
+        if len(under):
+            k = min(int(cfg["inside_k"]), len(in_ring))
+            distance, nearest = tree.query(v[under, :2], k=k)
+            distance, nearest = np.atleast_2d(distance), np.atleast_2d(nearest)
+            for row, index in enumerate(under):
+                if int(index) in fixed or (int(round(v[index, 0] * 1000.0)), int(round(v[index, 1] * 1000.0))) in keep_xy:
+                    continue
+                chosen = nearest[row][distance[row] <= float(cfg["inside_max_m"])]
+                if len(chosen) < int(cfg["min_ring"]):
+                    continue
+                heights = ground[chosen]
+                if v[index, 2] - float(np.percentile(heights, 90)) > float(cfg["spike_m"]):
+                    target = float(np.median(heights))
+                    drops.append(v[index, 2] - target)
+                    v[index, 2] = target
+    if drops:
+        report = {"lowered": len(drops), "max_drop_m": round(float(max(drops)), 3), "median_drop_m": round(float(np.median(drops)), 3)}
+    return v, report
+
+
 def build_terrain_elements(
     tin: c.LabeledTin,
     *,
@@ -150,6 +245,7 @@ def build_terrain_elements(
     validity: np.ndarray | None = None,
     resolution: float | None = None,
     config: dict | None = None,
+    footprints: Sequence = (),
 ) -> tuple[list[TerrainElement], list[c.QAEntry]]:
     """``TerrainElement`` from the TIN without road/sidewalk/path triangles (lawn stays).
 
@@ -161,6 +257,12 @@ def build_terrain_elements(
     cfg = config if config is not None else c.load_drone_config()
     qa: list[c.QAEntry] = []
     terrain = tin.without(*PAVEMENT_LABELS)
+    cut_report = None
+    if len(footprints):  # No terrain inside the buildings; it ends exactly at the wall foot
+        from samcloud.terrain.footprints import cut_footprints
+
+        cut_v, cut_t, cut_l, cut_report = cut_footprints(terrain.vertices, terrain.triangles, footprints, labels=np.asarray(terrain.labels))
+        terrain = c.LabeledTin(vertices=cut_v, triangles=cut_t, labels=cut_l)
     vertices = np.asarray(terrain.vertices, dtype=np.float64)
     triangles = np.asarray(terrain.triangles, dtype=np.int64)
     if len(triangles) == 0:
@@ -189,6 +291,8 @@ def build_terrain_elements(
         "area_m2": round(float(_xy_area(verts, tri_idx)), 3),
         "z_range_m": round(float(verts[:, 2].max() - verts[:, 2].min()), 3),
     }
+    if cut_report is not None:
+        evidence["building_cut"] = cut_report
     if dtm is not None and validity is not None and resolution is not None:
         interval, info = choose_minor_interval(dtm, validity, resolution, config=cfg)
         evidence["contour_minor_m"] = interval
@@ -206,7 +310,47 @@ def build_terrain_elements(
         evidence=evidence, status=status,
     )
     element.metrics.point_count = int(len(verts))
+    candidates = list(getattr(tin, "structure_candidates", None) or [])
+    if candidates:  # large surface holes over tall unclassified objects (samcloud/terrain/holes.py): marked, not filled
+        element.params.structure_candidates = candidates
+        element.evidence["structure_candidates"] = len(candidates)
+        element.notes.append(f"{len(candidates)} possible structure(s) without a model: the ground surface stays open there "
+                             "(see params.structure_candidates)")
+        qa.append(c.QAEntry("terrain", "terrain", "possible unmodelled structure(s) in the ground surface",
+                            {"candidates": [{k: item.get(k) for k in ("id", "area_m2", "height_m", "centre")} for item in candidates]}))
     return [element], qa
+
+
+STRUCTURE_LAYER = "S-ANNO-PRUEFEN"
+
+
+def structure_candidate_entities(elements: Iterable, frame: c.LocalFrame, language: str | None = None) -> list[dict]:
+    """Closed outline + text per structure candidate of the terrain elements (LV95), for the DXF check layer."""
+    if language is None:
+        try:
+            from samcloud.dxf.text_language import current_dxf_language
+
+            language = current_dxf_language()
+        except Exception:  # noqa: BLE001
+            language = None
+    title = "Possible structure (check)" if language == "en" else "Mögliches Bauwerk (prüfen)"
+    out: list[dict] = []
+    for element in elements:
+        if not isinstance(element, TerrainElement):
+            continue
+        for item in getattr(element.params, "structure_candidates", None) or []:
+            ring = np.asarray(item.get("outline") or [], dtype=float).reshape(-1, 2)
+            if len(ring) < 3:
+                continue
+            z = float(item.get("rim_z") or 0.0)
+            out.append({"type": "lwpolyline", "closed": True, "elevation": float(frame.origin_lv95[2] + z),
+                        "points": frame.to_lv95(np.column_stack([ring, np.full(len(ring), z)])).tolist()})
+            centre = np.asarray(item.get("centre") or ring.mean(axis=0), dtype=float)
+            height = item.get("height_m")
+            text = title + (f" h={float(height):.1f} m" if height else "")
+            out.append({"type": "text", "text": text, "height": 0.5,
+                        "point": frame.to_lv95(np.array([centre[0], centre[1], z])).tolist()})
+    return out
 
 
 def _xy_area(vertices: np.ndarray, tris: np.ndarray) -> float:
@@ -286,6 +430,34 @@ def building_footprints(elements: Iterable) -> list:
         polygons = [Polygon(tri) for tri in vertices[triangles][:, :, :2] if abs(np.cross(tri[1] - tri[0], tri[2] - tri[0])) > 1e-9]
         if polygons:
             out.append(unary_union(polygons))
+    return out
+
+
+def wall_footprints(elements: Iterable) -> list:
+    """Wall-foot footprint (shapely polygon, local frame) of every ``BuildingElement``: the union of its ground faces
+    (face role 0; all projected triangles when a mesh has none).  The roof overhang does not count: the terrain runs
+    under it up to the wall (:func:`build_terrain_elements` ``footprints``)."""
+    import shapely
+
+    from samcloud.bim.core.model import BuildingElement
+
+    out = []
+    for element in elements:
+        if not isinstance(element, BuildingElement) or not element.params.triangles:
+            continue
+        vertices = np.asarray(element.params.vertices, dtype=float)
+        triangles = np.asarray(element.params.triangles, dtype=np.int64)
+        roles = np.asarray(element.params.face_roles or [1] * len(triangles))
+        chosen = triangles[roles == 0] if np.any(roles == 0) else triangles
+        corners = vertices[chosen][:, :, :2]
+        area = 0.5 * np.abs((corners[:, 1, 0] - corners[:, 0, 0]) * (corners[:, 2, 1] - corners[:, 0, 1])
+                            - (corners[:, 2, 0] - corners[:, 0, 0]) * (corners[:, 1, 1] - corners[:, 0, 1]))
+        corners = corners[area > 1e-9]
+        if not len(corners):
+            continue
+        union = shapely.union_all(shapely.polygons(np.concatenate([corners, corners[:, :1]], axis=1)), grid_size=1e-6)
+        if not union.is_empty:
+            out.append(union)
     return out
 
 
@@ -445,6 +617,9 @@ def terrain_dxf_entities(
                        curbs, manholes, validity, dtm_bounds, resolution)
         if spots:
             out[SPOT_LAYER] = spots
+    marks = structure_candidate_entities(terrain, frame)
+    if marks:
+        out[STRUCTURE_LAYER] = marks
     return out, info
 
 

@@ -145,6 +145,15 @@ def _leaf_fields(refined: RefinedOpening, units_per_metre: float = 1.0) -> dict[
     return fields
 
 
+def _glazed_partition_lines(cache_directory: Path | str) -> list[LineString]:
+    """Centrelines of the glazed-partition walls of the pass-1 plan the refinement ran on (empty when there are none)."""
+    try:
+        plan = load_refine_plan(cache_directory)
+    except Exception:  # noqa: BLE001 - no pass-1 plan: nothing to add
+        return []
+    return [LineString([tuple(wall.centreline[0]), tuple(wall.centreline[1])]) for wall in plan.walls if wall.evidence == "glazed-partition"]
+
+
 def apply_refined_openings(
     openings: list[Opening],
     cache_directory: Path | str,
@@ -165,6 +174,9 @@ def apply_refined_openings(
     if result is None:
         return openings, {"sha256": sha, "applied": False}
     snap = SNAP_TOLERANCE_M * units_per_metre
+    # Glazed partitions are built in the wall stage (after this hook), so no measured face stands there yet: their pass-1
+    # centrelines are the faces the doors found in them snap to (otherwise those doors are dropped as "without a wall face").
+    face_lines = list(face_lines) + _glazed_partition_lines(cache_directory)
     replaced: list[Opening] = []
     dropped: list[str] = []
     for refined in result.openings:

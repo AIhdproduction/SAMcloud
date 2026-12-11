@@ -50,7 +50,7 @@ def test_accept_undo_and_files(tmp_path) -> None:
     project = make_project(tmp_path, with_cloud=False)
     original = plan_model_path(project, LEVEL_ID).read_bytes()
     first = _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.3}), prompt="Wand 30 cm nach rechts")
-    second = _accept(project, EditOp("rename_room", "R002", {"name": "Gast"}))
+    second = _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
     directory = assistant_dir(project, LEVEL_ID)
     assert (directory / "plan_model.base.json").read_bytes() == original
     state = json.loads((directory / "state.json").read_text(encoding="utf-8"))
@@ -101,7 +101,7 @@ def test_outdated_proposal_is_rebased_or_refused(tmp_path) -> None:
     older.apply(EditOp("rename_room", "R001", {"name": "Bad"}))
     conflicting = Proposal(_plan(project))
     conflicting.apply(EditOp("move_furniture", "F001", {"dx_m": 0.5, "dy_m": 0.0}))
-    _accept(project, EditOp("rename_room", "R002", {"name": "Gast"}), EditOp("delete_furniture", "F001", {}))
+    _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}), EditOp("delete_furniture", "F001", {}))
     History.load(project, LEVEL_ID).accept(older, prompt="x", provider="p", model="m")  # still applies: re-applied by signature
     assert [r.name for r in _plan(project).rooms] == ["Bad", "Gast"]
     with pytest.raises(HistoryError) as raised:
@@ -120,7 +120,7 @@ def _recompute(project, shift=(0.012, -0.008)):
 def test_undo_after_recompute_keeps_the_new_automatic_plan(tmp_path) -> None:
     project = make_project(tmp_path, with_cloud=False)
     first = _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.3}))
-    _accept(project, EditOp("rename_room", "R002", {"name": "Gast"}))
+    _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
     recomputed = _recompute(project)  # the pipeline ran, nobody called ensure_applied
     report = History.load(project, LEVEL_ID).undo(first)
     assert report.stale == []
@@ -299,7 +299,7 @@ def test_recompute_reapplies_by_signature_and_reports_stale(tmp_path) -> None:
     project = make_project(tmp_path)
     cloud = ProjectCloud.load(project, LEVEL_ID)
     moved = _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.3}), EditOp("set_opening", "O002", {"width_m": 1.6}))
-    chair = _accept(project, EditOp("add_furniture", None, {"box": CHAIR, "kind": "chair"}), EditOp("rename_room", "R002", {"name": "Gast"}),
+    chair = _accept(project, EditOp("add_furniture", None, {"box": CHAIR, "kind": "chair"}), EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}),
                     cloud=cloud)
     table = _accept(project, EditOp("move_furniture", "F001", {"dx_m": 0.2, "dy_m": 0.0}))
     added_chair = _plan(project).furniture[-1]

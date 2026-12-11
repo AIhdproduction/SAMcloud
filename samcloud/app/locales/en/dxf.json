@@ -94,6 +94,10 @@
     "env_qa": "QA: {passed}/{total} rules passed",
     "env_qa_failed": "Failed: {rules}",
     "env_qa_missing": "QA: no report yet",
+    "env_labels": "Label the plan (buildings, roads, sidewalks, walls, fences, curbs)",
+    "env_labels_hint": "Labels in the DXF and as the IFC property \"Beschriftung\", in the app language. Applies to this project only.",
+    "env_labels_later": "Saved – takes effect on the next calculation.",
+    "env_labels_applying": "Saved – DXF and IFC are being rewritten.",
     "env_status": {
       "done": "done",
       "failed": "failed",
@@ -111,6 +115,7 @@
       "buildings": "Buildings",
       "site": "Site",
       "scene": "Scene",
+      "ai_review": "AI review",
       "export": "DXF/IFC export",
       "qa": "Quality check",
       "report": "Report"
@@ -244,6 +249,7 @@
       "segment": "Segment orthophoto",
       "clean_plan": "Generate clean plan",
       "refine_openings": "Refine openings",
+      "ai_review": "AI review",
       "export": "Export DXF",
       "export_ifc": "Export IFC"
     },

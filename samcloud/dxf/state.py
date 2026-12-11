@@ -64,10 +64,17 @@ class DxfProjectState:
     ortho: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_ORTHO))
     segment_source: str = "combined"
     plan_variant: str = "pointcloud"
+    # Source-to-local frame origin the alignment and the storey heights were measured in (see resolve_frame_origin).
+    frame_origin: list[float] | None = None
+    # Where the stored storeys come from: {"source": "detected" | "user", "cloud": [size, mtime_ns] of the point cloud they
+    # were detected from}. None for states written before this was recorded (see samcloud.dxf.jobs.levels_redetect_reason).
+    levels_meta: dict[str, Any] | None = None
+    # The storeys an automatic re-detection replaced ({"levels", "levels_meta", "reason", "replaced_at"}), kept for recovery.
+    previous_levels: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a clean JSON-serializable dictionary."""
-        return {
+        data = {
             "mode_override": self.mode_override,
             "profile_name": self.profile_name,
             "scale": dict(self.scale),
@@ -79,6 +86,13 @@ class DxfProjectState:
             "segment_source": self.segment_source,
             "plan_variant": self.plan_variant,
         }
+        if self.frame_origin is not None:
+            data["frame_origin"] = [float(value) for value in self.frame_origin]
+        if self.levels_meta is not None:
+            data["levels_meta"] = dict(self.levels_meta)
+        if self.previous_levels is not None:
+            data["previous_levels"] = dict(self.previous_levels)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DxfProjectState:
@@ -98,7 +112,92 @@ class DxfProjectState:
             ortho=ortho,
             segment_source=str(data.get("segment_source", "combined")),
             plan_variant=str(data.get("plan_variant", "pointcloud")),
+            frame_origin=_origin_list(data.get("frame_origin")),
+            levels_meta=dict(data["levels_meta"]) if isinstance(data.get("levels_meta"), dict) else None,
+            previous_levels=dict(data["previous_levels"]) if isinstance(data.get("previous_levels"), dict) else None,
         )
+
+
+LEVELS_DETECTED = "detected"
+LEVELS_USER = "user"
+
+
+def cloud_stamp(path: Path | str | None) -> list[int] | None:
+    """[size, mtime_ns] of a point cloud file (a re-classified cloud is a new file), or None when it cannot be read."""
+    if path is None:
+        return None
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return None
+    return [int(stat.st_size), int(stat.st_mtime_ns)]
+
+
+def mark_levels_detected(state: DxfProjectState, las_path: Path | str | None) -> None:
+    """Record that the stored storeys were just detected from ``las_path``."""
+    state.levels_meta = {"source": LEVELS_DETECTED, "cloud": cloud_stamp(las_path)}
+
+
+def mark_levels_edited(state: DxfProjectState) -> None:
+    """Record a user edit of the storeys (move, add, delete, rename, export selection): never replaced automatically."""
+    meta = dict(state.levels_meta or {})
+    meta["source"] = LEVELS_USER
+    state.levels_meta = meta
+
+
+def _origin_list(value: Any) -> list[float] | None:
+    """A stored frame origin as three finite floats, or None when absent or malformed."""
+    try:
+        origin = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return None
+    return origin if len(origin) == 3 and all(np.isfinite(origin)) else None
+
+
+# A pinned origin farther than this from the cloud's own rounded minimum means the cloud itself was moved (georeferenced,
+# re-scaled); the stored heights are stale then anyway and local float32 rasters need the fresh origin.
+FRAME_ORIGIN_MAX_SHIFT_M = 50.0
+
+
+def preview_frame_origin(project_dir: Path | str | None) -> np.ndarray | None:
+    """Origin recorded in products/dxf/preview.npz: the frame run_align / run_levels measured their values in."""
+    if project_dir is None:
+        return None
+    path = Path(project_dir) / "products" / "dxf" / "preview.npz"
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path) as data:
+            if "origin" not in data:
+                return None
+            origin = np.asarray(data["origin"], dtype=np.float64).reshape(-1)
+    except Exception:
+        return None
+    return origin if origin.shape == (3,) and np.isfinite(origin).all() else None
+
+
+def resolve_frame_origin(state: DxfProjectState, project_dir: Path | str | None, fresh_origin: np.ndarray | None) -> np.ndarray | None:
+    """Return the local-frame origin a project's DXF jobs must use.
+
+    The origin of a fresh cloud is its rounded bounding-box minimum. The alignment and the storey heights in the state are
+    measured in that frame, so the frame must not move when the cloud is processed again: one stray point a metre below
+    the floor rounds the minimum to the next metre and every stored floor / ceiling height would then be off by 1 m
+    (the plan reads its wall, section and ceiling bands at the wrong heights). Order: the origin pinned in the state, the
+    origin of the preview the levels were detected from, the fresh origin. A pinned or preview origin is only used while
+    it lies within FRAME_ORIGIN_MAX_SHIFT_M of the fresh one.
+    """
+    fresh = None if fresh_origin is None else np.asarray(fresh_origin, dtype=np.float64)
+    candidates: list[np.ndarray] = []
+    if state.frame_origin is not None:
+        candidates.append(np.asarray(state.frame_origin, dtype=np.float64))
+    if state.levels or state.alignment is not None:
+        preview = preview_frame_origin(project_dir)
+        if preview is not None:
+            candidates.append(preview)
+    for candidate in candidates:
+        if fresh is None or float(np.max(np.abs(candidate - fresh))) <= FRAME_ORIGIN_MAX_SHIFT_M:
+            return candidate
+    return fresh
 
 
 def state_path(project_dir: Path | str) -> Path:
@@ -166,6 +265,9 @@ def plan_settings_for(
         frame_origin = np.asarray(origin, dtype=np.float64)
     else:
         frame_origin = np.zeros(3, dtype=np.float64)
+    if base_frame is not None or origin is not None:
+        # The frame the stored alignment and levels belong to wins over the origin re-derived from the current cloud.
+        frame_origin = resolve_frame_origin(state, project_directory, frame_origin)
 
     frame = Frame(origin=frame_origin, scale_factor=factor, rotation=rotation)
 

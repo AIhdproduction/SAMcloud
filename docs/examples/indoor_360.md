@@ -21,8 +21,10 @@ the indoor rules, so the result shows what the code does on new data,
 including the points that are still wrong (see the limits in section 7).
 
 The screenshots show the English interface (**Settings** switches between
-German and English). The exporter writes the room and object names inside the
-plan in German.
+German and English). The pipeline stores the room and object names of the plan
+in German; the DXF export writes every text in the language of the app
+(German or English, see [Languages](../i18n.md)). The plan screenshot and the
+tables below use the English names.
 
 The dense cloud images (sections 3 to 5) look at the flat from the same side,
 with the ceiling hidden by the viewer's height filter (upper limit 2.2 m).
@@ -73,7 +75,9 @@ walls and floor, noise, and see-through areas are visible.
 
 <img src="../../assets/dense_cloud_after_refinement.png" alt="Dense cloud after step 6" width="800">
 
-The Depth-Anything prior and depth fill add 15,622,631 points. Surface fusion
+The depth prior (Depth-Anything V2 Large with the default `depth_prior.usage:
+non_commercial`; MoGe-2 or V2 Small with `commercial`, `config/colmap.yml`) and
+depth fill add 15,622,631 points. Surface fusion
 snaps the points onto one fused surface, merges duplicates and removes mirror
 phantoms, see-through and hidden points, leaving 3,638,080 points. Step 6 took
 2 h 23 min. See [Improve & filter (step 6)](../../README.md#improve--filter-step-6).
@@ -98,18 +102,21 @@ everything**.
 
 <img src="../../assets/indoor_v13_dxf.jpg" alt="DXF/IFC page with the clean plan of the apartment" width="800">
 
+Screenshot re-exported in English with the current version; areas and dimensions
+can differ slightly from the values of the documented run below.
+
 The clean plan (orthophoto variant) is in true metres from the AprilTag scale
 and has the entrance door at the top. Its six rooms go from door to door and
 carry name and area:
 
 | Room | Area |
 |---|---|
-| Gäste-WC | 3.21 m² |
-| Bad | 5.11 m² |
-| Flur | 2.74 m² |
-| Wohnen / Küche | 48.71 m² |
-| Schlafen | 18.19 m² |
-| Büro | 13.12 m² |
+| Guest WC (Gäste-WC) | 3.21 m² |
+| Bathroom (Bad) | 5.11 m² |
+| Hall (Flur) | 2.74 m² |
+| Living / Kitchen (Wohnen / Küche) | 48.71 m² |
+| Bedroom (Schlafen) | 18.19 m² |
+| Office (Büro) | 13.12 m² |
 | Total | 91.08 m² |
 
 Kitchen, living room and the entrance area are one room because no door

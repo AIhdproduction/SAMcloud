@@ -179,11 +179,12 @@ def test_collinear_fragments_merge_but_real_openings_stay_gaps():
     rng = np.random.default_rng(15)
     report: dict = {}
     merged = fence_features(_pointset([(_fence_with_gap(rng, 0.7), c.FENCE)]), _terrain, report=report)
-    assert len(merged) == 1 and report == {"traced": 2, "merged": 1}
+    assert len(merged) == 1 and report["traced"] == 2 and report["merged"] == 1
     assert merged[0].axis[:, 0].max() - merged[0].axis[:, 0].min() > 9.5
     report = {}
-    gate = fence_features(_pointset([(_fence_with_gap(rng, 1.8), c.FENCE)]), _terrain, report=report)
-    assert len(gate) == 2 and report == {"traced": 2, "merged": 2}
+    # a gap above site.fence.merge_gap_m (2.0 m) without anything hiding the fence is a real opening
+    gate = fence_features(_pointset([(_fence_with_gap(rng, 2.6), c.FENCE)]), _terrain, report=report)
+    assert len(gate) == 2 and report["traced"] == 2 and report["merged"] == 2
     # different heights or directions are never merged
     low = _fence_points(rng, [(0, 0), (4, 0)], 1.2)
     high = _fence_points(rng, [(4.5, 0), (10, 0)], 2.0)
@@ -194,7 +195,9 @@ def test_fence_on_plinth_keeps_its_own_lower_edge():
     rng = np.random.default_rng(16)
     pts = _fence_points(rng, [(0, 0), (10, 0)], 1.2)
     pts[:, 2] += 0.6  # the fence stands on a plinth: its points never reach the terrain
-    (fence,) = fence_features(_pointset([(pts, c.FENCE)]), _terrain)
+    plinth = _fence_points(rng, [(0, 0), (10, 0)], 0.55)  # the plinth itself (wall class) carries the fence
+    plinth[:, 2] = _terrain(plinth[:, :2]) + rng.uniform(0.1, 0.55, len(plinth))
+    (fence,) = fence_features(_pointset([(pts, c.FENCE), (plinth, c.SITE_WALL)]), _terrain)
     terrain = _terrain(fence.axis[:, :2])
     assert (fence.bottom_z - terrain).min() > 0.45          # not pulled down onto the terrain
     assert abs(fence.height - 1.2) < 0.1 and (fence.axis[:, 2] - fence.bottom_z).min() >= 0.2

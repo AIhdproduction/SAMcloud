@@ -206,7 +206,7 @@ def test_furniture_ops() -> None:
     assert (table.label, table.semantic_label, table.layer) == ("Schreibtisch", "desk", "A-FURN")
     proposal.apply(EditOp("set_furniture_class", "F001", {"kind": "WC"}))
     assert _furniture(proposal.plan, "F001").layer == "P-SANI"
-    proposal.apply(EditOp("rename_room", "R002", {"name": "  Gast  zimmer "}))
+    proposal.apply(EditOp("rename_room", "R002", {"name": "  Gast  zimmer ", "name_en": "Guest room"}))
     assert _room(proposal.plan, "R002").name == "Gast zimmer"
     proposal.apply(EditOp("delete_furniture", "F001", {}))
     assert proposal.plan.furniture == []

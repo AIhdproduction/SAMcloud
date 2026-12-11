@@ -175,6 +175,11 @@ def render_dxf_rgba(
     def to_v(y_val: float) -> int:
         return max(0, min(height - 1, int(round((max_y - y_val) * scale_y))))
 
+    def centre_px(x_val: float, y_val: float) -> tuple[int, int]:
+        # circle / arc centres are not clamped: a centre outside the view would move the whole curve to the border
+        limit = 1 << 20
+        return (max(-limit, min(limit, int(round((x_val - min_x) * scale_x)))), max(-limit, min(limit, int(round((max_y - y_val) * scale_y)))))
+
     for layer_name, entities in result.layers.items():
         if not entities:
             continue
@@ -182,7 +187,7 @@ def render_dxf_rgba(
         r, g, b = aci_to_rgb(aci)
         color_bgra = (int(b), int(g), int(r), 255)
 
-        drawable = [part for entity in entities for part in (expand_insert(entity) if entity.get("type") == "insert" else (entity,))]
+        drawable = [part for entity in entities for part in (expand_insert(entity, units_per_metre=float(result.fingerprint_inputs.get("units_per_metre", 1.0) or 1.0)) if entity.get("type") == "insert" else (entity,))]
         for entity in drawable:
             etype = entity.get("type")
             if etype == "line":
@@ -208,7 +213,7 @@ def render_dxf_rgba(
                         cv2.polylines(canvas, [hole_pts], isClosed=True, color=color_bgra, thickness=1, lineType=cv2.LINE_AA)
             elif etype == "circle":
                 center = entity["center"]
-                cx, cy = to_u(float(center[0])), to_v(float(center[1]))
+                cx, cy = centre_px(float(center[0]), float(center[1]))
                 radius = float(entity.get("radius", 0.5))
                 r_px = max(1, int(round(radius * (scale_x + scale_y) / 2.0)))
                 cv2.circle(canvas, (cx, cy), r_px, color_bgra, thickness=1, lineType=cv2.LINE_AA)
@@ -218,7 +223,7 @@ def render_dxf_rgba(
                 cv2.circle(canvas, (px, py), 2, color_bgra, thickness=-1)
             elif etype == "arc":
                 center = entity["center"]
-                cx, cy = to_u(float(center[0])), to_v(float(center[1]))
+                cx, cy = centre_px(float(center[0]), float(center[1]))
                 radius = float(entity.get("radius", 0.5))
                 r_px = max(1, int(round(radius * (scale_x + scale_y) / 2.0)))
                 start_deg = float(entity.get("start_angle", 0.0))

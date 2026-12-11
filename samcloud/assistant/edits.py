@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -32,6 +33,7 @@ import numpy as np
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from samcloud.bim.outline_guard import NEAR_PARALLEL_DEG, safe_line_intersection
 from samcloud.assistant.evidence import FURNITURE_KINDS, MANUAL_LAYER, FurnitureKind, check_evidence, resolve_kind
 from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall
 
@@ -83,18 +85,55 @@ class EditError(Exception):
         return {"message": self.message, "key": self.key, "params": dict(self.params)}
 
 
+EVIDENCE_KINDS = ("photo", "points", "mixed")
+
+
 @dataclass
 class EditOp:
+    """One edit operation.  ``evidence`` (``photo`` | ``points`` | ``mixed``, None = unknown), ``photo_views`` (consistent
+    views of a photo TOOL measurement) and ``evidence_source`` (``tool`` = measured by a photo tool, ``declared`` = only
+    the model's label, ``default``) say what the edit rests on; the automatic review stamps them
+    (``samcloud.assistant.edit_evidence``) and the edit history stores them with the op (only when set, so older records
+    stay byte for byte)."""
+
     op: str
     target: str | None
     params: dict[str, Any] = field(default_factory=dict)
+    evidence: str | None = None
+    photo_views: int | None = None
+    evidence_source: str | None = None
+    reason: str | None = None  # The review's one-sentence reason (stored only when set)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"op": self.op, "target": self.target, "params": copy.deepcopy(self.params)}
+        data: dict[str, Any] = {"op": self.op, "target": self.target, "params": copy.deepcopy(self.params)}
+        if self.evidence:
+            data["evidence"] = str(self.evidence)
+        if self.photo_views is not None:
+            data["photo_views"] = int(self.photo_views)
+        if self.evidence_source:
+            data["evidence_source"] = str(self.evidence_source)
+        if self.reason:
+            data["reason"] = str(self.reason)
+        return data
+
+    def copy(self) -> "EditOp":
+        return EditOp(self.op, self.target, copy.deepcopy(self.params), self.evidence, self.photo_views,
+                      self.evidence_source, self.reason)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EditOp":
-        return cls(str(data["op"]), None if data.get("target") is None else str(data["target"]), dict(data.get("params") or {}))
+        evidence = data.get("evidence")
+        views = data.get("photo_views")
+        try:
+            views = None if views is None else int(views)
+        except (TypeError, ValueError):
+            views = None
+        source = data.get("evidence_source")
+        reason = data.get("reason")
+        return cls(str(data["op"]), None if data.get("target") is None else str(data["target"]), dict(data.get("params") or {}),
+                   str(evidence) if evidence in EVIDENCE_KINDS else None, views,
+                   str(source) if source in ("tool", "declared", "default") else None,
+                   " ".join(str(reason).split())[:300] if reason else None)
 
     @classmethod
     def from_tool_call(cls, name: str, arguments: dict[str, Any]) -> "EditOp":
@@ -102,6 +141,27 @@ class EditOp:
         arguments = dict(arguments or {})
         target = arguments.pop("target", None)
         return cls(str(name), None if target is None else str(target), arguments)
+
+
+META_PARAMS = ("evidence", "reason")
+
+
+def take_meta(op: EditOp) -> EditOp:
+    """``evidence`` / ``reason`` passed INSIDE the params of an op (attempt variants, scripts, bulk sub-ops) are
+    the review's metadata, not parameters of the operation: they are taken out of ``params`` and stored on the op
+    (``evidence`` as the model's declared label, ``reason`` as text) instead of refusing the op as unknown parameters.
+    Returns ``op`` (changed in place)."""
+    params = op.params if isinstance(op.params, dict) else {}
+    if not any(key in params for key in META_PARAMS):
+        return op
+    declared = str(params.pop("evidence", "") or "").strip().lower()
+    reason = " ".join(str(params.pop("reason", "") or "").split())
+    if declared in EVIDENCE_KINDS and not op.evidence:
+        op.evidence = declared
+        op.evidence_source = op.evidence_source or "declared"
+    if reason and not op.reason:
+        op.reason = reason[:300]
+    return op
 
 
 @dataclass
@@ -194,7 +254,7 @@ def _rect_size(polygon: Polygon) -> tuple[float, float, float]:
 
 def furniture_height_m(plan: BuildingPlan, item: PlanFurniture) -> float:
     upm = plan.units_per_metre or 1.0
-    if item.z_min is not None and item.z_max is not None and item.z_source in ("instance_bbox", "points"):
+    if item.z_min is not None and item.z_max is not None and item.z_source in ("instance_bbox", "points", "assistant", "user"):
         return max(0.0, (float(item.z_max) - float(plan.floor_z)) / upm)
     if item.default_z_m:
         return float(item.default_z_m[1])
@@ -224,7 +284,9 @@ def snapshot(plan: BuildingPlan, kind: str, element: Any) -> dict[str, Any]:
                 "size_m": [_r(long_side / upm), _r(short_side / upm)], "height_m": _r(furniture_height_m(plan, element)),
                 "angle_deg": _r(angle, 1), "evidence": (element.fit or {}).get("evidence", "scan")}
     if kind == "room":
-        return {"id": element.id, "type": "room", "name": element.name, "area_m2": _r(element.area_m2, 2),
+        return {"id": element.id, "type": "room", "name": element.name,
+                **({"name_en": element.name_en} if getattr(element, "name_en", None) else {}),
+                "area_m2": _r(element.area_m2, 2),
                 "label_point": [_r(element.label_point[0] / upm), _r(element.label_point[1] / upm)]}
     polygon = _polygon_of(element.get("footprint"))
     centre = polygon.centroid if polygon is not None else Point(0, 0)
@@ -512,6 +574,7 @@ def _shift_ring(ring: list[list[float]], p0: np.ndarray, u: np.ndarray, side: np
         offset = side * (shift or 0.0)
         return a + offset, b - a
 
+    near_parallel = math.sin(math.radians(NEAR_PARALLEL_DEG))
     new_points: list[list[float]] = []
     for index in range(count):
         previous, following = (index - 1) % count, index
@@ -525,12 +588,15 @@ def _shift_ring(ring: list[list[float]], p0: np.ndarray, u: np.ndarray, side: np
             new_points.append([float(moved[0]), float(moved[1])])
             continue
         (a1, d1), (a2, d2) = line_of(previous, sp), line_of(following, sf)
-        denominator = float(d1[0] * d2[1] - d1[1] * d2[0])
-        if abs(denominator) <= 1e-12 * max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-12):
-            moved = point + side * (sf if sf is not None else sp)
-        else:
-            t = float((a2 - a1)[0] * d2[1] - (a2 - a1)[1] * d2[0]) / denominator
-            moved = a1 + d1 * t
+        end_previous, start_following = point + side * (sp or 0.0), point + side * (sf or 0.0)
+        norms = float(np.linalg.norm(d1) * np.linalg.norm(d2))
+        if norms <= 1e-300 or abs(float(d1[0] * d2[1] - d1[1] * d2[0])) / norms < near_parallel:
+            # nearly parallel edges shifted by different amounts: both keep their own line, joined by a short step
+            new_points.append([float(end_previous[0]), float(end_previous[1])])
+            new_points.append([float(start_following[0]), float(start_following[1])])
+            continue
+        cap = max(reach, 4.0 * half) + abs((sp or 0.0) - (sf or 0.0))
+        moved = safe_line_intersection(a1, d1, a2, d2, fallback=start_following, max_distance=cap)
         new_points.append([float(moved[0]), float(moved[1])])
     return new_points, True
 
@@ -567,6 +633,130 @@ def _update_rooms(ctx: _Context, wall: PlanWall, p0: np.ndarray, u: np.ndarray, 
         point = polygon.representative_point()
         room.label_point = [float(point.x), float(point.y)]
         changes.append(Change(room.id, "room", "modified", before, snapshot(ctx.plan, "room", room), f"edge follows wall {wall.id}"))
+
+
+def _recut_rooms_after_wall_edit_enabled() -> bool:
+    """Whether the opt-in room recut is enabled in the effective assistant configuration."""
+    try:
+        from samcloud.assistant.settings import load_settings
+
+        return bool(load_settings().recut_rooms_after_wall_edit)
+    except Exception:  # noqa: BLE001 - an unreadable optional setting must preserve the established edit behaviour
+        return False
+
+
+def _recut_ring_to_wall(ring: list[list[float]], old_wall: PlanWall, new_wall: PlanWall, upm: float) -> tuple[list[list[float]], bool]:
+    """Replace ring edges on an old wall face with the matching new face.
+
+    Room outlines are the source of the generated floor and ceiling polygons.  Re-cutting their boundary therefore keeps
+    all three surfaces flush after a wall has turned, moved or changed length.
+    """
+    points = [np.asarray(point, dtype=float) for point in ring]
+    count = len(points)
+    if count < 3:
+        return ring, False
+    old_p0, _old_p1, old_u, old_length = _wall_axis(old_wall)
+    old_side = _face_a_side(old_wall)
+    new_p0, _new_p1, new_u, _new_length = _wall_axis(new_wall)
+    new_side = _face_a_side(new_wall)
+    old_half = float(old_wall.thickness_m) * upm / 2.0
+    new_half = float(new_wall.thickness_m) * upm / 2.0
+    tolerance = max(min(FACE_MATCH_TOLERANCE_M * upm, max(old_half, 0.01 * upm)), 0.01 * upm)
+    reach = JOIN_END_REACH_M * upm + old_half
+    parallel_limit = math.sin(math.radians(FACE_PARALLEL_DEG))
+    targets: list[tuple[np.ndarray, np.ndarray] | None] = []
+    for index in range(count):
+        start, end = points[index], points[(index + 1) % count]
+        vector = end - start
+        size = float(np.linalg.norm(vector))
+        target: tuple[np.ndarray, np.ndarray] | None = None
+        if size > 1e-9 and abs(float(old_u[0] * vector[1] - old_u[1] * vector[0])) / size <= parallel_limit:
+            start_offset, end_offset = float((start - old_p0) @ old_side), float((end - old_p0) @ old_side)
+            start_station, end_station = float((start - old_p0) @ old_u), float((end - old_p0) @ old_u)
+            overlaps = max(start_station, end_station) >= -reach and min(start_station, end_station) <= old_length + reach
+            candidates = ((abs(start_offset - old_half) + abs(end_offset - old_half), 1.0),
+                          (abs(start_offset + old_half) + abs(end_offset + old_half), -1.0),
+                          (abs(start_offset) + abs(end_offset), 0.0))
+            distance, face = min(candidates, key=lambda item: item[0])
+            if overlaps and distance <= 2.0 * tolerance and abs(start_offset - end_offset) <= tolerance:
+                target = (new_p0 + new_side * face * new_half, new_u)
+        targets.append(target)
+    if not any(target is not None for target in targets):
+        return ring, False
+
+    def intersection(first: tuple[np.ndarray, np.ndarray], second: tuple[np.ndarray, np.ndarray], fallback: np.ndarray) -> np.ndarray:
+        return safe_line_intersection(first[0], first[1], second[0], second[1], fallback=fallback,
+                                      max_distance=max(old_length, 1.0 * upm) + 2.0 * max(old_half, new_half))
+
+    recut: list[list[float]] = []
+    for index, point in enumerate(points):
+        previous, following = targets[(index - 1) % count], targets[index]
+        if previous is None and following is None:
+            updated = point
+        elif previous is not None and following is not None:
+            cross = abs(float(previous[1][0] * following[1][1] - previous[1][1] * following[1][0]))
+            updated = intersection(previous, following, point) if cross > 1e-9 else previous[0] + previous[1] * float((point - previous[0]) @ previous[1])
+        elif previous is not None:
+            original = (points[index], points[(index + 1) % count] - points[index])
+            updated = intersection(previous, original, point)
+        else:
+            original = (points[(index - 1) % count], points[index] - points[(index - 1) % count])
+            updated = intersection(original, following, point)
+        recut.append([float(updated[0]), float(updated[1])])
+    changed = any(float(np.linalg.norm(np.asarray(updated) - original)) > 1e-9 for original, updated in zip(points, recut, strict=True))
+    return recut, changed
+
+
+def _recut_rooms_after_wall_edit(ctx: _Context, before: BuildingPlan, changes: list[Change]) -> None:
+    """Re-cut room boundaries to the faces of walls changed by one eligible operation."""
+    previous_walls = {wall.id: wall for wall in before.walls}
+    current_walls = {wall.id: wall for wall in ctx.plan.walls}
+    changed_walls = [change.element_id for change in changes if change.kind == "wall" and change.before is not None
+                     and change.after is not None and change.element_id in previous_walls and change.element_id in current_walls]
+    if not changed_walls:
+        return
+    previous_rooms = {room.id: room for room in before.rooms}
+    for room in ctx.plan.rooms:
+        previous_room = previous_rooms.get(room.id)
+        exterior = (previous_room.polygon.get("exterior") if previous_room is not None else room.polygon.get("exterior")) or []
+        holes = (previous_room.polygon.get("holes") if previous_room is not None else room.polygon.get("holes")) or []
+        changed = False
+        for wall_id in changed_walls:
+            exterior, exterior_changed = _recut_ring_to_wall(exterior, previous_walls[wall_id], current_walls[wall_id], ctx.upm)
+            revised_holes: list[list[list[float]]] = []
+            holes_changed = False
+            for hole in holes:
+                revised, recut = _recut_ring_to_wall(hole, previous_walls[wall_id], current_walls[wall_id], ctx.upm)
+                revised_holes.append(revised)
+                holes_changed = holes_changed or recut
+            holes = revised_holes
+            changed = changed or exterior_changed or holes_changed
+        if not changed:
+            continue
+        polygon = Polygon(exterior, holes)
+        if not polygon.is_valid:
+            polygon = polygon.buffer(0)
+        if polygon.geom_type == "MultiPolygon":
+            polygon = max(polygon.geoms, key=lambda geometry: geometry.area)
+            ctx.notes.append(f"room {room.id}: polygon split by wall re-cut, largest part kept")
+        if not isinstance(polygon, Polygon) or polygon.is_empty or polygon.area <= 1e-9:
+            raise EditError(f"The wall re-cut would collapse room {room.id}.", key="assistant.edit.geometry", params={"id": room.id})
+        polygon = polygon.simplify(1e-6 * ctx.upm, preserve_topology=True)
+        room.polygon = {
+            "exterior": [[float(x), float(y)] for x, y in list(polygon.exterior.coords)[:-1]],
+            "holes": [[[float(x), float(y)] for x, y in list(interior.coords)[:-1]] for interior in polygon.interiors],
+        }
+        room.area_m2 = float(polygon.area) / (ctx.upm * ctx.upm)
+        point = polygon.representative_point()
+        room.label_point = [float(point.x), float(point.y)]
+        existing = next((change for change in changes if change.kind == "room" and change.element_id == room.id), None)
+        if existing is None:
+            old_room = previous_rooms.get(room.id)
+            changes.append(Change(room.id, "room", "modified", None if old_room is None else snapshot(before, "room", old_room),
+                                  snapshot(ctx.plan, "room", room), "outline re-cut to edited wall faces"))
+        else:
+            existing.after = snapshot(ctx.plan, "room", room)
+            existing.note = "; ".join(note for note in (existing.note, "outline re-cut to edited wall faces") if note)
 
 
 def _update_bodies(ctx: _Context, old_band: Any, new_band: Any | None, wall_ids: set[str] | str) -> None:
@@ -1070,15 +1260,137 @@ def _op_set_furniture_class(ctx: _Context, op: EditOp) -> list[Change]:
     return [Change(item.id, "furniture", "modified", before, snapshot(ctx.plan, "furniture", item), f"class {spec.key}")]
 
 
+def room_names(room: Any) -> dict[str, str]:
+    """``{"de": ..., "en": ...}`` of a room: its stored names, else the DXF label tables' translation of ``name`` (a name
+    they do not know is used in both languages)."""
+    name = str(getattr(room, "name", "") or "")
+    names = {"de": name, "en": str(getattr(room, "name_en", None) or "")}
+    try:
+        from samcloud.dxf.text_language import translate_text
+
+        if not names["en"]:
+            names["en"] = translate_text(name, "en")
+        names["de"] = translate_text(name, "de")
+    except Exception:  # noqa: BLE001 - no tables: the stored names
+        names["en"] = names["en"] or name
+    return names
+
+
 def _op_rename_room(ctx: _Context, op: EditOp) -> list[Change]:
+    """``name`` (or ``name_de``) is the German name the plan keeps; ``name_en`` the English one.  Both are stored: the
+    DXF room label and the IFC space follow the export language.  Without ``name_en`` a name the label tables know
+    (Bad, Küche, Flur ...) is translated by them; another name is used in both languages."""
     room = _require(ctx.plan, op.target, "room")
-    name = " ".join(str(op.params.get("name") or "").split())
-    if not name or len(name) > MAX_ROOM_NAME_LENGTH:
+
+    def clean(key: str) -> str:
+        text = " ".join(str(op.params.get(key) or "").split())
+        if len(text) > MAX_ROOM_NAME_LENGTH:
+            raise EditError(f"A room name needs 1-{MAX_ROOM_NAME_LENGTH} characters.", key="assistant.edit.invalid_value",
+                            params={"name": key, "value": len(text), "min": 1, "max": MAX_ROOM_NAME_LENGTH})
+        return text
+
+    name = clean("name_de") or clean("name")
+    name_en = clean("name_en")
+    if not name:
         raise EditError(f"A room name needs 1-{MAX_ROOM_NAME_LENGTH} characters.", key="assistant.edit.invalid_value",
-                        params={"name": "name", "value": len(name), "min": 1, "max": MAX_ROOM_NAME_LENGTH})
+                        params={"name": "name", "value": 0, "min": 1, "max": MAX_ROOM_NAME_LENGTH})
     before = snapshot(ctx.plan, "room", room)
     room.name = name
+    room.name_en = name_en or None
     return [Change(room.id, "room", "modified", before, snapshot(ctx.plan, "room", room), "renamed")]
+
+
+# ------------------------------------------------------------------------------------------------- room name policy
+
+GENERIC_ROOM_NAMES = frozenset({"", "raum", "zimmer", "room", "space", "unbenannt", "unnamed", "objekt", "object", "bereich",
+                                "area", "neu", "new", "unknown", "unbekannt", "?"})
+ROOM_NAME_OPS = ("add_room", "rename_room", "rename_rooms_bulk", "split_room", "merge_rooms")
+
+
+def generic_room_name(name: Any, room_id: Any = None) -> bool:
+    """True for an empty / placeholder room name ("Raum", "Room 2", "R005", the room's own id ...): the same rule as the
+    quality check ``indoor.room_names``."""
+    text = " ".join(str(name or "").split()).casefold()
+    if text in GENERIC_ROOM_NAMES or re.fullmatch(r"(r|raum|room|zimmer)\s*[-_ ]?\d*", text):
+        return True
+    return room_id is not None and text == str(room_id).strip().casefold()
+
+
+def table_english_name(name: Any) -> str | None:
+    """The English room label the DXF label tables give a German name (each part of "A / B"), or None when they do not
+    know it; the same rule as the quality check ``indoor.room_names`` (a name that is the same word in both languages,
+    e.g. WC, counts as translated)."""
+    text = " ".join(str(name or "").split())
+    if not text:
+        return None
+    try:
+        from types import SimpleNamespace
+
+        from samcloud.assistant.quality.indoor import _english_name
+
+        return _english_name(SimpleNamespace(name=text, name_en=None))
+    except Exception:  # noqa: BLE001 - without the quality package: the label tables directly
+        try:
+            from samcloud.dxf.text_language import translate_text
+        except Exception:  # noqa: BLE001
+            return None
+        parts = [part.strip() for part in re.split(r"\s*/\s*", text) if part.strip()]
+        translated = [translate_text(part, "en") for part in parts]
+        return " / ".join(translated) if all(t != p for t, p in zip(translated, parts)) else None
+
+
+def _room_name_problem(german: Any, english: Any, room_id: Any = None) -> str | None:
+    de = " ".join(str(german or "").split())
+    en = " ".join(str(english or "").split())
+    label = f"room {room_id}" if room_id else "the room"
+    if not de and not en:
+        return f"{label} has neither name_de nor name_en"
+    if not de:
+        return f"{label} has no German name (name_de)"
+    if generic_room_name(de, room_id):
+        return f"the German name '{de}' of {label} is a placeholder, not a room name"
+    if not en:
+        en = table_english_name(de) or ""
+        if not en:
+            return f"{label} has no English name (name_en) and the DXF label tables do not translate '{de}'"
+    if generic_room_name(en, room_id):
+        return f"the English name '{en}' of {label} is a placeholder, not a room name"
+    return None
+
+
+def check_room_name_policy(op: EditOp) -> None:
+    """Every room an AI edit names or creates gets a specific German name AND an English name (DXF label and IFC space
+    in both languages): ``name_en`` given, or a German name the DXF label tables translate (Küche -> Kitchen), the same
+    rule as the quality check ``indoor.room_names``.  A rename that would empty a room's label or replace it by a
+    placeholder ("Raum", "Room 2", the id) is refused too.  Applied to new ops only (never to a stored edit that is
+    replayed), so old edits keep applying.  Raises :class:`EditError` with the reason; the model can send the edit again
+    with both names."""
+    if op.op not in ROOM_NAME_OPS:
+        return
+    params = op.params
+    problem = None
+    if op.op in ("add_room", "rename_room"):
+        problem = _room_name_problem(params.get("name_de") or params.get("name"), params.get("name_en"),
+                                     op.target if op.op == "rename_room" else None)
+    elif op.op == "split_room":
+        problem = _room_name_problem(params.get("name_de") or params.get("name"), params.get("name_en"))
+        problem = problem and f"the new room of the split: {problem}"
+    elif op.op == "merge_rooms":
+        if any(params.get(key) not in (None, "") for key in ("name", "name_de", "name_en")):
+            problem = _room_name_problem(params.get("name_de") or params.get("name"), params.get("name_en"), op.target)
+    elif op.op == "rename_rooms_bulk":
+        entries = params.get("names")
+        if isinstance(entries, dict):
+            entries = [{"id": key, "name": value} for key, value in entries.items()]
+        for entry in entries if isinstance(entries, (list, tuple)) else []:
+            if isinstance(entry, dict):
+                problem = _room_name_problem(entry.get("name_de") or entry.get("name"), entry.get("name_en"), entry.get("id"))
+                if problem:
+                    break
+    if problem:
+        raise EditError(f"{op.op} refused: {problem}. Every room needs a specific German name (name_de) and an English "
+                        "name (name_en), e.g. name_de 'Küche', name_en 'Kitchen'; send the edit again with both names.",
+                        key="assistant.edit.bad_params", params={"param": "name_en"})
 
 
 # ---------------------------------------------------------------------------------------------------------------- OPS
@@ -1141,8 +1453,12 @@ OPS: dict[str, OpSpec] = {
     "delete_furniture": OpSpec(_op_delete_furniture, _schema({"target": _TARGET}, ["target"]), "Delete a furniture item.", "furniture"),
     "set_furniture_class": OpSpec(_op_set_furniture_class, _schema({"target": _TARGET, "kind": _KIND}, ["target", "kind"]),
                                   "Change what a furniture item is (label, IFC class and type follow).", "furniture"),
-    "rename_room": OpSpec(_op_rename_room, _schema({"target": _TARGET, "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH}},
-                                                   ["target", "name"]), "Rename a room.", "room"),
+    "rename_room": OpSpec(_op_rename_room, _schema({
+        "target": _TARGET,
+        "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "German name (same as name_de)."},
+        "name_de": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "German name, e.g. Küche."},
+        "name_en": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "English name, e.g. Kitchen."},
+    }, ["target"]), "Rename a room (German and English name).", "room"),
 }
 
 
@@ -1197,9 +1513,11 @@ class Proposal:
         Parameters starting with ``_`` are internal (the measured item of an accepted ``add_furniture``): they are dropped
         from every incoming op and only honoured with ``replay=True`` (re-applying a stored edit, ``history.reapply_edit``).
         """
-        op = EditOp.from_dict(op) if isinstance(op, dict) else EditOp(op.op, op.target, copy.deepcopy(op.params))
+        op = EditOp.from_dict(op) if isinstance(op, dict) else (
+            op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+        take_meta(op)  # Evidence / reason inside the params are the review's metadata
         spec = op_spec(op.op)
         if spec is None:
             raise EditError(f"Unknown edit operation {op.op!r}.", key="assistant.edit.unknown_op", params={"op": op.op})
@@ -1210,6 +1528,10 @@ class Proposal:
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
         changes = spec.handler(ctx, op)
+        if op.op in {"move_wall", "extend_wall", "align_walls_to_line"} and _recut_rooms_after_wall_edit_enabled():
+            _recut_rooms_after_wall_edit(ctx, self.plan, changes)
+        if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
+            check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]
         if created:
             ctx.resolved["_created_ids"] = created

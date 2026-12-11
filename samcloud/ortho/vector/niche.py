@@ -91,6 +91,11 @@ class NicheSettings:
     fixture_fraction: float = 0.03
     fixture_dilate_m: float = 0.15
     beyond_inset_m: float = 0.04
+    # A doorway is no niche: door-class pixels (an open leaf standing in the gap, a frame) are no niche contents, and a recess whose
+    # opening lies on a door / passage of the plan is skipped (True).  False = old behaviour.
+    skip_doorways: bool = False
+    door_dilate_m: float = 0.10
+    doorway_overlap: float = 0.30  # share of a door / passage width inside the niche opening that makes the recess a doorway
 
 
 def content_mask(tall: np.ndarray, height_map: np.ndarray, units_per_metre: float, settings: NicheSettings = NicheSettings()) -> np.ndarray:
@@ -111,13 +116,16 @@ def resolve_recessed_niches(
     wall_points: np.ndarray | None = None,
     exclude: np.ndarray | None = None,
     settings: NicheSettings = NicheSettings(),
+    doors: np.ndarray | None = None,
+    openings: Iterable[Any] = (),
 ) -> dict[str, Any]:
     """Detect recessed niches, rewrite walls / A-EINB around them and clear what lies behind them.
 
     ``layers`` is modified in place.  The result lists every niche (``niches``) and
     the strips taken (``strips``, to be excluded from ``resolve_builtin_fronts``).
     ``exclude`` is a raster of sanitary fixture / kitchen pixels: they never count as contents and
-    a recess beside them is not a niche.
+    a recess beside them is not a niche.  ``doors`` (door-class raster) and ``openings`` (plan doors / passages) are used with
+    ``skip_doorways``: door-class pixels are no contents and a recess opening onto a door or passage is a doorway, not a niche.
     """
     upm = max(float(units_per_metre), 1e-9)
     stats: dict[str, Any] = {"niches": [], "strips": [], "niche_beyond_removed": 0}
@@ -135,6 +143,19 @@ def resolve_recessed_niches(
         # Sanitary fixtures and kitchen units are tall too, but they are not niche contents.
         radius = max(1, int(round(settings.fixture_dilate_m * upm / grid.pixel_size)))
         content_mask_ = content_mask_ & ~(cv2.dilate(fixtures.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)) > 0)
+    doorways: list[Polygon] = []
+    if settings.skip_doorways:
+        if doors is not None and np.asarray(doors).any():
+            radius = max(1, int(round(settings.door_dilate_m * upm / grid.pixel_size)))
+            content_mask_ = content_mask_ & ~(cv2.dilate(np.asarray(doors, dtype=np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)) > 0)
+        for opening in openings:
+            if str(getattr(opening, "kind", "")).upper() not in {"DOOR", "PASSAGE"}:
+                continue
+            angle = float(getattr(opening, "axis_angle", 0.0))
+            axis = np.asarray((math.cos(angle), math.sin(angle)))
+            centre = np.asarray(getattr(opening, "center"), dtype=float)[:2]
+            half = float(getattr(opening, "width", 0.0)) / 2.0
+            doorways.append(LineString([tuple(centre - axis * half), tuple(centre + axis * half)]))
     free = np.asarray(free_floor, dtype=bool)
     expand = cv2.dilate(content_mask_.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     points = None if wall_points is None or not len(wall_points) else np.asarray(wall_points, dtype=float)
@@ -160,6 +181,12 @@ def resolve_recessed_niches(
                 strip = _strip_polygon(line, side, span, depth)
                 if any(strip.intersection(other).area > 0.30 * strip.area for other in accepted):
                     continue
+                # a recess whose opening is a plan door / passage is a doorway
+                if doorways:
+                    mouth = strip.buffer(0.15 * upm)
+                    if any(door.length > 0.0 and door.intersection(mouth).length >= settings.doorway_overlap * door.length for door in doorways):
+                        stats["niche_doorways_skipped"] = stats.get("niche_doorways_skipped", 0) + 1
+                        continue
                 # A measured wall that crosses the recess (wall stub, door frame) means the recess is a passage or jog.
                 inner_strip = strip.buffer(-settings.interior_wall_inset_m * upm)
                 if not inner_strip.is_empty and any(

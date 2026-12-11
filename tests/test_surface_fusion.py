@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import json
+
 import numpy as np
 import pytest
 from plyfile import PlyData, PlyElement
@@ -784,3 +786,292 @@ def test_consolidate_passes_mirror_mask_reader(tmp_path: Path, monkeypatch: pyte
     report, calls = run("off", {**SETTINGS, "mirror_filter": {"visibility_ignore_masks": False}})
     assert calls and all(reader is None for reader in calls)
     assert report["visibility_mirror_masks"] is False
+
+
+def test_mirror_evidence_written_only_with_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import samcloud.colmap.mirror_filter as mirror_module
+
+    results = {}
+    for name, enabled in (("off", False), ("on", True)):
+        views = _views()
+        dense, ply, priors = _workspace(tmp_path / name, views, lambda depth, bias, view: depth * (1 + bias))
+        reports = tmp_path / name / "reports"
+        monkeypatch.setattr(mirror_module, "evidence_switch_enabled", lambda value=enabled: value)
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, SETTINGS,
+                                              mirrors=[_wall_mirror_on_workspace(views)], evidence_dir=reports)
+        results[name] = (report, reports / "mirror_evidence.json")
+    off_report, off_file = results["off"]
+    on_report, on_file = results["on"]
+    assert not off_file.exists()
+    assert all("frame_polygons" not in mirror for mirror in off_report["mirrors"])
+    payload = json.loads(on_file.read_text(encoding="utf-8"))
+    assert payload["kind"] == "mirror_evidence" and payload["planes"][0]["frame_polygons"]
+    assert all(mirror["frame_polygons"] for mirror in on_report["mirrors"])
+
+
+# --- mirror experiment switches (off by default) ----------------------------------------------------------
+
+
+def _wall_mirror_on_workspace(views):
+    """Confirmed mirror on the wall plane of ``_workspace`` (y = WALL_Y), x in [-0.5, 0.5], z in [0.5, 1.5]."""
+    from samcloud.colmap.mirror_filter import Mirror
+
+    return Mirror(np.array([0.0, -1.0, 0.0]), WALL_Y, np.array([0.0, WALL_Y, 1.0]),
+                  [np.array([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]])], views[:2], dilate_px=0)
+
+
+def test_fill_plane_with_polygon_mask_puts_the_plane_into_a_non_detection_view() -> None:
+    from samcloud.colmap.mirror_filter import Mirror, polygon_view_mask
+    from samcloud.colmap.plane_fill import View
+    from samcloud.colmap.surface_fusion import view_depth
+
+    view = View(0, "plain.png", np.eye(3), np.zeros(3), 50.0, 50.0, 50.0, 50.0, 100, 100)
+    mirror = Mirror(np.array([0.0, 0.0, -1.0]), 3.0, np.array([0.0, 0.0, 3.0]),
+                    [np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]])], [], dilate_px=0)
+    geometric = np.full((100, 100), 5.0, np.float32)  # virtual depth of the reflected room
+    mask, plane = polygon_view_mask(view, geometric.shape, [mirror], geometric, {})
+    settings = {**DEFAULTS, "max_geometric_depth": 50.0,
+                "depth_edge_filter": {"enabled": False}, "mirror_filter": {"fill_plane": True}}
+
+    depth, _weight = view_depth(view, geometric, None, None, (), settings, mirror_mask=mask, mirror_plane=plane)
+    assert float(depth[50, 50]) == pytest.approx(3.0, abs=1e-4)
+    assert float(depth[5, 5]) == pytest.approx(5.0, abs=1e-4)
+    depth, _weight = view_depth(view, geometric, None, None, (), {**settings, "mirror_filter": {"fill_plane": False}},
+                                mirror_mask=mask, mirror_plane=plane)
+    assert float(depth[50, 50]) == 0.0 and float(depth[5, 5]) == pytest.approx(5.0, abs=1e-4)
+
+
+def test_fuse_views_ors_the_mirror_mask_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import samcloud.colmap.surface_fusion as fusion
+    from samcloud.colmap.surface_fusion import Tsdf, fuse_views, grid_for_points
+
+    views = _views()
+    dense, ply, priors = _workspace(tmp_path, views, lambda depth, bias, view: depth * (1 + bias))
+    seen: list = []
+    original = fusion.view_depth
+
+    def spy(view, *args, mirror_mask=None, mirror_plane=None, **kwargs):
+        seen.append((view.name, None if mirror_mask is None else int(np.asarray(mirror_mask).sum()), mirror_plane))
+        return original(view, *args, mirror_mask=mirror_mask, mirror_plane=mirror_plane, **kwargs)
+
+    monkeypatch.setattr(fusion, "view_depth", spy)
+    settings = {**DEFAULTS, **SETTINGS}
+    origin, voxel, dims = grid_for_points(_read(ply), settings)
+    marker = object()
+    detection = {views[0].name: np.pad(np.ones((4, 4), bool), ((0, SIZE - 4), (0, SIZE - 4)))}
+
+    def provider(view, geometric):
+        extra = np.zeros(np.asarray(geometric).shape, bool)
+        extra[-3:, -3:] = True
+        return extra, marker
+
+    fuse_views(views, dense / "stereo", priors.get, Tsdf(origin, voxel, dims, 0.2, "cpu"), settings,
+               mirror_masks=detection, mirror_mask_provider=provider)
+    assert seen[0] == (views[0].name, 16 + 9, marker)
+    assert all(count == 9 and plane is marker for _name, count, plane in seen[1:])
+    seen.clear()
+    fuse_views(views, dense / "stereo", priors.get, Tsdf(origin, voxel, dims, 0.2, "cpu"), settings,
+               mirror_masks=detection)
+    assert seen[0][1] == 16 and all(count is None for _name, count, _plane in seen[1:])
+
+
+def test_consolidate_polygon_masks_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import samcloud.colmap.surface_fusion as fusion
+
+    original_visibility, original_fuse = fusion.visibility_mask, fusion.fuse_views
+
+    def run(name: str, mirror_filter: dict) -> tuple[dict, list, list]:
+        views = _views()
+        dense, ply, priors = _workspace(tmp_path / name, views, lambda depth, bias, view: depth * (1 + bias))
+        readers: list = []
+        providers: list = []
+
+        def spy_visibility(*args, **kwargs):
+            readers.append(kwargs.get("mirror_mask_reader"))
+            return original_visibility(*args, **kwargs)
+
+        def spy_fuse(*args, **kwargs):
+            providers.append(kwargs.get("mirror_mask_provider"))
+            return original_fuse(*args, **kwargs)
+
+        monkeypatch.setattr(fusion, "visibility_mask", spy_visibility)
+        monkeypatch.setattr(fusion, "fuse_views", spy_fuse)
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, {**SETTINGS, "mirror_filter": mirror_filter},
+                                              mirrors=[_wall_mirror_on_workspace(views)])
+        return report, readers, providers
+
+    report, readers, providers = run("off", {})
+    assert providers == [None] and readers and all(not getattr(r, "accepts_depth", False) for r in readers)
+    assert "mirror_polygon_masks_all_views" not in report and "mirror_protected" not in report
+    report, readers, providers = run("on", {"polygon_mask_all_views": True})
+    assert len(providers) == 1 and callable(providers[0])
+    assert readers and all(getattr(r, "accepts_depth", False) for r in readers)
+    assert report["mirror_polygon_masks_all_views"] is True
+
+
+def test_protect_band_keeps_mirror_points_from_the_haze_filter(tmp_path: Path) -> None:
+    def run(name: str, mirror_filter: dict) -> tuple[dict, np.ndarray]:
+        views = _views()
+        dense, ply, priors = _workspace(tmp_path / name, views, lambda depth, bias, view: depth * (1 + bias))
+        settings = {**SETTINGS, "min_neighbors": 100_000, "mirror_filter": mirror_filter}
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings,
+                                              mirrors=[_wall_mirror_on_workspace(views)])
+        return report, _read(ply)
+
+    report, points = run("off", {})
+    assert report["final_points"] == 0 and "mirror_protected" not in report
+    report, points = run("on", {"protect_band_m": 0.15})
+    assert report["final_points"] > 50 and report["mirror_protected"]["haze"] == report["final_points"]
+    assert np.all(np.abs(points[:, 0]) <= 0.5 + 1e-6) and np.all(np.abs(points[:, 2] - 1.0) <= 0.5 + 1e-6)
+    assert np.all(np.abs(points[:, 1] - WALL_Y) <= 0.16)
+
+
+def _mirror_band_workspace(tmp_path: Path):
+    """``_workspace`` plus noisy points on a measured stretch of wall where a mirror hangs (x 1.0..2.0, z 0.2..0.6).
+
+    Returns (dense, ply, priors, views, mirror, rows): ``rows`` = {"front": 3.5 cm in front of the mirror,
+    "behind": 8 cm behind it, "outside": 3.5 cm in front of the wall next to the mirror} as row ranges of the ply.
+    """
+    from samcloud.colmap.mirror_filter import Mirror
+
+    views = _views()
+    dense, ply, priors = _workspace(tmp_path, views, lambda depth, bias, view: depth * (1 + bias))
+    data = PlyData.read(str(ply), mmap=False)["vertex"].data
+    rng = np.random.default_rng(11)
+    extra = []
+    rows = {}
+    start = len(data)
+    for name, x_range, offset in (("front", (1.05, 1.95), -0.035), ("behind", (1.05, 1.95), 0.08),
+                                  ("outside", (-2.2, -1.6), -0.035)):
+        count = 300
+        block = np.zeros(count, dtype=data.dtype)
+        block["x"] = rng.uniform(*x_range, count)
+        block["y"] = WALL_Y + offset + rng.normal(0, 0.003, count)
+        block["z"] = rng.uniform(0.25, 0.55, count)
+        rows[name] = (start, start + count)
+        start += count
+        extra.append(block)
+    PlyData([PlyElement.describe(np.concatenate([data, *extra]), "vertex")], text=False).write(str(ply))
+    from samcloud.colmap.mirror_filter import _basis
+
+    normal, centre = np.array([0.0, -1.0, 0.0]), np.array([1.5, WALL_Y, 0.4])
+    first, second = _basis(normal)
+    corners = np.array([[1.0, WALL_Y, 0.2], [2.0, WALL_Y, 0.2], [2.0, WALL_Y, 0.6], [1.0, WALL_Y, 0.6]]) - centre
+    mirror = Mirror(normal, WALL_Y, centre, [np.column_stack((corners @ first, corners @ second))], views[:2],
+                    dilate_px=0)
+    return dense, ply, priors, views, mirror, rows
+
+
+def _in_box(points: np.ndarray, x_range, y_range) -> np.ndarray:
+    return ((points[:, 0] > x_range[0]) & (points[:, 0] < x_range[1]) & (points[:, 2] > 0.2) & (points[:, 2] < 0.6)
+            & (points[:, 1] > y_range[0]) & (points[:, 1] < y_range[1]))
+
+
+SNAP_SETTINGS = {**SETTINGS, "mode": "snap", "truncation_m": 0.02, "visibility_check": False, "dedupe_m": 0.0,
+                 "class_coherence": False}
+
+
+def test_protect_snap_keeps_mirror_points_or_puts_them_on_the_mirror_plane(tmp_path: Path) -> None:
+    results = {}
+    for mode in ("off", "keep", "plane"):
+        dense, ply, priors, views, mirror, _rows = _mirror_band_workspace(tmp_path / mode)
+        settings = {**SNAP_SETTINGS, "mirror_filter": {"protect_band_m": 0.15, "protect_snap": mode}}
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror])
+        results[mode] = (report, _read(ply))
+    front_box, behind_box = (WALL_Y - 0.05, WALL_Y - 0.02), (WALL_Y + 0.05, WALL_Y + 0.11)
+    mirror_x, outside_x = (1.0, 2.0), (-2.3, -1.5)
+    report, points = results["off"]
+    assert _in_box(points, mirror_x, front_box).sum() < 30  # free space: the snap drops the mirror surface
+    assert "snap" not in report.get("mirror_protected", {})
+    report, points = results["keep"]
+    assert _in_box(points, mirror_x, front_box).sum() > 270 and _in_box(points, mirror_x, behind_box).sum() > 270
+    assert report["mirror_protected"]["snap"] >= 600
+    report, points = results["plane"]
+    on_plane = _in_box(points, mirror_x, (WALL_Y - 1e-6, WALL_Y + 1e-6)).sum()
+    assert on_plane > 540 and _in_box(points, mirror_x, front_box).sum() == 0
+    # points next to the mirror are never protected
+    for mode in ("off", "keep", "plane"):
+        assert _in_box(results[mode][1], outside_x, front_box).sum() < 30
+
+
+def test_protect_snap_rejects_unknown_modes(tmp_path: Path) -> None:
+    dense, ply, priors, views, mirror, _rows = _mirror_band_workspace(tmp_path)
+    settings = {**SNAP_SETTINGS, "mirror_filter": {"protect_band_m": 0.15, "protect_snap": "flat"}}
+    with pytest.raises(ValueError, match="protect_snap"):
+        consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror])
+
+
+def test_protect_band_track_input_follows_moved_points(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A band point that an earlier stage moved out of the band stays protected only with the input tracking."""
+    import samcloud.colmap.surface_fusion as fusion
+
+    original_snap = fusion.snap_points
+
+    def displacing_snap(points, tsdf, settings, *args, **kwargs):
+        out, keep, stats, normals = original_snap(points, tsdf, settings, *args, **kwargs)
+        moved = _in_box(points, (1.0, 2.0), (WALL_Y - 0.05, WALL_Y + 0.12))
+        out[moved, 1] -= 0.5  # half a metre in front: outside the band at the new position
+        keep[moved] = True
+        return out, keep, stats, normals
+
+    def nothing_visible(points, *args, **kwargs):
+        stats = {"removed_visibility": int(len(points)), "visibility_views": 0}
+        return np.zeros(len(points), dtype=bool), stats
+
+    monkeypatch.setattr(fusion, "snap_points", displacing_snap)
+    monkeypatch.setattr(fusion, "visibility_mask", nothing_visible)
+    counts = {}
+    for track in (False, True):
+        dense, ply, priors, views, mirror, _rows = _mirror_band_workspace(tmp_path / str(track))
+        settings = {**SNAP_SETTINGS, "visibility_check": True,
+                    "mirror_filter": {"protect_band_m": 0.15, "protect_band_track_input": track}}
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror])
+        counts[track] = (report["final_points"], report["mirror_protected"].get("visibility", 0))
+    assert counts[False] == (0, 0)
+    assert counts[True][0] >= 590 and counts[True][1] == counts[True][0]
+
+
+def test_protect_phantom_spares_the_band(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another mirror's cone may flag the mirror surface; with protect_phantom the band survives."""
+    import samcloud.colmap.mirror_filter as mirror_filter
+
+    def flag_low_band(points, *args, **kwargs):  # everything near the wall below z = 0.6 looks like a reflection
+        return (points[:, 2] > 0.2) & (points[:, 2] < 0.6) & (np.abs(points[:, 1] - WALL_Y) < 0.1)
+
+    monkeypatch.setattr(mirror_filter, "phantom_mask", flag_low_band)
+    results = {}
+    for spare in (False, True):
+        dense, ply, priors, views, mirror, rows = _mirror_band_workspace(tmp_path / str(spare))
+        settings = {**SNAP_SETTINGS, "mirror_filter": {"protect_band_m": 0.15, "protect_phantom": spare,
+                                                       "protect_snap": "keep"}}
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror])
+        results[spare] = (report, _read(ply))
+    mirror_box = ((1.0, 2.0), (WALL_Y - 0.05, WALL_Y + 0.11))
+    assert _in_box(results[False][1], *mirror_box).sum() == 0
+    report, points = results[True]
+    assert report["mirror_protected"]["phantom"] >= 590 and _in_box(points, *mirror_box).sum() >= 590
+    core = (points[:, 2] > 0.25) & (points[:, 2] < 0.55) & (np.abs(points[:, 1] - WALL_Y) < 0.1)
+    beside = core & ((points[:, 0] < 0.95) | (points[:, 0] > 2.05))
+    assert beside.sum() == 0  # the flagged points next to the mirror are still removed
+
+
+def test_outer_clip_removes_reflections_below_a_plinth_level() -> None:
+    """A wall-foot band snapped to a second floor level (5 % of the floor) keeps the floor clip in 'outer' mode."""
+    from samcloud.colmap.surface_fusion import levels_mask
+
+    rng = np.random.default_rng(37)
+    floor = np.column_stack((rng.uniform(0, 6, 400), rng.uniform(0, 4, 400), rng.normal(-0.026, 0.004, 400)))
+    plinth = np.column_stack((rng.uniform(0, 6, 40), rng.uniform(0, 0.1, 40), rng.normal(0.088, 0.004, 40)))
+    room = np.column_stack((rng.uniform(0, 6, 300), rng.uniform(0, 4, 300), rng.uniform(0.2, 2.3, 300)))
+    phantom = np.column_stack((rng.uniform(2.7, 2.95, 30), rng.uniform(5.7, 5.9, 30), rng.normal(-0.93, 0.03, 30)))
+    above = np.column_stack((rng.uniform(0, 6, 20), rng.uniform(0, 4, 20), rng.normal(2.71, 0.02, 20)))
+    points = np.vstack((floor, plinth, room, phantom, above))
+    report = {"floor": {"levels": [-0.026, 0.088], "level_points": {"-0.026": 667489, "0.088": 35148}},
+              "ceiling": {"levels": [2.474], "level_points": {"2.474": 732547}}}
+    single = levels_mask(points, report, DEFAULTS)
+    assert single[:770].all()  # old mode: two floor levels, the phantom a metre below the floor survives
+    assert not single[770:].any()  # the single ceiling level still clips
+    outer = levels_mask(points, report, {**DEFAULTS, "clip_to_levels_mode": "outer"})
+    assert outer[:740].all() and not outer[740:].any()
+    with pytest.raises(ValueError):
+        levels_mask(points, report, {**DEFAULTS, "clip_to_levels_mode": "lowest"})

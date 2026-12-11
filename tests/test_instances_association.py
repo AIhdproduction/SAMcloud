@@ -511,3 +511,89 @@ def test_instance_product_writes_leave_no_temporary_files(tmp_path: Path) -> Non
     write_instance_product(ply, np.array([0, 1, 1, 0, 1], dtype=np.uint32), [{"id": 1}])
     assert "instance_id" in read_vertex_array(ply).dtype.names
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def _two_object_cloud(path: Path) -> np.ndarray:
+    """A sofa (class 17, id 1) and a washbasin (class 30, id 2): 50 points each."""
+    xyz = np.vstack([np.random.default_rng(3).random((50, 3)), np.random.default_rng(4).random((50, 3)) + 5.0])
+    classes = np.r_[np.full(50, 17), np.full(50, 30)].astype(np.uint8)
+    write_classified_ply(path, xyz.astype(np.float32), np.zeros((100, 3), np.uint8), classes)
+    return np.r_[np.full(50, 1), np.full(50, 2)].astype(np.uint32)
+
+
+def _snapshot_metadata(path: Path) -> list:
+    with np.load(path) as archive:
+        return json.loads(str(archive["metadata_json"].item()))
+
+
+def test_refine_from_cache_keeps_the_step5_instance_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--refine-from-cache: step 6 must not re-snapshot the step-5 cloud against the final instances.json."""
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline, processing_cache
+
+    project = tmp_path / "project"
+    cache = project / "processing_cache"
+    (cache / "dense" / "stereo" / "depth_maps").mkdir(parents=True)
+    (cache / "dense" / "sparse").mkdir()
+    step5 = cache / processing_cache.SAM_CLOUD
+    ids = _two_object_cloud(step5)
+    step5_meta = [{"id": 1, "class_id": 17, "class_name": "furniture", "label": "sofa"},
+                  {"id": 2, "class_id": 30, "class_name": "sanitary fixtures", "label": "washbasin"}]
+    write_instance_product(step5, ids, step5_meta)
+    assert snapshot_instances(step5, cache / processing_cache.INSTANCES_SOURCE)
+    step5_bytes = (cache / processing_cache.INSTANCES_SOURCE).read_bytes()
+    (cache / JSON_NAME).unlink()  # the cache holds no sidecar, only the snapshot
+    (cache / processing_cache.MANIFEST).write_text(json.dumps({"class_set": "indoor", "created_at": "then"}),
+                                                   encoding="utf-8")
+    classified = project / "products" / "classified"
+    classified.mkdir(parents=True)
+    # the previous run's FINAL sidecar: renumbered, id 1 is now the washbasin
+    (classified / JSON_NAME).write_text(json.dumps({"instances": [
+        {"id": 1, "class_id": 30, "class_name": "sanitary fixtures", "label": "washbasin"},
+        {"id": 2, "class_id": 17, "class_name": "furniture", "label": "sofa"}]}), encoding="utf-8")
+
+    class StopAfterSnapshot(Exception):
+        pass
+
+    def stop(*_args, **_kwargs):
+        raise StopAfterSnapshot
+
+    monkeypatch.setattr(pipeline, "snapshot_fine_terms", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_depth_prior_settings", stop)  # first call after the instance snapshot
+    monkeypatch.setattr(pipeline, "_plan_geometry_refinement", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_is_georeferenced", lambda *a, **k: False)
+    args = SimpleNamespace(class_set="indoor", geometry_refinement="1", classes_json=str(tmp_path / "missing.json"))
+    output = classified / "classified.ply"
+    with pytest.raises(StopAfterSnapshot):
+        pipeline._refine_from_cache(args, project / "products", project / "reports", SimpleNamespace(settings={}),
+                                    None, output)
+    source = classified / SOURCE_NAME
+    assert source.read_bytes() == step5_bytes
+    labels = {item["id"]: item["label"] for item in _snapshot_metadata(source)}
+    assert labels == {1: "sofa", 2: "washbasin"}
+
+
+def test_snapshot_fills_metadata_gaps_from_the_majority_class(tmp_path: Path, capsys) -> None:
+    ply = tmp_path / "classified_raw.ply"
+    ids = _two_object_cloud(ply)
+    names = [f"class{i}" for i in range(1, 40)]
+    names[16], names[29] = "furniture, sofa", "sanitary fixtures"
+    # id 1 contradicts its points (washbasin metadata on sofa points), id 2 is missing
+    write_instance_product(ply, ids, [{"id": 1, "class_id": 30, "class_name": "sanitary fixtures", "label": "washbasin"}])
+    assert snapshot_instances(ply, tmp_path / "with_names.npz", class_names=names)
+    assert "WARNING: Instance metadata does not match" in capsys.readouterr().out
+    meta = {item["id"]: item for item in _snapshot_metadata(tmp_path / "with_names.npz")}
+    assert (meta[1]["class_id"], meta[1]["label"]) == (17, "furniture")
+    assert (meta[2]["class_id"], meta[2]["label"]) == (30, "sanitary fixtures")
+    # without a class list the label still never becomes a bare number
+    assert snapshot_instances(ply, tmp_path / "without_names.npz")
+    for item in _snapshot_metadata(tmp_path / "without_names.npz"):
+        assert not str(item["label"]).strip().isdigit()
+    capsys.readouterr()
+    # consistent metadata stays untouched
+    good = [{"id": 1, "class_id": 17, "class_name": "furniture", "label": "sofa"},
+            {"id": 2, "class_id": 30, "class_name": "sanitary fixtures", "label": "washbasin"}]
+    assert snapshot_instances(ply, tmp_path / "good.npz", good)
+    assert "WARNING" not in capsys.readouterr().out
+    assert _snapshot_metadata(tmp_path / "good.npz") == good

@@ -1,0 +1,154 @@
+"""Model lists of the settings card (best first, recommended marked) and the new defaults / back-compat of the settings."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from samcloud.assistant import settings as ai_settings
+from samcloud.assistant.providers.base import ModelInfo
+
+
+@pytest.fixture(autouse=True)
+def _private_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
+def _ollama_models() -> list[ModelInfo]:
+    gb = 1024 ** 3
+    return [
+        ModelInfo("qwen2.5:14b-instruct", True, False, context_length=32768, size_bytes=9 * gb),
+        ModelInfo("gemma4:e4b", True, True, context_length=131072, size_bytes=10 * gb),
+        ModelInfo("kimi-k2.5:cloud", True, True, context_length=262144, remote=True),
+        ModelInfo("ministral-3:14b", True, True, context_length=262144, size_bytes=9 * gb),
+        ModelInfo("gemma4:26b", True, True, context_length=262144, size_bytes=18 * gb),
+        ModelInfo("qwen3.5:27b", True, True, context_length=262144, size_bytes=17 * gb),
+        ModelInfo("llava:13b", True, True, context_length=32768, size_bytes=8 * gb),
+        ModelInfo("textonly:27b", True, False, context_length=262144, size_bytes=15 * gb),
+        ModelInfo("smtek/Qwen3.8-27B:Q3_K_XL", True, True, context_length=262144, size_bytes=14 * gb),
+    ]
+
+
+@pytest.mark.parametrize("provider", ["claude_code", "anthropic"])
+def test_claude_models_best_first_with_recommended_label(provider: str) -> None:
+    rows = ai_settings.model_choices(provider, lang="de")
+    assert [row["id"] for row in rows] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert rows[0]["recommended"] and rows[0]["label"].endswith(" (empfohlen)")
+    assert not any(row["recommended"] for row in rows[1:])
+    english = ai_settings.model_choices(provider, lang="en")
+    assert english[0]["label"] == "Claude Opus 5.5 (recommended)"
+
+
+def test_ollama_ranking_vision_models_first_non_vision_marked_remote_last() -> None:
+    rows = ai_settings.model_choices("ollama", models=_ollama_models(), lang="de")
+    ids = [row["id"] for row in rows]
+    assert ids[:5] == ["smtek/Qwen3.8-27B:Q3_K_XL", "qwen3.5:27b", "gemma4:26b", "ministral-3:14b", "gemma4:e4b"]
+    assert "batiai/qwen3.8-27b:iq4" not in ai_settings.OLLAMA_PREFERRED  # no longer installed, not listed
+    assert ids.index("llava:13b") < ids.index("qwen2.5:14b-instruct") < ids.index("kimi-k2.5:cloud")
+    assert rows[0]["recommended"] and rows[0]["label"].endswith("· Bilder: ja (empfohlen)") and rows[0]["vision"]
+    plain = next(row for row in rows if row["id"] == "qwen2.5:14b-instruct")
+    assert plain["label"].endswith(" · Bilder: nein (ohne Bildverständnis)") and not plain["vision"] and not plain["recommended"]
+    blind = next(row for row in rows if row["id"] == "textonly:27b")
+    assert "ohne Bildverständnis" in blind["label"] and not blind["vision"] and not blind["recommended"]
+    cloud = next(row for row in rows if row["id"] == "kimi-k2.5:cloud")
+    assert cloud["remote"] and not cloud["recommended"]
+    english = ai_settings.model_choices("ollama", models=_ollama_models()[:1], lang="en")
+    assert english[0]["label"].endswith(" · images: no (no image understanding) (recommended)")
+
+
+def test_ollama_model_without_vision_is_not_recommended_while_a_vision_model_is_installed() -> None:
+    models = [info for info in _ollama_models() if info.id in ("textonly:27b", "gemma4:26b")]
+    rows = ai_settings.model_choices("ollama", models=models, lang="de")
+    assert rows[0]["id"] == "gemma4:26b" and rows[0]["recommended"]
+    alone = ai_settings.model_choices("ollama", models=[info for info in models if info.id.startswith("textonly")], lang="de")
+    assert alone[0]["id"] == "textonly:27b" and alone[0]["recommended"]  # the only installed model
+
+
+def test_ollama_without_the_preferred_models_recommends_a_local_vision_model() -> None:
+    models = [info for info in _ollama_models() if info.id not in ai_settings.OLLAMA_PREFERRED]
+    rows = ai_settings.model_choices("ollama", models=models, lang="en")
+    assert rows[0]["id"] == "llava:13b" and rows[0]["recommended"]
+
+
+def test_openai_list_sorted_with_recommended_on_top_and_current_model_kept() -> None:
+    models = [ModelInfo("gpt-4o", supports_images=True), ModelInfo("o9-mini", supports_images=False),
+              ModelInfo("gpt-5", supports_images=True)]
+    settings = ai_settings.AssistantSettings(provider="openai", model="my-finetune")
+    rows = ai_settings.model_choices("openai", settings, models=models, lang="en")
+    assert [row["id"] for row in rows] == ["gpt-5", "gpt-4o", "o9-mini", "my-finetune"]
+    assert rows[0]["recommended"] and rows[0]["label"] == "gpt-5 (recommended)" and rows[0]["vision"]
+    assert rows[2]["label"] == "o9-mini · images: no (no image understanding)" and rows[2]["vision"] is False
+
+
+def test_every_provider_reports_vision() -> None:
+    assert all(row["vision"] for row in ai_settings.model_choices("claude_code", lang="en"))
+    openrouter = [ModelInfo("anthropic/claude-sonnet-5-5", supports_images=True), ModelInfo("text/only", supports_images=False)]
+    rows = ai_settings.model_choices("openrouter", models=openrouter, lang="de")
+    assert rows[0]["id"] == "anthropic/claude-sonnet-5-5" and rows[0]["vision"] and rows[0]["recommended"]
+    assert rows[1]["label"] == "text/only · Bilder: nein (ohne Bildverständnis)" and not rows[1]["vision"]
+
+
+def test_openai_vision_heuristic() -> None:
+    from samcloud.assistant.providers.openai_compat import openai_vision
+
+    assert openai_vision("gpt-5") and openai_vision("gpt-4o-mini") and openai_vision("gpt-4.1-nano")
+    assert not openai_vision("gpt-3.5-turbo") and not openai_vision("o3-mini") and not openai_vision("gpt-4o-audio-preview")
+
+
+def test_model_choices_never_raise_without_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr("samcloud.assistant.providers.base.get_provider", broken)
+    settings = ai_settings.AssistantSettings(provider="ollama", model="qwen3.5:27b")
+    rows = ai_settings.model_choices("ollama", settings, {"ollama_url": "http://127.0.0.1:9"})
+    assert [(row["id"], row["label"], row["recommended"]) for row in rows] == [("qwen3.5:27b", "qwen3.5:27b", False)]
+
+
+def test_effective_model_defaults() -> None:
+    assert ai_settings.effective_model(ai_settings.AssistantSettings(provider="claude_code", model="")) == "claude-opus-5-5"
+    assert ai_settings.effective_model(ai_settings.AssistantSettings(provider="anthropic", model="")) == "claude-opus-5-5"
+    assert ai_settings.effective_model(ai_settings.AssistantSettings(provider="ollama", model="")) == "smtek/Qwen3.8-27B:Q3_K_XL"
+    assert ai_settings.effective_model(ai_settings.AssistantSettings(provider="openai", model="")) == ""
+    assert ai_settings.effective_model(ai_settings.AssistantSettings(provider="ollama", model="x:1")) == "x:1"
+
+
+def test_defaults_and_provider_names() -> None:
+    settings = ai_settings.load_settings()  # config/ai_assistant.yaml, no user file
+    assert settings.enabled is True and settings.auto_review is True
+    assert settings.provider == "ollama" and settings.model == "smtek/Qwen3.8-27B:Q3_K_XL"
+    assert settings.review_timeout_s == 0 and settings.review_stall_s == 600  # limit computed from the objects + stall guard
+    assert settings.review_seconds_per_object == 0 and settings.review_final_turn_s == 1800
+    assert settings.review_batch_size == 6 and settings.review_token_budget == 0
+    assert settings.review_photos is True and settings.ollama_num_ctx_max == 98304
+    assert "claude-opus-5-5" in settings.prices_usd_per_mtok
+    assert ai_settings.PROVIDERS[:3] == ("ollama", "claude_code", "anthropic")
+    assert ai_settings.provider_label("claude_code") == "Claude (Abo)"
+    assert ai_settings.provider_label("anthropic") == "Claude (API-Key)"
+    for name in ("auto_review", "review_timeout_s", "review_batch_size", "review_token_budget", "review_photos",
+                 "review_seconds_per_object", "review_final_turn_s", "review_stall_s", "review_ollama_think"):
+        assert name in ai_settings.USER_FIELDS
+
+
+def test_old_user_file_keeps_working(tmp_path: Path) -> None:
+    from samcloud.core import secretfile
+
+    secretfile.write_private_yaml(ai_settings.user_settings_path(), {
+        "enabled": True, "provider": "ollama", "model": "qwen2.5:14b-instruct", "text_only": True,
+        "cost_limit_request_usd": 0.5, "cost_limit_project_day_usd": 5.0, "privacy_ack_cloud": False})
+    settings = ai_settings.load_settings()
+    assert settings.model == "qwen2.5:14b-instruct"  # the user's choice is never overwritten
+    assert settings.auto_review is True and settings.review_batch_size == 6
+    settings.auto_review = False
+    ai_settings.save_settings(settings)
+    assert ai_settings.load_settings().auto_review is False
+    assert ai_settings.load_settings().model == "qwen2.5:14b-instruct"
+
+
+def test_review_switch_by_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ai_settings.REVIEW_ENV, "0")
+    assert ai_settings.review_enabled_by_env() is False
+    monkeypatch.setenv(ai_settings.REVIEW_ENV, "1")
+    assert ai_settings.review_enabled_by_env() is True

@@ -67,10 +67,11 @@ courtyard or around a building. SAMcloud treats it as the capture type
 | Alignment | Rig-aware matching of the cubemap faces (exhaustive for small sets, sequential otherwise), fixed cubemap intrinsics, gravity alignment |
 | Dense stereo | 360 profile with `window_step: 2` (about 2x faster PatchMatch) |
 | Classification | SAM3 or FlurSeg, then multi-view voting |
-| Improve & filter (step 6) | Floating-point removal only; Depth-Anything prior, mirror filter, surface fusion and superpoint vote are indoor-only |
+| Improve & filter (step 6) | Floating-point removal only; Depth-Anything prior, mirror filter, surface fusion and superpoint vote are indoor-only (an optional outdoor depth model, `dense_reconstruction.outdoor_depth` in `config/colmap.yml`, is off by default) |
 | Geometric refinement | Only when the project is georeferenced (control points or surveyed AprilTags); otherwise skipped |
 | LAS export | `LOCAL` always; after a control point georeference also WGS84 and LV95 (with surveyed AprilTags the tag CRS becomes the export CRS) |
 | DXF export | One site plan; the clean orthophoto variant adds contours and spot heights |
+| Outdoor model (DXF + IFC) | The environment chain (`samcloud/drone/run_environment.py`) reads the classified cloud in LV95 coordinates, so it needs a georeferenced project; see [outdoor buildings](../outdoor_buildings.md) and [outdoor attributes](../outdoor_attributes.md) for what it models |
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
 [Capture types, processing modes, and coordinates](../../README.md#capture-types-processing-modes-and-coordinates),

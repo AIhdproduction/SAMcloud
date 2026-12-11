@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import numpy as np
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
-from shapely.ops import triangulate, unary_union
+from shapely.ops import triangulate
 
 from samcloud.buildings.base import densify_footprint
 from samcloud.buildings.partition import Partition
@@ -139,9 +139,60 @@ def _triangulate_ring(ring: list[np.ndarray]) -> list[tuple[int, int, int]]:
                     indices.pop(position)
                     break
             else:
+                fallback = _triangulate_constrained(ring)
+                if fallback:
+                    return fallback
                 raise ValueError("could not triangulate partition cell")
     triangles.append(tuple(indices))
     return triangles
+
+
+def _triangulate_constrained(ring: list[np.ndarray]) -> list[tuple[int, int, int]]:
+    """Constrained Delaunay triangles (shapely) of a ring the ear clipping got stuck on, as CCW ring indices; [] when
+    the ring is no valid polygon or a triangle corner is no ring vertex.  Seen on building-6 fell back to a LoD1 box at
+    its top points (roof p90 2.7 m, no parapet) because one partition cell's ring had vertices exactly on its own
+    diagonals, where every ear contained a boundary vertex.  The triangles keep every boundary vertex (CDT adds none),
+    so the shell stays watertight with the neighbouring cells and the walls."""
+    import shapely
+
+    index: dict[tuple[int, int], int] = {}
+    unique: list[np.ndarray] = []
+    for position, point in enumerate(ring):  # repeated vertices (gcp B6: every vertex twice) map to their first index
+        key = _xy_key(np.asarray(point, dtype=float)[:2])
+        if key not in index:
+            index[key] = position
+        if not unique or _xy_key(unique[-1]) != key:
+            unique.append(np.asarray(point, dtype=float)[:2])
+    if len(unique) > 1 and _xy_key(unique[0]) == _xy_key(unique[-1]):
+        unique.pop()
+    if len(unique) < 3:
+        return []
+    polygon = Polygon(np.asarray(unique))
+    if not polygon.is_valid:  # a ring touching itself (a pinched spike): its valid polygonal parts
+        shoelace = abs(_signed_area(unique))
+        polygon = shapely.make_valid(polygon)
+        if abs(polygon.area - shoelace) > 0.01 * max(shoelace, 1e-9):
+            return []  # make_valid dropped a part of the cell (a loop of the other orientation): no silent roof hole
+        parts = [part for part in getattr(polygon, "geoms", [polygon]) if isinstance(part, Polygon) and part.area > 1e-12]
+        polygon = shapely.MultiPolygon(parts) if len(parts) > 1 else (parts[0] if parts else Polygon())
+    if polygon.is_empty or polygon.area <= 1e-12:
+        return []
+    out: list[tuple[int, int, int]] = []
+    area = 0.0
+    for triangle in shapely.constrained_delaunay_triangles(polygon).geoms:
+        corners = np.asarray(triangle.exterior.coords, dtype=float)[:3]
+        ids = [index.get(_xy_key(corner)) for corner in corners]
+        if any(item is None for item in ids) or len(set(ids)) < 3:
+            return []
+        a, b, c = (np.asarray(ring[i], dtype=float)[:2] for i in ids)
+        cross = _cross2(b - a, c - a)
+        if abs(cross) <= 1e-12:
+            continue
+        out.append((ids[0], ids[1], ids[2]) if cross > 0 else (ids[0], ids[2], ids[1]))
+        area += abs(cross) / 2.0
+    if not out or abs(area - polygon.area) > max(1e-6, 1e-6 * polygon.area):
+        return []
+    return out
 
 
 def _triangles(polygon: Polygon) -> list[np.ndarray]:
@@ -365,7 +416,18 @@ def _extrude_shared(partition: Partition, top, footprint: Polygon, ground_z, max
     """
     if max_edge_m and callable(ground_z):
         footprint = densify_footprint(footprint, max_edge_m, ground_z, float(getattr(ground_z, "follow_tol_m", 0.03)))
-    original_rings = [np.asarray(cell.exterior.coords[:-1], dtype=float) for cell in partition.cells]
+    from samcloud.buildings.overhang import hole_free_parts
+
+    # A ring-shaped cell (a frame around the inner roof cells) is cut into hole-free pieces; ``top`` of a piece is
+    # its cell's roof (taking the exterior of a ring would roof over the inner cells)
+    pieces = [(piece, index) for index, cell in enumerate(partition.cells) for piece in hole_free_parts(cell)]
+    parents = [index for _piece, index in pieces]
+    cell_top = top
+
+    def top(piece: int, x: float, y: float) -> float:
+        return cell_top(parents[piece], x, y)
+
+    original_rings = [np.asarray(piece.exterior.coords[:-1], dtype=float) for piece, _index in pieces]
     all_points = list(np.asarray(footprint.exterior.coords[:-1], dtype=float))
     all_points.extend(point for ring in original_rings for point in ring)
     points = _node_points(all_points)
@@ -390,7 +452,6 @@ def _extrude_shared(partition: Partition, top, footprint: Polygon, ground_z, max
             roles.append(role)
 
     roof_vertices: list[list[int]] = []
-    ground_vertices: list[list[int]] = []
     edge_owners: dict[tuple[tuple[int, int], tuple[int, int]], list[tuple[int, int, int]]] = defaultdict(list)
     for cell_index, ring in enumerate(rings):
         roof = [add(np.array((point[0], point[1], top(cell_index, *point)), dtype=float)) for point in ring]
@@ -480,21 +541,139 @@ def _extrude_shared(partition: Partition, top, footprint: Polygon, ground_z, max
     return vertices_array, _orient_outward(vertices_array, faces_array), roles_array
 
 
-def extrude_lod22(
-    partition: Partition, labels: np.ndarray, roof_planes: list[RoofPlane], footprint: Polygon, ground_z: float | Callable,
-    max_edge_m: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extrude roof-labelled partition cells into an LoD2.2 triangular mesh."""
-    labels = np.asarray(labels, dtype=int)
+RIDGE_WELD_M = 0.15  # default of buildings.roof.ridge_weld_m
+_RIDGE_MIN_GRADIENT = float(np.tan(np.deg2rad(3.0)))  # planes whose slopes differ less are a flat step, not a ridge
+_RIDGE_MAX_OFFSET_M = 0.5  # a welded vertex lies at most this far (plan) from the plane intersection line
+
+
+def _ridge_welded_top(partition: Partition, labels: np.ndarray, roof_planes: list[RoofPlane], raw: Callable, tolerance: float) -> Callable:
+    """Wrap a per-cell height function so ridges, hips and valleys are shared mesh edges.
+
+    Straightened partitions place nodes by least squares, so a ridge end is rarely exactly on the plane
+    intersection: both planes then give a few centimetres different heights there and the extruder builds a
+    sliver step wall instead of a ridge (DXF: roof edge instead of ridge line, IFC: gable halves not joined).
+    At every vertex two touching cells are joined when their heights differ by at most `tolerance`, their slopes
+    differ by at least 3 degrees and the vertex lies within 0.5 m (plan) of their intersection line, i.e. it is
+    a ridge/hip/valley end; joined groups are welded to their mean height.  Parallel or nearly parallel planes
+    (flat roof steps) are never welded, so a measured step stays a step and a flat cell stays planar.  The
+    result is the same for every cell at a vertex, so the shell stays closed.
+    """
+    from shapely import STRtree
+
+    cells = list(partition.cells)
+    boundaries = [cell.boundary for cell in cells]
+    tree = STRtree(boundaries)
+    normals: dict[int, np.ndarray | None] = {}
+    gradients: dict[int, np.ndarray] = {}
+    memo: dict[tuple[int, int], dict[int, float]] = {}
+
+    def normal(index: int) -> np.ndarray | None:
+        if index not in normals:
+            label = int(labels[index]) if index < len(labels) else 0
+            if 0 < label <= len(roof_planes):
+                value = np.asarray(roof_planes[label - 1].normal, dtype=float)
+                normals[index] = value / max(float(np.linalg.norm(value)), 1e-12)
+                gradients[index] = -value[:2] / value[2] if abs(float(value[2])) > 1e-9 else np.zeros(2)
+            else:
+                normals[index] = None
+        return normals[index]
+
+    pairs: dict[tuple[int, int], bool] = {}
+
+    def ridge_pair(a: int, b: int) -> bool:
+        """The whole shared boundary of two cells follows their plane intersection (a ridge chain, not a raster step)."""
+        key = (min(a, b), max(a, b))
+        if key not in pairs:
+            shared = boundaries[a].intersection(boundaries[b])
+            coords = [np.asarray(part.coords, dtype=float) for part in getattr(shared, "geoms", [shared]) if hasattr(part, "coords") and len(part.coords) >= 2]
+            slope = float(np.linalg.norm(gradients[a] - gradients[b])) if a in gradients and b in gradients else 0.0
+            ok = bool(coords) and slope >= _RIDGE_MIN_GRADIENT
+            if ok:
+                # length share of the shared boundary whose both ends are within the weld tolerance: a ridge chain
+                # with a short jog along the outline still counts, a raster staircase between two planes does not
+                total = close = 0.0
+                for line in coords:
+                    gaps = np.abs(np.array([float(raw(a, x, y)) - float(raw(b, x, y)) for x, y in line[:, :2]]))
+                    lengths = np.linalg.norm(np.diff(line[:, :2], axis=0), axis=1)
+                    good = (gaps[:-1] <= tolerance) & (gaps[1:] <= tolerance) & (np.maximum(gaps[:-1], gaps[1:]) / slope <= _RIDGE_MAX_OFFSET_M)
+                    total += float(lengths.sum())
+                    close += float(lengths[good].sum())
+                ok = total > 0 and close >= 0.8 * total
+            pairs[key] = ok
+        return pairs[key]
+
+    def heights_at(x: float, y: float, index: int) -> dict[int, float]:
+        point = Point(x, y)
+        touching = {index}
+        for found in tree.query(point.buffer(_NODE_TOLERANCE)):
+            found = int(found)
+            if boundaries[found].distance(point) <= _NODE_TOLERANCE:
+                touching.add(found)
+        values = {cell: float(raw(cell, x, y)) for cell in touching if normal(cell) is not None}
+        result = dict(values)
+        parent = {cell: cell for cell in values}
+
+        def find(cell: int) -> int:
+            while parent[cell] != cell:
+                cell = parent[cell]
+            return cell
+
+        cells_here = sorted(values)
+        for i, a in enumerate(cells_here):
+            for b in cells_here[i + 1:]:
+                gap = abs(values[a] - values[b])
+                slope = float(np.linalg.norm(gradients[a] - gradients[b]))
+                if gap <= tolerance and slope >= _RIDGE_MIN_GRADIENT and gap / slope <= _RIDGE_MAX_OFFSET_M and ridge_pair(a, b):
+                    parent[find(a)] = find(b)
+        groups: dict[int, list[int]] = {}
+        for cell in cells_here:
+            groups.setdefault(find(cell), []).append(cell)
+        for group in groups.values():
+            if len(group) > 1:
+                mean = float(np.mean([values[cell] for cell in group]))
+                for cell in group:
+                    result[cell] = mean
+        return result
 
     def top(index: int, x: float, y: float) -> float:
+        if normal(index) is None:
+            return float(raw(index, x, y))
+        key = _xy_key((x, y))
+        known = memo.get(key)
+        if known is None or index not in known:
+            known = heights_at(float(x), float(y), index)
+            memo[key] = {**memo.get(key, {}), **known}
+        return float(memo[key].get(index, raw(index, x, y)))
+
+    return top
+
+
+def extrude_lod22(
+    partition: Partition, labels: np.ndarray, roof_planes: list[RoofPlane], footprint: Polygon, ground_z: float | Callable,
+    max_edge_m: float | None = None, ridge_weld_m: float = RIDGE_WELD_M,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Extrude roof-labelled partition cells into an LoD2.2 triangular mesh.
+
+    `ridge_weld_m` > 0 joins non-parallel neighbour planes whose heights differ by at most this at a shared
+    vertex (ridge/hip/valley end off the exact plane intersection), see :func:`_ridge_welded_top`.
+    """
+    top = roof_top_function(partition, labels, roof_planes, ground_z, ridge_weld_m)
+    return _extrude_shared(partition, top, footprint, ground_z, max_edge_m)
+
+
+def roof_top_function(partition: Partition, labels: np.ndarray, roof_planes: list[RoofPlane], ground_z: float | Callable,
+                      ridge_weld_m: float = RIDGE_WELD_M) -> Callable[[int, float, float], float]:
+    """Per-cell roof height ``top(cell, x, y)`` of an LoD2 partition (plane of the cell label, ridges welded)."""
+    labels = np.asarray(labels, dtype=int)
+
+    def raw(index: int, x: float, y: float) -> float:
         label = int(labels[index]) if index < len(labels) else 0
         if label <= 0 or label > len(roof_planes):
             return _ground(ground_z, x, y)
         plane = roof_planes[label - 1]
         return -float(plane.normal[0] * x + plane.normal[1] * y + plane.d) / float(plane.normal[2])
 
-    return _extrude_shared(partition, top, footprint, ground_z, max_edge_m)
+    return _ridge_welded_top(partition, labels, roof_planes, raw, float(ridge_weld_m)) if ridge_weld_m and ridge_weld_m > 0 and len(partition.cells) > 1 else raw
 
 
 def extrude_lod13(partition: Partition, cell_heights: np.ndarray, ground_z: float | Callable, max_edge_m: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -301,7 +301,9 @@ def test_ifc_pset_measured_and_not_measured_trunk(tmp_path: Path) -> None:
     sub = tmp_path / "b"
     sub.mkdir()
     unmeasured = _pset(_ifc(sub, [_tree_instance(shape="cylinder", trunk=None)]))
-    assert unmeasured["Stammdurchmesser_m"] == "nicht gemessen" and unmeasured["StammGemessen"] is False
+    # an unmeasured trunk gets a plausible stand-in (crown / 22) with its source instead of "nicht gemessen".
+    assert unmeasured["Stammdurchmesser_m"] == pytest.approx(5.0 / 22.0, abs=1e-3) and unmeasured["StammGemessen"] is False
+    assert unmeasured["Quelle_Stammdurchmesser"] == "ASSUMED" and measured["Quelle_Stammdurchmesser"] == "MEASURED"
     assert _pset(_ifc(sub, [_tree_instance(shape="cylinder", trunk=None)]), "SAMcloud_Herkunft")["Herkunft_trunk_diameter"] == "assumed"
 
 
@@ -329,15 +331,19 @@ def test_dxf_tree_visible_attributes_and_trunk_only_when_measured(tmp_path: Path
     inserts = sorted((e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name == "TREE"), key=lambda e: e.dxf.insert.x)
     first, second = ({a.dxf.tag: a for a in e.attribs} for e in inserts)
     for tag in ("KRONE", "STAMM", "HOEHE"):
-        assert not first[tag].is_invisible and not second[tag].is_invisible
+        assert not first[tag].is_invisible
         assert first[tag].dxf.height == pytest.approx(0.2)
+    assert not second["KRONE"].is_invisible and not second["HOEHE"].is_invisible
+    assert not second["STAMM"].is_invisible                                      # an estimated trunk is labelled with "~"
     assert first["KRONE"].dxf.text == "KRONE=5.00 m" and first["HOEHE"].dxf.text == "HOEHE=8.40 m"
-    assert "FORM" not in first and "FORM" not in second                          # the shape lives only in the IFC
-    assert first["STAMM"].dxf.text == "STAMM=0.35 m" and second["STAMM"].dxf.text == "STAMM=nicht gemessen"
+    assert "FORM" not in first and "FORM" not in second                          # no visible shape label
+    assert first["STAMM"].dxf.text == "STAMM=0.35 m" and second["STAMM"].dxf.text == "STAMM=~0.23 m"
+    assert first["TRUNK_SRC"].dxf.text == "MEASURED" and second["TRUNK_SRC"].dxf.text == "ASSUMED"
+    assert float(first["TRUNK_H"].dxf.text) > 0 and float(first["CROWN_H"].dxf.text) > 0
     assert first["HEIGHT"].is_invisible                                      # data attributes stay invisible
-    stems = [e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name == "TREE_STEM"]
-    assert len(stems) == 1 and stems[0].dxf.xscale == pytest.approx(0.175)   # trunk circle to scale, only for tree 1
-    assert stems[0].dxf.insert.x == pytest.approx(2_683_003.0)
+    stems = sorted((e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name == "TREE_STEM"), key=lambda e: e.dxf.insert.x)
+    assert len(stems) == 2 and stems[0].dxf.xscale == pytest.approx(0.175)   # trunk circle to scale (for every tree)
+    assert stems[0].dxf.insert.x == pytest.approx(2_683_003.0) and stems[1].dxf.xscale == pytest.approx(5.0 / 44.0)
 
 
 def test_dxf_manhole_visible_cover_height_two_decimals(tmp_path: Path) -> None:

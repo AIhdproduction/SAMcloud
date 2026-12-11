@@ -57,6 +57,7 @@
   "status": {
     "not_started": "Nicht gestartet",
     "queued": "In Warteschlange",
+    "queued_ai_review": "In Warteschlange inkl. KI-Prüfung",
     "running": "Läuft",
     "completed": "Abgeschlossen",
     "failed": "Fehlgeschlagen",

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 #: Display order of the chain (mirrors ``run_environment.STEPS``; kept local so the UI need not import the heavy chain).
 ENVIRONMENT_STEPS: tuple[str, ...] = (
     "load", "semantics", "terrain", "vegetation", "pavement", "tin",
-    "buildings", "site", "scene", "export", "qa", "report",
+    "buildings", "site", "scene", "ai_review", "export", "qa", "report",
 )
 _TERMINAL = {"done", "failed", "skipped"}
 _WINDOWS_NO_CONSOLE = 0x08000000
@@ -91,11 +91,12 @@ def _short(text: Any) -> str:
 
 
 def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list[str] | tuple[str, ...] | None = None,
-                  cad_only: bool = False) -> list[str]:
+                  cad_only: bool = False, ai_review_fresh: bool = False) -> list[str]:
     """Command line of the chain subprocess; ``--no-resume`` only for a full recompute.
 
     ``steps`` (e.g. ``"scene,export,qa"``) runs only those steps and their descendants; ``cad_only`` makes the export step
-    write only IFC + DXF + publish (the fast run after an AI-assistant edit).
+    write only IFC + DXF + publish (the fast run after an AI-assistant edit); ``ai_review_fresh`` adds
+    ``--ai-review-fresh 1`` (earlier automatic-review edits undone through the history, review stamp ignored).
     """
     command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(project_dir)]
     if rerun_all:
@@ -109,6 +110,8 @@ def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list
             command += ["--steps", ",".join(names)]
     if cad_only:
         command.append("--cad-only")
+    if ai_review_fresh:
+        command += ["--ai-review-fresh", "1"]
     return command
 
 
@@ -130,7 +133,7 @@ def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> Non
 
 
 def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, steps: str | list[str] | tuple[str, ...] | None = None,
-                          cad_only: bool = False) -> dict[str, Any]:
+                          cad_only: bool = False, ai_review_fresh: bool = False) -> dict[str, Any]:
     """Start the environment chain in a background subprocess and return the new job record.
 
     Only one job per project may run: raises ``RuntimeError`` while ``job_status.json`` says running and its pid is alive.
@@ -144,6 +147,8 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
         out = environment_dir(project)
         out.mkdir(parents=True, exist_ok=True)
         command = build_command(project, rerun_all, steps=steps, cad_only=cad_only) if (steps or cad_only) else build_command(project, rerun_all)
+        if ai_review_fresh:
+            command += ["--ai-review-fresh", "1"]
         started_at = _now()
         with (out / "job.log").open("a", encoding="utf-8") as log:
             process = subprocess.Popen(

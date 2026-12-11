@@ -2,6 +2,64 @@ import * as THREE from "../lib/three/three.module.js";
 import { OrbitControls } from "../lib/three/OrbitControls.js";
 import { GLTFLoader } from "../lib/three/GLTFLoader.js";
 
+// robustBounds:start
+// Framing box that ignores outliers, so one broken element (e.g. a slab with a kilometre-long spike) can never hide the
+// whole model. boxes: [{min: [x, y, z], max: [x, y, z]}] (one per element). Elements whose centre lies far from the
+// median centre (beyond 10 scaled MADs of the widest axis, at least 2 m) are ignored; the boxes of the others are clipped to their
+// centres' box padded by its largest size (at least 2 m). Fewer than 4 boxes or no clear core: plain union.
+// Returns {min, max} or null.
+function robustBounds(boxes) {
+  const valid = (boxes || []).filter(
+    (b) => b && b.min && b.max && [0, 1, 2].every((k) => Number.isFinite(b.min[k]) && Number.isFinite(b.max[k]) && b.max[k] >= b.min[k]),
+  );
+  if (!valid.length) return null;
+  const union = (list) => {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const b of list) {
+      for (let k = 0; k < 3; k += 1) {
+        min[k] = Math.min(min[k], b.min[k]);
+        max[k] = Math.max(max[k], b.max[k]);
+      }
+    }
+    return { min, max };
+  };
+  if (valid.length < 4) return union(valid);
+  const median = (values) => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  };
+  const centres = valid.map((b) => [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2));
+  const middles = [];
+  let scale = 0;
+  for (let k = 0; k < 3; k += 1) {
+    const values = centres.map((c) => c[k]);
+    const middle = median(values);
+    middles.push(middle);
+    scale = Math.max(scale, 1.4826 * median(values.map((v) => Math.abs(v - middle))));
+  }
+  // one fence for all axes (the largest spread): a flat axis, e.g. all furniture at one height, must not exclude the slab
+  const fence = Math.max(10 * scale, 2.0);
+  const low = middles.map((m) => m - fence);
+  const high = middles.map((m) => m + fence);
+  const inliers = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    if ([0, 1, 2].every((k) => centres[i][k] >= low[k] && centres[i][k] <= high[k])) inliers.push(i);
+  }
+  if (inliers.length < Math.max(3, valid.length * 0.5)) return union(valid);
+  const core = union(inliers.map((i) => ({ min: centres[i], max: centres[i] })));
+  const pad = Math.max(2.0, ...[0, 1, 2].map((k) => core.max[k] - core.min[k]));
+  const limitMin = core.min.map((v) => v - pad);
+  const limitMax = core.max.map((v) => v + pad);
+  const clipped = inliers.map((i) => ({
+    min: [0, 1, 2].map((k) => Math.max(valid[i].min[k], limitMin[k])),
+    max: [0, 1, 2].map((k) => Math.min(valid[i].max[k], limitMax[k])),
+  }));
+  return union(clipped);
+}
+// robustBounds:end
+
 const TEXT = {
   de: {
     title: "IFC-Modell",
@@ -373,19 +431,17 @@ function isMeshVisible(mesh) {
 }
 
 function visibleBox() {
-  const box = new THREE.Box3();
-  let hasMesh = false;
+  // framing box of the visible meshes without outliers (robustBounds): one broken element never hides the model
+  const boxes = [];
   for (const meshes of state.categoryMeshes.values()) {
     for (const mesh of meshes) {
       if (!isMeshVisible(mesh)) continue;
       const part = new THREE.Box3().setFromObject(mesh);
-      if (!part.isEmpty()) {
-        box.union(part);
-        hasMesh = true;
-      }
+      if (!part.isEmpty()) boxes.push({ min: [part.min.x, part.min.y, part.min.z], max: [part.max.x, part.max.y, part.max.z] });
     }
   }
-  return hasMesh ? box : null;
+  const bounds = robustBounds(boxes);
+  return bounds ? new THREE.Box3(new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max)) : null;
 }
 
 function sampleVisiblePoints(maxPoints = 20000) {

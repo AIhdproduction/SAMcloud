@@ -32,7 +32,8 @@ SITE = "site"
 INDOOR_TOOL_NAMES = ["list_elements", "element_details", "points_in_box", "section", "fit_surface", "move_wall",
                      "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
                      "rotate_furniture", "delete_furniture", "set_furniture_class", "rename_room"]
-INDOOR_SCHEMA_SHA256 = "9beeb674667ad0f024afafcc7b0edd49384a4f9717f04816b040b91dc66ab546"
+# (2026-11-28: furniture kinds extended by built-in / kitchen units, monitor and TV for the automatic review)
+INDOOR_SCHEMA_SHA256 = "4ee26035050425e12f1d72cd1d5b25eaa176e6b758bd56c15dc3ad6f4f1a071c"
 # SHA-256 of the phase 1 system prompts (elements tier, proposal wording)
 PROMPT_SHA256 = {"de": "4d4139f41878e6e2df0c6b48c62c9d7291a12e5d5a06f0d2a00e82e7edfe54d3",
                  "en": "f47721d698c9bcddc9b56af97c66abaa39d4595b15413be8d95adbe522c8c2e7"}
@@ -173,7 +174,7 @@ def test_indoor_tool_list_identical_to_phase_one(tmp_path: Path) -> None:
         assert [(s.name, s.description, s.parameters) for s in specs] == [(s.name, s.description, s.parameters) for s in plain]
         # full control (package K): the phase 1 tools unchanged first, then the full-tier operations
         full = tool_specs(domain, TIER_FULL, images_allowed=images)
-        assert _schema_hash(full[:len(INDOOR_TOOL_NAMES)]) == INDOOR_SCHEMA_SHA256
+        assert _schema_hash([spec for spec in full if spec.name in INDOOR_TOOL_NAMES]) == INDOOR_SCHEMA_SHA256
         assert len(full) > len(INDOOR_TOOL_NAMES)
     assert [s.name for s in legacy] == INDOOR_TOOL_NAMES == tool_names()
     assert [d.name for d in domain.read_tools()] == INDOOR_TOOL_NAMES[:5]
@@ -370,6 +371,7 @@ def test_unavailable_reason_for_the_page(tmp_path: Path) -> None:
     from samcloud.app.components.assistant_panel import assistant_unavailable_reason
 
     drone = _drone_project(tmp_path)
+    ai_settings.save_settings(ai_settings.AssistantSettings(enabled=False))  # the AI is on by default now
     assert assistant_unavailable_reason(drone, SITE, mode="outdoor") is None  # assistant off: nothing
     _enable("openai")
     assert assistant_unavailable_reason(drone, SITE, mode="outdoor") == "assistant.agent.outdoor_no_scene"

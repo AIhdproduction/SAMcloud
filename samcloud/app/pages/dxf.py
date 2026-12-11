@@ -20,12 +20,28 @@ from typing import Any, Callable
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, JSONResponse
 
-from samcloud.app.dxf_controller import LAYER_MODES, MODEL_PROFILES, DxfPageController, dxf_unavailable_reason
-from samcloud.app.dxf_review_canvas import DxfReviewCanvas, background_url, level_key, ortho_preview_url, payload_url
+from samcloud.app.dxf_controller import (
+    LAYER_MODES,
+    MODEL_PROFILES,
+    DxfPageController,
+    dxf_unavailable_reason,
+)
+from samcloud.app.dxf_review_canvas import (
+    DxfReviewCanvas,
+    background_url,
+    level_key,
+    ortho_preview_url,
+    payload_url,
+)
 from samcloud.app.dxf_side_canvas import DxfSideCanvas
 from samcloud.app.dxf_side_view import encode_png_data_url, render_side_view
 from samcloud.app.i18n import t, translate_or
-from samcloud.app.ifc_viewer import IfcViewer, model_url
+from samcloud.app.ifc_viewer import (
+    IfcViewer,
+    element_display_name,
+    load_ifc_assets,
+    model_url,
+)
 from samcloud.app.layout import render_page
 from samcloud.app.state import state
 from samcloud.bim import ui_data as bim_ui_data
@@ -61,7 +77,7 @@ def parse_env_action(action: str) -> tuple[str, bool] | None:
     """``"env:scene,export,qa:cad_only"`` -> ``("scene,export,qa", True)``; None for other actions."""
     if not str(action).startswith(ENV_ACTION_PREFIX):
         return None
-    parts = str(action)[len(ENV_ACTION_PREFIX):].split(":")
+    parts = str(action)[len(ENV_ACTION_PREFIX) :].split(":")
     steps = parts[0].strip()
     return steps, "cad_only" in [part.strip() for part in parts[1:]]
 
@@ -81,6 +97,7 @@ _STEP_NAME_KEYS: dict[str, str] = {
     "Segment orthophoto": "dxf.stage.step_names.segment",
     "Generate clean plan": "dxf.stage.step_names.clean_plan",
     "Refine openings": "dxf.stage.step_names.refine_openings",
+    "AI review": "dxf.stage.step_names.ai_review",
     "Export DXF": "dxf.stage.step_names.export",
     "Export IFC": "dxf.stage.step_names.export_ifc",
 }
@@ -97,13 +114,42 @@ _INNER_STAGE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     for pattern, key in (
         (r"^Selecting photographs$", "dxf.stage.inner.selecting_photos"),
         (r"^Detecting windows and doors$", "dxf.stage.inner.detecting_openings"),
-        (r"^Detecting openings from points$", "dxf.stage.inner.detecting_openings_points"),
+        (
+            r"^Detecting openings from points$",
+            "dxf.stage.inner.detecting_openings_points",
+        ),
         (r"^Refined openings are up to date$", "dxf.stage.inner.refine_up_to_date"),
-        (r"^Refined (?P<count>\d+) openings \((?P<mode>[^)]*)\)$", "dxf.stage.inner.refined"),
+        (
+            r"^Refined (?P<count>\d+) openings \((?P<mode>[^)]*)\)$",
+            "dxf.stage.inner.refined",
+        ),
         (r"^Reading points (?P<amount>[\d.]+) M$", "dxf.stage.inner.reading_points"),
-        (r"^Scoring photographs (?P<index>\d+)/(?P<total>\d+)$", "dxf.stage.inner.scoring_photos"),
-        (r"^Voting photographs (?P<index>\d+)/(?P<total>\d+)$", "dxf.stage.inner.voting_photos"),
-        (r"^Plan already contains the refined openings$", "dxf.stage.inner.plan_has_openings"),
+        (
+            r"^Scoring photographs (?P<index>\d+)/(?P<total>\d+)$",
+            "dxf.stage.inner.scoring_photos",
+        ),
+        (
+            r"^Voting photographs (?P<index>\d+)/(?P<total>\d+)$",
+            "dxf.stage.inner.voting_photos",
+        ),
+        (
+            r"^Plan already contains the refined openings$",
+            "dxf.stage.inner.plan_has_openings",
+        ),
+        (
+            r"^(?:AI (?:review: )?)?[Cc]hecking object (?P<index>\d+)/(?P<total>\d+)\b.*$",
+            "ai_review.progress_object",
+        ),
+        (
+            r"^KI prüft Objekt (?P<index>\d+)/(?P<total>\d+)\b.*$",
+            "ai_review.progress_object",
+        ),
+        (
+            r"^(?:[Oo]bje[ck]t|[Ee]lement) (?P<index>\d+)/(?P<total>\d+)\b.*$",
+            "ai_review.progress_object",
+        ),
+        (r"^batch (?P<index>\d+)/(?P<total>\d+)$", "ai_review.progress_batch"),
+        (r"^final check$", "ai_review.progress_final"),
     )
 )
 
@@ -127,7 +173,8 @@ def _stage_label(stage: str) -> str:
     state_key = _STEP_STATE_KEYS.get(state)
     return t(
         "dxf.stage.step",
-        index=index, total=total,
+        index=index,
+        total=total,
         name=t(name_key) if name_key else name,
         stage=t(state_key) if state_key else _inner_stage_label(state),
     )
@@ -173,7 +220,13 @@ _STYLE = """
 """
 
 
-_PREVIEW_SCRIPT = "<script>" + (Path(__file__).resolve().parents[1] / "dxf_preview_svg.js").read_text(encoding="utf-8") + "</script>"
+_PREVIEW_SCRIPT = (
+    "<script>"
+    + (Path(__file__).resolve().parents[1] / "dxf_preview_svg.js").read_text(
+        encoding="utf-8"
+    )
+    + "</script>"
+)
 """Zoom/pan/layer script of the DXF preview (vector mode via viewBox, raster fallback via CSS transform)."""
 
 PREVIEW_ROUTE = "/api/dxf-preview"
@@ -198,7 +251,9 @@ def dxf_preview_file(name: str, v: str | None = None):
     if path.suffix not in (".png", ".svg") or not path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     media_type = "image/svg+xml" if path.suffix == ".svg" else "image/png"
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
+    return FileResponse(
+        path, media_type=media_type, headers={"Cache-Control": "no-cache"}
+    )
 
 
 def _preview_js(code: str, element: Any = None) -> None:
@@ -228,7 +283,12 @@ class DxfPreviewView:
         card = getattr(self.page, "dxfp_card", None)
         return card is None or card.is_deleted
 
-    def set_overlay(self, *, selection: list[dict[str, Any]] | None = None, preview: list[dict[str, Any]] | None = None) -> None:
+    def set_overlay(
+        self,
+        *,
+        selection: list[dict[str, Any]] | None = None,
+        preview: list[dict[str, Any]] | None = None,
+    ) -> None:
         if selection is not None:
             self.selection = list(selection)
         if preview is not None:
@@ -242,8 +302,10 @@ class DxfPreviewView:
         """Send the current items to the browser (stored there per viewport and redrawn after every SVG load)."""
         if self.is_deleted:
             return
-        _preview_js(f"samDxfpOverlay('{self.page.dxfp_view_id}', {json.dumps(self.items(), separators=(',', ':'))})",
-                    self.page.dxfp_card)
+        _preview_js(
+            f"samDxfpOverlay('{self.page.dxfp_view_id}', {json.dumps(self.items(), separators=(',', ':'))})",
+            self.page.dxfp_card,
+        )
 
 
 def runner_for(project_directory: Path) -> DxfJobRunner:
@@ -263,7 +325,9 @@ def page_blocked_text(project_directory: Path | str) -> str | None:
     reason = dxf_unavailable_reason(project_directory)
     if reason is None:
         return None
-    return reason if project_uses_flurseg(project_directory) else t("dxf.page.not_ready")
+    return (
+        reason if project_uses_flurseg(project_directory) else t("dxf.page.not_ready")
+    )
 
 
 def render() -> None:
@@ -278,8 +342,22 @@ def render() -> None:
         if blocked is not None:
             ui.label(blocked).classes("sam-muted").mark("dxf-not-ready")
             return
-        controller = DxfPageController(project_directory, runner=runner_for(project_directory))
-        DxfPage(controller).build()
+        ui.add_head_html(_STYLE)
+        ui.add_head_html(_PREVIEW_SCRIPT)
+        runner = runner_for(project_directory)
+
+        # Build the page (header, assistant panel, result canvas and IFC card) synchronously so the panel and the
+        # viewer containers are visible at once.  Only the heavy IFC / pointcloud assets load in worker threads
+        # (``build_ifc_card`` / ``build_dxf_preview_card`` / ``reload_model``); their "Loading 3D model..." bar and
+        # the off-loop ``run.io_bound`` calls remain, so a slow asset load still never blocks the connection.
+        try:
+            controller = DxfPageController(project_directory, runner=runner)
+            page = DxfPage(controller)
+            page.sync_export_language()
+            page.build()
+        except Exception as error:  # noqa: BLE001 - a broken page shows the reason instead of a traceback
+            LOGGER.exception("Could not prepare the DXF/IFC page")
+            ui.label(t("ifc.viewer.load_failed", error=str(error)))
 
     render_page(t("dxf.page.title"), content, current_path="/dxf", wide=True)
 
@@ -291,29 +369,215 @@ def create_assistant_panel(page: "DxfPage", level_id: str) -> Any:
     from samcloud.app.components.assistant_panel import create_panel
 
     return create_panel(
-        page.controller.project_dir, level_id,
+        page.controller.project_dir,
+        level_id,
         request_exports=page.request_assistant_exports,
         jobs_running=page.assistant_jobs_running,
         export_state=page.assistant_export_state,
         export_outcome=page.assistant_export_outcome,
         # the environment run of drone projects writes the DXF and the IFC together
-        ifc_export=page.controller.mode == "indoor" or page.controller.uses_environment_chain,
+        ifc_export=page.controller.mode == "indoor"
+        or page.controller.uses_environment_chain,
         mode=page.controller.mode,
     )
 
 
-def assistant_is_available(project_directory: Path, level_id: str, mode: str | None = None) -> bool:
+def assistant_is_available(
+    project_directory: Path, level_id: str, mode: str | None = None
+) -> bool:
     """True when the assistant could work on the level (enabled, configured, its project type editable)."""
     from samcloud.app.components.assistant_panel import assistant_available
 
     return assistant_available(project_directory, level_id, mode)
 
 
-def assistant_unavailable_reason(project_directory: Path, level_id: str, mode: str | None = None) -> str | None:
+def assistant_unavailable_reason(
+    project_directory: Path, level_id: str, mode: str | None = None
+) -> str | None:
     """i18n key of the hint line shown instead of the assistant (enabled, but the project / level is not supported)."""
-    from samcloud.app.components.assistant_panel import assistant_unavailable_reason as reason_for
+    from samcloud.app.components.assistant_panel import (
+        assistant_unavailable_reason as reason_for,
+    )
 
     return reason_for(project_directory, level_id, mode)
+
+
+def ai_choice_text(project_dir: Path | str | None = None) -> tuple[str, bool]:
+    """("KI: Claude (Abo) · claude-sonnet-5-5", True) when the automatic AI review is on, else ("KI-Prüfung: aus", False).
+
+    The project's ``settings.workflow.ai_review`` (provider / model / on-off for this project) wins over the global
+    AI settings, exactly as in the jobs."""
+    from samcloud.dxf import ai_review
+
+    try:
+        settings = ai_review.resolve_settings(project_dir=project_dir)
+        if settings is None:
+            return t("ai_review.page.choice_unavailable"), False
+        active, _reason = ai_review.check_active(
+            ai_review.run_override(None, project_dir), settings
+        )
+    except Exception:  # noqa: BLE001 - the page never breaks because of the AI settings
+        return t("ai_review.page.choice_unavailable"), False
+    if not active:
+        return t("ai_review.page.choice_off"), False
+    model = str(getattr(settings, "model", "") or "") or t(
+        "ai_review.page.model_recommended"
+    )
+    return t(
+        "ai_review.page.choice",
+        provider=ai_review.provider_label(str(getattr(settings, "provider", ""))),
+        model=model,
+    ), True
+
+
+def ai_setup_hint(project_dir: Path | str | None = None) -> str | None:
+    """Setup hint of the chosen AI provider for this project ("Modell fehlt: `ollama pull ...`"); None when ready."""
+    from samcloud.dxf import ai_review
+
+    try:
+        settings = ai_review.resolve_settings(project_dir=project_dir)
+        if ai_review.run_override(None, project_dir) is False:
+            return None
+        return ai_review.setup_hint(settings)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ai_review_rows(controller: Any) -> list[tuple[str, dict[str, Any]]]:
+    """``[(level label, newest review report)]`` from ``reports/ai_review_<scope>.json`` (levels in page order)."""
+    from samcloud.dxf.ai_review import latest_reviews
+
+    try:
+        reviews = latest_reviews(controller.project_dir)
+    except Exception:  # noqa: BLE001
+        return []
+    names: dict[str, str] = {}
+    try:
+        names = {
+            str(level["id"]): str(level.get("name") or level["id"])
+            for level in controller.available_levels()
+        }
+    except Exception:  # noqa: BLE001 - e.g. outdoor projects without levels
+        names = {}
+    order = list(names)
+
+    def label(scope: str) -> str:
+        if scope == "site":
+            return t("ai_review.page.site")
+        return t("ai_review.page.level", name=names.get(scope, scope))
+
+    rows = [
+        (label(scope), report)
+        for scope, report in sorted(
+            reviews.items(),
+            key=lambda item: (
+                order.index(item[0]) if item[0] in order else len(order),
+                item[0],
+            ),
+        )
+    ]
+    return rows
+
+
+def review_changes(report: dict[str, Any]) -> list[dict[str, str]]:
+    """Changed elements of a review report (id, before, after, reason) for the expandable list."""
+    from samcloud.dxf.ai_review import changed_elements
+
+    try:
+        return changed_elements(report)
+    except Exception:  # noqa: BLE001 - an odd report never breaks the page
+        return []
+
+
+def review_suggestions(report: dict[str, Any]) -> list[str]:
+    """What the AI suggests but could not carry out itself (not applied automatically)."""
+    from samcloud.dxf.ai_review import suggestions
+
+    try:
+        return suggestions(report)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def review_line(report: dict[str, Any]) -> str:
+    """The summary line of a review report in the UI language (the stored ``line`` may be in another language)."""
+    from samcloud.dxf.ai_review import format_summary_line
+
+    return format_summary_line(report)
+
+
+REVIEW_FAILING_SHOWN = 5
+
+
+def review_score(report: dict[str, Any]) -> dict[str, Any]:
+    """The quality score part of a review report for the card: ``{"line", "failing", "failing_count", "notes"}``.
+
+    ``line`` is "Quality score: 72.4 → 81.0 of 100" (empty without a score), ``failing`` the top checks that still
+    fail in the UI language with their score in percent, ``notes`` the lessons learned and the helper scripts used /
+    adopted in this run."""
+    from samcloud.app.i18n import current_language
+
+    result: dict[str, Any] = {
+        "line": "",
+        "failing": [],
+        "failing_count": 0,
+        "notes": [],
+    }
+    try:
+        before, after = report.get("score_before"), report.get("score_after")
+        if isinstance(before, (int, float)) and isinstance(after, (int, float)):
+            result["line"] = t(
+                "ai_review.page.score",
+                before=f"{float(before):.1f}",
+                after=f"{float(after):.1f}",
+            )
+        elif isinstance(before, (int, float)) or isinstance(after, (int, float)):
+            result["line"] = t(
+                "ai_review.page.score_only",
+                score=f"{float(after if after is not None else before):.1f}",
+            )
+        rows = (
+            report.get("failing_after")
+            if isinstance(after, (int, float))
+            else report.get("failing_before")
+        )
+        rows = [row for row in (rows or []) if isinstance(row, dict)]
+        title_key = (
+            "title_de"
+            if str(current_language() or "en").startswith("de")
+            else "title_en"
+        )
+        result["failing_count"] = len(rows)
+        for row in rows[:REVIEW_FAILING_SHOWN]:
+            title = str(
+                row.get(title_key) or row.get("title_en") or row.get("id") or ""
+            )
+            result["failing"].append(
+                t(
+                    "ai_review.page.failing_row",
+                    title=title,
+                    percent=int(round(100.0 * float(row.get("score") or 0.0))),
+                )
+            )
+        learned = [item for item in (report.get("lessons_added") or [])]
+        if learned:
+            result["notes"].append(t("ai_review.page.learned", count=len(learned)))
+        used = report.get("scripts_used") or {}
+        if isinstance(used, dict) and used:
+            result["notes"].append(
+                t(
+                    "ai_review.page.scripts",
+                    names=", ".join(str(name) for name in list(used)[:6]),
+                )
+            )
+        adopted = [str(name) for name in (report.get("scripts_adopted") or [])]
+        if adopted:
+            result["notes"].append(
+                t("ai_review.page.scripts_adopted", names=", ".join(adopted[:6]))
+            )
+    except Exception:  # noqa: BLE001 - an odd report never breaks the page
+        return {"line": "", "failing": [], "failing_count": 0, "notes": []}
+    return result
 
 
 def _banner(text: str, kind: str = "warning") -> ui.label:
@@ -337,7 +601,11 @@ class DxfPage:
         targets = controller.review_targets()
         self.review_level: str | None = targets[0] if targets else None
         levels = controller.available_levels()
-        self.compute_level: str | None = str(levels[0]["id"]) if controller.mode == "indoor" and len(levels) == 1 else None
+        self.compute_level: str | None = (
+            str(levels[0]["id"])
+            if controller.mode == "indoor" and len(levels) == 1
+            else None
+        )
         self.side_canvas: DxfSideCanvas | None = None
         self.side_scale: float = controller.scale_factor
         self.side_rendered = False
@@ -351,7 +619,9 @@ class DxfPage:
         self.env_stage: ui.label | None = None
         self.env_progress: ui.linear_progress | None = None
         self.env_signature: str = ""
-        self.env_was_running = controller.uses_environment_chain and controller.environment_running()
+        self.env_was_running = (
+            controller.uses_environment_chain and controller.environment_running()
+        )
         self.env_ticks = 0
         self.hidden_layers: set[str] = set()
         self.measurement: dict[str, Any] | None = None
@@ -360,26 +630,39 @@ class DxfPage:
         self.cancel_button: ui.button | None = None
         self.job_log: ui.label | None = None
         self.measure_label: ui.label | None = None
-        self.assistant: Any = None  # AssistantPanel while the AI assistant is active for the shown level
+        self.assistant: Any = (
+            None  # AssistantPanel while the AI assistant is active for the shown level
+        )
         self.assistant_hint = False  # assistant available, but the view shows another plan variant than ortho
-        self.assistant_reason: str | None = None  # assistant on, but the project type / level is not supported (i18n key)
-        self.assistant_queue: list[tuple[str, str | None]] = []  # export steps still to run after accept / undo
-        self.assistant_job: str | None = None  # export step started for the assistant and still running
+        self.assistant_reason: str | None = (
+            None  # assistant on, but the project type / level is not supported (i18n key)
+        )
+        self.assistant_queue: list[
+            tuple[str, str | None]
+        ] = []  # export steps still to run after accept / undo
+        self.assistant_job: str | None = (
+            None  # export step started for the assistant and still running
+        )
         # result of the last automatic update after accept / undo: {"state": None | "done" | "failed", "error", "plan_stale"}
-        self.assistant_outcome: dict[str, Any] = {"state": None, "error": None, "plan_stale": False}
+        self.assistant_outcome: dict[str, Any] = {
+            "state": None,
+            "error": None,
+            "plan_stale": False,
+        }
         self.dxfp_card: ui.card | None = None
         self.dxfp_view_id = f"samdxfp-{id(self)}"
-        self.dxfp_url: str | None = None  # versioned URL of the shown SVG preview (None: raster or nothing shown)
+        self.dxfp_url: str | None = (
+            None  # versioned URL of the shown SVG preview (None: raster or nothing shown)
+        )
         self.dxfp_version: int | None = None
-        self.dxfp_view: DxfPreviewView | None = None  # the preview as the assistant sees it (outdoor, assistant on)
+        self.dxfp_view: DxfPreviewView | None = (
+            None  # the preview as the assistant sees it (outdoor, assistant on)
+        )
         self.refresh_after_turn = False  # an environment run ended during an assistant turn: rebuild the page afterwards
 
     # ------------------------------------------------------------------ frame
 
     def build(self) -> None:
-        ui.add_head_html(_STYLE)
-        ui.add_head_html(_PREVIEW_SCRIPT)
-        self.sync_export_language()
         with ui.column().classes("w-full gap-4"):
             self.body()
         ui.timer(1.0, self.poll)
@@ -393,7 +676,9 @@ class DxfPage:
         try:
             started = bool(self.controller.sync_export_language())
         except Exception as error:  # noqa: BLE001 - a failed language refresh never blocks the page
-            LOGGER.warning("DXF export language refresh failed (%s)", type(error).__name__)
+            LOGGER.warning(
+                "DXF export language refresh failed (%s)", type(error).__name__
+            )
             started = False
         if started:
             self.was_running = True
@@ -427,15 +712,22 @@ class DxfPage:
             _banner(blocked, "error").props("data-testid=blocked")
             return
         self.assistant = self.assistant_for_view()
-        self.dxfp_view = DxfPreviewView(self) if self.assistant is not None and self.controller.uses_environment_chain else None
+        self.dxfp_view = (
+            DxfPreviewView(self)
+            if self.assistant is not None and self.controller.uses_environment_chain
+            else None
+        )
         self.build_compute_card()
         self.build_result_card()
         if self.controller.uses_environment_chain:
             self.build_dxf_preview_card()
+        self.build_ai_review_card()
         # one chat card between the DXF card(s) and the IFC card (or the variant hint at the same place)
         if self.assistant is not None:
             if self.dxfp_view is not None:
-                self.assistant.attach_preview(self.dxfp_view)  # outdoor: picks / colours in the DXF preview (LV95)
+                self.assistant.attach_preview(
+                    self.dxfp_view
+                )  # outdoor: picks / colours in the DXF preview (LV95)
             elif self.result_canvas is not None:
                 self.assistant.attach_canvas(self.result_canvas)
             self.assistant.render()
@@ -446,7 +738,11 @@ class DxfPage:
         self.build_ifc_card()
         if not self.controller.uses_environment_chain:
             # The ortho/clean-plan settings and review have no effect on the outdoor environment chain.
-            with ui.expansion(t("dxf.page.advanced"), icon="tune", value=False).classes("w-full").mark("advanced"):
+            with (
+                ui.expansion(t("dxf.page.advanced"), icon="tune", value=False)
+                .classes("w-full")
+                .mark("advanced")
+            ):
                 self.stale_banner()
                 self.build_preparation()
                 if self.controller.mode == "indoor":
@@ -454,13 +750,23 @@ class DxfPage:
                 self.build_review_section()
         self.apply_busy(self.controller.is_running() or self.env_running())
 
-    def job_button(self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True) -> ui.button:
-        button = ui.button(label, icon=icon, on_click=on_click).props("no-caps unelevated").classes("sam-button-secondary")
+    def job_button(
+        self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True
+    ) -> ui.button:
+        button = (
+            ui.button(label, icon=icon, on_click=on_click)
+            .props("no-caps unelevated")
+            .classes("sam-button-secondary")
+        )
         self.job_buttons.append((button, enabled))
         return button
 
     def apply_busy(self, running: bool) -> None:
-        self.job_buttons = [(button, enabled) for button, enabled in self.job_buttons if not button.is_deleted]
+        self.job_buttons = [
+            (button, enabled)
+            for button, enabled in self.job_buttons
+            if not button.is_deleted
+        ]
         for button, enabled in self.job_buttons:
             button.set_enabled(enabled and not running)
         if self.cancel_button is not None:
@@ -473,34 +779,82 @@ class DxfPage:
         with ui.card().classes("w-full"):
             with ui.row().classes("items-center w-full gap-6"):
                 ui.label(controller.project_name).classes("sam-section-title")
-                ui.label(t("dxf.header.mode", mode=_mode_label(controller.mode))).classes("sam-muted").props("data-testid=mode")
-                ui.label(t("dxf.header.profile", profile=controller.profile or t("dxf.header.not_set"))).classes("sam-muted")
-                ui.label(t("dxf.header.scale", status=controller.scale_status)).classes("sam-muted")
-            ui.label(t("dxf.header.point_source", source=controller.source_label)).classes("sam-muted text-sm").mark("point-source")
+                ui.label(
+                    t("dxf.header.mode", mode=_mode_label(controller.mode))
+                ).classes("sam-muted").props("data-testid=mode")
+                ui.label(
+                    t(
+                        "dxf.header.profile",
+                        profile=controller.profile or t("dxf.header.not_set"),
+                    )
+                ).classes("sam-muted")
+                ui.label(t("dxf.header.scale", status=controller.scale_status)).classes(
+                    "sam-muted"
+                )
+            ui.label(
+                t("dxf.header.point_source", source=controller.source_label)
+            ).classes("sam-muted text-sm").mark("point-source")
             with ui.row().classes("items-end w-full gap-3"):
                 current = controller.las_path
                 if not controller.uses_environment_chain:
                     # The classified PLY is used automatically; the field is only for choosing another LAS file
                     # (the environment chain always reads the project's own classified cloud, so it has no selector).
-                    shown = "" if current is None or controller.source_is_ply else str(current)
-                    las_input = ui.input(t("dxf.header.las_file"), value=shown, placeholder=t("dxf.header.las_placeholder")).classes("flex-1").props("outlined dense").mark("las-path")
-                    ui.button(t("dxf.header.use_las"), icon="check", on_click=lambda: self.choose_las(las_input.value)).props("flat no-caps")
+                    shown = (
+                        ""
+                        if current is None or controller.source_is_ply
+                        else str(current)
+                    )
+                    las_input = (
+                        ui.input(
+                            t("dxf.header.las_file"),
+                            value=shown,
+                            placeholder=t("dxf.header.las_placeholder"),
+                        )
+                        .classes("flex-1")
+                        .props("outlined dense")
+                        .mark("las-path")
+                    )
+                    ui.button(
+                        t("dxf.header.use_las"),
+                        icon="check",
+                        on_click=lambda: self.choose_las(las_input.value),
+                    ).props("flat no-caps")
                     if controller.las_is_custom:
-                        ui.button(t("dxf.header.project_cloud"), icon="restart_alt", on_click=lambda: self.choose_las(None)).props("flat no-caps")
-                mode_options = {"auto": t("dxf.header.mode_auto"), "indoor": t("dxf.header.mode_indoor"), "outdoor": t("dxf.header.mode_outdoor")}
-                ui.select(mode_options, label=t("dxf.header.mode_label"), value=controller.state.mode_override or "auto",
-                          on_change=lambda event: self.set_mode(event.value)).classes("w-40").props("outlined dense").mark("mode-select")
+                        ui.button(
+                            t("dxf.header.project_cloud"),
+                            icon="restart_alt",
+                            on_click=lambda: self.choose_las(None),
+                        ).props("flat no-caps")
+                mode_options = {
+                    "auto": t("dxf.header.mode_auto"),
+                    "indoor": t("dxf.header.mode_indoor"),
+                    "outdoor": t("dxf.header.mode_outdoor"),
+                }
+                ui.select(
+                    mode_options,
+                    label=t("dxf.header.mode_label"),
+                    value=controller.state.mode_override or "auto",
+                    on_change=lambda event: self.set_mode(event.value),
+                ).classes("w-40").props("outlined dense").mark("mode-select")
                 if controller.state.profile_name and not controller.profile_required:
-                    ui.select(list(MODEL_PROFILES), label=t("dxf.header.profile_label"), value=controller.state.profile_name,
-                              on_change=lambda event: self.set_profile(event.value)).classes("w-48").props("outlined dense").mark("profile-change")
+                    ui.select(
+                        list(MODEL_PROFILES),
+                        label=t("dxf.header.profile_label"),
+                        value=controller.state.profile_name,
+                        on_change=lambda event: self.set_profile(event.value),
+                    ).classes("w-48").props("outlined dense").mark("profile-change")
             if current is None or not current.is_file():
                 _banner(t("dxf.header.no_cloud"), "warning")
 
     def build_profile_required(self) -> None:
         with ui.card().classes("w-full"):
             _banner(t("dxf.header.profile_missing"), "info")
-            ui.select(list(MODEL_PROFILES), label=t("dxf.header.profile_required"), value=None,
-                      on_change=lambda event: self.set_profile(event.value)).classes("w-72").props("outlined dense").mark("profile-required")
+            ui.select(
+                list(MODEL_PROFILES),
+                label=t("dxf.header.profile_required"),
+                value=None,
+                on_change=lambda event: self.set_profile(event.value),
+            ).classes("w-72").props("outlined dense").mark("profile-required")
 
     def choose_las(self, path: str | None) -> None:
         try:
@@ -528,8 +882,12 @@ class DxfPage:
         status = self.controller.job_status()
         with ui.row().classes("items-center w-full gap-3 no-wrap"):
             self.job_stage = ui.label("").classes("text-sm").mark("job-stage")
-            self.job_progress = ui.linear_progress(value=0.0, show_value=False).classes("flex-1")
-            self.cancel_button = ui.button(t("common.cancel"), icon="stop", on_click=self.cancel).props("flat no-caps color=negative")
+            self.job_progress = ui.linear_progress(value=0.0, show_value=False).classes(
+                "flex-1"
+            )
+            self.cancel_button = ui.button(
+                t("common.cancel"), icon="stop", on_click=self.cancel
+            ).props("flat no-caps color=negative")
         self.job_log = ui.label("").classes("sam-dxf-log w-full")
         self.update_job_bar(status, self.controller.is_running())
 
@@ -540,21 +898,42 @@ class DxfPage:
         action = _action_label(raw_action, raw_action or t("dxf.job.fallback"))
         job_state = str(status.get("state", "idle"))
         if running:
-            self.job_stage.set_text(t("dxf.job.running", action=action, stage=_stage_label(str(status.get("stage", ""))),
-                                      percent=f"{float(status.get('fraction', 0.0)) * 100:.0f}"))
+            self.job_stage.set_text(
+                t(
+                    "dxf.job.running",
+                    action=action,
+                    stage=_stage_label(str(status.get("stage", ""))),
+                    percent=f"{float(status.get('fraction', 0.0)) * 100:.0f}",
+                )
+            )
         elif job_state == "idle":
             self.job_stage.set_text(t("dxf.job.idle"))
         else:
             message = f" - {status['message']}" if status.get("message") else ""
-            self.job_stage.set_text(t("dxf.job.last", action=action, state=_job_state_label(job_state), message=message))
-        self.job_progress.set_value(float(status.get("fraction", 0.0)) if running or job_state == "done" else 0.0)
+            self.job_stage.set_text(
+                t(
+                    "dxf.job.last",
+                    action=action,
+                    state=_job_state_label(job_state),
+                    message=message,
+                )
+            )
+        self.job_progress.set_value(
+            float(status.get("fraction", 0.0))
+            if running or job_state == "done"
+            else 0.0
+        )
         show_log = not running and job_state in ("failed", "cancelled", "unknown")
-        self.job_log.set_text("\n".join(self.controller.log_tail(25)) if show_log else "")
+        self.job_log.set_text(
+            "\n".join(self.controller.log_tail(25)) if show_log else ""
+        )
         self.job_log.set_visibility(show_log)
         if self.cancel_button is not None:
             self.cancel_button.set_visibility(running)
 
-    def start(self, action: str, level_id: str | None = None, *, force: bool = False) -> None:
+    def start(
+        self, action: str, level_id: str | None = None, *, force: bool = False
+    ) -> None:
         try:
             self.controller.start_job(action, level_id, force=force)
         except (ValueError, RuntimeError) as error:
@@ -580,15 +959,33 @@ class DxfPage:
         if self.was_running and not running:
             self.was_running = False
             self.controller.refresh_state()
-            if str(status.get("action", "")) == "run_all" and str(status.get("state", "")) == "done":
+            if (
+                str(status.get("action", "")) == "run_all"
+                and str(status.get("state", "")) == "done"
+            ):
                 self.controller.set_plan_variant("ortho")
             levels = self.controller.available_levels()
-            if self.controller.mode == "indoor" and self.compute_level is None and len(levels) == 1:
+            if (
+                self.controller.mode == "indoor"
+                and self.compute_level is None
+                and len(levels) == 1
+            ):
                 self.compute_level = str(levels[0]["id"])
             job_state = str(status.get("state", ""))
             action = _action_label(str(status.get("action", "")), t("dxf.job.fallback"))
-            kind = "positive" if job_state == "done" else ("warning" if job_state == "cancelled" else "negative")
-            ui.notify(t("dxf.job.finished", action=action, state=_job_state_label(job_state or "finished")), type=kind)
+            kind = (
+                "positive"
+                if job_state == "done"
+                else ("warning" if job_state == "cancelled" else "negative")
+            )
+            ui.notify(
+                t(
+                    "dxf.job.finished",
+                    action=action,
+                    state=_job_state_label(job_state or "finished"),
+                ),
+                type=kind,
+            )
             if self.continue_assistant_exports(job_state, status):
                 # the next assistant export step runs: rebuild the viewers once after the last step
                 if self.assistant is not None:
@@ -617,35 +1014,60 @@ class DxfPage:
         controller = self.controller
         self.assistant_hint = False
         self.assistant_reason = None
-        if controller.mode == "indoor" and self.compute_level is None:
+        storey = self.assistant_storey()
+        if controller.mode == "indoor" and storey is None:
             return None
-        level_id = level_key(self.compute_level if controller.mode == "indoor" else None)
+        level_id = level_key(storey if controller.mode == "indoor" else None)
         # drone projects: the domain registry picks the outdoor domain (Scene of the environment chain); the ortho plan
         # variant does not matter there
-        if not controller.uses_environment_chain and controller.state.plan_variant != "ortho":
-            self.assistant_hint = assistant_is_available(controller.project_dir, level_id, controller.mode)
+        if (
+            not controller.uses_environment_chain
+            and controller.state.plan_variant != "ortho"
+        ):
+            self.assistant_hint = assistant_is_available(
+                controller.project_dir, level_id, controller.mode
+            )
             return None
         current = self.assistant
-        if current is not None and current.level_id == level_id and current.service.is_available()[0]:
+        if (
+            current is not None
+            and current.level_id == level_id
+            and current.service.is_available()[0]
+        ):
             return current
         panel = create_assistant_panel(self, level_id)
         if panel is None:
-            self.assistant_reason = assistant_unavailable_reason(controller.project_dir, level_id, controller.mode)
+            self.assistant_reason = assistant_unavailable_reason(
+                controller.project_dir, level_id, controller.mode
+            )
         return panel
 
     def build_assistant_variant_hint(self) -> None:
         """One line instead of the assistant panel while the view shows another plan variant than the ortho plan."""
-        with ui.row().classes("items-center gap-3 w-full no-wrap sam-dxf-banner is-info").mark("assistant-variant-hint"):
+        with (
+            ui.row()
+            .classes("items-center gap-3 w-full no-wrap sam-dxf-banner is-info")
+            .mark("assistant-variant-hint")
+        ):
             ui.icon("smart_toy").classes("text-lg")
             ui.label(t("assistant.panel.variant_hint")).classes("flex-1")
-            ui.button(t("assistant.panel.variant_switch"), icon="swap_horiz", on_click=self.switch_to_ortho_view).props(
-                "flat dense no-caps").mark("assistant-variant-switch")
+            ui.button(
+                t("assistant.panel.variant_switch"),
+                icon="swap_horiz",
+                on_click=self.switch_to_ortho_view,
+            ).props("flat dense no-caps").mark("assistant-variant-switch")
 
     def build_assistant_reason_hint(self) -> None:
         """One line instead of the assistant panel while the assistant cannot work on this project / level."""
-        with ui.row().classes("items-center gap-3 w-full no-wrap sam-dxf-banner is-info").mark("assistant-unsupported-hint"):
+        with (
+            ui.row()
+            .classes("items-center gap-3 w-full no-wrap sam-dxf-banner is-info")
+            .mark("assistant-unsupported-hint")
+        ):
             ui.icon("smart_toy").classes("text-lg")
-            ui.label(t(self.assistant_reason or "assistant.agent.no_plan")).classes("flex-1")
+            ui.label(t(self.assistant_reason or "assistant.agent.no_plan")).classes(
+                "flex-1"
+            )
 
     def switch_to_ortho_view(self) -> None:
         self.controller.set_plan_variant("ortho")
@@ -653,7 +1075,9 @@ class DxfPage:
 
     def assistant_busy(self) -> bool:
         """True while the assistant panel waits for a model answer."""
-        return bool(self.assistant is not None and getattr(self.assistant, "busy", False))
+        return bool(
+            self.assistant is not None and getattr(self.assistant, "busy", False)
+        )
 
     def assistant_jobs_running(self) -> bool:
         """The job that blocks accept / undo: the environment job on drone projects, else the DXF job."""
@@ -669,7 +1093,25 @@ class DxfPage:
 
     def assistant_level(self) -> str | None:
         """Level the assistant works on (None = the outdoor site)."""
-        return self.compute_level if self.controller.mode == "indoor" else None
+        return self.assistant_storey() if self.controller.mode == "indoor" else None
+
+    def assistant_storey(self) -> str | None:
+        """Indoor storey of the assistant: the selected storey; while the IFC card shows the building view (all storeys)
+        and no storey is selected, the first storey, so the assistant stays usable there. None otherwise."""
+        if self.compute_level is not None or self.controller.mode != "indoor":
+            return self.compute_level
+        try:
+            if (
+                bim_ui_data.default_ifc_key(
+                    self.controller.project_dir, None, getattr(self, "ifc_choice", None)
+                )
+                != bim_ui_data.BUILDING_KEY
+            ):
+                return None
+            levels = self.controller.available_levels()
+        except Exception:  # noqa: BLE001 - no storey list: no assistant
+            return None
+        return str(levels[0]["id"]) if levels else None
 
     def assistant_update_actions(self, level: str | None) -> list[str]:
         """Jobs that bring DXF and IFC up to date after accept / undo.
@@ -681,13 +1123,22 @@ class DxfPage:
             actions: list[str] = []
             if self.assistant is not None:
                 try:
-                    actions = [str(action) for action in self.assistant.service.export_actions()]
+                    actions = [
+                        str(action)
+                        for action in self.assistant.service.export_actions()
+                    ]
                 except Exception as error:  # noqa: BLE001 - fall back to the known outdoor action
-                    LOGGER.info("assistant: export jobs unknown (%s)", type(error).__name__)
-            return [action for action in actions if parse_env_action(action) is not None] or [ENV_ASSISTANT_ACTION]
+                    LOGGER.info(
+                        "assistant: export jobs unknown (%s)", type(error).__name__
+                    )
+            return [
+                action for action in actions if parse_env_action(action) is not None
+            ] or [ENV_ASSISTANT_ACTION]
         if not self.controller.assistant_export_ready(level):
             return ["run_all"]
-        if self.assistant is not None:  # the domain of the edited level knows its export jobs
+        if (
+            self.assistant is not None
+        ):  # the domain of the edited level knows its export jobs
             try:
                 actions = list(self.assistant.service.export_actions())
             except Exception as error:  # noqa: BLE001 - fall back to the mode rule below
@@ -695,14 +1146,18 @@ class DxfPage:
                 actions = []
             if actions:
                 return actions
-        return ["export", "export_ifc"] if self.controller.mode == "indoor" else ["export"]
+        return (
+            ["export", "export_ifc"] if self.controller.mode == "indoor" else ["export"]
+        )
 
     def request_assistant_exports(self) -> bool:
         """After accept / undo (or "Export again"): show the edited plan at once, then update DXF and IFC by themselves."""
         level = self.assistant_level()
         self.assistant_outcome = {"state": None, "error": None, "plan_stale": False}
         self.reload_viewers()  # the 2D plan shows the accepted / undone edit before any job ran
-        self.assistant_queue = [(action, level) for action in self.assistant_update_actions(level)]
+        self.assistant_queue = [
+            (action, level) for action in self.assistant_update_actions(level)
+        ]
         if self.assistant_jobs_running():
             return True  # started by poll() when the running job ends
         return self.start_next_assistant_export()
@@ -714,7 +1169,10 @@ class DxfPage:
         if parse_env_action(action) is not None:
             return self.start_assistant_environment_run(action)
         if action == "export" and not self.controller.assistant_export_ready(level):
-            action, self.assistant_queue = "run_all", []  # the cache vanished while waiting: compute everything
+            action, self.assistant_queue = (
+                "run_all",
+                [],
+            )  # the cache vanished while waiting: compute everything
         try:
             if action == "export":
                 # the panel only exists in the ortho view: the assistant export always writes the ortho plan and
@@ -726,7 +1184,11 @@ class DxfPage:
             self.assistant_queue = []
             self.assistant_job = None
             message = t("assistant.panel.export_start_failed", error=error)
-            self.assistant_outcome = {"state": "failed", "error": message, "plan_stale": False}
+            self.assistant_outcome = {
+                "state": "failed",
+                "error": message,
+                "plan_stale": False,
+            }
             ui.notify(message, type="negative")
             return False
         self.assistant_job = action
@@ -742,13 +1204,26 @@ class DxfPage:
         try:
             if self.controller.blocked_message is not None:
                 raise ValueError(self.controller.blocked_message)
-            env_job.start_environment_job(self.controller.project_dir, False, steps=steps or None, cad_only=cad_only)
+            env_job.start_environment_job(
+                self.controller.project_dir,
+                False,
+                steps=steps or None,
+                cad_only=cad_only,
+            )
         except (ValueError, RuntimeError, OSError) as error:
             self.assistant_queue = []
             self.assistant_job = None
-            reason = t("dxf_ui.errors.environment_running") if isinstance(error, RuntimeError) else error
+            reason = (
+                t("dxf_ui.errors.environment_running")
+                if isinstance(error, RuntimeError)
+                else error
+            )
             message = t("assistant.panel.export_start_failed", error=reason)
-            self.assistant_outcome = {"state": "failed", "error": message, "plan_stale": False}
+            self.assistant_outcome = {
+                "state": "failed",
+                "error": message,
+                "plan_stale": False,
+            }
             ui.notify(message, type="negative")
             return False
         self.assistant_job = action
@@ -758,7 +1233,9 @@ class DxfPage:
         ui.notify(t("dxf.job.started", action=_action_label(action)))
         return True
 
-    def continue_assistant_exports(self, job_state: str, status: dict[str, Any] | None = None) -> bool:
+    def continue_assistant_exports(
+        self, job_state: str, status: dict[str, Any] | None = None
+    ) -> bool:
         """A job ended: start the next queued assistant export step (True), or stop the queue when ours failed.
 
         After each finished step of ours the viewers reload the files it wrote; the outcome (done / failed with the
@@ -766,10 +1243,22 @@ class DxfPage:
         finished, self.assistant_job = self.assistant_job, None
         if finished is not None and job_state != "done":
             self.assistant_queue = []
-            detail = str((status or {}).get("message") or "").strip() or _job_state_label(job_state or "failed")
-            self.assistant_outcome = {"state": "failed", "plan_stale": False,
-                                      "error": t("assistant.panel.update_failed", action=_action_label(finished), error=detail)}
-            ui.notify(t("assistant.panel.export_failed", action=_action_label(finished)), type="warning")
+            detail = str(
+                (status or {}).get("message") or ""
+            ).strip() or _job_state_label(job_state or "failed")
+            self.assistant_outcome = {
+                "state": "failed",
+                "plan_stale": False,
+                "error": t(
+                    "assistant.panel.update_failed",
+                    action=_action_label(finished),
+                    error=detail,
+                ),
+            }
+            ui.notify(
+                t("assistant.panel.export_failed", action=_action_label(finished)),
+                type="warning",
+            )
             return False
         if finished == "export":
             manifest = self.controller.last_export() or {}
@@ -789,7 +1278,11 @@ class DxfPage:
         self.reload_dxf_preview()
         level = self.assistant_level()
         canvas = self.result_canvas
-        if canvas is not None and not canvas.is_deleted and self.controller.state.plan_variant == "ortho":
+        if (
+            canvas is not None
+            and not canvas.is_deleted
+            and self.controller.state.plan_variant == "ortho"
+        ):
             url = payload_url(self.controller, level, "ortho")
             if canvas.props.get("payload-url") != url:
                 canvas.props["payload-url"] = url
@@ -797,7 +1290,11 @@ class DxfPage:
         viewer = getattr(self, "ifc_viewer", None)
         if viewer is None or viewer.is_deleted:
             return
-        key = level_key(level)
+        key = (
+            bim_ui_data.BUILDING_KEY
+            if getattr(self, "ifc_key", None) == bim_ui_data.BUILDING_KEY
+            else level_key(level)
+        )
         glb = bim_ui_data.glb_path(self.controller.project_dir, key)
         if glb is None:
             return
@@ -807,13 +1304,34 @@ class DxfPage:
             return
         if viewer.props.get("src") == url:
             return
-        data = bim_ui_data.props(self.controller.project_dir, key)
-        by_node = bim_ui_data.viewer_config(key, data)["by_node"] if data else dict(viewer.props.get("class-by-node") or {})
-        viewer.show(url, by_node)
+        self.ifc_pending_url = url
+
+        async def reload_model() -> None:
+            assets = await run.io_bound(
+                load_ifc_assets, self.controller.project_dir, key, key, None
+            )
+            if (
+                assets is None
+                or viewer.is_deleted
+                or viewer is not self.ifc_viewer
+                or self.ifc_pending_url != url
+            ):
+                return
+            if assets.key == key and assets.config:
+                self.ifc_data = assets.data
+                viewer.show(
+                    assets.url,
+                    assets.config["by_node"],
+                    assets.config["storey_by_node"],
+                )
+
+        ui.timer(0, reload_model, once=True)
 
     # ------------------------------------------------------------------ simple workflow
 
-    def primary_job_button(self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True) -> ui.button:
+    def primary_job_button(
+        self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True
+    ) -> ui.button:
         button = self.job_button(label, icon, on_click, enabled=enabled)
         button.props("color=primary").classes("text-lg")
         return button
@@ -822,16 +1340,22 @@ class DxfPage:
         controller = self.controller
         with ui.card().classes("w-full gap-3"):
             ui.label(t("dxf.compute.title")).classes("sam-section-title")
+            self.build_ai_choice_line()
             force = ui.checkbox(t("dxf.compute.force"), value=False).classes("text-sm")
             if controller.uses_environment_chain:
                 self.run_all_button = self.primary_job_button(
-                    t("dxf.compute.run_all"), "play_arrow", lambda: self.start_environment(bool(force.value)),
+                    t("dxf.compute.run_all"),
+                    "play_arrow",
+                    lambda: self.start_environment(bool(force.value)),
                 )
                 self.run_all_button.mark("run-all")
+                self.build_environment_settings()
                 self.build_environment_status()
             elif controller.mode == "outdoor":
                 self.run_all_button = self.primary_job_button(
-                    t("dxf.compute.run_all"), "play_arrow", lambda: self.start("run_all", force=bool(force.value)),
+                    t("dxf.compute.run_all"),
+                    "play_arrow",
+                    lambda: self.start("run_all", force=bool(force.value)),
                 )
                 self.run_all_button.mark("run-all")
                 self.build_step_checklist(None)
@@ -839,26 +1363,213 @@ class DxfPage:
                 levels = controller.available_levels()
                 if not levels:
                     self.primary_job_button(
-                        t("dxf.compute.detect_storeys"), "layers", lambda: self.start("prepare_levels", force=bool(force.value)),
+                        t("dxf.compute.detect_storeys"),
+                        "layers",
+                        lambda: self.start("prepare_levels", force=bool(force.value)),
                     ).mark("prepare-levels")
                     self.build_step_checklist(None)
                 else:
                     options = {
-                        str(level["id"]): f"{level['name']} ({float(level['floor_z']):.2f} m)"
+                        str(
+                            level["id"]
+                        ): f"{level['name']} ({float(level['floor_z']):.2f} m)"
                         for level in levels
                     }
-                    ui.toggle(options, value=self.compute_level if self.compute_level in options else None,
-                              on_change=lambda event: self.select_compute_level(event.value)).mark("storey-picker")
-                    label = t("dxf.compute.run_all") if self.compute_level is None else t("dxf.compute.run_all_for", level=options[self.compute_level])
+                    ui.toggle(
+                        options,
+                        value=self.compute_level
+                        if self.compute_level in options
+                        else None,
+                        on_change=lambda event: self.select_compute_level(event.value),
+                    ).mark("storey-picker")
+                    label = (
+                        t("dxf.compute.run_all")
+                        if self.compute_level is None
+                        else t(
+                            "dxf.compute.run_all_for", level=options[self.compute_level]
+                        )
+                    )
                     self.run_all_button = self.primary_job_button(
-                        label, "play_arrow", lambda: self.start("run_all", self.compute_level, force=bool(force.value)),
+                        label,
+                        "play_arrow",
+                        lambda: self.start(
+                            "run_all", self.compute_level, force=bool(force.value)
+                        ),
                         enabled=self.compute_level is not None,
                     )
                     self.run_all_button.mark("run-all")
-                    self.job_button(t("dxf.compute.detect_again"), "refresh", lambda: self.start("prepare_levels", force=bool(force.value))).props("flat")
+                    self.job_button(
+                        t("dxf.compute.detect_again"),
+                        "refresh",
+                        lambda: self.start("prepare_levels", force=bool(force.value)),
+                    ).props("flat")
                     self.build_step_checklist(self.compute_level)
             if not controller.uses_environment_chain:
                 self.build_job_bar()
+
+    def build_ai_choice_line(self) -> None:
+        """Read-only "KI: <provider> · <model>" line with the model picker and the global settings link."""
+        project_dir = self.controller.project_dir
+        text, active = ai_choice_text(project_dir)
+        text_label = None
+
+        def open_picker() -> None:
+            try:
+                from samcloud.app.components.model_picker import open_model_picker
+
+                def on_saved() -> None:
+                    new_text, new_active = ai_choice_text(project_dir)
+                    if text_label is not None and not getattr(
+                        text_label, "is_deleted", False
+                    ):
+                        text_label.set_text(new_text)
+                        if new_active:
+                            text_label.classes(remove="sam-muted")
+                        else:
+                            text_label.classes(add="sam-muted")
+                    ui.timer(0.05, fill_hint, once=True)
+                    try:
+                        assistant = getattr(self, "assistant", None)
+                        if assistant is not None:
+                            assistant.render.refresh()  # show the new model in the chat header
+                    except Exception:  # noqa: BLE001 - the header refresh is best effort
+                        pass
+
+                open_model_picker(project_dir, on_saved=on_saved)
+            except Exception as error:  # noqa: BLE001 - the line must never break
+                LOGGER.warning("DXF AI model picker failed (%s)", type(error).__name__)
+                ui.notify(t("assistant.panel.model_picker_failed"), type="negative")
+
+        with ui.column().classes("gap-1"):
+            with ui.row().classes("items-center gap-2 text-sm").mark("ai-choice"):
+                ui.icon("auto_awesome" if active else "block").classes("sam-muted")
+                text_label = (
+                    ui.label(text)
+                    .classes("sam-muted" if not active else "")
+                    .mark("ai-choice-text")
+                )
+                ui.link(t("ai_review.page.change"), "/settings").classes(
+                    "text-sm"
+                ).mark("ai-choice-link")
+                ui.button(
+                    t("ai_review.page.choose_model"), icon="tune", on_click=open_picker
+                ).props("flat dense no-caps").mark("ai-choice-model-button")
+            hint_label = (
+                ui.label("").classes("text-sm text-warning").mark("ai-setup-hint")
+            )
+            hint_label.set_visibility(False)
+
+        async def fill_hint() -> (
+            None
+        ):  # the check may ask the local Ollama server / the claude program: off the UI thread
+            hint = await run.io_bound(ai_setup_hint, project_dir)
+            if hint and not hint_label.is_deleted:
+                hint_label.set_text(hint)
+                hint_label.set_visibility(True)
+
+        ui.timer(0.2, fill_hint, once=True)
+
+    def build_ai_review_card(self) -> None:
+        """Last automatic AI review per level / site (provider, model, edits, tokens, cost, time) + the undo hint."""
+        reviews = ai_review_rows(self.controller)
+        if not reviews and not ai_choice_text(self.controller.project_dir)[1]:
+            return
+        with ui.card().classes("w-full gap-2").mark("ai-review-card"):
+            ui.label(t("ai_review.page.title")).classes("sam-section-title")
+            if not reviews:
+                ui.label(t("ai_review.page.none")).classes("sam-muted text-sm").mark(
+                    "ai-review-none"
+                )
+                return
+            for label, review in reviews:
+                with ui.column().classes("gap-0 w-full").mark("ai-review-row"):
+                    ui.label(label).classes("text-sm font-medium")
+                    ui.label(review_line(review)).classes("text-sm").mark(
+                        "ai-review-line"
+                    )
+                    summary = str(review.get("summary") or "").strip()
+                    if summary:
+                        ui.label(t("ai_review.page.summary", summary=summary)).classes(
+                            "text-sm sam-muted"
+                        ).mark("ai-review-summary")
+                    score = review_score(review)
+                    if score[
+                        "line"
+                    ]:  # the quality score before -> after and what still fails
+                        ui.label(score["line"]).classes("text-sm font-medium").mark(
+                            "ai-review-score"
+                        )
+                    for extra in score["notes"]:
+                        ui.label(extra).classes("text-sm sam-muted").mark(
+                            "ai-review-score-note"
+                        )
+                    if score["failing"]:
+                        with (
+                            ui.expansion(
+                                t(
+                                    "ai_review.page.failing",
+                                    count=score["failing_count"],
+                                ),
+                                icon="rule",
+                                value=False,
+                            )
+                            .classes("w-full text-sm")
+                            .mark("ai-review-failing")
+                        ):
+                            for text in score["failing"]:
+                                ui.label(f"• {text}").classes("text-sm").mark(
+                                    "ai-review-failing-row"
+                                )
+                    proposals = review_suggestions(review)
+                    if proposals:
+                        with (
+                            ui.expansion(
+                                t("ai_review.page.suggestions", count=len(proposals)),
+                                icon="lightbulb",
+                                value=False,
+                            )
+                            .classes("w-full text-sm")
+                            .mark("ai-review-suggestions")
+                        ):
+                            for text in proposals:
+                                ui.label(f"• {text}").classes("text-sm").mark(
+                                    "ai-review-suggestion"
+                                )
+                    changes = review_changes(review)
+                    if changes:
+                        with (
+                            ui.expansion(
+                                t("ai_review.page.changes", count=len(changes)),
+                                icon="list",
+                                value=False,
+                            )
+                            .classes("w-full text-sm")
+                            .mark("ai-review-changes")
+                        ):
+                            for change in changes:
+                                with (
+                                    ui.column()
+                                    .classes("gap-0")
+                                    .mark("ai-review-change")
+                                ):
+                                    ui.label(
+                                        t(
+                                            "ai_review.page.change_row",
+                                            id=change["id"],
+                                            before=change["before"] or "–",
+                                            after=change["after"] or "–",
+                                        )
+                                    ).classes("text-sm")
+                                    if change["reason"]:
+                                        ui.label(
+                                            t(
+                                                "ai_review.page.change_reason",
+                                                reason=change["reason"],
+                                            )
+                                        ).classes("text-xs sam-muted")
+            ui.label(t("ai_review.page.undo_hint")).classes("text-sm sam-muted").mark(
+                "ai-review-undo-hint"
+            )
 
     def select_compute_level(self, level_id: str | None) -> None:
         self.compute_level = level_id
@@ -866,8 +1577,22 @@ class DxfPage:
         self.hidden_layers = set()
         if self.run_all_button is None:
             return
-        level = next((item for item in self.controller.available_levels() if item["id"] == level_id), None)
-        label = t("dxf.compute.run_all") if level is None else t("dxf.compute.run_all_for", level=f"{level['name']} ({float(level['floor_z']):.2f} m)")
+        level = next(
+            (
+                item
+                for item in self.controller.available_levels()
+                if item["id"] == level_id
+            ),
+            None,
+        )
+        label = (
+            t("dxf.compute.run_all")
+            if level is None
+            else t(
+                "dxf.compute.run_all_for",
+                level=f"{level['name']} ({float(level['floor_z']):.2f} m)",
+            )
+        )
         enabled = level is not None
         self.run_all_button.set_text(label)
         self.run_all_button.set_enabled(enabled and not self.controller.is_running())
@@ -881,20 +1606,84 @@ class DxfPage:
         if controller.mode == "indoor" and level_id is None:
             ui.label(t("dxf.compute.select_storey")).classes("sam-muted text-sm")
             return
-        rows = controller.compute_card_rows(level_id)["rows"]
-        with ui.column().classes("gap-1"):
-            for key, current in rows:
-                ui.label(t("dxf.compute.step_row", name=t(f"dxf.compute.step_{key}"), status=_cache_status_label(current))).classes("sam-muted text-sm")
+        box = ui.column().classes("gap-1")
+
+        async def show_steps() -> None:
+            card = await run.io_bound(controller.compute_card_rows, level_id)
+            if card is None or box.is_deleted:
+                return
+            with box:
+                for key, current in card["rows"]:
+                    ui.label(
+                        t(
+                            "dxf.compute.step_row",
+                            name=t(f"dxf.compute.step_{key}"),
+                            status=_cache_status_label(current),
+                        )
+                    ).classes("sam-muted text-sm")
+
+        ui.timer(0, show_steps, once=True)
 
     # ------------------------------------------------------------------ outdoor environment chain
 
     def env_running(self) -> bool:
-        return self.controller.uses_environment_chain and self.controller.environment_running()
+        return (
+            self.controller.uses_environment_chain
+            and self.controller.environment_running()
+        )
+
+    def build_environment_settings(self) -> None:
+        """Plan options of this drone project (``products/environment/settings.json`` over config/drone_outdoor.yaml)."""
+        from samcloud.drone.project_settings import outdoor_labels_enabled
+
+        switch = ui.switch(
+            t("dxf.compute.env_labels"),
+            value=outdoor_labels_enabled(self.controller.project_dir),
+            on_change=lambda event: self.set_environment_labels(bool(event.value)),
+        )
+        switch.classes("text-sm").mark("env-labels")
+        switch.tooltip(t("dxf.compute.env_labels_hint"))
+
+    def set_environment_labels(self, enabled: bool) -> None:
+        """Store the label switch; with a computed scene the plan is rewritten at once (fast CAD-only run, no AI review)."""
+        from samcloud.drone.project_settings import set_override
+
+        project_dir = self.controller.project_dir
+        try:
+            changed = set_override(project_dir, "dxf.labels.enabled", enabled)
+        except (OSError, ValueError) as error:
+            ui.notify(str(error), type="negative")
+            return
+        if not changed:
+            return
+        scene_ready = (
+            Path(project_dir) / "products" / "environment" / "cache" / "scene.pkl"
+        ).is_file()
+        if (
+            not scene_ready
+            or self.env_running()
+            or self.controller.blocked_message is not None
+        ):
+            ui.notify(t("dxf.compute.env_labels_later"))
+            return
+        try:
+            env_job.start_environment_job(
+                project_dir, False, steps="scene", cad_only=True
+            )
+        except (ValueError, RuntimeError, OSError):
+            ui.notify(t("dxf.compute.env_labels_later"))
+            return
+        self.env_was_running = True
+        self.apply_busy(True)
+        self.update_environment_status()
+        ui.notify(t("dxf.compute.env_labels_applying"))
 
     def build_environment_status(self) -> None:
         """Step lines + QA summary of the environment chain, refreshed by ``poll_environment``."""
         self.env_stage = ui.label("").classes("text-sm").mark("env-stage")
-        self.env_progress = ui.linear_progress(value=0.0, show_value=False).classes("w-full")
+        self.env_progress = ui.linear_progress(value=0.0, show_value=False).classes(
+            "w-full"
+        )
         self.env_rows = ui.column().classes("gap-1").mark("env-steps")
         self.env_signature = ""
         self.update_environment_status()
@@ -910,27 +1699,52 @@ class DxfPage:
         self.env_signature = signature
         steps = status["steps"]
         if status["running"]:
-            done = sum(1 for item in steps if item["status"] in ("done", "failed", "skipped"))
-            self.env_stage.set_text(t("dxf.compute.env_progress", done=done, total=len(steps)))
+            done = sum(
+                1 for item in steps if item["status"] in ("done", "failed", "skipped")
+            )
+            self.env_stage.set_text(
+                t("dxf.compute.env_progress", done=done, total=len(steps))
+            )
         elif status["state"] == "finished":
             self.env_stage.set_text(t("dxf.compute.env_finished"))
         elif status["state"] == "failed":
-            self.env_stage.set_text(t("dxf.compute.env_failed", detail=f": {status['error']}" if status.get("error") else ""))
+            self.env_stage.set_text(
+                t(
+                    "dxf.compute.env_failed",
+                    detail=f": {status['error']}" if status.get("error") else "",
+                )
+            )
         else:
             self.env_stage.set_text(t("dxf.compute.env_idle"))
-        self.env_progress.set_value(float(status["progress"]) if status["running"] or status["state"] == "finished" else 0.0)
+        self.env_progress.set_value(
+            float(status["progress"])
+            if status["running"] or status["state"] == "finished"
+            else 0.0
+        )
         self.env_rows.clear()
         with self.env_rows:
             for name, current, detail in card["rows"]:
-                ui.label(t("dxf.compute.env_step_row", name=t(f"dxf.compute.env_steps.{name}"),
-                           status=t(f"dxf.compute.env_status.{current}"), detail=detail)).classes("sam-muted text-sm")
+                ui.label(
+                    t(
+                        "dxf.compute.env_step_row",
+                        name=t(f"dxf.compute.env_steps.{name}"),
+                        status=t(f"dxf.compute.env_status.{current}"),
+                        detail=detail,
+                    )
+                ).classes("sam-muted text-sm")
             qa = card["qa"]
             if qa is None:
-                ui.label(t("dxf.compute.env_qa_missing")).classes("sam-muted text-sm").mark("env-qa")
+                ui.label(t("dxf.compute.env_qa_missing")).classes(
+                    "sam-muted text-sm"
+                ).mark("env-qa")
             else:
-                ui.label(t("dxf.compute.env_qa", passed=qa["passed"], total=qa["total"])).classes("sam-muted text-sm").mark("env-qa")
+                ui.label(
+                    t("dxf.compute.env_qa", passed=qa["passed"], total=qa["total"])
+                ).classes("sam-muted text-sm").mark("env-qa")
                 if qa["failed"]:
-                    ui.label(t("dxf.compute.env_qa_failed", rules=", ".join(qa["failed"]))).classes("sam-muted text-sm")
+                    ui.label(
+                        t("dxf.compute.env_qa_failed", rules=", ".join(qa["failed"]))
+                    ).classes("sam-muted text-sm")
 
     def start_environment(self, rerun_all: bool) -> None:
         try:
@@ -957,7 +1771,12 @@ class DxfPage:
             self.env_was_running = False
             status = self.controller.environment_status()
             kind = "positive" if status["state"] == "finished" else "negative"
-            ui.notify(t("dxf.compute.env_finished") if kind == "positive" else t("dxf.compute.env_failed", detail=""), type=kind)
+            ui.notify(
+                t("dxf.compute.env_finished")
+                if kind == "positive"
+                else t("dxf.compute.env_failed", detail=""),
+                type=kind,
+            )
             if self.finish_assistant_environment_run(status):
                 return  # assistant update: viewers reloaded in place, no page rebuild
             if self.assistant_busy():
@@ -969,12 +1788,18 @@ class DxfPage:
         self.update_environment_status()
         self.apply_busy(running)
         if self.assistant is not None:
-            self.assistant.update_jobs(running, self.assistant_env_progress() if running else None)
+            self.assistant.update_jobs(
+                running, self.assistant_env_progress() if running else None
+            )
 
     def assistant_env_progress(self) -> dict[str, Any]:
         """Job status for the chat card's progress line while the environment run of an assistant update runs."""
         try:
-            return {"fraction": float(self.controller.environment_status().get("progress") or 0.0)}
+            return {
+                "fraction": float(
+                    self.controller.environment_status().get("progress") or 0.0
+                )
+            }
         except Exception:  # noqa: BLE001 - the progress line is informative only
             return {"fraction": 0.0}
 
@@ -988,10 +1813,24 @@ class DxfPage:
         job_state = "done" if status.get("state") == "finished" else "failed"
         detail = ""
         if job_state != "done":
-            failed = next((item for item in status.get("steps") or [] if item.get("status") == "failed"), None)
+            failed = next(
+                (
+                    item
+                    for item in status.get("steps") or []
+                    if item.get("status") == "failed"
+                ),
+                None,
+            )
             if failed is not None:
-                detail = t("assistant.panel.update_env_failed_step", step=t(f"dxf.compute.env_steps.{failed['name']}"),
-                           error=str(failed.get("error") or status.get("error") or _job_state_label("failed")))
+                detail = t(
+                    "assistant.panel.update_env_failed_step",
+                    step=t(f"dxf.compute.env_steps.{failed['name']}"),
+                    error=str(
+                        failed.get("error")
+                        or status.get("error")
+                        or _job_state_label("failed")
+                    ),
+                )
             else:
                 detail = str(status.get("error") or "")
         if self.continue_assistant_exports(job_state, {"message": detail}):
@@ -1022,18 +1861,50 @@ class DxfPage:
         with ui.card().classes("w-full"):
             ui.label(t("dxf.prep.title")).classes("sam-section-title")
             with ui.row().classes("items-center gap-3"):
-                self.job_button(t("dxf.action.preview"), "grain", lambda: self.start("preview"))
+                self.job_button(
+                    t("dxf.action.preview"), "grain", lambda: self.start("preview")
+                )
                 if indoor:
-                    self.job_button(t("dxf.action.align"), "straighten", lambda: self.start("align"))
-                    self.job_button(t("dxf.action.levels"), "layers", lambda: self.start("levels"))
-            ui.label(t("dxf.prep.preview_available") if controller.has_preview else t("dxf.prep.preview_missing")).classes("sam-muted text-sm")
+                    self.job_button(
+                        t("dxf.action.align"), "straighten", lambda: self.start("align")
+                    )
+                    self.job_button(
+                        t("dxf.action.levels"), "layers", lambda: self.start("levels")
+                    )
+            ui.label(
+                t("dxf.prep.preview_available")
+                if controller.has_preview
+                else t("dxf.prep.preview_missing")
+            ).classes("sam-muted text-sm")
             for warning in controller.plausibility_warnings:
                 _banner(warning, "warning")
             with ui.row().classes("items-end gap-3"):
-                scale_input = ui.number(t("dxf.prep.scale_factor"), value=controller.scale_factor, min=0.0, format="%.6g").classes("w-40").props("outlined dense").mark("scale-factor")
-                ui.button(t("common.apply"), on_click=lambda: self.apply_scale(scale_input.value)).props("flat no-caps").mark("scale-apply")
-                scale_source = translate_or(f"dxf.scale_source.{controller.scale_source}", controller.scale_source)
-                ui.label(t("dxf.prep.scale_line", source=scale_source, status=controller.scale_status)).classes("sam-muted text-sm")
+                scale_input = (
+                    ui.number(
+                        t("dxf.prep.scale_factor"),
+                        value=controller.scale_factor,
+                        min=0.0,
+                        format="%.6g",
+                    )
+                    .classes("w-40")
+                    .props("outlined dense")
+                    .mark("scale-factor")
+                )
+                ui.button(
+                    t("common.apply"),
+                    on_click=lambda: self.apply_scale(scale_input.value),
+                ).props("flat no-caps").mark("scale-apply")
+                scale_source = translate_or(
+                    f"dxf.scale_source.{controller.scale_source}",
+                    controller.scale_source,
+                )
+                ui.label(
+                    t(
+                        "dxf.prep.scale_line",
+                        source=scale_source,
+                        status=controller.scale_status,
+                    )
+                ).classes("sam-muted text-sm")
             ui.label(t("dxf.prep.measure_hint")).classes("sam-muted text-xs")
             if indoor:
                 alignment = controller.alignment
@@ -1041,14 +1912,25 @@ class DxfPage:
                     ui.label(t("dxf.prep.alignment_none")).classes("sam-muted text-sm")
                 else:
                     with ui.row().classes("items-center gap-4"):
-                        ui.label(t("dxf.prep.alignment", tilt=f"{float(alignment.get('tilt_degrees', 0.0)):.2f}",
-                                   yaw=f"{float(alignment.get('yaw_degrees', 0.0)):.2f}", method=alignment.get("method", ""))).classes("text-sm")
-                        ui.switch(t("dxf.prep.align_walls"), value=controller.align_walls,
-                                  on_change=lambda event: self.set_align_walls(event.value)).mark("align-walls")
+                        ui.label(
+                            t(
+                                "dxf.prep.alignment",
+                                tilt=f"{float(alignment.get('tilt_degrees', 0.0)):.2f}",
+                                yaw=f"{float(alignment.get('yaw_degrees', 0.0)):.2f}",
+                                method=alignment.get("method", ""),
+                            )
+                        ).classes("text-sm")
+                        ui.switch(
+                            t("dxf.prep.align_walls"),
+                            value=controller.align_walls,
+                            on_change=lambda event: self.set_align_walls(event.value),
+                        ).mark("align-walls")
 
     def apply_scale(self, value: float | None) -> None:
         try:
-            self.controller.set_scale_factor(float(value) if value is not None else float("nan"))
+            self.controller.set_scale_factor(
+                float(value) if value is not None else float("nan")
+            )
         except ValueError as error:
             ui.notify(str(error), type="negative")
             return
@@ -1071,23 +1953,62 @@ class DxfPage:
         with ui.card().classes("w-full"):
             ui.label(t("dxf.side.title")).classes("sam-section-title")
             with ui.row().classes("items-end gap-3 w-full"):
-                ui.toggle({"x": t("dxf.side.view_x"), "y": t("dxf.side.view_y")}, value=view.get("side_axis", "x"),
-                          on_change=lambda event: self.set_side_option("side_axis", event.value)).mark("side-axis")
-                ui.number(t("dxf.side.slab_center"), value=view.get("slab_center"),
-                          on_change=lambda event: self.set_side_option("slab_center", event.value)).classes("w-36").props("outlined dense clearable").mark("slab-center")
-                ui.number(t("dxf.side.slab_thickness"), value=view.get("slab_thickness"), min=0.0,
-                          on_change=lambda event: self.set_side_option("slab_thickness", event.value)).classes("w-36").props("outlined dense clearable").mark("slab-thickness")
-                ui.button(t("dxf.side.render"), icon="visibility", on_click=self.render_side).props("flat no-caps").set_enabled(controller.has_preview)
-                ui.toggle({"pan": t("dxf.side.tool_pan"), "add": t("dxf.side.tool_add"), "measure": t("dxf.view.measure")}, value="pan",
-                          on_change=lambda event: self.side_canvas.set_tool(event.value) if self.side_canvas else None).mark("side-tool")
-                ui.button(t("dxf.view.fit"), on_click=lambda: self.side_canvas.fit() if self.side_canvas else None).props("flat no-caps")
+                ui.toggle(
+                    {"x": t("dxf.side.view_x"), "y": t("dxf.side.view_y")},
+                    value=view.get("side_axis", "x"),
+                    on_change=lambda event: self.set_side_option(
+                        "side_axis", event.value
+                    ),
+                ).mark("side-axis")
+                ui.number(
+                    t("dxf.side.slab_center"),
+                    value=view.get("slab_center"),
+                    on_change=lambda event: self.set_side_option(
+                        "slab_center", event.value
+                    ),
+                ).classes("w-36").props("outlined dense clearable").mark("slab-center")
+                ui.number(
+                    t("dxf.side.slab_thickness"),
+                    value=view.get("slab_thickness"),
+                    min=0.0,
+                    on_change=lambda event: self.set_side_option(
+                        "slab_thickness", event.value
+                    ),
+                ).classes("w-36").props("outlined dense clearable").mark(
+                    "slab-thickness"
+                )
+                ui.button(
+                    t("dxf.side.render"), icon="visibility", on_click=self.render_side
+                ).props("flat no-caps").set_enabled(controller.has_preview)
+                ui.toggle(
+                    {
+                        "pan": t("dxf.side.tool_pan"),
+                        "add": t("dxf.side.tool_add"),
+                        "measure": t("dxf.view.measure"),
+                    },
+                    value="pan",
+                    on_change=lambda event: self.side_canvas.set_tool(event.value)
+                    if self.side_canvas
+                    else None,
+                ).mark("side-tool")
+                ui.button(
+                    t("dxf.view.fit"),
+                    on_click=lambda: self.side_canvas.fit()
+                    if self.side_canvas
+                    else None,
+                ).props("flat no-caps")
             with ui.row().classes("w-full gap-4 no-wrap items-stretch"):
                 with ui.element("div").classes("flex-1").style("height:520px"):
-                    self.side_canvas = DxfSideCanvas().classes("w-full h-full").mark("side-canvas")
+                    self.side_canvas = (
+                        DxfSideCanvas().classes("w-full h-full").mark("side-canvas")
+                    )
                     self.side_canvas.set_levels(controller.available_levels())
                     self.side_canvas.on("level_move", self.on_level_move)
                     self.side_canvas.on("add_level", self.on_add_level)
-                    self.side_canvas.on("measure", lambda event: self.open_measure_dialog(event.args, None))
+                    self.side_canvas.on(
+                        "measure",
+                        lambda event: self.open_measure_dialog(event.args, None),
+                    )
                 with ui.column().classes("w-96 gap-2"):
                     self.levels_panel()
         self.side_rendered = False
@@ -1102,16 +2023,64 @@ class DxfPage:
         for level in sorted(levels, key=lambda item: float(item["floor_z"])):
             level_id = str(level["id"])
             with ui.row().classes("items-center gap-1 no-wrap w-full"):
-                ui.checkbox(value=bool(level.get("checked", True)),
-                            on_change=lambda event, lid=level_id: self.level_edit(self.controller.set_level_checked, lid, bool(event.value))).mark(f"level-check-{level_id}")
-                name_input = ui.input(value=str(level["name"])).classes("w-16").props("dense outlined").mark(f"level-name-{level_id}")
-                name_input.on("blur", lambda _event, lid=level_id, field=name_input: self.rename(lid, field.value))
-                name_input.on("keydown.enter", lambda _event, lid=level_id, field=name_input: self.rename(lid, field.value))
-                ui.number(t("dxf.side.floor"), value=round(float(level["floor_z"]), 3), format="%.3f",
-                          on_change=lambda event, lid=level_id: self.level_edit(self.controller.move_level, lid, floor_z=event.value) if event.value is not None else None).classes("w-24").props("dense outlined").mark(f"level-floor-{level_id}")
-                ui.number(t("dxf.side.ceiling"), value=None if level.get("ceiling_z") is None else round(float(level["ceiling_z"]), 3), format="%.3f",
-                          on_change=lambda event, lid=level_id: self.level_edit(self.controller.move_level, lid, ceiling_z=event.value) if event.value is not None else None).classes("w-24").props("dense outlined").mark(f"level-ceiling-{level_id}")
-                ui.button(icon="delete", on_click=lambda lid=level_id: self.level_edit(self.controller.delete_level, lid)).props("flat dense round color=negative").mark(f"level-delete-{level_id}")
+                ui.checkbox(
+                    value=bool(level.get("checked", True)),
+                    on_change=lambda event, lid=level_id: self.level_edit(
+                        self.controller.set_level_checked, lid, bool(event.value)
+                    ),
+                ).mark(f"level-check-{level_id}")
+                name_input = (
+                    ui.input(value=str(level["name"]))
+                    .classes("w-16")
+                    .props("dense outlined")
+                    .mark(f"level-name-{level_id}")
+                )
+                name_input.on(
+                    "blur",
+                    lambda _event, lid=level_id, field=name_input: self.rename(
+                        lid, field.value
+                    ),
+                )
+                name_input.on(
+                    "keydown.enter",
+                    lambda _event, lid=level_id, field=name_input: self.rename(
+                        lid, field.value
+                    ),
+                )
+                ui.number(
+                    t("dxf.side.floor"),
+                    value=round(float(level["floor_z"]), 3),
+                    format="%.3f",
+                    on_change=lambda event, lid=level_id: self.level_edit(
+                        self.controller.move_level, lid, floor_z=event.value
+                    )
+                    if event.value is not None
+                    else None,
+                ).classes("w-24").props("dense outlined").mark(
+                    f"level-floor-{level_id}"
+                )
+                ui.number(
+                    t("dxf.side.ceiling"),
+                    value=None
+                    if level.get("ceiling_z") is None
+                    else round(float(level["ceiling_z"]), 3),
+                    format="%.3f",
+                    on_change=lambda event, lid=level_id: self.level_edit(
+                        self.controller.move_level, lid, ceiling_z=event.value
+                    )
+                    if event.value is not None
+                    else None,
+                ).classes("w-24").props("dense outlined").mark(
+                    f"level-ceiling-{level_id}"
+                )
+                ui.button(
+                    icon="delete",
+                    on_click=lambda lid=level_id: self.level_edit(
+                        self.controller.delete_level, lid
+                    ),
+                ).props("flat dense round color=negative").mark(
+                    f"level-delete-{level_id}"
+                )
 
     def level_edit(self, action: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         try:
@@ -1123,7 +2092,14 @@ class DxfPage:
 
     def rename(self, level_id: str, name: str | None) -> None:
         cleaned = (name or "").strip()
-        current = next((lvl for lvl in self.controller.available_levels() if lvl["id"] == level_id), None)
+        current = next(
+            (
+                lvl
+                for lvl in self.controller.available_levels()
+                if lvl["id"] == level_id
+            ),
+            None,
+        )
         if current is None or not cleaned or cleaned == current["name"]:
             return
         self.level_edit(self.controller.rename_level, level_id, cleaned)
@@ -1143,7 +2119,11 @@ class DxfPage:
     def on_level_move(self, event: Any) -> None:
         args = event.args or {}
         edge = "floor_z" if args.get("edge") == "floor" else "ceiling_z"
-        self.level_edit(self.controller.move_level, str(args.get("id")), **{edge: float(args.get("z"))})
+        self.level_edit(
+            self.controller.move_level,
+            str(args.get("id")),
+            **{edge: float(args.get("z"))},
+        )
 
     def on_add_level(self, event: Any) -> None:
         z = float((event.args or {}).get("z"))
@@ -1166,29 +2146,56 @@ class DxfPage:
         view = controller.state.view
         axis = str(view.get("side_axis", "x"))
         scale = controller.scale_factor
-        result = await run.io_bound(render_side_view, preview, axis, view.get("slab_center"), view.get("slab_thickness"),
-                                    controller.state.alignment, scale)
+        result = await run.io_bound(
+            render_side_view,
+            preview,
+            axis,
+            view.get("slab_center"),
+            view.get("slab_thickness"),
+            controller.state.alignment,
+            scale,
+        )
         if result is None or self.side_canvas is None:
             return
         png, bounds = result
         self.side_scale = scale
         self.side_rendered = True
-        self.side_canvas.set_image(encode_png_data_url(png), bounds, "Y" if axis == "x" else "X")
+        self.side_canvas.set_image(
+            encode_png_data_url(png), bounds, "Y" if axis == "x" else "X"
+        )
         self.side_canvas.set_levels(controller.available_levels())
 
     # ------------------------------------------------------------------ measure → scale
 
-    def open_measure_dialog(self, args: dict[str, Any], points_scale: float | None) -> None:
+    def open_measure_dialog(
+        self, args: dict[str, Any], points_scale: float | None
+    ) -> None:
         measured = float(args.get("distance", 0.0))
-        self.measurement = {"p1": args.get("p1"), "p2": args.get("p2"), "distance": measured}
+        self.measurement = {
+            "p1": args.get("p1"),
+            "p2": args.get("p2"),
+            "distance": measured,
+        }
         with ui.dialog() as dialog, ui.card():
-            ui.label(t("dxf.measure.measured_distance", distance=f"{measured:.4f}")).classes("text-md")
-            real = ui.number(t("dxf.measure.real_distance"), value=None, min=0.0).props("outlined dense autofocus").mark("real-distance")
+            ui.label(
+                t("dxf.measure.measured_distance", distance=f"{measured:.4f}")
+            ).classes("text-md")
+            real = (
+                ui.number(t("dxf.measure.real_distance"), value=None, min=0.0)
+                .props("outlined dense autofocus")
+                .mark("real-distance")
+            )
 
             def apply() -> None:
                 try:
-                    factor = self.controller.measure_scale(args["p1"], args["p2"], float(real.value or 0.0),
-                                                           points_scale=points_scale if points_scale is not None else self.side_scale)
+                    factor = self.controller.measure_scale(
+                        args["p1"],
+                        args["p2"],
+                        float(real.value or 0.0),
+                        points_scale=points_scale
+                        if points_scale is not None
+                        else self.side_scale,
+                    )
                 except (ValueError, KeyError, TypeError) as error:
                     ui.notify(str(error), type="negative")
                     return
@@ -1197,8 +2204,12 @@ class DxfPage:
                 self.body.refresh()
 
             with ui.row():
-                ui.button(t("dxf.measure.use_for_scale"), on_click=apply).props("unelevated no-caps").mark("apply-measure")
-                ui.button(t("common.close"), on_click=dialog.close).props("flat no-caps")
+                ui.button(t("dxf.measure.use_for_scale"), on_click=apply).props(
+                    "unelevated no-caps"
+                ).mark("apply-measure")
+                ui.button(t("common.close"), on_click=dialog.close).props(
+                    "flat no-caps"
+                )
         dialog.open()
 
     # ------------------------------------------------------------------ review
@@ -1206,32 +2217,77 @@ class DxfPage:
     def build_result_card(self) -> None:
         controller = self.controller
         level = self.compute_level if controller.mode == "indoor" else None
-        result = controller.plan_result(level, "ortho") if (controller.mode != "indoor" or level is not None) else None
+        result = (
+            controller.plan_result(level, "ortho")
+            if (controller.mode != "indoor" or level is not None)
+            else None
+        )
         with ui.card().classes("w-full gap-3"):
             ui.label(t("dxf.result.title")).classes("sam-section-title")
             if result is None:
                 published = controller.outdoor_export_files()
                 if not published:
-                    ui.label(t("dxf.result.placeholder")).classes("sam-muted").mark("result-placeholder")
+                    ui.label(t("dxf.result.placeholder")).classes("sam-muted").mark(
+                        "result-placeholder"
+                    )
                     return
                 with ui.row().classes("items-center gap-2").mark("outdoor-downloads"):
-                    ui.button(t("dxf.result.open_dxf_folder"), icon="folder_open", on_click=self.open_dxf_folder).props("flat no-caps")
-                    dxf_button = ui.button(t("dxf.result.download_dxf"), icon="download", on_click=lambda: self.download_dxf(None)).props("flat no-caps")
+                    ui.button(
+                        t("dxf.result.open_dxf_folder"),
+                        icon="folder_open",
+                        on_click=self.open_dxf_folder,
+                    ).props("flat no-caps")
+                    dxf_button = ui.button(
+                        t("dxf.result.download_dxf"),
+                        icon="download",
+                        on_click=lambda: self.download_dxf(None),
+                    ).props("flat no-caps")
                     dxf_button.set_enabled("dxf" in published)
-                    ifc_button = ui.button(t("ifc.card.download"), icon="download", on_click=lambda: self.download_ifc(None)).props("flat no-caps").mark("download-ifc")
+                    ifc_button = (
+                        ui.button(
+                            t("ifc.card.download"),
+                            icon="download",
+                            on_click=lambda: self.download_ifc(None),
+                        )
+                        .props("flat no-caps")
+                        .mark("download-ifc")
+                    )
                     ifc_button.set_enabled("ifc" in published)
                 return
             self.build_result_canvas(result, level)
             with ui.row().classes("items-center gap-2"):
-                ui.button(t("dxf.result.open_dxf_folder"), icon="folder_open", on_click=self.open_dxf_folder).props("flat no-caps")
-                ui.button(t("dxf.result.download_dxf"), icon="download", on_click=lambda: self.download_dxf(level)).props("flat no-caps")
-                has_ifc = bim_ui_data.find_ifc(controller.project_dir, level_key(level)) is not None
-                ifc_button = ui.button(t("ifc.card.download"), icon="download", on_click=lambda: self.download_ifc(level)).props("flat no-caps").mark("download-ifc")
+                ui.button(
+                    t("dxf.result.open_dxf_folder"),
+                    icon="folder_open",
+                    on_click=self.open_dxf_folder,
+                ).props("flat no-caps")
+                ui.button(
+                    t("dxf.result.download_dxf"),
+                    icon="download",
+                    on_click=lambda: self.download_dxf(level),
+                ).props("flat no-caps")
+                has_ifc = (
+                    bim_ui_data.find_ifc(controller.project_dir, level_key(level))
+                    is not None
+                )
+                ifc_button = (
+                    ui.button(
+                        t("ifc.card.download"),
+                        icon="download",
+                        on_click=lambda: self.download_ifc(level),
+                    )
+                    .props("flat no-caps")
+                    .mark("download-ifc")
+                )
                 ifc_button.set_enabled(has_ifc)
                 if not has_ifc:
                     with ifc_button:
                         ui.tooltip(t("ifc.card.download_missing"))
-                ui.button(t("dxf.view.save_snapshot"), icon="photo_camera", on_click=lambda: self.save_snapshot("ortho", level)).props("flat no-caps")
+                ui.button(
+                    t("dxf.view.save_snapshot"),
+                    icon="photo_camera",
+                    on_click=lambda: self.save_snapshot("ortho", level),
+                ).props("flat no-caps")
 
     def build_result_canvas(self, result: Any, level: str | None) -> None:
         controller = self.controller
@@ -1248,43 +2304,106 @@ class DxfPage:
         self.result_fullscreen = False
         with ui.row().classes("w-full gap-4 no-wrap items-stretch") as result_row:
             self.result_row = result_row
-            with ui.element("div").classes("flex-1 relative sam-result-canvas-box").style("height:1280px;min-width:0"):
-                self.result_canvas = DxfReviewCanvas().classes("w-full h-full").mark("result-canvas")
-                self.result_canvas.show(payload_url(controller, level, "ortho"), image, bounds)
-                self.result_canvas.set_opacity(self._result_image_opacity(background), 1.0)
+            with (
+                ui.element("div")
+                .classes("flex-1 relative sam-result-canvas-box")
+                .style("height:1280px;min-width:0")
+            ):
+                self.result_canvas = (
+                    DxfReviewCanvas().classes("w-full h-full").mark("result-canvas")
+                )
+                self.result_canvas.show(
+                    payload_url(controller, level, "ortho"), image, bounds
+                )
+                self.result_canvas.set_opacity(
+                    self._result_image_opacity(background), 1.0
+                )
                 self.result_canvas.set_hidden_layers(sorted(self.hidden_layers))
-                self.result_canvas.on("measure", lambda event: self.on_review_measure(event.args, result.scale_factor))
-                self.result_fullscreen_button = ui.button(icon="fullscreen", on_click=self.toggle_result_fullscreen).props(
-                    "flat round dense color=white").classes("absolute").style(
-                    "top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)").mark("result-fullscreen")
+                self.result_canvas.on(
+                    "measure",
+                    lambda event: self.on_review_measure(
+                        event.args, result.scale_factor
+                    ),
+                )
+                self.result_fullscreen_button = (
+                    ui.button(icon="fullscreen", on_click=self.toggle_result_fullscreen)
+                    .props("flat round dense color=white")
+                    .classes("absolute")
+                    .style("top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)")
+                    .mark("result-fullscreen")
+                )
                 with self.result_fullscreen_button:
-                    self.result_fullscreen_tooltip = ui.tooltip(t("dxf.result.fullscreen"))
-                ui.keyboard(on_key=self.on_result_key, ignore=["input", "select", "textarea"])
+                    self.result_fullscreen_tooltip = ui.tooltip(
+                        t("dxf.result.fullscreen")
+                    )
+                ui.keyboard(
+                    on_key=self.on_result_key, ignore=["input", "select", "textarea"]
+                )
             with ui.column().classes("w-80 gap-2 sam-result-side"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.button(t("dxf.view.fit"), on_click=lambda: self.result_canvas.fit() if self.result_canvas else None).props("flat no-caps")
-                    ui.toggle({"pan": t("dxf.view.pan"), "measure": t("dxf.view.measure")}, value="pan",
-                              on_change=lambda event: self.result_canvas.set_tool(event.value) if self.result_canvas else None)
-                ui.toggle({"ortho": t("dxf.view.orthophoto"), "none": t("dxf.result.background_none"), "classes": t("dxf.view.class_colours")}, value=background,
-                          on_change=lambda event: self.set_result_background(event.value, level)).mark("result-background")
+                    ui.button(
+                        t("dxf.view.fit"),
+                        on_click=lambda: self.result_canvas.fit()
+                        if self.result_canvas
+                        else None,
+                    ).props("flat no-caps")
+                    ui.toggle(
+                        {"pan": t("dxf.view.pan"), "measure": t("dxf.view.measure")},
+                        value="pan",
+                        on_change=lambda event: self.result_canvas.set_tool(event.value)
+                        if self.result_canvas
+                        else None,
+                    )
+                ui.toggle(
+                    {
+                        "ortho": t("dxf.view.orthophoto"),
+                        "none": t("dxf.result.background_none"),
+                        "classes": t("dxf.view.class_colours"),
+                    },
+                    value=background,
+                    on_change=lambda event: self.set_result_background(
+                        event.value, level
+                    ),
+                ).mark("result-background")
                 ui.label(t("dxf.result.ortho_opacity")).classes("text-sm")
-                self.result_opacity_slider = ui.slider(
-                    min=0, max=100, step=1, value=round(float(view.get("result_image_opacity", 1.0)) * 100),
-                    on_change=lambda event: self.set_result_opacity(event.value)).props("label").mark("result-image-opacity")
+                self.result_opacity_slider = (
+                    ui.slider(
+                        min=0,
+                        max=100,
+                        step=1,
+                        value=round(float(view.get("result_image_opacity", 1.0)) * 100),
+                        on_change=lambda event: self.set_result_opacity(event.value),
+                    )
+                    .props("label")
+                    .mark("result-image-opacity")
+                )
                 self.result_opacity_slider.set_enabled(background != "none")
                 ui.label(t("dxf.view.layers")).classes("text-sm q-mt-sm")
                 for name, status in result.statuses.items():
                     color = ",".join(str(value) for value in _layer_rgb(result, name))
                     with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                        ui.element("div").classes("sam-dxf-swatch").style(f"background:rgb({color})")
-                        ui.checkbox(name, value=name not in self.hidden_layers,
-                                    on_change=lambda event, layer=name: self.toggle_result_layer(layer, bool(event.value))).mark(f"result-layer-{name}")
+                        ui.element("div").classes("sam-dxf-swatch").style(
+                            f"background:rgb({color})"
+                        )
+                        ui.checkbox(
+                            name,
+                            value=name not in self.hidden_layers,
+                            on_change=lambda event,
+                            layer=name: self.toggle_result_layer(
+                                layer, bool(event.value)
+                            ),
+                        ).mark(f"result-layer-{name}")
                         ui.label(str(status.entity_count)).classes("sam-muted text-xs")
 
     def _result_image_opacity(self, background: str) -> float:
         if background == "none":
             return 1.0
-        return max(0.0, min(1.0, float(self.controller.state.view.get("result_image_opacity", 1.0))))
+        return max(
+            0.0,
+            min(
+                1.0, float(self.controller.state.view.get("result_image_opacity", 1.0))
+            ),
+        )
 
     def set_result_background(self, source: str, level: str | None) -> None:
         self.controller.set_view_option("result_background", source)
@@ -1307,7 +2426,9 @@ class DxfPage:
         value = max(0.0, min(1.0, float(percent or 0.0) / 100.0))
         self.controller.set_view_option("result_image_opacity", value)
         if self.result_canvas is not None:
-            background = str(self.controller.state.view.get("result_background", "ortho"))
+            background = str(
+                self.controller.state.view.get("result_background", "ortho")
+            )
             self.result_canvas.set_opacity(self._result_image_opacity(background), 1.0)
 
     def toggle_result_fullscreen(self) -> None:
@@ -1323,8 +2444,12 @@ class DxfPage:
             row.classes(add="sam-result-fullscreen")
         else:
             row.classes(remove="sam-result-fullscreen")
-        self.result_fullscreen_button.props(f"icon={'fullscreen_exit' if active else 'fullscreen'}")
-        self.result_fullscreen_tooltip.set_text(t("dxf.result.exit_fullscreen") if active else t("dxf.result.fullscreen"))
+        self.result_fullscreen_button.props(
+            f"icon={'fullscreen_exit' if active else 'fullscreen'}"
+        )
+        self.result_fullscreen_tooltip.set_text(
+            t("dxf.result.exit_fullscreen") if active else t("dxf.result.fullscreen")
+        )
 
     def on_result_key(self, event: Any) -> None:
         if self.result_fullscreen and event.action.keydown and event.key.escape:
@@ -1346,24 +2471,34 @@ class DxfPage:
         try:
             os.startfile(str(folder))
         except OSError as error:
-            ui.notify(t("dxf.result.open_dxf_folder_failed", error=error), type="negative")
+            ui.notify(
+                t("dxf.result.open_dxf_folder_failed", error=error), type="negative"
+            )
 
     def download_dxf(self, level: str | None) -> None:
         target_name = self.controller.level_label(level)
         export_dir = self.controller.project_dir / "products" / "dxf" / "export"
-        matches = sorted(export_dir.glob(f"*{target_name}*clean.dxf")) if export_dir.is_dir() else []
+        matches = (
+            sorted(export_dir.glob(f"*{target_name}*clean.dxf"))
+            if export_dir.is_dir()
+            else []
+        )
         if not matches:
             ui.notify(t("dxf.result.no_clean_dxf"), type="warning")
             return
         target = matches[-1]
-        ui.download(target.read_bytes(), filename=target.name, media_type="application/dxf")
+        ui.download(
+            target.read_bytes(), filename=target.name, media_type="application/dxf"
+        )
 
     def download_ifc(self, level: str | None) -> None:
         target = bim_ui_data.find_ifc(self.controller.project_dir, level_key(level))
         if target is None:
             ui.notify(t("ifc.card.no_file"), type="warning")
             return
-        ui.download(target.read_bytes(), filename=target.name, media_type="application/x-step")
+        ui.download(
+            target.read_bytes(), filename=target.name, media_type="application/x-step"
+        )
 
     # ------------------------------------------------------------------ IFC viewer
 
@@ -1386,17 +2521,30 @@ class DxfPage:
             svg = self.controller.dxf_preview_svg_path()
             if target is None or svg is None:
                 with self.dxfp_body:
-                    ui.label(t("dxf.dxf_preview.empty")).classes("sam-muted").mark("dxf-preview-empty")
+                    ui.label(t("dxf.dxf_preview.empty")).classes("sam-muted").mark(
+                        "dxf-preview-empty"
+                    )
                 return
             dxf = self.controller.outdoor_export_files()["dxf"]
-            if dxf_preview.svg_is_fresh(dxf, svg) and dxf_preview.load_svg_meta(svg) is not None:
+            if (
+                dxf_preview.svg_is_fresh(dxf, svg)
+                and dxf_preview.load_svg_meta(svg) is not None
+            ):
                 self.fill_dxf_preview_svg(svg)
             else:
                 with self.dxfp_body:
-                    with ui.row().classes("items-center gap-2").mark("dxf-preview-spinner"):
+                    with (
+                        ui.row()
+                        .classes("items-center gap-2")
+                        .mark("dxf-preview-spinner")
+                    ):
                         ui.spinner(size="md")
-                        ui.label(t("dxf.dxf_preview.rendering_svg")).classes("sam-muted")
-                ui.timer(0.2, lambda: self.render_dxf_preview(dxf, target, svg), once=True)
+                        ui.label(t("dxf.dxf_preview.rendering_svg")).classes(
+                            "sam-muted"
+                        )
+                ui.timer(
+                    0.2, lambda: self.render_dxf_preview(dxf, target, svg), once=True
+                )
 
     def reload_dxf_preview(self) -> None:
         """After an assistant update: show the newly published DXF in the preview card without rebuilding the page.
@@ -1413,7 +2561,10 @@ class DxfPage:
         dxf = self.controller.outdoor_export_files().get("dxf")
         if target is None or svg is None or dxf is None:
             return
-        if dxf_preview.svg_is_fresh(dxf, svg) and dxf_preview.load_svg_meta(svg) is not None:
+        if (
+            dxf_preview.svg_is_fresh(dxf, svg)
+            and dxf_preview.load_svg_meta(svg) is not None
+        ):
             try:
                 version = svg.stat().st_mtime_ns
             except OSError:
@@ -1426,7 +2577,9 @@ class DxfPage:
         with card:
             ui.timer(0.05, lambda: self.render_dxf_preview(dxf, target, svg), once=True)
 
-    async def render_dxf_preview(self, dxf: Path, target: Path, svg: Path | None = None) -> None:
+    async def render_dxf_preview(
+        self, dxf: Path, target: Path, svg: Path | None = None
+    ) -> None:
         """Build the SVG (raster as fallback) in a worker thread so the UI stays responsive, then show the viewer."""
         if target in _PREVIEW_RENDERING:
             return
@@ -1438,7 +2591,9 @@ class DxfPage:
                     await run.io_bound(dxf_preview.render_dxf_svg, dxf, svg)
                     vector = True
                 except Exception:  # fall back to the raster preview
-                    logging.getLogger(__name__).exception("SVG preview failed, using the raster preview")
+                    logging.getLogger(__name__).exception(
+                        "SVG preview failed, using the raster preview"
+                    )
             if not vector:
                 await run.io_bound(dxf_preview.render_dxf_preview, dxf, target)
         except Exception as error:  # a broken DXF must not break the page
@@ -1466,8 +2621,12 @@ class DxfPage:
         self.dxfp_checks = {}
         self.dxfp_version = version
         self.dxfp_url = f"{PREVIEW_ROUTE}/{dxf_preview.SVG_NAME}?v={version}"
-        self.build_dxfp_viewer(layers, meta.get("background", dxf_preview.DEFAULT_BACKGROUND), vector=True,
-                               origin=dxf_preview.svg_origin(meta))
+        self.build_dxfp_viewer(
+            layers,
+            meta.get("background", dxf_preview.DEFAULT_BACKGROUND),
+            vector=True,
+            origin=dxf_preview.svg_origin(meta),
+        )
         ui.run_javascript(f"samDxfpLoad('{self.dxfp_view_id}', '{self.dxfp_url}')")
         if self.dxfp_view is not None:
             self.dxfp_view.push()  # the browser redraws the assistant overlay once the SVG is loaded
@@ -1482,10 +2641,22 @@ class DxfPage:
         self.dxfp_checks = {}
         self.dxfp_url = None
         self.dxfp_version = None
-        self.build_dxfp_viewer(layers, meta.get("background", dxf_preview.DEFAULT_BACKGROUND), vector=False, version=version)
+        self.build_dxfp_viewer(
+            layers,
+            meta.get("background", dxf_preview.DEFAULT_BACKGROUND),
+            vector=False,
+            version=version,
+        )
 
-    def build_dxfp_viewer(self, layers: list[dict[str, Any]], background: str, *, vector: bool, version: int = 0,
-                          origin: tuple[float, float] | None = None) -> None:
+    def build_dxfp_viewer(
+        self,
+        layers: list[dict[str, Any]],
+        background: str,
+        *,
+        vector: bool,
+        version: int = 0,
+        origin: tuple[float, float] | None = None,
+    ) -> None:
         """The preview viewport with its legend.  With the assistant on (outdoor) the vector viewport also forwards clicks
         (``data-sam-pick``, ``data-sam-origin`` = SVG origin in LV95, DOM event ``sampick``); otherwise it is unchanged."""
         self.dxfp_fullscreen = False
@@ -1493,47 +2664,100 @@ class DxfPage:
         with self.dxfp_body:
             with ui.row().classes("w-full gap-4 no-wrap items-stretch") as row:
                 self.dxfp_row = row
-                with ui.element("div").classes("flex-1 relative sam-result-canvas-box").style("height:1040px;min-width:0"):
-                    viewport = ui.element("div").classes("sam-dxfp w-full h-full").props(f"id={view_id}").style(
-                        f"background:{background}").mark("dxf-preview-view")
+                with (
+                    ui.element("div")
+                    .classes("flex-1 relative sam-result-canvas-box")
+                    .style("height:1040px;min-width:0")
+                ):
+                    viewport = (
+                        ui.element("div")
+                        .classes("sam-dxfp w-full h-full")
+                        .props(f"id={view_id}")
+                        .style(f"background:{background}")
+                        .mark("dxf-preview-view")
+                    )
                     if vector:
                         viewport.classes("sam-dxfp-svg")
                         if self.dxfp_view is not None and origin is not None:
                             viewport.props["data-sam-pick"] = "1"
-                            viewport.props["data-sam-origin"] = json.dumps([origin[0], origin[1]])
+                            viewport.props["data-sam-origin"] = json.dumps(
+                                [origin[0], origin[1]]
+                            )
                             viewport.props["tabindex"] = "-1"
-                            viewport.on("sampick", lambda event, base=origin: self.on_dxfp_pick(event.args, base), args=["detail"])
+                            viewport.on(
+                                "sampick",
+                                lambda event, base=origin: self.on_dxfp_pick(
+                                    event.args, base
+                                ),
+                                args=["detail"],
+                            )
                     with viewport:
                         if vector:
-                            ui.element("div").classes("sam-dxfp-svgbox").mark("dxf-preview-svg")
+                            ui.element("div").classes("sam-dxfp-svgbox").mark(
+                                "dxf-preview-svg"
+                            )
                         else:
                             with ui.element("div").classes("sam-dxfp-stage"):
                                 for item in layers:
-                                    image = ui.element("img").props(f'src="{PREVIEW_ROUTE}/{item["file"]}?v={version}" draggable=false')
+                                    image = ui.element("img").props(
+                                        f'src="{PREVIEW_ROUTE}/{item["file"]}?v={version}" draggable=false'
+                                    )
                                     self.dxfp_images[item["name"]] = image
-                    self.dxfp_fullscreen_button = ui.button(icon="fullscreen", on_click=self.toggle_dxfp_fullscreen).props(
-                        "flat round dense color=white").classes("absolute").style(
-                        "top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)").mark("dxf-preview-fullscreen")
+                    self.dxfp_fullscreen_button = (
+                        ui.button(
+                            icon="fullscreen", on_click=self.toggle_dxfp_fullscreen
+                        )
+                        .props("flat round dense color=white")
+                        .classes("absolute")
+                        .style(
+                            "top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)"
+                        )
+                        .mark("dxf-preview-fullscreen")
+                    )
                     with self.dxfp_fullscreen_button:
-                        self.dxfp_fullscreen_tooltip = ui.tooltip(t("dxf.result.fullscreen"))
-                    ui.keyboard(on_key=self.on_dxfp_key, ignore=["input", "select", "textarea"])
+                        self.dxfp_fullscreen_tooltip = ui.tooltip(
+                            t("dxf.result.fullscreen")
+                        )
+                    ui.keyboard(
+                        on_key=self.on_dxfp_key, ignore=["input", "select", "textarea"]
+                    )
                 with ui.column().classes("w-80 gap-2 sam-result-side"):
                     with ui.row().classes("items-center gap-2"):
-                        ui.button(t("dxf.dxf_preview.fit"), on_click=lambda: ui.run_javascript(f"samDxfpFit('{view_id}')")).props("flat no-caps").mark("dxf-preview-fit")
-                        ui.button(t("dxf.dxf_preview.all"), on_click=lambda: self.set_all_dxfp_layers(True)).props("flat no-caps").mark("dxf-preview-all")
-                        ui.button(t("dxf.dxf_preview.none"), on_click=lambda: self.set_all_dxfp_layers(False)).props("flat no-caps").mark("dxf-preview-none")
+                        ui.button(
+                            t("dxf.dxf_preview.fit"),
+                            on_click=lambda: ui.run_javascript(
+                                f"samDxfpFit('{view_id}')"
+                            ),
+                        ).props("flat no-caps").mark("dxf-preview-fit")
+                        ui.button(
+                            t("dxf.dxf_preview.all"),
+                            on_click=lambda: self.set_all_dxfp_layers(True),
+                        ).props("flat no-caps").mark("dxf-preview-all")
+                        ui.button(
+                            t("dxf.dxf_preview.none"),
+                            on_click=lambda: self.set_all_dxfp_layers(False),
+                        ).props("flat no-caps").mark("dxf-preview-none")
                     ui.label(t("dxf.dxf_preview.hint")).classes("sam-muted text-xs")
                     ui.label(t("dxf.dxf_preview.layers")).classes("text-sm")
                     for item in layers:
                         name = item["name"]
                         with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                            ui.element("div").classes("sam-dxf-swatch").style(f"background:{item['color']}")
+                            ui.element("div").classes("sam-dxf-swatch").style(
+                                f"background:{item['color']}"
+                            )
                             self.dxfp_checks[name] = ui.checkbox(
-                                name, value=True, on_change=lambda event, layer=name: self.toggle_dxfp_layer(layer, bool(event.value)),
+                                name,
+                                value=True,
+                                on_change=lambda event,
+                                layer=name: self.toggle_dxfp_layer(
+                                    layer, bool(event.value)
+                                ),
                             ).mark(f"dxf-preview-layer-{name}")
                             ui.label(str(item["count"])).classes("sam-muted text-xs")
 
-    def on_dxfp_pick(self, args: Any, origin: tuple[float, float] | None = None) -> None:
+    def on_dxfp_pick(
+        self, args: Any, origin: tuple[float, float] | None = None
+    ) -> None:
         """A click in the DXF preview (assistant on): LV95 E/N (from the browser, or from the SVG coordinates) -> panel."""
         detail = args.get("detail", args) if isinstance(args, dict) else {}
         if not isinstance(detail, dict) or self.assistant is None:
@@ -1542,7 +2766,9 @@ class DxfPage:
             if detail.get("e") is not None and detail.get("n") is not None:
                 e, n = float(detail["e"]), float(detail["n"])
             elif origin is not None:
-                e, n = dxf_preview.svg_to_dxf(origin, float(detail["sx"]), float(detail["sy"]))
+                e, n = dxf_preview.svg_to_dxf(
+                    origin, float(detail["sx"]), float(detail["sy"])
+                )
             else:
                 return
         except (KeyError, TypeError, ValueError):
@@ -1552,7 +2778,9 @@ class DxfPage:
 
     def toggle_dxfp_layer(self, layer: str, visible: bool) -> None:
         if self.dxfp_vector:
-            ui.run_javascript(f"samDxfpLayer('{self.dxfp_view_id}', {json.dumps(layer)}, {'true' if visible else 'false'})")
+            ui.run_javascript(
+                f"samDxfpLayer('{self.dxfp_view_id}', {json.dumps(layer)}, {'true' if visible else 'false'})"
+            )
             return
         image = self.dxfp_images.get(layer)
         if image is not None:
@@ -1571,89 +2799,269 @@ class DxfPage:
             row.classes(add="sam-result-fullscreen")
         else:
             row.classes(remove="sam-result-fullscreen")
-        self.dxfp_fullscreen_button.props(f"icon={'fullscreen_exit' if self.dxfp_fullscreen else 'fullscreen'}")
-        self.dxfp_fullscreen_tooltip.set_text(t("dxf.result.exit_fullscreen") if self.dxfp_fullscreen else t("dxf.result.fullscreen"))
+        self.dxfp_fullscreen_button.props(
+            f"icon={'fullscreen_exit' if self.dxfp_fullscreen else 'fullscreen'}"
+        )
+        self.dxfp_fullscreen_tooltip.set_text(
+            t("dxf.result.exit_fullscreen")
+            if self.dxfp_fullscreen
+            else t("dxf.result.fullscreen")
+        )
 
     def on_dxfp_key(self, event: Any) -> None:
         if self.dxfp_fullscreen and event.action.keydown and event.key.escape:
             self.toggle_dxfp_fullscreen()
 
+    @ui.refreshable_method
     def build_ifc_card(self) -> None:
         controller = self.controller
         level = self.compute_level if controller.mode == "indoor" else None
-        with ui.card().classes("w-full gap-3").mark("ifc-card"):
+        own_key = (
+            None if controller.mode == "indoor" and level is None else level_key(level)
+        )
+        choice = getattr(self, "ifc_choice", None)
+        assistant_storey = (
+            str(self.assistant.level_id)
+            if self.assistant is not None and controller.mode == "indoor"
+            else None
+        )
+        with ui.card().classes("w-full gap-3").mark("ifc-card") as card:
             ui.label(t("ifc.card.title")).classes("sam-section-title")
-            if controller.mode == "indoor" and level is None:
+            with ui.column().classes("w-full") as loading:
+                ui.label(t("ifc.viewer.loading"))
+                ui.linear_progress(show_value=False).props("indeterminate")
+            ui.timer(0, lambda: fill_card(), once=True)
+
+        async def fill_card() -> None:
+            try:
+                assets = await run.io_bound(
+                    load_ifc_assets,
+                    controller.project_dir,
+                    own_key,
+                    choice,
+                    assistant_storey,
+                )
+            except Exception as error:
+                LOGGER.exception("Could not prepare the IFC viewer")
+                if not card.is_deleted:
+                    loading.clear()
+                    with loading:
+                        ui.label(t("ifc.viewer.load_failed", error=str(error)))
+                return
+            if assets is None or card.is_deleted:
+                return
+            loading.set_visibility(False)
+            key = assets.key
+            if key is None:
                 ui.label(t("ifc.card.empty")).classes("sam-muted").mark("ifc-empty")
                 return
-            key = level_key(level)
-            glb = bim_ui_data.glb_path(controller.project_dir, key)
-            data = bim_ui_data.props(controller.project_dir, key)
-            if glb is None or not data:
+            if assets.has_building:
+                options = {bim_ui_data.BUILDING_KEY: t("ifc.card.building")}
+                if own_key is not None:
+                    # compute_level is the level id (str); show the storey name
+                    names = (
+                        {
+                            str(item["id"]): str(item.get("name") or item["id"])
+                            for item in controller.available_levels()
+                        }
+                        if level is not None
+                        else {}
+                    )
+                    options[own_key] = (
+                        names.get(str(level), getattr(level, "name", own_key))
+                        if level is not None
+                        else own_key
+                    )
+                ui.select(
+                    options,
+                    value=key,
+                    label=t("ifc.card.source"),
+                    on_change=lambda event: self.set_ifc_choice(event.value),
+                ).classes("w-72").mark("ifc-source")
+            data, config = assets.data, assets.config
+            if not config:
                 ui.label(t("ifc.card.empty")).classes("sam-muted").mark("ifc-empty")
                 return
-            config = bim_ui_data.viewer_config(key, data)
-            by_node, counts, outdoor = config["by_node"], config["counts"], config["outdoor"]
+            by_node, counts, outdoor = (
+                config["by_node"],
+                config["counts"],
+                config["outdoor"],
+            )
             self.ifc_hidden = set(config["hidden"])
             self.ifc_checks: dict[str, ui.checkbox] = {}
-            if bim_ui_data.ifc_status(controller.project_dir, key) == "stale":
+            self.ifc_hidden_storeys: set[str] = set()
+            self.ifc_storey_checks: dict[str, ui.checkbox] = {}
+            if assets.stale:
                 _banner(t("ifc.card.stale"), "warning").mark("ifc-stale")
-            qa = bim_ui_data.qa(controller.project_dir, key)
-            if isinstance(qa.get("ids_failures"), int):
-                ui.label(t("ifc.card.qa_failures", count=qa["ids_failures"])).classes("sam-muted text-sm").mark("ifc-qa")
+            if isinstance(assets.failures, int):
+                ui.label(t("ifc.card.qa_failures", count=assets.failures)).classes(
+                    "sam-muted text-sm"
+                ).mark("ifc-qa")
             self.ifc_fullscreen = False
             with ui.row().classes("w-full gap-4 no-wrap items-stretch") as ifc_row:
                 self.ifc_row = ifc_row
-                with ui.element("div").classes("flex-1 relative sam-result-canvas-box").style("height:1040px;min-width:0"):
-                    self.ifc_viewer = IfcViewer().classes("w-full h-full").mark("ifc-viewer")
-                    self.ifc_viewer.show(model_url(key, glb.stat().st_mtime_ns), by_node)
+                with (
+                    ui.element("div")
+                    .classes("flex-1 relative sam-result-canvas-box")
+                    .style("height:1040px;min-width:0")
+                ):
+                    self.ifc_viewer = (
+                        IfcViewer().classes("w-full h-full").mark("ifc-viewer")
+                    )
+                    self.ifc_viewer.show(
+                        assets.url,
+                        by_node,
+                        config["storey_by_node"],
+                    )
                     self.ifc_viewer.set_category_colors(config["colors"])
                     self.ifc_viewer.set_hidden_classes(self.ifc_hidden)
-                    self.ifc_viewer.on("pick", lambda event: self.on_ifc_pick(event.args, key))
-                    self.ifc_viewer.on("ready", lambda event: self.on_ifc_ready(event.args))
-                    if self.assistant is not None:
+                    self.ifc_viewer.on(
+                        "pick", lambda event: self.on_ifc_pick(event.args, key)
+                    )
+                    self.ifc_viewer.on(
+                        "ready", lambda event: self.on_ifc_ready(event.args)
+                    )
+                    if (
+                        self.assistant is not None and key != bim_ui_data.BUILDING_KEY
+                    ):  # the assistant edits one level
                         self.assistant.attach_viewer(self.ifc_viewer, data)
-                    self.ifc_fullscreen_button = ui.button(icon="fullscreen", on_click=self.toggle_ifc_fullscreen).props(
-                        "flat round dense color=white").classes("absolute").style(
-                        "top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)").mark("ifc-fullscreen")
+                    elif self.assistant is not None and controller.mode == "indoor":
+                        # building view: the assistant still edits its storey; the storey's props give the model frame
+                        self.assistant.attach_viewer(
+                            self.ifc_viewer, assets.storey_data or data
+                        )
+                    self.ifc_fullscreen_button = (
+                        ui.button(
+                            icon="fullscreen", on_click=self.toggle_ifc_fullscreen
+                        )
+                        .props("flat round dense color=white")
+                        .classes("absolute")
+                        .style(
+                            "top:8px;left:8px;z-index:10;background:rgba(9,19,29,.65)"
+                        )
+                        .mark("ifc-fullscreen")
+                    )
                     with self.ifc_fullscreen_button:
-                        self.ifc_fullscreen_tooltip = ui.tooltip(t("dxf.result.fullscreen"))
+                        self.ifc_fullscreen_tooltip = ui.tooltip(
+                            t("dxf.result.fullscreen")
+                        )
                 with ui.column().classes("w-80 gap-2 sam-result-side"):
                     with ui.row().classes("items-center gap-2"):
-                        ui.button(t("ifc.viewer.fit"), on_click=lambda: self.ifc_viewer.fit() if self.ifc_viewer else None).props("flat no-caps")
-                        ui.button(t("ifc.panel.all"), on_click=lambda: self.set_all_ifc_categories(True)).props("flat no-caps").mark("ifc-all")
-                        ui.button(t("ifc.panel.none"), on_click=lambda: self.set_all_ifc_categories(False)).props("flat no-caps").mark("ifc-none")
+                        ui.button(
+                            t("ifc.viewer.fit"),
+                            on_click=lambda: self.ifc_viewer.fit()
+                            if self.ifc_viewer
+                            else None,
+                        ).props("flat no-caps")
+                        ui.button(
+                            t("ifc.panel.all"),
+                            on_click=lambda: self.set_all_ifc_categories(True),
+                        ).props("flat no-caps").mark("ifc-all")
+                        ui.button(
+                            t("ifc.panel.none"),
+                            on_click=lambda: self.set_all_ifc_categories(False),
+                        ).props("flat no-caps").mark("ifc-none")
                     ui.label(t("ifc.panel.types")).classes("text-sm")
                     for name, count in counts.items():
                         with ui.row().classes("items-center gap-2 no-wrap w-full"):
                             if outdoor:
-                                ui.element("div").classes("sam-dxf-swatch").style(f"background:{config['colors'][name]}")
+                                ui.element("div").classes("sam-dxf-swatch").style(
+                                    f"background:{config['colors'][name]}"
+                                )
                             self.ifc_checks[name] = ui.checkbox(
-                                ifc_category_label(name, outdoor), value=name not in self.ifc_hidden,
-                                on_change=lambda event, category=name: self.toggle_ifc_category(category, bool(event.value)),
+                                ifc_category_label(name, outdoor),
+                                value=name not in self.ifc_hidden,
+                                on_change=lambda event,
+                                category=name: self.toggle_ifc_category(
+                                    category, bool(event.value)
+                                ),
                             ).mark(f"ifc-class-{name}")
                             ui.label(str(count)).classes("sam-muted text-xs")
+                    if (
+                        len(config["storeys"]) > 1
+                    ):  # one storey: nothing to filter, panel hidden
+                        with ui.row().classes("items-center gap-2 q-mt-sm"):
+                            ui.label(t("ifc.panel.storeys")).classes("text-sm")
+                            ui.button(
+                                t("ifc.panel.storeys_all"),
+                                on_click=lambda: self.set_all_ifc_storeys(True),
+                            ).props("flat dense no-caps").mark("ifc-storeys-all")
+                            ui.button(
+                                t("ifc.panel.storeys_none"),
+                                on_click=lambda: self.set_all_ifc_storeys(False),
+                            ).props("flat dense no-caps").mark("ifc-storeys-none")
+                        for storey in reversed(config["storeys"]):  # top storey first
+                            with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                                self.ifc_storey_checks[storey["name"]] = ui.checkbox(
+                                    storey["name"],
+                                    value=True,
+                                    on_change=lambda event,
+                                    name=storey["name"]: self.toggle_ifc_storey(
+                                        name, bool(event.value)
+                                    ),
+                                ).mark(f"ifc-storey-{storey['name']}")
+                                ui.label(str(storey["count"])).classes(
+                                    "sam-muted text-xs"
+                                )
                     ui.label(t("ifc.panel.section")).classes("text-sm q-mt-sm")
-                    self.ifc_section_label = ui.label(t("ifc.panel.section_off")).classes("sam-muted text-xs")
-                    self.ifc_section_slider = ui.slider(
-                        min=0.0, max=3.0, step=0.05, value=1.2, on_change=lambda event: self.set_ifc_section(event.value),
-                    ).props('label label-value="1.20 m"').mark("ifc-section")
-                    self.ifc_section_slider.set_enabled(False)  # greyed out until the section switch is on
+                    self.ifc_section_label = ui.label(
+                        t("ifc.panel.section_off")
+                    ).classes("sam-muted text-xs")
+                    self.ifc_section_slider = (
+                        ui.slider(
+                            min=0.0,
+                            max=3.0,
+                            step=0.05,
+                            value=1.2,
+                            on_change=lambda event: self.set_ifc_section(event.value),
+                        )
+                        .props('label label-value="1.20 m"')
+                        .mark("ifc-section")
+                    )
+                    self.ifc_section_slider.set_enabled(
+                        False
+                    )  # greyed out until the section switch is on
                     self.ifc_section_switch = ui.switch(
-                        t("ifc.panel.section"), value=False,
-                        on_change=lambda event: self.set_ifc_section(self.ifc_section_slider.value),
+                        t("ifc.panel.section"),
+                        value=False,
+                        on_change=lambda event: self.set_ifc_section(
+                            self.ifc_section_slider.value
+                        ),
                     ).mark("ifc-section-on")
-                    with ui.row().classes("w-full items-center justify-between no-wrap q-mt-sm"):
+                    with ui.row().classes(
+                        "w-full items-center justify-between no-wrap q-mt-sm"
+                    ):
                         ui.label(t("ifc.props.title")).classes("text-sm")
-                        ui.switch(t("ifc.props.show_all"), value=False,
-                                  on_change=lambda event: self.set_ifc_show_all(bool(event.value))).props("dense").classes("text-xs").mark("ifc-props-all")
-                    self.ifc_props_box = ui.column().classes("gap-1 w-full").style(
-                        "max-height:600px;overflow-y:auto;padding-right:6px").mark("ifc-props")
+                        ui.switch(
+                            t("ifc.props.show_all"),
+                            value=False,
+                            on_change=lambda event: self.set_ifc_show_all(
+                                bool(event.value)
+                            ),
+                        ).props("dense").classes("text-xs").mark("ifc-props-all")
+                    self.ifc_props_box = (
+                        ui.column()
+                        .classes("gap-1 w-full")
+                        .style("max-height:600px;overflow-y:auto;padding-right:6px")
+                        .mark("ifc-props")
+                    )
                     self.ifc_show_all = False
                     self.ifc_picked: str | None = None
                     self.ifc_key = key
+                    self.ifc_data = data
                     self.show_ifc_properties(None, key)
             ui.keyboard(on_key=self.on_ifc_key, ignore=["input", "select", "textarea"])
+
+    def set_ifc_choice(self, choice: str | None) -> None:
+        """IFC viewer source picked by the user (building or the current level); rebuilds the IFC card only."""
+        if choice == getattr(self, "ifc_choice", None) or choice == getattr(
+            self, "ifc_key", None
+        ):
+            self.ifc_choice = choice
+            return
+        self.ifc_choice = choice
+        self.ifc_viewer = None
+        self.build_ifc_card.refresh()
 
     def toggle_ifc_category(self, category: str, visible: bool) -> None:
         if visible:
@@ -1670,6 +3078,21 @@ class DxfPage:
         if self.ifc_viewer is not None:
             self.ifc_viewer.set_hidden_classes(self.ifc_hidden)
 
+    def toggle_ifc_storey(self, storey: str, visible: bool) -> None:
+        if visible:
+            self.ifc_hidden_storeys.discard(storey)
+        else:
+            self.ifc_hidden_storeys.add(storey)
+        if self.ifc_viewer is not None:
+            self.ifc_viewer.set_hidden_storeys(self.ifc_hidden_storeys)
+
+    def set_all_ifc_storeys(self, visible: bool) -> None:
+        self.ifc_hidden_storeys = set() if visible else set(self.ifc_storey_checks)
+        for box in self.ifc_storey_checks.values():
+            box.value = visible
+        if self.ifc_viewer is not None:
+            self.ifc_viewer.set_hidden_storeys(self.ifc_hidden_storeys)
+
     def set_ifc_section(self, height: float | None) -> None:
         """Horizontal section: the slider height while the section switch is on, otherwise no clipping."""
         self.ifc_section_slider.set_enabled(bool(self.ifc_section_switch.value))
@@ -1681,7 +3104,9 @@ class DxfPage:
         if height is None:
             self.ifc_section_label.set_text(t("ifc.panel.section_off"))
         else:
-            self.ifc_section_label.set_text(t("ifc.panel.section_height", height=f"{height:.2f}"))
+            self.ifc_section_label.set_text(
+                t("ifc.panel.section_height", height=f"{height:.2f}")
+            )
         if self.ifc_viewer is not None:
             self.ifc_viewer.set_clip_height(height)
 
@@ -1718,15 +3143,19 @@ class DxfPage:
             if global_id is None:
                 ui.label(t("ifc.props.none")).classes("sam-muted text-xs")
                 return
-            info = (bim_ui_data.props(self.controller.project_dir, key).get("elements") or {}).get(global_id)
+            info = (self.ifc_data.get("elements") or {}).get(global_id)
             if not isinstance(info, dict):
                 ui.label(t("ifc.props.unknown")).classes("sam-muted text-xs")
                 return
-            self._property_rows([
-                (t("ifc.props.name"), info.get("name")), (t("ifc.props.class"), info.get("ifc_class")),
-                (t("ifc.props.type"), info.get("predefined_type")), (t("ifc.props.storey"), info.get("storey")),
-                (t("ifc.props.id"), global_id),
-            ])
+            self._property_rows(
+                [
+                    (t("ifc.props.name"), element_display_name(info)),
+                    (t("ifc.props.class"), info.get("ifc_class")),
+                    (t("ifc.props.type"), info.get("predefined_type")),
+                    (t("ifc.props.storey"), info.get("storey")),
+                    (t("ifc.props.id"), global_id),
+                ]
+            )
             details = bim_ui_data.opening_details(info)
             if details:
                 self._opening_detail_rows(details)
@@ -1738,18 +3167,33 @@ class DxfPage:
     @staticmethod
     def _opening_detail_rows(details: dict[str, Any]) -> None:
         """Window / door summary: width, height, sill (BRH), head (STH), mullions, glazed."""
-        ui.label(t("ifc.props.opening")).classes("text-xs q-mt-xs").style("font-weight:600")
+        ui.label(t("ifc.props.opening")).classes("text-xs q-mt-xs").style(
+            "font-weight:600"
+        )
         rows: list[tuple[Any, Any]] = []
-        for key, label in (("width", "ifc.props.width"), ("height", "ifc.props.height"),
-                           ("sill", "ifc.props.sill"), ("head", "ifc.props.head")):
+        for key, label in (
+            ("width", "ifc.props.width"),
+            ("height", "ifc.props.height"),
+            ("sill", "ifc.props.sill"),
+            ("head", "ifc.props.head"),
+        ):
             if key in details:
-                rows.append((t(label), t("ifc.props.metres", value=f"{details[key]:.2f}")))
+                rows.append(
+                    (t(label), t("ifc.props.metres", value=f"{details[key]:.2f}"))
+                )
         if "mullions" in details:
             rows.append((t("ifc.props.mullions"), str(details["mullions"])))
         if "glazed" in details:
-            rows.append((t("ifc.props.glazed"), t("ifc.props.yes") if details["glazed"] else t("ifc.props.no")))
+            rows.append(
+                (
+                    t("ifc.props.glazed"),
+                    t("ifc.props.yes") if details["glazed"] else t("ifc.props.no"),
+                )
+            )
         if "hinge" in details:
-            rows.append((t("ifc.props.hinge"), t(f"ifc.props.hinge_{details['hinge']}")))
+            rows.append(
+                (t("ifc.props.hinge"), t(f"ifc.props.hinge_{details['hinge']}"))
+            )
         if "swing" in details:
             rows.append((t("ifc.props.swing"), str(details["swing"])))
         if "leaf_angle" in details:
@@ -1762,8 +3206,12 @@ class DxfPage:
             if value is None or value == "":
                 continue
             with ui.row().classes("w-full no-wrap gap-2 items-baseline"):
-                ui.label(str(label)).classes("sam-muted text-xs").style("flex:0 0 42%;min-width:0;overflow-wrap:anywhere")
-                ui.label(str(value)).classes("text-xs").style("flex:1;min-width:0;overflow-wrap:anywhere")
+                ui.label(str(label)).classes("sam-muted text-xs").style(
+                    "flex:0 0 42%;min-width:0;overflow-wrap:anywhere"
+                )
+                ui.label(str(value)).classes("text-xs").style(
+                    "flex:1;min-width:0;overflow-wrap:anywhere"
+                )
 
     def toggle_ifc_fullscreen(self) -> None:
         self.set_ifc_fullscreen(not self.ifc_fullscreen)
@@ -1777,8 +3225,12 @@ class DxfPage:
             row.classes(add="sam-result-fullscreen")
         else:
             row.classes(remove="sam-result-fullscreen")
-        self.ifc_fullscreen_button.props(f"icon={'fullscreen_exit' if active else 'fullscreen'}")
-        self.ifc_fullscreen_tooltip.set_text(t("dxf.result.exit_fullscreen") if active else t("dxf.result.fullscreen"))
+        self.ifc_fullscreen_button.props(
+            f"icon={'fullscreen_exit' if active else 'fullscreen'}"
+        )
+        self.ifc_fullscreen_tooltip.set_text(
+            t("dxf.result.exit_fullscreen") if active else t("dxf.result.fullscreen")
+        )
 
     def on_ifc_key(self, event: Any) -> None:
         if self.ifc_fullscreen and event.action.keydown and event.key.escape:
@@ -1792,18 +3244,38 @@ class DxfPage:
         controller = self.controller
         with ui.card().classes("w-full"):
             ui.label(t("dxf.review.title")).classes("sam-section-title")
-            ui.label(t("dxf.review.summary", project=controller.project_name, mode=_mode_label(controller.mode),
-                       profile=controller.profile or t("dxf.header.not_set"), scale=controller.scale_status)).classes("sam-muted text-sm")
+            ui.label(
+                t(
+                    "dxf.review.summary",
+                    project=controller.project_name,
+                    mode=_mode_label(controller.mode),
+                    profile=controller.profile or t("dxf.header.not_set"),
+                    scale=controller.scale_status,
+                )
+            ).classes("sam-muted text-sm")
             with ui.row().classes("items-center gap-3"):
                 self.review_level_select()
-                self.job_button(t("dxf.action.generate"), "auto_fix_high", lambda: self.start("generate", self.review_level),
-                                enabled=controller.mode != "indoor" or self.review_level is not None)
+                self.job_button(
+                    t("dxf.action.generate"),
+                    "auto_fix_high",
+                    lambda: self.start("generate", self.review_level),
+                    enabled=controller.mode != "indoor"
+                    or self.review_level is not None,
+                )
             self.review_status()
-            result = controller.plan_result(self.review_level, controller.state.plan_variant) if (controller.mode != "indoor" or self.review_level) else None
+            result = (
+                controller.plan_result(self.review_level, controller.state.plan_variant)
+                if (controller.mode != "indoor" or self.review_level)
+                else None
+            )
             if controller.mode == "indoor" and self.review_level is None:
                 ui.label(t("dxf.review.no_levels")).classes("sam-muted")
             elif result is None:
-                no_cache = t("dxf.review.no_cache_ortho") if controller.state.plan_variant == "ortho" else t("dxf.review.no_cache_pointcloud")
+                no_cache = (
+                    t("dxf.review.no_cache_ortho")
+                    if controller.state.plan_variant == "ortho"
+                    else t("dxf.review.no_cache_pointcloud")
+                )
                 ui.label(no_cache).classes("sam-muted").mark("no-cache")
             else:
                 self.build_review_canvas(result)
@@ -1813,9 +3285,16 @@ class DxfPage:
     def review_level_select(self) -> None:
         controller = self.controller
         if controller.mode == "indoor":
-            options = {str(level["id"]): t("dxf.review.level_option", name=level["name"]) for level in controller.checked_levels()}
-            ui.select(options, label=t("dxf.review.level_label"), value=self.review_level if self.review_level in options else None,
-                      on_change=lambda event: self.switch_level(event.value)).classes("w-48").props("outlined dense").mark("review-level")
+            options = {
+                str(level["id"]): t("dxf.review.level_option", name=level["name"])
+                for level in controller.checked_levels()
+            }
+            ui.select(
+                options,
+                label=t("dxf.review.level_label"),
+                value=self.review_level if self.review_level in options else None,
+                on_change=lambda event: self.switch_level(event.value),
+            ).classes("w-48").props("outlined dense").mark("review-level")
         else:
             ui.label(t("dxf.review.site_plan")).classes("text-sm")
 
@@ -1837,66 +3316,132 @@ class DxfPage:
             source = "classes"
         ortho = controller.ortho_result(level)
         compare = bool(view.get("compare_plans", False))
-        use_ortho = (controller.background_source == "ortho" or compare) and ortho is not None
-        image = ortho_preview_url(controller, level) if use_ortho else background_url(controller, level, source)
+        use_ortho = (
+            controller.background_source == "ortho" or compare
+        ) and ortho is not None
+        image = (
+            ortho_preview_url(controller, level)
+            if use_ortho
+            else background_url(controller, level, source)
+        )
         bounds = ortho.grid.bounds if use_ortho else result.background.bounds
         variant = controller.state.plan_variant
         primary_variant = "pointcloud" if compare else variant
         compare_variant = "ortho" if compare else None
         primary_result = controller.plan_result(level, primary_variant)
-        compare_result = controller.plan_result(level, compare_variant) if compare_variant else None
+        compare_result = (
+            controller.plan_result(level, compare_variant) if compare_variant else None
+        )
         if primary_result is None:
             return
         with ui.row().classes("w-full gap-4 no-wrap items-stretch"):
             with ui.element("div").classes("flex-1").style("height:1280px"):
-                self.review_canvas = DxfReviewCanvas().classes("w-full h-full").mark("review-canvas")
+                self.review_canvas = (
+                    DxfReviewCanvas().classes("w-full h-full").mark("review-canvas")
+                )
                 self.review_canvas.show(
                     payload_url(controller, level, primary_variant),
                     image,
                     bounds,
-                    payload_url(controller, level, compare_variant) if compare_result is not None and compare_variant else None,
+                    payload_url(controller, level, compare_variant)
+                    if compare_result is not None and compare_variant
+                    else None,
                 )
-                primary_opacity = float(view.get("pointcloud_opacity", 1.0)) if compare else float(view.get("dxf_opacity", 1.0))
-                self.review_canvas.set_opacity(float(view.get("image_opacity", 1.0)), primary_opacity)
-                self.review_canvas.set_compare_opacity(float(view.get("clean_opacity", 1.0)))
+                primary_opacity = (
+                    float(view.get("pointcloud_opacity", 1.0))
+                    if compare
+                    else float(view.get("dxf_opacity", 1.0))
+                )
+                self.review_canvas.set_opacity(
+                    float(view.get("image_opacity", 1.0)), primary_opacity
+                )
+                self.review_canvas.set_compare_opacity(
+                    float(view.get("clean_opacity", 1.0))
+                )
                 self.review_canvas.set_hidden_layers(sorted(self.hidden_layers))
-                self.review_canvas.on("measure", lambda event: self.on_review_measure(event.args, result.scale_factor))
+                self.review_canvas.on(
+                    "measure",
+                    lambda event: self.on_review_measure(
+                        event.args, result.scale_factor
+                    ),
+                )
             with ui.column().classes("w-80 gap-2"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.toggle({"pan": t("dxf.view.pan"), "measure": t("dxf.view.measure")}, value="pan",
-                              on_change=lambda event: self.review_canvas.set_tool(event.value) if self.review_canvas else None).mark("review-tool")
-                    ui.button(t("dxf.view.fit"), on_click=lambda: self.review_canvas.fit() if self.review_canvas else None).props("flat no-caps")
-                ui.toggle({"rgb": "RGB", "classes": t("dxf.view.class_colours")}, value=source,
-                          on_change=lambda event: self.set_image_source(event.value)).mark("image-source").set_enabled(has_rgb)
+                    ui.toggle(
+                        {"pan": t("dxf.view.pan"), "measure": t("dxf.view.measure")},
+                        value="pan",
+                        on_change=lambda event: self.review_canvas.set_tool(event.value)
+                        if self.review_canvas
+                        else None,
+                    ).mark("review-tool")
+                    ui.button(
+                        t("dxf.view.fit"),
+                        on_click=lambda: self.review_canvas.fit()
+                        if self.review_canvas
+                        else None,
+                    ).props("flat no-caps")
+                ui.toggle(
+                    {"rgb": "RGB", "classes": t("dxf.view.class_colours")},
+                    value=source,
+                    on_change=lambda event: self.set_image_source(event.value),
+                ).mark("image-source").set_enabled(has_rgb)
                 ui.label(t("dxf.review.image_opacity")).classes("text-sm")
-                ui.slider(min=0, max=100, step=1, value=round(float(view.get("image_opacity", 1.0)) * 100),
-                          on_change=lambda event: self.set_opacity("image_opacity", event.value)).props("label").mark("image-opacity")
+                ui.slider(
+                    min=0,
+                    max=100,
+                    step=1,
+                    value=round(float(view.get("image_opacity", 1.0)) * 100),
+                    on_change=lambda event: self.set_opacity(
+                        "image_opacity", event.value
+                    ),
+                ).props("label").mark("image-opacity")
                 ui.label(t("dxf.review.dxf_opacity")).classes("text-sm")
-                ui.slider(min=0, max=100, step=1, value=round(float(view.get("dxf_opacity", 1.0)) * 100),
-                          on_change=lambda event: self.set_opacity("dxf_opacity", event.value)).props("label").mark("dxf-opacity")
+                ui.slider(
+                    min=0,
+                    max=100,
+                    step=1,
+                    value=round(float(view.get("dxf_opacity", 1.0)) * 100),
+                    on_change=lambda event: self.set_opacity(
+                        "dxf_opacity", event.value
+                    ),
+                ).props("label").mark("dxf-opacity")
                 self.measure_label = ui.label("").classes("text-sm")
                 ui.label(t("dxf.view.layers")).classes("text-sm q-mt-sm")
                 for name, status in result.statuses.items():
                     color = ",".join(str(value) for value in _layer_rgb(result, name))
                     with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                        ui.element("div").classes("sam-dxf-swatch").style(f"background:rgb({color})")
-                        ui.checkbox(name, value=name not in self.hidden_layers,
-                                    on_change=lambda event, layer=name: self.toggle_layer(layer, bool(event.value))).mark(f"layer-{name}")
+                        ui.element("div").classes("sam-dxf-swatch").style(
+                            f"background:rgb({color})"
+                        )
+                        ui.checkbox(
+                            name,
+                            value=name not in self.hidden_layers,
+                            on_change=lambda event, layer=name: self.toggle_layer(
+                                layer, bool(event.value)
+                            ),
+                        ).mark(f"layer-{name}")
                         ui.label(str(status.entity_count)).classes("sam-muted text-xs")
                     if status.state != "ok" and status.reason:
-                        ui.label(f"{translate_or(f'dxf.layer_state.{status.state}', status.state)}: {status.reason}").classes("sam-muted text-xs q-ml-lg")
+                        ui.label(
+                            f"{translate_or(f'dxf.layer_state.{status.state}', status.state)}: {status.reason}"
+                        ).classes("sam-muted text-xs q-ml-lg")
 
     def set_image_source(self, source: str) -> None:
         self.controller.set_view_option("image_source", source)
         if self.review_canvas is not None:
-            self.review_canvas.set_image(background_url(self.controller, self.review_level, source))
+            self.review_canvas.set_image(
+                background_url(self.controller, self.review_level, source)
+            )
 
     def set_opacity(self, key: str, percent: float | None) -> None:
         value = max(0.0, min(1.0, float(percent or 0.0) / 100.0))
         self.controller.set_view_option(key, value)
         view = self.controller.state.view
         if self.review_canvas is not None:
-            self.review_canvas.set_opacity(float(view.get("image_opacity", 1.0)), float(view.get("dxf_opacity", 1.0)))
+            self.review_canvas.set_opacity(
+                float(view.get("image_opacity", 1.0)),
+                float(view.get("dxf_opacity", 1.0)),
+            )
 
     def set_compare_opacity(self, key: str, percent: float | None, clean: bool) -> None:
         """Persist one compare-overlay opacity and update only that canvas layer."""
@@ -1906,7 +3451,9 @@ class DxfPage:
             if clean:
                 self.review_canvas.set_compare_opacity(value)
             else:
-                self.review_canvas.set_opacity(float(self.controller.state.view.get("image_opacity", 1.0)), value)
+                self.review_canvas.set_opacity(
+                    float(self.controller.state.view.get("image_opacity", 1.0)), value
+                )
 
     def toggle_layer(self, layer: str, visible: bool) -> None:
         if visible:
@@ -1919,7 +3466,9 @@ class DxfPage:
     def on_review_measure(self, args: dict[str, Any], points_scale: float) -> None:
         distance = float((args or {}).get("distance", 0.0))
         if self.measure_label is not None and not self.measure_label.is_deleted:
-            self.measure_label.set_text(t("dxf.review.measured", distance=f"{distance:.3f}"))
+            self.measure_label.set_text(
+                t("dxf.review.measured", distance=f"{distance:.3f}")
+            )
         self.open_measure_dialog(args or {}, points_scale)
 
     @ui.refreshable_method
@@ -1936,62 +3485,169 @@ class DxfPage:
         selected_variant = controller.state.plan_variant
         colours = {"missing": "grey", "ok": "positive", "stale": "warning"}
         with ui.row().classes("items-center gap-3"):
-            ui.toggle({"local": t("dxf.review.coords_local"), "original": t("dxf.review.coords_original")},
-                      value=str(controller.state.view.get("coordinates", "local")),
-                      on_change=lambda event: controller.set_view_option("coordinates", event.value)).mark("coordinates")
+            ui.toggle(
+                {
+                    "local": t("dxf.review.coords_local"),
+                    "original": t("dxf.review.coords_original"),
+                },
+                value=str(controller.state.view.get("coordinates", "local")),
+                on_change=lambda event: controller.set_view_option(
+                    "coordinates", event.value
+                ),
+            ).mark("coordinates")
             ui.select(
-                {"pointcloud": t("dxf.review.variant_pointcloud"), "ortho": t("dxf.review.variant_ortho")},
+                {
+                    "pointcloud": t("dxf.review.variant_pointcloud"),
+                    "ortho": t("dxf.review.variant_ortho"),
+                },
                 label=t("dxf.review.plan_variant"),
                 value=selected_variant,
                 on_change=lambda event: self.set_plan_variant(event.value),
             ).classes("w-56").props("outlined dense").mark("plan-variant")
-            ui.switch(t("dxf.review.compare_plans"), value=bool(controller.state.view.get("compare_plans", False)),
-                      on_change=lambda event: self.set_compare_mode(bool(event.value))).mark("compare-plans")
+            ui.switch(
+                t("dxf.review.compare_plans"),
+                value=bool(controller.state.view.get("compare_plans", False)),
+                on_change=lambda event: self.set_compare_mode(bool(event.value)),
+            ).mark("compare-plans")
         with ui.row().classes("items-center gap-3 w-full no-wrap"):
-            self.job_button(t("dxf.review.build_ortho"), "satellite_alt", lambda: self.start("ortho", level),
-                            enabled=controller.mode != "indoor" or level is not None).mark("ortho-build")
-            ui.chip(t("dxf.review.chip_ortho", status=_cache_status_label(ortho_status)), color=colours[ortho_status], text_color="white").mark("ortho-status")
-            source_options = {"pointcloud": t("dxf.review.source_pointcloud"), "sam3": "SAM3", "combined": t("dxf.review.source_combined")}
+            self.job_button(
+                t("dxf.review.build_ortho"),
+                "satellite_alt",
+                lambda: self.start("ortho", level),
+                enabled=controller.mode != "indoor" or level is not None,
+            ).mark("ortho-build")
+            ui.chip(
+                t("dxf.review.chip_ortho", status=_cache_status_label(ortho_status)),
+                color=colours[ortho_status],
+                text_color="white",
+            ).mark("ortho-status")
+            source_options = {
+                "pointcloud": t("dxf.review.source_pointcloud"),
+                "sam3": "SAM3",
+                "combined": t("dxf.review.source_combined"),
+            }
             if controller.mode != "indoor":
                 source_options["flurseg"] = "FlurSeg"
-            ui.select(source_options, label=t("dxf.review.segmentation_model"), value=controller.state.segment_source,
-                      on_change=lambda event: self.set_segment_source(event.value)).classes("w-52").props("outlined dense").mark("segment-source")
-            self.job_button(t("dxf.review.segment"), "category", lambda: self.start("segment", level),
-                            enabled=ortho_status == "ok").mark("segment-build")
-            ui.chip(t("dxf.review.chip_segment", status=_cache_status_label(segment_status)), color=colours[segment_status], text_color="white").mark("segment-status")
-            self.job_button(t("dxf.review.generate_clean"), "architecture", lambda: self.start("clean_plan", level),
-                            enabled=segment_status == "ok").mark("clean-plan-build")
-            ui.chip(t("dxf.review.chip_clean", status=_cache_status_label(clean_status)), color=colours[clean_status], text_color="white").mark("clean-plan-status")
-            self.job_button(t("dxf.action.export"), "download", lambda: self.start("export", level),
-                            enabled=controller.export_enabled(level, selected_variant)).mark("export")
+            ui.select(
+                source_options,
+                label=t("dxf.review.segmentation_model"),
+                value=controller.state.segment_source,
+                on_change=lambda event: self.set_segment_source(event.value),
+            ).classes("w-52").props("outlined dense").mark("segment-source")
+            self.job_button(
+                t("dxf.review.segment"),
+                "category",
+                lambda: self.start("segment", level),
+                enabled=ortho_status == "ok",
+            ).mark("segment-build")
+            ui.chip(
+                t(
+                    "dxf.review.chip_segment",
+                    status=_cache_status_label(segment_status),
+                ),
+                color=colours[segment_status],
+                text_color="white",
+            ).mark("segment-status")
+            self.job_button(
+                t("dxf.review.generate_clean"),
+                "architecture",
+                lambda: self.start("clean_plan", level),
+                enabled=segment_status == "ok",
+            ).mark("clean-plan-build")
+            ui.chip(
+                t("dxf.review.chip_clean", status=_cache_status_label(clean_status)),
+                color=colours[clean_status],
+                text_color="white",
+            ).mark("clean-plan-status")
+            self.job_button(
+                t("dxf.action.export"),
+                "download",
+                lambda: self.start("export", level),
+                enabled=controller.export_enabled(level, selected_variant),
+            ).mark("export")
             export_status = controller.plan_status(level, selected_variant)
-            ui.chip(t("dxf.review.chip_export", status=_cache_status_label(export_status)), color=colours[export_status], text_color="white").mark("export-status")
+            ui.chip(
+                t("dxf.review.chip_export", status=_cache_status_label(export_status)),
+                color=colours[export_status],
+                text_color="white",
+            ).mark("export-status")
             if controller.mode == "indoor":
-                self.job_button(t("dxf.review.export_all"), "download_for_offline", lambda: self.start("export", None),
-                                enabled=all(controller.export_enabled(target, selected_variant) for target in controller.review_targets())).mark("export-all")
-            ui.button(t("dxf.view.save_snapshot"), icon="photo_camera", on_click=self.save_snapshot).props("flat no-caps").set_enabled(controller.cached_result(level) is not None)
+                self.job_button(
+                    t("dxf.review.export_all"),
+                    "download_for_offline",
+                    lambda: self.start("export", None),
+                    enabled=all(
+                        controller.export_enabled(target, selected_variant)
+                        for target in controller.review_targets()
+                    ),
+                ).mark("export-all")
+            ui.button(
+                t("dxf.view.save_snapshot"),
+                icon="photo_camera",
+                on_click=self.save_snapshot,
+            ).props("flat no-caps").set_enabled(
+                controller.cached_result(level) is not None
+            )
         if bool(controller.state.view.get("compare_plans", False)):
             with ui.row().classes("items-center gap-3"):
                 ui.label(t("dxf.review.pointcloud_overlay_opacity")).classes("text-sm")
-                ui.slider(min=0, max=100, step=1, value=round(float(controller.state.view.get("pointcloud_opacity", 1.0)) * 100),
-                          on_change=lambda event: self.set_compare_opacity("pointcloud_opacity", event.value, False)).props("label").mark("compare-pointcloud-opacity")
+                ui.slider(
+                    min=0,
+                    max=100,
+                    step=1,
+                    value=round(
+                        float(controller.state.view.get("pointcloud_opacity", 1.0))
+                        * 100
+                    ),
+                    on_change=lambda event: self.set_compare_opacity(
+                        "pointcloud_opacity", event.value, False
+                    ),
+                ).props("label").mark("compare-pointcloud-opacity")
                 ui.label(t("dxf.review.clean_overlay_opacity")).classes("text-sm")
-                ui.slider(min=0, max=100, step=1, value=round(float(controller.state.view.get("clean_opacity", 1.0)) * 100),
-                          on_change=lambda event: self.set_compare_opacity("clean_opacity", event.value, True)).props("label").mark("compare-clean-opacity")
+                ui.slider(
+                    min=0,
+                    max=100,
+                    step=1,
+                    value=round(
+                        float(controller.state.view.get("clean_opacity", 1.0)) * 100
+                    ),
+                    on_change=lambda event: self.set_compare_opacity(
+                        "clean_opacity", event.value, True
+                    ),
+                ).props("label").mark("compare-clean-opacity")
         with ui.row().classes("items-center gap-3"):
             has_ortho = controller.ortho_result(level) is not None
-            ui.toggle({"topview": t("dxf.review.topview"), "ortho": t("dxf.view.orthophoto")}, value=controller.background_source,
-                      on_change=lambda event: self.set_background_source(event.value)).mark("ortho-background").set_enabled(has_ortho)
-            self.ortho_link(t("dxf.review.link_jpg8000"), "jpg8000", level, "ortho-link-jpg8000")
-            self.ortho_link(t("dxf.review.link_jpg4096"), "jpg4096", level, "ortho-link-jpg4096")
+            ui.toggle(
+                {"topview": t("dxf.review.topview"), "ortho": t("dxf.view.orthophoto")},
+                value=controller.background_source,
+                on_change=lambda event: self.set_background_source(event.value),
+            ).mark("ortho-background").set_enabled(has_ortho)
+            self.ortho_link(
+                t("dxf.review.link_jpg8000"), "jpg8000", level, "ortho-link-jpg8000"
+            )
+            self.ortho_link(
+                t("dxf.review.link_jpg4096"), "jpg4096", level, "ortho-link-jpg4096"
+            )
             self.ortho_link(t("dxf.review.link_png"), "png", level, "ortho-link-png")
-            ui.button(t("dxf.review.open_folder"), icon="folder_open", on_click=lambda: self.open_ortho_folder(level)).props("flat no-caps").mark("ortho-folder").set_enabled(has_ortho)
+            ui.button(
+                t("dxf.review.open_folder"),
+                icon="folder_open",
+                on_click=lambda: self.open_ortho_folder(level),
+            ).props("flat no-caps").mark("ortho-folder").set_enabled(has_ortho)
         last = controller.last_export()
         if last:
             with ui.column().classes("gap-0"):
                 coordinates = str(last.get("coordinates", "local"))
-                ui.label(t("dxf.review.last_export", coordinates=translate_or(f"dxf.review.coordinate_value.{coordinates}", coordinates),
-                           audit=last.get("audit", t("dxf.review.audit_unknown")), detail=last.get("audit_detail", ""))).classes("text-sm").mark("last-export")
+                ui.label(
+                    t(
+                        "dxf.review.last_export",
+                        coordinates=translate_or(
+                            f"dxf.review.coordinate_value.{coordinates}", coordinates
+                        ),
+                        audit=last.get("audit", t("dxf.review.audit_unknown")),
+                        detail=last.get("audit_detail", ""),
+                    )
+                ).classes("text-sm").mark("last-export")
                 for path in last.get("files", []):
                     ui.label(str(path)).classes("sam-muted text-xs")
         self.apply_busy(controller.is_running())
@@ -2022,14 +3678,26 @@ class DxfPage:
             self.review_section.refresh()
             return
         ortho = self.controller.ortho_result(self.review_level)
-        use_ortho = (self.controller.background_source == "ortho" or compare) and ortho is not None
+        use_ortho = (
+            self.controller.background_source == "ortho" or compare
+        ) and ortho is not None
         image_source = str(view.get("image_source", "rgb"))
-        image = ortho_preview_url(self.controller, self.review_level) if use_ortho else background_url(self.controller, self.review_level, image_source)
+        image = (
+            ortho_preview_url(self.controller, self.review_level)
+            if use_ortho
+            else background_url(self.controller, self.review_level, image_source)
+        )
         bounds = ortho.grid.bounds if use_ortho else primary.background.bounds
-        clean = self.controller.plan_result(self.review_level, "ortho") if compare else None
+        clean = (
+            self.controller.plan_result(self.review_level, "ortho") if compare else None
+        )
         self.review_canvas.show(
-            payload_url(self.controller, self.review_level, primary_variant), image, bounds,
-            payload_url(self.controller, self.review_level, "ortho") if clean is not None and compare else None,
+            payload_url(self.controller, self.review_level, primary_variant),
+            image,
+            bounds,
+            payload_url(self.controller, self.review_level, "ortho")
+            if clean is not None and compare
+            else None,
         )
         self.review_status.refresh()
 
@@ -2058,14 +3726,28 @@ class DxfPage:
             primary = self.controller.plan_result(level, primary_variant)
             ortho = self.controller.ortho_result(level)
             if primary is not None:
-                image = ortho_preview_url(self.controller, level) if source == "ortho" and ortho is not None else background_url(
-                    self.controller, level, str(self.controller.state.view.get("image_source", "rgb"))
+                image = (
+                    ortho_preview_url(self.controller, level)
+                    if source == "ortho" and ortho is not None
+                    else background_url(
+                        self.controller,
+                        level,
+                        str(self.controller.state.view.get("image_source", "rgb")),
+                    )
                 )
-                bounds = ortho.grid.bounds if source == "ortho" and ortho is not None else primary.background.bounds
+                bounds = (
+                    ortho.grid.bounds
+                    if source == "ortho" and ortho is not None
+                    else primary.background.bounds
+                )
                 clean = self.controller.plan_result(level, "ortho") if compare else None
                 self.review_canvas.show(
-                    payload_url(self.controller, level, primary_variant), image, bounds,
-                    payload_url(self.controller, level, "ortho") if clean is not None and compare else None,
+                    payload_url(self.controller, level, primary_variant),
+                    image,
+                    bounds,
+                    payload_url(self.controller, level, "ortho")
+                    if clean is not None and compare
+                    else None,
                 )
         self.review_status.refresh()
 
@@ -2078,16 +3760,26 @@ class DxfPage:
         try:
             os.startfile(str(folder))
         except OSError as error:
-            ui.notify(t("dxf.review.open_ortho_folder_failed", error=error), type="negative")
+            ui.notify(
+                t("dxf.review.open_ortho_folder_failed", error=error), type="negative"
+            )
 
-    async def save_snapshot(self, variant: str = "pointcloud", level_id: str | None = None) -> None:
+    async def save_snapshot(
+        self, variant: str = "pointcloud", level_id: str | None = None
+    ) -> None:
         view = self.controller.state.view
         target = self.review_level if level_id is None else level_id
         try:
             path = await run.io_bound(
-                self.controller.save_snapshot, target, str(view.get("image_source", "rgb")),
-                float(view.get("image_opacity", 1.0)), float(view.get("dxf_opacity", 1.0)), sorted(self.hidden_layers),
-                variant, variant == "ortho" and str(view.get("result_background", "ortho")) == "ortho",
+                self.controller.save_snapshot,
+                target,
+                str(view.get("image_source", "rgb")),
+                float(view.get("image_opacity", 1.0)),
+                float(view.get("dxf_opacity", 1.0)),
+                sorted(self.hidden_layers),
+                variant,
+                variant == "ortho"
+                and str(view.get("result_background", "ortho")) == "ortho",
             )
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
@@ -2099,38 +3791,134 @@ class DxfPage:
         view = controller.state.view
         with ui.expansion(t("dxf.settings.title"), icon="tune").classes("w-full"):
             with ui.row().classes("items-end gap-4"):
-                ui.number(t("dxf.settings.cell_size"), value=controller.state.overrides.get("cell_size"), min=0.001, format="%.3f",
-                          on_change=lambda event: self.change_setting(controller.set_cell_size, event.value if event.value else None)).classes("w-56").props("outlined dense clearable").mark("cell-size")
+                ui.number(
+                    t("dxf.settings.cell_size"),
+                    value=controller.state.overrides.get("cell_size"),
+                    min=0.001,
+                    format="%.3f",
+                    on_change=lambda event: self.change_setting(
+                        controller.set_cell_size, event.value if event.value else None
+                    ),
+                ).classes("w-56").props("outlined dense clearable").mark("cell-size")
                 if controller.mode == "indoor":
-                    ui.toggle({"centerlines": t("dxf.settings.wall_centerlines"), "polygons": t("dxf.settings.wall_polygons")},
-                              value="centerlines" if view.get("wall_centerlines", True) else "polygons",
-                              on_change=lambda event: self.change_setting(controller.set_view_option, "wall_centerlines", event.value == "centerlines")).mark("wall-output")
-                    ui.switch(t("dxf.settings.door_swing"), value=bool(view.get("door_swing_arc", False)),
-                               on_change=lambda event: self.change_setting(controller.set_view_option, "door_swing_arc", bool(event.value))).mark("door-swing")
+                    ui.toggle(
+                        {
+                            "centerlines": t("dxf.settings.wall_centerlines"),
+                            "polygons": t("dxf.settings.wall_polygons"),
+                        },
+                        value="centerlines"
+                        if view.get("wall_centerlines", True)
+                        else "polygons",
+                        on_change=lambda event: self.change_setting(
+                            controller.set_view_option,
+                            "wall_centerlines",
+                            event.value == "centerlines",
+                        ),
+                    ).mark("wall-output")
+                    ui.switch(
+                        t("dxf.settings.door_swing"),
+                        value=bool(view.get("door_swing_arc", False)),
+                        on_change=lambda event: self.change_setting(
+                            controller.set_view_option,
+                            "door_swing_arc",
+                            bool(event.value),
+                        ),
+                    ).mark("door-swing")
             ui.label(t("dxf.view.orthophoto")).classes("text-sm q-mt-md")
             with ui.row().classes("items-end gap-4"):
                 ortho = controller.state.ortho
-                ui.number(t("dxf.settings.pixel_outdoor"), value=ortho.get("pixel_size_outdoor"), min=0.001, format="%.3f",
-                          on_change=lambda event: self.change_setting(controller.set_ortho_option, "pixel_size_outdoor", event.value if event.value else None)).classes("w-56").props("outlined dense clearable").mark("ortho-pixel-outdoor")
-                ui.number(t("dxf.settings.pixel_indoor"), value=ortho.get("pixel_size_indoor"), min=0.001, format="%.3f",
-                          on_change=lambda event: self.change_setting(controller.set_ortho_option, "pixel_size_indoor", event.value if event.value else None)).classes("w-56").props("outlined dense clearable").mark("ortho-pixel-indoor")
-                ui.number(t("dxf.settings.max_side"), value=ortho.get("max_side"), min=1000, max=30000, step=1,
-                          on_change=lambda event: self.change_setting(controller.set_ortho_option, "max_side", event.value if event.value else None)).classes("w-56").props("outlined dense clearable").mark("ortho-max-side")
-                ui.number(t("dxf.settings.cut_below_ceiling"), value=ortho.get("cut_below_ceiling"), min=0.0, max=1.0, format="%.3f",
-                          on_change=lambda event: self.change_setting(controller.set_ortho_option, "cut_below_ceiling", event.value if event.value else None)).classes("w-56").props("outlined dense clearable").mark("ortho-cut")
+                ui.number(
+                    t("dxf.settings.pixel_outdoor"),
+                    value=ortho.get("pixel_size_outdoor"),
+                    min=0.001,
+                    format="%.3f",
+                    on_change=lambda event: self.change_setting(
+                        controller.set_ortho_option,
+                        "pixel_size_outdoor",
+                        event.value if event.value else None,
+                    ),
+                ).classes("w-56").props("outlined dense clearable").mark(
+                    "ortho-pixel-outdoor"
+                )
+                ui.number(
+                    t("dxf.settings.pixel_indoor"),
+                    value=ortho.get("pixel_size_indoor"),
+                    min=0.001,
+                    format="%.3f",
+                    on_change=lambda event: self.change_setting(
+                        controller.set_ortho_option,
+                        "pixel_size_indoor",
+                        event.value if event.value else None,
+                    ),
+                ).classes("w-56").props("outlined dense clearable").mark(
+                    "ortho-pixel-indoor"
+                )
+                ui.number(
+                    t("dxf.settings.max_side"),
+                    value=ortho.get("max_side"),
+                    min=1000,
+                    max=30000,
+                    step=1,
+                    on_change=lambda event: self.change_setting(
+                        controller.set_ortho_option,
+                        "max_side",
+                        event.value if event.value else None,
+                    ),
+                ).classes("w-56").props("outlined dense clearable").mark(
+                    "ortho-max-side"
+                )
+                ui.number(
+                    t("dxf.settings.cut_below_ceiling"),
+                    value=ortho.get("cut_below_ceiling"),
+                    min=0.0,
+                    max=1.0,
+                    format="%.3f",
+                    on_change=lambda event: self.change_setting(
+                        controller.set_ortho_option,
+                        "cut_below_ceiling",
+                        event.value if event.value else None,
+                    ),
+                ).classes("w-56").props("outlined dense clearable").mark("ortho-cut")
             for row in controller.layer_settings():
                 name = row["name"]
                 band = row["z_band"] or [None, None]
                 with ui.row().classes("items-center gap-3 no-wrap"):
                     ui.label(name).classes("w-24 text-sm")
-                    ui.select(list(LAYER_MODES), value=row["mode"] if row["mode"] in LAYER_MODES else None,
-                              on_change=lambda event, layer=name: self.change_setting(controller.set_layer_mode, layer, event.value) if event.value else None).classes("w-40").props("outlined dense").mark(f"layer-mode-{name}")
-                    low = ui.number(t("dxf.settings.z_min"), value=band[0], format="%.2f").classes("w-24").props("outlined dense").mark(f"layer-zmin-{name}")
-                    high = ui.number(t("dxf.settings.z_max"), value=band[1], format="%.2f").classes("w-24").props("outlined dense").mark(f"layer-zmax-{name}")
-                    low.on_value_change(lambda _event, layer=name, a=low, b=high: self.change_band(layer, a.value, b.value))
-                    high.on_value_change(lambda _event, layer=name, a=low, b=high: self.change_band(layer, a.value, b.value))
+                    ui.select(
+                        list(LAYER_MODES),
+                        value=row["mode"] if row["mode"] in LAYER_MODES else None,
+                        on_change=lambda event, layer=name: self.change_setting(
+                            controller.set_layer_mode, layer, event.value
+                        )
+                        if event.value
+                        else None,
+                    ).classes("w-40").props("outlined dense").mark(f"layer-mode-{name}")
+                    low = (
+                        ui.number(t("dxf.settings.z_min"), value=band[0], format="%.2f")
+                        .classes("w-24")
+                        .props("outlined dense")
+                        .mark(f"layer-zmin-{name}")
+                    )
+                    high = (
+                        ui.number(t("dxf.settings.z_max"), value=band[1], format="%.2f")
+                        .classes("w-24")
+                        .props("outlined dense")
+                        .mark(f"layer-zmax-{name}")
+                    )
+                    low.on_value_change(
+                        lambda _event, layer=name, a=low, b=high: self.change_band(
+                            layer, a.value, b.value
+                        )
+                    )
+                    high.on_value_change(
+                        lambda _event, layer=name, a=low, b=high: self.change_band(
+                            layer, a.value, b.value
+                        )
+                    )
                     if row["overridden"]:
-                        ui.label(t("dxf.settings.project_override")).classes("sam-muted text-xs")
+                        ui.label(t("dxf.settings.project_override")).classes(
+                            "sam-muted text-xs"
+                        )
 
     def change_band(self, layer: str, low: float | None, high: float | None) -> None:
         if low is None or high is None:

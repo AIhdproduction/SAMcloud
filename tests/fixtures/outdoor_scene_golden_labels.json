@@ -1,0 +1,33 @@
+{
+ "counts": {
+  "dxf_entities": 545,
+  "elements": 9,
+  "ifc_lines": 1040,
+  "layers": {
+   "S-BLDG": 1,
+   "S-BLDG-ROOF": 1,
+   "S-BLDG-ROOF-EDGE": 1,
+   "S-BLDG-TEXT": 2,
+   "S-CURB": 1,
+   "S-CURB-TEXT": 1,
+   "S-FENC": 1,
+   "S-FENC-TEXT": 1,
+   "S-MANH": 1,
+   "S-PAVE": 1,
+   "S-PAVE-TEXT": 1,
+   "S-TOPO-MAJR": 1,
+   "S-TOPO-MINR": 5,
+   "S-TOPO-TEXT": 1,
+   "S-TOPO-TIN": 520,
+   "S-TREE": 4,
+   "S-WALL": 1,
+   "S-WALL-TEXT": 1
+  }
+ },
+ "dxf_document_sha256": "ee76910163d8873d07d1dda39c876d758d0402697981fb56425de132d01f670a",
+ "dxf_entities_sha256": "0342716364d3b51884ada3af818300a0bc4258d01a63ff72d26737d0dc2d7574",
+ "dxf_styling_sha256": "ef3ae8d9985a2593904190b07cc4969d69a613db4f9853ecbfb880424d93c520",
+ "ifc_sha256": "1473949b815351c69853c52f7bc360fc56fb4a5643b21dcbd4d01ac7eecc18e2",
+ "scene_sha256": "57bdb925fbd69ae986b32ecbc16cb9d230e5166d5c922604159ca3c70c4d6fc6",
+ "source": "samcloud/drone/run_environment.py _step_scene with dxf.labels.enabled true (survey-plan labels, renewed 2026-11-29) on tests/assistant_outdoor_synthetic.write_checkpoints()"
+}

@@ -3,6 +3,49 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+
+import pytest
+
+
+def test_potree_color_buttons_hide_and_restore_only_the_cloud() -> None:
+    from samcloud.app import potree_viewer
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the viewer controls")
+    source = potree_viewer._script(potree_viewer._viewer_config("dense", "Dense", []))
+    controls = source[source.index("  let cloud ="):source.index("   root.querySelector('[data-action=\"size\"]')")]
+    script = """
+const assert = require("node:assert/strict");
+const selected = new Set(["rgb", "ifc"]);
+const toolbar = { addEventListener: (_, callback) => toolbar.click = callback };
+const root = { querySelector(selector) {
+  if (selector === ".sam-potree-toolbar") return toolbar;
+  const action = selector.match(/data-action="([^"]+)"/)[1];
+  return { classList: { toggle: (_, active) => active ? selected.add(action) : selected.delete(action) } };
+} };
+const clearPointInfo = () => {};
+""" + controls + """
+const click = action => toolbar.click({target: {dataset: {action}}});
+click("rgb");
+cloud = { material: {} };
+applyCloudMode();
+function check(visible, active) {
+  assert.equal(cloud.visible, visible);
+  assert.deepEqual([...selected].sort(), active ? [active, "ifc"].sort() : ["ifc"]);
+  if (visible) assert.equal(cloud.material.activeAttributeName, active === "rgb" ? "rgba" : active);
+}
+check(false);
+click("classification"); check(true, "classification");
+click("classification"); check(false);
+click("rgb"); check(true, "rgb");
+click("classification"); check(true, "classification");
+click("rgb"); check(true, "rgb");
+click("rgb"); check(false);
+"""
+    subprocess.run([node, "-"], input=script, text=True, check=True, timeout=15)
 
 
 def test_script_embeds_config_and_markers() -> None:

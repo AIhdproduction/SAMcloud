@@ -23,6 +23,7 @@ import shapely
 from shapely.geometry import LineString, Polygon
 
 from samcloud.bim.core.ifc.shapes import _MIN_CROWN_CLEARANCE_M, crown_mesh
+from samcloud.environment.ortho_markings import marking_type_label
 from samcloud.bim.core.model import (
     BuildingElement, CurbElement, FenceElement, ManholeElement, MarkingElement, ParamOrigin,
     PavementElement, ShrubElement, SiteWallElement, TerrainElement, TreeElement, VegetationAreaElement,
@@ -230,30 +231,93 @@ def crown_volume(shape: str, crown_diameter: float, crown_height: float) -> floa
     return _volume(np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64))
 
 
+TRUNK_DIAMETER_RANGE_M = (0.05, 2.0)
+_QUALITY = {ParamOrigin.MEASURED: "MEASURED", ParamOrigin.FITTED: "ESTIMATED", ParamOrigin.SNAPPED: "ESTIMATED",
+            ParamOrigin.TEMPLATE: "ASSUMED", ParamOrigin.ASSUMED: "ASSUMED", ParamOrigin.MANUAL: "MANUAL"}
+
+
+def value_source(element: Any, *keys: str, default: str = "MEASURED") -> str:
+    """``MEASURED`` / ``ESTIMATED`` / ``ASSUMED`` / ``MANUAL`` of one value (the weakest origin of ``keys`` wins)."""
+    order = ("MEASURED", "MANUAL", "ESTIMATED", "ASSUMED")
+    found = [_QUALITY.get(element.param_origin[k], "ASSUMED") for k in keys if k in element.param_origin]
+    return max(found, key=order.index) if found else default
+
+
+def tree_dimensions(params: Any) -> dict[str, float]:
+    """All tree dimensions in metres, exactly as the stylised IFC tree is built (:func:`shapes.stylised_tree`).
+
+    ``trunk_height`` = terrain to crown base (the visible trunk), ``crown_base`` = crown base above terrain,
+    ``crown_height`` = crown base to top, ``height`` = total height = trunk height + crown height.
+    """
+    base, height = float(params.base_z), float(params.height)
+    crown_base, crown_height = _crown_extent(base, height, float(params.crown_diameter), params.crown_base_z)
+    return {"height": height, "crown_diameter": float(params.crown_diameter), "trunk_diameter": float(params.trunk_diameter),
+            "crown_base_z": crown_base, "crown_base": crown_base - base, "trunk_height": crown_base - base,
+            "crown_height": crown_height, "top_z": base + height, "base_z": base}
+
+
+def tree_plausibility(params: Any) -> list[str]:
+    """Plausibility findings of a tree (empty = plausible): trunk 0.05..2 m, crown >= trunk, heights consistent."""
+    d = tree_dimensions(params)
+    issues = []
+    if not TRUNK_DIAMETER_RANGE_M[0] <= d["trunk_diameter"] <= TRUNK_DIAMETER_RANGE_M[1]:
+        issues.append(f"trunk diameter {d['trunk_diameter']:.2f} m outside {TRUNK_DIAMETER_RANGE_M[0]}..{TRUNK_DIAMETER_RANGE_M[1]} m")
+    if d["crown_diameter"] < d["trunk_diameter"]:
+        issues.append("crown narrower than trunk")
+    if d["trunk_height"] < 0.0 or d["crown_height"] <= 0.0:
+        issues.append("trunk / crown height not positive")
+    if abs(d["trunk_height"] + d["crown_height"] - d["height"]) > 0.02:
+        issues.append("trunk height + crown height != total height")
+    if d["height"] > 60.0 or d["crown_diameter"] > 40.0:
+        issues.append("tree larger than 60 m high / 40 m crown")
+    return issues
+
+
 def tree_props(element: TreeElement, offset: Offset) -> Props:
-    """Height, crown diameter/base/volume, trunk diameter ("nicht gemessen" without a measurement), positions."""
+    """Complete tree record: position, total / trunk / crown height, crown base, crown and trunk diameter, crown
+    width x/y, crown shape (measured only), category, the source of every value and a plausibility check.  All
+    lengths in metres; the stylised IFC body (:func:`shapes.stylised_tree`) is built from the same numbers."""
     p = element.params
     tx, ty = float(p.trunk_xy[0]), float(p.trunk_xy[1])
     cx, cy = tx + float((p.crown_offset or (0.0, 0.0))[0]), ty + float((p.crown_offset or (0.0, 0.0))[1])
-    crown_base, crown_height = _crown_extent(float(p.base_z), float(p.height), float(p.crown_diameter), p.crown_base_z)
+    dims = tree_dimensions(p)
+    crown_base, crown_height = dims["crown_base_z"], dims["crown_height"]
     shape = p.crown_shape or "ellipsoid"
     measured = p.trunk_measured if p.trunk_measured is not None else getattr(element.param_origin.get("trunk_diameter"), "value", "measured") != "assumed"
     top = float(p.base_z) + float(p.height)
     pset = _common(element, "tree", offset, (cx, cy), [float(p.base_z), top])
     pset["Hoehe_mittel_LN02"] = _ln02((float(p.base_z) + top) / 2.0, offset)
     volume = crown_volume(shape, float(p.crown_diameter), crown_height)
+    trunk_source = value_source(element, "trunk_diameter")
+    if not measured and trunk_source == "MEASURED":
+        trunk_source = "ASSUMED"                      # legacy element: no circle fit and no origin recorded
+    crown_source = value_source(element, "crown_diameter")
     pset.update({
-        "Hoehe_m": _r3(p.height), "Kronendurchmesser_m": round(float(p.crown_diameter), 2),
-        "Kronenansatz_LN02": _ln02(crown_base, offset), "Kronenhoehe_m": _r3(crown_height), "Kronenvolumen_m3": _r3(volume),
+        "Kategorie": "Baum",
+        "Hoehe_m": _r3(p.height), "Gesamthoehe_m": _r3(p.height), "Kronendurchmesser_m": round(float(p.crown_diameter), 2),
+        "Kronenansatz_LN02": _ln02(crown_base, offset), "Kronenansatzhoehe_m": _r3(dims["crown_base"]),
+        "Kronenhoehe_m": _r3(crown_height), "Kronenvolumen_m3": _r3(volume),
+        "Stammhoehe_m": _r3(dims["trunk_height"]),
         "Fusshoehe_LN02": _ln02(float(p.base_z), offset), "StammGemessen": bool(measured),
-        "Stammdurchmesser_m": _r3(p.trunk_diameter) if measured else NOT_MEASURED,
+        "Stammdurchmesser_m": _r3(p.trunk_diameter),
         "Kronenmitte_LV95_E": _lv95(cx, cy, offset)[0], "Kronenmitte_LV95_N": _lv95(cx, cy, offset)[1],
+        "Quelle_Position": value_source(element, "trunk_xy"), "Quelle_Hoehe": value_source(element, "height", "base_z"),
+        "Quelle_Kronendurchmesser": crown_source, "Quelle_Stammdurchmesser": trunk_source,
+        "Quelle_Kronenansatz": value_source(element, "crown_base_z", default="ASSUMED"),
     })
+    pset["Quelle_Stammhoehe"] = pset["Quelle_Kronenhoehe"] = pset["Quelle_Kronenansatz"]
+    if getattr(p, "crown_width_x", None) and getattr(p, "crown_width_y", None):
+        pset["Kronenbreite_X_m"], pset["Kronenbreite_Y_m"] = round(float(p.crown_width_x), 2), round(float(p.crown_width_y), 2)
+        pset["Quelle_Kronenbreite"] = value_source(element, "crown_width_x", "crown_width_y")
+    pset["Kronenform"] = str(shape)                      # Always; an assumed shape is marked by its source
+    pset["Quelle_Kronenform"] = "MEASURED" if element.param_origin.get("crown_shape") is ParamOrigin.MEASURED else "ASSUMED"
+    issues = tree_plausibility(p)
+    pset["Plausibel"] = not issues
+    pset["Plausibilitaet"] = "ok" if not issues else "; ".join(issues)
     pset["Stamm_LV95_E"], pset["Stamm_LV95_N"] = _lv95(tx, ty, offset)
     quantities = {"Hoehe_m": pset["Hoehe_m"], "Kronendurchmesser_m": pset["Kronendurchmesser_m"], "Kronenhoehe_m": pset["Kronenhoehe_m"],
-                  "Kronengrundflaeche_m2": _r3(math.pi * (float(p.crown_diameter) / 2.0) ** 2), "Kronenvolumen_m3": pset["Kronenvolumen_m3"], "Anzahl": 1}
-    if measured:
-        quantities["Stammdurchmesser_m"] = pset["Stammdurchmesser_m"]
+                  "Kronengrundflaeche_m2": _r3(math.pi * (float(p.crown_diameter) / 2.0) ** 2), "Kronenvolumen_m3": pset["Kronenvolumen_m3"],
+                  "Stammdurchmesser_m": pset["Stammdurchmesser_m"], "Stammhoehe_m": pset["Stammhoehe_m"], "Anzahl": 1}
     return pset, quantities
 
 
@@ -286,24 +350,46 @@ def vegetation_area_props(element: VegetationAreaElement, offset: Offset, mesh: 
         pset, quantities, _ = _surface_props(element, "lawn", offset, mesh)
         if pset.get("Flaeche_m2") is not None:
             pset["Dreiecke"] = int(len(mesh[1]))
+            pset["Hoehe_m"] = _r3(element.params.height)
             return pset, quantities
     outline = element.params.outline
     centroid = np.asarray(outline, dtype=float).mean(axis=0)
     pset = _common(element, "lawn", offset, (float(centroid[0]), float(centroid[1])), [float(element.params.base_z)])
     area = _ring_area(outline)
-    pset.update({"Flaeche_m2": _r3(area), "Umfang_m": _r3(_ring_perimeter(outline)), "Dreiecke": 0})
+    pset.update({"Flaeche_m2": _r3(area), "Umfang_m": _r3(_ring_perimeter(outline)), "Dreiecke": 0, "Hoehe_m": _r3(element.params.height)})
     return pset, {"Flaeche_m2": pset["Flaeche_m2"], "Umfang_m": pset["Umfang_m"]}
 
 
+def shrub_dimensions(outline: Sequence[Sequence[float]]) -> dict[str, float]:
+    """Footprint of a shrub: area, perimeter, width / length (minimum rotated rectangle) and centroid."""
+    polygon = Polygon([(float(x), float(y)) for x, y, *_ in outline])
+    rect = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords, dtype=float)[:4] if polygon.area > 0 else None
+    sides = sorted(float(np.hypot(*(rect[(i + 1) % 4] - rect[i]))) for i in range(2)) if rect is not None and len(rect) == 4 else [0.0, 0.0]
+    centroid = polygon.centroid if polygon.area > 0 else Polygon().centroid
+    return {"area": _ring_area(outline), "perimeter": _ring_perimeter(outline), "width": sides[0], "length": sides[1],
+            "cx": float(centroid.x) if polygon.area > 0 else float(np.mean([p[0] for p in outline])),
+            "cy": float(centroid.y) if polygon.area > 0 else float(np.mean([p[1] for p in outline]))}
+
+
+def shrub_volume(outline: Sequence[Sequence[float]], base: float, height: float) -> float:
+    """Volume of the crown-shaped IFC shrub body (:func:`shapes.shrub_mesh`)."""
+    from samcloud.bim.core.ifc.shapes import shrub_mesh
+    vertices, triangles = shrub_mesh(outline, base, height)
+    return _volume(np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64))
+
+
 def shrub_props(element: ShrubElement, offset: Offset) -> Props:
-    """Footprint area, perimeter, height and volume of a shrub."""
+    """Category, position, height, width / length, footprint area, perimeter and volume of a shrub (all in metres)."""
     outline, base, height = element.params.outline, float(element.params.base_z), float(element.params.height)
-    centroid = np.asarray(outline, dtype=float).mean(axis=0)
-    area = _ring_area(outline)
-    pset = _common(element, "shrub", offset, (float(centroid[0]), float(centroid[1])), [base, base + height])
-    pset.update({"Hoehe_m": _r3(height), "Grundflaeche_m2": _r3(area), "Umfang_m": _r3(_ring_perimeter(outline)),
-                 "Volumen_m3": _r3(area * height), "Fusshoehe_LN02": _ln02(base, offset)})
-    return pset, {k: pset[k] for k in ("Hoehe_m", "Grundflaeche_m2", "Umfang_m", "Volumen_m3")} | {"Anzahl": 1}
+    dims = shrub_dimensions(outline)
+    area = dims["area"]
+    pset = _common(element, "shrub", offset, (dims["cx"], dims["cy"]), [base, base + height])
+    pset.update({"Kategorie": "Strauch", "Hoehe_m": _r3(height), "Breite_m": _r3(dims["width"]), "Laenge_m": _r3(dims["length"]),
+                 "Grundflaeche_m2": _r3(area), "Umfang_m": _r3(dims["perimeter"]),
+                 "Volumen_m3": _r3(shrub_volume(outline, base, height)), "Fusshoehe_LN02": _ln02(base, offset), "Oberkante_LN02": _ln02(base + height, offset),
+                 "Koerperform": "Kuppel",
+                 "Quelle_Hoehe": value_source(element, "height"), "Quelle_Umriss": value_source(element, "outline")})
+    return pset, {k: pset[k] for k in ("Hoehe_m", "Breite_m", "Laenge_m", "Grundflaeche_m2", "Umfang_m", "Volumen_m3")} | {"Anzahl": 1}
 
 
 def curb_props(element: CurbElement, offset: Offset) -> Props:
@@ -319,7 +405,8 @@ def curb_props(element: CurbElement, offset: Offset) -> Props:
     body = float(np.median(heights))
     pset.update({"Laenge_m": _r3(length), "Breite_m": _r3(p.width), "Hoehe_m": _r3(body), "Querschnitt": f"{p.width:.3f} x {body:.3f} m",
                  "Querschnittsflaeche_m2": round(p.width * body, 4), "Wasserstein": bool(p.gutter_width and p.gutter_width > 0),
-                 "Strassenseite": {1: "links", -1: "rechts"}.get(int(p.road_side), "unbekannt")})
+                 "Strassenseite": {1: "links", -1: "rechts"}.get(int(p.road_side), "unbekannt"),
+                 "Einbindetiefe_m": _r3(p.embed), "Profil": str(p.curb_sweep)})
     quantities = {"Laenge_m": pset["Laenge_m"], "Breite_m": pset["Breite_m"], "Hoehe_m": pset["Hoehe_m"],
                   "Querschnittsflaeche_m2": pset["Querschnittsflaeche_m2"], "Volumen_m3": _r3(p.width * body * length)}
     if foot is not None:
@@ -339,6 +426,7 @@ def curb_props(element: CurbElement, offset: Offset) -> Props:
         quantities["Buendig_Laenge_m"] = pset["Buendig_Laenge_m"]
     if p.gutter_width and p.gutter_width > 0:
         pset["Wasserstein_Breite_m"] = _r3(p.gutter_width)
+        pset["Wasserstein_Dicke_m"] = _r3(p.gutter_thickness)
     return pset, quantities
 
 
@@ -430,6 +518,13 @@ def marking_props(element: MarkingElement, offset: Offset) -> Props:
     ring = [*points[:, :2].tolist(), points[0, :2].tolist()] if element.params.closed else points[:, :2].tolist()
     pset["Laenge_m"] = _r3(_polyline_length(ring))
     pset["Geschlossen"] = bool(element.params.closed)
+    if isinstance(element.evidence.get("width_m"), (int, float)) and not isinstance(element.evidence.get("width_m"), bool):
+        pset["Breite_m"] = _r3(element.evidence["width_m"])
+    if element.evidence.get("kind"):
+        pset["Art"] = str(element.evidence["kind"])
+    label = marking_type_label(element.evidence.get("marking_type"))
+    if label:  # The marking type of the TerraMark rules
+        pset["Typ"] = label
     quantities = {"Laenge_m": pset["Laenge_m"]}
     if element.params.closed:
         pset["Flaeche_m2"] = quantities["Flaeche_m2"] = _r3(_ring_area(points[:, :2]))
@@ -466,6 +561,21 @@ def _roof_plane_count(stats: Mapping[str, Any], mask: np.ndarray) -> int:
     return len({find(i) for i in range(len(t))})
 
 
+def green_roof_info(element: Any) -> dict[str, Any]:
+    """Green roof (``evidence["green_roof"]`` of the building reconstruction): ``GreenRoof``, ``RoofCovering`` =
+    vegetation, area and share of the roof; empty without a green roof."""
+    green = (getattr(element, "evidence", None) or {}).get("green_roof")
+    if not isinstance(green, Mapping):
+        return {}
+    area = float(green.get("area_m2", 0.0) or 0.0)
+    if area <= 0.0:
+        return {}
+    out: dict[str, Any] = {"GreenRoof": True, "RoofCovering": "vegetation", "Gruendach_Flaeche_m2": _r3(area)}
+    if isinstance(green.get("share"), (int, float)):
+        out["Gruendach_Anteil"] = round(float(green["share"]), 3)
+    return out
+
+
 def building_props(element: BuildingElement, offset: Offset) -> tuple[Props, Props, Props]:
     """``(building, roof, wall)`` props: footprint, facade/roof area, volume, eave/ridge heights, roof faces, RMSE, LoD."""
     p = element.params
@@ -477,6 +587,12 @@ def building_props(element: BuildingElement, offset: Offset) -> tuple[Props, Pro
     v, t = stats["v"], stats["t"]
     surface, plan = stats["weights"], stats["plan_each"]
     ground, wall, roof = roles == 0, roles == 1, roles == 2
+    if roof.any():  # an overhang slab (samcloud.buildings.overhang) adds fascia / soffit roof faces: area and heights count the roof surface
+        a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
+        cross = np.cross(b - a, c - a)
+        nz = cross[:, 2] / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)
+        if np.any(roof & (nz > 0.05)) and np.any(roof & (nz < -0.05)):
+            roof = roof & (nz > 0.05)
     footprint = float(plan[ground].sum()) if ground.any() else float(plan[roof].sum())
     roof_z = v[np.unique(t[roof])][:, 2] if roof.any() else v[:, 2]
     ground_z = float(v[np.unique(t[ground])][:, 2].mean()) if ground.any() else float(v[:, 2].min())
@@ -494,6 +610,9 @@ def building_props(element: BuildingElement, offset: Offset) -> tuple[Props, Pro
                  "Dachflaechen_Anzahl": _roof_plane_count(stats, roof)})
     if element.evidence.get("lod") is not None:
         pset["LoD"] = str(element.evidence["lod"])
+    green = green_roof_info(element)
+    if green:
+        pset.update(green)
     if isinstance(element.evidence.get("rmse"), (int, float)):
         pset["RMSE_Dach_m"] = _r3(element.evidence["rmse"])
     building_q = {k: pset[k] for k in ("Grundflaeche_m2", "Fassadenflaeche_m2", "Dachflaeche_m2", "Volumen_m3", "Gebaeudehoehe_m")}
@@ -502,6 +621,8 @@ def building_props(element: BuildingElement, offset: Offset) -> tuple[Props, Pro
                       "Dachflaechen_Anzahl": pset["Dachflaechen_Anzahl"], "Grundflaeche_m2": _r3(float(plan[roof].sum()))})
     if "RMSE_Dach_m" in pset:
         roof_pset["RMSE_Dach_m"] = pset["RMSE_Dach_m"]
+    if green:
+        roof_pset.update(green)
     roof_q = {"Dachflaeche_m2": roof_pset["Dachflaeche_m2"], "Grundflaeche_m2": roof_pset["Grundflaeche_m2"]}
     wall_z = v[np.unique(t[wall])][:, 2] if wall.any() else v[:, 2]
     wall_pset = _common(element, "building_wall", offset, (float(xy[0]), float(xy[1])), wall_z)
@@ -518,7 +639,7 @@ PROVENANCE_KEYS = ("Source", "Points", "RMSE_m")  # moved out of the category Ps
 # Evidence entries that repeat a German category property, are local-frame values or bulk data: not copied.
 _EVIDENCE_SKIP = frozenset({
     "lawn_triangle_indices", "z_deckel_local", "roundness", "lod", "rmse", "points", "views", "length_m", "area_m2", "polygon_area_m2",
-    "reveal_m", "flush", "flush_stations", "gutter", "gutter_width_m", "height_m", "thickness_m", "triangle_count", "road_side",
+    "reveal_m", "flush", "flush_stations", "gutter", "height_m", "thickness_m", "road_side",
     "face_indices", "snapped", "standard", "standard_diameter_m", "normgroesse_m", "standard_size_m", "standard_size", "diameter_measured_m",
     "measured_diameter_m", "diameter_raw_m", "diameter_measured",
 })
@@ -531,6 +652,9 @@ def provenance_props(element: Any) -> dict[str, Any]:
         props[f"Herkunft_{name}"] = origin.value
     if element.source_instance_ids:
         props["Ansichten"] = ", ".join(element.source_instance_ids)
+    views = element.evidence.get("views")
+    if isinstance(views, (int, float)) and not isinstance(views, bool):
+        props["Ansichten_Anzahl"] = int(views)
     if element.kind.value == "manhole":
         evidence = element.evidence
         snapped = element.param_origin.get("diameter") == ParamOrigin.SNAPPED or evidence.get("snapped") is True
@@ -538,6 +662,8 @@ def provenance_props(element: Any) -> dict[str, Any]:
         standard = evidence.get("standard")
         if isinstance(standard, str) and standard.strip():
             props["Normgroesse"] = standard.strip()
+        elif isinstance(standard, bool):
+            props["Normgroesse"] = standard
         for key in ("standard_diameter_m", "normgroesse_m", "standard_size_m", "standard_size"):
             value = evidence.get(key)
             if isinstance(value, bool):

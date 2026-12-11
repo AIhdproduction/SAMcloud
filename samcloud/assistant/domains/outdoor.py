@@ -39,6 +39,9 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
             "Benutzer das ausdrücklich bestätigt hat.",
             "Gemessen, nicht geschätzt. Masse kommen aus den Mess-Werkzeugen (measure_tree, points_in_box, terrain_height, profile) "
             "oder aus dem Satz des Benutzers.",
+            "Gleiche Geometrie-Prüfung wie innen: Fassaden senkrecht und geschlossen, Öffnungen in ihrer Fassade, Dächer "
+            "geschlossen und auf\n   den Fassaden, keine Überschneidungen. Wo die Punktwolke dünn ist, prüfe mit den "
+            "Fotos (photo_overlay, rerender_check).",
             "Ändere nur die Elemente, die der Benutzer meint (Auswahl im Kontext, sonst nachfragen). Nur die Bearbeitungs-Werkzeuge "
             "ändern etwas;\n   es gibt keinen Code, keine Shell und keinen Dateizugriff.",
             "Koordinaten sind LV95 (e = Ost, n = Nord, Meter), Höhen LN02 in Metern. Höhen von Bäumen, Zäunen und Mauern sind "
@@ -65,6 +68,9 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
             "   If there are no matching points, say so and ask. Use manual=true only after the user explicitly confirmed it.",
             "Measured, not estimated. Dimensions come from the measuring tools (measure_tree, points_in_box, terrain_height, "
             "profile) or from the user's sentence.",
+            "The same geometry check as indoors: facades vertical and closed, openings inside their facade, roofs closed "
+            "and resting on\n   the facades, no overlaps. Where the point cloud is thin, check with the photos "
+            "(photo_overlay, rerender_check).",
             "Only change the elements the user means (the selection in the context, otherwise ask). Only the edit tools change "
             "anything;\n   there is no code, no shell and no file access.",
             "Coordinates are LV95 (e = east, n = north, metres), heights LN02 in metres. Heights of trees, fences and walls are "
@@ -322,6 +328,9 @@ def outdoor_read_tools() -> list[ToolDef]:
 _ADD_OPS = ("add_tree", "add_manhole")
 
 
+_MEASURING_OPS = ("rebuild_building",)
+
+
 def _edit(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
     from samcloud.assistant.edits import EditOp
     from samcloud.assistant.tools import MANUAL_NOT_ALLOWED_KEY, _error, _summary_entry, to_json, ToolResult
@@ -337,6 +346,8 @@ def _edit(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
                           "Do not retry. Ask the user whether to place it anyway without evidence.")
         if not bool(arguments.get("manual")):
             cloud = ctx.cloud_or_none()  # None -> the op fails with cloud_required
+    elif call.name in _MEASURING_OPS:
+        cloud = ctx.cloud_or_none()  # The rebuild measures against the roof points (it loads the cloud itself as fallback)
     op = EditOp.from_tool_call(call.name, arguments)
     changes = ctx.proposal.apply(op, cloud=cloud)
     applied = {change.element_id for change in changes}
@@ -507,7 +518,12 @@ class OutdoorDomain(AssistantDomain):
 
     # ----------------------------------------------------------------------------------------------------- tools
     def read_tools(self, tier: str = TIER_ELEMENTS) -> list[ToolDef]:
-        return outdoor_read_tools()
+        tools = outdoor_read_tools()
+        if normalize_tier(tier) == TIER_FULL:  # accuracy metric + drone photo evidence (systematic review, full control)
+            from samcloud.assistant.review_tools_outdoor import outdoor_review_read_tools
+
+            tools.extend(outdoor_review_read_tools())
+        return tools
 
     def edit_tools(self, tier: str = TIER_ELEMENTS) -> list[ToolDef]:
         return outdoor_edit_tools(tier)

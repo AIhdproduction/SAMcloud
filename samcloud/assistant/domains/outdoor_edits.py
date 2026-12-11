@@ -22,6 +22,7 @@ distance, main dimensions within tolerances); a target matching two elements abo
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import uuid
 from collections import OrderedDict
@@ -32,6 +33,8 @@ import numpy as np
 
 from samcloud.assistant.edits import CONFIRM_ELEMENT_COUNT, Change, EditError, EditOp
 from samcloud.assistant.domains.outdoor_scene import EnvSupport, mesh_sampler, origin_offset
+
+LOGGER = logging.getLogger(__name__)
 
 TIER_ELEMENTS = "elements"
 TIER_FULL = "full"
@@ -452,6 +455,7 @@ class _Ctx:
         self.notes: list[str] = []
         self.resolved: dict[str, Any] = {}
         self.confirm: list[str] = []
+        self.project: Any = None
 
     # elements
     def get(self, element_id: str | None, kind: str) -> Any:
@@ -1377,6 +1381,83 @@ def _spec(name: str, kind: str | None, tier: str, handler: Any, description: str
     return OutdoorOpSpec(name, kind, tier, handler, description, properties or {}, required, expensive)
 
 
+# --------------------------------------------------------------------------------------- fence <-> garden / site wall
+
+CONVERT_WALL_THICKNESS_M = 0.25
+CONVERT_FENCE_THICKNESS_M = 0.04
+
+
+def _site_wall_axis(p: Any) -> np.ndarray | None:
+    """Axis (x, y) of a site wall: its axis, else the centreline of its footprint's oriented rectangle."""
+    if getattr(p, "axis", None):
+        return _xy(p.axis)
+    if getattr(p, "footprint", None):
+        from shapely.geometry import Polygon
+
+        coords = np.asarray(Polygon(p.footprint).minimum_rotated_rectangle.exterior.coords)[:4]
+        edges = sorted(((coords[i], coords[(i + 1) % 4]) for i in range(4)), key=lambda e: -float(np.linalg.norm(e[1] - e[0])))
+        a, b = edges[0], edges[1]
+        return np.asarray([(a[0] + b[1]) / 2.0, (a[1] + b[0]) / 2.0], dtype=np.float64)
+    return None
+
+
+def _op_convert_line(source: str, target: str) -> Callable[[_Ctx, EditOp], list[Change]]:
+    """``fence`` -> ``site_wall`` or back: the element is replaced by one of the other kind on the same axis with the
+    same base / top heights (the new element is stored with the op, so a replay is deterministic)."""
+
+    def handler(ctx: _Ctx, op: EditOp) -> list[Change]:
+        from samcloud.bim.core.model import FenceElement, FenceParams, ParamOrigin, SiteWallElement, SiteWallParams, Status
+        from samcloud.outdoor_model.site_walls import wall_polygon
+
+        element = ctx.get(op.target, source)
+        cls = SiteWallElement if target == "site_wall" else FenceElement
+        stored = op.params.get("_element")
+        if ctx.replay and isinstance(stored, dict):
+            new = cls.model_validate(copy.deepcopy(stored))
+        else:
+            p = element.params
+            if source == "fence":
+                tops = np.asarray(p.axis, dtype=np.float64)[:, 2]
+                bottoms = np.asarray(p.bottom_z, dtype=np.float64) if p.bottom_z is not None else tops - float(p.height)
+                axis_xy = _xy(p.axis)
+                thickness = _value(op.params, "thickness", CONVERT_WALL_THICKNESS_M, *WALL_THICKNESS_RANGE_M) \
+                    or CONVERT_WALL_THICKNESS_M
+                ring = wall_polygon(axis_xy, thickness)
+                params = SiteWallParams(axis=[(float(x), float(y)) for x, y in axis_xy], thickness=thickness,
+                                        footprint=[(float(x), float(y)) for x, y in ring], base_z=float(bottoms.min()),
+                                        top_z=float(tops.max()), top_z_axis=[float(v) for v in tops],
+                                        base_z_axis=[float(v) for v in bottoms])
+            else:
+                axis_xy = _site_wall_axis(p)
+                if axis_xy is None or len(axis_xy) < 2:
+                    raise EditError(f"Site wall {element.id} has no axis.", key=GEOMETRY_KEY, params={"id": element.id})
+                n = len(axis_xy)
+                tops = np.asarray(p.top_z_axis, dtype=np.float64) if p.top_z_axis and len(p.top_z_axis) == n \
+                    else np.full(n, float(p.top_z))
+                bottoms = np.asarray(p.base_z_axis, dtype=np.float64) if p.base_z_axis and len(p.base_z_axis) == n \
+                    else np.full(n, float(p.base_z))
+                thickness = _value(op.params, "thickness", CONVERT_FENCE_THICKNESS_M, 0.01, 0.5) or CONVERT_FENCE_THICKNESS_M
+                params = FenceParams(axis=[(float(x), float(y), float(z)) for (x, y), z in zip(axis_xy, tops)],
+                                     height=float(max(0.1, np.median(tops - bottoms))), bottom_z=[float(v) for v in bottoms],
+                                     thickness=thickness)
+            label = "Mauer" if target == "site_wall" else "Zaun"
+            new = cls(id=_new_id(target), name=f"{label} {element.id.rsplit('-', 1)[-1][:6]}", params=params,
+                      param_origin={"axis": ParamOrigin.MEASURED}, status=Status.OK,
+                      evidence={"added": "assistant", "converted_from": element.id, "converted_kind": source},
+                      notes=[f"converted from {source} {element.id} by the AI assistant"], **_manual_fields(False))
+            if getattr(element, "site_id", None) is not None:
+                new.site_id = element.site_id
+            ctx.resolved["_element"] = new.model_dump(mode="json")
+        before = snapshot(ctx.scene, element)
+        ctx.drop(element.id)
+        ctx.add(new)
+        return [Change(element.id, source, "removed", before, None, f"converted to {target} {new.id}"),
+                Change(new.id, target, "added", None, snapshot(ctx.scene, new), f"{target} from {source} {element.id}")]
+
+    handler.__name__ = f"_op_convert_{source}_to_{target}"
+    return handler
+
+
 _LINE_SET = {"fence": ("height", "thickness"), "site_wall": ("height", "thickness")}
 OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
     _spec("add_tree", None, TIER_ELEMENTS, _op_add_tree,
@@ -1439,6 +1520,12 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
     _spec("set_pavement_kind", "pavement", TIER_FULL, _op_set_pavement_kind, "Change the kind of a pavement surface.",
           {"kind": {"type": "string", "enum": ["road", "sidewalk", "path"]}}, ("kind",)),
     _spec("delete_building", "building", TIER_FULL, _op_delete_building, "Delete a building with its facade elements."),
+    _spec("convert_fence_to_site_wall", "fence", TIER_FULL, _op_convert_line("fence", "site_wall"),
+          "Replace a 'fence' that is really a solid garden / site wall (thicker than 0.1 m, opaque) by a site wall on the same "
+          "axis and heights; thickness in metres (default 0.25).", {"thickness": _n("Wall thickness in metres.")}),
+    _spec("convert_site_wall_to_fence", "site_wall", TIER_FULL, _op_convert_line("site_wall", "fence"),
+          "Replace a 'site wall' that is really a fence (thin, see-through) by a fence on the same axis and heights; "
+          "thickness in metres (default 0.04).", {"thickness": _n("Fence thickness in metres.")}),
     _spec("set_building", "building", TIER_FULL, _op_set_building,
           "Change the eave and / or ridge height of a building in metres above its lowest point (the roof part is scaled vertically).",
           _with_delta({"eave_height": _n("Eave height above ground in metres."), "ridge_height": _n("Ridge height above ground in metres.")})),
@@ -1462,6 +1549,26 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
            "params": {"type": "object", "description": "Parameters of that operation (without target)."}},
           ("category", "op"), expensive=True),
 ]}
+
+# the review ops (merge curb / fence pieces, fence height reference, tree -> shrub) belong to the full-control tier
+from samcloud.assistant.domains.outdoor_edits_review import review_specs as _review_specs  # noqa: E402 - needs the helpers above
+
+OPS.update({spec.name: spec for spec in _review_specs()})
+
+# Closed roofs, parapets and corners (close_roof, set_parapet, set_corner) instead of proxy bodies on roofs
+from samcloud.assistant.domains.outdoor_edits_roof import roof_specs as _roof_specs  # noqa: E402 - needs the helpers above
+
+OPS.update({spec.name: spec for spec in _roof_specs()})
+
+# The AI rebuilds a grossly wrong building in measured steps (start ... commit)
+from samcloud.assistant.domains.outdoor_rebuild import rebuild_spec as _rebuild_spec  # noqa: E402 - needs the helpers above
+
+OPS[_rebuild_spec().name] = _rebuild_spec()
+
+# Custom elements composed of primitives (dormer, canopy, special forms) where no other op fits
+from samcloud.assistant.edits_custom import outdoor_spec as _custom_spec  # noqa: E402 - needs the helpers above
+
+OPS[_custom_spec().name] = _custom_spec()
 
 
 def ops_for_tier(tier: str) -> list[OutdoorOpSpec]:
@@ -1533,6 +1640,21 @@ def _label_changes(changes: list[Change], before: dict[str, str], after: dict[st
             change.after = {**change.after, "ref": new or old}
 
 
+def _seat_changed_doors(scene: Any, changes: list[Change]) -> None:
+    """After an edit of a building (mesh, rebuild, ground) its doors go back onto the ground at their facade
+    (:func:`samcloud.outdoor_model.buildings.door_seat_updates`, the rule of the scene assembly); in place on the work copy."""
+    buildings = {c.element_id for c in changes if c.kind == "building" and c.change != "removed"}
+    if not buildings:
+        return
+    try:
+        from samcloud.outdoor_model.buildings import door_seat_updates
+
+        for opening, params, _host, _host_params, _shift in door_seat_updates(list(scene.elements.values()), building_ids=buildings):
+            scene.elements[opening.id] = opening.model_copy(update={"params": params})
+    except Exception:  # noqa: BLE001 - the doors keep their heights
+        LOGGER.debug("door seating after an edit skipped", exc_info=True)
+
+
 class OutdoorProposal:
     """Edits applied on a copy-on-write copy of ``base`` (the base Scene and its elements are never mutated)."""
 
@@ -1564,9 +1686,13 @@ class OutdoorProposal:
         Parameters starting with ``_`` are internal (the element of an accepted add): they are dropped from incoming
         ops and only honoured with ``replay=True``.  ``apply_to_category`` is expanded into one op per element.
         """
-        op = EditOp.from_dict(op) if isinstance(op, dict) else EditOp(op.op, op.target, copy.deepcopy(op.params))
+        op = EditOp.from_dict(op) if isinstance(op, dict) else (
+            op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+        from samcloud.assistant.edits import take_meta
+
+        take_meta(op)  # Evidence / reason inside the params are the review's metadata, never unknown parameters
         if op.op == BULK_OP:
             return self._apply_bulk(op, cloud=cloud)
         spec = OPS.get(op.op)
@@ -1582,10 +1708,12 @@ class OutdoorProposal:
         labels_before = display_labels(self.plan)
         work = _work_copy(self.plan)
         ctx = _Ctx(work, self.support, cloud, replay)
+        ctx.project = self._project  # Ops that measure load the project's cloud themselves (rebuild_building)
         signature = None
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(self.plan, op.target)
         changes = spec.handler(ctx, op)
+        _seat_changed_doors(work, changes)
         _label_changes(changes, labels_before, display_labels(work))
         created = [change.element_id for change in changes if change.change == "added"]
         if created:

@@ -8,7 +8,6 @@ import ezdxf
 import ifcopenshell
 import ifcopenshell.api
 import numpy as np
-import pytest
 from shapely.geometry import Polygon, box
 
 from samcloud.drone import qa_cad
@@ -455,6 +454,18 @@ def test_count_dxf_pavement_hole_not_counted(tmp_path):
     solo.modelspace().add_lwpolyline(outer, close=True, dxfattribs={"layer": "S-PAVE"})
     solo.modelspace().add_lwpolyline(hole, close=True, dxfattribs={"layer": "S-PAVE"})
     assert qa_cad._count_dxf(solo.modelspace(), "road") == 1
+
+
+def test_count_dxf_island_inside_a_hole_is_its_own_polygon():
+    doc = ezdxf.new("R2018")
+    doc.layers.add("S-PAVE")
+    msp = doc.modelspace()
+    outer = [(E0 + 0.13, N0 + 0.21), (E0 + 20.37, N0 + 0.19), (E0 + 20.41, N0 + 16.23), (E0 + 0.17, N0 + 16.27)]
+    hole = [(E0 + 4.11, N0 + 4.13), (E0 + 16.37, N0 + 4.19), (E0 + 16.41, N0 + 12.23), (E0 + 4.17, N0 + 12.21)]
+    island = [(E0 + 8.1, N0 + 6.3), (E0 + 12.2, N0 + 6.4), (E0 + 12.1, N0 + 9.3)]  # a second road polygon in the hole
+    for pts in (outer, hole, island):
+        msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "S-PAVE"})
+    assert qa_cad._count_dxf(msp, "road") == 2
 
 
 def test_unlabelled_long_major_contour_fails_rule_15(tmp_path):

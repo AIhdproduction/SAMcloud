@@ -15,6 +15,7 @@ from samcloud.app.components.workflow_display import (
 from samcloud.app.dxf_time import dxf_ifc_created, dxf_ifc_seconds
 from samcloud.app.layout import render_page
 from samcloud.app.processing import (
+    auto_dxf_requested,
     classification_engine,
     display_progress_text,
     reclassification_available,
@@ -212,6 +213,53 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
     if has_dxf and has_ifc:
         return {"status": "completed", "percent": 100.0}
     return {"status": "ready", "percent": 0.0}
+
+
+def _dxf_ai_review_enabled(project: dict | None) -> bool:
+    """Whether the project's workflow settings enable the AI review (bool or ``{"enabled": ...}``)."""
+    settings = project.get("settings") if isinstance(project, dict) else None
+    workflow = settings.get("workflow") if isinstance(settings, dict) else None
+    entry = workflow.get("ai_review") if isinstance(workflow, dict) else None
+    if isinstance(entry, bool):
+        return entry
+    if isinstance(entry, dict):
+        return bool(entry.get("enabled", False))
+    return False
+
+
+def _pipeline_processing_active(project: dict | None) -> bool:
+    """Whether a point-cloud pipeline phase runs/queues (a standalone LAS export is deliberately excluded)."""
+    workflow = project.get("workflow") if isinstance(project, dict) else None
+    if not isinstance(workflow, dict):
+        return False
+    return any(
+        workflow.get(phase) in {"running", "queued"}
+        for phase in ("alignment", "dense_cloud", "classification", "refinement")
+    )
+
+
+def _dxf_step_display(project: dict | None, project_dir: Path | None, processing_active: bool) -> dict:
+    """DXF/IFC step status with the automatic queue state overlaid on a not-yet-started job.
+
+    A running/completed/failed job always takes precedence; the automatic request only turns a
+    ``ready`` step into ``queued`` while the point-cloud pipeline is processing.
+    """
+    step = _dxf_ifc_step(project_dir)
+    if (
+        step["status"] == "ready"
+        and project is not None
+        and processing_active
+        and auto_dxf_requested(project.get("settings"))
+    ):
+        return {"status": "queued", "percent": 0.0, "ai_review": _dxf_ai_review_enabled(project)}
+    return step
+
+
+def _dxf_status_display(step: dict) -> str:
+    """Display text of a DXF/IFC step, with the AI-review suffix for the queued state."""
+    if step.get("status") == "queued" and step.get("ai_review"):
+        return _status_text("queued_ai_review")
+    return _status_text(str(step.get("status")))
 
 
 def _storage_summary(project_directory: Path | None) -> dict | None:
@@ -781,9 +829,14 @@ def _render_workflow(project: dict | None) -> None:
     phase_labels = {}
     status_labels = {}
     step_elements = {}
+    dxf_step_element = None
     dxf_reason = _dxf_unavailable_reason(project)
-    dxf_step = _dxf_ifc_step(state.active_project_directory) if project is not None else {"status": "ready", "percent": 0.0}
+    dxf_step = (
+        _dxf_step_display(project, state.active_project_directory, _pipeline_processing_active(project))
+        if project is not None else {"status": "ready", "percent": 0.0}
+    )
     dxf_bar = None
+    dxf_bar_row = None
     dxf_status_label = None
     for index, (label, key) in enumerate(_workflow_steps(project), start=1):
         if key == "dxf" and project is not None:
@@ -799,16 +852,25 @@ def _render_workflow(project: dict | None) -> None:
         if key == "control_points":
             control_points_text, control_points_kind = _control_points_display(project, status, progress)
         step_class = _step_class(index, key, status, project, control_points_kind)
+        if key == "dxf" and project is not None:
+            step_class = _step_class(index, "dxf", dxf_step["status"], project)
         with ui.element("div").classes(step_class) as step_element:
             if key != "dxf":
                 step_elements[key] = step_element
+            else:
+                dxf_step_element = step_element
             ui.label(str(index)).classes("sam-step-number")
             ui.label(translate_or(f"workflow.step.{key}", label)).classes("sam-step-label")
             if key == "dxf" and project is not None and dxf_step["status"] == "ready" and dxf_reason is not None:
                 status_label = ui.label(status.replace("_", " ")).classes("sam-step-status")
                 status_label.style("text-transform:none").mark("home-dxf-status")
+                dxf_status_label = status_label
             else:
-                status_text = control_points_text if key == "control_points" else _status_text(status)
+                status_text = (
+                    control_points_text if key == "control_points"
+                    else _dxf_status_display(dxf_step) if key == "dxf"
+                    else _status_text(status)
+                )
                 status_label = ui.label(status_text).classes("sam-step-status")
                 if current_language() != "en":
                     # Translated statuses are already cased correctly; CSS capitalize would capitalize every word.
@@ -825,9 +887,10 @@ def _render_workflow(project: dict | None) -> None:
                     with ui.element("div").classes("inline-block q-mt-xs") as dxf_slot:
                         ui.button(t("home.workflow.open_dxf"), icon="architecture").props("flat dense no-caps disable").classes("text-xs").mark("home-open-dxf")
                     dxf_slot.tooltip(dxf_reason)
-                if dxf_step["status"] in {"completed", "running"}:
-                    with ui.row().classes("items-center gap-2 w-full q-mt-xs"):
+                if dxf_step["status"] in {"completed", "running", "queued"}:
+                    with ui.row().classes("items-center gap-2 w-full q-mt-xs") as dxf_bar_row:
                         dxf_bar = ui.linear_progress(value=dxf_step["percent"] / 100.0, show_value=False).classes("flex-1").mark("home-dxf-bar")
+                    dxf_bar_row.set_visibility(dxf_step["status"] != "queued")
             show_bar = key in _PHASE_RANGES and project is not None
             if key == "acquisition" and show_bar:
                 show_bar = _has_prepare_stage(progress) or _prepare_pending(project, progress)
@@ -881,16 +944,39 @@ def _render_workflow(project: dict | None) -> None:
 
             render_project_share(project)
 
-    if project is not None and dxf_step["status"] == "running" and dxf_bar is not None and dxf_status_label is not None:
+    register_dxf_timer = project is not None and dxf_status_label is not None and (
+        dxf_step["status"] == "running"
+        or (
+            auto_dxf_requested(project.get("settings"))
+            and dxf_step["status"] in {"queued", "ready"}
+        )
+    )
+    if register_dxf_timer:
         def refresh_dxf_step() -> None:
             nonlocal previous_dxf_status
-            current = _dxf_ifc_step(state.active_project_directory)
-            dxf_bar.set_value(current["percent"] / 100.0)
-            dxf_status_label.set_text(_status_text(current["status"]))
+            current_project = state.active_project()
+            if current_project is None:
+                return
+            current = _dxf_step_display(
+                current_project,
+                state.active_project_directory,
+                _pipeline_processing_active(current_project),
+            )
+            current_reason = _dxf_unavailable_reason(current_project)
+            if current["status"] == "ready" and current_reason is not None:
+                dxf_status_label.set_text(current_reason.replace("_", " "))
+            else:
+                dxf_status_label.set_text(_dxf_status_display(current))
+            if dxf_step_element is not None:
+                dxf_step_element.classes(
+                    replace=_step_class(_WORKFLOW_INDEX["dxf"], "dxf", current["status"], current_project)
+                )
+            if dxf_bar is not None:
+                dxf_bar.set_value(current["percent"] / 100.0)
+            if dxf_bar_row is not None:
+                dxf_bar_row.set_visibility(current["status"] in {"running", "completed"})
             if current["status"] == "completed" and previous_dxf_status != "completed" and project_share_slot is not None:
-                current_project = state.active_project()
-                if current_project is not None:
-                    render_project_share(current_project)
+                render_project_share(current_project)
             previous_dxf_status = current["status"]
 
         ui.timer(2.0, refresh_dxf_step)
@@ -920,7 +1006,25 @@ def _render_workflow(project: dict | None) -> None:
                         step_elements[stage].classes(
                             replace=_step_class(_WORKFLOW_INDEX[stage], stage, value, current_project, kind)
                         )
-            current_dxf_step = _dxf_ifc_step(state.active_project_directory)
+            current_dxf_step = _dxf_step_display(
+                current_project,
+                state.active_project_directory,
+                _pipeline_processing_active(current_project),
+            )
+            current_dxf_reason = _dxf_unavailable_reason(current_project)
+            if dxf_status_label is not None:
+                if current_dxf_step["status"] == "ready" and current_dxf_reason is not None:
+                    dxf_status_label.set_text(current_dxf_reason.replace("_", " "))
+                else:
+                    dxf_status_label.set_text(_dxf_status_display(current_dxf_step))
+            if dxf_step_element is not None:
+                dxf_step_element.classes(
+                    replace=_step_class(_WORKFLOW_INDEX["dxf"], "dxf", current_dxf_step["status"], current_project)
+                )
+            if dxf_bar is not None:
+                dxf_bar.set_value(current_dxf_step["percent"] / 100.0)
+            if dxf_bar_row is not None:
+                dxf_bar_row.set_visibility(current_dxf_step["status"] in {"running", "completed"})
             project_share_became_available = (
                 current_dxf_step["status"] == "completed" and previous_dxf_status != "completed"
             ) or (

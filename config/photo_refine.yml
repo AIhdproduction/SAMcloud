@@ -1,0 +1,61 @@
+# Bounded photo-fit of the indoor plan (samcloud.bim.photo_fit, analysis-by-synthesis).
+#
+# Runs once in the clean plan after cad_snap and before the plan structure, on the shared model, so the DXF and the
+# IFC (plan_model.json) stay consistent.  The plan is rendered into the oriented photos (realism measure: depth,
+# direction-matched edges, silhouette against the SAM labels) and every wall face / opening jamb gets a small robust
+# 1D correction.  Off by default until the A/B on the bench projects; with enabled false nothing is computed and
+# nothing changes, not even the plan fingerprint.  Environment override for A/B runs: SAMCLOUD_PHOTO_FIT=0|1.
+enabled: false
+
+# Total move per element and pass in metres: evidence asking for more is rejected (not clamped).
+max_shift_m: 0.10
+# Scale of the prior toward the cloud / plan position (moves beyond it are penalised quadratically).
+soft_shift_m: 0.03
+# Independent camera stations (cube faces of one panorama count once) that must see an element.
+min_views: 3
+# Views selected for the fit (farthest-point selection; never the down faces).
+max_views: 300
+working_px: 480
+max_iterations: 5
+# Hard time cap per level (photo loading included); on timeout the best accepted state so far is kept.
+max_seconds_per_level: 120
+# Every n-th camera station is never used for fitting; its loss before / after is reported as "holdout".
+holdout_every: 5
+loss:
+  depth: 1.0
+  edges: 1.0
+  silhouette: 0.5
+  prior: 0.2
+
+# Residual scales of the Huber loss (depth in metres, edges in working pixels).
+depth_scale_m: 0.02
+edge_scale_px: 2.0
+# A step is kept only when the measured loss of the element drops by at least this share.
+min_gain: 0.05
+# Smaller moves are not applied.
+min_shift_m: 0.005
+# Wall thickness bounds; with walls.standard_thickness on in bim_scene.yaml a thickness change must land on a standard.
+min_thickness_m: 0.06
+max_thickness_m: 0.60
+# Both faces of a wall moving within this of each other move the wall rigidly (no thickness change).
+thickness_tolerance_m: 0.01
+standard_thickness: true
+# Opening jambs (along-wall shift and width of doors / windows).
+fit_openings: true
+min_opening_width_m: 0.40
+# Window coverage protects the windows: the clean plan measures the share of window-class cells (top-view class raster)
+# within 2 cm of a window opening before and after the fit; a fit that lowers it by more than opening_guard_tolerance is
+# retried without the jamb moves and without moving the walls that host a window, and dropped when that still lowers it.
+opening_guard: true
+opening_guard_tolerance: 0.0
+# Pixels never used as depth evidence: these SAM classes (glass) and the sam_mirror masks.
+exclude_labels: [window]
+mirror_masks: true
+mask_dilate_px: 2
+# Border band of 360 cube faces (share of the image size) without depth, edges or labels (seams).
+cube_border_frac: 0.03
+# Cameras closer than this are one station (independence, hold-out grouping).
+station_merge_m: 0.10
+# Rows an element needs in one view to count it (depth pixels / matched edge samples).
+min_depth_rows: 8
+min_edge_rows: 4

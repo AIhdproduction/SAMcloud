@@ -1,0 +1,24 @@
+completeness:
+  enabled: false
+  tolerance_m: 0.10
+  min_instance_share: 0.50
+  point_stride: 4
+cleanliness:
+  enabled: false
+  tiny_wall_m: 0.30
+  duplicate_distance_m: 0.15
+  duplicate_overlap: 0.50
+  jitter_min_m: 0.01
+  jitter_max_m: 0.10
+  room_buffer_m: 0.05
+  auto_zone: false
+  zone: null
+ground_truth:
+  enabled: false
+  measures_file: reports/gt_measures.csv
+  outline_file: reports/gt_outline.json
+degraded:
+  enabled: false
+  keep: 0.25
+  wall_drop: 0.60
+  seed: 17

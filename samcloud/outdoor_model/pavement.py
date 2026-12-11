@@ -28,6 +28,7 @@ from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 from samcloud.bim.core.model import PavementElement, PavementParams
+from samcloud.outdoor_model.element_ids import tag, tag_element
 from samcloud.bim.core.model.enums import ParamOrigin, Status
 from samcloud.drone import contracts as c
 from samcloud.environment import topology
@@ -397,7 +398,8 @@ def _split_pinch_vertices(verts: np.ndarray, tris: np.ndarray) -> tuple[np.ndarr
         for group in list(groups.values())[1:]:
             # the copy sits 0.2 mm inside its own fan so that the two vertices stay distinct when positions are merged
             others = np.unique(out[group].ravel())
-            inward = verts[others[others != x], :2].mean(axis=0) - verts[x, :2]
+            current = np.asarray(new_verts)   # a fan may already use copies made for an earlier pinch vertex
+            inward = current[others[others != x], :2].mean(axis=0) - verts[x, :2]
             norm = float(np.hypot(*inward))
             moved = np.array(verts[x], dtype=float)
             if norm > 1e-12:
@@ -589,9 +591,9 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
                 bulge_line = edge_fit.bulge_ring(xy) if edge_fit is not None else None
                 if bulge_line is not None and bulge_line.arcs and float(np.ptp(dense[:, 2])) <= FLAT_Z_RANGE_M:
                     anchors = _ring_with_z(bulge_line.pts[:-1], tree, v[:, 2])
-                    out.setdefault(layer, []).append(_outline_entity(anchors, frame, hatch and k == 0, bulge_line.bulges))
+                    out.setdefault(layer, []).append(tag_element(_outline_entity(anchors, frame, hatch and k == 0, bulge_line.bulges), e))
                 else:
-                    out.setdefault(layer, []).append(_outline_entity(dense, frame, hatch and k == 0))
+                    out.setdefault(layer, []).append(tag_element(_outline_entity(dense, frame, hatch and k == 0), e))
     return out
 
 
@@ -615,10 +617,10 @@ def curb_dxf_entities(curbs: Iterable, frame: c.LocalFrame, *, config: dict | No
         z = np.asarray(fc.z, dtype=np.float64)
         if len(fc.line.pts) >= 2 and float(np.ptp(fc.dense_xyz[:, 2])) <= flat_limit:
             pts = frame.to_lv95(np.column_stack([fc.line.pts, z])).tolist()
-            out.append({"type": "lwpolyline", "points": pts, "closed": False, "bulges": [float(b) for b in fc.line.bulges],
-                        "elevation": float(np.median(frame.to_lv95(np.column_stack([fc.line.pts, z]))[:, 2]))})
+            out.append(tag({"type": "lwpolyline", "points": pts, "closed": False, "bulges": [float(b) for b in fc.line.bulges],
+                            "elevation": float(np.median(frame.to_lv95(np.column_stack([fc.line.pts, z]))[:, 2]))}, f"curb-{fc.curb_id}", "IfcCivilElement"))
         else:
             from samcloud.outdoor_model.civil import thin_collinear_xy
             dense = thin_collinear_xy(fc.dense_xyz, float(cfg.get("curb", {}).get("dp_tolerance_m", 0.015)))
-            out.append({"type": "polyline3d", "points": frame.to_lv95(dense).tolist(), "closed": False})
+            out.append(tag({"type": "polyline3d", "points": frame.to_lv95(dense).tolist(), "closed": False}, f"curb-{fc.curb_id}", "IfcCivilElement"))
     return {"S-CURB": out} if out else {}

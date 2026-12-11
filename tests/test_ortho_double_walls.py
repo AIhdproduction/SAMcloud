@@ -1020,3 +1020,173 @@ def test_hostless_door_host_takes_the_prior_thickness_only_with_the_prior() -> N
 
         counts = _enforce_door_spans(runs, faces, [door], 1.0, SETTINGS, host_default=host_default)
         assert counts["hosts_built"] == 1 and runs[0].thickness == pytest.approx(expected)
+
+
+def test_weak_pairs_only_between_measured_faces_when_switched_on() -> None:
+    """A built-in back line (placed, not measured) 7 cm off the measured face beside it is no wall thickness: with
+    weak_pairs_measured_only it forms no weak pair and orients nothing; two measured faces beside each other still do."""
+    from samcloud.ortho.vector.double_walls import _measured_pairs
+
+    rng = np.random.default_rng(20261127)
+    grid = _grid((-1.0, -1.0, 5.0, 2.0))
+    free = np.zeros((grid.height, grid.width), dtype=bool)
+
+    def faces(second_source: str) -> list[_Face]:
+        jitter = rng.normal(0.0, 0.002, 4)
+        wall = _Face(0, np.array([0.0, 0.0 + jitter[0]]), np.array([2.03, 0.0 + jitter[1]]), {"_source": "measured"}, side=1)
+        other = _Face(1, np.array([2.11, 0.0713 + jitter[2]]), np.array([3.52, 0.0731 + jitter[3]]), {"_source": second_source}, side=0)
+        return [wall, other]
+
+    legacy = faces("builtin_front")
+    pairs = _measured_pairs(legacy, free, grid, 1.0, SETTINGS)
+    assert len(pairs.get(0, [])) == 1 and not pairs[0][0][4] and 0.06 <= pairs[0][0][2] <= 0.08
+    assert legacy[1].side != 0  # the placed face was oriented by its weak partner
+
+    switched = replace(SETTINGS, weak_pairs_measured_only=True)
+    for source in ("builtin_front", "niche_panel", "ceiling", "room_edge"):
+        placed = faces(source)
+        assert _measured_pairs(placed, free, grid, 1.0, switched) == {}, source
+        assert placed[1].side == 0, source
+    measured = faces("measured")
+    pairs = _measured_pairs(measured, free, grid, 1.0, switched)
+    assert len(pairs.get(0, [])) == 1 and not pairs[0][0][4]
+    assert measured[1].side != 0
+
+
+def test_void_side_before_collinear_neighbour_when_switched_on() -> None:
+    """Face A (x ~2.0, y 0.2..1.8) has no room in front of either side but nothing measured east of it (inside of the wall /
+    behind a wardrobe); its collinear neighbour B (y 2.4..3.6) has the room east of it, so its body lies west.  Old order: A
+    copies B (body west).  void_side_before_collinear: A's own void side wins (body east)."""
+    rng = np.random.default_rng(20261127)
+    grid = _grid((0.0, -0.5, 4.0, 4.5))
+    valid = np.ones((grid.height, grid.width), dtype=bool)
+    valid &= ~_mask(grid, [box(2.02, 0.15, 2.45, 1.85)])          # unmeasured behind face A
+    free = _mask(grid, [box(2.06, 2.35, 3.8, 3.65)])                # room east of face B
+    j = rng.normal(0.0, 0.002, 4)
+    entities = [_face(2.0 + j[0], 0.2, 2.003 + j[1], 1.8), _face(2.012 + j[2], 2.4, 2.009 + j[3], 3.6)]
+
+    def side_of_a(settings: DoubleWallSettings) -> float:
+        # two short faces without rooms: keep them (the isolated-face rule is not under test here)
+        settings = replace(settings, isolated_max_length_m=0.0, isolated_free_max_length_m=0.0)
+        result = build_double_walls(entities, [], [], free, valid, grid, 1.0, settings)
+        pieces = [piece for piece in result.pieces if max(point[1] for point in piece["face"]) < 2.0]
+        assert pieces
+        return float(np.sign(pieces[0]["solid_normal"][0]))
+
+    assert side_of_a(SETTINGS) < 0                                   # copied from B: body west, into the measured side
+    assert side_of_a(replace(SETTINGS, void_side_before_collinear=True)) > 0
+
+
+def test_weak_pairs_set_no_exterior_thickness_when_switched_off() -> None:
+    """Interior walls measured (overlapping pairs ~0.20 m); the only exterior evidence is a weak pair 0.40 m (the face of a
+    different wall one jog further).  Old: the storey's exterior thickness becomes 0.40.  weak_pairs_exterior=False: it stays
+    the default, and an exterior run with an overlapping pair still measures it."""
+    from samcloud.ortho.vector.double_walls import _Samples, _learn_thickness
+
+    rng = np.random.default_rng(20261127)
+    along = np.arange(0.0, 3.0, 0.05)
+    nothing = np.full(len(along), np.nan)
+    interior = 0.2 + rng.normal(0.0, 0.004, len(along))
+    samples = [_Samples(along, interior, nothing, np.zeros(len(along), dtype=bool)),
+               _Samples(along, nothing, nothing, np.zeros(len(along), dtype=bool))]
+    runs = [WallRun(0, 0.0, 3.0, 0.0, "interior", "pending"), WallRun(1, 0.0, 3.0, 0.0, "exterior", "pending")]
+    weak = {1: [(0.0, 3.0, 0.4013, 7, False)]}
+    _classes, value, stats = _learn_thickness(runs, samples, weak, 1.0, SETTINGS)
+    assert stats["double_wall_exterior_measured"] is True and value == pytest.approx(0.4013)
+    switched = replace(SETTINGS, weak_pairs_exterior=False)
+    classes, value, stats = _learn_thickness(runs, samples, weak, 1.0, switched)
+    assert stats["double_wall_exterior_measured"] is False and value == pytest.approx(SETTINGS.exterior_thickness_m)
+    assert classes and abs(classes[0][0] - 0.2) < 0.01
+    strong = 0.31 + rng.normal(0.0, 0.004, len(along))
+    samples[1] = _Samples(along, strong, nothing, np.zeros(len(along), dtype=bool))
+    _classes, value, stats = _learn_thickness(runs, samples, weak, 1.0, switched)
+    assert stats["double_wall_exterior_measured"] is True and abs(value - 0.31) < 0.01
+
+
+def _mirror_wardrobe_scene(builtin_x: float = 1.863):
+    """Office (free floor x 0..1.62) | cabinet layer (measured, no floor) | measured wall face x ~2.0 (y 0.3..2.9) | hidden space
+    behind a mirrored wardrobe (unmeasured, x 2.02..2.74, mirror plane at x 2.74) | bedroom (free floor x 2.74..4.5).  A built-in
+    back line (placed, not measured) stands at ``builtin_x`` (y 0.41..1.43): 14 cm in front of the wall on the office side by
+    default, i.e. on the measured side of the face."""
+    rng = np.random.default_rng(20261127)
+    grid = _grid((-0.5, -0.5, 5.0, 3.5))
+    office, bedroom = box(0.0, 0.0, 1.62, 3.2), box(2.74, 0.0, 4.5, 3.2)
+    free = _mask(grid, [office, bedroom])
+    valid = _mask(grid, [box(-0.05, -0.05, 2.03, 3.25), box(2.72, -0.05, 4.55, 3.25)])
+    j = rng.normal(0.0, 0.002, 4)
+    wall = _face(2.004 + j[0], 0.3, 2.001 + j[1], 2.9)
+    builtin = {**_face(builtin_x + j[2], 0.41, builtin_x + j[3], 1.43), "_source": "builtin_front"}
+    return [wall, builtin], [office, bedroom], free, valid, grid
+
+
+def _wall_piece(result) -> dict:
+    pieces = [piece for piece in result.pieces if piece["source"] == "measured"]
+    assert len(pieces) == 1
+    return pieces[0]
+
+
+def test_placed_line_on_the_measured_side_of_a_face_with_a_void_side_is_no_wall_face() -> None:
+    """Measured face behind a mirrored wardrobe (F4): no room right in front of either side, the hidden space behind the mirror
+    is unmeasured.  A built-in back line 14 cm in front of it on the measured (office) side paired with it into a 0.14 m wall
+    on the office side (old).  placed_pair_void_side: no pair, the wall body lies on the void side and is not 0.14 m thin."""
+    entities, rooms, free, valid, grid = _mirror_wardrobe_scene()
+    old = build_double_walls(entities, [], rooms, free, valid, grid, 1.0, replace(SETTINGS, placed_pair_void_side=False))
+    piece = _wall_piece(old)
+    assert piece["solid_normal"][0] < -0.9 and piece["thickness"] == pytest.approx(0.14, abs=0.01)
+    assert old.stats["double_wall_measured_pairs"] == 1
+    new = build_double_walls(entities, [], rooms, free, valid, grid, 1.0, SETTINGS)
+    piece = _wall_piece(new)
+    assert piece["solid_normal"][0] > 0.9  # body towards the bedroom, behind the wardrobe
+    assert piece["thickness"] >= SETTINGS.interior_thickness_m - 1e-9
+    assert new.stats["double_wall_measured_pairs"] == 0
+    body = _body(new)  # (the placed line is flushed onto the measured wall line, a few cm either way)
+    assert body.contains(box(2.01, 0.5, 2.12, 2.7)) and not body.intersects(box(1.70, 0.5, 1.93, 2.7))
+    assert _body(old).intersects(box(1.70, 0.5, 1.93, 2.7))
+
+
+def test_placed_line_on_the_void_side_still_pairs_with_the_measured_face() -> None:
+    """The back line of the wardrobe itself (placed behind the unit, on the void side of the measured face) is the other face of
+    the wall: the pair and its thickness stay."""
+    entities, rooms, free, valid, grid = _mirror_wardrobe_scene(builtin_x=2.317)
+    for settings in (SETTINGS, replace(SETTINGS, placed_pair_void_side=False)):
+        result = build_double_walls(entities, [], rooms, free, valid, grid, 1.0, settings)
+        piece = _wall_piece(result)
+        assert result.stats["double_wall_measured_pairs"] == 1
+        assert piece["solid_normal"][0] > 0.9 and piece["thickness"] == pytest.approx(0.315, abs=0.01)
+
+
+def test_placed_pair_rule_needs_an_undecided_measured_face_with_a_void_side() -> None:
+    """_measured_pairs: the rule only blocks a placed partner on the measured side of an undecided measured face; a decided face,
+    a face without a void side or two measured faces pair as before."""
+    from samcloud.ortho.vector.double_walls import _measured_pairs
+
+    entities, rooms, free, valid, grid = _mirror_wardrobe_scene()
+
+    def faces(side: int = 0, source: str = "builtin_front") -> list[_Face]:
+        wall = _Face(0, np.array([2.004, 0.3]), np.array([2.001, 2.9]), {"_source": "measured"}, side=side)
+        other = _Face(1, np.array([1.863, 0.41]), np.array([1.862, 1.43]), {"_source": source}, side=0)
+        return [wall, other]
+
+    toward_void = -1  # the face runs north: its normal points west, the void (east) is side -1
+    blocked = faces()
+    assert _measured_pairs(blocked, free, grid, 1.0, SETTINGS, None, {0: toward_void}) == {}
+    assert blocked[0].side == 0 and blocked[1].side == 0
+    assert len(_measured_pairs(faces(), free, grid, 1.0, SETTINGS, None, {0: 0}).get(0, [])) == 1  # no void side
+    assert len(_measured_pairs(faces(), free, grid, 1.0, SETTINGS, None, None).get(0, [])) == 1    # rule off
+    assert len(_measured_pairs(faces(source="measured"), free, grid, 1.0, SETTINGS, None, {0: toward_void}).get(0, [])) == 1
+
+
+def test_interior_run_with_a_hidden_far_face_takes_the_exterior_thickness() -> None:
+    """An interior run without pair or room distance whose solid side is unmeasured void (hidden behind a built-in unit) takes
+    the storey's exterior thickness; a run with measured data behind it keeps the common interior class (old: both learned)."""
+    from samcloud.ortho.vector.double_walls import _assign_thickness, _Samples
+
+    along = np.arange(0.013, 2.4, 0.05)
+    nothing = np.full(len(along), np.nan)
+    face = _Face(0, np.array([2.004, 0.3]), np.array([2.001, 2.7]), {"_source": "measured"}, side=-1)
+    interior = [(0.112, 40), (0.183, 12)]
+    for void, flag, expected in ((True, True, 0.297), (False, True, 0.112), (True, False, 0.112)):
+        runs = [WallRun(0, 0.0, 2.4, 0.0, "interior", "pending")]
+        samples = [_Samples(along, nothing, nothing, np.full(len(along), void))]
+        _assign_thickness(runs, [face], samples, {}, interior, 0.297, 1.0, replace(SETTINGS, hidden_far_exterior=flag))
+        assert runs[0].thickness == pytest.approx(expected) and runs[0].evidence == "learned"

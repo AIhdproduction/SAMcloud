@@ -102,11 +102,13 @@ def test_every_category_has_pset_and_qto_with_plausible_values(exported):
 
     p, q = _pair(ifc, "tree", "Tree")
     assert {"Hoehe_m", "Kronendurchmesser_m", "Kronenansatz_LN02", "Kronenvolumen_m3", "Fusshoehe_LN02", "Stamm_LV95_E", "Kronenmitte_LV95_N"} <= set(p)
-    assert "Kronenform" not in p and "CrownShape" not in p
+    # the crown shape is always written; an unfitted (assumed) shape is marked by its source
+    assert p["Kronenform"] == "ellipsoid" and p["Quelle_Kronenform"] == "ASSUMED" and "CrownShape" not in p
     assert 0.0 < q["Kronenvolumen_m3"] < (4 / 3) * math.pi * 2.0 ** 3
 
     p, q = _pair(ifc, "shrub", "Shrub")
-    assert p["Grundflaeche_m2"] == pytest.approx(2.0) and q["Volumen_m3"] == pytest.approx(2.0)
+    # dome-shaped shrub body (not a prism): volume below footprint x height, width / length from the outline
+    assert p["Grundflaeche_m2"] == pytest.approx(2.0) and 0.5 < q["Volumen_m3"] < 2.0 and p["Breite_m"] == pytest.approx(1.0) and p["Laenge_m"] == pytest.approx(2.0)
     p, q = _pair(ifc, "lawn", "VegetationArea")
     assert p["Flaeche_m2"] == pytest.approx(32.0)
     p, q = _pair(ifc, "site_wall", "SiteWall")
@@ -147,7 +149,8 @@ def test_property_types_are_ifc_typed(exported):
 
 def test_tree_trunk_measured_or_not(tmp_path):
     p, _ = _pair(ifcopenshell.open(str(_write(_scene(trunk_measured=False), tmp_path / "a.ifc"))), "tree", "Tree")
-    assert p["Stammdurchmesser_m"] == "nicht gemessen" and p["StammGemessen"] is False
+    # an unmeasured trunk keeps its stand-in value, marked by the source instead of "nicht gemessen"
+    assert p["Stammdurchmesser_m"] == pytest.approx(0.25) and p["StammGemessen"] is False and p["Quelle_Stammdurchmesser"] == "ASSUMED"
     p, q = _pair(ifcopenshell.open(str(_write(_scene(trunk_measured=True), tmp_path / "b.ifc"))), "tree", "Tree")
     assert p["Stammdurchmesser_m"] == pytest.approx(0.35) and p["StammGemessen"] is True and q["Stammdurchmesser_m"] == pytest.approx(0.35)
 

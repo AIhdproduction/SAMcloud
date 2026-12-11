@@ -19,6 +19,7 @@ if __package__ in {None, ""}:  # Supports ``python samcloud/.../refine.py``.
 from samcloud.engine.geometry.features import compute_voxel_features
 from samcloud.engine.geometry.neighbors import build_voxel_neighbour_index, voxel_neighbour_histogram
 from samcloud.engine.geometry.rules import passes_for_class
+from samcloud.engine.geometry.rules.base import class_id_for_rule_name
 from samcloud.engine.geometry.rules.building import flat_roof_passes
 from samcloud.engine.geometry.support import build_local_support, height_above_support
 from samcloud.engine.geometry.surface import apply_surface_rule, neighbourhood_majority
@@ -171,6 +172,8 @@ def evaluate_rules(
                 _subset(features, indices), indices, class_ids, passed, voxel_coords,
                 name_to_id, rules_config,
             )
+    if protected is not None:  # curb is judged last, so its protected points need the same protection
+        passed |= protected
     return passed
 
 
@@ -203,8 +206,13 @@ def _candidate_passes(
     voxel_coords: np.ndarray | None = None,
     name_to_id: dict[str, int] | None = None,
     curb_context: dict | None = None,
+    allowed_targets: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Evaluate each candidate class, calculating curb adjacency only if needed."""
+    """Evaluate each candidate class, calculating curb adjacency only if needed.
+
+    ``allowed_targets`` (optional bool table [source class, target class], outdoor cleanup chain) additionally
+    rejects candidates outside the recipient whitelist of the point's current class.
+    """
     passed = np.ones(len(candidate_ids), dtype=bool)
     for class_id in np.unique(candidate_ids):
         if class_id == 0:
@@ -223,6 +231,8 @@ def _candidate_passes(
                 )
             else:
                 passed[indices] = passes_for_class(name, local_features, rules_config)
+    if allowed_targets is not None and candidate_indices is not None and class_ids is not None:
+        passed &= allowed_targets[class_ids[candidate_indices], candidate_ids]
     return passed
 
 
@@ -240,8 +250,12 @@ def neighbour_reassign(
     confidence_config: dict | None = None,
     batch_size: int = 250_000,
     return_details: bool = False,
+    allowed_targets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, Counter, int] | tuple[np.ndarray, Counter, int, Counter]:
-    """Reassign invalid points via SAM second choice, neighbours, then unknown."""
+    """Reassign invalid points via SAM second choice, neighbours, then unknown.
+
+    ``allowed_targets``: optional recipient whitelist table [source class, target class] (see ``_candidate_passes``).
+    """
     result = class_ids.copy()
     targets: Counter = Counter()
     unknown = 0
@@ -268,6 +282,7 @@ def neighbour_reassign(
                 candidate_ok = _candidate_passes(
                     second[eligible], _subset(local_features, positions), id_to_name, rules_config,
                     query[positions], class_ids, passed_rules, voxel_coords, candidate_name_to_id, curb_context,
+                    allowed_targets,
                 )
                 accepted = positions[candidate_ok]
                 if len(accepted):
@@ -300,7 +315,7 @@ def neighbour_reassign(
             candidate_ok = _candidate_passes(
                 candidates[eligible], _subset(remaining_features, eligible_indices), id_to_name,
                 rules_config, remaining[eligible_indices], class_ids, passed_rules, voxel_coords,
-                candidate_name_to_id, curb_context,
+                candidate_name_to_id, curb_context, allowed_targets,
             )
             accepted = eligible_indices[candidate_ok]
             if len(accepted):
@@ -320,6 +335,30 @@ def neighbour_reassign(
     return result, targets, unknown
 
 
+def _class_profile_stage(
+    stage: str, section, xyz: np.ndarray, labels: np.ndarray, rgb: np.ndarray | None,
+    scores: dict[str, np.ndarray] | None, features: dict[str, np.ndarray], frozen: np.ndarray,
+    instances_source: Path | None, config: dict, reports: dict,
+) -> np.ndarray:
+    """Optional class-profile hook (config/class_profiles.yml, outdoor section); off by default."""
+    if section is None:
+        return labels
+    try:
+        from samcloud.engine.profiles.hooks import run_outdoor_stage
+
+        new_labels, report = run_outdoor_stage(
+            stage, section, xyz, labels, rgb=rgb, scores=scores, hag=features.get("hag"), hls=features.get("hls"),
+            frozen=frozen, instances_source=instances_source, geometry_config=config,
+        )
+    except Exception as error:  # noqa: BLE001 - the rule-refined labels stay valid
+        print(f"WARNING: Class profiles ({stage}) were skipped: {error}")
+        reports[stage] = {"error": str(error)}
+        return labels
+    if report is not None:
+        reports[stage] = report
+    return new_labels
+
+
 def refine_classification(
     xyz: np.ndarray,
     class_ids: np.ndarray,
@@ -328,12 +367,33 @@ def refine_classification(
     name_to_id: dict[str, int],
     scores: dict[str, np.ndarray] | None = None,
     rgb: np.ndarray | None = None,
+    *,
+    class_profiles=None,
+    profile_scores: dict[str, np.ndarray] | None = None,
+    instances_source: Path | None = None,
+    outdoor_cleanup: bool | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Run the complete geometry refinement on in-memory points and labels."""
+    """Run the complete geometry refinement on in-memory points and labels.
+
+    ``class_profiles`` (outdoor ``SectionProfiles`` from samcloud.engine.profiles, off by default)
+    adds the class-profile hooks before and after the neighbourhood majority.
+    ``outdoor_cleanup`` overrides ``config['outdoor_cleanup']['enabled']`` (None = as configured, off by default):
+    the outdoor cleanup chain (samcloud.engine.geometry.outdoor_cleanup) then runs at its fixed positions.
+    """
     unseen = class_ids == NEVER_CLASSIFIED_ID
     class_ids = class_ids.copy()
     class_ids[unseen] = 0
     started = time.perf_counter()
+    cleanup = None
+    if outdoor_cleanup is not False:
+        from samcloud.engine.geometry.outdoor_cleanup import outdoor_cleanup_for
+
+        cleanup = outdoor_cleanup_for(
+            config, force_enabled=outdoor_cleanup, xyz=xyz, rgb=rgb, input_labels=class_ids, frozen=unseen,
+            id_to_name=id_to_name, name_to_id=name_to_id, scores=scores,
+        )
+        if cleanup is not None:
+            config = cleanup.config  # adds the chain's rule keys and flat-roof sources
     terrain_config = config["terrain"]
     ground_ids = [name_to_id[name] for name in terrain_config.get("ground_classes", []) if name in name_to_id]
     ground_mask = np.isin(class_ids, ground_ids)
@@ -371,8 +431,16 @@ def refine_classification(
         "second_conf": second_conf,
         **feature_values,
     }
-    surface_input, surface_stats = apply_surface_rule(class_ids, xyz, rgb, features["hag"], name_to_id, config.get("surface", {}))
+    if cleanup is not None:
+        surface_input, surface_stats = cleanup.surface_rule(
+            class_ids, features["hag"], config.get("surface", {}),
+            lambda: apply_surface_rule(class_ids, xyz, rgb, features["hag"], name_to_id, config.get("surface", {})),
+        )
+    else:
+        surface_input, surface_stats = apply_surface_rule(class_ids, xyz, rgb, features["hag"], name_to_id, config.get("surface", {}))
     refined, flat_roof_count = apply_flat_roof_rule(surface_input, features, name_to_id, config)
+    if cleanup is not None:
+        refined = cleanup.after_flat_roof(refined, features)
     support_config = config.get("support", {})
     horizontal = np.isfinite(features["normal_z"]) & (features["normal_z"] >= 0.9)
     support_ids = [name_to_id[name] for name in terrain_config.get("ground_classes", []) if name in name_to_id]
@@ -412,27 +480,44 @@ def refine_classification(
             second_conf,
             confidence_config,
             return_details=True,
+            allowed_targets=None if cleanup is None else cleanup.allowed_targets,
         )
         for class_id, count in targets.items():
             reassigned[id_to_name.get(class_id, str(class_id))] += count
         unknown += unresolved
         resolution.update(resolved_by)
+    profile_reports: dict = {}
+    profile_inputs = profile_scores if profile_scores is not None else scores
+    refined = _class_profile_stage("before_majority", class_profiles, xyz, refined, rgb, profile_inputs, features,
+                                   unseen, instances_source, config, profile_reports)
+    if cleanup is not None:
+        refined = cleanup.before_majority(refined, features)
     smoothing = config.get("smoothing", {})
     smoothed_count = 0
     if smoothing.get("enabled", True):
-        protected_ids = tuple({*([name_to_id[name] for name in smoothing.get("protected_classes", []) if name in name_to_id]), *alias_ids})
+        protected_lookup = (class_id_for_rule_name(name, name_to_id) for name in smoothing.get("protected_classes", []))
+        protected_ids = tuple({*(class_id for class_id in protected_lookup if class_id is not None), *alias_ids})
         before_smoothing = refined
+        locked_extra = {} if cleanup is None else cleanup.majority_locks(refined, features)
         refined = neighbourhood_majority(
             xyz, refined, max(int(refined.max(initial=0)), max(id_to_name, default=0)) + 1,
             voxel=float(smoothing.get("voxel_size", 0.3)), iterations=int(smoothing.get("iterations", 2)),
             own_max_share=float(smoothing.get("own_max_share", 0.25)),
             majority_min_share=float(smoothing.get("majority_min_share", 0.6)), protected=protected_ids,
+            **locked_extra,
         )
         smoothed_count = int(np.count_nonzero(before_smoothing != refined))
+    refined = _class_profile_stage("after_majority", class_profiles, xyz, refined, rgb, profile_inputs, features,
+                                   unseen, instances_source, config, profile_reports)
+    summary_cleanup: dict = {}
+    if cleanup is not None:
+        refined = cleanup.after_majority(refined, features)
+        summary_cleanup = {"outdoor_cleanup": cleanup.report()}
     changed = np.flatnonzero(class_ids != refined)
     final_transitions = Counter(zip(map(int, class_ids[changed]), map(int, refined[changed])))
     refined[unseen] = NEVER_CLASSIFIED_ID
-    return refined, {
+    summary_extra = {**({"class_profiles": profile_reports} if profile_reports else {}), **summary_cleanup}
+    return refined, {**summary_extra,
         "flat_roof_conversions": flat_roof_count,
         "failures_per_class": dict(failures),
         "reassigned_per_target_class": dict(reassigned),
@@ -454,6 +539,28 @@ def refine_classification(
         "runtime_seconds": time.perf_counter() - started,
         "terrain_cells": [int(dtm.shape[1]), int(dtm.shape[0])],
     }
+
+
+def load_class_profiles(path: Path | None, classes_json: Path, class_set: str):
+    """The outdoor class-profile section when it is switched on and has work, else None."""
+    if class_set != "outdoor":
+        return None
+    try:
+        from samcloud.engine.profiles.hooks import load_section_safely
+    except Exception as error:  # noqa: BLE001 - the geometry refinement runs without profiles
+        print(f"WARNING: Class profiles unavailable: {error}")
+        return None
+    section = load_section_safely("outdoor", path, classes_json)
+    if section is None or not section.enabled or not section.has_work:
+        return None
+    return section
+
+
+def load_profile_scores(path: Path, point_count: int) -> dict[str, np.ndarray]:
+    """Every 1-D per-point array of the score file (incl. evidence columns) for the class profiles."""
+    with np.load(path) as archive:
+        arrays = {name: archive[name] for name in archive.files}
+    return {name: values for name, values in arrays.items() if values.ndim == 1 and len(values) == point_count}
 
 
 def _write_progress(path: Path | None, detail: str) -> None:
@@ -495,6 +602,8 @@ def main() -> None:
     parser.add_argument("--progress-file", type=Path)
     parser.add_argument("--scores", type=Path,
                         help="optional SegEarth-OV3 confidence NPZ written by classify.py")
+    parser.add_argument("--class-profiles", type=Path,
+                        help="class_profiles.yml (default config/class_profiles.yml; off unless enabled there)")
     args = parser.parse_args()
     config = load_config(args.config)
     if args.class_set not in config.get("enabled_class_sets", []):
@@ -509,8 +618,20 @@ def main() -> None:
     xyz, rgb, class_ids = read_classified_ply(args.input)
     id_to_name, name_to_id = class_name_mapping(args.classes_json, args.class_set, args.engine)
     scores = load_scores(args.scores, len(xyz)) if args.scores else None
+    class_profiles = (load_class_profiles(args.class_profiles, args.classes_json, args.class_set)
+                      if args.engine == "sam3" else None)
+    profile_scores = None
+    if class_profiles is not None and args.scores:
+        try:
+            profile_scores = load_profile_scores(args.scores, len(xyz))
+        except Exception as exc:
+            print(f"WARNING: Profile scores unavailable: {exc}")
+            profile_scores = None
     _write_progress(args.progress_file, "Estimating terrain and local geometry")
-    refined, summary = refine_classification(xyz, class_ids, config, id_to_name, name_to_id, scores, rgb=rgb)
+    refined, summary = refine_classification(
+        xyz, class_ids, config, id_to_name, name_to_id, scores, rgb=rgb, class_profiles=class_profiles,
+        profile_scores=profile_scores, instances_source=args.input.with_name("instances_source.npz"),
+    )
     summary["confidence_percentiles_per_class"] = (
         confidence_percentiles(class_ids, scores["top1_conf"], id_to_name) if scores is not None else {}
     )

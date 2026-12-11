@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -111,6 +112,78 @@ def accumulate_weighted_votes(scores, view_counts, point_indices, point_probs, b
         np.add.at(view_counts, rows, 1)
 
 
+def _saturating_increment(counts, point_indices, columns=None):
+    """Add one to ``counts`` at the given rows (and columns), clipped at the dtype maximum.
+
+    ``point_indices`` lists each point once per view in the normal case (strictly increasing, the
+    fast path); repeated (row, column) pairs are still counted correctly via ``np.unique``.
+    """
+    if not len(point_indices):
+        return
+    limit = int(np.iinfo(counts.dtype).max)
+    rows = np.asarray(point_indices, dtype=np.int64)
+    if len(rows) < 2 or bool(np.all(rows[1:] > rows[:-1])):
+        add = 1
+        cols = None if columns is None else np.asarray(columns, dtype=np.int64)
+    elif columns is None:
+        rows, add = np.unique(rows, return_counts=True)
+        cols = None
+    else:
+        width = counts.shape[1]
+        flat, add = np.unique(rows * width + np.asarray(columns, dtype=np.int64), return_counts=True)
+        rows, cols = np.divmod(flat, width)
+    if cols is None:
+        current = counts[rows].astype(np.int64)
+        counts[rows] = np.minimum(current + add, limit).astype(counts.dtype)
+    else:
+        current = counts[rows, cols].astype(np.int64)
+        counts[rows, cols] = np.minimum(current + add, limit).astype(counts.dtype)
+
+
+def accumulate_winner_views(win_counts, point_indices, point_probs, background_threshold, other_views=None):
+    """Count, per point and class, the views in which that class won the point.
+
+    A view counts for class ``c`` when ``c`` is the argmax of the point's (final, depth-checked)
+    probability vector and that maximum reaches ``background_threshold`` (and is above zero).
+    ``win_counts`` (N x K, saturating uint8) holds the K real classes; a winning column ``>= K``
+    (internal suppress/mirror/protection queries) is counted in ``other_views`` (1-D) instead.
+    """
+    if point_probs.ndim != 2 or point_probs.shape[0] != len(point_indices):
+        raise ValueError("point_probs must have one row per point index")
+    if not len(point_indices) or point_probs.shape[1] == 0:
+        return
+    best = point_probs.argmax(axis=1)
+    top = np.take_along_axis(point_probs, best[:, None], axis=1)[:, 0]
+    counted = (top >= background_threshold) & (top > 0)
+    real = counted & (best < win_counts.shape[1])
+    _saturating_increment(win_counts, point_indices[real], best[real])
+    if other_views is not None:
+        _saturating_increment(other_views, point_indices[counted & ~real])
+
+
+def extract_top3_winners(win_counts, chunk_size=1_000_000):
+    """Top three classes by winner-view count: (classes N x 3 uint8, 1-based, 0 = none; views N x 3 uint16).
+
+    Ties go to the lower class id (``argmax`` takes the first maximum).
+    """
+    num_points, num_classes = win_counts.shape
+    classes = np.zeros((num_points, 3), dtype=np.uint8)
+    views = np.zeros((num_points, 3), dtype=np.uint16)
+    ranks = min(3, num_classes)
+    for start in range(0, num_points, chunk_size):
+        end = min(start + chunk_size, num_points)
+        work = win_counts[start:end].astype(np.int16)
+        rows = np.arange(end - start)
+        for rank in range(ranks):
+            best = work.argmax(axis=1)
+            value = work[rows, best]
+            valid = value > 0
+            classes[start:end, rank] = np.where(valid, best + 1, 0)
+            views[start:end, rank] = np.where(valid, value, 0)
+            work[rows, best] = -1
+    return classes, views
+
+
 def resolve_weighted_votes(scores, view_counts, min_votes, unknown_id, seen_counts=None, never_classified_id=NEVER_CLASSIFIED_ID):
     """Resolve SegEarth-OV3 class-weighted multi-view votes to class IDs."""
     best_class = np.argmax(scores, axis=1)
@@ -171,11 +244,19 @@ def extract_top2_confidences(scores, view_counts, final_class, chunk_size=1_000_
 
 
 def save_score_summary(path, scores, view_counts, final_class, suppressed=None, protected_clutter=None,
-                       fine_term=None, fine_conf=None, fine_labels=None):
+                       fine_term=None, fine_conf=None, fine_labels=None, seen_count=None, seen_valid=None,
+                       win_counts=None, other_views=None, bleed_views=None):
     """Write compact SAM confidence arrays for the main threshold accumulator.
 
     ``fine_term`` / ``fine_conf`` / ``fine_labels`` (optional) carry the winning fine SAM term per point
     (0 = none, 1..F = index into ``fine_labels`` + 1) and the canonical label vocabulary.
+
+    Multi-view evidence (optional, every array 1-D with one value per point so the step-6 stages can
+    pad and filter it): ``seen_count`` (views that saw the point), ``seen_valid`` (of those, views the
+    depth check did not mark as hidden), ``win1..3_class`` / ``win1..3_views`` (top three classes by
+    the number of views each one won, from the N x K ``win_counts``), ``suppressed_views`` (views won
+    by an internal suppress/mirror/protection query, ``other_views``) and ``bleed_views`` (views in
+    which the normal-aware label refinement moved the point's label).
     """
     top1_class, top1_conf, top2_class, top2_conf = extract_top2_confidences(
         scores, view_counts, final_class
@@ -207,6 +288,22 @@ def save_score_summary(path, scores, view_counts, final_class, suppressed=None, 
         arrays["fine_conf"] = (np.zeros(len(fine_term), dtype=np.float16) if fine_conf is None
                                else np.asarray(fine_conf, dtype=np.float16))
         arrays["fine_labels"] = np.asarray([str(label) for label in fine_labels])
+    for name, values in (("seen_count", seen_count), ("seen_valid", seen_valid),
+                         ("suppressed_views", other_views), ("bleed_views", bleed_views)):
+        if values is None:
+            continue
+        values = np.asarray(values)
+        if values.ndim != 1 or len(values) != len(final_class):
+            raise ValueError(f"{name} must have one value per final class")
+        arrays[name] = np.minimum(values, np.iinfo(np.uint16).max).astype(np.uint16)
+    if win_counts is not None:
+        win_counts = np.asarray(win_counts)
+        if win_counts.ndim != 2 or len(win_counts) != len(final_class):
+            raise ValueError("win_counts must have one row per final class")
+        win_classes, win_views = extract_top3_winners(win_counts)
+        for rank in range(3):
+            arrays[f"win{rank + 1}_class"] = np.ascontiguousarray(win_classes[:, rank])
+            arrays[f"win{rank + 1}_views"] = np.ascontiguousarray(win_views[:, rank])
     np.savez(path, **arrays)
 
 
@@ -296,10 +393,34 @@ def replace_mirror_point_winners(point_probs, mirror_ids, protected_ids):
     return protected
 
 
-DEPTH_CHECK_DEFAULTS = {"radius": 16, "step": 4, "abs_tol": 0.05, "rel_tol": 0.03, "min_neighbors": 3}
+DEPTH_CHECK_DEFAULTS = {"radius": 16, "step": 4, "abs_tol": 0.05, "rel_tol": 0.03, "min_neighbors": 3,
+                        "normals": False, "normal_tol_deg": 25.0, "normal_step": 2}
 
 
-def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_threshold, settings=None):
+def row_nanmedian(values):
+    """Median of every row ignoring NaN; equals ``np.nanmedian(values, axis=1)`` (all-NaN row: NaN).
+
+    Sorting puts the NaNs at the row end, so the median is read at the middle of the valid values
+    (mean of the two middle ones for an even count, computed in the array dtype like numpy).
+    ``np.nanmedian`` takes a masked-array path for short rows that is about ten times slower.
+    """
+    values = np.asarray(values)
+    if values.ndim != 2 or not np.issubdtype(values.dtype, np.floating):
+        return np.nanmedian(values, axis=1)
+    if not values.shape[1]:
+        return np.full(len(values), np.nan, dtype=values.dtype)
+    ordered = np.sort(values, axis=1)
+    count = np.count_nonzero(~np.isnan(values), axis=1)
+    rows = np.arange(len(values))
+    low = ordered[rows, np.maximum(count - 1, 0) // 2]
+    high = ordered[rows, np.minimum(count // 2, values.shape[1] - 1)]
+    median = (low + high) / 2
+    median[count == 0] = np.nan
+    return median
+
+
+def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_threshold, settings=None,
+                           occluded_out=None):
     """Remove class votes that the view's depth map contradicts (in place); returns stats.
 
     For every point the winning class ``c`` of this view is checked against the
@@ -310,6 +431,7 @@ def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_thr
     removed from this view's vote, so the next class can win. A point the depth
     map shows hidden behind a nearer surface in this view gets no vote at all.
     Pixels without measured depth (textureless walls) are not judged.
+    ``occluded_out`` (optional bool array, one per point) receives the hidden-point mask.
     """
     settings = {**DEPTH_CHECK_DEFAULTS, **(settings or {})}
     stats = {"checked": 0, "class_removed": 0, "occluded": 0}
@@ -321,6 +443,8 @@ def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_thr
     tol = float(settings["abs_tol"]) + float(settings["rel_tol"]) * z
     own = depth[np.clip((vi * sy).astype(np.int64), 0, dh - 1), np.clip((ui * sx).astype(np.int64), 0, dw - 1)]
     occluded = (own > 0) & (own < z - tol)
+    if occluded_out is not None:
+        occluded_out[:] = occluded
     point_probs[occluded] = 0.0
     stats["occluded"] = int(occluded.sum())
     best = point_probs.argmax(axis=1)
@@ -343,7 +467,7 @@ def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_thr
         if not judged.any():
             continue
         values = np.where(same[judged], nd[judged], np.nan)
-        reference = np.nanmedian(values, axis=1)
+        reference = row_nanmedian(values)
         wrong = np.abs(z[idx[judged]] - reference) > tol[idx[judged]]
         rows = idx[judged][wrong]
         point_probs[rows, best[rows]] = 0.0
@@ -352,7 +476,51 @@ def depth_consistent_probs(point_probs, ui, vi, z, labels, depth, background_thr
     return stats
 
 
-def refine_labels_with_depth(labels, depth, settings=None, num_classes=None, device=None):
+def depth_normals(depth, intrinsics, settings=None):
+    """Unit surface normals (3, H, W) and a validity mask (H, W) of a depth map (torch tensors).
+
+    Every pixel is back-projected with the pinhole ``intrinsics`` (fx, fy, cx, cy, in pixels of
+    ``depth``); the normal is the cross product of the central differences ``normal_step`` pixels
+    to either side. A normal is invalid without depth at the pixel or at one of its four
+    difference pixels, when one of them lies off the pixel's surface (depth tolerance), or at the
+    image border.
+    """
+    import torch
+
+    settings = {**DEPTH_CHECK_DEFAULTS, **(settings or {})}
+    d = depth
+    height, width = d.shape
+    fx, fy, cx, cy = (float(value) for value in intrinsics)
+    s = max(1, int(settings["normal_step"]))
+    v = torch.arange(height, device=d.device, dtype=d.dtype)[:, None]
+    u = torch.arange(width, device=d.device, dtype=d.dtype)[None, :]
+    points = torch.stack(((u - cx) / fx * d, (v - cy) / fy * d, d))
+    valid = d > 0
+    tol = float(settings["abs_tol"]) + float(settings["rel_tol"]) * d
+    du = torch.zeros_like(points)
+    dv = torch.zeros_like(points)
+    du[:, :, s:-s] = points[:, :, 2 * s:] - points[:, :, :-2 * s]
+    dv[:, s:-s, :] = points[:, 2 * s:, :] - points[:, :-2 * s, :]
+    border = torch.zeros_like(valid)
+    border[s:-s, s:-s] = True
+    valid &= border
+    for shifted in (d[:, 2 * s:], d[:, :-2 * s]):
+        ok = torch.zeros_like(valid)
+        ok[:, s:-s] = (shifted > 0) & ((shifted - d[:, s:-s]).abs() <= tol[:, s:-s])
+        valid &= ok
+    for shifted in (d[2 * s:, :], d[:-2 * s, :]):
+        ok = torch.zeros_like(valid)
+        ok[s:-s, :] = (shifted > 0) & ((shifted - d[s:-s, :]).abs() <= tol[s:-s, :])
+        valid &= ok
+    normals = torch.cross(du, dv, dim=0)
+    length = normals.norm(dim=0)
+    valid &= length > 1e-12
+    normals = normals / length.clamp_min(1e-12)[None]
+    normals[:, ~valid] = 0.0
+    return normals, valid
+
+
+def refine_labels_with_depth(labels, depth, settings=None, num_classes=None, device=None, intrinsics=None):
     """Move SAM class edges onto the depth edges of the view's depth map; returns (labels, changed pixels).
 
     A labelled pixel whose depth does not match the depth of the surrounding
@@ -361,12 +529,21 @@ def refine_labels_with_depth(labels, depth, settings=None, num_classes=None, dev
     majority class of the neighbours at its own depth (at least
     ``min_neighbors`` of them), otherwise it keeps its label. Pixels without
     depth are left as SAM labelled them.
+
+    With ``settings["normals"]`` and camera ``intrinsics`` (fx, fy, cx, cy in label pixels) a
+    neighbour is on the pixel's surface only when its depth is within the tolerance AND its depth
+    normal (:func:`depth_normals`) is within ``normal_tol_deg`` degrees of the pixel's. A pixel
+    whose own-class neighbours mostly lie on another surface by normal (a box mask spilling onto
+    the floor at the contact edge, where the depths agree) is then judged too, and only the
+    neighbours on its own surface vote for its new class. Pixels without a valid normal keep the
+    depth-only rule. Without the setting the result is exactly the depth-only one.
     """
     import torch
 
     settings = {**DEPTH_CHECK_DEFAULTS, **(settings or {})}
     if depth is None or labels is None:
         return labels, 0
+    use_normals = bool(settings["normals"]) and intrinsics is not None
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     lab = torch.as_tensor(np.asarray(labels).astype(np.int64), device=device)
     height, width = lab.shape
@@ -382,6 +559,11 @@ def refine_labels_with_depth(labels, depth, settings=None, num_classes=None, dev
     changed = 0
     minimum = int(settings["min_neighbors"])
     band = max(16, int(2_000_000 // max(width * len(offsets) // 64, 1)))
+    if use_normals:
+        normals, normal_valid = depth_normals(d, intrinsics, settings)
+        n_p = torch.nn.functional.pad(normals[None], (r, r, r, r), mode="replicate")[0]
+        v_p = torch.nn.functional.pad(normal_valid[None, None].float(), (r, r, r, r), mode="replicate")[0, 0] > 0.5
+        cos_tol = float(np.cos(np.radians(float(settings["normal_tol_deg"]))))
     for y0 in range(0, height, band):
         y1 = min(height, y0 + band)
         own_l, own_d = lab[y0:y1], d[y0:y1]
@@ -392,10 +574,25 @@ def refine_labels_with_depth(labels, depth, settings=None, num_classes=None, dev
         count = same.sum(dim=0)
         reference = torch.nanmedian(torch.where(same, nd, torch.full_like(nd, float("nan"))), dim=0).values
         wrong = (own_l > 0) & (own_d > 0) & (count >= minimum) & ((own_d - reference).abs() > tol)
+        if use_normals:
+            own_n, own_v = normals[:, y0:y1], normal_valid[y0:y1]
+            # neighbour normal valid and within the angle tolerance of the (valid) own normal
+            n_ok = torch.stack([
+                ((n_p[:, y0 + r + dy:y1 + r + dy, r + dx:r + dx + width] * own_n).sum(dim=0).abs() >= cos_tol)
+                & v_p[y0 + r + dy:y1 + r + dy, r + dx:r + dx + width]
+                for dy, dx in offsets
+            ]) & own_v[None]
+            n_valid = torch.stack([v_p[y0 + r + dy:y1 + r + dy, r + dx:r + dx + width] for dy, dx in offsets])
+            normal_count = (same & n_valid).sum(dim=0)
+            normal_agree = (same & n_ok).sum(dim=0)
+            wrong |= ((own_l > 0) & (own_d > 0) & own_v & (normal_count >= minimum)
+                      & (normal_agree * 2 < normal_count))
         if not bool(wrong.any()):
             continue
         at_depth = (nd - own_d[None]).abs() <= tol[None]
         at_depth &= (nd > 0) & (nl > 0)
+        if use_normals:  # only neighbours on the own surface vote (own normal invalid: depth only)
+            at_depth &= n_ok | ~own_v[None]
         votes = torch.zeros((classes, y1 - y0, width), dtype=torch.int16, device=device)
         votes.scatter_add_(0, nl.clamp(0, classes - 1), at_depth.to(torch.int16))
         best_count, best_class = votes.max(dim=0)
@@ -529,6 +726,28 @@ def save_screen_masks(path: Path, views: list[dict], xyz, error: Exception | Non
         print(f"WARNING: Screen masks were not saved, continuing without them ({reason}){note}")
 
 
+VIEW_TIMING_SLOW_SECONDS = 120.0
+VIEW_TIMING_EVERY = 25
+
+
+def log_view_timing(processed, total, image_name, point_count, view_times, seconds, score_stats=None):
+    """Print where a view's time went: views slower than 120 s and every 25th view (diagnostics only)."""
+    if seconds <= VIEW_TIMING_SLOW_SECONDS and processed % VIEW_TIMING_EVERY:
+        return False
+    stats = score_stats if isinstance(score_stats, dict) else {}
+    masks = ""
+    if stats.get("masks"):
+        masks = f", {int(stats['masks']):,} instance masks"
+        if int(stats.get("masks_used", stats["masks"])) != int(stats["masks"]):
+            masks += f" ({int(stats['masks_used']):,} used, {int(stats.get('capped_tiles', 0))} tile(s) capped)"
+    instances = f" (instances {float(stats['instance_seconds']):.1f} s)" if stats.get("instance_seconds") else ""
+    tiles = f", {int(stats['tiles'])} tiles" if "tiles" in stats else ""
+    print(f"      View {processed}/{total} {image_name}: {int(point_count):,} points{tiles}{masks}; "
+          f"score {view_times.get('score', 0.0):.1f} s{instances}, depth refine {view_times.get('refine', 0.0):.1f} s, "
+          f"depth check {view_times.get('check', 0.0):.1f} s, total {seconds:.1f} s", flush=True)
+    return True
+
+
 def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, unknown_id, progress_path,
                      prompts=None, suppress_names=None, suppress_prompts=None,
                      mirror_names=None, mirror_prompts=None, protected_names=None, protected_prompts=None,
@@ -620,27 +839,50 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
     depth_check = bool(getattr(args, "depth_check", 1))
     depth_stats = {"checked": 0, "class_removed": 0, "occluded": 0, "raster_pixels_moved": 0}
     depth_settings = {"abs_tol": getattr(args, "depth_check_abs", 0.05), "rel_tol": getattr(args, "depth_check_rel", 0.03)}
+    normal_check = depth_check and bool(getattr(args, "depth_check_normals", 0))
+    if normal_check:
+        depth_settings = {**depth_settings, "normals": True,
+                          "normal_tol_deg": float(getattr(args, "depth_check_normal_tol", 25.0))}
+        depth_stats["bleed_point_views"] = 0
     protected_clutter = np.zeros(len(xyz), dtype=bool)
+    # Multi-view evidence for the scores file (main threshold): per real class the number of views it
+    # won the point, views won by an internal query, views not hidden by the depth check, and views in
+    # which the normal-aware label refinement moved the point's label.
+    evidence = bool(getattr(args, "scores_out", None))
+    win_counts = other_views = seen_valid = bleed_views = None
+    if evidence:
+        win_counts = np.zeros((xyz.shape[0], len(class_names)), dtype=np.uint8)
+        other_views = np.zeros(xyz.shape[0], dtype=np.uint16)
+        seen_valid = np.zeros(xyz.shape[0], dtype=np.uint16)
+        bleed_views = np.zeros(xyz.shape[0], dtype=np.uint16)
+        evidence_bytes = win_counts.nbytes + other_views.nbytes + seen_valid.nbytes + bleed_views.nbytes
+        print(f"      Vote evidence memory: {evidence_bytes / 1024 ** 2:.1f} MiB "
+              f"({len(class_names)} classes, saturating uint8 view counts)")
     write_progress(progress_path, 0, len(image_items))
     for processed, (img_id, listed_points) in enumerate(tqdm(image_items, desc="images"), start=1):
         image = images[img_id]
         image_path = Path(args.images_dir) / image.name
+        view_start = time.perf_counter()
+        view_times = {"score": 0.0, "refine": 0.0, "check": 0.0}
         image_pixels, width, height = labeler.load_image(image_path)
         point_indices = np.array(listed_points, dtype=np.int64)
         sel_points, ui, vi, z = project_points(
             xyz, point_indices, image, cameras[image.camera_id], (width, height), return_depth=True
         )
         if len(sel_points):
+            occluded = np.zeros(len(sel_points), dtype=bool)
             depth = read_depth_map(args.dense_dir, image.name) if depth_check else None
             term_probs = np.zeros((len(sel_points), fine_size), dtype=np.float32) if fine_size else None
             fine_kwargs = {"fine_scores_out": term_probs} if fine_size else {}
             instance_out = {} if instances_enabled else None
             instance_kwargs = {"instances_out": instance_out} if instance_out is not None else {}
             if args.labels_dir or depth is not None:
+                step_start = time.perf_counter()
                 result = labeler.score_points(
                     image_path, ui, vi, image=image_pixels, label_threshold=args.background_threshold,
                     label_exclude_ids=mirror_ids, return_raw_labels=True, **fine_kwargs, **instance_kwargs,
                 )
+                view_times["score"] += time.perf_counter() - step_start
                 if len(result) == 3:
                     point_probs, labels, raw_labels = result
                 else:  # Compatibility with focused test doubles and older labelers.
@@ -648,8 +890,30 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                     labels, _suppressed, _mirror, _protected = map_internal_winners(
                         raw_labels, mirror_ids, suppress_ids, protected_ids, unknown_id
                     )
-                if depth is not None:  # class edges onto the depth edges (raster, then the points)
+                if depth is not None and normal_check and labels is not None:
+                    # normal-aware refinement: intrinsics in label pixels; points whose label it moves = bleed
+                    fx, fy, cx, cy = cameras[image.camera_id].intrinsics()
+                    lh, lw = np.asarray(labels).shape[:2]
+                    sx, sy = lw / float(width), lh / float(height)
+                    before = np.asarray(labels)
+                    step_start = time.perf_counter()
+                    labels, changed = refine_labels_with_depth(
+                        labels, depth, depth_settings, len(query_class_names) + 1,
+                        intrinsics=(fx * sx, fy * sy, cx * sx, cy * sy),
+                    )
+                    view_times["refine"] += time.perf_counter() - step_start
+                    depth_stats["raster_pixels_moved"] += changed
+                    if changed:
+                        pv = np.clip(vi, 0, lh - 1)
+                        pu = np.clip(ui, 0, lw - 1)
+                        moved = np.asarray(labels)[pv, pu] != before[pv, pu]
+                        depth_stats["bleed_point_views"] += int(moved.sum())
+                        if bleed_views is not None:
+                            _saturating_increment(bleed_views, sel_points[moved])
+                elif depth is not None:  # class edges onto the depth edges (raster, then the points)
+                    step_start = time.perf_counter()
                     labels, changed = refine_labels_with_depth(labels, depth, depth_settings, len(query_class_names) + 1)
+                    view_times["refine"] += time.perf_counter() - step_start
                     depth_stats["raster_pixels_moved"] += changed
                 if args.labels_dir:
                     mirror_mask = np.isin(raw_labels, np.asarray(sorted(mirror_ids), dtype=np.uint8)) if mirror_ids else np.zeros(labels.shape, bool)
@@ -660,12 +924,17 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                     save_mirror_raster(args.labels_dir, image.name, mirror_mask)
                 protected_clutter[sel_points] |= replace_mirror_point_winners(point_probs, mirror_ids, protected_ids)
                 if depth is not None:
+                    step_start = time.perf_counter()
                     view_stats = depth_consistent_probs(point_probs, ui, vi, z, labels, depth,
-                                                        args.background_threshold, depth_settings)
+                                                        args.background_threshold, depth_settings,
+                                                        occluded_out=occluded)
+                    view_times["check"] += time.perf_counter() - step_start
                     for key, value in view_stats.items():
                         depth_stats[key] += value
             else:
+                step_start = time.perf_counter()
                 point_probs = labeler.score_points(image_path, ui, vi, image=image_pixels, **fine_kwargs, **instance_kwargs)
+                view_times["score"] += time.perf_counter() - step_start
                 protected_clutter[sel_points] |= replace_mirror_point_winners(point_probs, mirror_ids, protected_ids)
             if instance_out is not None:
                 if mask_error is None:
@@ -700,9 +969,15 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                             instance_vinst_rows.append((base + winners[valid_instance]).astype(np.int32, copy=False))
             for threshold, (scores, view_counts, seen_counts) in vote_states.items():
                 accumulate_weighted_votes(scores, view_counts, sel_points, point_probs, threshold, seen_counts)
+            if evidence:  # same final probabilities the main vote accumulated
+                accumulate_winner_views(win_counts, sel_points, point_probs, args.background_threshold, other_views)
+                _saturating_increment(seen_valid, sel_points[~occluded])
             if fine_size:  # same weighted vote and threshold, only for terms whose class kept its vote in this view
                 mask_removed_class_votes(term_probs, point_probs, fine_vocabulary.owner_class)
                 accumulate_weighted_votes(fine_scores, fine_counts, sel_points, term_probs, args.background_threshold)
+        log_view_timing(processed, len(image_items), image.name, len(sel_points), view_times,
+                        time.perf_counter() - view_start,
+                        getattr(labeler, "last_score_stats", None) if len(sel_points) else None)
         write_progress(progress_path, processed, len(image_items))
 
     if depth_check:
@@ -710,6 +985,9 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
               f"{depth_stats['checked']:,} point views judged, {depth_stats['class_removed']:,} class votes removed "
               f"(mask of another surface), {depth_stats['occluded']:,} hidden point views skipped, "
               f"{depth_stats['raster_pixels_moved']:,} label pixels moved onto depth edges")
+        if normal_check:
+            print(f"      Normal check: {depth_stats['bleed_point_views']:,} point views relabelled by the "
+                  "normal-aware refinement")
     output_path = Path(args.out)
     threshold_summary = {}
     main_final_class = None
@@ -751,14 +1029,16 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
         }
 
     if args.scores_out:
-        main_scores, main_view_counts, _main_seen_counts = vote_states[args.background_threshold]
+        main_scores, main_view_counts, main_seen_counts = vote_states[args.background_threshold]
         fine_term = fine_conf = None
         if fine_size:
             fine_term, fine_conf = resolve_fine_terms(fine_scores, fine_counts, args.background_threshold)
             print(f"      Fine terms: {int(np.count_nonzero(fine_term)):,} of {len(fine_term):,} points labelled")
         save_score_summary(args.scores_out, main_scores, main_view_counts, main_final_class, main_suppressed,
                            protected_clutter, fine_term=fine_term, fine_conf=fine_conf,
-                           fine_labels=fine_vocabulary.labels if fine_size else None)
+                           fine_labels=fine_vocabulary.labels if fine_size else None,
+                           seen_count=main_seen_counts, seen_valid=seen_valid, win_counts=win_counts,
+                           other_views=other_views, bleed_views=bleed_views)
         print(f"SAM confidence scores written to {args.scores_out}")
 
     class_counts = _class_counts(main_final_class, class_names)
@@ -824,6 +1104,8 @@ def main():
     ap.add_argument("--instance-query-threshold", type=float, default=0.5)
     ap.add_argument("--instance-mask-threshold", type=float, default=0.5)
     ap.add_argument("--instance-min-mask-pixels", type=int, default=12)
+    ap.add_argument("--instance-max-masks-per-tile", type=int, default=400,
+                    help="safety cap of instance masks per tile (most confident kept); 0 disables it")
     ap.add_argument("--instance-merge-overlap", type=float, default=0.5)
     ap.add_argument("--instance-min-shared-points", type=int, default=10)
     ap.add_argument("--instance-min-views", type=int, default=2)
@@ -842,6 +1124,11 @@ def main():
                     help="drop class votes the view's COLMAP depth map contradicts (mask of another surface)")
     ap.add_argument("--depth-check-abs", type=float, default=0.05, help="depth check tolerance, absolute part")
     ap.add_argument("--depth-check-rel", type=float, default=0.03, help="depth check tolerance, relative part")
+    ap.add_argument("--depth-check-normals", type=int, choices=(0, 1), default=0,
+                    help="label refinement also requires matching depth-map surface normals (same surface = "
+                         "depth within tolerance AND normal angle below --depth-check-normal-tol)")
+    ap.add_argument("--depth-check-normal-tol", type=float, default=25.0,
+                    help="normal angle tolerance in degrees for --depth-check-normals")
     ap.add_argument("--scores-out", default=None,
                     help="optional NPZ output with SegEarth-OV3 top-two confidence scores")
     args = ap.parse_args()
@@ -849,6 +1136,8 @@ def main():
         ap.error("--background-threshold must be between 0 and 1")
     if not 0.0 <= args.query_threshold <= 1.0:
         ap.error("--query-threshold must be between 0 and 1")
+    if not 0.0 < args.depth_check_normal_tol < 90.0:
+        ap.error("--depth-check-normal-tol must be between 0 and 90 degrees")
     try:
         parse_threshold_sweep(args.threshold_sweep)
     except ValueError as error:
@@ -869,6 +1158,7 @@ def main():
     instance_config = {
         "enabled": bool(args.instances_enabled), "query_threshold": args.instance_query_threshold,
         "mask_threshold": args.instance_mask_threshold, "min_mask_pixels": args.instance_min_mask_pixels,
+        "max_masks_per_tile": args.instance_max_masks_per_tile,
         "merge_overlap": args.instance_merge_overlap, "min_shared_points": args.instance_min_shared_points,
         "min_views": args.instance_min_views, "min_points": args.instance_min_points,
         "split_radius_m": args.instance_split_radius_m, "debug_ply": bool(args.instance_debug_ply),

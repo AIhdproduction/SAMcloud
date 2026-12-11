@@ -128,6 +128,34 @@ def _rigid(base: list[list[float]], new: list[list[float]], scale: float) -> tup
     return math.degrees(math.atan2(rotation[1, 0], rotation[0, 0])), rotation, translation
 
 
+def _detail_points(entity: dict[str, Any]) -> list[Any]:
+    """Points of an open detail entity (open polyline or line) of a furniture drawing, [] for anything else."""
+    kind = entity.get("type")
+    if kind == "polyline" and not entity.get("closed"):
+        return list(entity.get("points") or [])
+    if kind == "line" and entity.get("start") is not None and entity.get("end") is not None:
+        return [entity["start"], entity["end"]]
+    return []
+
+
+def _cross_lines(polygon: Polygon) -> list[dict[str, Any]]:
+    """The two diagonals of the outline's minimum rectangle (upper-cabinet X, as samcloud.ortho.vector.kitchen_layout)."""
+    rectangle = polygon.minimum_rotated_rectangle
+    if rectangle.geom_type != "Polygon":
+        return []
+    c = [[float(x), float(y)] for x, y in list(rectangle.exterior.coords)[:4]]
+    return [{"type": "polyline", "points": [c[0], c[2]], "closed": False, "_upper_cross": True, "_assistant_edit": True},
+            {"type": "polyline", "points": [c[1], c[3]], "closed": False, "_upper_cross": True, "_assistant_edit": True}]
+
+
+def _room_names_entry(room: Any) -> dict[str, Any]:
+    """``{"_room_names": {"de", "en"}}`` for a room renamed with an English name (the DXF text translation uses it for
+    the label in the export language); empty when the label tables translate the name."""
+    if not getattr(room, "name_en", None):
+        return {}
+    return {"_room_names": {"de": str(room.name), "en": str(room.name_en)}}
+
+
 class _Patch:
     def __init__(self, result: Any, base: BuildingPlan, edited: BuildingPlan) -> None:
         self.result = result
@@ -323,8 +351,9 @@ class _Patch:
                     point = entity["point"]
                     if new_polygon is not None and not new_polygon.covers(Point(float(point[0]), float(point[1]))):
                         point = [float(new.label_point[0]), float(new.label_point[1])]
-                    texts[index] = {**entity, "text": room_label_text(new.name, float(new.area_m2)), "point": list(point),
-                                    "_room_name": new.name, "_assistant_edit": True}
+                    texts[index] = {**{key: value for key, value in entity.items() if key != "_room_names"},
+                                    "text": room_label_text(new.name, float(new.area_m2)), "point": list(point),
+                                    "_room_name": new.name, "_assistant_edit": True, **_room_names_entry(new)}
                     self.touched.add(ANNO_LAYER)
             # room outline
             if old_polygon is None:
@@ -358,8 +387,9 @@ class _Patch:
         template = next((entity for entity in texts if entity.get("type") == "text" and entity.get("_room_name")), None)
         if template is not None:
             point = [float(room.label_point[0]), float(room.label_point[1])]
-            self._insert(ANNO_LAYER, None, [{**template, "text": label_text(room.name, float(room.area_m2)), "point": point,
-                                             "_room_name": room.name, "_assistant_edit": True}])
+            self._insert(ANNO_LAYER, None, [{**{key: value for key, value in template.items() if key != "_room_names"},
+                                             "text": label_text(room.name, float(room.area_m2)), "point": point,
+                                             "_room_name": room.name, "_assistant_edit": True, **_room_names_entry(room)}])
         areas = self.layers.get(AREA_LAYER, [])
         outline = next((entity for entity in areas if entity.get("type") == "polyline" and entity.get("closed")), None)
         if outline is not None:
@@ -373,8 +403,11 @@ class _Patch:
         base_polygons = {fid: p for fid, item in base.items() if (p := _poly(item.footprint)) is not None}
         layers = [name for name in self.layers if name in FURNITURE_LAYERS or name == MANUAL_LAYER]
 
-        def owner_by_point(point: Point, reach: float) -> str | None:
+        def owner_by_point(point: Point, reach: float, layer: str | None = None) -> str | None:
             hits = [(polygon.area, fid) for fid, polygon in base_polygons.items() if polygon.buffer(reach).covers(point)]
+            if layer is not None:  # a detail on A-OBEN belongs to an upper cabinet, not to the base run below it
+                same = [hit for hit in hits if base[hit[1]].layer == layer]
+                hits = same or hits
             return min(hits)[1] if hits else None
 
         def owner_by_outline(polygon: Polygon) -> str | None:
@@ -408,16 +441,23 @@ class _Patch:
                             point = Point(float(entity["point"][0]), float(entity["point"][1]))
                             if owner_by_point(point, INSERT_OWNER_REACH_M * upm) == furniture_id:
                                 matched.setdefault(layer, []).append(index)
+                # detail lines (A-FURN-DETL, the X of an upper cabinet on A-OBEN, ...): open polylines / lines inside the outline
                 for layer in layers:
                     for index, entity in enumerate(self.layers[layer]):
-                        if entity.get("type") == "polyline" and not entity.get("closed") and layer == "A-FURN-DETL":
-                            points = entity.get("points") or []
-                            own = entity.get("_furn_id") is not None and entity.get("_furn_id") in furn_ids
-                            if not own and points:
-                                inside = all(polygon.buffer(DETAIL_OWNER_REACH_M * upm).covers(Point(float(p[0]), float(p[1]))) for p in points)
-                                own = inside and owner_by_point(Point(float(points[0][0]), float(points[0][1])), DETAIL_OWNER_REACH_M * upm) == furniture_id
-                            if own:
-                                matched.setdefault(layer, []).append(index)
+                        points = _detail_points(entity)
+                        if not points:
+                            continue
+                        own = entity.get("_furn_id") is not None and entity.get("_furn_id") in furn_ids
+                        if not own and entity.get("_furn_id") is None:
+                            reach = DETAIL_OWNER_REACH_M * upm
+                            inside = all(polygon.buffer(reach).covers(Point(float(p[0]), float(p[1]))) for p in points)
+                            if inside:
+                                middle = Point(float(np.mean([p[0] for p in points])), float(np.mean([p[1] for p in points])))
+                                owner_layer = None if layer == "A-FURN-DETL" else layer
+                                own = furniture_id in (owner_by_point(middle, reach, owner_layer),
+                                                       owner_by_point(Point(float(points[0][0]), float(points[0][1])), reach, owner_layer))
+                        if own:
+                            matched.setdefault(layer, []).append(index)
                 for index, entity in enumerate(self.layers.get(ANNO_LAYER, [])):
                     if entity.get("type") != "text" or "_room_name" in entity or entity.get("_opening_label") or entity.get("point") is None:
                         continue
@@ -442,6 +482,7 @@ class _Patch:
                 self._relabel(matched, old, new)
                 continue
             # not rigid (or a new / re-layered item): redraw outline + label, keep nothing of the old drawing
+            had_cross = any(self.layers[name][index].get("_upper_cross") for name, indices in matched.items() for index in indices)
             positions = {layer: self._remove(layer, indices) for layer, indices in matched.items()}
             layer = self._furniture_layer(new)
             self._dedupe_outline(new.footprint)
@@ -451,6 +492,9 @@ class _Patch:
                 outline["_evidence"] = "manual"
             self._insert(layer, positions.get(layer), [outline])
             polygon = _poly(new.footprint)
+            if polygon is not None and (had_cross or (old is None and layer == "A-OBEN")):
+                # an upper cabinet keeps its X (pipeline: kitchen_layout draws the diagonals of the outline rectangle)
+                self._insert(layer, positions.get(layer, 0) + 1 if positions.get(layer) is not None else None, _cross_lines(polygon))
             if polygon is not None:
                 point = polygon.representative_point()
                 text = {"type": "text", "text": self._label_text(new), "point": [float(point.x), float(point.y)],

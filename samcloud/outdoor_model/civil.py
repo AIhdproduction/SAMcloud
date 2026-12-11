@@ -29,6 +29,7 @@ from shapely.geometry import LineString, Polygon, shape
 from shapely.validation import make_valid
 
 from samcloud.bim.core.model import CurbElement, CurbParams, FenceElement, ManholeElement, SiteWallElement, ManholeParams, MarkingElement, MarkingParams
+from samcloud.outdoor_model.element_ids import tag, tag_element
 from samcloud.bim.core.model.enums import ParamOrigin, Status
 from samcloud.drone import contracts as c
 from samcloud.dxf.writer import outdoor_symbol_insert
@@ -274,6 +275,39 @@ def _curb_cfg(cfg: dict) -> dict:
     return cfg.get("curb", {})
 
 
+MARKING_LIFT_M = 0.007          # A road marking lies this far ABOVE the road surface (never hidden in it)
+MARKING_RECT_IOU = 0.85         # a marking area this close to its rectangle is that rectangle (no raster stairs)
+MARKING_SIMPLIFY_M = 0.04       # outline / centre line simplification (the marking raster cell)
+
+
+def clean_marking_points(points: np.ndarray, closed: bool, surface: Callable[[np.ndarray], np.ndarray] | None = None) -> np.ndarray:
+    """Clean marking geometry -- an area outline that is nearly a rectangle becomes that rectangle, other outlines
+    and centre lines are simplified (``MARKING_SIMPLIFY_M``, no raster stairs) -- and every vertex lies
+    ``MARKING_LIFT_M`` above the road surface (``surface``, the final TIN; without it above the measured points)."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 3)
+    if closed and len(pts) >= 3:
+        poly = Polygon(pts[:, :2]).buffer(0)
+        if poly.geom_type == "Polygon" and poly.area > 0:
+            rect = poly.minimum_rotated_rectangle
+            if rect.area > 0 and poly.intersection(rect).area / poly.union(rect).area >= MARKING_RECT_IOU:
+                poly = rect
+            else:
+                poly = poly.simplify(MARKING_SIMPLIFY_M, preserve_topology=True)
+            xy = np.asarray(poly.exterior.coords, dtype=float)[:-1, :2]
+            z = cKDTree(pts[:, :2]).query(xy)[1]
+            pts = np.column_stack([xy, pts[z, 2]])
+    elif len(pts) >= 3:
+        pts = douglas_peucker_3d(pts, MARKING_SIMPLIFY_M / 2.0)
+    base = pts[:, 2].copy()
+    if surface is not None and len(pts):
+        try:
+            ground = np.asarray(surface(pts[:, :2]), dtype=float).reshape(-1)
+            base = np.where(np.isfinite(ground), ground, base)
+        except Exception:  # noqa: BLE001 - the measured heights stay the base
+            pass
+    return np.column_stack([pts[:, :2], base + MARKING_LIFT_M])
+
+
 def build_civil_elements(
     curbs: Sequence[c.CurbAxis],
     markings: Sequence[MarkingFeature] = (),
@@ -378,12 +412,14 @@ def build_civil_elements(
         if mk.status == "rejected" or len(mk.points) < (3 if mk.closed else 2):
             qa.append(c.QAEntry("marking", eid, f"rejected: {mk.reason or 'too few points'}", {"points": mk.evidence.points}))
             continue
+        points = clean_marking_points(np.asarray(mk.points, dtype=float), bool(mk.closed), surface)
         el = MarkingElement(
             id=eid, tag=str(mk.marking_id),
-            params=MarkingParams(points=[tuple(map(float, p)) for p in mk.points], closed=bool(mk.closed)),
+            params=MarkingParams(points=[tuple(map(float, p)) for p in points], closed=bool(mk.closed)),
             param_origin={"points": ParamOrigin.FITTED, "closed": ParamOrigin.MEASURED},
             source_instance_ids=[str(mk.marking_id)],
-            evidence={"kind": mk.kind, **({"width_m": round(mk.width, 3)} if mk.width is not None else {})},
+            evidence={"kind": mk.kind, **({"width_m": round(mk.width, 3)} if mk.width is not None else {}),
+                      **({"marking_type": str(mk.evidence.notes["type"])} if (mk.evidence.notes or {}).get("type") else {})},  # TerraMark type
             status=_status(mk.status), notes=[mk.reason] if mk.reason else [],
         )
         el.metrics.point_count = int(mk.evidence.points) or None
@@ -732,16 +768,17 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
     for e in elements:
         if isinstance(e, CurbElement):
             pts = thin_collinear_xy(np.asarray(e.params.axis, dtype=np.float64), tol)
-            out.setdefault(CURB_LAYER, []).append({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": False})
+            out.setdefault(CURB_LAYER, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": False}, e))
             edge = gutter_outer_edge(e, tol)
-            if edge is not None:
-                out.setdefault(GUTTER_LAYER, []).append({"type": "polyline3d", "points": frame.to_lv95(edge).tolist(), "closed": False})
+            if edge is not None:  # the Wasserstein is its own IFC product (id <curb id>-gutter)
+                out.setdefault(GUTTER_LAYER, []).append(tag({"type": "polyline3d", "points": frame.to_lv95(edge).tolist(), "closed": False},
+                                                            f"{e.id}-gutter", "IfcCivilElement"))
         elif isinstance(e, MarkingElement):
             pts = np.asarray([p if len(p) == 3 else (p[0], p[1], 0.0) for p in e.params.points], dtype=np.float64)
-            out.setdefault(MARK_LAYER, []).append({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": bool(e.params.closed)})
+            out.setdefault(MARK_LAYER, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": bool(e.params.closed)}, e))
         elif isinstance(e, ManholeElement):
             xyz = frame.to_lv95(np.asarray(e.params.center, dtype=np.float64))
             ins = outdoor_symbol_insert("manhole", xyz.tolist(), {"Z_DECKEL": float(xyz[2]), "TYP": e.params.type or MANHOLE_TYPE},
                                         crown_radius=float(e.params.diameter) / 2.0)  # the writer scales the symbol to the measured radius
-            out.setdefault(ins["layer"], []).append(ins)
+            out.setdefault(ins["layer"], []).append(tag_element(ins, e))
     return out

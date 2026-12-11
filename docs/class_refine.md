@@ -1,0 +1,203 @@
+# Class refinement rules (`config/class_refine.yml`)
+
+`samcloud/engine/class_refine` is a relabel-only post-processing stage at the very end of workflow step 6. It runs
+after the geometric refinement (`geometry.yml`), the indoor cleanup and the window filter, and before the 3D lines and
+the LAS export (`pipeline._class_refine_stage`).
+
+- Neighbouring stages (fixed order at the end of step 6): geometric refinement with the outdoor cleanup chain
+  (`config/geometry.yml`, section `outdoor_cleanup`, on by default), the indoor cleanup chain (`config/class_profiles.yml`,
+  section `indoor_cleanup`, on by default, includes the `instance_repair` step, see [instances.md](instances.md)), the window
+  filter, then this stage, then the 3D line mapping.
+- It never adds, moves or deletes points, so it cannot create extra point layers at walls ("no double-thick walls").
+- Surface classes only take points that lie in their local plane.
+- Points that were never classified (id 255) are never touched.
+- A failing rule is recorded in the report and skipped; the rest of the stage still runs.
+- A failing stage leaves the product as it was.
+- Outdoor runs only for georeferenced (z-up, metre) clouds. Indoor coordinates are divided by `units_per_metre` first.
+
+The rules are adapted from the **Metashape AI Classifier** (same author, own code; no third-party code and no model
+weights were taken over). They are extended with data that only SAMcloud has:
+
+- multi-view SAM votes from `classified_scores.npz`: `win1..3_class` / `win1..3_views` and `top2_class`;
+- a terrain model, plus a local *support surface* that also contains roofs;
+- voxel PCA features;
+- component and superpoint-like votes over connected objects.
+
+Report: `reports/class_refine_report.json`. It holds the changed points and the class transitions per rule.
+Summary key: `class_refine`.
+
+## Shared models
+
+| Key | Meaning |
+|---|---|
+| `outdoor.terrain` | Height above ground (HAG): progressive morphological filter (PMF) on the terrain classes of the input labels. In 2 m cells without any terrain-class point, `fallback_classes` (low vegetation) stand in (Metashape: fallback terrain nodes). The PMF is steeper than in `geometry.yml` (`slope 0.7`, `max_threshold_m 30`) so hilly sites keep their slopes. On a hilly drone project, ground points more than 2 m above the model dropped from 0.97 % to 0.05 %. |
+| `outdoor.support` | Height above the local support surface: lowest surface of terrain, low vegetation and flat roofs (normal_z ≥ 0.8), opened with a 3 m window. Vegetation on a roof (green roof) is low above its support, not a 20 m tree. |
+| `indoor.floor` | Height above the floor: morphologically opened low-percentile floor raster. Skipped when the opened floor spans more than `max_level_span_m` (several storeys). |
+| `features` | Voxel PCA per point (`normal_z`, `planarity`, `linearity`, `roughness`); outdoor 0.3 m, indoor 0.1 m. |
+| `evidence.min_views` | SAM views a class must win (`win1..3`) to count as multi-view evidence. |
+| `green_index_min` | Excess green (2G−R−B)/(R+G+B) above which a point looks green. |
+
+## Rules (fixed order)
+
+### Outdoor
+
+**R1 `ground_lift`** (default on)
+- Ground, road and sidewalk points 0.3–2.5 m above the terrain are grouped into connected components.
+- Green or multi-view vegetation evidence → low vegetation (tree from 2 m): a shrub counted as ground.
+- Otherwise the point follows the SAM alternative or the neighbour majority among the recipients.
+- `building` only with SAM evidence.
+- Flat non-green plateaus of 25 m² or more (terraces, ramps) are left alone.
+- `shrub`: a raised component is a woody / leafy volume when at least 2 of 4 signs hold: rough top (≥ 30 % of
+  the points with roughness ≥ 3 cm), green (mean ExG ≥ 0.02), SAM vegetation views (≥ 20 % of the points), see-through
+  (in the interior cells ≥ 30 % of the points lie ≥ 0.3 m above the lowest point of the cell: gaps between leaves);
+  one of them must be green or SAM vegetation (rough, see-through material piles stay material).
+  Such a component becomes low vegetation even when it is wide and flat on top (trimmed hedge, shrub strip at a
+  facade); it is never kept as a plateau. Its vertical, planar, non-green side (a raised planter) → outdoor wall.
+  Without the volume labelled ground the terrain runs underneath it (no plateau in the TIN).
+- Origin: Metashape "ground height outliers" (local plane, 0.15 m offset, then unclassified).
+
+**R1b `raised_vegetation`** (default on)
+- A wide trimmed hedge survives the windows of the terrain filter, so its flat top lies at "terrain level" and R3 / R9
+  painted it ground.
+- Terrain-level surface points (|HAG| ≤ 0.5 m) → 0.25 m cells (median height) → smooth patches (neighbour step
+  < 0.15 m). A patch of 1–500 m² is raised when ≥ 60 % of the 2-cell ring around it lies ≥ 0.4 m lower. The test is
+  local: slopes and terraces of a hilly site are no raised patches.
+- Raised patch + shrub votes of R1 (rough, green, SAM vegetation, see-through) → low vegetation. R3 and R9 leave
+  these points alone. A raised paved terrace (no vegetation signs) stays.
+
+**R2 `vegetation_split`** (default on). Works per connected vegetation object, using the height above the support surface.
+- Object below 2.0 m → shrub/hedge. Its tree labels become low vegetation.
+- Taller object:
+  - low-vegetation points from 2.0 m up become tree (crown);
+  - tree points below 0.5 m that are not trunk become low vegetation (undergrowth);
+  - trunk = thin (≤ 4 cells of 0.5 m), vertical (normal_z ≤ 0.4), non-green column 0.3–3 m high with at least 1 m vertical extent → `tree trunk`.
+- Origin: Metashape "vegetation split by height above DTM" (low below 0.45 m, tree from 0.55 m, per point).
+
+**R3 `vegetation_on_terrain`** (default **on**): a mowed lawn / meadow is ground
+- Low vegetation at terrain level (|height above terrain| ≤ 0.3 m; green roofs stay low vegetation) that lies at most 0.3 m above the lowest surface point (2 % quantile of ground, road, sidewalk and low vegetation) of its 0.5 m cell → ground.
+- Green roofs stay low vegetation: the candidate must lie at most 1.5 m above the terrain of the pavement alone (`max_strict_hag`, `strict_terrain_classes`: road, sidewalk, curb, manhole; pavement never lies on a roof, while the fallback terrain model lies on a large green roof and the input often calls roof parts ground; moss and sedum roofs lie 3–8 m up), and nothing inside a building outline (building points ≥ 0.5 m up, walls included, closed and filled) or within 1 m of it is relabelled (`building_min_hag`, `building_margin_cells`; also keeps the wall-foot strips). Shortcut: a lawn courtyard enclosed by buildings stays low vegetation.
+- Not when a raised vegetation volume stands in the cell or in the 8 cells around it: ≥ 10 vegetation points 0.3–2.5 m above that lowest surface. So hedges, shrubs and raised planting (R1) keep low vegetation, including their low skirt. Tree crowns above 2.5 m do not block the lawn under the tree.
+- The terrain step takes the low envelope of the lawn cells (`terrain.lawn_ground_percentile`: 5 instead of 20), so the terrain lies at the soil, not on the grass tops. Marking lawn cells also by green ground points (lawn made ground by R3) is opt-in (`terrain.lawn_min_excess_green`, e.g. 0.05): on a drone test project it made one building worse (facade_straight 0.938 → 0.855).
+- Measured on three drone projects: 35 %, 12 % and 0.5 % of the low vegetation became ground; the salt-and-pepper share went 1.70 → 1.63 %, 2.31 → 2.06 % and 1.91 → 1.92 % (the last project has lawns that were mostly ground already and many green roofs).
+- `bare`: flat (voxel normal_z ≥ 0.9), non-green (ExG < 0.02) low vegetation at terrain level is paving or soil:
+  ground also next to a hedge (blocked cells) and at the wall foot (building margin, not inside the outline). R9 then
+  decides ground / sidewalk by area, colour and SAM. R1b hedge tops are never candidates.
+
+**R4 `roof`** (default on)
+- Building outline: closed 0.5 m raster of roof-like building points (normal_z ≥ 0.42 = 65°) at least 2 m above the terrain, with holes filled.
+- Roof height per cell is the median.
+- A terrain-class candidate inside the outline within 0.5 m of the roof surface → building. So is one connected to roof points through a chain of roof-like points (open roof edges).
+- Vegetation sources are opt-in. They are then only taken when non-green and without vegetation evidence.
+- `all_classes`: every other class on the roof surface (inside the outline, roof normal, ≤ 0.5 m from the
+  roof height) → building: steel / manhole / material scatter on tiled roofs. Green or SAM-vegetation points (green
+  roofs, overhanging crowns) and `keep_classes` (power line, pole, sign, vehicle, machinery, fence) stay.
+  A window stays only as a coherent window area (window share ≥ 20 % per 0.25 m cell, ≥ 0.5 m²) that looks like glass
+  (median roughness ≤ 0.7 × roof) or like a hole (point density ≤ 0.25 × roof); the whole area becomes window,
+  scattered window points become building.
+- Origin: Metashape "Refine roof filtering" (outline, plane check, elevated check, open edges connected to a building seed).
+
+**R5 `facade`** (default on)
+- Vertical (normal_z ≤ 0.35), planar (planarity ≥ 0.3), non-green unknown/terrain points at least 0.5 m above ground, inside the dilated facade cells and their height range → building, outdoor wall or window (neighbour majority).
+- Object sources (construction material) are opt-in and then need SAM evidence for a facade class in at least one view.
+- Origin: Metashape "per-class geometry review" (facade planes).
+
+**R8 `stairs`** (default on)
+- The outdoor stair detector (`outdoor_model.stairs.detect_stairs`, the same evidence gates as the IfcStair export:
+  ≥ 3 equal risers of 0.12–0.20 m, treads 0.25–0.40 m, flat treads, 0.6–6 m wide) runs on the lowest surface of the
+  ground-like points (2 cm voxels) plus the SAM `stairs` points.
+- Points of an accepted flight within 0.12 m of the step model (foot + risers passed × riser height, flights joined
+  across landings) → `stairs`.
+- `solid`: ground-like points inside the stair solid (above the foot, below the step surface: riser faces,
+  nosings, noisy treads) → `stairs` too; green vegetation there stays.
+- `passes: 2`: one candidate cluster can hold two flights of a long stair; the detector keeps the dominant one.
+  A second pass on the points outside the found footprints finds the other flight (on a test project: the lower
+  10 risers of a 26-riser stair).
+- Landings: two flights that continue each other (direction within 10°, gap ≤ 4 m, upper foot within 0.5 m of
+  the lower top) are one stair; the ground-like points of the landing between them (at the landing level) → `stairs`. Switch: `landings`.
+- Handrails: components of vegetation / unknown / material points 0.6–1.3 m above the step model within 0.6 m of
+  the flight, at least 1 m long, parallel to the climbing direction (≤ 25°) and thin (half-width ≤ 0.12 m) or linear
+  → `fence` (the outdoor class set has no railing class).
+- The stairs class feeds the outdoor IfcStair / S-STAIR export (`docs/outdoor_stairs.md`).
+
+**R9 `surface_regions`** (default on): ground, low vegetation, road and sidewalk per area, not per point.
+- Terrain-level points (|height above terrain| ≤ 0.3 m) vote per 0.25 m cell: their labels plus 0.5 × the SAM
+  multi-view class.
+- A Potts MRF (iterated conditional modes, 8-neighbourhood, 15 iterations) smooths the votes. The pairwise weight
+  falls off with the colour difference of the cells (the ortho colours, σ 50 RGB units) and with their height
+  difference (σ 5 cm: curbs, steps); curb cells are barriers. Edges therefore follow curbs and colour edges.
+- `point_refine`: the cell vote gives every point of a 25 cm cell the cell's class, so edges were
+  tile-shaped. Points in the edge cells (one cell around a class change) are decided again per point: Potts MRF on
+  the kNN graph (9 neighbours within 0.2 m, iterated conditional modes). Unary: distance to the mean colour and height
+  of each class's pure cells within 3 cells (ortho colour, curb step), small pulls to the own label, the SAM evidence
+  and the cell vote. Pairwise weight (smoothness 2.0) drops across colour and height edges. Only classes present
+  around the cell compete. Unary terms and kNN weights are computed in blocks of `block_points` (500k) points; the class
+  references are kept only for the cells holding edge points (bounded memory, identical labels). Smoothness on a drone test project (salt-and-pepper / edge_blockiness before this step 1.72 % / 0.69):
+  0.5 → 2.00 % / 0.18, 1.0 → 1.85 % / 0.21, 2.0 → 1.71 % / 0.23.
+- Regions smaller than 3 m² join the class around them. Opt-in `keep_evidence_share` keeps a small region whose
+  points mostly have SAM multi-view evidence for it; measured worse on a drone test project (0.6: 2.38 %, 0.9: 2.06 %,
+  off: 1.96 % pavement salt-and-pepper), so off: flat patches are no objects, raised objects never enter this rule.
+- Foreign classes lying flat at terrain level (tree, material, unknown with |HAG| ≤ 0.15 m, normal_z ≥ 0.8 and no
+  own multi-view evidence: leaves or noise on a path) take the area's class. Raised objects (bench, bin, car) are
+  above `foreign_max_hag` and keep their class.
+- Measured on a drone test project (pavement salt-and-pepper, before → after this rule): σ 30 / smoothness 0.8 / 1 m² 2.44 %;
+  σ 50 / 1.5 / 2 m² 2.02 %; σ 50 / 1.5 / 3 m² (default) 1.95 %.
+
+**R6 `spikes`** (default on)
+- Points more than 1.5 m below the terrain → unknown. Structures are excluded: building, wall, stairs, window and similar.
+- So are isolated single points: a 0.25 m voxel with one point and no occupied neighbour.
+- Origin: Metashape cluster filter (only the true outliers; the rest is R7).
+
+**R7 `islands`** (default on)
+- Same-class components (0.2 m link) with fewer than 30 points take the neighbour majority.
+- Thin classes are protected: pole, sign, power line, fence, curb, manhole, trunk and window.
+- Origin: Metashape per-class isolated / unclustered filter.
+
+### Indoor
+
+**I1 `floor_objects`** (default on)
+- Floor-labelled points at least 0.1 m above the floor level are grouped into connected objects.
+- Each object takes the majority of its SAM evidence and neighbour classes: furniture, appliances, construction material, sanitary, stairs or wall.
+- Example: a table top labelled floor joins the table legs.
+
+**I2 `orientation`** (default **off**)
+- Horizontal planar wall points at floor level → floor.
+- Vertical planar floor points above 0.3 m → wall, when there is wall support.
+- Why off: on an office recording `wall_multilayer_share` rose by 0.13 pp, while a flat recording improved.
+
+**I3 `islands`** (default on)
+- Same-class components (5 cm link) with fewer than 40 points take the neighbour majority.
+- Wall, floor and ceiling only take an island that lies in their local plane (≤ 3 cm, PCA of 24 neighbours within 0.3 m). No off-plane fragment is glued onto a wall.
+
+## Measuring
+
+```
+python -m samcloud.engine.class_refine --input <copy>/classified.ply --scores <copy>/classified_scores.npz.gz \
+    --class-set outdoor --metrics before_after.json [--superpoints] [--rules roof] [--overrides '{...}']
+```
+
+The CLI never touches its inputs. Metrics (`metrics.py`, same reference geometry for before and after):
+
+- **Height plausibility** per class above terrain, support or floor.
+- **`terrain_above_0_3m_share`**: shrubs and objects counted as ground.
+- **`terrain_on_roof_share`**.
+- **`vegetation_in_terrain_share`**.
+- **Tree and low-vegetation height shares**.
+- **Voxel purity** and **superpoint purity**: Felzenszwalb superpoints as in the superpoint vote.
+- **Small-component share**.
+- **SAM agreement**: the label won at least one view.
+- **Outdoor area coherence**, on the terrain-level ground / low vegetation / road / sidewalk points:
+  - `salt_pepper_share` (and `salt_pepper_pavement_share` where the local majority is road or sidewalk): share of
+    points whose class differs from the majority within 0.5 m; target below 2 % in pavement areas;
+  - `edge_m_per_m2` (and per class): class boundary length per surface area of the 0.25 m majority raster;
+  - `region_purity` / `region_purity_pavement`: majority share inside the connected regions of that raster (drops a
+    little with the point-level edges, because edge cells are now mixed on purpose);
+  - `edge_blockiness`: share of the class-edge length that runs in straight x / y pieces of at least 0.25 m
+    on a 5 cm majority raster; tile-shaped areas give a high share, edges along colour / height edges a low one.
+- **`stairs_foreign_share`**: share of the points inside the detected stair solids that are not stairs.
+- **`roof_foreign_share`**: share of the roof-surface points that are not building (green roofs count).
+- **`vegetation_as_ground_points` / `_share` **: terrain-class points 0.3–3 m above the terrain inside raised
+  vegetation volumes (green, seen as vegetation by SAM, or next to raised vegetation points in the input).
+- **Indoor only**:
+  - `floor_above_0_1m_share`;
+  - wall/floor orientation shares;
+  - wall layers: per 0.5 m wall voxel, p90−p10 distance to the voxel plane; `wall_multilayer_share` is the share with more than 5 cm, the "double-thick walls" check.

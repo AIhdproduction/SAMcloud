@@ -139,6 +139,10 @@ doors:
   see_through_behind: 0.5
   min_observed_fraction: 0.5
   end_margin_cells: 2
+  # A floor gap is split at the body of a crossing wall line (no doorway runs through a wall); a gap end meeting such a wall is
+  # bounded by its face, not by the unobserved end of the line (a door beside a corner). false: gaps touching a line end are dropped.
+  # On since 2026-12-02 (bench, indoor test project: the hall door beside the hall-wall corner is measured again).
+  junction_gaps: true
   head_range_m: [1.8, 2.35]
   head_search_from_m: 1.7
   head_agree_m: 0.2
@@ -228,6 +232,7 @@ classify:                         # door / passage / none from the frame measure
   lintel_min_head_fraction: 0.66  # ... or this share of the storey height: scale-independent, 1.65 m at 2.5 m, 1.85 m at 2.8 m)
   lintel_unseeded_min_free_fraction: 0.6  # a lintel door that only the wall-plane measurement found needs this share of its cells measured free
   unseeded_min_floor_fraction: 0.5  # ... and a lintel door / passage the plan did not see needs floor points under this share of its width
+  seeded_lintel_needs_floor: true   # on since 2026-12-02 (bench: the false bath door behind the washbasin goes); a door kept by its lintel alone needs that floor share also where the plan saw a door (wall missing behind a washbasin under a head is no doorway)
   passage_max_headroom_m: 0.15    # an opening up to the ceiling (less headroom: a few cm of noise) without frame is a passage ...
   passage_min_free_fraction: 0.6  # ... when this share of its cells is measured free of points
   passage_unmeasured_head_open: true  # no point at all between the head search height and the ceiling (head not measured) counts as an opening up to the ceiling
@@ -237,6 +242,10 @@ classify:                         # door / passage / none from the frame measure
   host_reach_m: 1.5               # wall stretches of the original host wall this far beside a door / passage are kept (closed where the measured faces leave them open)
   host_min_stretch_m: 0.2         # shorter stretches of the host wall beside a door are jamb stubs and are not continued
   leaf_shadow_distance_m: 0.45    # a candidate without any casing strip this close to the measured open leaf of a door on another wall line is that leaf, not an opening (the frame decides where a door is)
+  # off until finished (2026-11-28)
+  leaf_shadow_full_frame: false   # ... only a full frame (jamb AND head strip) protects a candidate there: a single strip is the edge of the open leaf itself (false: any strip protects)
+  # off until finished (2026-11-28)
+  weak_door_needs_wall: false     # weak door evidence keeps a plan door only on an observed wall (min_side_wall_cov); door-class points in a gap without wall beside it are an open leaf (false: always kept)
   min_head_m: 1.8                 # a measured head below this is not a door head (furniture, closed leaf): the detected head stays
   min_door_width_m: 0.5           # a door / passage narrower than this is dropped: the narrowest standard leaf (0.625 m) leaves ~0.55 m clear, minus 5 cm measuring noise
 
@@ -288,3 +297,28 @@ points_only:                      # fallback without photographs: hole rectangle
 
 freshness:
   wall_tolerance_m: 0.15          # wall-line end points may move this far between plan passes without re-refining
+
+# Refine the edges of a detected opening from the class-aware jamb / head 3D lines (lines3d.npz).
+# Off by default: with ``enabled: false`` the section is left out of the refinement fingerprint, so
+# openings_3d.json stays byte-identical to the behaviour before this section existed.
+line_edges:
+  enabled: false
+  kinds: [jamb, head]             # boundary kind names (samcloud.lines3d.boundaries.KIND_IDS), never numeric ids
+  max_distance_m: 0.30            # 3D line must lie within this of the wall plane
+  min_length_m: 0.20
+  max_tilt_deg: 12.0              # jamb lines near vertical, head lines near horizontal
+  search_m: 0.50                  # max distance of a candidate edge from the grid edge
+  group_m: 0.15                   # candidates within this are one edge
+  agree_m: 0.12                   # acceptance vs the grid estimate
+  min_views: 2                    # a disagreeing edge needs this many independent views
+  min_kind_share: 0.50
+
+# Use detected window planes as positive evidence and mirror planes as a guard (a mirror never becomes an
+# opening). Off by default: with ``enabled: false`` the section is left out of the fingerprint (byte-identical
+# openings_3d.json when off).
+window_mirror_evidence:
+  enabled: false
+  min_area_m2: 0.10
+  min_overlap: 0.35               # share of the opening rectangle covered by the plane polygon
+  max_shift_m: 0.10               # max move of an edge towards a window-plane edge
+  reject_photo_only_mirror: true

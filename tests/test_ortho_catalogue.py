@@ -662,11 +662,16 @@ def test_vector_payload_mirrored_scale_arc_and_legacy_unit_block() -> None:
     legacy = {"type": "insert", "name": "FURNITURE", "point": [10.0, 10.0], "rotation": 90.0, "xscale": 2.0, "yscale": 3.0, "attributes": {}}
     unknown = {"type": "insert", "name": "NOT_A_BLOCK", "point": [0.0, 20.0], "rotation": 0.0, "xscale": 1.0, "yscale": 1.0, "attributes": {}}
     entities = vector_payload(_result({"A-SYMB": [door, legacy, unknown]}), grid_size=8)["layers"]["A-SYMB"]["entities"]
-    line, arc = entities[0], entities[1]
-    assert line["type"] == "line" and line["start"] == pytest.approx([1.0, 1.0]) and line["end"] == pytest.approx([1.0, 3.0])
-    assert arc["type"] == "polyline" and not arc["closed"]
-    assert arc["points"][0] == pytest.approx([-1.0, 1.0]) and arc["points"][-1] == pytest.approx([1.0, 3.0])
-    assert all(math.hypot(x - 1.0, y - 1.0) == pytest.approx(2.0, abs=1e-6) for x, y in arc["points"])
+    leaf, arc = entities[0], entities[1]
+    # DOOR: the leaf is a closed rectangle of the configured thickness (block x mirrored), the swing one true arc from
+    # the closed position (-1, 1) counter-clockwise to the open leaf tip (1, 3)
+    from samcloud.ortho.vector.symbols import door_leaf_thickness_m
+
+    thickness = round(door_leaf_thickness_m() / 2.0, 3) * 2.0
+    assert leaf["type"] == "polyline" and leaf["closed"]
+    assert np.asarray(leaf["points"]).ravel() == pytest.approx([1.0, 1.0, 1.0 - thickness, 1.0, 1.0 - thickness, 3.0, 1.0, 3.0])
+    assert arc["type"] == "arc" and arc["center"] == pytest.approx([1.0, 1.0]) and arc["radius"] == pytest.approx(2.0)
+    assert (arc["start_angle"], arc["end_angle"]) == pytest.approx((90.0, 180.0))
     rectangle = entities[2]
     assert rectangle["type"] == "polyline" and rectangle["closed"] and len(rectangle["points"]) == 4
     assert np.asarray(rectangle["points"]).ravel() == pytest.approx([10.0, 10.0, 10.0, 12.0, 7.0, 12.0, 7.0, 10.0])

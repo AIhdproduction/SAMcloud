@@ -9,6 +9,15 @@ slab:
   min_area_m2: 0.5
 ceiling:
   thickness_m: 0.10
+  # One closed ceiling per storey, split per room: every room ceiling reaches over the wall tops beside it (to the middle of an
+  # interior wall, over an exterior wall), its underside on the wall tops (the walls end at the ceiling underside). A wall reaching
+  # above a room's ceiling stays uncovered by that room. false = ceilings end at the inner wall faces (gaps over every wall).
+  # On since 2026-11-30 (checked on the home scan and the office hold-out: storey 81-89 % -> 99.99 % covered, no ceiling-ceiling
+  # or ceiling-wall overlap).
+  cover_walls: true
+  cover_resolution_m: 0.02
+  cover_close_m: 0.15        # gaps and notches of the storey footprint narrower than 2 x this are closed for the ceiling
+  cover_fill_holes_m2: 2.0   # enclosed pockets of no room up to this area are ceiling too
 walls:
   dedup:
     max_angle_deg: 3.0
@@ -19,11 +28,75 @@ walls:
   join:
     reach_m: 0.40           # end of a wall within this distance of another wall's centreline joins it
     min_angle_deg: 20.0
+  # Closed wall shell (C3, 2026-12-02; on since 2026-12-02 after the bench: indoor test project walls_closed_3d 0.71 -> 1.0, hold-outs not worse): a free wall end that stops short of another wall body (no join, gap < end_reach_m,
+  # no opening in the gap; in line with the other body only up to inline_gap_m) is extended to it and joined; a crack up to
+  # slit_m between two parallel overlapping pieces is closed (the shorter piece grows to the other's face); a wall standing
+  # inside an opening span narrows the opening to its larger side. Gaps >= end_reach_m are passages and stay open.
+  closure:
+    enabled: true
+    end_reach_m: 0.60
+    inline_gap_m: 0.15
+    slit_m: 0.06
+    clip_openings_at_junctions: true
+  # A wall at least min_share as high as the ceiling beside it runs up to that ceiling (a measured head below it is an
+  # occlusion); lower walls are deliberately low (parapet, counter wall) and stay.
+  full_height:
+    enabled: true
+    min_share: 0.75
+  # Measured wall thickness -> nearest standard of its type within tolerance_m (else kept + flagged in the build report).
+  # Type: rooms on both sides = interior, else the plan kind. The face next to the only room stays (exterior walls grow
+  # outwards); with rooms on both sides the centreline stays.
+  # per_line (C4): ONE standard per straight wall line - all pieces parallel within line_angle_deg, on one axis, with a face
+  # in line within line_face_m and at most line_gap_m apart (split by openings / junctions) take the standard nearest to
+  # their length-weighted mean and keep the same face (the line's room side, else the face already in line), so door
+  # reveals stay flush. A piece beyond tolerance_m of the line's standard falls back to its own snap. per_line false =
+  # every piece separately (leaves 6-9 mm steps between pieces of one line).
+  # On since 2026-12-03 (bench c4_cand vs c3_final: home / office / phone EQUAL, walls_closed_3d 1.0, opening steps 1 -> 0 / 2 -> 2 / 0 -> 0).
+  standard_thickness:
+    enabled: true
+    interior_m: [0.10, 0.12, 0.125, 0.15, 0.175, 0.20, 0.25]
+    exterior_m: [0.175, 0.20, 0.25, 0.30, 0.36, 0.40]
+    tolerance_m: 0.03
+    room_probe_m: 0.15
+    per_line: true
+    line_angle_deg: 3.0
+    line_face_m: 0.02
+    line_gap_m: 2.5
 openings:
   host_angle_deg: 12.0
   host_offset_m: 0.12       # opening centre beyond the wall half thickness plus this is not hosted
   bridge_gap_m: 0.40
   min_width_m: 0.20
+  # Standard door sizes (Swiss practice; on since 2026-12-02). widths_m / double_widths_m are NOMINAL door sizes (leaf /
+  # Normtuer). The measured width is the clear opening in the wall (reveal to reveal) = nominal + 2 x frame_allowance_m
+  # (C4, 2026-12-03): the measured opening takes the nominal whose opening is nearest within width_tolerance_m and the
+  # modelled opening (IFC opening, IFC door overall width, DXF symbol) is nominal + 2 x frame_allowance_m; the IFC door
+  # lining is frame_allowance_m wide, so its leaf is the nominal size. frame_allowance_m 0 = the list is the opening.
+  # Measured head -> nearest of heights_m within height_tolerance_m; else kept + flagged. An unmeasured head:
+  # entrance_height_m for an entrance door (a room on one side only), default_height_m otherwise.
+  standard_doors:
+    enabled: true
+    widths_m: [0.60, 0.70, 0.80, 0.90, 1.00, 1.10]
+    double_widths_m: [1.20, 1.40, 1.60, 1.80]
+    frame_allowance_m: 0.025
+    heights_m: [2.00, 2.10, 2.20]
+    default_height_m: 2.00
+    entrance_height_m: 2.10
+    width_tolerance_m: 0.07
+    height_tolerance_m: 0.10
+    room_probe_m: 0.30
+  # Standard window sizes (Swiss practice; default off). widths_m/heights_m are NOMINAL window sizes (frame to frame);
+  # the measured clear opening is nominal + 2 x frame_allowance_m. The built wall opening equals the snapped opening.
+  # sill_heights_m snaps the measured sill within sill_tolerance_m; out-of-tolerance values are kept and flagged.
+  standard_windows:
+    enabled: false
+    widths_m: [0.60, 0.70, 0.80, 0.90, 1.00, 1.10, 1.20, 1.40, 1.60, 1.80]
+    heights_m: [0.60, 0.80, 1.00, 1.20, 1.40, 1.50, 1.60, 1.80, 2.00, 2.10, 2.20]
+    sill_heights_m: [0.00, 0.30, 0.60, 0.90, 1.00]
+    frame_allowance_m: 0.03
+    width_tolerance_m: 0.07
+    height_tolerance_m: 0.10
+    sill_tolerance_m: 0.10
 qa:
   max_wall_overlap_share: 0.05
   max_ceiling_wall_overlap_m2: 0.0001

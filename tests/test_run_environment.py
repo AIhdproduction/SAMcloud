@@ -184,3 +184,21 @@ def test_run_environment_isolates_a_building_failure(tmp_path: Path, monkeypatch
         assert (out / "environment.glb").is_file()
     report = json.loads((out / "environment_report.json").read_text(encoding="utf-8"))
     assert "forced reconstruction error" in report["steps"]["buildings"]["error"]
+
+
+def test_a_new_pavement_or_tin_result_rebuilds_the_site_elements() -> None:
+    """The site step builds the curb elements from the pavement curbs on the final TIN: a targeted pavement / TIN run must
+    rebuild it, otherwise its stale curb elements no longer match the curbs of the DXF (QA rule 15_count_curb)."""
+    from samcloud.drone.run_environment import DEPENDENCIES
+
+    def active(start: str) -> set[str]:
+        found, changed = {start}, True
+        while changed:
+            changed = False
+            for name, dependencies in DEPENDENCIES.items():
+                if name not in found and any(item in found for item in dependencies):
+                    found.add(name); changed = True
+        return found
+
+    assert "site" in active("pavement") and "site" in active("tin")
+    assert "site" not in active("buildings") and "site" not in active("vegetation")

@@ -12,8 +12,12 @@ from nicegui import ElementFilter
 
 from samcloud.app.i18n import t
 from samcloud.dxf.state import load_state, save_state
-from test_assistant_panel import _dxf_user, _enable_assistant, _has, jobs  # noqa: F401,F811 - fixture re-export
+from test_assistant_panel import _dxf_user, _enable_assistant, _has
+from test_assistant_panel import jobs as _jobs_fixture
+
 from test_dxf_gui import _result_project
+
+jobs = _jobs_fixture  # fixture re-export
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -57,6 +61,7 @@ async def test_drone_project_without_site_model_shows_the_no_scene_hint(tmp_path
                                                                        caplog: pytest.LogCaptureFixture, jobs: list) -> None:
     project = _ortho_outdoor(tmp_path, "DroneHint")
     _make_drone(project)
+    __import__('samcloud.assistant.settings', fromlist=['x']).save_settings(__import__('samcloud.assistant.settings', fromlist=['x']).AssistantSettings(enabled=False))  # AI is on by default now
     async with _dxf_user(project, monkeypatch) as user:  # assistant off: no hint
         await user.should_see(marker="ifc-card")
         assert not _has(user, HINT) and not _has(user, "assistant-panel")

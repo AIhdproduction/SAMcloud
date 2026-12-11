@@ -78,8 +78,13 @@ def apply_surface_rule(
 def neighbourhood_majority(
     xyz: np.ndarray, classes: np.ndarray, n_classes: int, *, voxel: float = 0.3, iterations: int = 2,
     own_max_share: float = 0.25, majority_min_share: float = 0.6, protected: tuple[int, ...] = (),
+    locked: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Relabel isolated points to the clear majority of their 3x3x3 voxel neighbourhood."""
+    """Relabel isolated points to the clear majority of their 3x3x3 voxel neighbourhood.
+
+    Points of ``protected`` classes never change and no point changes to them; ``locked`` (optional bool per
+    point) additionally keeps single points unchanged.
+    """
     if len(xyz) == 0:
         return classes.copy()
     keys3 = np.floor((xyz - xyz.min(0)) / voxel).astype(np.int64)
@@ -99,7 +104,7 @@ def neighbourhood_majority(
     neighbours = np.stack(neighbours, 1)
     out = classes.astype(np.int64).copy()
     protected_ids = np.asarray(protected, dtype=np.int64)
-    locked = np.isin(out, protected_ids)
+    locked = np.isin(out, protected_ids) if locked is None else (np.isin(out, protected_ids) | np.asarray(locked, dtype=bool))
     for _ in range(max(1, iterations)):
         counts = np.zeros((len(uniq), n_classes), np.int32)
         np.add.at(counts, (inv, out), 1)

@@ -40,7 +40,7 @@ def _plan() -> BuildingPlan:
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory):
-    scene = build_scene(_plan())
+    scene = build_scene(_plan(), config={"openings": {"standard_doors": {"enabled": False}}})  # measured heads kept
     path = tmp_path_factory.mktemp("ifc_openings") / "windows.ifc"
     result = write_ifc(scene, path)
     return scene, result, ifcopenshell.open(str(path)), path
@@ -175,7 +175,7 @@ def test_wall_stub_consumed_by_join_cuts_is_not_written_as_a_zero_size_profile(t
     from samcloud.bim.plan_model import load_plan_model
 
     plan = load_plan_model(Path(__file__).parent / "fixtures" / "plan_model_stub_wall.json")
-    scene = build_scene(plan)
+    scene = build_scene(plan, config={"walls": {"standard_thickness": {"enabled": False}}})  # the measured stub of the fixture
     path = tmp_path / "stub.ifc"
     result = write_ifc(scene, path)
     report = validate_ifc(path, scene=scene, export_result=result, reports_dir=tmp_path)

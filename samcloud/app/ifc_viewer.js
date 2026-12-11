@@ -2,18 +2,82 @@
 // three.js is vendored under /assets-static/vendor/three/ (r170) and loaded lazily with dynamic import().
 // Visibility is per "category" (a key such as walls/slabs...) that Python supplies through classByNode
 // (GlobalId -> category). Nodes missing from the map fall back to node.extras.ifc_class.
+
+// robustBounds:start
+// Framing box that ignores outliers, so one broken element (e.g. a slab with a kilometre-long spike) can never hide the
+// whole model. boxes: [{min: [x, y, z], max: [x, y, z]}] (one per element). Elements whose centre lies far from the
+// median centre (beyond 10 scaled MADs of the widest axis, at least 2 m) are ignored; the boxes of the others are clipped to their
+// centres' box padded by its largest size (at least 2 m). Fewer than 4 boxes or no clear core: plain union.
+// Returns {min, max} or null.
+function robustBounds(boxes) {
+  const valid = (boxes || []).filter(
+    (b) => b && b.min && b.max && [0, 1, 2].every((k) => Number.isFinite(b.min[k]) && Number.isFinite(b.max[k]) && b.max[k] >= b.min[k]),
+  );
+  if (!valid.length) return null;
+  const union = (list) => {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const b of list) {
+      for (let k = 0; k < 3; k += 1) {
+        min[k] = Math.min(min[k], b.min[k]);
+        max[k] = Math.max(max[k], b.max[k]);
+      }
+    }
+    return { min, max };
+  };
+  if (valid.length < 4) return union(valid);
+  const median = (values) => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  };
+  const centres = valid.map((b) => [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2));
+  const middles = [];
+  let scale = 0;
+  for (let k = 0; k < 3; k += 1) {
+    const values = centres.map((c) => c[k]);
+    const middle = median(values);
+    middles.push(middle);
+    scale = Math.max(scale, 1.4826 * median(values.map((v) => Math.abs(v - middle))));
+  }
+  // one fence for all axes (the largest spread): a flat axis, e.g. all furniture at one height, must not exclude the slab
+  const fence = Math.max(10 * scale, 2.0);
+  const low = middles.map((m) => m - fence);
+  const high = middles.map((m) => m + fence);
+  const inliers = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    if ([0, 1, 2].every((k) => centres[i][k] >= low[k] && centres[i][k] <= high[k])) inliers.push(i);
+  }
+  if (inliers.length < Math.max(3, valid.length * 0.5)) return union(valid);
+  const core = union(inliers.map((i) => ({ min: centres[i], max: centres[i] })));
+  const pad = Math.max(2.0, ...[0, 1, 2].map((k) => core.max[k] - core.min[k]));
+  const limitMin = core.min.map((v) => v - pad);
+  const limitMax = core.max.map((v) => v + pad);
+  const clipped = inliers.map((i) => ({
+    min: [0, 1, 2].map((k) => Math.max(valid[i].min[k], limitMin[k])),
+    max: [0, 1, 2].map((k) => Math.min(valid[i].max[k], limitMax[k])),
+  }));
+  return union(clipped);
+}
+// robustBounds:end
+
 export default {
   template: `
     <div style="position:relative;width:100%;height:100%;min-height:420px;overflow:hidden;border:1px solid #28475b;border-radius:9px">
       <div ref="host" style="position:absolute;inset:0;touch-action:none;outline:none"></div>
       <div ref="hint" style="position:absolute;right:10px;bottom:8px;padding:4px 8px;border-radius:5px;background:rgba(9,19,29,.86);color:#7f97ab;font-size:11px;pointer-events:none">{{ (strings && strings.hint) || 'Drag: orbit · right drag: pan · wheel: zoom · click: properties' }}</div>
-      <div v-if="message" style="position:absolute;inset:0;display:grid;place-items:center;color:#96aabe;font-size:14px;pointer-events:none;text-align:center;padding:12px">{{ message }}</div>
+      <div v-if="message" role="status" style="position:absolute;inset:0;display:grid;place-content:center;gap:8px;color:#dcecf6;font-size:14px;pointer-events:none;text-align:center;padding:12px">
+        {{ message }}
+        <progress v-if="loading" :value="fraction" max="1" :aria-label="message" style="width:100%"></progress>
+      </div>
     </div>
   `,
   props: {
     src: String,
     hiddenClasses: Array,
     classByNode: Object,
+    hiddenStoreys: Array,
+    storeyByNode: Object,
     categoryColors: Object,
     clipHeight: Number,
     background: Array,
@@ -27,7 +91,7 @@ export default {
     boxes: Array,
   },
   data() {
-    return { message: "" };
+    return { message: this.strings?.loading || "Loading 3D model...", loading: true, fraction: null };
   },
   async mounted() {
     this.disposed = false;
@@ -41,14 +105,14 @@ export default {
     this.loadToken = 0;
     try {
       await this.loadThree();
+      if (this.disposed) return;
+      this.setupScene();
+      this.loadModel();
     } catch (error) {
+      this.loading = false;
       this.message = ((this.strings && this.strings.load_failed) || "Could not load the 3D model ({error}).").replace("{error}", error.message);
       this.$emit("error", { message: String(error.message || error) });
-      return;
     }
-    if (this.disposed) return;
-    this.setupScene();
-    this.loadModel();
   },
   unmounted() {
     this.disposed = true;
@@ -59,6 +123,13 @@ export default {
       this.loadModel();
     },
     hiddenClasses() {
+      this.applyVisibility();
+    },
+    hiddenStoreys() {
+      this.applyVisibility();
+    },
+    storeyByNode() {
+      this.indexElements();
       this.applyVisibility();
     },
     classByNode() {
@@ -223,33 +294,46 @@ export default {
       this.disposeModel();
       this.ready = false;
       this.requestDraw();
+      const token = ++this.loadToken;
+      this.loading = Boolean(this.src);
+      this.fraction = null;
       if (!this.src) {
         this.message = (this.strings && this.strings.no_model) || "No 3D model.";
         return;
       }
-      const token = ++this.loadToken;
       this.message = (this.strings && this.strings.loading) || "Loading 3D model...";
       const loader = new this.GLTFLoader();
+      const failed = (error) => {
+        if (this.disposed || token !== this.loadToken) return;
+        this.loading = false;
+        const text = String((error && error.message) || error);
+        this.message = ((this.strings && this.strings.load_failed) || "Could not load the 3D model ({error}).").replace("{error}", text);
+        this.$emit("error", { message: text });
+      };
       loader.load(
         this.absoluteUrl(this.src),
         (gltf) => {
           if (this.disposed || token !== this.loadToken) return;
-          this.onLoaded(gltf);
+          this.onLoaded(gltf, token).catch(failed);
         },
-        undefined,
-        (error) => {
+        (event) => {
           if (this.disposed || token !== this.loadToken) return;
-          const text = String((error && error.message) || error);
-          this.message = ((this.strings && this.strings.load_failed) || "Could not load the 3D model ({error}).").replace("{error}", text);
-          this.$emit("error", { message: text });
+          this.fraction = event.lengthComputable && event.total > event.loaded ? event.loaded / event.total : null;
         },
+        failed,
       );
     },
-    onLoaded(gltf) {
+    async onLoaded(gltf, token) {
       const THREE = this.THREE;
       const scene = gltf.scene;
       // glTF is Y-up. If the exporter left the model Z-up (it is flat in Z, tall in Y) convert it here.
-      const box0 = new THREE.Box3().setFromObject(scene);
+      // (robust box of the meshes: one broken element must not flip the up-axis decision)
+      const meshes = [];
+      scene.updateMatrixWorld(true);
+      scene.traverse((object) => {
+        if (object.isMesh) meshes.push(object);
+      });
+      const box0 = this.robustBox(meshes) || new THREE.Box3().setFromObject(scene);
       const size0 = box0.getSize(new THREE.Vector3());
       this.upConverted = false;
       if (size0.y > size0.z * 1.5 && size0.z < size0.x) {
@@ -258,7 +342,8 @@ export default {
       }
       this.modelRoot.add(scene);
       scene.updateMatrixWorld(true);
-      this.prepareMaterials(scene);
+      await this.prepareMaterials(meshes, token);
+      if (this.disposed || token !== this.loadToken) return;
       this.indexElements();
       this.applyVisibility();
       this.applyClip();
@@ -267,6 +352,7 @@ export default {
       this.resize();
       this.fit();
       this.ready = true;
+      this.loading = false;
       const box = this.visibleBox();
       this.$emit("ready", {
         elements: this.elements.length,
@@ -277,10 +363,14 @@ export default {
       if (this.selected) this.pickHighlight(this.selected);
       if (this.hasMarks()) this.applyMarks();
     },
-    prepareMaterials(scene) {
-      const THREE = this.THREE;
-      scene.traverse((object) => {
-        if (!object.isMesh) return;
+    async prepareMaterials(meshes, token) {
+      let lastYield = performance.now();
+      for (const object of meshes) {
+        if (performance.now() - lastYield > 16) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (this.disposed || token !== this.loadToken) return;
+          lastYield = performance.now();
+        }
         const source = Array.isArray(object.material) ? object.material : [object.material];
         const cloned = source.map((material) => {
           const copy = material.clone();
@@ -300,7 +390,7 @@ export default {
         if (!object.material.vertexColors && object.geometry.attributes.color && !Array.isArray(object.material)) {
           object.material.vertexColors = true;
         }
-      });
+      }
     },
     elementClass(root) {
       const extras = root.userData || {};
@@ -308,6 +398,7 @@ export default {
     },
     indexElements() {
       const map = this.classByNode || {};
+      const storeys = this.storeyByNode || {};
       const found = [];
       const walk = (object, owner) => {
         let current = owner;
@@ -316,6 +407,7 @@ export default {
         if (!current && (extras.ifc_class || (guid && Object.prototype.hasOwnProperty.call(map, guid)))) {
           current = { root: object, guid, ifcClass: extras.ifc_class || "", name: extras.name || "", category: "", meshes: [] };
           current.category = Object.prototype.hasOwnProperty.call(map, guid) ? map[guid] : current.ifcClass || "other";
+          current.storey = Object.prototype.hasOwnProperty.call(storeys, guid) ? storeys[guid] : null;
           found.push(current);
         }
         if (current && object.isMesh) {
@@ -369,9 +461,11 @@ export default {
       }
     },
     applyVisibility() {
+      // category and storey filters combine: hidden by either -> invisible (and therefore not pickable)
       const hidden = new Set(this.hiddenClasses || []);
+      const hiddenStoreys = new Set(this.hiddenStoreys || []);
       for (const element of this.elements) {
-        element.root.visible = !hidden.has(element.category);
+        element.root.visible = !hidden.has(element.category) && !(element.storey !== null && hiddenStoreys.has(element.storey));
       }
       if (this.pickedElement && !this.pickedElement.root.visible) this.pickHighlight(null, true);
       this.requestDraw();
@@ -391,26 +485,33 @@ export default {
       });
       this.requestDraw();
     },
+    robustBox(objects) {
+      // THREE.Box3 of the objects without outliers (robustBounds above); null when none has a box.
+      const THREE = this.THREE;
+      const boxes = [];
+      for (const object of objects) {
+        const part = new THREE.Box3().setFromObject(object);
+        if (part.isEmpty()) continue;
+        boxes.push({ min: [part.min.x, part.min.y, part.min.z], max: [part.max.x, part.max.y, part.max.z] });
+      }
+      const bounds = robustBounds(boxes);
+      if (!bounds) return null;
+      return new THREE.Box3(new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max));
+    },
     visibleBox() {
+      // Box of the visible elements for framing; outliers (one broken element far away) are ignored.
       const THREE = this.THREE;
       const box = new THREE.Box3();
-      let any = false;
       if (this.elements.length === 0) {
         box.setFromObject(this.modelRoot);
         return box.isEmpty() ? null : box;
       }
-      for (const element of this.elements) {
-        if (!element.root.visible) continue;
-        const part = new THREE.Box3().setFromObject(element.root);
-        if (part.isEmpty()) continue;
-        box.union(part);
-        any = true;
-      }
-      if (!any) {
+      const robust = this.robustBox(this.elements.filter((element) => element.root.visible).map((element) => element.root));
+      if (!robust) {
         box.setFromObject(this.modelRoot);
         return box.isEmpty() ? null : box;
       }
-      return box;
+      return robust;
     },
     fit(keepAngle) {
       // Frame the bounding box of the visible elements: project its 8 corners and iteratively re-centre the

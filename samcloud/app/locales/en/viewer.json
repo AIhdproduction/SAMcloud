@@ -19,6 +19,7 @@
     "height_upper": "Upper height limit"
   },
   "status": {
+    "loading": "Loading point cloud …",
     "preparing": "Preparing point cloud …",
     "preparing_elapsed": "Preparing point cloud … {elapsed}",
     "unavailable": "Point cloud not available: {message}",
@@ -57,5 +58,19 @@
     "no_dense": "No dense point cloud is available yet",
     "unsupported_kind": "Unsupported point cloud kind",
     "converter_failed": "PotreeConverter failed: {details}"
+  },
+  "ifc": {
+    "button": "IFC",
+    "tooltip": "Overlay the IFC model on the point cloud",
+    "classes": "IFC classes",
+    "model": "Model",
+    "opacity": "Opacity",
+    "all": "all on",
+    "none": "all off",
+    "loading": "Loading IFC model …",
+    "failed": "Could not load the IFC model ({error})",
+    "unaligned": "No georeference: the IFC is shown in its own coordinates and may not line up.",
+    "site": "Site (outdoor)",
+    "storey": "Storey {name}"
   }
 }

@@ -30,8 +30,13 @@ categories:
   shrub:          {label: Busch,          layer: S-SHRUB,      rgb: [143, 207, 122], aci: 81,  transparency: 0.0}
   manhole:        {label: Schacht,        layer: S-MANH,       rgb: [59, 130, 196],  aci: 153, transparency: 0.0}
   marking:        {label: Markierung,     layer: S-MARK,       rgb: [255, 255, 255], aci: 7,   transparency: 0.0}
+  stair:          {label: Treppe,         layer: S-STAIR,      rgb: [201, 122, 58],  aci: 30,  transparency: 0.0}
   contour_major:  {label: Höhenlinie Haupt, layer: S-TOPO-MAJR, rgb: [150, 60, 40],  aci: 34,  transparency: 0.0, ifc: false}
   contour_minor:  {label: Höhenlinie Neben, layer: S-TOPO-MINR, rgb: [190, 140, 100], aci: 43, transparency: 0.0, ifc: false}
   contour_label:  {label: Höhenlinie Beschriftung, layer: S-TOPO-TEXT, rgb: [150, 60, 40], aci: 34, transparency: 0.0, ifc: false}
   spot_elevation: {label: Kote,           layer: S-ELEV,       rgb: [0, 0, 0],       aci: 7,   transparency: 0.0, ifc: false}
   boundary:       {label: Grenze,         layer: S-ANNO-GRENZE, rgb: [220, 30, 30],  aci: 1,   transparency: 0.0, ifc: false}
+  # Parapets on the roof edge (IfcWall PARAPET) and the custom elements of the AI assistant (proxy / furniture), never grey
+  parapet:        {label: Brüstung,       layer: S-BLDG-PARP,  rgb: [214, 186, 140], aci: 42,  transparency: 0.0}
+  building_part:  {label: Gebäudeteil,    layer: S-BLDG-PART,  rgb: [214, 150, 90],  aci: 23,  transparency: 0.0}
+  site_furniture: {label: Ausstattung,    layer: S-SITE-FURN,  rgb: [190, 160, 110], aci: 41,  transparency: 0.0}

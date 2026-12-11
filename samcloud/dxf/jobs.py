@@ -9,10 +9,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
 from typing import TYPE_CHECKING, Any
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -20,11 +22,23 @@ from samcloud.bim.jobs import ifc_export_status, run_ifc_export
 from samcloud.dxf.alignment import estimate_alignment
 from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
+from samcloud.dxf.config import LevelsConfig, load_dxf_config
 from samcloud.dxf.las_source import Frame, plausibility_warnings, read_las_info
 from samcloud.dxf.levels import Level, detect_levels
 from samcloud.dxf.pipeline import cache_directory, generate_plan, is_stale, load_cached_result, save_cached_result
 from samcloud.dxf.preview import create_preview
-from samcloud.dxf.state import load_state, ortho_config_for, plan_settings_for, save_state
+from samcloud.dxf.state import (
+    LEVELS_DETECTED,
+    LEVELS_USER,
+    DxfProjectState,
+    cloud_stamp,
+    load_state,
+    mark_levels_detected,
+    ortho_config_for,
+    plan_settings_for,
+    resolve_frame_origin,
+    save_state,
+)
 from samcloud.dxf.text_language import dxf_file_language, export_plan_localized, normalize_dxf_language
 from samcloud.dxf.writer import export_plan, sanitize_dxf_name
 
@@ -194,8 +208,14 @@ def run_preview(
     info = read_las_info(las_path, progress=progress, cancel=cancel)
 
     factor = float(state.scale.get("factor", 1.0))
+    # The frame origin is pinned in the state the first time it is chosen: stored alignment and levels stay valid when the
+    # cloud is processed again and its rounded bounding-box minimum moves (resolve_frame_origin).
+    origin = resolve_frame_origin(state, project_dir, info.frame.origin)
+    if state.frame_origin is None or not np.allclose(state.frame_origin, origin):
+        state.frame_origin = [float(value) for value in origin]
+        save_state(project_dir, state)
     # Preview stores points in UNROTATED local frame (origin + scale only, rotation = identity)
-    frame = Frame(origin=info.frame.origin, scale_factor=factor)
+    frame = Frame(origin=origin, scale_factor=factor)
 
     logger.info("Creating voxel preview...")
     preview = create_preview(las_path, frame, info=info, progress=progress, cancel=cancel)
@@ -234,6 +254,23 @@ def run_preview(
     logger.info("Preview and LAS info written successfully.")
 
 
+def _read_analysis_preview(path: Path, current_scale: float, logger: logging.Logger) -> tuple[np.ndarray, np.ndarray]:
+    """Read the saved local points at the project scale."""
+    with np.load(path) as data:
+        xyz = data["xyz"]
+        cls = data["cls"]
+        stored_scale = float(data["scale_factor"]) if "scale_factor" in data else None
+    if stored_scale is None:
+        if not np.isclose(current_scale, 1.0, atol=1e-6):
+            raise RuntimeError("Preview is stale, run Create preview again")
+    elif not np.isclose(stored_scale, current_scale, atol=1e-6):
+        if stored_scale <= 0:
+            raise RuntimeError("Preview is stale, run Create preview again")
+        logger.info(f"Rescaling preview points from factor {stored_scale} to {current_scale}")
+        xyz = xyz * (current_scale / stored_scale)
+    return xyz, cls
+
+
 def _load_points_for_analysis(
     project_dir: Path,
     las_path: Path,
@@ -248,25 +285,11 @@ def _load_points_for_analysis(
     preview_file = dxf_dir / "preview.npz"
     if preview_file.is_file():
         logger.info("Loading points from preview.npz...")
-        data = np.load(preview_file)
-        xyz = np.array(data["xyz"])
-        cls = np.array(data["cls"])
-        if "scale_factor" in data:
-            stored_scale = float(data["scale_factor"])
-            if not np.isclose(stored_scale, current_scale, atol=1e-6):
-                if stored_scale > 0:
-                    logger.info(f"Rescaling preview points from factor {stored_scale} to {current_scale}")
-                    xyz = xyz * (current_scale / stored_scale)
-                else:
-                    raise RuntimeError("Preview is stale, run Create preview again")
-        else:
-            if not np.isclose(current_scale, 1.0, atol=1e-6):
-                raise RuntimeError("Preview is stale, run Create preview again")
-        return xyz, cls
+        return _read_analysis_preview(preview_file, current_scale, logger)
 
     logger.info("preview.npz not found; reading LAS directly...")
     info = read_las_info(las_path, cancel=cancel)
-    frame = Frame(origin=info.frame.origin, scale_factor=current_scale)
+    frame = Frame(origin=resolve_frame_origin(state, project_dir, info.frame.origin), scale_factor=current_scale)
     preview = create_preview(las_path, frame, info=info, progress=progress, cancel=cancel)
     return preview.xyz, preview.cls
 
@@ -300,13 +323,24 @@ def run_levels(
     xyz, cls = _load_points_for_analysis(project_dir, las_path, progress, cancel, logger)
     state = load_state(project_dir)
 
+    logger.info("Detecting levels...")
+    state.levels = _detect_state_levels(state, xyz, cls, progress=progress, cancel=cancel)
+    mark_levels_detected(state, las_path)
+    save_state(project_dir, state)
+    logger.info(f"Detected {len(state.levels)} levels.")
+
+
+def _detect_state_levels(
+    state: DxfProjectState, xyz: np.ndarray, cls: np.ndarray, *, config: LevelsConfig | None = None,
+    progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
+) -> list[dict[str, Any]]:
+    """Detect storeys in the aligned project frame and return their persisted representation."""
     if state.alignment and "rotation" in state.alignment:
         rot = np.asarray(state.alignment["rotation"], dtype=np.float64)
         xyz = xyz @ rot.T
 
-    logger.info("Detecting levels...")
-    detected = detect_levels(xyz, cls, progress=progress, cancel=cancel)
-    levels_list = [
+    detected = detect_levels(xyz, cls, config=config, progress=progress, cancel=cancel)
+    return [
         {
             "id": lvl.id,
             "name": lvl.name,
@@ -316,9 +350,6 @@ def run_levels(
         }
         for lvl in detected
     ]
-    state.levels = levels_list
-    save_state(project_dir, state)
-    logger.info(f"Detected {len(levels_list)} levels.")
 
 
 def _level_from_dict(item: dict[str, Any]) -> Level:
@@ -437,6 +468,20 @@ def refine_openings_status(project_dir: Path, level_id: str | None) -> str:
     return status
 
 
+def _release_gpu(logger: logging.Logger, when: str) -> None:
+    """Hand the GPU memory this job process no longer uses back (torch cache of the orthophoto / SAM3 scoring / photo
+    voting; see samcloud.core.gpu_memory) so the AI review, the owner's other programs and later steps can use it.
+    Only logs when something was released; never raises."""
+    try:
+        from samcloud.core.gpu_memory import describe_release, release_cuda_memory
+
+        result = release_cuda_memory()
+        if float(result.get("released_gb") or 0.0) >= 0.05:
+            logger.info(f"GPU memory {when}: {describe_release(result)}")
+    except Exception as exc:  # noqa: BLE001 - releasing memory is an optimisation
+        logger.debug(f"GPU release {when} failed: {exc}")
+
+
 def run_refine_openings(
     project_dir: Path,
     las_path: Path,
@@ -476,6 +521,7 @@ def run_refine_openings(
     # assistant hook re-applies the edits. The early returns leave plan_model.json untouched (no hook needed there).
     outcome = refine_level_openings(project_dir, level.id, point_source=las_path, progress=inner(0.0, 0.6), cancel=cancel.is_cancelled, force=force)
     logger.info(f"Opening refinement: {outcome.status} (mode {outcome.mode or '-'}, {outcome.openings} openings, changed={outcome.changed}, {outcome.seconds:.1f} s) {outcome.message}".rstrip())
+    _release_gpu(logger, "after the opening refinement")
     if outcome.status == "failed":
         logger.warning("Opening refinement failed; the plan keeps the 2D openings")
         return
@@ -587,6 +633,7 @@ def run_export(
         exported_files: list[Path] = []
         untranslated: list[str] = []
         assistant_reports: list[dict[str, Any]] = []
+        plan_sync_reports: list[dict[str, Any]] = []
         total = len(levels_to_export)
 
         for idx, lvl in enumerate(levels_to_export):
@@ -611,6 +658,14 @@ def run_export(
                 cached_result, assistant_report = apply_to_result_safely(cached_result, project_dir, level_key_of(lvl), logger)
                 if assistant_report is not None:
                     assistant_reports.append(assistant_report)
+                # DXF = IFC: walls, openings, rooms and furniture drawn from plan_model.json via the IFC scene, element ids as
+                # XDATA (samcloud.dxf.plan_sync; config plan_sync.enabled; never raises, falls back to the cached drawing)
+                from samcloud.dxf.plan_sync import plan_synced_result, sync_summary
+
+                cached_result, sync_report = plan_synced_result(cached_result, cache_dir, logger)
+                if sync_report is not None:
+                    plan_sync_reports.append(sync_summary(sync_report, level_key_of(lvl)))
+                    logger.info(f"DXF drawn from the plan model: {plan_sync_reports[-1]}")
             if requested_language is None:
                 dest = export_plan(cached_result, temp_dir, coordinates=coordinates)
             else:
@@ -639,6 +694,8 @@ def run_export(
             final_files.append(target)
             logger.info(f"Moved exported DXF to {target}")
         assistant_kwargs: dict[str, Any] = {"assistant": assistant_reports} if assistant_reports else {}
+        if plan_sync_reports:
+            assistant_kwargs["plan_sync"] = plan_sync_reports
         if allow_stale_plan:
             assistant_kwargs["plan_stale"] = plan_stale
         if requested_language is None:
@@ -749,6 +806,45 @@ def preview_status(project_dir: Path, las_path: Path) -> str:
     return "ok"
 
 
+def levels_redetect_reason(project_dir: Path, las_path: Path) -> str | None:
+    """Why the stored storeys must be detected again before an automatic export, or None to keep them.
+
+    Storeys are detected from the classified cloud (floor / ceiling peaks of the class histogram), so a re-classified cloud
+    (new labels, a removed fake floor) makes automatically detected storeys stale. They are never replaced when the user
+    edited them on the DXF/IFC page. In legacy projects the saved preview can verify the original detection.
+    """
+    state = load_state(project_dir)
+    meta = state.levels_meta
+    if meta is not None and meta.get("source") == LEVELS_USER:
+        return None
+    if not state.levels:
+        return "no storeys stored"
+    if meta is not None:
+        stored = meta.get("cloud")
+        current = cloud_stamp(las_path)
+        if meta.get("source") == LEVELS_DETECTED and stored is not None and current is not None and list(stored) != current:
+            return "the point cloud changed since the storeys were detected"
+        return None
+
+    if levels_with_edits(project_dir):
+        return None
+    for index, level in enumerate(state.levels, 1):
+        if level.get("id") != f"level_{index}" or level.get("name") != str(index) or not level.get("checked", True):
+            return None
+
+    # The old detector kept peaks on the ceiling. Reproduce its output to distinguish height edits and deleted storeys.
+    preview = project_dir / "products" / "dxf" / "preview.npz"
+    legacy = replace(load_dxf_config().levels, fake_floor_below_ceiling_m=0.0, fake_floor_above_ceiling_m=0.0)
+    try:
+        xyz, cls = _read_analysis_preview(preview, float(state.scale.get("factor", 1.0)), logging.getLogger(__name__))
+        original = _detect_state_levels(state, xyz, cls, config=legacy)
+    except (OSError, EOFError, BadZipFile, KeyError, IndexError, TypeError, ValueError, RuntimeError):
+        return None  # The original heights cannot be verified.
+    if state.levels == original:
+        return "legacy storeys match the original automatic detection"
+    return None
+
+
 def workflow_step_status(project_dir: Path, level_id: str | None, source: str) -> dict[str, str]:
     """Read the controller's cache freshness decisions without starting any work.
 
@@ -831,6 +927,12 @@ def run_prepare_levels(
 ) -> None:
     """Create an indoor preview, alignment, and storey list in one job."""
     state = load_state(project_dir)
+    # Automatic export enters this job with an empty selection after every storey was unchecked or deleted.
+    if not any(level.get("checked", True) for level in state.levels) and (
+        state.levels or (getattr(state, "levels_meta", None) or {}).get("source") == LEVELS_USER or levels_with_edits(project_dir)
+    ):
+        logger.info("Keeping the empty storey selection.")
+        return
     info = read_las_info(las_path, cancel=cancel)
     if _effective_mode(mode, state.mode_override, info.mode) != "indoor":
         raise ValueError("Detect storeys is only available for indoor projects")
@@ -873,34 +975,53 @@ def run_all(
     source: str = "combined",
     force: bool = False,
     language: str | None = None,
+    ai_review: bool | None = None,
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+    ai_review_fresh: bool = False,
 ) -> None:
     """Build the selected target's orthophoto, clean plan, and DXF export (+ IFC when indoor).
 
     ``language`` is the DXF text language (see ``run_export``); an export in another language is not fresh.
 
-    The wall time and per-step seconds are recorded in reports/dxf_run_metrics.json, also on failure."""
+    Indoor runs include the automatic AI review (``samcloud.dxf.ai_review``) between the opening refinement and the DXF
+    export when the user's AI settings switch it on; ``ai_review`` (CLI ``--ai-review 0|1``) overrides that for this
+    run, ``ai_provider`` / ``ai_model`` replace the stored provider / model for this run only. ``ai_review_fresh`` (CLI
+    ``--ai-review-fresh 1``) runs a fresh review: the review stamp is ignored and the earlier automatic-review edits are
+    undone through the History first (user edits stay); it implies ``ai_review`` unless that is False. The review never
+    fails the job; its one-line token summary ends the job log.
+
+    The wall time and per-step seconds are recorded in reports/dxf_run_metrics.json, also on failure (with the review
+    report as ``ai_review``)."""
     started_at = datetime.now(timezone.utc).isoformat()
     started_clock = time.monotonic()
     step_seconds: dict[str, float] = {}
+    review: dict[str, Any] = {}
     status = "failed"
     try:
         _run_all_steps(project_dir, las_path, level_id, progress, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
-                       language=language)
+                       language=language, ai_review=ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
+                       ai_review_fresh=ai_review_fresh)
         status = "completed"
     except Cancelled:
         status = "cancelled"
         raise
     finally:
+        metrics: dict[str, Any] = {
+            "action": "run_all",
+            "level": level_id,
+            "status": status,
+            "started_at": started_at,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "total_seconds": round(time.monotonic() - started_clock, 3),
+            "step_seconds": step_seconds,
+        }
+        if review:
+            metrics["ai_review"] = dict(review)
+            if review.get("line"):
+                logger.info(review["line"])  # the token summary is the last line of the run
         try:
-            write_dxf_run_metrics(project_dir, {
-                "action": "run_all",
-                "level": level_id,
-                "status": status,
-                "started_at": started_at,
-                "finished_at": datetime.now(timezone.utc).isoformat(),
-                "total_seconds": round(time.monotonic() - started_clock, 3),
-                "step_seconds": step_seconds,
-            })
+            write_dxf_run_metrics(project_dir, metrics)
         except OSError as exc:
             logger.warning(f"Could not write DXF/IFC run metrics: {exc}")
 
@@ -918,6 +1039,11 @@ def _run_all_steps(
     force: bool,
     timings: dict[str, float],
     language: str | None = None,
+    ai_review: bool | None = None,
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+    review: dict[str, Any] | None = None,
+    ai_review_fresh: bool = False,
 ) -> None:
     state = load_state(project_dir)
     info = read_las_info(las_path, cancel=cancel)
@@ -959,6 +1085,34 @@ def _run_all_steps(
         except Exception:  # noqa: BLE001 - freshness of the extra product never blocks the workflow
             return True
 
+    review_box: dict[str, Any] = review if review is not None else {}
+
+    def run_ai_review(report: ProgressCallback) -> None:
+        """The automatic AI review of the level (applies its edits to plan_model.json + edits.json; never raises)."""
+        from samcloud.dxf.ai_review import run_review_step, stamp_review
+
+        level = _resolve_job_level(state, effective_mode, level_id, "AI review")
+        assert level is not None
+        result = run_review_step(project_dir, level.id, "indoor", ai_review=ai_review, provider=ai_provider, model=ai_model,
+                                 logger=logger.info, progress=report, cancel_check=cancel.is_cancelled,
+                                 fresh=bool(ai_review_fresh))
+        review_box.clear()
+        review_box.update(result)
+        if result.get("status") in ("ok", "no_changes"):
+            stamp_review(project_dir, level.id, result)
+
+    def review_is_fresh() -> bool:
+        """Skip a second review of exactly the plan a finished review of the same provider/model left behind."""
+        from samcloud.dxf.ai_review import effective_override, resolve_settings, review_is_current
+
+        if force or ai_review_fresh or effective_override(ai_review) is not None or not level_id:
+            return False
+        try:
+            settings = resolve_settings(provider=ai_provider, model=ai_model, project_dir=project_dir)
+            return review_is_current(project_dir, level_id, settings)
+        except Exception:  # noqa: BLE001 - when in doubt, review
+            return False
+
     steps.extend(
         [
             ("Build orthophoto", lambda report: run_ortho(project_dir, las_path, level_id, report, cancel, logger, mode=effective_mode), lambda: is_fresh("ortho")),
@@ -969,6 +1123,7 @@ def _run_all_steps(
                 if effective_mode == "indoor"
                 else []
             ),
+            *([("AI review", run_ai_review, review_is_fresh)] if effective_mode == "indoor" else []),
             ("Export DXF", lambda report: run_export(project_dir, las_path, level_id, report, cancel, logger, mode=effective_mode, variant="ortho", **_language_kwargs(language)), export_is_fresh),
         ]
     )
@@ -977,6 +1132,17 @@ def _run_all_steps(
     else:
         logger.info("IFC export: indoor only for now")
     _run_workflow_steps(steps, progress, cancel, logger, timings)
+    if effective_mode == "indoor" and review_box.get("score_before") is not None:
+        from samcloud.dxf.ai_review import rescore_after_export
+
+        # the export checks of the quality score read the files just written: score after = after the export
+        rescore_after_export(project_dir, str(review_box.get("scope") or level_id), "indoor", review_box, logger=logger.info)
+    if effective_mode == "indoor" and not review_box:
+        from samcloud.dxf.ai_review import empty_report, format_summary_line
+
+        skipped = empty_report("skipped", "plan unchanged since the last AI review", scope=str(level_id))
+        skipped["line"] = format_summary_line(skipped)
+        review_box.update(skipped)
 
 
 def _effective_mode(requested: str | None, override: str | None, detected: str) -> str:
@@ -997,6 +1163,20 @@ def _language_kwargs(language: str | None) -> dict[str, str]:
     return {} if language is None else {"language": language}
 
 
+def _cli_review_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """``run_all`` keyword arguments of the CLI flags ``--ai-review`` / ``--ai-provider`` / ``--ai-model`` (only given ones)."""
+    values: dict[str, Any] = {}
+    if getattr(args, "ai_review", None) is not None:
+        values["ai_review"] = args.ai_review == "1"
+    if getattr(args, "ai_provider", None):
+        values["ai_provider"] = str(args.ai_provider)
+    if getattr(args, "ai_model", None) is not None:
+        values["ai_model"] = str(args.ai_model)
+    if getattr(args, "ai_review_fresh", None) == "1":
+        values["ai_review_fresh"] = True
+    return values
+
+
 def write_export_manifest(
     export_dir: Path,
     files: list[Path],
@@ -1008,8 +1188,12 @@ def write_export_manifest(
     level: str | None = None,
     assistant: list[dict[str, Any]] | None = None,
     plan_stale: bool | None = None,
+    plan_sync: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Record exported files and their audit result; export_plan already re-read and audited each file.
+
+    ``plan_sync`` (indoor ortho exports drawn from the plan model, ``samcloud.dxf.plan_sync``): one summary per level (element
+    counts, warnings, error text when the sync fell back to the cached drawing).
 
     ``assistant`` (only when a level has assistant edits): one report per level (``samcloud.dxf.assistant_hooks``) with
     the applied and stale edit ids and an error text when the edits could not be drawn.
@@ -1039,6 +1223,8 @@ def write_export_manifest(
         manifest["assistant"] = list(assistant)
     if plan_stale is not None:
         manifest["plan_stale"] = bool(plan_stale)
+    if plan_sync:
+        manifest["plan_sync"] = list(plan_sync)
     temporary = export_dir / ".last_export.tmp.json"
     temporary.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     os.replace(temporary, target)
@@ -1084,6 +1270,10 @@ def main() -> None:
     parser.add_argument("--launched", required=False, default=None, type=float, help="Epoch seconds when the runner launched this job")
     parser.add_argument("--lang", required=False, default=None, choices=["de", "en"], help="Language of the DXF texts (export and run_all)")
     parser.add_argument("--assistant", action="store_true", help="Export started by the AI assistant: a stale cached plan is exported as it is")
+    parser.add_argument("--ai-review", required=False, default=None, choices=["0", "1"], help="run_all: switch the automatic AI review off (0) or on (1) for this run (default: AI settings)")
+    parser.add_argument("--ai-provider", required=False, default=None, help="run_all: AI provider of the review for this run only (e.g. ollama, claude_code)")
+    parser.add_argument("--ai-model", required=False, default=None, help="run_all: AI model of the review for this run only (empty = recommended)")
+    parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp")
 
     args = parser.parse_args()
     project_dir = Path(args.project).resolve()
@@ -1156,7 +1346,8 @@ def main() -> None:
         elif action == "prepare_levels":
             run_prepare_levels(project_dir, las_path, progress, token, logger, mode=mode, force=force)
         elif action == "run_all":
-            run_all(project_dir, las_path, level_id, progress, token, logger, mode=mode, source=source, force=force, **_language_kwargs(language))
+            run_all(project_dir, las_path, level_id, progress, token, logger, mode=mode, source=source, force=force, **_language_kwargs(language),
+                    **_cli_review_kwargs(args))
 
         finished_iso = datetime.now(timezone.utc).isoformat()
         write_job_status(status_file, action, "done", 1.0, "Complete", started=started_iso, finished=finished_iso, pid=os.getpid())

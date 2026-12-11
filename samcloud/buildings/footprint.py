@@ -158,6 +158,9 @@ def _intersection(first: LineString, second: LineString) -> tuple[float, float] 
     return float(point[0]), float(point[1])
 
 
+MIN_FACADE_SHARE = 0.5  # A facade footprint smaller than this share of the roof outline is a sliver of parallel traces
+
+
 def footprint_from_facades(facades: list[FacadePlane], roof_outline=None) -> tuple[Polygon, str]:
     """Reconstruct a regularised footprint from facade traces, falling back to roof support."""
     outline = _as_outline(roof_outline)
@@ -186,4 +189,8 @@ def footprint_from_facades(facades: list[FacadePlane], roof_outline=None) -> tup
     if not isinstance(candidate, Polygon) or candidate.is_empty:
         return regularize_polygon(outline, direction=dominant_direction([outline])), "roof_outline" if outline else "roof_outline"
     regular = regularize_polygon(candidate, direction=dominant_direction([item.segment for item in usable]))
+    if outline is not None and (regular.is_empty or regular.area < MIN_FACADE_SHARE * outline.area):
+        # Parallel traces of one wall (a test project, building-5: three of four planes on its south facade) intersect in a
+        # sliver (0.06 m2 of a 50 m2 roof) and the building fell back to a LoD1 box: the roof outline is the better footprint
+        return regularize_polygon(outline, direction=dominant_direction([outline])), "roof_outline"
     return regular, "mixed" if mixed else "facades"

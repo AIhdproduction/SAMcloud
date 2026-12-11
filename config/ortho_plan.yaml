@@ -171,6 +171,10 @@ indoor_niche:
   wall_point_min_extent_m: 0.35
   beyond_reach_m: 0.60
   require_panel: true
+  # A doorway is no niche: door-class pixels (open leaf, frame) are no niche contents and a recess opening onto a plan door / passage
+  # is skipped (false: an open leaf in a doorway made the doorway an "Einbauschrank" niche with a wall across the door).
+  # off until finished (2026-11-28)
+  skip_doorways: false
 
 # Built-in fronts (floor-to-ceiling wardrobe in front of a wall). Only the keys named here differ from the code defaults.
 # One room scanned from the inside often sees the unit's front along its whole length but the wall behind it only as a stub at
@@ -180,6 +184,25 @@ indoor_builtin_fronts:
   stub_bridge_m: 3.0
   stub_max_length_m: 1.5  # the back wall counts as a stub up to this length (a longer wall is another wall)
   stub_side_reach_m: 0.60  # a side wall stopping this close to the unit's front continues to the back wall
+
+# Wardrobe fronts (samcloud/ortho/vector/wardrobe_fronts.py): after the double-line walls, a vertical front of furniture / loose-item
+# points (classes) reaching from at most bottom_max_m up to at least top_min_m, parallel to a wall face and min_depth_m..max_depth_m in
+# front of it, becomes a built-in unit from the wall face to that front (measured top height). The wall stays at its measured position.
+# Not where the strip floor was measured free (max_free_floor), where the strip is seen open inside (max_inside_points), or where a
+# built-in / furniture outline already covers it (min_cover_existing). false = old behaviour (the unit is missing).
+indoor_wardrobe_fronts:
+  # off until finished (2026-11-28)
+  enabled: false
+  min_depth_m: 0.25
+  max_depth_m: 1.00
+  min_length_m: 0.60
+  bottom_max_m: 0.60
+  top_min_m: 1.70
+  height_cover: 0.55
+  max_free_floor: 0.30
+  max_inside_points: 0.65
+  min_cover_existing: 0.40
+  classes: [17, 1]
 
 indoor_upper_cabinets:
   band_min_m: 1.80
@@ -295,6 +318,61 @@ indoor_unobserved_edges:
   max_observed_share: 0.30
   min_height_bins: 2
   skip_low_bins: 2
+  # ... and a ceiling piece in observed space (edge of a ceiling hole above open floor / low furniture) needs points in at least
+  # observed_min_height_bins height bins on observed_min_vertical_support of its samples (0 = off).
+  observed_min_vertical_support: 0.0
+  observed_min_height_bins: 5
+# Furniture is never a wall (samcloud/ortho/vector/furniture_faces.py): a desk, shelf or cabinet the classification called
+# wall gives a fitted face that ends clearly below the ceiling.  Per 10 cm stretch a face is storey-high when at least
+# high_points structural points within search_m lie above max_top_fraction of the storey height (0.83 = 2.0 m of 2.4 m:
+# tall shelves reach 2.0 m, walls are measured up to 95 % of the storey; a wall behind furniture, or with a window above
+# a parapet, still reaches it).  A face whose judged stretches (min_judged_share of them must carry points) are at most
+# max_tall_share storey-high (>= 60 % below the furniture top) is furniture-high and dropped, unless it is a parapet or a
+# half-height partition: on the line of a storey-high face (collinear_m across, collinear_gap_m along) or touching one with
+# an end (connect_m).  Optional (front_of_wall_m > 0): also an attached face is furniture when a storey-high face runs parallel
+# behind it within front_of_wall_m over front_of_wall_share of its length (a cabinet in front of a wall); 0 = off, because on
+# an indoor test project it dropped a bathroom face and a room boundary was lost after the opening refinement (6 -> 4 rooms).  Its wall-evidence cells (within erase_depth_m of
+# it along its own extent, structural points ending below the furniture top, not within protect_m of a kept face) no longer
+# bound the rooms.
+# Storey-high faces are never touched.
+indoor_furniture_faces:
+  enabled: true
+  max_top_fraction: 0.83
+  high_points: 3
+  search_m: 0.10
+  stretch_m: 0.10
+  min_judged_share: 0.5
+  max_tall_share: 0.40
+  connect_m: 0.30
+  collinear_m: 0.10
+  collinear_gap_m: 3.0
+  parallel_deg: 5.0
+  front_of_wall_m: 0.0
+  front_of_wall_share: 0.5
+  erase_depth_m: 0.30
+  protect_m: 0.20
+# Exterior Flucht on the point side (samcloud/ortho/vector/ceiling.py): on a window front the longest fitted face often runs
+# through frames, glass or the lintel soffit inside the wall.  When the longest face of a joined exterior group has wall-class
+# points (wall only, no door / window / column) over wall height along less than min_wall_share of its length, the group line
+# is fitted through the faces that do (the piers at the reveals, the wall beside the windows), provided they are at least
+# min_backed_length_m long together, span min_extent_share of the group along the wall and lie in one plane (overlapping
+# wall-backed faces within layer_tolerance_m; two parallel planes are the two faces of a wall or two walls: unchanged) and
+# run alongside the longest face over at most max_parallel_overlap of it (more: they are its other face, unchanged).
+# They set its direction when they spread at least fit_min_extent_m along the wall and the direction stays within
+# max_angle_deg of the longest face (else only the offset).  The other faces join that line, never a second parallel wall.
+# Groups whose longest face is wall-backed are unchanged.  The move is applied in the plan pass with the measured 3D openings
+# (pass 1 and the opening refinement see the wall as before); the openings move with their wall.
+# OFF by default: on the window front of an indoor test project within20 rises 0.80 -> 0.83, but the windows move with the wall to its
+# room face while the glass stays in the deeper reveal, so the plan's window coverage drops (0.56 -> 0.32).
+indoor_flucht_point_side:
+  enabled: false
+  min_wall_share: 0.5
+  min_backed_length_m: 0.80
+  min_extent_share: 0.4
+  layer_tolerance_m: 0.06
+  max_parallel_overlap: 0.5
+  fit_min_extent_m: 2.0
+  max_angle_deg: 2.0
 walls:
   double_line: true
   # An open door leaf is never a wall: a wall run lying along the measured open leaf of a door (both ends within leaf_run_distance_m of the
@@ -309,6 +387,30 @@ walls:
   close_step_max_m: 0.80
   close_step_align_m: 0.35
   free_end_reach_m: 0.12
+  # A short face between two openings of one wall line (a pier between two windows) whose ends meet the jambs of those openings is a
+  # wall, not an isolated furniture side (false: such a pier is dropped and the facade gets a hole).
+  # On since 2026-11-30 (home scan: the window piers of the facade stay, the facade runs straight; office hold-out: one pier more, nothing lost).
+  isolated_opening_ends: true
+  # A hidden wall behind a curtain / unit without a neighbour wall at its ends takes the line of the measured walls of the same facade
+  # (collinear, at or up to this far behind the end of the data; 0 = off: the wall stays where the data ends).
+  room_edge_flucht_m: 0.35
+  # A free wall end continues along its line to the wall body it points at (at most extend_free_end_max_m away) when the gap is no
+  # doorway: no opening in it, measured free floor on at most extend_free_end_max_floor of it, no camera of the walk within
+  # extend_free_end_camera_m (a wall seen only above a desk and behind a wardrobe ends short of the wall it runs into).
+  # On since 2026-12-02 (bench, indoor test project: the office/bedroom partition reaches the hall wall behind the built-in unit).
+  extend_free_ends: true
+  extend_free_end_max_m: 1.2
+  extend_free_end_max_floor: 0.20
+  extend_free_end_camera_m: 0.40
+  # A short wall piece with a free end and no wall of its own (no wall-class points over wall height on either face, no
+  # opening on it) is the edge of clutter or of a ceiling patch, not a wall: peeled from the free end inwards; also a short
+  # unsupported piece a camera of the walk passed through.  On since 2026-12-02 (bench, indoor test project: the L of floor-clutter edges
+  # in the office goes; hold-outs handy_v2 / an office project not worse).
+  stub_peel: true
+  stub_peel_max_m: 1.0
+  stub_peel_max_wall_share: 0.10
+  stub_peel_camera_m: 0.15
+  stub_peel_min_observed: 0.50          # both sides seen (share of scanned pixels 0.05-0.35 m beside the piece)
   # Depth evidence (only when the project has a depth product and depth_evidence.use_in_plan is true): COLMAP class-2 voxels the cloud
   # lacks continue a measured face along its own line (tolerance, max extension per end, along-bin) and measure the thickness of a wall
   # whose second face the cloud did not see (>= depth_cover_min_m and >= depth_cover_min_share of the run, voxels on >= min height bins).
@@ -361,6 +463,10 @@ walls:
   exterior_from_reveals: false
   reveal_frame_m: 0.08
   reveal_min_depth_m: 0.04
+  # With exterior_from_reveals: the reveal depth sets the exterior thickness even when wall pairs measured one (pairs on an
+  # exterior wall are often a thin interior wall or a niche); room-side faces keep their position.  Needs >= min_jambs jambs.
+  exterior_reveal_priority: false
+  exterior_reveal_min_jambs: 4
   # Hidden-wall room edges additionally needing vertical point evidence (off: drops real hidden exterior walls on v12).
   room_edge_vertical_evidence: false
   # A room edge where the data ends (depth <= 5 cm) and whose outside up to a measured wall (within max_thickness_m + 0.5 m) holds no data is an unscanned pocket, no wall.
@@ -374,6 +480,37 @@ walls:
   pair_min_overlap_m: 0.10
   pair_gap_m: 1.0
   pair_angle_deg: 3.0
+  # Weak pairs (opposite face seen only beside a face) only between two measured faces: a built-in back line, niche panel or ceiling edge a few
+  # centimetres off the measured face of the same wall is no thickness.  false = old behaviour.
+  weak_pairs_measured_only: false
+  # An undecided face with a clearly unmeasured side (wall inside, hidden behind a wardrobe) takes that side before it copies a collinear
+  # neighbour's side (a neighbour across a door or corner may face the other way).  false = old order.
+  void_side_before_collinear: false
+  # Weak pairs set the storey-wide exterior thickness when no exterior run has an overlapping pair (old: true).  false: only overlapping pairs
+  # measure it (else exterior_thickness_m / the unmeasured prior); a weak pair still sets its own run (face-beside).
+  # Default false since 2026-11-28 (a 7 cm weak pair made a phantom room).
+  weak_pairs_exterior: false
+  # An undecided measured face with a clearly unmeasured side has its wall body there (wall inside, hidden space behind a mirrored wardrobe): a
+  # placed line (built-in back line, niche panel, ceiling or room edge) on its measured side is no second face of that wall and does not
+  # turn it away from the void (it set a 15 cm wall on the wrong side and a 0.15 m exterior thickness).  false = old behaviour.
+  # off until finished (2026-11-28)
+  placed_pair_void_side: false
+  # An interior run without measured thickness whose solid side is unmeasured void up to the next room (hidden far face: wall plus the inside of
+  # a built-in unit) takes the exterior thickness instead of the common interior class (learned from thin, fully seen partitions).  false = old.
+  # off until finished (2026-11-28)
+  hidden_far_exterior: false
+  # Glazed partitions: a thin straight head rail / bulkhead below the ceiling with frame posts (>= glazed_partition_min_posts, no pane wider
+  # than glazed_partition_max_pane_m), at most glazed_partition_max_mid_share of the line with points at mid height (glass) and floor on both
+  # sides becomes an interior wall of glazed_partition_thickness_m where no wall body is yet (samcloud/ortho/vector/glazed_partitions.py).
+  # The rooms behind the glass close and the 3D opening refinement searches its doors.  false = old behaviour (rooms flood through glass).
+  # On by default since 2026-11-28 (office scan: 1 -> 6 rooms; no detection and identical plans on the home scans).
+  glazed_partitions: true
+  glazed_partition_thickness_m: 0.10
+  glazed_partition_min_length_m: 2.0
+  glazed_partition_min_posts: 2
+  glazed_partition_max_pane_m: 3.2
+  glazed_partition_max_mid_share: 0.60
+  glazed_partition_end_reach_m: 0.40
   collinear_offset_m: 0.04
   # Chained wall fragments across a door/passage share one centreline and thickness up to this offset/gap.  A real offset stays only
   # when both faces are independently measured for step_proof_face_length_m and differ by at least step_proof_offset_m.
@@ -537,6 +674,8 @@ indoor_door_rooms:
   wall_pocket_max_m2: 1.0           # a corner pocket bounded by walls and ONE room is closed over the walls up to this area, so rooms reach the wall faces (0 = off)
   wall_face_reach_m: 0.60           # a pocket between rooms reaches the wall faces within this distance even where the measured support ends (floor hidden behind furniture)
   passage_front_reach_m: 0.15       # a passage joins only the rooms in front of it (this close to probes just beyond both wall faces at its middle half); a span overshooting past a crossing wall does not reach the room behind it
+  passage_front_only: true         # a passage joins at most one room per side (the room in front of its middle) and the joined room keeps the passage floor (on since 2026-12-02)
+  clean_spikes: true               # needle spikes (vertex angle < 2 deg) are removed from the room outlines (on since 2026-12-02)
   pocket_open_share: 0.20          # a corner pocket outside every measured room is closed only when at most this share of its outline is open towards unseen space (furniture-hidden corners are enclosed)
 
 # Semantic room names; rooms below min_room_area_m2 without sanitary fixtures are dropped.
@@ -609,6 +748,55 @@ indoor_kitchen_bar_top:
   min_length_share: 0.50            # of the leg
   thickness_m: 0.04                 # board whose edge face is not seen
 
+# Furniture tidy after the 3D reconstruction (samcloud/ortho/vector/plan_furniture_tidy.py): one board per bar, kitchen units out
+# of the walls, desks under monitors.  The three evidence rules below are on since 2026-12-02 (bench, indoor test project: no duplicate desk,
+# no item without points, no fridge in the middle of the living room).
+plan_furniture_tidy:
+  enabled: true
+  desk_merge_existing: true         # a desk built under monitors replaces a desk already there (same instance / overlap) instead of a second one
+  desk_merge_overlap: 0.5           # ... share of the smaller footprint that counts as the same desk
+  drop_unsupported: true            # a free-standing item (A-FURN) with fewer reconstructed scan points than this is dropped (nothing measured)
+  unsupported_min_points: 30
+  lone_appliances: true             # a fridge / oven / dishwasher farther than this from every kitchen unit is a generic cabinet (no points: dropped)
+  appliance_kitchen_reach_m: 1.0
+  furniture_wall_shift: true        # a piece reaching into a wall body moves out (shortest free direction, size kept)
+  furniture_wall_max_shift_m: 0.20  # ... by at most this; deeper overlaps stay and are reported
+  table_prior_legs: true            # A standing table / desk with only a top (legs hidden) gets prior legs to the floor
+
+# Experimental post-reconstruction counter depth from straight measured front-face points. The wall-side edge is clipped at
+# the final wall face; no usable front line leaves the existing footprint unchanged. Off keeps current pipeline runs unchanged.
+indoor_kitchen_front_depth:
+  enabled: false
+  min_depth_m: 0.60
+  max_depth_m: 0.66
+  min_points: 6
+  line_tolerance_m: 0.04
+  min_span_share: 0.35
+  angle_deg: 12.0
+  min_reduction_m: 0.08
+
+# Experimental open bar segment: if the measured front has no panel below the slab and a full-height leg is measured, replace
+# the full base block with the top slab and that leg. Off keeps current pipeline runs unchanged.
+indoor_kitchen_open_bar:
+  enabled: false
+  min_leg_points: 4
+  leg_radius_m: 0.025
+  slab_m: 0.04
+  panel_clearance_m: 0.10
+
+# A kitchen run (base + worktop / bar top on it) ends where its measured front ends (samcloud/ortho/vector/plan_furniture_tidy.py,
+# plan_model / IFC): front points of any class (an end panel is often labelled furniture) continuing past the drawn end extend
+# the run to the last measured station; never into a wall or another item.  On since 2026-12-02 (bench, indoor test project: the bar run
+# reaches its measured end panel, +0.16 m).
+indoor_kitchen_run_ends:
+  enabled: true
+  max_m: 0.60                       # per end
+  station_m: 0.05
+  gap_m: 0.10                       # a gap this long in the front ends the run
+  face_m: 0.04                      # front points within this of the drawn long side
+  min_points: 4                     # per station over the front height (0.15 m to 5 cm below the top)
+  min_m: 0.05                       # smaller corrections are noise
+
 # Outdoor surveyor / DGM site-plan standard (metres).
 outdoor_trunk:
   search_radius_m: 1.0
@@ -680,6 +868,12 @@ structure:
   wall_ceiling_tolerance_m: 0.1
   wall_free_above_ratio: 0.15
   wall_min_height_m: 0.3
+  # A wall ends below the ceiling only when the open space above it is seen: no points above its top AND ceiling points over the
+  # inside of its body on wall_half_ceiling_share of its stations (a wall behind a wardrobe / above a desk runs to the ceiling).
+  # off until finished (2026-11-28)
+  wall_half_needs_ceiling_above: false
+  wall_half_ceiling_share: 0.5
+  wall_half_ceiling_points: 3
   room_erode_m: 0.15
   room_cell_m: 0.25
   room_min_points: 30

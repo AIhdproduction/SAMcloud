@@ -1,0 +1,176 @@
+# Class refinement rules (samcloud/engine/class_refine), end of step 6.
+#
+# A relabel-only post-processing stage after the geometric refinement, the indoor cleanup and the window filter.
+# It never adds, moves or deletes points, so it cannot create extra point layers at walls ("no double-thick
+# walls"). Rules adapted from the Metashape AI Classifier (same author) and extended with SAMcloud evidence:
+# multi-view SAM votes (classified_scores: top2_class, win1..3_class/_views), colour and voxel geometry.
+# The rule order is fixed in code; every rule can be switched off on its own. Docs: docs/class_refine.md.
+# Lengths are metres (indoor clouds are divided by units_per_metre first).
+version: 1
+
+outdoor:
+  enabled: true
+  mode: apply               # apply | audit (audit = report only, the product stays unchanged)
+  # Terrain model for height above ground (HAG): progressive morphological filter on these classes. In 2 m cells
+  # without any terrain-class point the fallback classes stand in (vegetated slopes; the PMF removes shrubs).
+  terrain: {classes: [ground, road, sidewalk, curb, water, manhole], fallback_classes: [low vegetation],
+            fallback_cell_m: 2.0, cell_m: 0.5, percentile: 5, min_points: 3,
+            # steeper than geometry.yml (slope 0.35, max 3 m): hilly sites (50 m relief) keep their slopes;
+            # measured on a drone test project: ground points > 2 m above the model 0.97 % -> 0.05 %
+            pmf: {windows_m: [1, 3, 6, 12, 24, 40], slope: 0.7, initial_threshold_m: 0.3, max_threshold_m: 30.0}}
+  # Local support surface for vegetation heights (shrub / tree): terrain, low vegetation and flat roofs, opened with a
+  # 3 m window (removes shrubs, keeps roofs) -> vegetation on a green roof is low above its roof.
+  support: {classes: [ground, road, sidewalk, curb, water, manhole, low vegetation], roof_classes: [building],
+            roof_min_normal_z: 0.8, cell_m: 0.5, percentile: 5, min_points: 3, window_m: 3.0}
+  features: {voxel_m: 0.3, min_points: 5}     # voxel PCA: normal_z, planarity, linearity, roughness
+  evidence: {min_views: 2}                    # SAM views a class must win to count as multi-view evidence
+  green_index_min: 0.05                       # excess green (2G-R-B)/(R+G+B) above which a point looks green
+  rules:
+    # R1 ground lift: terrain-class points standing clearly above the terrain (shrubs, piles, cars labelled ground).
+    ground_lift: {enabled: true, source_classes: [ground, road, sidewalk], min_hag: 0.3, max_hag: 2.5,
+                  link_voxel_m: 0.3, min_component_points: 20, vegetation_class: low vegetation,
+                  tall_vegetation_class: tree, tall_min_hag: 2.0, max_flat_area_m2: 25.0,
+                  recipients: [low vegetation, vehicle, construction material, outdoor wall, fence, stairs, building],
+                  # building only with SAM multi-view evidence (raised entrance terraces stay paving otherwise)
+                  evidence_only_recipients: [building],
+                  # A raised flat "plateau" is only kept as paving when it is no woody / leafy volume. A trimmed
+                  # hedge or shrub strip (flat top called ground) needs min_votes of: rough top, green, SAM vegetation
+                  # views, see-through (points >= min_gap_m below the top in interior cells). The vertical, planar,
+                  # non-green side of such a strip (raised planter) becomes wall_class (retaining wall).
+                  shrub: {enabled: true, min_votes: 2, min_roughness_m: 0.03, min_rough_share: 0.3,
+                          min_mean_excess_green: 0.02, min_seen_share: 0.2, min_gap_m: 0.3,
+                          min_see_through_share: 0.3, gap_cell_m: 0.25, vegetation_classes: [low vegetation, tree],
+                          wall_class: outdoor wall}}
+    # R1b raised vegetation: a wide trimmed hedge survives the PMF windows, so its flat top lies at "terrain
+    # level" and R3 / R9 painted it ground (hedges north of the main building of a drone test project). Terrain-level points
+    # (|HAG| <= max_hag) -> cell_m raster (median height) -> smooth patches (neighbour step < max_step_m); a patch of
+    # min_area_m2..max_area_m2 is raised when >= min_lower_share of the ring_cells ring around it lies >= min_rise_m
+    # lower (local test: slopes / terraces are no raised patches). Raised + shrub votes (as R1) -> target_class; R3 and
+    # R9 leave these points alone.
+    raised_vegetation: {enabled: true, classes: [ground, road, sidewalk, low vegetation], target_class: low vegetation,
+                        max_hag: 0.5, cell_m: 0.25, max_step_m: 0.15, min_area_m2: 1.0, max_area_m2: 500.0,
+                        ring_cells: 2, min_rise_m: 0.4, min_lower_share: 0.6,
+                        shrub: {enabled: true, min_votes: 2, min_roughness_m: 0.03, min_rough_share: 0.3,
+                                min_mean_excess_green: 0.02, min_seen_share: 0.2, min_gap_m: 0.3,
+                                min_see_through_share: 0.3, gap_cell_m: 0.25, vegetation_classes: [low vegetation, tree]}}
+    # R2 vegetation split by height (shrub / tree crown / trunk), per vegetation component.
+    vegetation_split: {enabled: true, classes: [low vegetation, tree, tree trunk], link_voxel_m: 0.3,
+                       low_class: low vegetation, tree_class: tree, trunk_class: tree trunk,
+                       shrub_max_height_m: 2.0, crown_min_hag: 2.0, low_max_hag: 0.5,
+                       trunk: {enabled: true, min_hag: 0.3, max_hag: 3.0, max_normal_z: 0.4, max_excess_green: 0.05,
+                               cell_m: 0.5, max_footprint_cells: 4}}
+    # R3 lawn / meadow is ground (maintainer decision 2026-12-08): low vegetation at terrain level (|HAG| <= max_hag, green
+    # roofs stay) at most max_height_m above the lowest surface point (lowest_quantile) of its cell_m cell -> ground,
+    # unless a raised vegetation volume (>= min_raised_points vegetation points max_height_m..raised_max_m above that
+    # surface) stands in the cell or within buffer_cells: hedges, shrubs and raised planting stay low vegetation with
+    # their skirt; crowns above raised_max_m do not block the lawn under a tree. The terrain step takes the low envelope
+    # of these lawn cells (drone_outdoor.yaml terrain.lawn_ground_*). Replaces the earlier rule (smooth non-green only, off).
+    # Measured on a drone test project (salt-and-pepper all / pavement, off 1.909 / 1.946 %): min_raised_points 3 2.10 / 1.94,
+    # 10 2.03 / 1.96, 20 2.08 / 1.97; buffer_cells 0 2.31 %, 2 2.08 %; max_height_m 0.25 2.17 %. The rise is the new
+    # lawn | hedge class edge (both were low vegetation before); pavement unchanged.
+    # max_strict_hag: not more than this above the terrain of strict_terrain_classes alone (pavement never lies on a roof;
+    # the fallback model lies on a large green roof and the input often calls roof parts ground: drone test project roofs 3-8 m up).
+    # Inside a building outline (building points >= building_min_hag, walls included, closed + filled) and within
+    # building_margin_cells of it nothing is relabelled: green roofs, planted podiums and the strip at the wall foot.
+    vegetation_on_terrain: {enabled: true, source_classes: [low vegetation], target_class: ground, max_hag: 0.3, max_strict_hag: 1.5,
+                            strict_terrain_classes: [road, sidewalk, curb, manhole],
+                            cell_m: 0.5, lowest_quantile: 0.02, max_height_m: 0.3,
+                            surface_classes: [ground, road, sidewalk, low vegetation],
+                            raised_classes: [low vegetation, tree, tree trunk], raised_max_m: 2.5,
+                            min_raised_points: 10, buffer_cells: 1, building_min_hag: 0.5, building_margin_cells: 2,
+                            # Flat (voxel normal_z >= min_normal_z), non-green (excess green < max_excess_green)
+                            # "vegetation" is paving / soil: ground also next to hedges and at the wall foot (not on roofs)
+                            bare: {enabled: true, max_excess_green: 0.02, min_normal_z: 0.9}}
+    # R4 roof filter: terrain or vegetation labels on a roof inside the building outline become building.
+    # Sources: terrain classes only. With [low vegetation, tree] added (Metashape keeps vegetation too) the probe on
+    # a drone test project lost 0.12 pp voxel purity (green-roof edges); opt-in by adding them.
+    roof: {enabled: true, source_classes: [ground, road, sidewalk, curb, water], target_class: building,
+           min_hag: 2.0, min_normal_z: 0.42, cell_m: 0.5, close_cells: 2, max_offset_m: 0.5,
+           min_roof_points_per_cell: 3, vegetation_max_excess_green: 0.05,
+           edge_link_m: 0.5,   # open roof edges: candidates connected to roof points (chain <= edge_link_m) join
+           # R4b: every other class on the roof surface (inside the outline, roof normal, <= max_offset_m) becomes
+           # building too (steel / manhole / material scatter on tiled roofs, drohnenrekonstruktion_3d_test_gcp); green
+           # or SAM-vegetation points and keep_classes stay. A window stays only as a coherent window area (window share
+           # >= min_share per cell_m cell, >= min_area_m2) that is smoother than the roof (glass: median roughness <=
+           # glass_max_roughness_ratio x roof) or much sparser (hole: density <= hole_max_density_ratio x roof); the
+           # whole area becomes window, scattered window points become building.
+           all_classes: true, keep_classes: [power line, utility pole, traffic sign, vehicle, construction machinery, fence],
+           window: {cell_m: 0.25, min_share: 0.2, min_area_m2: 0.5, glass_max_roughness_ratio: 0.7,
+                    hole_max_density_ratio: 0.25, grow_cells: 8, context_m: 4.0}}   # glass grows over adjacent smooth cells;
+           # roughness is compared with the roof within context_m (a smooth metal roof next to a rough tiled one)
+    # R5 facade: vertical planar surfaces next to building facades become building (or outdoor wall / window).
+    # Sources: unknown and paving/ground. Adding [low vegetation, construction material] relabelled 18k more points
+    # on a drone test project but lost 0.04 pp voxel purity; opt-in (construction material then needs SAM evidence).
+    facade: {enabled: true, source_classes: [unknown, ground, road, sidewalk],
+             targets: [building, outdoor wall, window], min_hag: 0.5, max_normal_z: 0.35, min_planarity: 0.3,
+             cell_m: 0.5, buffer_cells: 1, z_margin_m: 0.5, max_excess_green: 0.05,
+             evidence_required_for: [construction material]}   # needs >= 1 SAM view of a facade class
+    # R8 stairs: flights found by the outdoor stair detector (>= 3 equal risers 0.12-0.20 m, treads 0.25-0.40 m)
+    # on the ground-like points; their step points become stairs, handrails along the flight (thin, linear, 0.6-1.3 m
+    # above the steps, parallel to the climbing direction) become fence (no railing class outdoors).
+    stairs: {enabled: true, source_classes: [ground, road, sidewalk, low vegetation, unknown, construction material],
+             target_class: stairs, max_hag: 4.0, voxel_m: 0.02, surface_band_m: 0.12, detector: {},
+             railing_class: fence, railing_source_classes: [low vegetation, tree, unknown, construction material,
+                                                            fence, outdoor wall],
+             railing_height_m: [0.6, 1.3], railing_reach_m: 0.6, railing_min_length_m: 1.0,
+             railing_max_angle_deg: 25, railing_max_halfwidth_m: 0.12,
+             solid: true,   # ground-like points inside the stair solid (foot..step surface: risers, nosings) too
+             passes: 2,     # Detector passes; pass 2 runs outside the found footprints (second flight of a long stair)
+             # Two flights continuing each other (direction <= landing_max_angle_deg, gap <= max_landing_m, upper
+             # foot within landing_max_step_m of the lower top) are one stair: their landing points become stairs too
+             landings: true, landing_max_angle_deg: 10, max_landing_m: 4.0, landing_max_step_m: 0.5}
+    # R9 surface regions: ground / low vegetation / road / sidewalk decided per area. Terrain-level points
+    # (|HAG| <= max_hag) vote per cell_m cell (labels + evidence_weight x SAM multi-view class); a Potts MRF smooths
+    # the votes with edge preservation at colour edges (colour_sigma, RGB units) and height steps (height_sigma_m),
+    # curb cells are barriers. Regions < min_region_m2 join their surroundings. Foreign classes lying flat at terrain
+    # level (<= foreign_max_hag, normal_z >= 0.8) without own multi-view SAM evidence take the area's class.
+    # Measured on a drone test project (salt-and-pepper in pavement areas): colour_sigma 30 / smoothness 0.8 /
+    # min_region 1 m2 4.64 % -> 2.44 %; colour_sigma 50 / smoothness 1.5 / min_region 2 m2 2.02 %; min_region 3 m2 1.96 %.
+    # keep_evidence_share (keep a small region when that share of its points has SAM multi-view evidence): 0.6 2.38 %,
+    # 0.9 2.06 %, off 1.96 % -> off (null); flat patches are no objects, raised objects never enter this rule.
+    surface_regions: {enabled: true, classes: [ground, road, sidewalk, low vegetation], max_hag: 0.3, cell_m: 0.25,
+                      evidence_weight: 0.5, smoothness: 1.5, colour_sigma: 50.0, height_sigma_m: 0.05,
+                      iterations: 15, min_region_m2: 3.0, keep_evidence_share: null, barrier_classes: [curb],
+                      foreign_classes: [tree, construction material, unknown], foreign_max_hag: 0.15,
+                      foreign_min_normal_z: 0.8,
+                      # R9b: points in the edge cells (band_cells around a class change) are re-decided per point:
+                      # Potts MRF on the kNN graph (neighbours within radius_m) with colour / height terms per class
+                      # (mean of that class's pure cells within ref_cells), pulls to own label / SAM evidence / cell
+                      # vote; the pairwise weight (smoothness) drops across colour (colour_sigma) and height steps.
+                      point_refine: {enabled: true, band_cells: 1, ref_cells: 3, colour_sigma: 30.0, height_sigma_m: 0.05,
+                                     colour_weight: 1.0, height_weight: 0.5, label_weight: 0.3, evidence_weight: 0.3,
+                                     cell_weight: 0.3, cap: 4.0, smoothness: 2.0, neighbours: 9, radius_m: 0.2,
+                                     iterations: 8, block_points: 500000}}   # unary / kNN in blocks of points
+    # R6 spikes: points far below the terrain are artefacts (label unknown); isolated single points too.
+    # Structures may reach below the terrain model (basement entrances, retaining walls, sunken yards): excluded.
+    spikes: {enabled: true, below_ground_m: 1.5, isolated_voxel_m: 0.25, isolated_max_points: 1,
+             exclude_classes: [power line, utility pole, traffic sign, building, outdoor wall, stairs, window,
+                               steel structure, column, beam, fence]}
+    # R7 small islands: same-class components below min_points join the surrounding majority.
+    islands: {enabled: true, link_voxel_m: 0.2, min_points: 30, neighbour_voxel_m: 0.5,
+              protected_classes: [utility pole, traffic sign, power line, fence, curb, manhole, tree trunk, window],
+              per_class: {}}
+
+indoor:
+  enabled: true
+  mode: apply
+  floor: {classes: [floor], cell_m: 0.25, percentile: 10, min_points: 3, opening_m: 1.0, max_level_span_m: 0.6}
+  features: {voxel_m: 0.1, min_points: 5}
+  evidence: {min_views: 2}
+  green_index_min: 0.05
+  rules:
+    # I1 objects on the floor: floor-labelled points clearly above the floor level join the object they belong to.
+    floor_objects: {enabled: true, source_classes: [floor], min_height_m: 0.1, link_voxel_m: 0.05,
+                    recipients: [furniture, appliances, construction material, sanitary fixtures, stairs, wall]}
+    # I2 surface orientation: horizontal planar "wall" patches at floor level -> floor; vertical "floor" -> wall.
+    # OFF by default (2026-12-07): on an office test project it raised wall_multilayer_share by +0.13 pp (the wall foot at
+    # the floor joint is planar-horizontal in its voxel); test_home improved. Indoor must not get worse.
+    orientation: {enabled: false, floor_class: floor, wall_class: wall, ceiling_class: ceiling,
+                  horizontal_min_normal_z: 0.9, vertical_max_normal_z: 0.3, min_planarity: 0.5,
+                  floor_band_m: 0.05, wall_min_height_m: 0.3}
+    # I3 small islands.
+    # surface_targets: an island becomes wall / floor / ceiling only when it lies in that surface's local plane
+    # (<= max_plane_offset_m), so no off-plane fragment is glued onto a wall (no double-thick walls).
+    islands: {enabled: true, link_voxel_m: 0.05, min_points: 40, neighbour_voxel_m: 0.15,
+              protected_classes: [cable, pipe, electrical, ceiling equipment, railing, window, door],
+              surface_targets: [wall, floor, ceiling], max_plane_offset_m: 0.03, per_class: {}}

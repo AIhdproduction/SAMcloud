@@ -373,3 +373,239 @@ def test_locale_keys_exist(monkeypatch: pytest.MonkeyPatch, language: str) -> No
         use_language(monkeypatch, "de")
         i18n.reload_translations()
         assert display_progress_text(auto_dxf.STAGE_TEXT) == "DXF/IFC-Export"
+
+
+# ------------------------------------------------------------------------------------------ stored storeys after a re-classify
+
+
+def _auto_levels(*count: int) -> list[dict[str, Any]]:
+    """Storeys exactly as run_levels writes them (ids level_N, names N, all checked)."""
+    return [{"id": f"level_{n}", "name": str(n), "floor_z": 3.0 * (n - 1), "ceiling_z": 3.0 * (n - 1) + 2.4, "checked": True} for n in count]
+
+
+def _reclassify(project: Path) -> Path:
+    """A re-classified cloud: new bytes and a newer modification time than the stored stamp / preview."""
+    import os
+
+    cloud = project / "products" / "classified" / "classified.ply"
+    cloud.write_bytes(b"ply re-classified")
+    stat = cloud.stat()
+    os.utime(cloud, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
+    return cloud
+
+
+def _with_meta(project: Path, source: str, stamp: list[int] | None) -> None:
+    state = load_state(project)
+    state.levels_meta = {"source": source, "cloud": stamp}
+    save_state(project, state)
+
+
+def _write_preview(project: Path, las: Path) -> None:
+    dxf = project / "products" / "dxf"
+    dxf.mkdir(parents=True, exist_ok=True)
+    (dxf / "preview.npz").write_bytes(b"npz")
+    (dxf / "las_info.json").write_text(json.dumps({"las_path": str(las.resolve())}), encoding="utf-8")
+
+
+def test_state_round_trips_levels_meta_and_previous_levels(tmp_path: Path) -> None:
+    from samcloud.dxf.state import DxfProjectState, cloud_stamp, mark_levels_detected, mark_levels_edited
+
+    cloud = tmp_path / "cloud.ply"
+    cloud.write_bytes(b"ply")
+    state = DxfProjectState(levels=_auto_levels(1))
+    assert "levels_meta" not in state.to_dict() and "previous_levels" not in state.to_dict()  # old states stay byte-identical
+    mark_levels_detected(state, cloud)
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    mark_levels_edited(state)
+    assert state.levels_meta["source"] == "user" and state.levels_meta["cloud"] == cloud_stamp(cloud)
+    state.previous_levels = {"levels": _auto_levels(1, 2), "reason": "x"}
+    again = DxfProjectState.from_dict(json.loads(json.dumps(state.to_dict())))
+    assert again.levels_meta == state.levels_meta and again.previous_levels == state.previous_levels
+
+
+def test_detected_storeys_of_the_current_cloud_are_reused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf.state import cloud_stamp
+
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    _with_meta(project, "detected", cloud_stamp(project / "products" / "classified" / "classified.ply"))
+    jobs = _FakeJobs(project, detect_levels=("level_1",))
+    _install(monkeypatch, jobs)
+    result = auto_dxf.run_auto_dxf(project)
+    assert [(call["action"], call["level"]) for call in jobs.calls] == [("run_all", "level_1"), ("run_all", "level_2")]
+    assert "levels_redetected" not in result and load_state(project).previous_levels is None
+
+
+def test_reclassified_cloud_redetects_detected_storeys_and_keeps_the_old_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf.state import cloud_stamp
+
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    _with_meta(project, "detected", cloud_stamp(project / "products" / "classified" / "classified.ply"))
+    _reclassify(project)
+    jobs = _FakeJobs(project, detect_levels=("level_1",))  # the fake storey 2 is gone in the new cloud
+    _install(monkeypatch, jobs)
+    result = auto_dxf.run_auto_dxf(project)
+    assert [(call["action"], call["level"]) for call in jobs.calls] == [("prepare_levels", None), ("run_all", "level_1")]
+    assert result["status"] == "completed" and "changed" in result["levels_redetected"]
+    previous = load_state(project).previous_levels
+    assert previous is not None and [level["id"] for level in previous["levels"]] == ["level_1", "level_2"]
+    assert previous["levels_meta"]["source"] == "detected"
+
+
+def test_user_edited_storeys_survive_a_reclassify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    controller = DxfPageController(project)
+    controller.move_level("level_1", ceiling_z=2.31)  # an edit on the DXF/IFC page
+    assert load_state(project).levels_meta["source"] == "user"
+    _reclassify(project)
+    jobs = _FakeJobs(project, detect_levels=("level_1",))
+    _install(monkeypatch, jobs)
+    result = auto_dxf.run_auto_dxf(project)
+    assert [(call["action"], call["level"]) for call in jobs.calls] == [("run_all", "level_1"), ("run_all", "level_2")]
+    assert "levels_redetected" not in result
+    assert load_state(project).levels[0]["ceiling_z"] == pytest.approx(2.31)
+
+
+@pytest.mark.parametrize("edit", ["rename", "uncheck", "delete", "add"])
+def test_every_storey_edit_on_the_page_marks_the_storeys_as_user_edited(tmp_path: Path, edit: str) -> None:
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    controller = DxfPageController(project)
+    actions = {
+        "rename": lambda: controller.rename_level("level_1", "EG"),
+        "uncheck": lambda: controller.set_level_checked("level_2", False),
+        "delete": lambda: controller.delete_level("level_2"),
+        "add": lambda: controller.add_level(6.0, 8.4),
+    }
+    actions[edit]()
+    assert load_state(project).levels_meta["source"] == "user"
+
+
+def test_run_levels_records_detected_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    import numpy as np
+
+    from samcloud.dxf import jobs as jobs_module
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.levels import Level
+    from samcloud.dxf.state import cloud_stamp
+
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    cloud = project / "products" / "classified" / "classified.ply"
+    monkeypatch.setattr(jobs_module, "_load_points_for_analysis", lambda *args, **kwargs: (np.zeros((3, 3)), np.zeros(3, dtype=np.uint8)))
+    monkeypatch.setattr(jobs_module, "detect_levels", lambda *args, **kwargs: [Level("level_1", "1", -0.05, 2.41, 10, 1.0, False)])
+    jobs_module.run_levels(project, cloud, lambda *args, **kwargs: None, CancelToken(), logging.getLogger("test"))
+    state = load_state(project)
+    assert [level["id"] for level in state.levels] == ["level_1"]
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    assert jobs_module.levels_redetect_reason(project, cloud) is None
+    _reclassify(project)
+    assert "changed" in jobs_module.levels_redetect_reason(project, cloud)
+
+
+def test_legacy_levels_with_edits_or_unverifiable_heights_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf.jobs import levels_redetect_reason
+
+    # written before levels_meta existed; user only moved the storey heights, so it looks exactly like detected storeys
+    moved = [{**level, "floor_z": level["floor_z"] + 0.35, "ceiling_z": level["ceiling_z"] + 0.35} for level in _auto_levels(1, 2)]
+    project = _project(tmp_path / "a", mode="indoor", levels=moved)
+    cloud = project / "products" / "classified" / "classified.ply"
+    _write_preview(project, cloud)
+    assert levels_redetect_reason(project, cloud) is None
+    _reclassify(project)  # stale preview
+    assert levels_redetect_reason(project, cloud) is None
+    jobs = _FakeJobs(project, detect_levels=("level_1",))
+    _install(monkeypatch, jobs)
+    auto_dxf.run_auto_dxf(project)
+    assert "prepare_levels" not in [call["action"] for call in jobs.calls]
+    assert load_state(project).levels == moved
+    # renamed / unchecked legacy storeys and a project without a preview: keep as well
+    edited = ([{**_auto_levels(1)[0], "name": "EG"}], [_auto_levels(1, 2)[0], {**_auto_levels(1, 2)[1], "checked": False}])
+    for index, levels in enumerate(edited):
+        other = _project(tmp_path / f"b{index}", mode="indoor", levels=levels)
+        other_cloud = other / "products" / "classified" / "classified.ply"
+        _write_preview(other, other_cloud)
+        _reclassify(other)
+        assert levels_redetect_reason(other, other_cloud) is None
+    bare = _project(tmp_path / "c", mode="indoor", levels=_auto_levels(1))
+    assert levels_redetect_reason(bare, bare / "products" / "classified" / "classified.ply") is None
+
+
+@pytest.fixture
+def legacy_level_project(tmp_path: Path) -> tuple[Path, Path]:
+    import numpy as np
+
+    from samcloud.dxf.config import LevelsConfig
+    from samcloud.dxf.levels import detect_levels
+
+    project = _project(tmp_path, mode="indoor")
+    heights = np.repeat([-0.053, 2.347, 2.408], [1200, 300, 900])
+    xyz = np.column_stack((np.zeros_like(heights), np.zeros_like(heights), heights))
+    classes = np.repeat([102, 102, 101], [1200, 300, 900])
+    np.savez(project / "products/dxf/preview.npz", xyz=xyz, cls=classes, scale_factor=1.0)
+    old = detect_levels(xyz, classes, config=LevelsConfig(fake_floor_below_ceiling_m=0.0, fake_floor_above_ceiling_m=0.0))
+    assert len(old) == 2
+    state = load_state(project)
+    state.levels = [
+        {"id": level.id, "name": level.name, "floor_z": level.floor_z, "ceiling_z": level.ceiling_z, "checked": True}
+        for level in old
+    ]
+    save_state(project, state)
+    return project, project / "products/classified/classified.ply"
+
+
+def test_legacy_levels_are_redetected_once(legacy_level_project: tuple[Path, Path]) -> None:
+    import logging
+
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.jobs import levels_redetect_reason, run_levels
+    from samcloud.dxf.state import cloud_stamp
+
+    project, cloud = legacy_level_project
+    assert levels_redetect_reason(project, cloud)
+    run_levels(project, cloud, lambda *_: None, CancelToken(), logging.getLogger(__name__))
+    state = load_state(project)
+    assert [level["id"] for level in state.levels] == ["level_1"]
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    assert levels_redetect_reason(project, cloud) is None
+
+
+@pytest.mark.parametrize("edit", ["name", "floor_z", "ceiling_z", "checked", "deleted", "log"])
+def test_user_edited_legacy_levels_survive_export(legacy_level_project: tuple[Path, Path], edit: str,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    project, _ = legacy_level_project
+    state = load_state(project)
+    if edit == "log":
+        history = project / "products/assistant/level_2/edits.json"
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"version": 1, "edits": []}), encoding="utf-8")
+    elif edit == "deleted":
+        state.levels.pop()
+    else:
+        state.levels[0][edit] = {"name": "Lobby", "floor_z": -0.052, "ceiling_z": 2.407, "checked": False}[edit]
+    save_state(project, state)
+    _reclassify(project)
+    jobs = _FakeJobs(project)
+    _install(monkeypatch, jobs)
+    result = auto_dxf.run_auto_dxf(project)
+    assert result["status"] == "completed"
+    assert all(call["action"] == "run_all" for call in jobs.calls)
+    assert load_state(project).levels == state.levels
+
+
+@pytest.mark.parametrize("edits", ["unchecked", "deleted"])
+def test_prepare_levels_preserves_an_empty_user_selection(legacy_level_project: tuple[Path, Path], edits: str) -> None:
+    import logging
+
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.jobs import run_prepare_levels
+
+    project, cloud = legacy_level_project
+    controller = DxfPageController(project)
+    for level in controller.available_levels():
+        if edits == "unchecked":
+            controller.set_level_checked(level["id"], False)
+        else:
+            controller.delete_level(level["id"])
+    before = load_state(project)
+    run_prepare_levels(project, cloud, lambda *_: None, CancelToken(), logging.getLogger(__name__), force=True)
+    assert load_state(project) == before

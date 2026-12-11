@@ -205,6 +205,8 @@ class DoorParams(ParamsBase):
     operation: DoorOperation = DoorOperation.SINGLE_SWING_RIGHT
     swing_side: Side = Side.RIGHT
     frame_depth: Positive | None = None
+    lining_thickness: Positive | None = None
+    """Width of the frame (lining) on each side of the opening; the leaf is the opening width minus twice this."""
     glazed: bool = False
     """The leaf carries a glass panel above a kick panel."""
 
@@ -530,6 +532,8 @@ class TreeParams(ParamsBase):
     crown_base_z: Real | None = None          # absolute Z of the crown base (= trunk top)
     crown_offset: Point2 | None = None        # crown centre minus trunk position
     trunk_measured: bool | None = None        # False -> the trunk diameter is a stylised stand-in
+    crown_width_x: Positive | None = None     # crown extent along local x (m), measured from the crown points
+    crown_width_y: Positive | None = None     # crown extent along local y (m)
 
 
 class ShrubParams(ParamsBase):

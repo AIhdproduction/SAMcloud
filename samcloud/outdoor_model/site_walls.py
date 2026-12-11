@@ -25,6 +25,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.geometry.polygon import orient
 
 from samcloud.bim.core.model import FenceElement, FenceParams, ParamOrigin, SiteWallElement, SiteWallParams, Status
+from samcloud.outdoor_model.element_ids import tag_element
 from samcloud.drone import contracts as c
 
 LOGGER = logging.getLogger(__name__)
@@ -250,8 +251,10 @@ def _cfg(config: dict | None, group: str) -> dict:
     return dict(cfg.get("site", {}).get(group, {}))
 
 
-def _disc_median(sampler: DtmSampler, xy: np.ndarray, radius: float) -> np.ndarray:
-    """Terrain height at ``xy`` as the median of samples in a disc (centre, half radius, full radius rings): smooth."""
+def _disc_median(sampler: DtmSampler, xy: np.ndarray, radius: float, quantile: float = 50.0, step: float = 0.0) -> np.ndarray:
+    """Terrain height at ``xy`` as the median of samples in a disc (centre, half radius, full radius rings): smooth.
+    With ``quantile`` below 50, a disc whose median lies more than ``step`` above that low quantile (a step, a TIN spike
+    next to the ground) takes the low quantile: a fence stands on the low side; a plain slope keeps the median."""
     xy = np.asarray(xy, float).reshape(-1, 2)
     if radius <= 0.0:  # direct sampling (surface sampler of the final TIN)
         return np.asarray(sampler(xy), float).reshape(-1)
@@ -263,6 +266,9 @@ def _disc_median(sampler: DtmSampler, xy: np.ndarray, radius: float) -> np.ndarr
     values = np.where(np.isfinite(values), values, np.nan)
     with np.errstate(all="ignore"):
         out = np.nanmedian(values, axis=1)
+        if quantile < 50.0:
+            low = np.nanpercentile(values, quantile, axis=1)
+            out = np.where(out - low > step, low, out)
     return out
 
 
@@ -347,34 +353,60 @@ def _angle(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.degrees(np.arccos(np.clip(float(a @ b), -1.0, 1.0))))
 
 
-def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, height_diff_m: float) -> list[_FenceTrace]:
-    """Join collinear fence fragments: end gap < ``gap_m``, directions within ``angle_deg``, similar height."""
+def _length(part: _FenceTrace) -> float:
+    return float(np.hypot(*np.diff(part.axis[:, :2], axis=0).T).sum())
+
+
+def _run_height(part: _FenceTrace, percentile: float = 75.0) -> float:
+    """Robust height of a fence run: an upper percentile of top - bottom (sparse stations underestimate the top)."""
+    return float(np.percentile(part.axis[:, 2] - part.bottom, percentile))
+
+
+def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, height_diff_m: float,
+                  gap_ok: Callable[[np.ndarray, np.ndarray, float], bool] | None = None, max_gap_m: float | None = None,
+                  short_m: float = 0.0, stats: dict | None = None) -> list[_FenceTrace]:
+    """Join collinear fence fragments: end gap < ``gap_m``, directions within ``angle_deg``, similar height.
+
+    ``gap_ok(end_a, end_b, gap)`` (optional) decides about every candidate gap up to ``max_gap_m`` (default ``gap_m``):
+    it keeps real gates / passages open and bridges stretches hidden behind vehicles or vegetation. Fragments shorter
+    than ``short_m`` skip the height test (their few stations do not give a reliable height). ``stats`` counts
+    ``joined`` and ``bridged`` (joins across a gap of at least ``gap_m``).
+    """
     parts = list(parts)
+    reach = max(float(gap_m), float(max_gap_m or 0.0))
     while True:
         best = None
         for i in range(len(parts)):
             for j in range(i + 1, len(parts)):
-                hi = float(np.median(parts[i].axis[:, 2] - parts[i].bottom))
-                hj = float(np.median(parts[j].axis[:, 2] - parts[j].bottom))
-                if abs(hi - hj) >= height_diff_m:
+                hi, hj = _run_height(parts[i]), _run_height(parts[j])
+                short = min(_length(parts[i]), _length(parts[j])) < short_m
+                if abs(hi - hj) >= height_diff_m and not short:
                     continue
                 for ei in (False, True):
                     for ej in (False, True):
                         pi = parts[i].axis[-1 if ei else 0, :2]
                         pj = parts[j].axis[-1 if ej else 0, :2]
                         gap = float(np.hypot(*(pi - pj)))
-                        if gap >= gap_m:
+                        if gap >= reach:
+                            continue
+                        if gap_ok is None and gap >= gap_m:
                             continue
                         di, dj = _end_direction(parts[i].axis, ei), _end_direction(parts[j].axis, ej)
                         if _angle(di, -dj) >= angle_deg:
                             continue
                         if gap > 0.1 and _angle(di, (pj - pi) / gap) >= 2 * angle_deg:
                             continue
+                        if gap_ok is not None and gap > 0.05 and not gap_ok(pi, pj, gap):
+                            continue
                         if best is None or gap < best[0]:
                             best = (gap, i, j, ei, ej)
         if best is None:
             return parts
         _gap, i, j, ei, ej = best
+        if stats is not None:
+            stats["joined"] = stats.get("joined", 0) + 1
+            if _gap >= gap_m:
+                stats["bridged"] = stats.get("bridged", 0) + 1
         a, b = parts[i], parts[j]
         a_axis, a_bot = (a.axis, a.bottom) if ei else (a.axis[::-1], a.bottom[::-1])
         b_axis, b_bot = (b.axis, b.bottom) if not ej else (b.axis[::-1], b.bottom[::-1])
@@ -382,23 +414,120 @@ def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, h
         parts = [p for k, p in enumerate(parts) if k not in (i, j)] + [merged]
 
 
+def fence_settings(config: dict | None) -> dict:
+    """``site.fence`` merged over :data:``FENCE_DEFAULTS`` (the yaml may lack the newer keys)."""
+    out = dict(FENCE_DEFAULTS)
+    out.update({k: v for k, v in _cfg(config, "fence").items() if v is not None})
+    return out
+
+
+#: Defaults of ``site.fence`` (config/drone_outdoor.yaml); the continuity keys are read defensively.
+FENCE_DEFAULTS: dict = {
+    "eps_m": 0.3, "step_m": 0.25, "min_points": 4, "min_station_points": 2, "branch_offset_m": 0.3,
+    "top_percentile": 95.0, "smooth_window": 5, "dp_m": 0.02, "thickness_m": 0.04, "min_height_m": 0.2,
+    "min_length_m": 0.5, "bottom_percentile": 3.0, "bottom_smooth_window": 9, "bottom_dp_m": 0.03,
+    "ground_snap_m": 0.15, "terrain_radius_m": 0.7,
+    "terrain_quantile": 10.0,      # fence ground = the terrain median in the disc, but the low quantile ...
+    "terrain_step_m": 0.15,        # ... where the median lies more than this above it (a step / a TIN spike next to the ground)
+    "merge_gap_m": 2.0,            # collinear fragments with an end gap below this are one fence (gates / passages excepted)
+    "merge_angle_deg": 15.0, "merge_height_diff_m": 0.5,
+    "duplicate_offset_m": 0.5,     # a part running alongside a longer fence within this ...
+    "duplicate_share": 0.7,        # ... for at least this share of its length is a duplicate trace and is dropped
+    "short_fragment_m": 3.0,       # shorter fragments join a collinear neighbour regardless of their (unreliable) height
+    "raised_min_length_m": 2.0,    # a fence high above the terrain (roof, structure) needs this length ...
+    "raised_min_points": 60,       # ... and this many points, otherwise it is a stray fragment
+    # continuity: a fence stands on the ground unless something carries it
+    "bottom_to_terrain": True,     # the bottom edge follows the terrain where nothing (wall, building, roof) carries the fence
+    "support_classes": [c.SITE_WALL, c.BUILDING, c.DOOR, c.WINDOW, c.ROOF_INCLINED, c.ROOF_FLAT],
+    "support_radius_m": 0.3,       # support points within this XY distance of a station ...
+    "support_min_points": 5,       # ... at least this many between terrain and the fence bottom: fence on a wall / plinth
+    "max_drop_m": 1.2,             # a fence bottom higher than this above the terrain keeps its own bottom (dock, roof edge)
+    "uniform_height": True,        # one height per fence run (dips of sparse stations are filled)
+    "height_percentile": 75.0,     # run height = this percentile of top - bottom
+    "height_tolerance_m": 0.25,    # stations within this of the run height take it
+    "min_step_length_m": 2.0,      # a higher stretch at least this long is a real height step and stays
+    "bridge_occluded_m": 6.0,      # longer gaps are bridged when vehicles / vegetation / material hide the fence there
+    "bridge_min_cover": 0.5,       # share of the gap stations with occluder points (at least 0.5 m above the terrain) ...
+    "occluder_radius_m": 1.2,      # ... within this distance (a van parked in front hides the fence from oblique views)
+    "occluder_classes": [91, 151, 180, c.LOW_VEGETATION, c.MEDIUM_VEGETATION, c.TREE, c.SHRUB],
+    "passage_classes": [c.ROAD, c.SEALED_TERRAIN, c.SIDEWALK, c.ROAD_MARKING, c.PATH],
+    "passage_share": 0.5,          # a gap on pavement (the fence ends are not) is a gate / passage and stays open
+}
+
+
+def _support_mask(xy: np.ndarray, terrain: np.ndarray, low: np.ndarray, tree: cKDTree | None, support_z: np.ndarray,
+                  radius: float, min_points: int) -> np.ndarray:
+    """Stations whose fence is carried by a wall / building / roof: support points between terrain and the fence bottom."""
+    out = np.zeros(len(xy), dtype=bool)
+    if tree is None:
+        return out
+    for k, neighbours in enumerate(tree.query_ball_point(xy, radius)):
+        if len(neighbours) < min_points or not np.isfinite(terrain[k]):
+            continue
+        z = support_z[neighbours]
+        out[k] = int(((z > terrain[k] + 0.1) & (z < low[k] + 0.1)).sum()) >= min_points
+    return out
+
+
+def _unify_height(axis: np.ndarray, bottom: np.ndarray, cfg: dict) -> tuple[np.ndarray, int]:
+    """One height per run: tops of sparse stations below the run height are raised, short peaks lowered."""
+    height = axis[:, 2] - bottom
+    if len(height) < 2:
+        return axis, 0
+    run = float(np.percentile(height, float(cfg["height_percentile"])))
+    tol = float(cfg["height_tolerance_m"])
+    target = height.copy()
+    target[height < run - tol] = run
+    target[np.abs(height - run) <= tol] = run
+    high = height > run + tol
+    if high.any():
+        seg = np.hypot(*np.diff(axis[:, :2], axis=0).T)
+        start = None
+        for k in range(len(high) + 1):
+            if k < len(high) and high[k]:
+                start = k if start is None else start
+                continue
+            if start is not None:
+                stop = k - 1
+                length = float(seg[max(start - 1, 0):min(stop + 1, len(seg))].sum())
+                if length < float(cfg["min_step_length_m"]):
+                    target[start:stop + 1] = run
+                start = None
+    changed = int(np.count_nonzero(np.abs(target - height) > 1e-6))
+    out = axis.copy()
+    out[:, 2] = bottom + target
+    return out, changed
+
+
 def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: dict | None = None,
                    report: dict | None = None) -> list[FenceFeature]:
     """Trace class-77 points into fences: top edge (upper percentile) and bottom edge per station.
 
-    Bottom edge: the lower envelope of the station points (p3 of z, smoothed). Within ``ground_snap_m`` of
-    the smooth terrain (disc median of the DTM) the bottom is that terrain, otherwise (fence on a wall or
-    plinth, points not reaching the ground) the point envelope - the bottom never hangs far below the lowest
-    point. Top and bottom are median-smoothed and thinned; bottom <= top - 0.2 m. Collinear fragments are
-    merged (``merge_gap_m``, ``merge_angle_deg``, ``merge_height_diff_m``); ``report`` receives
-    ``traced`` / ``merged`` counts.
+    Bottom edge: a fence stands on the ground. The bottom is the smooth terrain (disc median of the DTM / the final
+    TIN) unless something carries the fence: support points (``support_classes``: wall, building, roof) between the
+    terrain and the lowest fence points, or a lower envelope more than ``max_drop_m`` above the terrain (dock, roof
+    edge); there the lower envelope of the station points (p3 of z, smoothed) stays. So a fence whose lower part is
+    hidden behind parked vans or grass gets no hole at the bottom. Top: upper percentile per station, smoothed; with
+    ``uniform_height`` every run keeps one height (sparse stations no longer dip). Collinear fragments are merged up to
+    ``merge_gap_m``, and up to ``bridge_occluded_m`` where vehicles / vegetation / material hide the gap; a gap on
+    pavement whose ends are not on pavement is a gate / passage and stays open. ``report`` receives ``traced``,
+    ``merged``, ``bridged``, ``passages``, ``bottom_on_terrain_share`` and ``height_unified_vertices``.
     """
-    cfg = _cfg(config, "fence")
-    xyz = np.asarray(ps.xyz, float)[np.asarray(ps.classes) == c.FENCE]
+    cfg = fence_settings(config)
+    xyz_all = np.asarray(ps.xyz, float)
+    classes = np.asarray(ps.classes)
+    xyz = xyz_all[classes == c.FENCE]
     window = int(cfg.get("smooth_window", 5))
     bwindow = int(cfg.get("bottom_smooth_window", 9))
     snap = float(cfg.get("ground_snap_m", 0.15))
     min_h = float(cfg.get("min_height_m", 0.2))
+    to_terrain = bool(cfg.get("bottom_to_terrain", True))
+    support_tree, support_z = None, np.zeros(0)
+    if to_terrain:
+        support = xyz_all[np.isin(classes, np.asarray(cfg["support_classes"], dtype=classes.dtype))]
+        if len(support):
+            support_tree, support_z = cKDTree(support[:, :2]), support[:, 2]
+    stations_total = stations_ground = 0
     parts: list[_FenceTrace] = []
     for trace in _trace(xyz, eps=float(cfg.get("eps_m", 0.3)), step=float(cfg.get("step_m", 0.25)),
                         branch_offset=float(cfg.get("branch_offset_m", 0.3)), min_points=int(cfg.get("min_points", 4)),
@@ -407,11 +536,19 @@ def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: di
         low = _smooth(np.array([np.percentile(xyz[m, 2], float(cfg.get("bottom_percentile", 3.0))) for m in trace.members]), bwindow)
         bottom = low.copy()
         if dtm_sampler is not None:
-            terrain = _disc_median(dtm_sampler, trace.xy, float(cfg.get("terrain_radius_m", 0.5)))
-            on_ground = np.isfinite(terrain) & (np.abs(terrain - low) <= snap)
+            terrain = _disc_median(dtm_sampler, trace.xy, float(cfg.get("terrain_radius_m", 0.5)), float(cfg.get("terrain_quantile", 50.0)), float(cfg.get("terrain_step_m", 0.0)))
+            finite = np.isfinite(terrain)
+            on_ground = finite & (np.abs(terrain - low) <= snap)
+            if to_terrain:
+                drop = low - terrain
+                carried = _support_mask(trace.xy, terrain, low, support_tree, support_z, float(cfg["support_radius_m"]),
+                                        int(cfg["support_min_points"]))
+                on_ground = finite & ((drop <= snap) | (~carried & (drop <= float(cfg["max_drop_m"]))))
             if len(on_ground) >= bwindow > 1:  # majority vote (mirrored ends): sparse stations follow their neighbours
                 on_ground = ndimage.median_filter(on_ground.astype(int), size=bwindow, mode="mirror") > 0
-            bottom = np.where(on_ground & np.isfinite(terrain), terrain, low)
+            bottom = np.where(on_ground & finite, terrain, low)
+            stations_total += len(bottom)
+            stations_ground += int((on_ground & finite).sum())
         bottom = _smooth(bottom, bwindow)
         top = np.maximum(top, bottom)
         tol = float(cfg.get("dp_m", 0.02))
@@ -421,21 +558,124 @@ def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: di
         parts.append(_FenceTrace(np.column_stack([axis_xy, top[keep]]), bottom[keep],
                                  int(sum(len(m) for m in trace.members)), int(len(top))))
     traced = len(parts)
-    parts = _merge_fences(parts, gap_m=float(cfg.get("merge_gap_m", 1.0)), angle_deg=float(cfg.get("merge_angle_deg", 15.0)),
-                          height_diff_m=float(cfg.get("merge_height_diff_m", 0.3)))
-    if report is not None:
-        report.update(traced=traced, merged=len(parts))
+    counters = {"joined": 0, "bridged": 0, "passages": 0}
+    gap_ok = _gap_rule(xyz_all, classes, dtm_sampler, cfg, counters) if dtm_sampler is not None else None
+    merge_args = dict(gap_m=float(cfg.get("merge_gap_m", 2.0)), angle_deg=float(cfg.get("merge_angle_deg", 15.0)),
+                      height_diff_m=float(cfg.get("merge_height_diff_m", 0.5)), gap_ok=gap_ok,
+                      max_gap_m=float(cfg.get("bridge_occluded_m", 0.0) or 0.0),
+                      short_m=float(cfg.get("short_fragment_m", 0.0) or 0.0), stats=counters)
+    parts = _merge_fences(parts, **merge_args)
+    duplicates = 0
+    if float(cfg.get("duplicate_offset_m", 0.0) or 0.0) > 0:   # parallel traces of one fence: the longer one stays
+        parts, duplicates = _drop_duplicate_fences(parts, float(cfg["duplicate_offset_m"]), float(cfg.get("duplicate_share", 0.7)))
+        if duplicates:
+            parts = _merge_fences(parts, **merge_args)
+    unified = 0
     output: list[FenceFeature] = []
     for part in parts:
         axis, bottom = part.axis, part.bottom
+        if bool(cfg.get("uniform_height", True)):
+            axis, changed = _unify_height(axis, bottom, cfg)
+            unified += changed
         height = float(np.median(axis[:, 2] - bottom))
         bottom = np.minimum(bottom, axis[:, 2] - 0.2)  # a fence is at least 0.2 m tall
         length = float(np.hypot(*np.diff(axis[:, :2], axis=0).T).sum())
         status, reason = ("ok", "") if height > min_h else ("rejected", "height is not above terrain")
         if status == "ok" and length < float(cfg.get("min_length_m", 0.5)):
             status, reason = "rejected", f"fence length {length:.2f} m below {float(cfg.get('min_length_m', 0.5)):.2f} m"
+        if status == "ok" and dtm_sampler is not None and float(cfg.get("raised_min_length_m", 0.0) or 0.0) > 0:
+            # a short, sparse fragment high above the terrain (on a roof, over a building) is noise, not a railing
+            with np.errstate(all="ignore"):
+                lift = float(np.nanmedian(bottom - np.asarray(dtm_sampler(axis[:, :2]), float).reshape(-1))) if len(axis) else np.nan
+            raised = not np.isfinite(lift) or lift > float(cfg["max_drop_m"])
+            if raised and (length < float(cfg["raised_min_length_m"]) or part.points < int(cfg.get("raised_min_points", 60))):
+                status, reason = "rejected", "short fence fragment on a roof / structure"
         output.append(FenceFeature(len(output), axis, height, c.Evidence(points=part.points, notes={"stations": part.stations}), status, reason, bottom))
+    if report is not None:
+        report.update(traced=traced, merged=len(parts), joined=counters["joined"], bridged=counters["bridged"], passages=counters["passages"], duplicates=duplicates,
+                      bottom_on_terrain_share=round(stations_ground / stations_total, 3) if stations_total else None,
+                      height_unified_vertices=unified)
     return output
+
+
+def _drop_duplicate_fences(parts: list[_FenceTrace], offset: float, share: float) -> tuple[list[_FenceTrace], int]:
+    """Drop fence parts that run alongside a longer part (at least ``share`` of their length within ``offset``)."""
+    def length(part: _FenceTrace) -> float:
+        return float(np.hypot(*np.diff(part.axis[:, :2], axis=0).T).sum())
+
+    order = sorted(parts, key=length, reverse=True)
+    kept: list[_FenceTrace] = []
+    lines: list[LineString] = []
+    dropped = 0
+    for part in order:
+        line = LineString(part.axis[:, :2])
+        if lines and line.length > 0:
+            stations = shapely.line_interpolate_point(line, np.linspace(0.0, line.length, max(int(line.length / 0.25), 2)))
+            near = np.zeros(len(stations), dtype=bool)
+            for other in lines:
+                near |= shapely.distance(stations, other) <= offset
+            if near.mean() >= share:
+                dropped += 1
+                continue
+        kept.append(part)
+        lines.append(line)
+    return kept, dropped
+
+
+def _gap_rule(xyz: np.ndarray, classes: np.ndarray, sampler: DtmSampler, cfg: dict, counters: dict):
+    """``gap_ok(end_a, end_b, gap)`` for :func:``_merge_fences``: passages stay open, hidden stretches are bridged."""
+    occluders = xyz[np.isin(classes, np.asarray(cfg["occluder_classes"], dtype=classes.dtype))]
+    occ_tree = cKDTree(occluders[:, :2]) if len(occluders) else None
+    ground_like = ~np.isin(classes, np.asarray([c.FENCE, *cfg["occluder_classes"]], dtype=classes.dtype))
+    ground_pts = xyz[ground_like]
+    ground_tree = cKDTree(ground_pts[:, :2]) if len(ground_pts) else None
+    paved = np.isin(classes[ground_like], np.asarray(cfg["passage_classes"], dtype=classes.dtype))
+    merge_gap = float(cfg.get("merge_gap_m", 2.0))
+    bridge = float(cfg.get("bridge_occluded_m", 0.0) or 0.0)
+
+    def paved_share(points_xy: np.ndarray) -> float:
+        if ground_tree is None or not len(points_xy):
+            return 0.0
+        terrain = np.asarray(sampler(points_xy), float).reshape(-1)
+        hits = total = 0
+        for k, neighbours in enumerate(ground_tree.query_ball_point(points_xy, 0.25)):
+            if not neighbours:
+                continue
+            neighbours = np.asarray(neighbours)
+            if np.isfinite(terrain[k]):
+                neighbours = neighbours[ground_pts[neighbours, 2] < terrain[k] + 0.3]
+            total += len(neighbours)
+            hits += int(paved[neighbours].sum())
+        return hits / total if total else 0.0
+
+    memo: dict = {}
+
+    def gap_ok(a: np.ndarray, b: np.ndarray, gap: float) -> bool:
+        key = tuple(sorted((tuple(np.round(np.asarray(a, float), 3)), tuple(np.round(np.asarray(b, float), 3)))))
+        if key not in memo:
+            memo[key] = decide(np.asarray(a, float), np.asarray(b, float), gap)
+        return memo[key]
+
+    def decide(a: np.ndarray, b: np.ndarray, gap: float) -> bool:
+        u = (b - a) / max(gap, 1e-9)
+        inner = a + np.outer(np.linspace(0.15, 0.85, max(int(gap / 0.25), 3)), b - a)
+        ends = np.vstack([a - u * s for s in (0.3, 0.6, 0.9)] + [b + u * s for s in (0.3, 0.6, 0.9)])
+        if paved_share(inner) >= float(cfg["passage_share"]) and paved_share(ends) < float(cfg["passage_share"]):
+            counters["passages"] = counters.get("passages", 0) + 1
+            return False
+        if gap < merge_gap:
+            return True
+        if gap >= bridge or occ_tree is None:
+            return False
+        terrain = np.asarray(sampler(inner), float).reshape(-1)
+        radius = float(cfg.get("occluder_radius_m", 1.2))
+        covered = np.array([int((occluders[n, 2] > (t if np.isfinite(t) else -np.inf) + 0.5).sum()) >= 3 if n else False
+                            for n, t in zip(occ_tree.query_ball_point(inner, radius), terrain)])
+        if covered.mean() >= float(cfg["bridge_min_cover"]):
+            return True
+        return False
+
+    return gap_ok
 
 
 def _state(raw: str) -> Status:
@@ -509,17 +749,152 @@ def to_dxf_entities(elements: Sequence[object], frame: c.LocalFrame) -> dict[str
         if isinstance(el, SiteWallElement):
             ring = np.asarray(el.params.footprint if el.params.footprint else wall_polygon(np.asarray(el.params.axis, float), float(el.params.thickness)), float)
             z = np.full((len(ring), 1), float(el.params.base_z))
-            output.setdefault(LAYER_WALL, []).append({
+            output.setdefault(LAYER_WALL, []).append(tag_element({
                 "type": "lwpolyline", "points": frame.to_lv95(np.column_stack([ring, z])).tolist(), "closed": True,
-                "elevation": float(frame.origin_lv95[2] + el.params.base_z)})
+                "elevation": float(frame.origin_lv95[2] + el.params.base_z)}, el))
         elif isinstance(el, FenceElement):
             axis = np.asarray(el.params.axis, float)
-            output.setdefault(LAYER_FENCE, []).append({"type": "polyline3d", "points": frame.to_lv95(axis).tolist(), "closed": False})
+            output.setdefault(LAYER_FENCE, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(axis).tolist(), "closed": False}, el))
             if el.evidence.get("dxf_bottom_line") and el.params.bottom_z is not None:
                 bottom = np.column_stack([axis[:, :2], np.asarray(el.params.bottom_z, float)])
-                output[LAYER_FENCE].append({"type": "polyline3d", "points": frame.to_lv95(bottom).tolist(), "closed": False})
+                output[LAYER_FENCE].append(tag_element({"type": "polyline3d", "points": frame.to_lv95(bottom).tolist(), "closed": False}, el))
     return output
 
 
 def category_counts(elements: Sequence[object]) -> dict[str, int]:
     return {"site_wall": sum(isinstance(x, SiteWallElement) for x in elements), "fence": sum(isinstance(x, FenceElement) for x in elements)}
+
+
+# ------------------------------------------------------------------------------------------- site elements on roofs
+
+ON_ROOF_INSIDE_SHARE = 0.5   # this share of the axis inside a building footprint (0.3 m inset, as the phantom check)
+ON_ROOF_BELOW_M = 1.0        # a base at most this far below the roof surface stands ON the roof
+BUILDING_WALL_SHARE = 0.8    # a wall from the ground reaching this share of the roof height is the building's own wall
+MIN_ROOF_HEIGHT_M = 2.0      # roofs lower than this above the building's ground are not judged (canopies, low annexes)
+NEAR_ROOF_M = 2.5            # a wall at least MIN_ROOF_HEIGHT_M tall whose top is this close under the roof is a building wall
+
+
+def _building_surfaces(building) -> tuple[object, Callable, Callable] | None:
+    """(footprint polygon, roof height sampler, ground height sampler) of a building mesh (local metres)."""
+    from shapely.ops import unary_union
+
+    v = np.asarray(building.params.vertices, dtype=float)
+    t = np.asarray(building.params.triangles, dtype=int).reshape(-1, 3)
+    roles = np.asarray(building.params.face_roles or [1] * len(t))
+    if not len(v) or not len(t):
+        return None
+    ground = t[roles == 0] if np.any(roles == 0) else t
+    corners = v[ground][:, :, :2]
+    polys = [Polygon(c) for c in corners if abs(np.cross(c[1] - c[0], c[2] - c[0])) > 1e-9]
+    if not polys:
+        return None
+    footprint = unary_union(polys).buffer(0.05, join_style=2).buffer(-0.05, join_style=2)
+    def sampler(faces: np.ndarray, highest: bool) -> Callable:
+        tri = v[faces] if len(faces) else np.zeros((0, 3, 3))
+        tree = shapely.STRtree(shapely.polygons(np.concatenate([tri[:, :, :2], tri[:, :1, :2]], axis=1))) if len(tri) else None
+
+        def sample(xy: np.ndarray) -> np.ndarray:
+            xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+            out = np.full(len(xy), np.nan)
+            if tree is None:
+                return out
+            pidx, tidx = tree.query(shapely.points(xy), predicate="intersects")
+            for p, k in zip(pidx, tidx, strict=True):
+                a, b, cc = tri[k]
+                det = (b[1] - cc[1]) * (a[0] - cc[0]) + (cc[0] - b[0]) * (a[1] - cc[1])
+                if abs(det) < 1e-12:
+                    continue
+                w1 = ((b[1] - cc[1]) * (xy[p, 0] - cc[0]) + (cc[0] - b[0]) * (xy[p, 1] - cc[1])) / det
+                w2 = ((cc[1] - a[1]) * (xy[p, 0] - cc[0]) + (a[0] - cc[0]) * (xy[p, 1] - cc[1])) / det
+                z = w1 * a[2] + w2 * b[2] + (1 - w1 - w2) * cc[2]
+                out[p] = z if not np.isfinite(out[p]) else (max(out[p], z) if highest else min(out[p], z))
+            return out
+
+        return sample
+
+    roof_z = sampler(t[roles == 2], True)
+    ground_faces = sampler(t[roles == 0], False) if np.any(roles == 0) else None
+    walls = t[roles == 1] if np.any(roles == 1) else t
+    wall_points = v[np.unique(walls.ravel())]
+
+    def ground_z(xy: np.ndarray) -> float:
+        """The building's ground (its ground faces follow the terrain-following wall bottoms) at ``xy``."""
+        point = np.asarray(xy, dtype=float).reshape(-1, 2)[:1]
+        if ground_faces is not None:
+            value = float(ground_faces(point)[0])
+            if np.isfinite(value):
+                return value
+        from samcloud.outdoor_model.buildings import local_wall_bottom
+
+        found = local_wall_bottom(wall_points, point[0], None, radius=5.0)
+        return float(found) if found is not None else float(v[:, 2].min())
+
+    return footprint, roof_z, ground_z
+
+
+def site_elements_on_buildings(elements) -> list[tuple[object, str]]:
+    """Pipeline site walls and fences that belong to a building instead of the site (14 "phantoms on the roof" in a test project):
+
+    * ``on the roof`` -- the axis lies inside a building footprint and the base stands on its roof (at most
+      ``ON_ROOF_BELOW_M`` below the roof surface): a roof parapet / railing, the building models it;
+    * ``building wall`` -- the axis lies inside a footprint and the wall rises from the building's ground to
+      ``BUILDING_WALL_SHARE`` of the roof height or more (or is a tall wall ending at most ``NEAR_ROOF_M`` under the
+      roof): a facade / inner wall of the building measured again as a site wall.
+
+    Low walls / fences inside a footprint (under a canopy) stay; elements the assistant added are never touched.
+    Returns ``[(element, reason)]``."""
+    from shapely.geometry import LineString as _Line
+
+    items = list(elements or ())
+    buildings = [e for e in items if type(e).__name__ == "BuildingElement"]
+    surfaces = []
+    for building in buildings:
+        try:
+            found = _building_surfaces(building)
+        except Exception:  # noqa: BLE001 - an odd mesh is not judged
+            found = None
+        if found is not None:
+            surfaces.append((building, *found))
+    out: list[tuple[object, str]] = []
+    if not surfaces:
+        return out
+    for element in items:
+        is_fence, is_wall = isinstance(element, FenceElement), isinstance(element, SiteWallElement)
+        if not (is_fence or is_wall):
+            continue
+        if str((element.evidence or {}).get("source") or "").startswith("assistant") or str(element.id).startswith("assistant-"):
+            continue
+        axis = np.asarray(getattr(element.params, "axis", None) or [], dtype=float)
+        if len(axis) < 2:
+            continue
+        line = _Line(axis[:, :2])
+        if line.length <= 1e-6:
+            continue
+        if is_fence:
+            bottom = element.params.bottom_z
+            base = float(np.min(bottom)) if bottom is not None and len(bottom) else float(axis[:, 2].min() - float(element.params.height))
+            top = float(axis[:, 2].max())
+        else:
+            base, top = float(element.params.base_z), float(element.params.top_z)
+        for building, footprint, roof_z, ground_z in surfaces:
+            inner = footprint.buffer(-0.3)
+            if inner.is_empty or line.intersection(inner).length < ON_ROOF_INSIDE_SHARE * line.length:
+                continue
+            middle = np.asarray(line.interpolate(0.5, normalized=True).coords[0], dtype=float)
+            samples = np.asarray([line.interpolate(f, normalized=True).coords[0] for f in (0.25, 0.5, 0.75)], dtype=float)
+            roofs = roof_z(samples)
+            if not np.isfinite(roofs).any():
+                continue
+            roof = float(np.nanmax(roofs))
+            ground = ground_z(middle)
+            if roof - ground < MIN_ROOF_HEIGHT_M:
+                continue
+            if base >= roof - ON_ROOF_BELOW_M and base > ground + 1.0:
+                out.append((element, f"on the roof of {building.id}"))
+                break
+            rises = base <= ground + 1.0 and top - ground >= BUILDING_WALL_SHARE * (roof - ground) and top - ground >= MIN_ROOF_HEIGHT_M
+            tall = top >= roof - NEAR_ROOF_M and top - base >= MIN_ROOF_HEIGHT_M  # a tall wall right under the roof
+            if rises or tall:
+                out.append((element, f"wall of {building.id}"))
+                break
+    return out

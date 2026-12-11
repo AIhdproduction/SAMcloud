@@ -7,7 +7,9 @@ proposal as ``edited_scene`` and ``write_cad_exports``) into a temporary IFC and
 same QA runs once on the base Scene (cached per base and checkpoint version) and only new findings block: rules that
 pass there and fail for the proposal, and rules that already fail but got worse (new offenders, a grown count gap; see
 :func:`compare`): ``ok`` is True without a new finding.  It takes about as long as the chain QA (the
-IFC check dominates, ~20 s on a real site).
+IFC check dominates, ~20 s on a real site).  The rule results are also stored by the *content* of the written IFC + DXF
+(:func:`content_key`, write time stripped) in the QA work folder, so the next batch's base (= the accepted proposal of
+the batch before, same CAD content under a new scene hash) reuses them instead of checking again.
 """
 
 from __future__ import annotations
@@ -53,8 +55,69 @@ def scene_counts(scene: Any) -> dict[str, int]:
     return counts
 
 
-def cad_qa(project: Path | str, scene: Any, out_dir: Path, *, config: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], Path, Path]:
-    """(rule results, IFC path, DXF path) of the CAD QA of ``scene`` written into ``out_dir``."""
+# DXF header variables that change on every write (timestamps, per-save GUIDs): not part of the content key
+_DXF_VOLATILE = frozenset({"$TDCREATE", "$TDUCREATE", "$TDUPDATE", "$TDUUPDATE", "$TDINDWG", "$TDUSRTIMER",
+                           "$FINGERPRINTGUID", "$VERSIONGUID"})
+_QA_CODE_FILES = ("samcloud/drone/qa_cad.py", "samcloud/assistant/domains/outdoor_pipeline.py",
+                  "samcloud/assistant/domains/outdoor_qa.py")
+CONTENT_CACHE_PREFIX = "qa_content_"
+
+
+def _ifc_content_bytes(data: bytes) -> bytes:
+    """IFC text without the ``FILE_NAME`` header line (it carries the write time); GUIDs are deterministic."""
+    return re.sub(rb"FILE_NAME\((?:[^;']|'[^']*')*\);", b"FILE_NAME();", data, count=1)
+
+
+def _dxf_content_bytes(data: bytes) -> bytes:
+    """DXF text without the values of the volatile header variables (:data:`_DXF_VOLATILE`).  DXF is a sequence of
+    (group code, value) line pairs; header variables start with code 9 and end at the next code 9 / 0."""
+    lines = data.splitlines()
+    out: list[bytes] = []
+    skip = False
+    for index in range(0, len(lines) - 1, 2):
+        code, value = lines[index].strip(), lines[index + 1].strip()
+        if code == b"9":
+            skip = value.decode("ascii", "replace") in _DXF_VOLATILE
+        elif code == b"0":
+            skip = False
+        if not skip:
+            out.append(code)
+            out.append(value)
+    return b"\n".join(out)
+
+
+def _code_version() -> str:
+    """Digest of the QA code (a changed rule must not reuse results of the old code)."""
+    root = Path(__file__).resolve().parents[3]
+    digest = hashlib.sha256()
+    for name in _QA_CODE_FILES:
+        try:
+            digest.update((root / name).read_bytes())
+        except OSError:
+            digest.update(name.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def content_key(ifc_path: Path, dxf_path: Path, counts: dict[str, int], config: dict[str, Any]) -> str:
+    """Key of the CAD QA *inputs*: the IFC + DXF content (write time stripped), the DXF language side file, the scene
+    category counts, the QA config and the QA code.  Equal key = equal rule results."""
+    digest = hashlib.sha256(_code_version().encode("ascii"))
+    digest.update(hashlib.sha256(_ifc_content_bytes(Path(ifc_path).read_bytes())).digest())
+    digest.update(hashlib.sha256(_dxf_content_bytes(Path(dxf_path).read_bytes())).digest())
+    side = Path(str(dxf_path) + ".lang.json")
+    digest.update(side.read_bytes() if side.is_file() else b"-")
+    digest.update(json.dumps(counts, sort_keys=True, default=str).encode("utf-8"))
+    digest.update(json.dumps(config, sort_keys=True, default=str).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def cad_qa(project: Path | str, scene: Any, out_dir: Path, *, config: dict[str, Any] | None = None,
+           content_cache: Path | None = None) -> tuple[list[dict[str, Any]], Path, Path]:
+    """(rule results, IFC path, DXF path) of the CAD QA of ``scene`` written into ``out_dir``.
+
+    ``content_cache``: a folder where results are stored by :func:`content_key` of the written IFC / DXF; when the same
+    CAD content was checked before (e.g. the accepted proposal of the last batch is the next batch's base), the stored
+    results are reused instead of running the checks again (the IFC check takes minutes on a large drone site)."""
     from samcloud.assistant.domains.outdoor_pipeline import adjust_manual_qa
     from samcloud.assistant.domains.outdoor_scene import cache_dir
     from samcloud.drone import run_environment as env
@@ -68,8 +131,26 @@ def cad_qa(project: Path | str, scene: Any, out_dir: Path, *, config: dict[str, 
     built, dxf_result, _qa = env.build_scene_outputs(project, cfg, cache_dir(project), edited_scene=scene, frame=frame)
     ifc_path, dxf_path = out_dir / "outdoor.ifc", out_dir / "outdoor.dxf"
     env.write_cad_exports(built, dxf_result, frame, cfg, ifc_path, dxf_path)
-    results = check_dxf(dxf_path, cfg) + check_ifc(ifc_path, cfg) + count_consistency(scene_counts(built), dxf_path, ifc_path)
-    return adjust_manual_qa(results, dxf_path, ifc_path), ifc_path, dxf_path
+    counts = scene_counts(built)
+    stored: Path | None = None
+    if content_cache is not None:
+        try:
+            stored = Path(content_cache) / f"{CONTENT_CACHE_PREFIX}{content_key(ifc_path, dxf_path, counts, cfg)[:32]}.json"
+            if stored.is_file():
+                cached = json.loads(stored.read_text(encoding="utf-8"))
+                if isinstance(cached, list):
+                    return cached, ifc_path, dxf_path
+        except (OSError, ValueError) as error:
+            LOGGER.info("assistant: QA content cache not read (%s)", type(error).__name__)
+    results = check_dxf(dxf_path, cfg) + check_ifc(ifc_path, cfg) + count_consistency(counts, dxf_path, ifc_path)
+    results = adjust_manual_qa(results, dxf_path, ifc_path)
+    if stored is not None:
+        try:
+            stored.parent.mkdir(parents=True, exist_ok=True)
+            stored.write_text(json.dumps(results, ensure_ascii=False, default=str), encoding="utf-8")
+        except OSError as error:
+            LOGGER.info("assistant: QA content cache not written (%s)", type(error).__name__)
+    return results, ifc_path, dxf_path
 
 
 def _baseline_key(project: Path | str, base: Any) -> str:
@@ -100,7 +181,7 @@ def baseline_results(project: Path | str, base: Any, work_dir: Path) -> list[dic
         except (OSError, ValueError):
             results = None
     if results is None:
-        results = cad_qa(project, base, Path(work_dir) / "baseline")[0]
+        results = cad_qa(project, base, Path(work_dir) / "baseline", content_cache=Path(work_dir))[0]
         try:
             stored.write_text(json.dumps(results, ensure_ascii=False, default=str), encoding="utf-8")
         except OSError as error:
@@ -175,7 +256,7 @@ def run_outdoor_qa(project: Path | str, proposal_scene: Any, base_scene: Any, *,
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         baseline = baseline_results(project, base_scene, work_dir)
-        results, ifc_path, _dxf = cad_qa(project, proposal_scene, work_dir / "proposal")
+        results, ifc_path, _dxf = cad_qa(project, proposal_scene, work_dir / "proposal", content_cache=work_dir)
     except Exception as error:  # noqa: BLE001 - a broken QA must block the proposal, not crash the turn
         LOGGER.warning("assistant: outdoor QA failed (%s: %s)", type(error).__name__, error)
         finding = {"check": "qa_failed", "subject": "outdoor", "detail": f"{type(error).__name__}: {str(error)[:200]}"}

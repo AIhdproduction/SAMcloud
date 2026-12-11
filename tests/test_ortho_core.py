@@ -537,3 +537,28 @@ def test_fingerprint_independent_of_path_spelling(outdoor: tuple[object, object]
     )
 
     assert first == second
+
+
+def test_grid_align_puts_the_same_point_into_the_same_pixel_whatever_the_extent() -> None:
+    import numpy as np
+    from samcloud.ortho.grid import grid_for_bounds
+
+    rng = np.random.default_rng(20261127)
+    points = rng.uniform([1.0, 3.0], [9.0, 11.0], (500, 2))
+    inner = (0.7461488864605839, 3.1029737488409364, 9.386148886460585, 11.882026251159063)
+    stray = (0.7408287932027017, -0.8489844455335752, 9.390828793202703, 12.241015554466424)  # stray points far outside
+
+    def cells(grid):
+        pixels = np.floor(grid.local_to_pixel(points) + 0.5).astype(int)
+        return np.column_stack([grid.pixel_to_local(pixels.astype(float))])
+
+    old_a, old_b = grid_for_bounds(inner, 0.01, 16000), grid_for_bounds(stray, 0.01, 16000)
+    assert not np.allclose(cells(old_a), cells(old_b), atol=1e-6)      # old: the pixel centres move with the extent
+    new_a, new_b = grid_for_bounds(inner, 0.01, 16000, align=0.06), grid_for_bounds(stray, 0.01, 16000, align=0.06)
+    assert np.allclose(cells(new_a), cells(new_b), atol=1e-6)
+    for grid, bounds in ((new_a, inner), (new_b, stray)):
+        assert grid.min_x <= bounds[0] and grid.max_x >= bounds[2] and grid.min_y <= bounds[1] and grid.max_y >= bounds[3]
+        assert abs(grid.min_x / 0.06 - round(grid.min_x / 0.06)) < 1e-6 and abs(grid.max_y / 0.06 - round(grid.max_y / 0.06)) < 1e-6
+    # a grid whose pixel had to grow (max_side) keeps the old anchoring
+    big = grid_for_bounds(stray, 0.01, 100, align=0.06)
+    assert big.pixel_size > 0.01 and big.min_x == stray[0]

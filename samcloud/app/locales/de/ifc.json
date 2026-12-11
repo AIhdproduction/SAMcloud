@@ -1,6 +1,8 @@
 {
   "card": {
     "title": "IFC-Modell",
+    "building": "Gebäude (alle Geschosse)",
+    "source": "Anzeige",
     "empty": "Noch kein IFC – 'Alles berechnen' erzeugt DXF und IFC.",
     "download": "IFC herunterladen",
     "download_missing": "Noch keine IFC-Datei vorhanden",
@@ -22,6 +24,9 @@
     "none": "keine",
     "section": "Horizontalschnitt",
     "section_height": "Schnitthöhe: {height} m",
+    "storeys": "Geschosse",
+    "storeys_all": "alle ein",
+    "storeys_none": "alle aus",
     "section_off": "Aus"
   },
   "category": {

@@ -298,7 +298,12 @@ class IndoorDomain(AssistantDomain):
     def read_tools(self, tier: str = TIER_ELEMENTS) -> list[ToolDef]:
         from samcloud.assistant.tools import indoor_read_tools
 
-        return indoor_read_tools()
+        tools = indoor_read_tools()
+        if normalize_tier(tier) == TIER_FULL:  # accuracy metric + photo evidence (systematic review, full control)
+            from samcloud.assistant.review_tools import review_read_tools
+
+            tools.extend(review_read_tools())
+        return tools
 
     def edit_tools(self, tier: str = TIER_ELEMENTS) -> list[ToolDef]:
         from samcloud.assistant.tools import indoor_edit_tools

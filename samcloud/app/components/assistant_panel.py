@@ -47,32 +47,108 @@ from samcloud.app.i18n import t, translate_or
 
 LOGGER = logging.getLogger(__name__)
 
-CHANGE_COLORS = {"added": "#4bc692", "removed": "#ef6b73", "moved": "#ffb74d", "modified": "#ffb74d"}
+CHANGE_COLORS = {
+    "added": "#4bc692",
+    "removed": "#ef6b73",
+    "moved": "#ffb74d",
+    "modified": "#ffb74d",
+}
 SELECT_COLOR = "#26b7ef"  # selection outline in the DXF preview (the accent colour)
 MAX_SELECTION = 20
-UNDO_CONFIRM_COUNT = 5  # undo of an edit that touched more elements (or deleted some) asks first
+UNDO_CONFIRM_COUNT = (
+    5  # undo of an edit that touched more elements (or deleted some) asks first
+)
 CHAT_LIMIT = 40
-_UPDATE_KEYS = {"export": "assistant.panel.update_dxf", "export_ifc": "assistant.panel.update_ifc",
-                "run_all": "assistant.panel.update_all"}
+_UPDATE_KEYS = {
+    "export": "assistant.panel.update_dxf",
+    "export_ifc": "assistant.panel.update_ifc",
+    "run_all": "assistant.panel.update_all",
+}
 """Job action of the automatic update after accept / undo -> its progress text in the chat card."""
 ENV_ACTION_PREFIX = "env:"  # outdoor: the fast environment run (``env:<steps>[:cad_only]``) updates DXF and IFC together
 DETAIL_LIMIT = 4
-_EMPTY_PREVIEW: dict[str, list[dict[str, Any]]] = {"added": [], "removed": [], "moved": []}
-_FIELD_ORDER = ("width_m", "sill_m", "head_m", "thickness_m", "wall_thickness_m", "length_m", "height_m", "size_m", "center",
-                "centreline", "angle_deg", "axis_deg", "name", "label", "semantic_label", "area_m2", "wall_kind", "host_wall_id",
-                "layer", "label_point")
+_EMPTY_PREVIEW: dict[str, list[dict[str, Any]]] = {
+    "added": [],
+    "removed": [],
+    "moved": [],
+}
+_FIELD_ORDER = (
+    "width_m",
+    "sill_m",
+    "head_m",
+    "thickness_m",
+    "wall_thickness_m",
+    "length_m",
+    "height_m",
+    "size_m",
+    "center",
+    "centreline",
+    "angle_deg",
+    "axis_deg",
+    "name",
+    "label",
+    "semantic_label",
+    "area_m2",
+    "wall_kind",
+    "host_wall_id",
+    "layer",
+    "label_point",
+)
 _ADDED_FIELDS = ("width_m", "size_m", "length_m", "height_m", "center")
-_OUTDOOR_KINDS = frozenset({"tree", "manhole", "fence", "site_wall", "curb", "pavement", "building", "terrain"})
-_OUTDOOR_FIELDS = ("height", "crown_diameter", "trunk_diameter", "crown_shape", "diameter", "cover_ln02", "thickness", "width",
-                   "gutter_width", "length", "base_ln02", "top_ln02", "type", "pavement_kind", "trunk", "center", "start", "end",
-                   "area_m2")
+_OUTDOOR_KINDS = frozenset(
+    {"tree", "manhole", "fence", "site_wall", "curb", "pavement", "building", "terrain"}
+)
+_OUTDOOR_FIELDS = (
+    "height",
+    "crown_diameter",
+    "trunk_diameter",
+    "crown_shape",
+    "diameter",
+    "cover_ln02",
+    "thickness",
+    "width",
+    "gutter_width",
+    "length",
+    "base_ln02",
+    "top_ln02",
+    "type",
+    "pavement_kind",
+    "trunk",
+    "center",
+    "start",
+    "end",
+    "area_m2",
+)
 """Snapshot fields of outdoor elements (``outdoor_edits.snapshot``) shown as 'Height 5.80 → 7.80 m'."""
-_OUTDOOR_METRES = frozenset({"height", "crown_diameter", "trunk_diameter", "diameter", "cover_ln02", "thickness", "width",
-                             "gutter_width", "length", "base_ln02", "top_ln02"})
-_OUTDOOR_ADDED = ("height", "crown_diameter", "diameter", "length", "thickness", "trunk", "center")
+_OUTDOOR_METRES = frozenset(
+    {
+        "height",
+        "crown_diameter",
+        "trunk_diameter",
+        "diameter",
+        "cover_ln02",
+        "thickness",
+        "width",
+        "gutter_width",
+        "length",
+        "base_ln02",
+        "top_ln02",
+    }
+)
+_OUTDOOR_ADDED = (
+    "height",
+    "crown_diameter",
+    "diameter",
+    "length",
+    "thickness",
+    "trunk",
+    "center",
+)
 _CLAIMED_CHANGE = re.compile(
     r"\b(geändert|umbenannt|gelöscht|entfernt|verschoben|hinzugefügt|gesetzt|angepasst|verbreitert|verschmälert|"
-    r"changed|renamed|deleted|removed|moved|added|updated|widened|narrowed)\b", re.IGNORECASE)
+    r"changed|renamed|deleted|removed|moved|added|updated|widened|narrowed)\b",
+    re.IGNORECASE,
+)
 
 _STYLE = """
 <style>
@@ -103,6 +179,7 @@ _STYLE = """
 
 # ------------------------------------------------------------------------------------------------- coordinate helpers
 
+
 def plan_to_model(x: float, y: float, z: float, offset: list[float]) -> list[float]:
     """Plan metres (x, y) + absolute height z -> GLB model frame (Y up, origin offset removed)."""
     return [float(x) - offset[0], float(z) - offset[1], -float(y) - offset[2]]
@@ -110,7 +187,10 @@ def plan_to_model(x: float, y: float, z: float, offset: list[float]) -> list[flo
 
 def model_to_plan(point: list[float], offset: list[float]) -> list[float]:
     """GLB model frame point -> plan metres [x, y] (inverse of :func:`plan_to_model` without the height)."""
-    return [round(float(point[0]) + offset[0], 4), round(-(float(point[2]) + offset[2]), 4)]
+    return [
+        round(float(point[0]) + offset[0], 4),
+        round(-(float(point[2]) + offset[2]), 4),
+    ]
 
 
 def rings_of(value: Any) -> list[list[list[float]]]:
@@ -128,10 +208,18 @@ def rings_of(value: Any) -> list[list[list[float]]]:
 
 def shift_ring(ring: list[list[float]], offset: list[float]) -> list[list[float]]:
     """Ring in local metres -> map coordinates (``+ offset``; outdoor: LV95 E / N)."""
-    return [[round(float(point[0]) + float(offset[0]), 4), round(float(point[1]) + float(offset[1]), 4)] for point in ring]
+    return [
+        [
+            round(float(point[0]) + float(offset[0]), 4),
+            round(float(point[1]) + float(offset[1]), 4),
+        ]
+        for point in ring
+    ]
 
 
-def model_box(ring: list[list[float]], z_min: float, z_max: float, offset: list[float], color: str) -> dict[str, Any]:
+def model_box(
+    ring: list[list[float]], z_min: float, z_max: float, offset: list[float], color: str
+) -> dict[str, Any]:
     """Axis-aligned box of a plan ring (metres; or several rings, see :func:`rings_of`) between two heights, in the GLB
     model frame."""
     points = [point for item in rings_of(ring) for point in item]
@@ -139,13 +227,21 @@ def model_box(ring: list[list[float]], z_min: float, z_max: float, offset: list[
     ys = [float(point[1]) for point in points]
     low = plan_to_model(min(xs), max(ys), float(z_min), offset)
     high = plan_to_model(max(xs), min(ys), float(z_max), offset)
-    return {"min": [min(a, b) for a, b in zip(low, high)], "max": [max(a, b) for a, b in zip(low, high)], "color": color}
+    return {
+        "min": [min(a, b) for a, b in zip(low, high)],
+        "max": [max(a, b) for a, b in zip(low, high)],
+        "color": color,
+    }
 
 
-def _scale_ring(ring: list[list[float]] | None, factor: float) -> list[list[float]] | None:
+def _scale_ring(
+    ring: list[list[float]] | None, factor: float
+) -> list[list[float]] | None:
     if not ring:
         return None
-    return [[round(float(x) * factor, 4), round(float(y) * factor, 4)] for x, y, *_ in ring]
+    return [
+        [round(float(x) * factor, 4), round(float(y) * factor, 4)] for x, y, *_ in ring
+    ]
 
 
 def _origin_offset(props_data: dict[str, Any] | None) -> list[float]:
@@ -158,6 +254,7 @@ def _origin_offset(props_data: dict[str, Any] | None) -> list[float]:
 
 
 # ------------------------------------------------------------------------------------------------- text helpers
+
 
 def _group(value: int) -> str:
     return f"{int(value):,}".replace(",", " ")
@@ -186,9 +283,17 @@ def usage_text(result: Any) -> str | None:
     has_context = prompt_tokens > 0 and window > 0
     if not tokens_in and not tokens_out and cost is None and not has_context:
         return None
-    parts = [t("assistant.panel.usage", input=_group(tokens_in), output=_group(tokens_out))]
+    parts = [
+        t("assistant.panel.usage", input=_group(tokens_in), output=_group(tokens_out))
+    ]
     if has_context:
-        parts.append(t("assistant.panel.context_use", used=_group(prompt_tokens), window=_group(window)))
+        parts.append(
+            t(
+                "assistant.panel.context_use",
+                used=_group(prompt_tokens),
+                window=_group(window),
+            )
+        )
     if str(getattr(result, "provider", "")) == "ollama":
         parts.append(t("assistant.panel.local"))
     elif cost is not None:
@@ -200,7 +305,13 @@ def usage_text(result: Any) -> str | None:
 
 def error_title(kind: str | None) -> str:
     """Short translated title of an ``error_kind`` (generic title for unknown kinds)."""
-    return translate_or(f"assistant.panel.error_kind.{kind}", t("assistant.panel.error_title")) if kind else t("assistant.panel.error_title")
+    return (
+        translate_or(
+            f"assistant.panel.error_kind.{kind}", t("assistant.panel.error_title")
+        )
+        if kind
+        else t("assistant.panel.error_title")
+    )
 
 
 def _format_value(name: str, value: Any) -> str:
@@ -209,14 +320,28 @@ def _format_value(name: str, value: Any) -> str:
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, (int, float)):
-        unit = " m²" if name.endswith("_m2") else " m" if name.endswith("_m") else "°" if name.endswith("_deg") else ""
+        unit = (
+            " m²"
+            if name.endswith("_m2")
+            else " m"
+            if name.endswith("_m")
+            else "°"
+            if name.endswith("_deg")
+            else ""
+        )
         return f"{float(value):.2f}{unit}"
     if isinstance(value, (list, tuple)):
         if value and all(isinstance(item, (list, tuple)) for item in value):
             return " – ".join(_format_value("", item) for item in value)
         if all(isinstance(item, (int, float)) for item in value):
             text = " / ".join(f"{float(item):.2f}" for item in value)
-            return f"({text})" if name in ("", "center", "label_point") else f"{text} m" if name.endswith("_m") else text
+            return (
+                f"({text})"
+                if name in ("", "center", "label_point")
+                else f"{text} m"
+                if name.endswith("_m")
+                else text
+            )
     return str(value)
 
 
@@ -235,7 +360,11 @@ def change_title(entry: dict[str, Any]) -> str:
     snapshot = entry.get("after") or entry.get("before") or {}
     sub = str(snapshot.get("type") or kind) if kind == "opening" else kind
     label = translate_or(f"assistant.panel.kind.{sub}", sub)
-    name = snapshot.get("label") or snapshot.get("name") if kind in ("furniture", "room", "ceiling_object") else None
+    name = (
+        snapshot.get("label") or snapshot.get("name")
+        if kind in ("furniture", "room", "ceiling_object")
+        else None
+    )
     text = f"{label} {element_ref(entry)}".strip()
     return f"{text} ({name})" if name else text
 
@@ -244,22 +373,30 @@ def _outdoor_value(name: str, value: Any) -> str:
     if value is None:
         return "–"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return _format_value("", value) if isinstance(value, (list, tuple)) else str(value)
+        return (
+            _format_value("", value) if isinstance(value, (list, tuple)) else str(value)
+        )
     return f"{float(value):.2f}"
 
 
-def _outdoor_details(before: dict[str, Any], after: dict[str, Any], change: str) -> list[str]:
+def _outdoor_details(
+    before: dict[str, Any], after: dict[str, Any], change: str
+) -> list[str]:
     """'Height 5.80 → 7.80 m' lines of an outdoor element (unit once, at the end)."""
     lines = []
     names = _OUTDOOR_ADDED if change == "added" else _OUTDOOR_FIELDS
     for name in names:
         label = translate_or(f"assistant.panel.field.{name}", name)
-        unit = " m" if name in _OUTDOOR_METRES else (" m²" if name.endswith("_m2") else "")
+        unit = (
+            " m" if name in _OUTDOOR_METRES else (" m²" if name.endswith("_m2") else "")
+        )
         if change == "added":
             if after.get(name) is not None:
                 lines.append(f"{label} {_outdoor_value(name, after[name])}{unit}")
         elif before.get(name) != after.get(name) and (name in before or name in after):
-            lines.append(f"{label} {_outdoor_value(name, before.get(name))} → {_outdoor_value(name, after.get(name))}{unit}")
+            lines.append(
+                f"{label} {_outdoor_value(name, before.get(name))} → {_outdoor_value(name, after.get(name))}{unit}"
+            )
     return lines
 
 
@@ -276,14 +413,22 @@ def change_details(entry: dict[str, Any]) -> list[str]:
     elif change == "added":
         for name in _ADDED_FIELDS:
             if after.get(name) is not None:
-                lines.append(f"{translate_or(f'assistant.panel.field.{name}', name)} {_format_value(name, after[name])}")
+                lines.append(
+                    f"{translate_or(f'assistant.panel.field.{name}', name)} {_format_value(name, after[name])}"
+                )
     else:
         for name in _FIELD_ORDER:
-            if before.get(name) != after.get(name) and (name in before or name in after):
+            if before.get(name) != after.get(name) and (
+                name in before or name in after
+            ):
                 label = translate_or(f"assistant.panel.field.{name}", name)
-                lines.append(f"{label} {_format_value(name, before.get(name))} → {_format_value(name, after.get(name))}")
+                lines.append(
+                    f"{label} {_format_value(name, before.get(name))} → {_format_value(name, after.get(name))}"
+                )
     if len(lines) > DETAIL_LIMIT:
-        lines = lines[:DETAIL_LIMIT] + [t("assistant.panel.summary_more", count=len(lines) - DETAIL_LIMIT)]
+        lines = lines[:DETAIL_LIMIT] + [
+            t("assistant.panel.summary_more", count=len(lines) - DETAIL_LIMIT)
+        ]
     return lines
 
 
@@ -312,8 +457,10 @@ def _history_item(change: dict[str, Any]) -> str:
     changed values ('Tree B9 (changed): Height 5.80 → 7.80 m')."""
     kind = str(change.get("kind") or "")
     state = str(change.get("change") or "")
-    text = (f"{translate_or(f'assistant.panel.kind.{kind}', kind)} {element_ref(change)} "
-            f"({translate_or(f'assistant.panel.change.{state}', state)})")
+    text = (
+        f"{translate_or(f'assistant.panel.kind.{kind}', kind)} {element_ref(change)} "
+        f"({translate_or(f'assistant.panel.change.{state}', state)})"
+    )
     if kind in _OUTDOOR_KINDS and (change.get("before") or change.get("after")):
         details = [line for line in change_details(change) if line]
         if details:
@@ -329,6 +476,7 @@ def _selection_key(selection: dict[str, Any]) -> tuple[str, str] | None:
 
 # ------------------------------------------------------------------------------------------------------ turns
 
+
 @dataclass
 class _Turn:
     """One question of a project level, running independently of the panel that asked it."""
@@ -336,7 +484,9 @@ class _Turn:
     seq: int
     done: bool = False
     result: Any = None
-    exports_started: bool = False  # the automatic update after a directly applied change was requested once
+    exports_started: bool = (
+        False  # the automatic update after a directly applied change was requested once
+    )
     task: Any = field(default=None, repr=False)
 
 
@@ -365,22 +515,37 @@ def live_panels(key: tuple[str, str]) -> list["AssistantPanel"]:
     return [panel for panel in list(_PANELS.get(key, ())) if panel.is_live()]
 
 
-async def _run_turn(service: Any, turn: _Turn, prompt: str, selection: list[dict[str, Any]], allow_manual: bool) -> None:
+async def _run_turn(
+    service: Any,
+    turn: _Turn,
+    prompt: str,
+    selection: list[dict[str, Any]],
+    allow_manual: bool,
+) -> None:
     result = None
     try:
-        result = await run.io_bound(service.ask, prompt, selection, allow_manual=allow_manual)
+        result = await run.io_bound(
+            service.ask, prompt, selection, allow_manual=allow_manual
+        )
     except Exception as error:  # noqa: BLE001 - never a stack trace in the UI
         LOGGER.warning("assistant panel: request failed (%s)", type(error).__name__)
         from samcloud.assistant.agent import TurnResult
 
-        result = TurnResult(error=t("assistant.panel.unexpected", detail=type(error).__name__), error_kind="unexpected")
+        result = TurnResult(
+            error=t("assistant.panel.unexpected", detail=type(error).__name__),
+            error_kind="unexpected",
+        )
     finally:  # also when the app shuts down mid-turn: waiting panels stop their spinner
         turn.result = result
         turn.done = True
 
 
-def _deliver_turn(key: tuple[str, str], turn: _Turn, origin: "AssistantPanel | None" = None,
-                  clear_draft: str | None = None) -> None:
+def _deliver_turn(
+    key: tuple[str, str],
+    turn: _Turn,
+    origin: "AssistantPanel | None" = None,
+    clear_draft: str | None = None,
+) -> None:
     """Show a finished turn in every live panel waiting for it; the first one starts the automatic update of a directly
     applied change.  Without any live panel the asking panel still starts it (the change is applied already)."""
     targets = [panel for panel in live_panels(key) if panel.awaiting == turn.seq]
@@ -390,10 +555,15 @@ def _deliver_turn(key: tuple[str, str], turn: _Turn, origin: "AssistantPanel | N
         primary = not turn.exports_started
         if primary:
             turn.exports_started = True
-        panel.show_turn(turn.result, primary=primary, clear_draft=clear_draft if panel is origin else None)
+        panel.show_turn(
+            turn.result,
+            primary=primary,
+            clear_draft=clear_draft if panel is origin else None,
+        )
 
 
 # ----------------------------------------------------------------------------------------------------------- panel
+
 
 class AssistantPanel:
     """State and UI of the assistant for one project level on the /dxf page."""
@@ -414,7 +584,9 @@ class AssistantPanel:
         self.jobs_running = jobs_running
         self.export_state = export_state or (lambda: (None, []))
         # {"state": None | "done" | "failed", "error": str | None, "plan_stale": bool} of the last automatic update
-        self.export_outcome = export_outcome or (lambda: {"state": None, "error": None, "plan_stale": False})
+        self.export_outcome = export_outcome or (
+            lambda: {"state": None, "error": None, "plan_stale": False}
+        )
         self.ifc_export = ifc_export
         self.selection: list[dict[str, Any]] = []
         self.draft = ""
@@ -429,20 +601,28 @@ class AssistantPanel:
         self.viewer: Any = None
         self.offset = [0.0, 0.0, 0.0]
         self.preview_view: Any = None  # outdoor: the SVG preview of the published DXF (LV95 picks and overlays)
-        self.map_offset: list[float] | None = None  # view_frame()["origin_offset"] (local -> LV95 / LN02), read once
+        self.map_offset: list[float] | None = (
+            None  # view_frame()["origin_offset"] (local -> LV95 / LN02), read once
+        )
         self._lock_buttons: list[Any] = []
         self._lock_hints: list[Any] = []
         self._export_labels: list[Any] = []
         self._locked: bool | None = None
         self._card: Any = None
-        self.awaiting: int | None = None  # seq of the running turn this panel shows the spinner for
+        self.awaiting: int | None = (
+            None  # seq of the running turn this panel shows the spinner for
+        )
         pending = service.pending()
-        if pending is not None:  # a proposal from an earlier visit of the page stays visible
+        if (
+            pending is not None
+        ):  # a proposal from an earlier visit of the page stays visible
             self.result = pending
         self.key = _level_key(service)
         _PANELS.setdefault(self.key, weakref.WeakSet()).add(self)
         turn = running_turn(service)
-        if turn is not None:  # built while a question runs (page rebuilt / reconnected): wait for it, then show it
+        if (
+            turn is not None
+        ):  # built while a question runs (page rebuilt / reconnected): wait for it, then show it
             self.busy = True
             self.awaiting = turn.seq
         ui.add_head_html(_STYLE)
@@ -475,9 +655,13 @@ class AssistantPanel:
                 raw = self.service.view_frame().get("origin_offset")
                 values = [float(value) for value in raw] if raw is not None else []
             except Exception as error:  # noqa: BLE001 - an unreadable model only disables the conversion
-                LOGGER.warning("assistant panel: view frame unreadable (%s)", type(error).__name__)
+                LOGGER.warning(
+                    "assistant panel: view frame unreadable (%s)", type(error).__name__
+                )
                 values = []
-            self.map_offset = (values + [0.0, 0.0, 0.0])[:3] if values else [0.0, 0.0, 0.0]
+            self.map_offset = (
+                (values + [0.0, 0.0, 0.0])[:3] if values else [0.0, 0.0, 0.0]
+            )
         return self.map_offset
 
     def attach_preview(self, view: Any) -> None:
@@ -494,9 +678,13 @@ class AssistantPanel:
         """Enable click picking on the 2D result canvas and show the current selection / preview there."""
         self.canvas = canvas
         try:
-            self.units_per_metre = float(self.service.view_frame().get("units_per_metre") or 1.0)
+            self.units_per_metre = float(
+                self.service.view_frame().get("units_per_metre") or 1.0
+            )
         except Exception as error:  # noqa: BLE001 - an unreadable plan only disables the overlays
-            LOGGER.warning("assistant panel: plan unreadable (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: plan unreadable (%s)", type(error).__name__
+            )
             self.units_per_metre = 1.0
         canvas.set_pick_enabled(True)
         canvas.on("pick", self.on_canvas_pick)
@@ -511,7 +699,9 @@ class AssistantPanel:
             floor_z = self.service.view_frame().get("floor_z")
             floor = None if floor_z is None else float(floor_z) - self.offset[1]
         except Exception as error:  # noqa: BLE001
-            LOGGER.warning("assistant panel: plan unreadable (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: plan unreadable (%s)", type(error).__name__
+            )
         viewer.set_pick_enabled(True, floor)
         viewer.on("pick", self.on_ifc_pick)
         self.sync_views()
@@ -533,21 +723,33 @@ class AssistantPanel:
         """A click in the outdoor DXF preview at LV95 (e, n): the element there, else a point (chip in LV95)."""
         try:
             offset = self.frame_offset()
-            selection = self.service.hit_test(float(e) - offset[0], float(n) - offset[1])
+            selection = self.service.hit_test(
+                float(e) - offset[0], float(n) - offset[1]
+            )
         except Exception as error:  # noqa: BLE001 - a broken model or a bad event never breaks the page
-            LOGGER.warning("assistant panel: preview pick failed (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: preview pick failed (%s)", type(error).__name__
+            )
             ui.notify(t("assistant.panel.pick_failed"), type="warning")
             return
         self.apply_pick(selection, bool(ctrl))
 
     def on_ifc_pick(self, event: Any) -> None:
         args = event.args or {}
-        if "ctrl" not in args and "point" not in args:  # an old client without assistant picking
+        if (
+            "ctrl" not in args and "point" not in args
+        ):  # an old client without assistant picking
             return
         point = args.get("point")
-        plan_point = model_to_plan(point, self.offset) if isinstance(point, (list, tuple)) and len(point) >= 3 else None
+        plan_point = (
+            model_to_plan(point, self.offset)
+            if isinstance(point, (list, tuple)) and len(point) >= 3
+            else None
+        )
         try:
-            selection = self.service.selection_from_global_id(str(args.get("global_id") or ""), plan_point)
+            selection = self.service.selection_from_global_id(
+                str(args.get("global_id") or ""), plan_point
+            )
         except Exception as error:  # noqa: BLE001
             LOGGER.warning("assistant panel: 3D pick failed (%s)", type(error).__name__)
             ui.notify(t("assistant.panel.pick_failed"), type="warning")
@@ -555,8 +757,14 @@ class AssistantPanel:
         if selection.get("type") == "unknown":
             # neither a plan element nor a point: a plain click clears the selection and its highlight (like a click
             # into empty space; the page's property panel shows the clicked element or "nothing"); Ctrl+click keeps it
-            ui.notify(t("assistant.panel.unknown_selection_outdoor" if self.outdoor else "assistant.panel.unknown_selection"),
-                      type="warning")
+            ui.notify(
+                t(
+                    "assistant.panel.unknown_selection_outdoor"
+                    if self.outdoor
+                    else "assistant.panel.unknown_selection"
+                ),
+                type="warning",
+            )
             if not args.get("ctrl"):
                 self.clear_selection()
             return
@@ -569,15 +777,23 @@ class AssistantPanel:
         key = _selection_key(selection)
         if not add:
             self.selection = [selection]
-        elif key is not None and any(_selection_key(item) == key for item in self.selection):
-            self.selection = [item for item in self.selection if _selection_key(item) != key]
+        elif key is not None and any(
+            _selection_key(item) == key for item in self.selection
+        ):
+            self.selection = [
+                item for item in self.selection if _selection_key(item) != key
+            ]
         elif len(self.selection) < MAX_SELECTION:
             self.selection = [*self.selection, selection]
         self.selection_changed()
 
     def remove_selection(self, index: int) -> None:
         if 0 <= index < len(self.selection):
-            self.selection = [item for position, item in enumerate(self.selection) if position != index]
+            self.selection = [
+                item
+                for position, item in enumerate(self.selection)
+                if position != index
+            ]
             self.selection_changed()
 
     def clear_selection(self) -> None:
@@ -598,7 +814,9 @@ class AssistantPanel:
             outlines = self.service.outlines_for(self.selection)
             global_ids = self.service.global_ids_for(self.selection)
         except Exception as error:  # noqa: BLE001
-            LOGGER.warning("assistant panel: selection outlines failed (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: selection outlines failed (%s)", type(error).__name__
+            )
             outlines, global_ids = [], []
         if self.canvas is not None and not self.canvas.is_deleted:
             factor = self.units_per_metre
@@ -607,7 +825,14 @@ class AssistantPanel:
                 if item.get("ring"):
                     items.append({"ring": _scale_ring(item["ring"], factor)})
                 elif item.get("point"):
-                    items.append({"point": [round(float(item["point"][0]) * factor, 4), round(float(item["point"][1]) * factor, 4)]})
+                    items.append(
+                        {
+                            "point": [
+                                round(float(item["point"][0]) * factor, 4),
+                                round(float(item["point"][1]) * factor, 4),
+                            ]
+                        }
+                    )
             self.canvas.set_selection_overlay(items)
         if self.viewer is not None and not self.viewer.is_deleted:
             self.viewer.set_selected_many(global_ids)
@@ -616,11 +841,25 @@ class AssistantPanel:
             marks: list[dict[str, Any]] = []
             for item in outlines:
                 if item.get("ring"):
-                    marks.append({"ring": shift_ring(item["ring"], offset), "color": SELECT_COLOR, "width": 3.0})
+                    marks.append(
+                        {
+                            "ring": shift_ring(item["ring"], offset),
+                            "color": SELECT_COLOR,
+                            "width": 3.0,
+                        }
+                    )
                 elif item.get("point"):
                     point = item["point"]
-                    marks.append({"point": [round(float(point[0]) + offset[0], 4), round(float(point[1]) + offset[1], 4)],
-                                  "color": SELECT_COLOR, "width": 2.5})
+                    marks.append(
+                        {
+                            "point": [
+                                round(float(point[0]) + offset[0], 4),
+                                round(float(point[1]) + offset[1], 4),
+                            ],
+                            "color": SELECT_COLOR,
+                            "width": 2.5,
+                        }
+                    )
             self.preview_view.set_overlay(selection=marks)
 
     def preview(self) -> dict[str, list[dict[str, Any]]]:
@@ -640,33 +879,98 @@ class AssistantPanel:
         boxes: list[dict[str, Any]] = []
         marks: list[dict[str, Any]] = []  # outdoor DXF preview (LV95)
         factor = self.units_per_metre
-        map_offset = self.frame_offset() if self.preview_view is not None or self.outdoor else [0.0, 0.0, 0.0]
-        z_datum = map_offset[2]  # outdoor: the domain's heights are LN02, the IFC model is in the local frame
+        map_offset = (
+            self.frame_offset()
+            if self.preview_view is not None or self.outdoor
+            else [0.0, 0.0, 0.0]
+        )
+        z_datum = map_offset[
+            2
+        ]  # outdoor: the domain's heights are LN02, the IFC model is in the local frame
         for bucket in ("added", "removed", "moved"):
             for item in preview.get(bucket, []):
-                change = bucket if bucket != "moved" else ("moved" if item.get("change") == "moved" else "modified")
+                change = (
+                    bucket
+                    if bucket != "moved"
+                    else ("moved" if item.get("change") == "moved" else "modified")
+                )
                 color = CHANGE_COLORS[change]
-                before_rings, after_rings = rings_of(item.get("before")), rings_of(item.get("after"))
-                overlay.append({"change": change, "id": item.get("id"),
-                                "before": _scale_ring(before_rings[0] if before_rings else None, factor),
-                                "after": _scale_ring(after_rings[0] if after_rings else None, factor)})
+                before_rings, after_rings = (
+                    rings_of(item.get("before")),
+                    rings_of(item.get("after")),
+                )
+                overlay.append(
+                    {
+                        "change": change,
+                        "id": item.get("id"),
+                        "before": _scale_ring(
+                            before_rings[0] if before_rings else None, factor
+                        ),
+                        "after": _scale_ring(
+                            after_rings[0] if after_rings else None, factor
+                        ),
+                    }
+                )
                 if bucket == "removed":
-                    marks.extend({"ring": shift_ring(ring, map_offset), "color": color, "fill": 0.25, "dashed": True}
-                                 for ring in before_rings)
+                    marks.extend(
+                        {
+                            "ring": shift_ring(ring, map_offset),
+                            "color": color,
+                            "fill": 0.25,
+                            "dashed": True,
+                        }
+                        for ring in before_rings
+                    )
                 elif bucket == "added":
-                    marks.extend({"ring": shift_ring(ring, map_offset), "color": color, "fill": 0.25} for ring in after_rings)
+                    marks.extend(
+                        {
+                            "ring": shift_ring(ring, map_offset),
+                            "color": color,
+                            "fill": 0.25,
+                        }
+                        for ring in after_rings
+                    )
                 else:
-                    marks.extend({"ring": shift_ring(ring, map_offset), "color": color, "dashed": True, "width": 1.5}
-                                 for ring in before_rings)
-                    marks.extend({"ring": shift_ring(ring, map_offset), "color": color, "fill": 0.2} for ring in after_rings)
+                    marks.extend(
+                        {
+                            "ring": shift_ring(ring, map_offset),
+                            "color": color,
+                            "dashed": True,
+                            "width": 1.5,
+                        }
+                        for ring in before_rings
+                    )
+                    marks.extend(
+                        {
+                            "ring": shift_ring(ring, map_offset),
+                            "color": color,
+                            "fill": 0.2,
+                        }
+                        for ring in after_rings
+                    )
                 global_id = item.get("global_id")
                 if bucket != "added" and global_id:
                     highlight[str(global_id)] = color
                 ring = item.get("before") if bucket == "removed" else item.get("after")
                 z_min, z_max = item.get("z_min"), item.get("z_max")
-                wants_box = bucket != "removed" or not global_id  # removed elements in the model are tinted instead
-                if wants_box and rings_of(ring) and z_min is not None and z_max is not None:
-                    boxes.append(model_box(ring, float(z_min) - z_datum, float(z_max) - z_datum, self.offset, color))
+                wants_box = (
+                    bucket != "removed" or not global_id
+                )  # removed elements in the model are tinted instead
+                if (
+                    wants_box
+                    and rings_of(ring)
+                    and z_min is not None
+                    and z_max is not None
+                ):
+                    boxes.append(
+                        model_box(
+                            ring,
+                            float(z_min) - z_datum,
+                            float(z_max) - z_datum,
+                            self.offset,
+                            color,
+                        )
+                    )
         if self.canvas is not None and not self.canvas.is_deleted:
             self.canvas.set_preview_overlay(overlay)
         if self.preview_view is not None and not self.preview_view.is_deleted:
@@ -690,7 +994,9 @@ class AssistantPanel:
         except Exception:  # noqa: BLE001
             return False
 
-    def export_text(self, running: bool | None = None, status: dict[str, Any] | None = None) -> str:
+    def export_text(
+        self, running: bool | None = None, status: dict[str, Any] | None = None
+    ) -> str:
         """Progress line of the automatic update after accept / undo ("Updating the DXF ... 40 %", "Waiting: ...") or,
         once everything finished, the done line; '' while nothing runs, after a failure or before the first update."""
         job, queue = self.export_state()
@@ -698,14 +1004,38 @@ class AssistantPanel:
         is_running = running if running is not None else self._jobs_running_safe()
         if job is not None and is_running:
             fraction = float((status or {}).get("fraction", 0.0) or 0.0)
-            key = _UPDATE_KEYS.get(job) or ("assistant.panel.update_env" if str(job).startswith(ENV_ACTION_PREFIX) else None)
+            key = _UPDATE_KEYS.get(job) or (
+                "assistant.panel.update_env"
+                if str(job).startswith(ENV_ACTION_PREFIX)
+                else None
+            )
             percent = f"{fraction * 100:.0f}"
-            parts.append(t(key, percent=percent) if key else t("assistant.panel.export_running",
-                                                                 action=translate_or(f"dxf.action.{job}", job), percent=percent))
+            parts.append(
+                t(key, percent=percent)
+                if key
+                else t(
+                    "assistant.panel.export_running",
+                    action=translate_or(f"dxf.action.{job}", job),
+                    percent=percent,
+                )
+            )
         if queue:
-            parts.append(t("assistant.panel.export_queued", actions=", ".join(translate_or(f"dxf.action.{a}", a) for a in queue)))
+            parts.append(
+                t(
+                    "assistant.panel.export_queued",
+                    actions=", ".join(
+                        translate_or(f"dxf.action.{a}", a) for a in queue
+                    ),
+                )
+            )
         if not parts and job is None and self._outcome().get("state") == "done":
-            parts.append(t("assistant.panel.update_done" if self.ifc_export else "assistant.panel.update_done_dxf"))
+            parts.append(
+                t(
+                    "assistant.panel.update_done"
+                    if self.ifc_export
+                    else "assistant.panel.update_done_dxf"
+                )
+            )
         return " · ".join(parts)
 
     def _outcome(self) -> dict[str, Any]:
@@ -717,9 +1047,13 @@ class AssistantPanel:
 
     def update_jobs(self, running: bool, status: dict[str, Any] | None = None) -> None:
         """Called by the page poll: enable / disable accept and undo, update the export line (in place, no re-render)."""
-        self._lock_buttons = [button for button in self._lock_buttons if not button.is_deleted]
+        self._lock_buttons = [
+            button for button in self._lock_buttons if not button.is_deleted
+        ]
         self._lock_hints = [label for label in self._lock_hints if not label.is_deleted]
-        self._export_labels = [label for label in self._export_labels if not label.is_deleted]
+        self._export_labels = [
+            label for label in self._export_labels if not label.is_deleted
+        ]
         locked = running or self.is_locked()
         if locked != self._locked:
             self._locked = locked
@@ -742,19 +1076,39 @@ class AssistantPanel:
         self._chip_row("assistant-chip-")
 
     def _chip_row(self, prefix: str) -> None:
-        with ui.row().classes("items-center gap-2 w-full sam-ai-chips").mark(f"{prefix}row"):
+        with (
+            ui.row()
+            .classes("items-center gap-2 w-full sam-ai-chips")
+            .mark(f"{prefix}row")
+        ):
             if not self.selection:
-                key = "assistant.panel.selection_empty_outdoor" if self.outdoor else "assistant.panel.selection_empty"
+                key = (
+                    "assistant.panel.selection_empty_outdoor"
+                    if self.outdoor
+                    else "assistant.panel.selection_empty"
+                )
                 ui.label(t(key)).classes("sam-muted text-sm")
                 return
             for index, selection in enumerate(self.selection):
                 label = self.service.chip_label(selection)
                 icon = "place" if selection.get("type") == "point" else "crop_square"
-                ui.chip(label, icon=icon, removable=True, color="blue-grey-9", text_color="white",
-                        on_value_change=lambda event, position=index: self.remove_selection(position) if not event.value else None,
-                        ).props("dense square").mark(f"{prefix}{index}")
-            ui.button(t("assistant.panel.clear_selection"), icon="backspace", on_click=self.clear_selection).props(
-                "flat dense no-caps size=sm").mark(f"{prefix}clear")
+                ui.chip(
+                    label,
+                    icon=icon,
+                    removable=True,
+                    color="blue-grey-9",
+                    text_color="white",
+                    on_value_change=lambda event, position=index: self.remove_selection(
+                        position
+                    )
+                    if not event.value
+                    else None,
+                ).props("dense square").mark(f"{prefix}{index}")
+            ui.button(
+                t("assistant.panel.clear_selection"),
+                icon="backspace",
+                on_click=self.clear_selection,
+            ).props("flat dense no-caps size=sm").mark(f"{prefix}clear")
 
     @ui.refreshable_method
     def render(self) -> None:
@@ -763,10 +1117,16 @@ class AssistantPanel:
         self._lock_hints = []
         self._export_labels = []
         self._locked = None
-        with ui.card().classes("w-full gap-3 sam-ai-card").mark("assistant-panel") as card:
+        with (
+            ui.card()
+            .classes("w-full gap-3 sam-ai-card")
+            .mark("assistant-panel") as card
+        ):
             self._card = card
             if self.busy and self.awaiting is not None:
-                ui.timer(TURN_POLL_S, self.poll_turn)  # picks up a turn this panel did not start (rebuilt meanwhile)
+                ui.timer(
+                    TURN_POLL_S, self.poll_turn
+                )  # picks up a turn this panel did not start (rebuilt meanwhile)
             self._header()
             with ui.row().classes("w-full gap-5 no-wrap items-start"):
                 with ui.column().classes("gap-3").style("flex:1 1 0;min-width:0"):
@@ -783,7 +1143,12 @@ class AssistantPanel:
     def _update_box(self) -> None:
         """State of the automatic DXF / IFC update after accept / undo: progress (updated in place by the page poll),
         the done line, a note when the exported plan itself is stale, and the error with a retry button."""
-        export = ui.label(self.export_text()).classes("text-sm").style("color:var(--sam-accent)").mark("assistant-export-status")
+        export = (
+            ui.label(self.export_text())
+            .classes("text-sm")
+            .style("color:var(--sam-accent)")
+            .mark("assistant-export-status")
+        )
         export.set_visibility(bool(export.text))
         self._export_labels.append(export)
         outcome = self._outcome()
@@ -791,14 +1156,32 @@ class AssistantPanel:
         if job is not None or queue:
             return
         if outcome.get("state") == "done" and outcome.get("plan_stale"):
-            ui.label(t("assistant.panel.update_plan_stale")).classes("sam-muted text-xs").mark("assistant-export-plan-stale")
+            ui.label(t("assistant.panel.update_plan_stale")).classes(
+                "sam-muted text-xs"
+            ).mark("assistant-export-plan-stale")
         if outcome.get("state") == "failed":
-            with ui.column().classes("gap-1 w-full sam-dxf-banner is-error").mark("assistant-export-error"):
-                ui.label(str(outcome.get("error") or t("assistant.panel.update_failed_generic"))).classes("text-sm").style(
-                    "white-space:pre-wrap")
+            with (
+                ui.column()
+                .classes("gap-1 w-full sam-dxf-banner is-error")
+                .mark("assistant-export-error")
+            ):
+                ui.label(
+                    str(
+                        outcome.get("error")
+                        or t("assistant.panel.update_failed_generic")
+                    )
+                ).classes("text-sm").style("white-space:pre-wrap")
                 ui.label(t("assistant.panel.update_kept")).classes("text-xs")
-                retry = ui.button(t("assistant.panel.update_retry"), icon="refresh", on_click=self.retry_exports).props(
-                    "unelevated dense no-caps color=primary").classes("self-start").mark("assistant-export-retry")
+                retry = (
+                    ui.button(
+                        t("assistant.panel.update_retry"),
+                        icon="refresh",
+                        on_click=self.retry_exports,
+                    )
+                    .props("unelevated dense no-caps color=primary")
+                    .classes("self-start")
+                    .mark("assistant-export-retry")
+                )
                 self._lock_buttons.append(retry)
 
     def _jobs_running_safe(self) -> bool:
@@ -813,14 +1196,28 @@ class AssistantPanel:
             ui.label(t("assistant.panel.title")).classes("sam-section-title")
             model_line = self._model_line()
             if model_line:
-                ui.label(model_line).classes("sam-muted text-sm").mark("assistant-model")
+                ui.label(model_line).classes("sam-muted text-sm").mark(
+                    "assistant-model"
+                )
             ui.element("div").style("flex:1")
-            ui.button(t("assistant.panel.clear_chat"), icon="delete_sweep", on_click=self.clear_chat).props(
-                "flat dense no-caps").mark("assistant-clear-chat")
+            ui.button(
+                t("assistant.panel.choose_model"),
+                icon="tune",
+                on_click=self._open_model_picker,
+            ).props("flat dense no-caps").mark("assistant-choose-model")
+            ui.button(
+                t("assistant.panel.clear_chat"),
+                icon="delete_sweep",
+                on_click=self.clear_chat,
+            ).props("flat dense no-caps").mark("assistant-clear-chat")
         if self.outdoor:
-            ui.label(t("assistant.panel.outdoor_scope")).classes("sam-muted text-xs").mark("assistant-outdoor-scope")
+            ui.label(t("assistant.panel.outdoor_scope")).classes(
+                "sam-muted text-xs"
+            ).mark("assistant-outdoor-scope")
         if self.full_control():
-            ui.label(t("assistant.panel.full_mode")).classes("sam-muted text-xs").mark("assistant-full-mode")
+            ui.label(t("assistant.panel.full_mode")).classes("sam-muted text-xs").mark(
+                "assistant-full-mode"
+            )
 
     def full_control(self) -> bool:
         """True when the next question runs with full control (changes applied directly after a passed QA)."""
@@ -829,22 +1226,54 @@ class AssistantPanel:
         except Exception:  # noqa: BLE001 - unreadable settings = proposal mode
             return False
 
-    @staticmethod
-    def _model_line() -> str:
-        try:
-            from samcloud.assistant.settings import load_settings
+    def _model_line(self) -> str:
+        from samcloud.assistant.settings import load_settings, normalize_effort
 
+        try:
+            from samcloud.dxf.ai_review import resolve_settings
+
+            settings = resolve_settings(project_dir=self.service.project)
+        except Exception:  # noqa: BLE001 - unreadable project: fall back to the global settings
+            settings = None
+        if settings is None:
             settings = load_settings()
-        except Exception:  # noqa: BLE001
-            return ""
-        provider = translate_or(f"assistant.settings.provider.{settings.provider}", settings.provider)
-        return t("assistant.panel.model_line", provider=provider, model=settings.model) if settings.model else provider
+        provider = translate_or(
+            f"assistant.settings.provider.{settings.provider}", settings.provider
+        )
+        line = (
+            t("assistant.panel.model_line", provider=provider, model=settings.model)
+            if settings.model
+            else provider
+        )
+        effort = normalize_effort(getattr(settings, "effort", ""))
+        if effort:
+            label = translate_or(f"assistant.settings.effort_values.{effort}", effort)
+            line = f"{line} · {t('assistant.panel.model_line_effort', effort=label)}"
+        return line
+
+    def _open_model_picker(self) -> None:
+        """Open the per-project AI model dialog (provider / model / effort / photos / apply mode)."""
+        try:
+            from samcloud.app.components.model_picker import open_model_picker
+
+            open_model_picker(self.service.project, on_saved=self._model_changed)
+        except Exception as error:  # noqa: BLE001 - never break the chat card
+            LOGGER.warning(
+                "assistant panel: model picker failed (%s)", type(error).__name__
+            )
+            ui.notify(t("assistant.panel.model_picker_failed"), type="negative")
+
+    def _model_changed(self) -> None:
+        """The project's AI model changed: show the new provider / model / effort in the header."""
+        self.render.refresh()
 
     def _chat_box(self) -> None:
         try:
             messages = self.service.chat()[-CHAT_LIMIT:]
         except Exception as error:  # noqa: BLE001
-            LOGGER.warning("assistant panel: chat unreadable (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: chat unreadable (%s)", type(error).__name__
+            )
             messages = []
         pending = self.service.pending() is not None
         with ui.element("div").classes("sam-ai-chat w-full").mark("assistant-chat"):
@@ -852,15 +1281,27 @@ class AssistantPanel:
                 ui.label(t("assistant.panel.chat_empty")).classes("sam-muted text-sm")
             for position, message in enumerate(messages):
                 user = message.get("role") == "user"
-                with ui.element("div").classes(f"sam-ai-msg {'is-user' if user else 'is-assistant'}"):
+                with ui.element("div").classes(
+                    f"sam-ai-msg {'is-user' if user else 'is-assistant'}"
+                ):
                     with ui.row().classes("items-center gap-2 no-wrap"):
-                        ui.label(t("assistant.panel.you") if user else t("assistant.panel.assistant")).classes("sam-ai-who")
-                        if pending and not user and position == len(messages) - 1:  # the reply that made the proposal
-                            ui.label(t("assistant.panel.pending_badge")).classes("sam-ai-badge is-modified").mark("assistant-pending-chat")
+                        ui.label(
+                            t("assistant.panel.you")
+                            if user
+                            else t("assistant.panel.assistant")
+                        ).classes("sam-ai-who")
+                        if (
+                            pending and not user and position == len(messages) - 1
+                        ):  # the reply that made the proposal
+                            ui.label(t("assistant.panel.pending_badge")).classes(
+                                "sam-ai-badge is-modified"
+                            ).mark("assistant-pending-chat")
                     ui.label(str(message.get("text") or ""))
                     meta = message.get("meta") or {}
                     if user and meta.get("selection"):
-                        ui.label(", ".join(str(item) for item in meta["selection"])).classes("sam-ai-detail")
+                        ui.label(
+                            ", ".join(str(item) for item in meta["selection"])
+                        ).classes("sam-ai-detail")
 
     def _last_chat_text(self) -> str | None:
         """Text of the last chat message (the reply is not repeated in the answer box when the chat shows it)."""
@@ -872,10 +1313,15 @@ class AssistantPanel:
 
     def _legend(self) -> None:
         with ui.row().classes("items-center gap-3"):
-            for key, color in (("legend_added", CHANGE_COLORS["added"]), ("legend_removed", CHANGE_COLORS["removed"]),
-                               ("legend_moved", CHANGE_COLORS["moved"])):
+            for key, color in (
+                ("legend_added", CHANGE_COLORS["added"]),
+                ("legend_removed", CHANGE_COLORS["removed"]),
+                ("legend_moved", CHANGE_COLORS["moved"]),
+            ):
                 with ui.row().classes("items-center gap-1 no-wrap"):
-                    ui.element("span").classes("sam-ai-dot").style(f"background:{color}")
+                    ui.element("span").classes("sam-ai-dot").style(
+                        f"background:{color}"
+                    )
                     ui.label(t(f"assistant.panel.{key}")).classes("sam-muted text-xs")
 
     def _answer_box(self) -> None:
@@ -895,89 +1341,252 @@ class AssistantPanel:
         shown = result if result is not None else pending
         with ui.column().classes("sam-ai-box w-full gap-2").mark("assistant-answer"):
             if pending is not None and shown is pending:
-                ui.label(t("assistant.panel.pending_badge")).classes("sam-ai-badge is-modified self-start").mark("assistant-pending")
-            if shown.reply and not shown.error and shown.reply != self._last_chat_text():
-                ui.label(str(shown.reply)).classes("text-sm").style("white-space:pre-wrap").mark("assistant-reply")
+                ui.label(t("assistant.panel.pending_badge")).classes(
+                    "sam-ai-badge is-modified self-start"
+                ).mark("assistant-pending")
+            if (
+                shown.reply
+                and not shown.error
+                and shown.reply != self._last_chat_text()
+            ):
+                ui.label(str(shown.reply)).classes("text-sm").style(
+                    "white-space:pre-wrap"
+                ).mark("assistant-reply")
             notes = [str(note) for note in (getattr(shown, "notes", None) or [])]
             if getattr(shown, "retried_fresh", False):
                 # the question was asked again in a fresh chat context (the agent puts that note first)
                 fresh = notes.pop(0) if notes else t("assistant.agent.retried_fresh")
-                ui.label(fresh).classes("text-xs sam-dxf-banner is-info").mark("assistant-retried-fresh")
+                ui.label(fresh).classes("text-xs sam-dxf-banner is-info").mark(
+                    "assistant-retried-fresh"
+                )
             if shown.error:
-                with ui.column().classes("gap-0 w-full sam-dxf-banner is-error").mark("assistant-error"):
-                    ui.label(error_title(shown.error_kind)).classes("text-sm").style("font-weight:600")
-                    ui.label(str(shown.error)).classes("text-sm").style("white-space:pre-wrap")
+                with (
+                    ui.column()
+                    .classes("gap-0 w-full sam-dxf-banner is-error")
+                    .mark("assistant-error")
+                ):
+                    ui.label(error_title(shown.error_kind)).classes("text-sm").style(
+                        "font-weight:600"
+                    )
+                    ui.label(str(shown.error)).classes("text-sm").style(
+                        "white-space:pre-wrap"
+                    )
+            auto = getattr(shown, "auto", None)
+            if isinstance(auto, dict) and auto.get("text"):
+                # apply mode "Auto": what was decided and why, with the measured numbers
+                level = "is-info" if auto.get("applied") else "is-warning"
+                ui.label(str(auto["text"])).classes(
+                    f"text-sm sam-dxf-banner {level} w-full"
+                ).style("white-space:pre-wrap").mark("assistant-auto")
             if shown.summary and pending is not None and shown is pending:
                 with ui.row().classes("items-center gap-3 w-full"):
                     ui.label(t("assistant.panel.proposal")).classes("sam-ai-section")
-                    ui.label(t("assistant.panel.changes_count", count=len(shown.summary))).classes("text-sm")
+                    ui.label(
+                        t("assistant.panel.changes_count", count=len(shown.summary))
+                    ).classes("text-sm")
                     ui.element("div").style("flex:1")
                     self._legend()
                 with ui.column().classes("gap-0 w-full").mark("assistant-summary"):
                     for entry in shown.summary:
                         change = str(entry.get("change") or "modified")
                         with ui.element("div").classes("sam-ai-change"):
-                            ui.label(translate_or(f"assistant.panel.change.{change}", change)).classes(f"sam-ai-badge is-{change}")
+                            ui.label(
+                                translate_or(f"assistant.panel.change.{change}", change)
+                            ).classes(f"sam-ai-badge is-{change}")
                             ui.label(change_title(entry)).style("flex:none")
                             details = change_details(entry)
                             if details:
                                 ui.label(" · ".join(details)).classes("sam-ai-detail")
             if getattr(shown, "applied", False) and shown.summary and pending is None:
                 self._applied_box(shown)
-            elif pending is None and getattr(shown, "proposal", None) is None and not shown.error:
+            elif (
+                pending is None
+                and getattr(shown, "proposal", None) is None
+                and not shown.error
+            ):
                 # a finished turn without a proposal: say plainly that nothing changed (even if the reply claims it)
-                with ui.column().classes("gap-0 w-full sam-dxf-banner is-info").mark("assistant-no-proposal"):
+                with (
+                    ui.column()
+                    .classes("gap-0 w-full sam-dxf-banner is-info")
+                    .mark("assistant-no-proposal")
+                ):
                     ui.label(t("assistant.panel.no_proposal")).classes("text-sm")
                     if claims_change(shown.reply):
-                        ui.label(t("assistant.panel.no_proposal_claim")).classes("text-sm").style("font-weight:600").mark(
-                            "assistant-no-proposal-claim")
+                        ui.label(t("assistant.panel.no_proposal_claim")).classes(
+                            "text-sm"
+                        ).style("font-weight:600").mark("assistant-no-proposal-claim")
             for note in notes:
                 ui.label(note).classes("sam-muted text-xs")
             usage = usage_text(shown)
             if usage:
                 ui.label(usage).classes("sam-muted text-xs").mark("assistant-usage")
             if shown.asks_manual and not self.manual_dismissed and not shown.error:
-                with ui.row().classes("items-center gap-2 w-full").mark("assistant-manual"):
+                with (
+                    ui.row()
+                    .classes("items-center gap-2 w-full")
+                    .mark("assistant-manual")
+                ):
                     ui.label(t("assistant.panel.manual_question")).classes("text-sm")
-                    ui.button(t("assistant.panel.manual_yes"), icon="add_location_alt", on_click=self.manual_yes).props(
-                        "unelevated dense no-caps color=primary").mark("assistant-manual-yes")
-                    ui.button(t("assistant.panel.manual_no"), on_click=self.manual_no).props("flat dense no-caps").mark("assistant-manual-no")
+                    ui.button(
+                        t("assistant.panel.manual_yes"),
+                        icon="add_location_alt",
+                        on_click=self.manual_yes,
+                    ).props("unelevated dense no-caps color=primary").mark(
+                        "assistant-manual-yes"
+                    )
+                    ui.button(
+                        t("assistant.panel.manual_no"), on_click=self.manual_no
+                    ).props("flat dense no-caps").mark("assistant-manual-no")
             if pending is not None:
                 with ui.row().classes("items-center gap-2 w-full"):
-                    accept = ui.button(t("assistant.panel.accept"), icon="check", on_click=self.accept_clicked).props(
-                        "unelevated no-caps color=positive").mark("assistant-accept")
-                    ui.button(t("assistant.panel.discard"), icon="close", on_click=self.discard_clicked).props(
-                        "flat no-caps color=negative").mark("assistant-discard")
+                    accept = (
+                        ui.button(
+                            t("assistant.panel.accept"),
+                            icon="check",
+                            on_click=self.accept_clicked,
+                        )
+                        .props("unelevated no-caps color=positive")
+                        .mark("assistant-accept")
+                    )
+                    ui.button(
+                        t("assistant.panel.discard"),
+                        icon="close",
+                        on_click=self.discard_clicked,
+                    ).props("flat no-caps color=negative").mark("assistant-discard")
                     self._lock_buttons.append(accept)
-                    hint = ui.label(t("assistant.panel.locked_hint")).classes("sam-muted text-xs").mark("assistant-locked")
+                    hint = (
+                        ui.label(t("assistant.panel.locked_hint"))
+                        .classes("sam-muted text-xs")
+                        .mark("assistant-locked")
+                    )
                     hint.set_visibility(False)
                     self._lock_hints.append(hint)
 
     def _applied_box(self, shown: Any) -> None:
         """Full control: the change was applied right away -- one "Applied -- Undo" line with the changed elements."""
         edit_id = str(getattr(shown, "edit_id", "") or "")
-        with ui.column().classes("gap-1 w-full sam-dxf-banner is-info").mark("assistant-applied"):
+        with (
+            ui.column()
+            .classes("gap-1 w-full sam-dxf-banner is-info")
+            .mark("assistant-applied")
+        ):
             with ui.row().classes("items-center gap-2 w-full no-wrap"):
-                ui.label(t("assistant.panel.applied_title")).classes("sam-ai-badge is-active")
-                ui.label(t("assistant.panel.applied_line", count=len(shown.summary), id=edit_id)).classes("text-sm")
+                ui.label(t("assistant.panel.applied_title")).classes(
+                    "sam-ai-badge is-active"
+                )
+                ui.label(
+                    t(
+                        "assistant.panel.applied_line",
+                        count=len(shown.summary),
+                        id=edit_id,
+                    )
+                ).classes("text-sm")
                 ui.element("div").style("flex:1")
                 if edit_id and self._edit_active(edit_id):
-                    button = ui.button(t("assistant.panel.applied_undo"), icon="undo",
-                                       on_click=lambda _event=None: self.undo_applied(edit_id)).props(
-                        "flat dense no-caps color=warning").mark("assistant-applied-undo")
+                    button = (
+                        ui.button(
+                            t("assistant.panel.applied_undo"),
+                            icon="undo",
+                            on_click=lambda _event=None: self.undo_applied(edit_id),
+                        )
+                        .props("flat dense no-caps color=warning")
+                        .mark("assistant-applied-undo")
+                    )
                     self._lock_buttons.append(button)
             with ui.column().classes("gap-0 w-full").mark("assistant-applied-summary"):
                 for entry in shown.summary[:12]:
                     change = str(entry.get("change") or "modified")
                     with ui.element("div").classes("sam-ai-change"):
-                        ui.label(translate_or(f"assistant.panel.change.{change}", change)).classes(f"sam-ai-badge is-{change}")
+                        ui.label(
+                            translate_or(f"assistant.panel.change.{change}", change)
+                        ).classes(f"sam-ai-badge is-{change}")
                         ui.label(change_title(entry)).style("flex:none")
                 if len(shown.summary) > 12:
-                    ui.label(t("assistant.panel.summary_more", count=len(shown.summary) - 12)).classes("sam-muted text-xs")
+                    ui.label(
+                        t("assistant.panel.summary_more", count=len(shown.summary) - 12)
+                    ).classes("sam-muted text-xs")
+            record = self._edit_record(edit_id) if edit_id else None
+            if record is not None:
+                self._feedback_row(record, prefix="assistant-applied")
+
+    def _edit_record(self, edit_id: str) -> dict[str, Any] | None:
+        try:
+            return next(
+                (edit for edit in self.service.edits() if str(edit.get("id")) == edit_id),
+                None,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _feedback_value(record: dict[str, Any]) -> str:
+        feedback = record.get("feedback")
+        return str(feedback.get("value") or "") if isinstance(feedback, dict) else ""
+
+    def _feedback_row(self, record: dict[str, Any], *, prefix: str) -> None:
+        """ "Better / not better" of an applied chat change: the buttons while the change is active and has no verdict
+        yet, else the verdict badge."""
+        edit_id = str(record.get("id") or "")
+        value = self._feedback_value(record)
+        if value:
+            ui.label(t(f"assistant.feedback.badge_{value}")).classes(
+                "sam-ai-badge " + ("is-active" if value == "better" else "is-undone")
+            ).mark(f"{prefix}-verdict-{value}")
+            return
+        if record.get("status") != "active" or record.get("source"):
+            return  # only the user's own chat changes (the automatic review / tournament have their own guards)
+        with ui.row().classes("items-center gap-2 w-full").mark(f"{prefix}-feedback"):
+            ui.label(t("assistant.feedback.question")).classes("sam-muted text-xs")
+            better = (
+                ui.button(
+                    t("assistant.feedback.better"),
+                    icon="thumb_up",
+                    on_click=lambda _event=None: self.feedback_clicked(edit_id, True),
+                )
+                .props("flat dense no-caps size=sm color=positive")
+                .mark(f"{prefix}-feedback-better")
+            )
+            worse = (
+                ui.button(
+                    t("assistant.feedback.not_better"),
+                    icon="thumb_down",
+                    on_click=lambda _event=None: self.feedback_clicked(edit_id, False),
+                )
+                .props("flat dense no-caps size=sm color=negative")
+                .mark(f"{prefix}-feedback-not-better")
+            )
+            self._lock_buttons.extend([better, worse])
+
+    def feedback_clicked(self, edit_id: str, better: bool) -> None:
+        """ "Better": the change stays and the AI learns it helped; "not better": the change is undone (exports run
+        again) and the AI learns not to repeat it."""
+        from samcloud.assistant.history import HistoryError
+
+        if self.is_locked():
+            ui.notify(t("assistant.panel.locked_hint"), type="warning")
+            return
+        try:
+            outcome = self.service.feedback(edit_id, better)
+        except HistoryError as error:
+            ui.notify(_history_message(error), type="warning")
+            self.refresh_all()
+            return
+        if outcome.get("undone"):
+            self.result = None
+            self.accept_notes = []
+            self._after_plan_change()
+            ui.notify(t("assistant.feedback.saved_not_better", id=edit_id), type="positive")
+            self.request_exports()
+        else:
+            ui.notify(t("assistant.feedback.saved_better", id=edit_id), type="positive")
+        self.refresh_all()
 
     def _edit_active(self, edit_id: str) -> bool:
         try:
-            return any(str(edit.get("id")) == edit_id and edit.get("status") == "active" for edit in self.service.edits())
+            return any(
+                str(edit.get("id")) == edit_id and edit.get("status") == "active"
+                for edit in self.service.edits()
+            )
         except Exception:  # noqa: BLE001
             return False
 
@@ -985,21 +1594,42 @@ class AssistantPanel:
         """Undo of a directly applied change (same confirmation rules as the change list)."""
         record = None
         try:
-            record = next((edit for edit in self.service.edits() if str(edit.get("id")) == edit_id), None)
+            record = next(
+                (
+                    edit
+                    for edit in self.service.edits()
+                    if str(edit.get("id")) == edit_id
+                ),
+                None,
+            )
         except Exception:  # noqa: BLE001
             record = None
         self.undo_clicked(record or {"id": edit_id, "summary": []})
 
     def _input_row(self) -> None:
         with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            area = ui.textarea(
-                t("assistant.panel.input_label"), placeholder=t("assistant.panel.input_placeholder"),
-                value=self.draft, on_change=lambda event: self._set_draft(event.value),
-            ).props("outlined dense autogrow rows=2").classes("flex-1").mark("assistant-input")
+            area = (
+                ui.textarea(
+                    t("assistant.panel.input_label"),
+                    placeholder=t("assistant.panel.input_placeholder"),
+                    value=self.draft,
+                    on_change=lambda event: self._set_draft(event.value),
+                )
+                .props("outlined dense autogrow rows=2")
+                .classes("flex-1")
+                .mark("assistant-input")
+            )
             area.set_enabled(not self.busy)
             area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
-            button = ui.button(t("assistant.panel.send"), icon="send", on_click=lambda _event=None: self.send_clicked()).props(
-                "unelevated no-caps color=primary").mark("assistant-send")
+            button = (
+                ui.button(
+                    t("assistant.panel.send"),
+                    icon="send",
+                    on_click=lambda _event=None: self.send_clicked(),
+                )
+                .props("unelevated no-caps color=primary")
+                .mark("assistant-send")
+            )
             button.set_enabled(not self.busy)
         ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
 
@@ -1009,36 +1639,95 @@ class AssistantPanel:
     def _history_box(self) -> None:
         ui.label(t("assistant.panel.history_title")).classes("sam-ai-section")
         for message in self._pipeline_errors():
-            ui.label(message).classes("sam-dxf-banner is-warning w-full text-xs").mark("assistant-pipeline-error")
+            ui.label(message).classes("sam-dxf-banner is-warning w-full text-xs").mark(
+                "assistant-pipeline-error"
+            )
         try:
             edits = list(reversed(self.service.edits()))
         except Exception as error:  # noqa: BLE001
-            LOGGER.warning("assistant panel: edits unreadable (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: edits unreadable (%s)", type(error).__name__
+            )
             edits = []
-        with ui.column().classes("gap-0 w-full sam-ai-history").mark("assistant-history"):
+        with (
+            ui.column().classes("gap-0 w-full sam-ai-history").mark("assistant-history")
+        ):
             if not edits:
-                ui.label(t("assistant.panel.history_empty")).classes("sam-muted text-sm")
+                ui.label(t("assistant.panel.history_empty")).classes(
+                    "sam-muted text-sm"
+                )
             for edit in edits:
                 self._edit_row(edit)
+        self._wishes_box()
+
+    def _wishes_box(self) -> None:
+        """ "Was du verbessert haben wolltest": the lessons from the wishes the user accepted in this chat (all projects
+        of this kind), with date, rule, example and how often each helped since; switch off / remove per lesson."""
+        try:
+            from samcloud.app.components.assistant_knowledge import (
+                render_wishes,
+                wishes_count,
+            )
+
+            kind = "outdoor" if self.outdoor else "indoor"
+            count = wishes_count(kind)
+            with (
+                ui.expansion(
+                    t("ai_review.knowledge.wishes_count", count=count),
+                    icon="rule",
+                    value=False,
+                )
+                .classes("w-full text-sm")
+                .mark("assistant-wishes")
+            ):
+                render_wishes(kind, prefix="assistant-panel-wish")
+        except Exception as error:  # noqa: BLE001 - the list is optional, the chat must render
+            LOGGER.info(
+                "assistant panel: wishes list unavailable (%s)", type(error).__name__
+            )
 
     def _edit_row(self, edit: dict[str, Any]) -> None:
         edit_id = str(edit.get("id") or "")
         status = str(edit.get("status") or "active")
         summary = list(edit.get("summary") or [])
-        with ui.column().classes("gap-1 w-full sam-ai-edit").mark(f"assistant-edit-{edit_id}"):
+        with (
+            ui.column()
+            .classes("gap-1 w-full sam-ai-edit")
+            .mark(f"assistant-edit-{edit_id}")
+        ):
             with ui.row().classes("items-center gap-2 w-full no-wrap"):
-                ui.label(translate_or(f"assistant.panel.status.{status}", status)).classes(f"sam-ai-badge is-{status}")
+                ui.label(
+                    translate_or(f"assistant.panel.status.{status}", status)
+                ).classes(f"sam-ai-badge is-{status}")
                 ui.label(edit_id).classes("text-sm").style("font-weight:600")
-                ui.label(t("assistant.panel.changes_count", count=len(summary))).classes("sam-muted text-xs")
+                ui.label(
+                    t("assistant.panel.changes_count", count=len(summary))
+                ).classes("sam-muted text-xs")
                 ui.element("div").style("flex:1")
                 if status in ("active", "stale"):
-                    label = t("assistant.panel.undo") if status == "active" else t("assistant.panel.remove_stale")
-                    button = ui.button(label, icon="undo" if status == "active" else "delete_outline",
-                                       on_click=lambda _event=None, record=edit: self.undo_clicked(record)).props(
-                        "flat dense no-caps size=sm").mark(f"assistant-undo-{edit_id}")
+                    label = (
+                        t("assistant.panel.undo")
+                        if status == "active"
+                        else t("assistant.panel.remove_stale")
+                    )
+                    button = (
+                        ui.button(
+                            label,
+                            icon="undo" if status == "active" else "delete_outline",
+                            on_click=lambda _event=None, record=edit: self.undo_clicked(
+                                record
+                            ),
+                        )
+                        .props("flat dense no-caps size=sm")
+                        .mark(f"assistant-undo-{edit_id}")
+                    )
                     self._lock_buttons.append(button)
             # the stored changes carry the before / after snapshots (labels, values); the summary only ids and kinds
-            changes = [change for change in edit.get("changes") or [] if isinstance(change, dict)] or summary
+            changes = [
+                change
+                for change in edit.get("changes") or []
+                if isinstance(change, dict)
+            ] or summary
             items = ", ".join(_history_item(change) for change in changes[:4])
             if len(changes) > 4:
                 items += " " + t("assistant.panel.summary_more", count=len(changes) - 4)
@@ -1046,34 +1735,59 @@ class AssistantPanel:
                 ui.label(items).classes("sam-ai-detail")
             if edit.get("prompt"):
                 prompt = str(edit["prompt"])
-                ui.label(f"„{prompt[:140]}{'…' if len(prompt) > 140 else ''}“").classes("sam-muted text-xs").style("font-style:italic")
+                ui.label(f"„{prompt[:140]}{'…' if len(prompt) > 140 else ''}“").classes(
+                    "sam-muted text-xs"
+                ).style("font-style:italic")
+            auto = edit.get("auto")
+            if isinstance(auto, dict) and auto.get("text"):
+                ui.label(str(auto["text"])).classes("sam-muted text-xs").mark(
+                    f"assistant-edit-auto-{edit_id}"
+                )
+            self._feedback_row(edit, prefix=f"assistant-edit-{edit_id}")
             if status == "stale":
                 reason = str(edit.get("stale_reason") or "")
-                ui.label(t("assistant.panel.stale_reason", reason=reason)).classes("text-xs").style("color:#ffb74d").mark(f"assistant-stale-{edit_id}")
+                ui.label(t("assistant.panel.stale_reason", reason=reason)).classes(
+                    "text-xs"
+                ).style("color:#ffb74d").mark(f"assistant-stale-{edit_id}")
 
     def _pipeline_errors(self) -> list[str]:
         """Steps of the last pipeline / export runs whose edits could not be re-applied (pipeline_report.json)."""
         try:
             from samcloud.assistant.paths import assistant_dir
 
-            path = assistant_dir(self.service.project, self.level_id) / "pipeline_report.json"
+            path = (
+                assistant_dir(self.service.project, self.level_id)
+                / "pipeline_report.json"
+            )
             if not path.is_file():
                 return []
             report = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
         messages = []
-        for step, info in (report.items() if isinstance(report, dict) else []):
+        for step, info in report.items() if isinstance(report, dict) else []:
             if isinstance(info, dict) and info.get("error"):
-                messages.append(t("assistant.panel.pipeline_error", step=str(step), error=str(info["error"])[:200]))
+                messages.append(
+                    t(
+                        "assistant.panel.pipeline_error",
+                        step=str(step),
+                        error=str(info["error"])[:200],
+                    )
+                )
         return messages
 
     # ------------------------------------------------------------------------------------------ actions
     async def send_clicked(self) -> None:
         await self.send(self.draft.strip(), list(self.selection), clear_draft="main")
 
-    async def send(self, prompt: str, selection: list[dict[str, Any]], *, allow_manual: bool = False,
-                   clear_draft: str | None = None) -> None:
+    async def send(
+        self,
+        prompt: str,
+        selection: list[dict[str, Any]],
+        *,
+        allow_manual: bool = False,
+        clear_draft: str | None = None,
+    ) -> None:
         """Ask the assistant (blocking call in a worker thread); shows the answer and the preview afterwards."""
         if self.busy:
             return
@@ -1091,14 +1805,18 @@ class AssistantPanel:
         self.last_selection = [dict(item) for item in selection]
         self.manual_dismissed = False
         self.accept_notes = []
-        for panel in live_panels(self.key):  # other tabs of the same level show the spinner too
+        for panel in live_panels(
+            self.key
+        ):  # other tabs of the same level show the spinner too
             if panel is not self and not panel.busy:
                 panel.busy, panel.awaiting = True, turn.seq
                 panel.refresh_all()
         self.refresh_all()
         # an app-level task: it finishes (and its result is delivered) even when this card or its connection is gone
-        turn.task = background_tasks.create(_run_turn(self.service, turn, prompt, self.last_selection, allow_manual),
-                                            name="assistant-turn")
+        turn.task = background_tasks.create(
+            _run_turn(self.service, turn, prompt, self.last_selection, allow_manual),
+            name="assistant-turn",
+        )
         try:
             await asyncio.shield(turn.task)
         except asyncio.CancelledError:
@@ -1117,7 +1835,9 @@ class AssistantPanel:
         if turn.done:
             _deliver_turn(self.key, turn)
 
-    def show_turn(self, result: Any, *, primary: bool = True, clear_draft: str | None = None) -> None:
+    def show_turn(
+        self, result: Any, *, primary: bool = True, clear_draft: str | None = None
+    ) -> None:
         """Show a finished turn (answer, proposal preview); a directly applied change refreshes the viewers and, on the
         ``primary`` panel, starts the automatic DXF / IFC update."""
         self.busy = False
@@ -1129,16 +1849,26 @@ class AssistantPanel:
             if result is not None and getattr(result, "applied", False):
                 # full control: applied after the passed QA -- refresh like after an accept and start the automatic exports
                 self._after_plan_change()
-                key = "assistant.panel.applied_notify" if self.ifc_export else "assistant.panel.applied_notify_dxf"
+                key = (
+                    "assistant.panel.applied_notify"
+                    if self.ifc_export
+                    else "assistant.panel.applied_notify_dxf"
+                )
                 try:
-                    ui.notify(t(key, id=str(getattr(result, "edit_id", "") or "")), type="positive")
+                    ui.notify(
+                        t(key, id=str(getattr(result, "edit_id", "") or "")),
+                        type="positive",
+                    )
                 except RuntimeError:  # no page left to notify
                     pass
                 if primary:
                     try:
                         self.request_exports()
                     except Exception as error:  # noqa: BLE001 - the change is applied; "Export again" stays possible
-                        LOGGER.warning("assistant panel: automatic update not started (%s)", type(error).__name__)
+                        LOGGER.warning(
+                            "assistant panel: automatic update not started (%s)",
+                            type(error).__name__,
+                        )
             self.sync_preview()
             self.refresh_all()
 
@@ -1180,21 +1910,40 @@ class AssistantPanel:
         self.accept(confirmed=False)
 
     def confirm_dialog(self, pending: Any) -> None:
-        removed = [change_title(entry) for entry in pending.summary if entry.get("change") == "removed"]
-        with ui.dialog() as dialog, ui.card().classes("gap-3").style("min-width:380px").mark("assistant-confirm-dialog"):
+        removed = [
+            change_title(entry)
+            for entry in pending.summary
+            if entry.get("change") == "removed"
+        ]
+        with (
+            ui.dialog() as dialog,
+            ui.card()
+            .classes("gap-3")
+            .style("min-width:380px")
+            .mark("assistant-confirm-dialog"),
+        ):
             ui.label(t("assistant.panel.confirm_title")).classes("sam-section-title")
-            ui.label(t("assistant.panel.confirm_body", count=len(pending.summary))).classes("text-sm")
+            ui.label(
+                t("assistant.panel.confirm_body", count=len(pending.summary))
+            ).classes("text-sm")
             if removed:
-                ui.label(t("assistant.panel.confirm_deletions", items=", ".join(removed))).classes("text-sm").style("color:#ef6b73")
+                ui.label(
+                    t("assistant.panel.confirm_deletions", items=", ".join(removed))
+                ).classes("text-sm").style("color:#ef6b73")
 
             def confirm() -> None:
                 dialog.close()
                 self.accept(confirmed=True)
 
             with ui.row().classes("justify-end w-full gap-2"):
-                ui.button(t("assistant.panel.confirm_cancel"), on_click=dialog.close).props("flat no-caps").mark("assistant-confirm-cancel")
-                ui.button(t("assistant.panel.confirm_ok"), icon="check", on_click=confirm).props(
-                    "unelevated no-caps color=positive").mark("assistant-confirm-ok")
+                ui.button(
+                    t("assistant.panel.confirm_cancel"), on_click=dialog.close
+                ).props("flat no-caps").mark("assistant-confirm-cancel")
+                ui.button(
+                    t("assistant.panel.confirm_ok"), icon="check", on_click=confirm
+                ).props("unelevated no-caps color=positive").mark(
+                    "assistant-confirm-ok"
+                )
         dialog.open()
 
     def accept(self, *, confirmed: bool) -> None:
@@ -1204,7 +1953,10 @@ class AssistantPanel:
             edit_id = self.service.accept(confirmed=confirmed)
         except HistoryError as error:
             message = _history_message(error)
-            if error.key in ("assistant.history.outdated", "assistant.history.ambiguous"):
+            if error.key in (
+                "assistant.history.outdated",
+                "assistant.history.ambiguous",
+            ):
                 self.service.discard()
                 self.result = None
                 message = f"{message} {t('assistant.panel.ask_again')}"
@@ -1217,11 +1969,25 @@ class AssistantPanel:
         notes = [str(note) for note in (getattr(report, "notes", None) or [])]
         rebased = dict(getattr(report, "rebased", None) or {})
         if rebased:
-            notes.insert(0, t("assistant.panel.rebased", mapping=", ".join(f"{old} → {new}" for old, new in rebased.items())))
+            notes.insert(
+                0,
+                t(
+                    "assistant.panel.rebased",
+                    mapping=", ".join(f"{old} → {new}" for old, new in rebased.items()),
+                ),
+            )
         self.accept_notes = notes
         self.result = None
         self._after_plan_change()
-        ui.notify(t("assistant.panel.accepted" if self.ifc_export else "assistant.panel.accepted_dxf", id=edit_id), type="positive")
+        ui.notify(
+            t(
+                "assistant.panel.accepted"
+                if self.ifc_export
+                else "assistant.panel.accepted_dxf",
+                id=edit_id,
+            ),
+            type="positive",
+        )
         self.request_exports()
         self.refresh_all()
 
@@ -1230,20 +1996,37 @@ class AssistantPanel:
             ui.notify(t("assistant.panel.locked_hint"), type="warning")
             return
         summary = list(edit.get("summary") or [])
-        if len(summary) > UNDO_CONFIRM_COUNT or any(entry.get("change") == "removed" for entry in summary):
+        if len(summary) > UNDO_CONFIRM_COUNT or any(
+            entry.get("change") == "removed" for entry in summary
+        ):
             edit_id = str(edit.get("id") or "")
-            with ui.dialog() as dialog, ui.card().classes("gap-3").style("min-width:360px").mark("assistant-undo-dialog"):
-                ui.label(t("assistant.panel.undo_confirm_title", id=edit_id)).classes("sam-section-title")
-                ui.label(t("assistant.panel.undo_confirm_body", count=len(summary))).classes("text-sm")
+            with (
+                ui.dialog() as dialog,
+                ui.card()
+                .classes("gap-3")
+                .style("min-width:360px")
+                .mark("assistant-undo-dialog"),
+            ):
+                ui.label(t("assistant.panel.undo_confirm_title", id=edit_id)).classes(
+                    "sam-section-title"
+                )
+                ui.label(
+                    t("assistant.panel.undo_confirm_body", count=len(summary))
+                ).classes("text-sm")
 
                 def confirm() -> None:
                     dialog.close()
                     self.undo(edit_id)
 
                 with ui.row().classes("justify-end w-full gap-2"):
-                    ui.button(t("assistant.panel.confirm_cancel"), on_click=dialog.close).props("flat no-caps").mark("assistant-undo-cancel")
-                    ui.button(t("assistant.panel.undo"), icon="undo", on_click=confirm).props(
-                        "unelevated no-caps color=warning").mark("assistant-undo-ok")
+                    ui.button(
+                        t("assistant.panel.confirm_cancel"), on_click=dialog.close
+                    ).props("flat no-caps").mark("assistant-undo-cancel")
+                    ui.button(
+                        t("assistant.panel.undo"), icon="undo", on_click=confirm
+                    ).props("unelevated no-caps color=warning").mark(
+                        "assistant-undo-ok"
+                    )
             dialog.open()
             return
         self.undo(str(edit.get("id") or ""))
@@ -1277,7 +2060,9 @@ class AssistantPanel:
         try:
             self.selection = self.service.refresh_selections(self.selection)
         except Exception as error:  # noqa: BLE001
-            LOGGER.warning("assistant panel: selection refresh failed (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant panel: selection refresh failed (%s)", type(error).__name__
+            )
             self.selection = []
         self.sync_views()
         self.chips.refresh()
@@ -1299,7 +2084,9 @@ def assistant_available(project: Any, level_id: str, mode: str | None = None) ->
         return False
 
 
-def assistant_unavailable_reason(project: Any, level_id: str, mode: str | None = None) -> str | None:
+def assistant_unavailable_reason(
+    project: Any, level_id: str, mode: str | None = None
+) -> str | None:
     """i18n key of the one hint line the page shows instead of the panel: the assistant is enabled and configured, but
     the project type / level cannot be edited (no plan yet, outdoor without environment chain, outdoor pending).  None
     while the assistant is off, not configured (the settings page tells that) or available.  Reads only the assistant
@@ -1312,16 +2099,22 @@ def assistant_unavailable_reason(project: Any, level_id: str, mode: str | None =
         from samcloud.assistant.domains.registry import DOMAIN_REASONS
         from samcloud.assistant.service import AssistantService
 
-        available, reason = AssistantService(project, level_id, mode=mode).is_available()
+        available, reason = AssistantService(
+            project, level_id, mode=mode
+        ).is_available()
     except Exception as error:  # noqa: BLE001 - a broken assistant never breaks the page
-        LOGGER.warning("assistant panel: availability unknown (%s)", type(error).__name__)
+        LOGGER.warning(
+            "assistant panel: availability unknown (%s)", type(error).__name__
+        )
         return None
     if available or reason not in DOMAIN_REASONS:
         return None
     return reason
 
 
-def create_panel(project: Any, level_id: str, *, mode: str | None = None, **callbacks: Any) -> AssistantPanel | None:
+def create_panel(
+    project: Any, level_id: str, *, mode: str | None = None, **callbacks: Any
+) -> AssistantPanel | None:
     """The panel for a project level, or None when the assistant is off, not configured or the level cannot be edited.
 
     ``mode`` is the project mode of the page (picks the project's assistant domain).  Reads only the assistant settings
@@ -1343,5 +2136,21 @@ def create_panel(project: Any, level_id: str, *, mode: str | None = None, **call
     return AssistantPanel(service, **callbacks)
 
 
-__all__ = ["AssistantPanel", "live_panels", "running_turn", "assistant_available", "assistant_unavailable_reason", "claims_change", "create_panel", "change_details", "change_title", "model_box", "model_to_plan", "plan_to_model",
-           "element_ref", "rings_of", "shift_ring", "usage_text"]
+__all__ = [
+    "AssistantPanel",
+    "live_panels",
+    "running_turn",
+    "assistant_available",
+    "assistant_unavailable_reason",
+    "claims_change",
+    "create_panel",
+    "change_details",
+    "change_title",
+    "model_box",
+    "model_to_plan",
+    "plan_to_model",
+    "element_ref",
+    "rings_of",
+    "shift_ring",
+    "usage_text",
+]

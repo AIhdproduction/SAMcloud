@@ -141,6 +141,7 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
         _enum("operation", DoorOperation, "Door operation type."),
         _enum("swing_side", Side, "Side of the door hinge."),
         _num("frame_depth", "m", 0.01, 0.5, 0.001, "Frame depth if measured."),
+        _num("lining_thickness", "m", 0.005, 0.2, 0.001, "Frame width per side; the leaf is the opening width minus twice this."),
         _typed("glazed", "boolean", "", "The leaf carries a glass panel."),
     ),
     ElementKind.SPACE: (

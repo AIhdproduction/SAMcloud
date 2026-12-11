@@ -1,0 +1,116 @@
+# 3D line mapping (samcloud/lines3d): photos + fixed COLMAP poses -> 3D line segments in the coordinates of
+# the classified point cloud (<project>/lines3d/lines3d.npz). Pipeline step after classification, on by default
+# since 2026-11-28 (CPU, a few minutes per project; skipped with a warning when no dense workspace is found).
+# Run it by hand with: python -m samcloud.lines3d --project <project folder>
+# Lengths ending in _m are metres; they are converted to cloud units with units_per_metre.
+enabled: true
+
+# auto = from the project (georeferenced / AprilTag / project setting = 1.0, unscaled indoor = storey height);
+# or a number (cloud units per metre)
+units_per_metre: auto
+
+detector:
+  # auto = deeplsd when its code, pytlsd and the weights file are available, else opencv_lsd
+  # opencv_lsd = cv2.createLineSegmentDetector (Apache-2.0, no extra dependency)
+  # deeplsd = DeepLSD (MIT code) with the MegaDepth weights deeplsd_md.tar (MIT); never downloaded
+  # Default opencv_lsd: it gave the more accurate lines in the held-out photo tests (DeepLSD 2.75-3.25 px).
+  name: opencv_lsd
+  min_length_px: 20
+  min_length_rel: 0.0            # optional: at least this share of the image diagonal (0.007 = 25 px at 2900x2100)
+  max_side_px: 0                 # 0 = detect at full resolution; otherwise downscale the long side for detection
+  max_segments_per_image: 4000   # longest segments are kept (bounds the cost per image)
+  device: auto                   # auto | cpu | cuda (only used by deeplsd)
+  opencv_lsd:
+    refine: std                  # std | none | adv
+    scale: 0.8
+  deeplsd:
+    weights: ""                  # path to deeplsd_md.tar (MegaDepth weights only; the wireframe weights are not allowed)
+    sha256: 56e9bae263977caa289ae49802987a67d4f00f376ae7e542176c8ae0a6cc2083  # deeplsd_md.tar; "" = no check
+    python_paths: []             # extra import paths for the deeplsd package and the compiled pytlsd module
+    params: {merge: false, filtering: true, grad_thresh: 3, grad_nfa: true}
+  merge_2d:                      # join collinear 2D fragments of one edge before matching
+    enabled: true
+    max_angle_deg: 1.5
+    max_perp_px: 1.2
+    max_gap_px: 8
+
+images:
+  max_images: 0                  # 0 = all registered images; otherwise an even subsample by name order
+  exclude_name_patterns: []      # fnmatch patterns, e.g. ["up/*", "down/*"] for 360 cube faces
+
+neighbours:
+  count: 10                      # partner views per image (two-view triangulation and agreement)
+  min_covisible_points: 10       # from the sparse model; fallback without it: camera distance + view angle
+  min_baseline_ratio: 0.03       # baseline / median scene depth (about 1.7 degrees)
+  max_view_angle_deg: 75         # fallback selection only
+
+depth_prior:
+  source: auto                   # auto (depth maps, else classified cloud z-buffer) | depth_maps | cloud | none
+  margin_low: 0.98               # depth range of a segment = [margin_low * min, margin_high * max] of nearby depths
+  margin_high: 1.02               # (tight ranges suppress matches between repeated structures, e.g. roof tiles)
+  cloud_margin_low: 0.95         # same for the coarser classified-cloud z-buffer (no depth maps)
+  cloud_margin_high: 1.05
+  global_margin_low: 0.6         # segments without nearby depth use the image's depth range
+  global_margin_high: 1.6
+  cloud_max_points: 8000000      # point subsample for the z-buffer prior
+  zbuffer_scale: 0.25            # z-buffer resolution relative to the image
+
+triangulation:
+  min_plane_angle_deg: 2.0       # angle between the two viewing planes (degenerate along epipolar lines)
+  min_overlap_ratio: 0.4         # overlap of the partner segment with the epipolar range, share of the shorter one
+  min_overlap_px: 10
+  max_candidates_per_view: 6
+  max_hypotheses_per_segment: 48
+  max_hypotheses_per_pair: 30000 # per image pair, the ones closest to the depth prior
+
+scoring:                         # agreement of two-view hypotheses (before refinement)
+  tol_px: 2.0
+  tol_angle_deg: 3.0
+  compat_angle_deg: 5.0          # track candidates sharing an observation are joined when their 3D lines agree
+  compat_dist_m: 0.10
+  compat_dist_rel_depth: 0.01
+
+refine:
+  iterations: 10
+  huber_px: 1.0
+  max_observations: 96
+
+verify:
+  min_views: 3                   # distinct images with a supporting 2D segment
+  tol_px: 2.0                    # both segment end points within this distance of the projected line
+  tol_angle_deg: 3.0
+  min_extent_support: 2          # end points: part of the line covered by at least this many observations
+  reassociate: true              # look for more supporting segments in all views that should see the line
+  min_support_ratio: 0.0         # drop lines with n_views / n_expected below this (0 = keep; the ratio is in the npz)
+
+merge:                           # join collinear 3D fragments after refinement
+  enabled: true
+  max_angle_deg: 2.0
+  max_perp_m: 0.03
+  max_gap_m: 0.20
+  min_inlier_share: 0.8
+
+filter:
+  min_length_m: 0.05
+  max_reproj_px: 2.0
+  max_cloud_dist_m: 0.20         # drop lines farther from the classified cloud, before merging (0 = keep all)
+
+cloud:                           # per-line score against the classified cloud (products/classified/classified.ply)
+  enabled: true
+  sample_step_m: 0.05
+  class_radius_m: 0.15
+  max_samples_per_line: 400
+  reach_m: 0.3                   # points kept within this voxel tube; cloud_dist_m exact up to 2 x reach_m, capped beyond
+  max_points: 30000000           # memory guard: even subsample of the kept points above this (0 = never)
+
+boundaries:                      # class-aware 2D segment filter from <dense>/sam_labels/<view>.png (off by default)
+  enabled: false                 # true = keep only boundary segments and write kind / kind_share into lines3d.npz
+  kinds: [wall_floor, wall_ceiling, jamb, head, mullion]  # kept kinds; [] = every boundary kind
+  min_mask_share: 0.6            # share of sampled cross-sections whose two sides differ (or are both window)
+  min_length_px: 20              # shorter 2D segments are never classified
+  border_margin_px: 8            # 360 cubemap faces: ignore samples this close to the image border
+
+output:
+  write_ply: true
+  write_cache: true              # keep 2D detections in <out>/cache for reruns
+  write_observations: true       # lines3d_observations.npz: supporting 2D segments per line

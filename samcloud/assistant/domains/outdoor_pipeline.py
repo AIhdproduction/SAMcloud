@@ -33,7 +33,7 @@ LOGGER = logging.getLogger(__name__)
 MANUAL_SUFFIX = "-MANUAL"
 STEP_NAME = "environment_scene"
 _GROUP_OF_KIND = {"tree": 0, "shrub": 0, "vegetation_area": 0, "pavement": 1, "terrain": 2, "building": 3, "wall": 3, "window": 3,
-                  "door": 3, "opening": 3}
+                  "door": 3, "opening": 3, "beam": 3, "column": 3}
 _FALLBACK_MANUAL_STYLE = {"color": 6, "linetype": "DASHED", "lineweight": 18}
 
 
@@ -106,14 +106,36 @@ class ScenePlan:
     manual: list[Any] = field(default_factory=list)
 
     def fitted_curbs(self, fitted: Any) -> Any:
-        """Fitted curbs without those whose curb element was deleted (they would still be drawn from the fit)."""
+        """Fitted curbs without those whose curb element was deleted (they would still be drawn from the fit) and
+        without those that have no curb element in the scene at all (no IFC product: DXF = IFC)."""
         if not fitted:
             return fitted
         removed = {element_id for element_id in self.removed_ids if element_id.startswith("curb-")}
-        return [curb for curb in fitted if f"curb-{int(curb.curb_id)}" not in removed]
+        present = {str(key) for key in getattr(self.scene, "elements", {}) if str(key).startswith("curb-")}
+
+        def exists(curb_id: str) -> bool:
+            return not present or curb_id in present or any(key.startswith(curb_id + "-") for key in present)
+
+        return [curb for curb in fitted if f"curb-{int(curb.curb_id)}" not in removed
+                and exists(f"curb-{int(curb.curb_id)}")]
+
+    def add_custom_entities(self, entities: dict[str, Any], frame: Any, config: dict[str, Any] | None) -> dict[str, Any]:
+        """``entities`` plus the custom / furniture elements of the edited scene (``samcloud.outdoor_model.custom``:
+        outline with bottom + height, part outlines, name and height text on ``S-BLDG-PART`` / ``S-SITE-FURN``): every
+        element the IFC writes also appears in the DXF."""
+        try:
+            from samcloud.outdoor_model import custom
+
+            built = custom.to_dxf_entities(self.scene.elements.values(), frame, config=config)
+        except Exception as error:  # noqa: BLE001 - the plan stays complete without them; the DXF = IFC check reports it
+            LOGGER.warning("assistant: custom elements not drawn in the DXF (%s)", type(error).__name__)
+            return entities
+        return {**entities, "assistant_custom": built} if built else entities
 
     def add_manual_entities(self, entities: dict[str, Any], frame: Any, config: dict[str, Any] | None) -> dict[str, Any]:
-        """``entities`` plus the manual trees / manholes on ``<layer>-MANUAL``."""
+        """``entities`` plus the custom elements (:meth:`add_custom_entities`) and the manual trees / manholes on
+        ``<layer>-MANUAL``."""
+        entities = self.add_custom_entities(entities, frame, config)
         if not self.manual:
             return entities
         from samcloud.outdoor_model import civil, vegetation
@@ -134,7 +156,15 @@ class ScenePlan:
         return {**entities, "assistant_manual": renamed}
 
     def style(self, result: Any) -> Any:
-        """Colour / linetype of the ``-MANUAL`` layers in an assembled DXF result (in place)."""
+        """Colour / linetype of the ``-MANUAL`` layers and (code defaults) of the custom element layers in an
+        assembled DXF result (in place)."""
+        try:
+            from samcloud.outdoor_model import custom
+            from samcloud.outdoor_model.scene import _styles
+
+            custom.style_result(result, _styles()[0])
+        except Exception as error:  # noqa: BLE001 - the layers keep the default style
+            LOGGER.debug("assistant: custom layer styles skipped (%s)", error)
         styles = manual_layer_styles()
         for layer in list(getattr(result, "layers", {}) or {}):
             if not layer.endswith(MANUAL_SUFFIX):

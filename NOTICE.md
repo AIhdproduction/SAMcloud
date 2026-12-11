@@ -26,8 +26,8 @@ copyright holder. Each component remains subject exclusively to its own
 license, terms of use, and access conditions. Every user is solely responsible
 for obtaining the required access and licenses and for complying with their
 terms. This applies in particular to commercial use, which may require separate
-licenses from the third parties, for example for the Depth-Anything-V2 Large and
-Base weights (CC-BY-NC-4.0, non-commercial use only). The SAM 3 weights (SAM
+licenses from the third parties, for example for the Depth-Anything-V2 Large
+weights (CC-BY-NC-4.0, non-commercial use only). The SAM 3 weights (SAM
 License) and the DINOv3-based FlurSeg weights (DINOv3 License) allow commercial
 use but carry use restrictions and the duty to accompany redistributions with a
 copy of the license.
@@ -47,12 +47,19 @@ terms again before you redistribute or use a component commercially.
 | SAM 3 model weights by Meta (`models/sam3.pt`, access via Hugging Face) | semantic segmentation and instance masks | Meta "SAM License" (<https://github.com/facebookresearch/sam3/blob/main/LICENSE>); Hugging Face lists it as "other" and gates the weights behind a login and acceptance of the conditions (<https://huggingface.co/facebook/sam3>). The license (last updated 2025-11-19; text verified 2026-11-15) grants a non-exclusive, worldwide, royalty-free right to use, reproduce, distribute and create derivative works (§1(a)). It contains no commercial-use restriction and no revenue or user threshold (it does not mention commercial use explicitly). Redistribution must include a copy of the license (§1(b)(i)). Excluded uses are trade-control and sanction targets, ITAR, military and warfare, nuclear, espionage and weapons uses (§1(b)(v)). Outputs (segmentations) are not restricted by the license. Meta may terminate on breach (§6) and modify the terms (§8). SAMcloud does not redistribute the weights |
 | FlurSeg weights by AIhdproduction (EoMT with DINOv3-L backbone, trained on SAM 3 pseudo-labels, `models/flurseg_*`) | fast outdoor classification | own training result, fine-tuned from `tue-mps/eomt-dinov3-ade-semantic-large-512` (MIT, <https://huggingface.co/tue-mps/eomt-dinov3-ade-semantic-large-512>) with a DINOv3 backbone. The published weights are under the DINOv3 License (a custom Meta agreement, <https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md>; see <https://huggingface.co/AIhdproduction/Flurseg>). The weights fall under the DINOv3 License (last updated 2025-08-19) because EoMT's DINOv3 checkpoints are deltas to Meta's DINOv3 weights; the MIT label of the EoMT checkpoint covers the EoMT parts, not the DINOv3 weights. The terms match the SAM License: royalty-free use, distribution and derivative works; no commercial-use restriction or threshold; a copy of the license must accompany redistribution; the same excluded uses (§1(b)(v)); outputs unrestricted. SAM 3 was used only as a label teacher; its weights are not part of FlurSeg. The SAM License contains no clause restricting the training of other models on SAM 3 outputs |
 | Depth-Anything-V2 code (`third_party/Depth-Anything-V2`, only `metric_depth/depth_anything_v2` is used) | indoor metric depth prior | Apache-2.0 (license file in the folder) |
-| Depth-Anything-V2 Metric-Hypersim weights, Large (and Base) | indoor depth prior (default) | CC-BY-NC-4.0, non-commercial use only |
-| Depth-Anything-V2 Metric-Hypersim weights, Small | indoor depth prior (small option) | Apache-2.0 |
+| Depth-Anything-V2 Metric-Hypersim Large weights | default indoor prior for non-commercial use | CC-BY-NC-4.0, non-commercial use only |
+| Depth-Anything-V2 Metric-Hypersim Small weights | lightweight commercial option | Apache-2.0 |
+| MoGe-2 ViT-L Normal weights (`models/moge2/vitl-normal/model.pt`) | default commercial option for metric depth and optional surface normals | MIT (model card `license: mit`, based on `facebook/dinov2-large`). The optional `moge` package (imported in `samcloud/colmap/depth_prior.py`, not in `requirements.txt`; version 3.0.0 checked in `venv`) is MIT (Copyright Microsoft Corporation) and ships the Apache-2.0 text for the DINOv2 code it contains |
+| TRELLIS.2 shape pipeline and helper libraries (optional, installed by `tools/trellis/setup_trellis.py` into its own WSL2 distro `SAMcloud-TRELLIS`, not into `venv`): `microsoft/TRELLIS.2` code, CuMesh, FlexGEMM; weights `microsoft/TRELLIS.2-4B` and `microsoft/TRELLIS-image-large` (decoder files only) | optional furniture shape probe of the AI review (`review_shape_probes`) | `LICENSE` files read in the installed distro: TRELLIS.2 MIT (Copyright Microsoft Corporation), CuMesh MIT, FlexGEMM MIT (both Copyright 2025 Jianfeng Xiang). The weights are downloaded by the user's installation and are not redistributed; their model-card licences were not checked. `nvdiffrast` and `nvdiffrec` (NVIDIA non-commercial) are deliberately not installed, and the shape path loads neither (`tools/trellis/trellis_shape.py` blocks them) |
+| DINOv3 image encoder `facebook/dinov3-vitl16-pretrain-lvd1689m` (optional, used by TRELLIS) | image features of the furniture shape probe | DINOv3 License (custom Meta agreement, <https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md>). The weights are access-gated on Hugging Face; the user accepts the licence with their own account during `setup_trellis.py`, and the token stays inside the WSL distro |
 | AprilTag `tag36h11` family (generated and detected through OpenCV's `cv2.aruco`, `DICT_APRILTAG_36h11`) | printable scale and survey targets, tag detection | tag family and detector design by the AprilRobotics / University of Michigan project, BSD-2-Clause upstream (Copyright The Regents of the University of Michigan, <https://github.com/AprilRobotics/apriltag/blob/master/LICENSE.md>). SAMcloud uses only the implementation in OpenCV (Apache-2.0) and ships no AprilTag source code |
 | SegEarth-OV3 method (arXiv:2512.08730) | published method for SAM 3 head fusion, own implementation in `samcloud/engine/classify.py` | method and paper reference only; no code from the authors is included (only names and docstrings refer to it). Add their license if code is ever copied |
 | swisstopo CHGeo2004 geoid grid (`ch_swisstopo_chgeo2004_ETRS89_LN02.tif`, fetched with `pyproj sync`) | LN02 heights for LV95 exports | swisstopo terms of use for free geodata: use, including commercial use, is free; a source reference ("©swisstopo" or "Federal Office of Topography swisstopo") is mandatory, <https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices>. Not verified separately for this single grid file |
 | Windows system font Arial (read from `C:/Windows/Fonts` if present) | text on the printable target PDFs | not redistributed; Pillow's default font is used when Arial is missing |
+| OpenCV line segment detector (`cv2.createLineSegmentDetector`, part of `opencv-python`) | default 2D line detector of the optional 3D line mapping (`samcloud/lines3d`) | Apache-2.0 like the rest of OpenCV; the detector was removed in OpenCV 3.4.6 / 4.1.0 because of the original LSD code licence and restored in 4.5.4 with MIT-licensed replacement code (verified 2026-11-27) |
+| DeepLSD code (<https://github.com/cvg/DeepLSD>, commit f7d9d62; optional, not installed by `requirements.txt`) | optional 2D line detector of `samcloud/lines3d` (distance and angle field, then LSD), used only when the package, pytlsd and the weights file are present | MIT (Copyright 2022 by the DeepLSD author, LICENSE in the repository); checked against the cloned source on 2026-11-27. Its other dependencies at inference (kornia, Apache-2.0; omegaconf, BSD-3-Clause) are installed only with it |
+| DeepLSD weights `deeplsd_md.tar` (downloaded by the user from `cvg-data.inf.ethz.ch`, not redistributed, never downloaded by SAMcloud) | optional 2D line detection | MIT according to the DeepLSD README ("Both models are released under an MIT license", verified 2026-11-27). Trained on a MegaDepth subset (depth maps and SfM models CC BY 4.0; the original photos "come with their own licenses", <https://www.cs.cornell.edu/projects/megadepth/>). The `deeplsd_wireframe.tar` weights are refused by SAMcloud: they are trained on the Wireframe dataset, which states no licence (<https://github.com/huangkuns/wireframe>) |
+| pytlsd (<https://github.com/iago-suarez/pytlsd>, compiled from source; optional) | LSD step inside DeepLSD | the wrapper repository states MIT, but `src/lsd.cpp` and `src/lsd.h` are the original LSD code under AGPL-3.0-or-later (Copyright 2007-2011 Rafael Grompone von Gioi, IPOL 2012); the compiled module is AGPL-3.0-or-later, the same licence as SAMcloud. Commercial use is allowed with the AGPL source-offer duties |
 
 ### Viewer components (installed by hand into `assets/potree/` and `tools/`)
 
@@ -91,6 +98,17 @@ These folders are excluded from Git. Their own license files stay with them.
 | Matplotlib | 3.10.7 | previews and plots | Matplotlib license (PSF-based) |
 | PyYAML | 6.0.3 | configuration files | MIT |
 | tqdm | 4.67.1 | progress output | MPL-2.0 AND MIT |
+| IfcOpenShell | 0.9.0.post1 | IFC4 writing and reading | LGPL-3.0-or-later (package metadata) |
+| ifctester | 0.9.0 | IDS check of the IFC export | LGPL-3.0-or-later (trove classifier in package metadata) |
+| rasterio | 1.5.2 | raster handling and GeoTIFF export of the outdoor chain | BSD-3-Clause |
+| trimesh | 5.2.1 | mesh handling for building and furniture geometry | MIT |
+| Open3D | 0.20.0 | Poisson surface for roof forms, point cloud reading | MIT |
+| NetworkX | 3.7 | graph algorithms for building footprints and labelling | BSD-3-Clause |
+| lazrs | 0.9.0 | LAZ backend of laspy; listed in `requirements.txt` but not imported by SAMcloud code (SAMcloud reads only uncompressed LAS) | MIT |
+| segno | 1.6.6 | QR codes for sharing | BSD (BSD License classifier; license file in its dist-info) |
+| ReportLab | 5.1.1 | processing report PDF | BSD license (package metadata, Copyright ReportLab Inc.) |
+| boto3 | 1.44.8 | upload to the user's Cloudflare R2 bucket (S3 API) when sharing | Apache-2.0 |
+| claude-agent-sdk (optional) | 0.2.189 | AI assistant / automatic AI review with the Claude subscription (provider `claude_code`) | MIT (Copyright Anthropic, PBC; LICENSE in its dist-info). The wheel bundles the Claude Code CLI (`_bundled/claude.exe`), which is proprietary Anthropic software used under Anthropic's own terms, not under the MIT License; SAMcloud only starts it as an external program and does not redistribute it. Its dependency mcp (Model Context Protocol SDK) is MIT |
 | pytest | 8.4.2 | tests only | MIT |
 
 Packages that pip installs as dependencies and that SAMcloud also uses
@@ -104,11 +122,19 @@ source <https://github.com/ultralytics/CLIP>).
 
 SAMcloud is licensed under AGPL-3.0. Ultralytics and ultralytics-thop are also
 AGPL-3.0. plyfile is GPL-3.0-or-later; section 13 of both the GPL-3.0 and the
-AGPL-3.0 allows such a combination. The MIT, BSD, and Apache-2.0 components are
-compatible with the AGPL-3.0. Non-commercial or access-gated components (the
-Depth-Anything-V2 Large and Base weights are non-commercial; SAM 3 and
-FlurSeg/DINOv3 allow commercial use under their own licenses) are not code
-that SAMcloud ships, and the AGPL does not relicense them.
+AGPL-3.0 allows such a combination. IfcOpenShell and ifctester are LGPL-3.0-or-later
+and are installed unmodified from PyPI. The MIT, BSD, and Apache-2.0 components are
+compatible with the AGPL-3.0. The default usage is non-commercial and selects
+Depth-Anything-V2 Large, whose CC-BY-NC-4.0 weights must stay out of commercial
+releases. Commercial usage selects MoGe-2 (MIT) by default or Depth-Anything-V2
+Small (Apache-2.0). The optional MoGe-2 package and weights are supplied
+separately. SAM 3 and FlurSeg/DINOv3 allow commercial use under their own
+licenses. The AGPL does not relicense these external components.
+
+The 3D line mapping (`samcloud/lines3d`: matching, triangulation, refinement, merging and verification) is
+SAMcloud's own code. It does not use LIMAP (which links the GPL-2.0 JLinkage library), GlueStick, SuperPoint,
+SuperGlue, LineTR, L2D2, SOLD2, HAWP or the DeepLSD wireframe weights; with Depth-Anything-V2 Small it adds no
+non-commercial component. LIMAP's BSD-3-Clause sources were only read for ideas; no code was copied.
 
 Cyclone 3DR is a trademark of Leica Geosystems. SAMcloud only writes
 classification codes and layer names that Cyclone 3DR can read and is not

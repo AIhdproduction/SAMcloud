@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import tempfile
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -16,10 +20,13 @@ from samcloud.core.paths import PROJECTS_DIRECTORY, ensure_workspace_directories
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, read_apriltag_coordinates, write_apriltag_coordinates
 from samcloud.core.storage import DEFAULT_STORAGE
 
+LOGGER = logging.getLogger(__name__)
+
 LOCAL_CRS_GPS_MESSAGE = "Lokale Koordinaten sind nur für AprilTag-Projekte ohne GPS möglich"
 
 
 PROJECT_FILENAME = "project.samcloud.yml"
+RECENT_PROJECTS_FILENAME = "recent_projects.json"
 PROJECT_SUBDIRECTORIES = (
     "inputs",
     "control_points",
@@ -102,15 +109,19 @@ class ProjectManager:
             set_apriltag_coordinates(project_directory, project, tag_points, apriltag_crs)
         else:
             self.save(project_directory, project)
+        mark_project_opened(project_directory)
         return project_directory
 
     def discover_projects(self) -> list[Path]:
-        """Return all valid project folders ordered by name."""
+        """Return all valid project folders, most recently opened first.
+
+        Order: projects opened in this app by last opening time (newest first), then never opened projects by
+        ``project.updated_at`` (or the mtime of ``project.samcloud.yml``, newest first), then by name.
+        """
         if not self.projects_directory.exists():
             return []
-        return sorted(
-            path.parent for path in self.projects_directory.glob(f"*/{PROJECT_FILENAME}")
-        )
+        directories = [path.parent for path in self.projects_directory.glob(f"*/{PROJECT_FILENAME}")]
+        return order_projects_by_recent(directories)
 
     def load(self, project_directory: Path) -> dict[str, Any]:
         """Load an existing project metadata file."""
@@ -289,3 +300,122 @@ def apriltags_enabled(project: dict) -> bool:
     """Whether the project searches AprilTags for scale (missing block -> False)."""
     block = (project.get("settings") or {}).get("apriltags")
     return bool(block.get("enabled", False)) if isinstance(block, dict) else False
+
+
+# --- Recently opened projects (user config dir, never inside the project) -------------------------------------------
+
+
+def recent_projects_file() -> Path:
+    """``<user config dir>/recent_projects.json``: absolute project path -> ISO time of the last opening."""
+    from samcloud.core import secretfile
+
+    return secretfile.config_dir() / RECENT_PROJECTS_FILENAME
+
+
+def _path_key(project_directory: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(str(project_directory)))
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def read_recent_projects() -> dict[str, datetime]:
+    """Last opening per project (normalised path key). A missing or broken file counts as empty."""
+    try:
+        raw = json.loads(recent_projects_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, datetime] = {}
+    for path, value in raw.items():
+        moment = _parse_time(value)
+        if isinstance(path, str) and path and moment is not None:
+            key = _path_key(path)
+            if key not in result or moment > result[key]:
+                result[key] = moment
+    return result
+
+
+def mark_project_opened(project_directory: Path | str, when: datetime | None = None) -> None:
+    """Remember that a project was opened (or created) now. Never raises; the project file stays untouched.
+
+    Each write also drops the entries of project folders that no longer exist."""
+    try:
+        target = recent_projects_file()
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            raw = {}
+        entries = {path: value for path, value in raw.items() if isinstance(path, str)} if isinstance(raw, dict) else {}
+        moment = _parse_time(when) if when is not None else datetime.now(timezone.utc)
+        if moment is None:
+            moment = datetime.now(timezone.utc)
+        key = _path_key(project_directory)
+        # entries of project folders that no longer exist are dropped (only the JSON entry; no folder is touched)
+        entries = {path: value for path, value in entries.items()
+                   if _path_key(path) != key and os.path.isdir(path)}
+        if when is None:
+            # Coarse clocks can return the same instant twice: the project opened last must still sort first.
+            newest = max((m for v in entries.values() if (m := _parse_time(v))), default=None)
+            if newest is not None and moment <= newest:
+                moment = newest + timedelta(microseconds=1)
+        entries[os.path.abspath(str(project_directory))] = moment.isoformat()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".recent_projects_", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                json.dump(entries, file, indent=2, ensure_ascii=False)
+            os.replace(temporary, target)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except Exception:  # noqa: BLE001 - remembering the order must never break opening a project
+        LOGGER.info("could not record the recently opened project", exc_info=True)
+
+
+def _fallback_time(project_directory: Path) -> float:
+    project_file = project_directory / PROJECT_FILENAME
+    try:
+        data = load_yaml(project_file)
+        moment = _parse_time((data.get("project") or {}).get("updated_at")) if isinstance(data, dict) else None
+        if moment is not None:
+            return moment.timestamp()
+    except Exception:  # noqa: BLE001 - a broken project file falls back to its mtime
+        pass
+    try:
+        return project_file.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def order_projects_by_recent(project_directories: Iterable[Path]) -> list[Path]:
+    """Opened projects newest first, then never opened ones by updated_at/mtime newest first, then by name."""
+    recent = read_recent_projects()
+    opened: list[tuple[datetime, Path]] = []
+    never: list[tuple[float, Path]] = []
+    for directory in sorted(project_directories, key=lambda path: (path.name.lower(), path.name)):
+        moment = recent.get(_path_key(directory))
+        if moment is not None:
+            opened.append((moment, directory))
+        else:
+            never.append((_fallback_time(directory), directory))
+    # Stable sorts on top of the name order: the name decides only between equal times.
+    opened.sort(key=lambda item: item[0], reverse=True)
+    never.sort(key=lambda item: item[0], reverse=True)
+    return [directory for _, directory in opened] + [directory for _, directory in never]

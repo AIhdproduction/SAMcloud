@@ -2,6 +2,10 @@
 pixel_size_outdoor: 0.02
 pixel_size_indoor: 0.01
 max_side: 16000
+# Raster west/north edge on a multiple of this many local metres (same point -> same pixel whatever the cloud extent; a multiple of
+# both pixel sizes and DSM cells). 0 = off: the origin is the cloud minimum. Default 0.06 (2026-11-28): the indoor plan no longer
+# changes by a sub-pixel raster phase when the cloud extent changes.
+grid_align_m: 0.06
 indoor:
   cut_below_ceiling: 0.15
   cut_fallback_above_floor: 2.0

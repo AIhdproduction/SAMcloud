@@ -1,0 +1,53 @@
+# Room-level plane shell (samcloud/bim/plane_shell.py). Metres / degrees / point counts.
+# Per room: one floor height, one ceiling height (a single sloped plane only when strongly supported, else flat) and the
+# faces of every wall next to the room; wall thickness from the two measured faces of a wall, snapped to the standard
+# thicknesses of config/bim_scene.yaml (walls.standard_thickness). Evidence: classified floor / ceiling / wall points
+# (furniture, window, door and mirror classes are never used), wall_floor / wall_ceiling 3D lines (lines3d.npz `kind`,
+# or the class pair of old files without it) and optional point normals. A plane may not lie in observed free space
+# (depth evidence, samcloud/bim/depth_evidence/plan_use.py). Wall faces / thickness move the SHARED plan before the DXF and
+# plan_model.json are written (cad_snap displacement field: rooms, bodies, openings follow), so DXF and IFC stay identical;
+# room floor / ceiling and wall heights go into plan_model.json, the report into its `plane_shell` block.
+# Off by default (A/B first). Env override: SAMCLOUD_PLANE_SHELL=0/1. Overlay section: plane_shell.
+enabled: false
+heights:
+  room_erode_m: 0.15            # floor / ceiling points only this far inside the room outline
+  search_m: 0.30                # evidence within this of the current height
+  inlier_m: 0.02
+  min_points: 150               # point-equivalents (points + line weight) for a height
+  max_change_m: 0.10            # a height moves at most this much ...
+  high_evidence_points: 20000   # ... unless points AND junction lines agree with at least this much evidence:
+  high_evidence_max_change_m: 0.25
+  consistency_m: 0.04           # points and lines disagree by more -> room rejected (left unchanged)
+  max_noise_m: 0.04             # robust spread of the inliers above this -> room rejected
+  min_clear_m: 1.80             # ceiling at least this above the floor
+slope:
+  allowed: true                 # a single sloped ceiling plane, only when strongly supported
+  min_deg: 2.0
+  min_rise_m: 0.10
+  min_gain: 0.25                # share of ceiling points the plane explains more than a flat ceiling
+  min_points: 800
+lines:
+  enabled: true
+  weight_per_m: 300.0           # point-equivalents per metre of a junction line
+  max_tilt: 0.05                # |dz| / length of a horizontal junction line
+  boundary_m: 0.40              # a junction line counts for a room when it lies this close to its outline
+  angle_deg: 5.0                # ... and for a wall when parallel within this
+  min_length_m: 0.30
+  min_views: 3
+walls:
+  enabled: true
+  band_m: 0.12                  # wall points / lines within this of the plan face
+  inlier_m: 0.02
+  min_points: 120
+  min_coverage: 0.30            # share of 0.25 m stations along the wall that carry face points
+  max_shift_m: 0.10             # a face moves at most this much, else the wall is rejected
+  end_margin_m: 0.10
+  z_margin_m: 0.10
+  standard_thickness: true      # the measured thickness only becomes a standard value (bim_scene.yaml lists)
+  thickness_tolerance_m: null   # null = walls.standard_thickness.tolerance_m of bim_scene.yaml
+free_space:
+  max_share: 0.80               # a plane band seen empty above this share is rejected
+  band_m: 0.04
+normals:
+  max_deg: 25.0                 # with point normals: walls horizontal, floors / ceilings vertical within this
+min_confidence: 0.5

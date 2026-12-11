@@ -19,6 +19,7 @@
     "height_upper": "Höhe oben"
   },
   "status": {
+    "loading": "Punktwolke wird geladen …",
     "preparing": "Punktwolke wird vorbereitet …",
     "preparing_elapsed": "Punktwolke wird vorbereitet … {elapsed}",
     "unavailable": "Punktwolke nicht verfügbar: {message}",
@@ -57,5 +58,19 @@
     "no_dense": "Noch keine Dense-Punktwolke vorhanden",
     "unsupported_kind": "Nicht unterstützter Punktwolkentyp",
     "converter_failed": "PotreeConverter fehlgeschlagen: {details}"
+  },
+  "ifc": {
+    "button": "IFC",
+    "tooltip": "IFC-Modell deckungsgleich über die Punktwolke legen",
+    "classes": "IFC-Klassen",
+    "model": "Modell",
+    "opacity": "Deckkraft",
+    "all": "alle ein",
+    "none": "alle aus",
+    "loading": "IFC-Modell wird geladen …",
+    "failed": "IFC-Modell konnte nicht geladen werden ({error})",
+    "unaligned": "Ohne Georeferenz: das IFC wird in seinen eigenen Koordinaten gezeigt und liegt evtl. nicht deckungsgleich.",
+    "site": "Gelände (Aussenbereich)",
+    "storey": "Geschoss {name}"
   }
 }

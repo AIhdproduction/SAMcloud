@@ -60,11 +60,17 @@ def detect_levels(
         ceiling_peaks = _surface_peaks(ceiling_z, settings, progress=progress, cancel=cancel)
         reason = None
     report_progress(progress, 0.65, "Matching floors and ceilings")
+    floor_peaks.sort()
+    ceilings = {
+        floor: min((z for z, _, _ in ceiling_peaks if settings.min_floor_to_ceiling <= z - floor <= settings.max_floor_to_ceiling),
+                   default=None)
+        for floor, _, _ in floor_peaks
+    }
+    floor_peaks = _drop_floors_at_ceilings(floor_peaks, ceilings, settings)
     levels: list[Level] = []
-    for index, (floor, _peak_count, prominence) in enumerate(sorted(floor_peaks)):
+    for index, (floor, _peak_count, prominence) in enumerate(floor_peaks):
         check_cancel(cancel)
-        matching = [item for item in ceiling_peaks if settings.min_floor_to_ceiling <= item[0] - floor <= settings.max_floor_to_ceiling]
-        ceiling = min(matching, key=lambda item: item[0])[0] if matching else None
+        ceiling = ceilings[floor]
         confidence = min(1.0, prominence / max(settings.min_prominence * 4.0, 1.0))
         if ceiling is not None:
             confidence = min(1.0, confidence + 0.2)
@@ -75,6 +81,31 @@ def detect_levels(
     result = _name_levels(levels)
     report_progress(progress, 1.0, "Level detection complete")
     return result
+
+
+def _drop_floors_at_ceilings(
+    floor_peaks: list[tuple[float, int, float]], ceilings: dict[float, float | None], settings: LevelsConfig,
+) -> list[tuple[float, int, float]]:
+    """Discard ceiling reflections while keeping thin slabs with a separate upper ceiling."""
+    below = settings.fake_floor_below_ceiling_m
+    above = settings.fake_floor_above_ceiling_m
+    if below <= 0.0 and above <= 0.0:
+        return floor_peaks
+
+    # The floors are ordered from bottom to top. A reflection and an actual floor can match the same upper ceiling.
+    highest_floor = {ceilings[floor]: floor for floor, _, _ in floor_peaks}
+    kept: list[tuple[float, int, float]] = []
+    kept_ceilings: list[float] = []
+    for peak in floor_peaks:
+        floor = peak[0]
+        ceiling = ceilings[floor]
+        nearby = [z for z in kept_ceilings if z - below <= floor <= z + above]
+        if nearby and (floor < max(nearby) or ceiling is None or highest_floor[ceiling] != floor):
+            continue
+        kept.append(peak)
+        if ceiling is not None:
+            kept_ceilings.append(ceiling)
+    return kept
 
 
 def assign_stairs(

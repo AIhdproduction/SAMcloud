@@ -76,12 +76,17 @@ def _match_plane(normal: np.ndarray, offset: float, facades: list[FacadePlane]) 
 
 
 def _direction(normal: np.ndarray, plane: FacadePlane | None) -> np.ndarray:
+    """Axis direction of a wall surface: exactly in the mesh plane (perpendicular to ``normal``).
+
+    The measured facade segment only decides the orientation; taking its direction (up to 5 degrees off the
+    mesh plane) turned the host axis out of the visible facade, so windows far along a long facade sat up to a metre
+    behind or in front of it."""
+    direction = np.array([-normal[1], normal[0]], dtype=float)
     if plane is not None and plane.segment is not None and plane.segment.length > 1e-9:
         coords = list(plane.segment.coords)
-        direction = _unit(np.asarray(coords[-1], dtype=float)[:2] - np.asarray(coords[0], dtype=float)[:2])
-        if abs(float(direction @ normal)) < np.sin(np.deg2rad(5.0)):
-            return direction
-    direction = np.array([-normal[1], normal[0]], dtype=float)
+        measured = np.asarray(coords[-1], dtype=float)[:2] - np.asarray(coords[0], dtype=float)[:2]
+        if float(np.linalg.norm(measured)) > 1e-9 and abs(float(_unit(measured) @ normal)) < np.sin(np.deg2rad(5.0)):
+            return direction if float(direction @ measured) >= 0.0 else -direction
     if direction[0] < -1e-10 or (abs(direction[0]) <= 1e-10 and direction[1] < 0.0):
         direction = -direction
     return direction

@@ -47,16 +47,41 @@ def default_config_path() -> Path:
     return Path(CONFIG_DIRECTORY) / CONFIG_FILENAME
 
 
-def load_openings_config(path: Path | str | None = None, overrides: dict[str, dict[str, Any]] | None = None) -> Settings:
+def load_openings_config(
+    path: Path | str | None = None, overrides: dict[str, dict[str, Any]] | None = None
+) -> Settings:
     """Load the YAML thresholds; ``overrides`` ({section: {key: value}}) patch single values (tests)."""
-    source = Path(path) if path is not None else default_config_path()
-    data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    if path is None:
+        from samcloud.core.configuration import CONFIG_DIRECTORY, load_global_config
+
+        source = Path(CONFIG_DIRECTORY) / CONFIG_FILENAME
+        data = load_global_config(CONFIG_FILENAME) if source.is_file() else {}
+    else:
+        source = Path(path)
+        data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
     for section, values in (overrides or {}).items():
         data.setdefault(section, {}).update(values)
     return Settings(data)
 
 
+# Top-level switch sections that only change the refinement when enabled; when disabled they are dropped from
+# the fingerprint so openings_3d.json / refine freshness stay identical to the behaviour before they existed.
+FINGERPRINT_SWITCHES = ("line_edges", "window_mirror_evidence")
+
+
+def fingerprint_payload(settings: Settings) -> dict[str, Any]:
+    """The settings as a plain mapping with disabled switch sections removed."""
+    data = settings.to_dict()
+    for section in FINGERPRINT_SWITCHES:
+        value = data.get(section)
+        if isinstance(value, dict) and not bool(value.get("enabled", False)):
+            data.pop(section, None)
+    return data
+
+
 def config_hash(settings: Settings) -> str:
     """Stable hash of every threshold (part of the refinement fingerprint)."""
-    payload = json.dumps(settings.to_dict(), sort_keys=True, separators=(",", ":"))
+    payload = json.dumps(
+        fingerprint_payload(settings), sort_keys=True, separators=(",", ":")
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

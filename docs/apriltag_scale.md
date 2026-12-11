@@ -18,9 +18,9 @@ when the tag centres have been surveyed, a full georeference. The code is in
 
 ## Printing
 
-Open the **Targets** page (works without a project) or press **AprilTag
-drucken** on the Control points page. Choose a count (1 to 100) and a start ID
-and press **PDF erstellen**. One A4 portrait page per tag contains:
+Open the **Targets** page (works without a project) or press **Print AprilTag**
+on the Control points page. Choose a count (1 to 100) and a start ID and press
+**Create PDF**. One A4 portrait page per tag contains:
 
 - the tag, rendered at 222 px per module (about 300.7 dpi) so the black square
   is exactly 150 mm when printed at 100 %;
@@ -37,7 +37,7 @@ IDs printed outside the app are not known to the project.
 
 ## Switching it on
 
-The project dialog has the switch **AprilTags suchen (Maßstab)**. It is on by
+The project dialog has the switch **Detect AprilTags (scale)**. It is on by
 default for the Indoor class set (including 360 projects, which default to
 Indoor) and off for Outdoor, and can be set either way. The stored setting is
 `settings.apriltags.enabled`. The pipeline runs the tag step (`--apriltags`) only
@@ -58,7 +58,8 @@ The tag step runs after alignment and before undistortion.
    compared with the nominal 150 mm, and the median ratio is its scale factor.
    The model scale is the mean over the tags that agree.
    - A single tag is enough. With fewer than three tags the report carries the
-     warning "keine Kontrolle möglich" because no cross-check exists.
+     warning "Only n AprilTag(s) found – no check possible" because no cross-check
+     exists.
    - With three or more tags, a tag whose factor deviates from the median by
      more than `apriltags.outlier_pct` (default 3 %) is marked an outlier,
      ignored, and warned about.
@@ -68,9 +69,11 @@ The tag step runs after alignment and before undistortion.
    tags act as control points: they are fed into the same GCP adjustment as
    drone control points and the model is transformed into the project CRS (or
    into the local survey frame, see below). If that is not possible the step
-   falls back to the scale-only result and adds the warning "Weniger als 3
-   eingemessene AprilTags – nur Maßstab". If the adjustment's quality gate
+   falls back to the scale-only result and adds the warning "Fewer than 3
+   surveyed AprilTags – scale only". If the adjustment's quality gate
    fails, the run pauses for review like the other control point modes.
+   The warnings are stored in the report as German text and shown in the app
+   language.
 5. **Report.** `reports/apriltag_report.json` records the mode (`scale`,
    `georef`, or `none`), the scale factor and applied factor, warnings, and per
    tag: ID, image count, size in mm before and after, deviation in percent,
@@ -81,11 +84,16 @@ The scaled sparse model is written to `products/sparse/0_tagscale`. Dense
 reconstruction continues from it. For 360 projects the gravity alignment still
 runs after a scale-only result and is skipped after a tag georeference.
 
+A tag scale or tag georeference also counts as metric evidence for the indoor plan and the IFC
+(`samcloud/core/metric_scale.py`: `apriltag_scale`, `apriltag_georef`, `apriltag_survey`), so the
+plan does not fall back to the storey-height scale estimate (see [ortho_plan.md](ortho_plan.md)).
+
 ## Surveyed tag coordinates
 
 Coordinates are optional. Enter or import them in either place:
 
-- project dialog: **Tag-Koordinaten (optional)** upload and the CRS of the tags;
+- project dialog: **Tag coordinates (optional)** upload and the CRS of the tags
+  (**Tag coordinate system**);
 - Control points page: coordinate table (ID, X, Y, Z, role), import, and save.
 
 File format (`control_points/apriltags.csv`): one row per tag with `id,x,y,z`

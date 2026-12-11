@@ -94,6 +94,10 @@
     "env_qa": "QA: {passed}/{total} Regeln bestanden",
     "env_qa_failed": "Nicht bestanden: {rules}",
     "env_qa_missing": "QA: noch kein Bericht",
+    "env_labels": "Plan beschriften (Gebäude, Strassen, Trottoir, Mauern, Zäune, Randsteine)",
+    "env_labels_hint": "Beschriftung im DXF und als IFC-Eigenschaft «Beschriftung», in der App-Sprache. Gilt nur für dieses Projekt.",
+    "env_labels_later": "Gespeichert – wirkt beim nächsten Berechnen.",
+    "env_labels_applying": "Gespeichert – DXF und IFC werden neu geschrieben.",
     "env_status": {
       "done": "fertig",
       "failed": "fehlgeschlagen",
@@ -111,6 +115,7 @@
       "buildings": "Gebäude",
       "site": "Grundstück",
       "scene": "Szene",
+      "ai_review": "KI-Prüfung",
       "export": "DXF/IFC-Export",
       "qa": "Qualitätsprüfung",
       "report": "Bericht"
@@ -244,6 +249,7 @@
       "segment": "Orthofoto segmentieren",
       "clean_plan": "Bereinigten Plan erzeugen",
       "refine_openings": "Öffnungen verfeinern",
+      "ai_review": "KI-Prüfung",
       "export": "DXF exportieren",
       "export_ifc": "IFC exportieren"
     },

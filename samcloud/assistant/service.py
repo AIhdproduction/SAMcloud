@@ -17,6 +17,21 @@ after a recompute) before the turn.  :func:`~samcloud.assistant.agent.run_turn` 
 only ``accept`` and ``undo`` change ``plan_model.json`` / ``edits.json`` -- and, with full control (resolved tool tier
 ``"full"`` of any domain), ``ask`` itself: a proposal that passed the domain's QA is stored in the history right away
 (``TurnResult.applied`` / ``edit_id``; undo as usual); the UI then starts the same exports as after an accept.
+
+``ask`` resolves the same per-project choice as the automatic review (provider / model / effort / chat_photos /
+apply_mode of ``settings.workflow.ai_review``) through :func:`samcloud.dxf.ai_review.resolve_settings`.  The project's
+``apply_mode`` decides whether a passed proposal is applied directly (``"yes"``), kept pending (``"no"``) or applied
+only when it is measurably better (``"auto"``, :mod:`samcloud.assistant.auto_apply`: no regression of realism and
+hygiene and either better realism or an explicit rename / type / delete wish; otherwise it stays pending with the
+reason and the numbers in ``TurnResult.auto``); without one the legacy tool-tier behaviour stays.
+
+After a change was applied the user can say "better" / "not better" (:meth:`AssistantService.feedback`): "not better"
+undoes it and stores a negative lesson, "better" counts the wish's lesson as helped; both are kept on the edit record
+(``feedback``) and, when the edit maps to a helper-script slot, recorded as a signal for that slot.
+
+The chat continues the automatic review's persistent session of the level when the provider can resume it (same
+Claude subscription model, compatible tools), else it starts with the review's compact summary
+(:mod:`samcloud.assistant.review_session`).
 """
 
 from __future__ import annotations
@@ -31,8 +46,18 @@ from typing import Any
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.assistant.agent import TurnResult, run_turn
 from samcloud.assistant.chat_store import ChatStore
-from samcloud.assistant.domains.base import TIER_ELEMENTS, TIER_FULL, AssistantDomain, UnavailableDomain
-from samcloud.assistant.history import History, HistoryError, ensure_applied, history_locked
+from samcloud.assistant.domains.base import (
+    TIER_ELEMENTS,
+    TIER_FULL,
+    AssistantDomain,
+    UnavailableDomain,
+)
+from samcloud.assistant.history import (
+    History,
+    HistoryError,
+    ensure_applied,
+    history_locked,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +83,48 @@ def _key(project: Path, level_id: str) -> tuple[str, str]:
     except OSError:
         resolved = str(project)
     return resolved, str(level_id)
+
+
+def _with_model(settings: Any) -> Any:
+    """``settings`` with an empty model replaced by the provider's recommended one when it is known without a server
+    request (the Claude providers: Opus 5.5)."""
+    from samcloud.assistant.settings import CLAUDE_PROVIDERS, effective_model
+
+    if (
+        not str(getattr(settings, "model", "") or "").strip()
+        and getattr(settings, "provider", "") in (*CLAUDE_PROVIDERS, "other")
+    ):
+        settings.model = effective_model(settings)
+    return settings
+
+
+def _resolved_settings(project: Path) -> Any:
+    """The settings of a chat turn with the same per-project choice as the automatic review.
+
+    Tries :func:`samcloud.dxf.ai_review.resolve_settings` (provider / model / effort / chat_photos / apply_mode of the
+    project's ``settings.workflow.ai_review``), falls back to the user's global settings when that module is missing or
+    returns nothing.  Never raises; may return None when even the global settings cannot be read.
+    """
+    try:
+        from samcloud.dxf.ai_review import resolve_settings
+
+        settings = resolve_settings(project_dir=project)
+    except Exception as error:  # noqa: BLE001 - the review module may be absent or broken
+        LOGGER.info(
+            "assistant: project review settings unavailable (%s)", type(error).__name__
+        )
+        settings = None
+    if settings is None:
+        try:
+            from samcloud.assistant.settings import load_settings
+
+            settings = load_settings()
+        except Exception as error:  # noqa: BLE001 - never raise from here
+            LOGGER.info(
+                "assistant: global settings unavailable (%s)", type(error).__name__
+            )
+            settings = None
+    return _with_model(settings)
 
 
 def _r(value: float) -> float:
@@ -94,7 +161,14 @@ class _NoDomain(UnavailableDomain):
     """Stand-in for a level no domain can edit and that is no indoor plan (e.g. outdoor without environment chain):
     every query is empty, nothing falls back to the indoor plan."""
 
-    def __init__(self, project: Path | str, level_id: str, *, mode: str | None = None, reason: str | None = None) -> None:
+    def __init__(
+        self,
+        project: Path | str,
+        level_id: str,
+        *,
+        mode: str | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(project, level_id, mode=mode)
         if reason:
             self.reason_key = reason
@@ -103,12 +177,16 @@ class _NoDomain(UnavailableDomain):
 class AssistantService:
     """Everything the UI needs from the assistant for one project level."""
 
-    def __init__(self, project: Path | str, level_id: str, *, mode: str | None = None) -> None:
+    def __init__(
+        self, project: Path | str, level_id: str, *, mode: str | None = None
+    ) -> None:
         self.project = Path(project)
         self.level_id = str(level_id)
         self.mode = mode  # project mode of the page ("indoor" / "outdoor"), None = derived from the level
         self._key = _key(self.project, self.level_id)
-        self.last_accept: Any = None  # history.AcceptReport of the last accept of this instance
+        self.last_accept: Any = (
+            None  # history.AcceptReport of the last accept of this instance
+        )
         self._domain: AssistantDomain | None = None
         self._domain_resolved = False
 
@@ -119,7 +197,9 @@ class AssistantService:
         try:
             self._domain = domain_for(self.project, self.level_id, mode=self.mode)
         except Exception as error:  # noqa: BLE001 - a broken registry means "no domain"
-            LOGGER.warning("assistant: project type not recognised (%s)", type(error).__name__)
+            LOGGER.warning(
+                "assistant: project type not recognised (%s)", type(error).__name__
+            )
             self._domain = None
         self._domain_resolved = True
         return self._domain
@@ -135,16 +215,29 @@ class AssistantService:
         """The domain for selection / preview / history: the level's domain when it is available; otherwise the indoor
         plan (phase 1 behaviour) only when the registry says indoor / no plan -- an outdoor level (environment chain, or
         an outdoor project without it) never falls back to the indoor plan model."""
-        from samcloud.assistant.domains.registry import REASON_NO_PLAN, reason_without_domain
+        from samcloud.assistant.domains.registry import (
+            REASON_NO_PLAN,
+            reason_without_domain,
+        )
 
         domain = self.domain
         if domain is not None and domain.availability()[0]:
             return domain
         if domain is not None and str(domain.kind) != "indoor":
             return domain  # e.g. the outdoor domain while it cannot edit this level: empty answers, no indoor fallback
-        if domain is None and reason_without_domain(self.project, self.level_id, mode=self.mode) != REASON_NO_PLAN:
-            return _NoDomain(self.project, self.level_id, mode=self.mode,
-                             reason=reason_without_domain(self.project, self.level_id, mode=self.mode))
+        if (
+            domain is None
+            and reason_without_domain(self.project, self.level_id, mode=self.mode)
+            != REASON_NO_PLAN
+        ):
+            return _NoDomain(
+                self.project,
+                self.level_id,
+                mode=self.mode,
+                reason=reason_without_domain(
+                    self.project, self.level_id, mode=self.mode
+                ),
+            )
         from samcloud.assistant.domains.indoor import IndoorDomain
 
         return IndoorDomain(self.project, self.level_id, mode=self.mode)
@@ -202,13 +295,15 @@ class AssistantService:
         """(True, None) when enabled, configured, a model is chosen and the level's domain can edit it (indoor: the
         level has a plan_model); else the reason key (settings reasons first, then the domain's)."""
         from samcloud.assistant.credentials import load_ai_credentials
-        from samcloud.assistant.settings import is_configured, load_settings
+        from samcloud.assistant.settings import is_configured
 
         try:
-            settings = load_settings()
+            settings = _resolved_settings(self.project)
             creds = load_ai_credentials()
         except Exception as error:  # noqa: BLE001 - broken settings = not available
             LOGGER.info("assistant: settings unreadable (%s)", type(error).__name__)
+            return False, "assistant.agent.not_configured"
+        if settings is None:
             return False, "assistant.agent.not_configured"
         if not settings.enabled:
             return False, "assistant.agent.disabled"
@@ -252,7 +347,9 @@ class AssistantService:
         """Element under a click at plan metres (x, y), else ``{"type": "point", "x", "y"}``."""
         return self._work_domain().hit_test(float(x), float(y))
 
-    def selection_from_global_id(self, global_id: str, point: list[float] | None = None) -> dict[str, Any]:
+    def selection_from_global_id(
+        self, global_id: str, point: list[float] | None = None
+    ) -> dict[str, Any]:
         """Selection of an IFC pick: the plan element of ``global_id``, else a point (plan metres) when given, else
         ``{"type": "unknown", "global_id": ...}``."""
         return self._work_domain().selection_from_global_id(str(global_id or ""), point)
@@ -287,7 +384,9 @@ class AssistantService:
                         items.append({"id": str(sel["id"]), "ring": ring})
         return items
 
-    def refresh_selections(self, selections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def refresh_selections(
+        self, selections: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         """Selections re-read from the current plan (new labels / widths after an accept or undo); elements that no
         longer exist are dropped, point selections are kept."""
         domain = None
@@ -312,7 +411,13 @@ class AssistantService:
         with _STATE_LOCK:
             return _ASK_LOCKS.setdefault(self._key, threading.Lock())
 
-    def ask(self, prompt: str, selection: list[dict[str, Any]], *, allow_manual: bool = False) -> TurnResult:
+    def ask(
+        self,
+        prompt: str,
+        selection: list[dict[str, Any]],
+        *,
+        allow_manual: bool = False,
+    ) -> TurnResult:
         """Run one assistant turn; the question and the answer are appended to chat.json.  A new proposal replaces the
         pending one; a turn without proposal keeps nothing pending.
 
@@ -320,12 +425,15 @@ class AssistantService:
         (``ensure_applied``, may write ``plan_model.json``); the turn itself (``run_turn``) never writes the plan.
         Returns ``error_kind="busy"`` (pending unchanged) while another question of this level is running."""
         from samcloud.assistant.credentials import load_ai_credentials, redact
-        from samcloud.assistant.settings import load_settings
+        from samcloud.assistant.settings import normalize_apply_mode
 
         prompt = redact(str(prompt or ""))
         available, reason = self.is_available()
         if not available:
-            result = TurnResult(error=t(reason or "assistant.agent.not_configured"), error_kind="unavailable")
+            result = TurnResult(
+                error=t(reason or "assistant.agent.not_configured"),
+                error_kind="unavailable",
+            )
             result.reply = result.error or ""
             return result
         lock = self._ask_lock()
@@ -334,48 +442,174 @@ class AssistantService:
             result.reply = result.error or ""
             return result
         try:
-            settings = load_settings()
+            settings = _resolved_settings(self.project)
+            if hasattr(settings, "chat_photos"):  # photos unless the user switched them off (chat photos / text only)
+                from samcloud.assistant.settings import photos_wanted
+
+                settings.text_only = not photos_wanted(settings, "chat_photos")
+            mode = normalize_apply_mode(getattr(settings, "apply_mode", ""))
             creds = load_ai_credentials()
             store = ChatStore(self.project, self.level_id)
             previous = store.load()[-HISTORY_FOR_MODEL:]
             domain = self._work_domain()
             try:  # the pipeline may have recomputed the plan: re-apply the accepted edits first (pipeline hook)
-                if not history_locked(self.project, self.level_id):  # a running job re-applies them itself
-                    ensure_applied(self.project, self.level_id, backend=domain.history_backend())
+                if not history_locked(
+                    self.project, self.level_id
+                ):  # a running job re-applies them itself
+                    ensure_applied(
+                        self.project, self.level_id, backend=domain.history_backend()
+                    )
             except HistoryError as error:
-                LOGGER.info("assistant: edits not re-applied before the question (%s)", error.key)
-            selection = [dict(sel) for sel in (selection or []) if isinstance(sel, dict)]
-            store.append("user", prompt, {"selection": [self.chip_label(sel) for sel in selection],
-                                          "provider": settings.provider, "model": settings.model})
+                LOGGER.info(
+                    "assistant: edits not re-applied before the question (%s)",
+                    error.key,
+                )
+            selection = [
+                dict(sel) for sel in (selection or []) if isinstance(sel, dict)
+            ]
+            store.append(
+                "user",
+                prompt,
+                {
+                    "selection": [self.chip_label(sel) for sel in selection],
+                    "provider": settings.provider,
+                    "model": settings.model,
+                },
+            )
             from samcloud.assistant.domains.registry import resolve_tier
 
             tier = resolve_tier(domain, settings)
-            result = run_turn(project=self.project, level_id=self.level_id, prompt=prompt, selection=selection,
-                              settings=settings, creds=creds, allow_manual=allow_manual, history_messages=previous,
-                              domain=domain, tier=tier)
+            session = self._chat_session(settings)
+            result = run_turn(
+                project=self.project,
+                level_id=self.level_id,
+                prompt=prompt,
+                selection=selection,
+                settings=settings,
+                creds=creds,
+                allow_manual=allow_manual,
+                history_messages=previous,
+                domain=domain,
+                tier=tier,
+                session=session,
+            )
             result.tier = tier
-            if tier == TIER_FULL:
+            self._remember_session(settings, session, result)
+            applied_directly = False
+            if mode == "yes" or (not mode and tier == TIER_FULL):
                 self._apply_directly(result, prompt, domain)
+                applied_directly = bool(result.applied)
+            elif mode == "auto" and result.proposal is not None and not result.applied:
+                self._apply_auto(result, prompt, domain)
+                applied_directly = bool(result.applied)
             meta = {
-                "tools": result.tool_log, "cost_usd": result.cost_usd, "provider": result.provider, "model": result.model,
-                "input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens,
-                "error_kind": result.error_kind, "changes": len(result.summary),
-                "qa_ok": None if result.qa is None else result.qa.ok, "needs_confirmation": result.needs_confirmation,
+                "tools": result.tool_log,
+                "cost_usd": result.cost_usd,
+                "provider": result.provider,
+                "model": result.model,
+                "input_tokens": result.usage.input_tokens,
+                "output_tokens": result.usage.output_tokens,
+                "error_kind": result.error_kind,
+                "changes": len(result.summary),
+                "qa_ok": None if result.qa is None else result.qa.ok,
+                "needs_confirmation": result.needs_confirmation,
                 "asks_manual": result.asks_manual,
             }
-            if tier == TIER_FULL:
-                meta.update({"tier": tier, "applied": result.applied, "edit_id": result.edit_id})
+            if result.auto is not None:
+                meta["auto"] = copy.deepcopy(result.auto)
+            if session is not None:
+                meta["session"] = {
+                    "resumed": bool(result.session_resumed),
+                    "seeded": bool(result.session_seeded),
+                }
+            if tier == TIER_FULL or applied_directly:
+                meta.update(
+                    {"tier": tier, "applied": result.applied, "edit_id": result.edit_id}
+                )
             store.append("assistant", result.reply or result.error or "", meta)
             with _STATE_LOCK:
                 if result.proposal is not None and not result.applied:
-                    _PENDING[self._key] = _Pending(result, prompt, result.provider, result.model)
+                    _PENDING[self._key] = _Pending(
+                        result, prompt, result.provider, result.model
+                    )
                 else:
                     _PENDING.pop(self._key, None)
             return result
         finally:
             lock.release()
 
-    def _apply_directly(self, result: TurnResult, prompt: str, domain: AssistantDomain) -> None:
+    # ------------------------------------------------------------------------------------------- review session
+    def _chat_session(self, settings: Any) -> Any:
+        """The automatic review's session this chat continues (None: no review session stored).  Never raises."""
+        try:
+            from samcloud.assistant.review_session import chat_session
+
+            return chat_session(
+                self.project,
+                self.level_id,
+                str(getattr(settings, "provider", "") or ""),
+                str(getattr(settings, "model", "") or ""),
+            )
+        except Exception as error:  # noqa: BLE001 - the chat works without the review session
+            LOGGER.info(
+                "assistant: review session unavailable (%s)", type(error).__name__
+            )
+            return None
+
+    def _remember_session(self, settings: Any, session: Any, result: TurnResult) -> None:
+        if session is None or result.error is not None:
+            return
+        try:
+            from samcloud.assistant.review_session import remember_chat_turn
+
+            remember_chat_turn(
+                self.project,
+                self.level_id,
+                str(getattr(settings, "provider", "") or ""),
+                str(getattr(settings, "model", "") or ""),
+                session,
+                result.tool_names,
+            )
+        except Exception as error:  # noqa: BLE001 - the next turn is seeded again instead
+            LOGGER.info(
+                "assistant: chat session not remembered (%s)", type(error).__name__
+            )
+
+    # ------------------------------------------------------------------------------------------------- auto apply
+    def _apply_auto(self, result: TurnResult, prompt: str, domain: AssistantDomain) -> None:
+        """Apply mode "Auto": measure the passed proposal (copy, nothing on disk changes) and apply it only when it is
+        measurably better or an explicit cosmetic wish without regression; otherwise it stays pending with the reason
+        and the numbers (``result.auto``)."""
+        if result.error is not None or result.proposal is None or not result.summary:
+            return
+        if result.qa is not None and not result.qa.ok:
+            return
+        from samcloud.assistant import auto_apply
+
+        kind = str(getattr(domain, "kind", "") or self.domain_kind or "indoor")
+        verdict = auto_apply.decide(self.project, self.level_id, kind, result.proposal)
+        if verdict.apply:
+            self._apply_directly(result, prompt, domain)
+            verdict.applied = bool(result.applied)
+            verdict.edit_id = result.edit_id
+            if not result.applied:
+                verdict.note = (
+                    t("assistant.agent.no_change")
+                    if result.proposal is None
+                    else (result.notes[-1] if result.notes else "")
+                )
+        result.auto = verdict.to_dict()
+        if result.applied and result.edit_id:
+            try:
+                History.load(self.project, self.level_id, domain.history_backend()).annotate(
+                    result.edit_id, auto=result.auto
+                )
+            except (HistoryError, OSError, ValueError) as error:
+                LOGGER.info("assistant: auto verdict not stored (%s)", type(error).__name__)
+
+    def _apply_directly(
+        self, result: TurnResult, prompt: str, domain: AssistantDomain
+    ) -> None:
         """Full control: a proposal that passed the domain's QA is stored in the history right away (exactly like an
         accept, without the confirmation for deletions / many elements).  A failing QA never reaches this point (the
         turn discards the proposal); when the history refuses (locked, outdated ...) the proposal stays pending and a
@@ -386,30 +620,52 @@ class AssistantService:
             return
         backend = domain.history_backend()
         try:
-            unchanged = backend.semantic_hash(result.proposal.plan) == backend.semantic_hash(result.proposal.base)
+            unchanged = backend.semantic_hash(
+                result.proposal.plan
+            ) == backend.semantic_hash(result.proposal.base)
         except Exception:  # noqa: BLE001 - a model that cannot be hashed is treated as changed
             unchanged = False
         # every element reads the same before and after (e.g. a wall set to the thickness it already has; derived data
         # such as body rings may be rebuilt with float noise)
-        unchanged = unchanged or all(entry.get("change") in ("modified", "moved") and entry.get("before") == entry.get("after")
-                                     for entry in result.summary)
-        if unchanged:  # e.g. the same change asked twice: nothing to apply, no history entry
+        unchanged = unchanged or all(
+            entry.get("change") in ("modified", "moved")
+            and entry.get("before") == entry.get("after")
+            for entry in result.summary
+        )
+        if (
+            unchanged
+        ):  # e.g. the same change asked twice: nothing to apply, no history entry
             result.proposal = None
             result.summary = []
             result.needs_confirmation = False
             result.notes = [*result.notes, t("assistant.agent.no_change")]
             return
         try:
-            report = History.load(self.project, self.level_id, backend).accept_with_report(
-                result.proposal, prompt=prompt, provider=result.provider, model=result.model)
+            report = History.load(
+                self.project, self.level_id, backend
+            ).accept_with_report(
+                result.proposal,
+                prompt=prompt,
+                provider=result.provider,
+                model=result.model,
+            )
         except HistoryError as error:
             LOGGER.info("assistant: full-control change not applied (%s)", error.key)
-            result.notes = [*result.notes, t("assistant.agent.apply_failed", reason=translate_or(error.key, error.message, **dict(error.params or {})))]
+            result.notes = [
+                *result.notes,
+                t(
+                    "assistant.agent.apply_failed",
+                    reason=translate_or(
+                        error.key, error.message, **dict(error.params or {})
+                    ),
+                ),
+            ]
             return
         self.last_accept = report
         result.applied = True
         result.edit_id = report.edit_id
         result.needs_confirmation = False
+        self._learn(prompt, result.proposal)
         rebased = dict(report.rebased or {})
         if rebased:
             result.notes = [*result.notes, *[str(note) for note in report.notes]]
@@ -436,7 +692,10 @@ class AssistantService:
         """Raise ``assistant.history.locked`` at once when another writer holds the history lock (fast pre-check; the
         ``assistant.history.locked`` error that ``History.accept`` / ``undo`` raise themselves stays authoritative)."""
         if history_locked(self.project, self.level_id):
-            raise HistoryError("Another assistant edit is being saved; try again.", key="assistant.history.locked")
+            raise HistoryError(
+                "Another assistant edit is being saved; try again.",
+                key="assistant.history.locked",
+            )
 
     def accept(self, *, confirmed: bool = False) -> str:
         """Store the pending proposal in edits.json and write the edited plan_model.json; returns the edit id.
@@ -451,20 +710,50 @@ class AssistantService:
         with _STATE_LOCK:
             entry = _PENDING.get(self._key)
         if entry is None or entry.result.proposal is None:
-            raise HistoryError("There is no proposal to accept.", key="assistant.agent.no_pending")
+            raise HistoryError(
+                "There is no proposal to accept.", key="assistant.agent.no_pending"
+            )
         proposal = entry.result.proposal
         if proposal.needs_confirmation() and not confirmed:
-            raise HistoryError("This proposal deletes elements or changes more than 5; confirm it first.",
-                               key="assistant.agent.confirm_required", params={"count": len(proposal.summary())})
+            raise HistoryError(
+                "This proposal deletes elements or changes more than 5; confirm it first.",
+                key="assistant.agent.confirm_required",
+                params={"count": len(proposal.summary())},
+            )
         self._check_lock()
         # a HistoryError from History.accept (locked, outdated, ...) propagates and the proposal stays pending
-        report = History.load(self.project, self.level_id, self._backend()).accept_with_report(
-            proposal, prompt=entry.prompt, provider=entry.provider, model=entry.model)
+        report = History.load(
+            self.project, self.level_id, self._backend()
+        ).accept_with_report(
+            proposal, prompt=entry.prompt, provider=entry.provider, model=entry.model
+        )
         self.last_accept = report
         with _STATE_LOCK:
             if _PENDING.get(self._key) is entry:
                 _PENDING.pop(self._key, None)
+        self._learn(entry.prompt, proposal)
         return report.edit_id
+
+    def _learn(self, wish: str, proposal: Any) -> None:
+        """The user asked for a change and it was accepted: remember it as a lesson for the next automatic reviews
+        (:func:`samcloud.assistant.knowledge.capture_async`: a generic rule, the accepted operation as example and the
+        user's sentence).  Runs in the background and never fails the accept; nothing is stored while learning is
+        switched off (setting ``knowledge_enabled``)."""
+        try:
+            from samcloud.assistant.knowledge import capture_async
+
+            ops = [
+                op.to_dict() if hasattr(op, "to_dict") else op
+                for op in (getattr(proposal, "ops", None) or [])
+            ]
+            if ops and str(wish or "").strip():
+                capture_async(
+                    self.domain_kind or "indoor", str(wish), ops, project=self.project
+                )
+        except Exception as error:  # noqa: BLE001 - learning never disturbs the chat
+            LOGGER.info(
+                "assistant: chat lesson not captured (%s)", type(error).__name__
+            )
 
     def _backend(self) -> Any:
         return self._work_domain().history_backend()
@@ -483,9 +772,19 @@ class AssistantService:
             return []
         rows = []
         for record in history.edits():
-            row = {key: copy.deepcopy(value) for key, value in record.items() if key != "signatures"}
-            row["summary"] = [{"element_id": c.get("element_id"), "kind": c.get("kind"), "change": c.get("change")}
-                              for c in record.get("changes") or []]
+            row = {
+                key: copy.deepcopy(value)
+                for key, value in record.items()
+                if key != "signatures"
+            }
+            row["summary"] = [
+                {
+                    "element_id": c.get("element_id"),
+                    "kind": c.get("kind"),
+                    "change": c.get("change"),
+                }
+                for c in record.get("changes") or []
+            ]
             row["tools"] = [op.get("op") for op in record.get("ops") or []]
             rows.append(row)
         return rows
@@ -494,14 +793,108 @@ class AssistantService:
         """Undo one edit (the remaining active edits are re-applied); returns the UndoReport as a dict.  A pending
         proposal is discarded because its base plan changed."""
         self._check_lock()
-        report = History.load(self.project, self.level_id, self._backend()).undo(str(edit_id))
+        report = History.load(self.project, self.level_id, self._backend()).undo(
+            str(edit_id)
+        )
         self.discard()
         return asdict(report)
+
+    # --------------------------------------------------------------------------------------------------- feedback
+    def feedback(self, edit_id: str, better: bool) -> dict[str, Any]:
+        """The user's verdict on an applied change.
+
+        ``better=False`` ("not better"): the edit is undone (like :meth:`undo`), a negative lesson is stored and the
+        wish's positive lesson is switched off; ``better=True``: the wish's lesson counts as helped.  Both are stored
+        on the edit record (``feedback``: ``{"value": "better" | "not_better", "at", "slots"}``) and, when the edit's
+        ops map to a helper-script slot, recorded as a positive / negative signal of that slot.  Returns ``{"edit_id",
+        "feedback", "undone", "slots"}``; raises :class:`HistoryError` (unknown edit, locked, not active ...)."""
+        from datetime import datetime, timezone
+
+        edit_id = str(edit_id or "")
+        backend = self._backend()
+        record = History.load(self.project, self.level_id, backend).edit(edit_id)
+        if record.get("status") != "active":
+            raise HistoryError(
+                f"Edit {edit_id} is not active.",
+                key="assistant.history.not_active",
+                params={"id": edit_id},
+            )
+        self._check_lock()
+        undone = False
+        if not better:
+            self.undo(edit_id)
+            undone = True
+        value = "better" if better else "not_better"
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        slots = self._slot_signal(record, better)
+        History.load(self.project, self.level_id, backend).annotate(
+            edit_id, feedback={"value": value, "at": stamp, "slots": slots}
+        )
+        self._feedback_lesson(record, better)
+        return {"edit_id": edit_id, "feedback": value, "undone": undone, "slots": slots}
+
+    def _feedback_lesson(self, record: dict[str, Any], better: bool) -> None:
+        try:
+            from samcloud.assistant.knowledge import feedback_async
+
+            ops = list(record.get("ops") or [])
+            wish = str(record.get("prompt") or "")
+            if ops and wish.strip():
+                feedback_async(
+                    self.domain_kind or "indoor", wish, ops, positive=bool(better), project=self.project
+                )
+        except Exception as error:  # noqa: BLE001 - learning never disturbs the chat
+            LOGGER.info(
+                "assistant: feedback lesson not captured (%s)", type(error).__name__
+            )
+
+    def _slot_signal(self, record: dict[str, Any], better: bool) -> list[str]:
+        """Record "better" / "not better" for the helper-script slots the edit belongs to (harvest signal)."""
+        try:
+            from samcloud.assistant.knowledge import project_hash
+            from samcloud.assistant.scripts import library
+
+            ops = list(record.get("ops") or [])
+            rows = []
+            for change in record.get("changes") or []:
+                if not isinstance(change, dict):
+                    continue
+                snapshot = change.get("after") or change.get("before") or {}
+                row = dict(snapshot) if isinstance(snapshot, dict) else {}
+                row.setdefault("type", str(change.get("kind") or ""))
+                rows.append(row)
+            kind = self.domain_kind or "indoor"
+            slots = library.slots_for_edit(kind, ops, rows)
+            names = [str(op.get("op") or "") for op in ops if isinstance(op, dict)]
+            try:
+                project = project_hash(self.project)
+            except Exception:  # noqa: BLE001 - the signal works without the project hash
+                project = ""
+            stored = []
+            for slot_name in slots:
+                if library.record_feedback(
+                    slot_name,
+                    positive=bool(better),
+                    kind=kind,
+                    project=str(project or ""),
+                    edit_id=str(record.get("id") or ""),
+                    ops=names,
+                ):
+                    stored.append(slot_name)
+            return stored
+        except Exception as error:  # noqa: BLE001 - the signal is optional
+            LOGGER.info("assistant: slot signal not stored (%s)", type(error).__name__)
+            return []
 
     def stale(self) -> list[dict[str, Any]]:
         """Edits that no longer apply after a recompute (with ``stale_reason``)."""
         try:
-            return [copy.deepcopy(e) for e in History.load(self.project, self.level_id, self._backend()).stale_edits()]
+            return [
+                copy.deepcopy(e)
+                for e in History.load(
+                    self.project, self.level_id, self._backend()
+                ).stale_edits()
+            ]
         except (HistoryError, OSError, ValueError, NotImplementedError):
             return []
 

@@ -154,7 +154,7 @@ def test_run_all_indoor_ends_with_export_ifc(monkeypatch: pytest.MonkeyPatch) ->
     stages: list[str] = []
     jobs.run_all(project, project / "c.las", LEVEL, lambda _f, stage: stages.append(stage), CancelToken(), LOGGER, mode="indoor")
     assert calls == ["ortho", "segment", "clean_plan", "refine", "export", "export_ifc"]
-    assert any(stage.startswith("Step 6/6: Export IFC") for stage in stages)
+    assert any(stage.startswith("Step 7/7: Export IFC") for stage in stages)  # step 5 = the automatic AI review
 
 
 def test_run_all_outdoor_skips_ifc(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

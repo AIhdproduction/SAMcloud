@@ -26,7 +26,8 @@ from typing import Any
 
 import numpy as np
 import yaml
-from shapely import make_valid
+from shapely import make_valid, union_all
+from shapely.errors import GEOSException
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -67,10 +68,16 @@ from samcloud.bim.core.model.elements import (
     WindowParams,
 )
 from samcloud.bim.core.model.scene import Building, Site, Storey
+from samcloud.bim.extent_guard import guard_scene_extents
 from samcloud.bim.furniture import FurnitureMapping, load_furniture_mapping
+from samcloud.bim.outline_guard import clean_outline, plan_bounds
 from samcloud.bim.ceiling_scene import add_ceiling_objects
-from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening, PlanWall
-from samcloud.bim.structure_scene import add_structure_elements, room_ceiling_pieces, space_height_properties
+from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening
+from samcloud.bim.structure_scene import (
+    add_structure_elements,
+    room_ceiling_pieces,
+    space_height_properties,
+)
 
 NAMESPACE = uuid.UUID("3f6c1c0e-8d0a-5b0e-9c55-53414d636c64")
 """Fixed namespace of the deterministic scene element ids."""
@@ -78,13 +85,21 @@ NAMESPACE = uuid.UUID("3f6c1c0e-8d0a-5b0e-9c55-53414d636c64")
 _MIN_INTERIOR_AREA_M2 = 1e-4
 _MEASURED_WALL_FACES = frozenset({"face", "depth"})
 _MEASURED_WALL_HEIGHTS = frozenset({"room_ceiling", "points", "ceiling_occluded"})
+MEASURED_Z_SOURCES = frozenset({"instance_bbox", "points", "assistant", "user"})
+"""Furniture z sources whose z_min / z_max are real heights (scan, or set on purpose by the AI assistant / the user)."""
 """Plan wall height sources measured from the wall's own points (``adjacent_ceiling`` is inferred from the rooms)."""
 """Smallest meaningful plan opening; smaller rings are clipping artefacts."""
 
 _DEFAULTS: dict[str, Any] = {
     "storey": {"fallback_height_m": 2.5},
-    "slab": {"thickness_m": 0.20, "close_gap_m": 0.02, "simplify_m": 0.01, "min_hole_area_m2": 0.5, "min_area_m2": 0.5},
-    "ceiling": {"thickness_m": 0.10},
+    "slab": {
+        "thickness_m": 0.20,
+        "close_gap_m": 0.02,
+        "simplify_m": 0.01,
+        "min_hole_area_m2": 0.5,
+        "min_area_m2": 0.5,
+    },
+    "ceiling": {"thickness_m": 0.10, "cover_walls": False, "cover_resolution_m": 0.02},
     "walls": {
         "default_interior_thickness_m": 0.12,
         "default_exterior_thickness_m": 0.30,
@@ -97,15 +112,86 @@ _DEFAULTS: dict[str, Any] = {
             "chain_thickness_tol_m": 0.03,
         },
         "join": {"reach_m": 0.40, "min_angle_deg": 20.0},
+        # closed wall shell (see _close_wall_shell): free wall ends that stop short of another wall body are extended to it,
+        # slits between parallel pieces are closed
+        "closure": {
+            "enabled": False,
+            "end_reach_m": 0.60,
+            "inline_gap_m": 0.15,
+            "slit_m": 0.06,
+            "clip_openings_at_junctions": True,
+        },
+        # walls nearly as high as the ceiling beside them (>= min_share) run up to it (a measured head below the ceiling is
+        # an occlusion, not a low wall)
+        "full_height": {"enabled": False, "min_share": 0.75},
+        # measured thicknesses snapped to standard wall thicknesses (room-side face fixed)
+        "standard_thickness": {
+            "enabled": False,
+            "interior_m": [0.10, 0.12, 0.125, 0.15, 0.175, 0.20, 0.25],
+            "exterior_m": [0.175, 0.20, 0.25, 0.30, 0.36, 0.40],
+            "tolerance_m": 0.03,
+            "room_probe_m": 0.15,
+            "per_line": True,
+            "line_angle_deg": 3.0,
+            "line_face_m": 0.02,
+            "line_gap_m": 2.5,
+        },
     },
-    "openings": {"host_angle_deg": 12.0, "host_offset_m": 0.12, "bridge_gap_m": 0.40, "min_width_m": 0.20, "lintel_reach_m": 1.0, "max_join_shift_m": 0.10, "flush_m": 0.005, "proven_step_m": 0.06},
+    "openings": {
+        "host_angle_deg": 12.0,
+        "host_offset_m": 0.12,
+        "bridge_gap_m": 0.40,
+        "min_width_m": 0.20,
+        "lintel_reach_m": 1.0,
+        "max_join_shift_m": 0.10,
+        "flush_m": 0.005,
+        "proven_step_m": 0.06,
+        # standard door sizes (clear widths / heights, Swiss practice): a measured door within the tolerance takes the
+        # nearest standard size, else it keeps its measurement and is flagged in the build report
+        "standard_doors": {
+            "enabled": False,
+            "widths_m": [0.60, 0.70, 0.80, 0.90, 1.00, 1.10],
+            "double_widths_m": [1.20, 1.40, 1.60, 1.80],
+            "heights_m": [2.00, 2.10, 2.20],
+            "frame_allowance_m": 0.025,
+            "default_height_m": 2.00,
+            "entrance_height_m": 2.10,
+            "width_tolerance_m": 0.07,
+            "height_tolerance_m": 0.10,
+            "room_probe_m": 0.30,
+        },
+        # standard window sizes (nominal frame-to-frame sizes; the measured clear opening is nominal + 2 x frame allowance):
+        # width / opening height / sill take the nearest standard within their tolerance, else the measurement is kept and
+        # flagged in the build report
+        "standard_windows": {
+            "enabled": False,
+            "widths_m": [0.60, 0.70, 0.80, 0.90, 1.00, 1.10, 1.20, 1.40, 1.60, 1.80],
+            "heights_m": [0.60, 0.80, 1.00, 1.20, 1.40, 1.50, 1.60, 1.80, 2.00, 2.10, 2.20],
+            "sill_heights_m": [0.00, 0.30, 0.60, 0.90, 1.00],
+            "frame_allowance_m": 0.03,
+            "width_tolerance_m": 0.07,
+            "height_tolerance_m": 0.10,
+            "sill_tolerance_m": 0.10,
+        },
+    },
     "qa": {"max_wall_overlap_share": 0.05, "max_ceiling_wall_overlap_m2": 0.0001},
     "furniture": {"min_area_m2": 1e-4, "simplify_m": 0.01},
+    # outline sanity (samcloud.bim.outline_guard / extent_guard): spikes and far vertices are removed from the room outlines;
+    # no element may reach further than extent_margin_m outside the storey's plan bounds (repaired, else dropped + warning)
+    "guard": {
+        "enabled": True,
+        "outline_margin_m": 2.0,
+        "spike_min_angle_deg": 2.0,
+        "extent_margin_m": 5.0,
+    },
 }
 
 
 def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-    result = {key: (dict(value) if isinstance(value, dict) else value) for key, value in base.items()}
+    result = {
+        key: (dict(value) if isinstance(value, dict) else value)
+        for key, value in base.items()
+    }
     for key, value in extra.items():
         if isinstance(value, dict) and isinstance(result.get(key), dict):
             result[key] = _merge(result[key], value)
@@ -116,21 +202,27 @@ def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
 
 def load_scene_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Defaults + ``config/bim_scene.yaml`` + wall thicknesses of ``config/ortho_plan.yaml`` + overrides."""
-    from samcloud.core.paths import CONFIG_DIRECTORY
+    from samcloud.core.configuration import CONFIG_DIRECTORY, load_global_config
 
     config = _merge(_DEFAULTS, {})
     ortho = Path(CONFIG_DIRECTORY) / "ortho_plan.yaml"
     if ortho.is_file():
-        walls = (yaml.safe_load(ortho.read_text(encoding="utf-8")) or {}).get("walls") or {}
+        walls = (load_global_config("ortho_plan.yaml")).get("walls") or {}
         config["walls"]["default_interior_thickness_m"] = float(
-            walls.get("interior_thickness_m", config["walls"]["default_interior_thickness_m"])
+            walls.get(
+                "interior_thickness_m", config["walls"]["default_interior_thickness_m"]
+            )
         )
         config["walls"]["default_exterior_thickness_m"] = float(
-            walls.get("exterior_thickness_m", config["walls"]["default_exterior_thickness_m"])
+            walls.get(
+                "exterior_thickness_m", config["walls"]["default_exterior_thickness_m"]
+            )
         )
     scene_yaml = Path(CONFIG_DIRECTORY) / "bim_scene.yaml"
     if scene_yaml.is_file():
-        config = _merge(config, yaml.safe_load(scene_yaml.read_text(encoding="utf-8")) or {})
+        from samcloud.core.configuration import load_global_config
+
+        config = _merge(config, load_global_config("bim_scene.yaml"))
     return _merge(config, overrides or {})
 
 
@@ -166,7 +258,27 @@ class SceneBuildReport:
     ceiling_wall_overlap_max_m2: float = 0.0
     room_area_plan_m2: float = 0.0
     room_area_scene_m2: float = 0.0
-    room_areas: list[dict[str, Any]] = field(default_factory=list)  # per plan room: id, name, plan_m2, ifc_m2 (0 when the room was skipped)
+    outlines_repaired: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # room outlines cleaned of spikes / far vertices
+    extent_guard: dict[str, Any] = field(
+        default_factory=dict
+    )  # samcloud.bim.extent_guard result (bounds, repaired / dropped)
+    room_areas: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # per plan room: id, name, plan_m2, ifc_m2 (0 when the room was skipped)
+    closure: dict[str, Any] = field(
+        default_factory=dict
+    )  # _close_wall_shell: extended ends, closed slits, walls raised to the ceiling
+    door_sizes: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # standard door sizes: per door measured / standard width and height, snapped or flagged
+    wall_thickness: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # standard wall thicknesses: per wall measured / standard thickness, fixed face, snapped or flagged
+    wall_gaps: dict[str, Any] = field(
+        default_factory=dict
+    )  # samcloud.bim.wall_closure.wall_gaps of the built scene (count, max gap, list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -174,8 +286,11 @@ class SceneBuildReport:
 # helpers
 # --------------------------------------------------------------------------------------
 
+
 def _uid(plan: BuildingPlan, kind: str, key: str) -> str:
-    return str(uuid.uuid5(NAMESPACE, f"{plan.project_name}/{plan.level_id}/{kind}/{key}"))
+    return str(
+        uuid.uuid5(NAMESPACE, f"{plan.project_name}/{plan.level_id}/{kind}/{key}")
+    )
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
@@ -200,13 +315,54 @@ def _polygons(geometry: BaseGeometry) -> list[Polygon]:
     return []
 
 
+def _outline_is_valid(outline: Any) -> bool:
+    try:
+        polygon = Polygon(outline)
+    except (ValueError, TypeError):
+        return False
+    return bool(polygon.is_valid and not polygon.is_empty)
+
+
+def _valid_footprint(outline: Any) -> BaseGeometry | None:
+    """A wall footprint as a valid polygonal geometry for the plan-level set operations (wall union, overlap QA, room
+    and slab clipping). A self-touching or bow-tie outline (left by the join cuts of a short wall) is repaired with
+    ``make_valid`` (its polygonal parts; a MultiPolygon when it falls apart); None when nothing polygonal is left."""
+    try:
+        polygon = Polygon(outline)
+    except (ValueError, TypeError):
+        return None
+    if polygon.is_valid:
+        return None if polygon.is_empty else polygon
+    pieces = _polygons(make_valid(polygon))
+    if not pieces:
+        return None
+    return pieces[0] if len(pieces) == 1 else unary_union(pieces)
+
+
+def _safe_union(geometries: list[BaseGeometry]) -> BaseGeometry:
+    """``unary_union`` that survives GEOS robustness failures of valid but nearly coincident inputs: retried on a
+    1e-6 precision grid, then with every input repaired by ``buffer(0)``."""
+    if not geometries:
+        return Polygon()
+    try:
+        return unary_union(geometries)
+    except GEOSException:
+        pass
+    try:
+        return union_all(geometries, grid_size=1e-6)
+    except GEOSException:
+        return unary_union([geometry.buffer(0) for geometry in geometries])
+
+
 def _clean_polygon(geometry: BaseGeometry) -> Polygon | None:
     """Return the largest valid polygon, discarding non-polygonal repair remnants."""
     pieces = sorted(_polygons(make_valid(geometry)), key=lambda polygon: -polygon.area)
     return pieces[0] if pieces else None
 
 
-def _interior_rings(polygon: Polygon, *, min_area_m2: float) -> list[list[tuple[float, float]]]:
+def _interior_rings(
+    polygon: Polygon, *, min_area_m2: float
+) -> list[list[tuple[float, float]]]:
     """Convert only valid, meaningful interior rings to parameter outlines."""
     rings: list[list[tuple[float, float]]] = []
     for ring in polygon.interiors:
@@ -222,14 +378,37 @@ def _without_holes(polygon: Polygon) -> list[Polygon]:
         return [polygon]
     middle = Polygon(polygon.interiors[0]).representative_point().x
     x0, y0, x1, y1 = polygon.bounds
-    below = Polygon([(x0 - 1.0, y0 - 1.0), (middle, y0 - 1.0), (middle, y1 + 1.0), (x0 - 1.0, y1 + 1.0)])
-    above = Polygon([(middle, y0 - 1.0), (x1 + 1.0, y0 - 1.0), (x1 + 1.0, y1 + 1.0), (middle, y1 + 1.0)])
-    return [piece for side in (below, above) for part in _polygons(polygon.intersection(side)) for piece in _without_holes(part)]
+    below = Polygon(
+        [
+            (x0 - 1.0, y0 - 1.0),
+            (middle, y0 - 1.0),
+            (middle, y1 + 1.0),
+            (x0 - 1.0, y1 + 1.0),
+        ]
+    )
+    above = Polygon(
+        [
+            (middle, y0 - 1.0),
+            (x1 + 1.0, y0 - 1.0),
+            (x1 + 1.0, y1 + 1.0),
+            (middle, y1 + 1.0),
+        ]
+    )
+    return [
+        piece
+        for side in (below, above)
+        for part in _polygons(polygon.intersection(side))
+        for piece in _without_holes(part)
+    ]
 
 
 def _ring(polygon: Polygon, *, ccw: bool = True) -> list[tuple[float, float]]:
     coords = [(float(x), float(y)) for x, y in polygon.exterior.coords[:-1]]
-    area2 = sum(coords[i][0] * coords[(i + 1) % len(coords)][1] - coords[(i + 1) % len(coords)][0] * coords[i][1] for i in range(len(coords)))
+    area2 = sum(
+        coords[i][0] * coords[(i + 1) % len(coords)][1]
+        - coords[(i + 1) % len(coords)][0] * coords[i][1]
+        for i in range(len(coords))
+    )
     if (area2 > 0) != ccw:
         coords.reverse()
     return coords
@@ -247,7 +426,9 @@ class _Wall:
     members: list[str]
     height: float | None = None
     single_line: bool = False
-    height_source: str = "storey"  # plan wall height source (samcloud.ortho.vector.structure)
+    height_source: str = (
+        "storey"  # plan wall height source (samcloud.ortho.vector.structure)
+    )
     evidence: str = ""  # plan wall evidence (how the faces were found)
 
     @property
@@ -276,7 +457,10 @@ class _Wall:
 # wall network
 # --------------------------------------------------------------------------------------
 
-def _plan_walls(plan: BuildingPlan, cfg: dict[str, Any], report: SceneBuildReport) -> list[_Wall]:
+
+def _plan_walls(
+    plan: BuildingPlan, cfg: dict[str, Any], report: SceneBuildReport
+) -> list[_Wall]:
     upm = plan.units_per_metre
     wcfg = cfg["walls"]
     walls: list[_Wall] = []
@@ -286,23 +470,344 @@ def _plan_walls(plan: BuildingPlan, cfg: dict[str, Any], report: SceneBuildRepor
             continue
         p0, p1 = points[0], points[-1]
         if float(np.linalg.norm(p1 - p0)) < wcfg["min_length_m"]:
-            report.warnings.append(f"wall {item.id}: shorter than {wcfg['min_length_m']} m, dropped")
+            report.warnings.append(
+                f"wall {item.id}: shorter than {wcfg['min_length_m']} m, dropped"
+            )
             continue
         thickness = float(item.thickness_m)
         single = thickness <= 0.0
         if single:
-            thickness = wcfg["default_exterior_thickness_m"] if item.kind == "exterior" else wcfg["default_interior_thickness_m"]
+            thickness = (
+                wcfg["default_exterior_thickness_m"]
+                if item.kind == "exterior"
+                else wcfg["default_interior_thickness_m"]
+            )
             report.single_line_default_thickness += 1
-            report.warnings.append(f"wall {item.id}: single line, default thickness {thickness:.2f} m used")
-        walls.append(_Wall(item.id, p0, p1, thickness, item.kind, [item.id], item.height_m, single, str(getattr(item, "height_source", "storey") or "storey"), str(item.evidence or "")))
+            report.warnings.append(
+                f"wall {item.id}: single line, default thickness {thickness:.2f} m used"
+            )
+        walls.append(
+            _Wall(
+                item.id,
+                p0,
+                p1,
+                thickness,
+                item.kind,
+                [item.id],
+                item.height_m,
+                single,
+                str(getattr(item, "height_source", "storey") or "storey"),
+                str(item.evidence or ""),
+            )
+        )
+    scfg = wcfg.get("standard_thickness") or {}
+    if scfg.get("enabled", False):
+        rooms = _room_polygons_m(plan)
+        measured = [wall for wall in walls if not wall.single_line]
+        jambs = _door_jambs(plan)
+        if scfg.get("per_line", True):
+            _snap_wall_lines(measured, rooms, scfg, report, jambs)
+        else:
+            for wall in measured:
+                _snap_wall_thickness(wall, rooms, scfg, report, jambs)
     return walls
+
+
+def _room_polygons_m(plan: BuildingPlan, only: list[Any] | None = None) -> list[Polygon]:
+    """Valid room polygons of the plan (or of the rooms ``only``) in metres."""
+    upm = plan.units_per_metre or 1.0
+    rooms: list[Polygon] = []
+    for room in plan.rooms if only is None else only:
+        data = room.polygon if isinstance(room.polygon, dict) else {}
+        exterior = data.get("exterior") or []
+        if len(exterior) < 3:
+            continue
+        try:
+            polygon = Polygon(
+                np.asarray(exterior, dtype=float) / upm,
+                [np.asarray(h, dtype=float) / upm for h in data.get("holes") or [] if len(h) >= 3],
+            ).buffer(0)
+        except (ValueError, TypeError):
+            continue
+        rooms.extend(p for p in _polygons(polygon) if p.area > 0.05)
+    return rooms
+
+
+def _room_sides(
+    p0: np.ndarray, p1: np.ndarray, half: float, probe: float, rooms: list[Polygon]
+) -> tuple[bool, bool]:
+    """(room on the left, room on the right) of a wall band: probes ``probe`` m beyond each face at 3 stations."""
+    direction = _unit(p1 - p0)
+    normal = np.array([-direction[1], direction[0]])
+    votes = [0, 0]
+    for fraction in (0.25, 0.5, 0.75):
+        point = p0 + (p1 - p0) * fraction
+        for index, sign in enumerate((1.0, -1.0)):
+            probe_point = Point(*(point + normal * sign * (half + probe)))
+            if any(room.contains(probe_point) for room in rooms):
+                votes[index] += 1
+    return votes[0] >= 2, votes[1] >= 2
+
+
+def _nearest_standard(value: float, standards: list[float], tolerance: float) -> float | None:
+    """The standard closest to ``value`` when it lies within ``tolerance``; None otherwise."""
+    if not standards:
+        return None
+    best = min((float(s) for s in standards), key=lambda s: (abs(s - value), -s))
+    return best if abs(best - value) <= tolerance + 1e-9 else None
+
+
+def _door_jambs(plan: BuildingPlan) -> list[tuple[np.ndarray, np.ndarray, str]]:
+    """(jamb point, opening axis, host wall id) in metres of every door / passage of the plan (both jambs, as measured)."""
+    upm = plan.units_per_metre or 1.0
+    jambs: list[tuple[np.ndarray, np.ndarray, str]] = []
+    for opening in plan.openings:
+        if opening.kind not in ("door", "passage"):
+            continue
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        centre = np.asarray(opening.center, dtype=float)[:2] / upm
+        half = float(opening.width_m) / 2.0
+        host = str(opening.host_wall_id or "")
+        jambs.extend(((centre - axis * half, axis, host), (centre + axis * half, axis, host)))
+    return jambs
+
+
+def _jamb_sides(
+    wall: _Wall,
+    jambs: list[tuple[np.ndarray, np.ndarray, str]] | None,
+    reach: float = 0.01,
+    min_angle: float = 20.0,
+    beyond: float = 0.30,
+) -> tuple[bool, bool]:
+    """(left face, right face) of ``wall`` that is the jamb of a door / passage in a crossing wall (its jamb lies on the
+    face line within ``reach``, along the wall or up to ``beyond`` past its end - a crossing wall's axis): that face must
+    not move when the thickness snaps, or the reveal gets a step.  The wall counts with the openings it hosts (a door may
+    reach past the end of its measured piece)."""
+    lo, hi = 0.0, wall.length
+    for point, _axis, host in jambs or []:
+        if host == wall.id:
+            s = wall.along(point)
+            lo, hi = min(lo, s), max(hi, s)
+    left = right = False
+    for point, axis, _host in jambs or []:
+        if _angle_between(wall.direction, axis) < min_angle:
+            continue
+        s = wall.along(point)
+        if not lo - beyond <= s <= hi + beyond:
+            continue
+        offset = wall.offset(point)
+        left = left or abs(offset - wall.thickness / 2.0) <= reach
+        right = right or abs(offset + wall.thickness / 2.0) <= reach
+    return left, right
+
+
+def _snap_wall_thickness(
+    wall: _Wall,
+    rooms: list[Polygon],
+    scfg: dict[str, Any],
+    report: SceneBuildReport,
+    jambs: list[tuple[np.ndarray, np.ndarray, str]] | None = None,
+) -> None:
+    """Snap a measured wall thickness to the nearest standard thickness of its type, keeping the room-side face.
+
+    The type follows the rooms: a wall with rooms on both sides is an interior wall (whatever its plan kind), otherwise the
+    plan kind decides.  The face next to the only room is the measured one and stays; the other face moves (an exterior
+    wall may grow outwards).  With rooms on both sides (or none) the centreline stays.  A thickness farther than the
+    tolerance from every standard keeps its measurement and is flagged in the report.
+    """
+    left, right = _room_sides(
+        wall.p0, wall.p1, wall.thickness / 2.0, float(scfg.get("room_probe_m", 0.15)), rooms
+    )
+    kind = "interior" if left and right else ("exterior" if wall.kind == "exterior" else "interior")
+    standards = [float(v) for v in scfg.get(f"{kind}_m") or []]
+    tolerance = float(scfg.get("tolerance_m", 0.03))
+    measured = float(wall.thickness)
+    target = _nearest_standard(measured, standards, tolerance)
+    fixed = "left" if left and not right else ("right" if right and not left else "centre")
+    if fixed == "centre":
+        # no single room side: a face that is the jamb of a door in a crossing wall stays
+        jamb_left, jamb_right = _jamb_sides(wall, jambs)
+        if jamb_left != jamb_right:
+            fixed = "left" if jamb_left else "right"
+    entry = {
+        "wall": wall.id,
+        "type": kind,
+        "measured_m": round(measured, 3),
+        "standard_m": target,
+        "fixed_face": fixed,
+        "snapped": target is not None and abs(target - measured) > 1e-6,
+    }
+    if target is None:
+        entry["flag"] = f"no {kind} standard within {tolerance:.2f} m"
+        report.wall_thickness.append(entry)
+        return
+    change = target - measured
+    # keep the room-side face: the centreline moves away from it by half the change
+    shift = {"left": -change / 2.0, "right": change / 2.0}.get(fixed, 0.0)
+    _apply_thickness(wall, target, shift)
+    entry["centre_shift_m"] = round(shift, 5)
+    report.wall_thickness.append(entry)
+
+
+def _apply_thickness(wall: _Wall, thickness: float, shift: float) -> None:
+    """Set the thickness of ``wall`` and move its centreline ``shift`` m along its left normal."""
+    if abs(thickness - wall.thickness) <= 1e-9 and abs(shift) <= 1e-12:
+        return
+    direction = wall.direction
+    normal = np.array([-direction[1], direction[0]])
+    wall.p0 = wall.p0 + normal * shift
+    wall.p1 = wall.p1 + normal * shift
+    wall.thickness = float(thickness)
+
+
+def _same_wall_line(a: _Wall, b: _Wall, max_angle: float, face_tol: float, max_gap: float) -> bool:
+    """Two measured pieces of one straight wall line: parallel, on one axis (centreline offset below half the thickness),
+    at least one face in line (within ``face_tol``) and at most ``max_gap`` apart along the line (an opening or a
+    junction between them)."""
+    if a.length < 1e-6 or b.length < 1e-6 or _angle_between(a.direction, b.direction) > max_angle:
+        return False
+    centre = a.offset((b.p0 + b.p1) / 2.0)
+    if abs(centre) >= 0.5 * max(a.thickness, b.thickness):
+        return False
+    s0, s1 = sorted((a.along(b.p0), a.along(b.p1)))
+    if max(s0 - a.length, -s1, 0.0) > max_gap:
+        return False
+    left = abs(centre + b.thickness / 2.0 - a.thickness / 2.0)
+    right = abs(centre - b.thickness / 2.0 + a.thickness / 2.0)
+    return min(left, right) <= face_tol
+
+
+def _snap_wall_lines(
+    walls: list[_Wall],
+    rooms: list[Polygon],
+    scfg: dict[str, Any],
+    report: SceneBuildReport,
+    jambs: list[tuple[np.ndarray, np.ndarray, str]] | None = None,
+) -> None:
+    """Snap ONE standard thickness per straight wall line (all its pieces, split by openings or junctions).
+
+    Pieces of a line (see :func:`_same_wall_line`) take the standard nearest to their length-weighted mean thickness and
+    all keep the same face: the room side of the line (the side with a room beside its single-sided pieces, by length),
+    else the face that is already more in line, else each piece its centreline.  So pieces whose faces met flush (a door
+    reveal between them) still meet flush on both faces.  A piece farther than the tolerance from the line's standard,
+    and a line without a standard within the tolerance, fall back to the per-piece rule of :func:`_snap_wall_thickness`
+    (a piece without any standard keeps its measurement and is flagged).
+    """
+    if not walls:
+        return
+    probe = float(scfg.get("room_probe_m", 0.15))
+    tolerance = float(scfg.get("tolerance_m", 0.03))
+    max_angle = float(scfg.get("line_angle_deg", 3.0))
+    face_tol = float(scfg.get("line_face_m", 0.02))
+    max_gap = float(scfg.get("line_gap_m", 2.5))
+    sides = {id(w): _room_sides(w.p0, w.p1, w.thickness / 2.0, probe, rooms) for w in walls}
+    parent = list(range(len(walls)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for i in range(len(walls)):
+        for j in range(i + 1, len(walls)):
+            if find(i) != find(j) and _same_wall_line(walls[i], walls[j], max_angle, face_tol, max_gap):
+                parent[find(j)] = find(i)
+    groups: dict[int, list[int]] = {}
+    for index in range(len(walls)):
+        groups.setdefault(find(index), []).append(index)
+    line_no = 0
+    for indices in sorted(groups.values(), key=lambda g: min(g)):
+        members = [walls[k] for k in indices]
+        if len(members) == 1:
+            _snap_wall_thickness(members[0], rooms, scfg, report, jambs)
+            continue
+        line_no += 1
+        line_id = f"L{line_no:02d}"
+        ref = max(members, key=lambda w: (w.length, w.id))
+        direction = ref.direction
+        normal = np.array([-direction[1], direction[0]])
+        rows = []  # (wall, sign, left room, right room, centre offset, kind) in the frame of ``ref``
+        for w in members:
+            sign = 1.0 if float(np.dot(w.direction, direction)) >= 0.0 else -1.0
+            left, right = sides[id(w)]
+            if sign < 0.0:
+                left, right = right, left
+            centre = float(np.dot((w.p0 + w.p1) / 2.0 - ref.p0, normal))
+            kind = "interior" if left and right else ("exterior" if w.kind == "exterior" else "interior")
+            rows.append((w, sign, left, right, centre, kind))
+        while True:
+            total = sum(r[0].length for r in rows)
+            exterior = sum(r[0].length for r in rows if r[5] == "exterior")
+            line_kind = "exterior" if exterior > total / 2.0 else "interior"
+            mean = sum(r[0].length * r[0].thickness for r in rows) / max(total, 1e-12)
+            target = _nearest_standard(mean, [float(v) for v in scfg.get(f"{line_kind}_m") or []], tolerance)
+            if target is None:
+                break
+            keep = [r for r in rows if abs(r[0].thickness - target) <= tolerance + 1e-9]
+            if len(keep) == len(rows) or len(keep) < 2:
+                break
+            kept = {id(r[0]) for r in keep}
+            for r in rows:
+                if id(r[0]) not in kept:
+                    _snap_wall_thickness(r[0], rooms, scfg, report, jambs)
+            rows = keep
+        if target is None or len(rows) < 2 or any(abs(r[0].thickness - target) > tolerance + 1e-9 for r in rows):
+            for r in rows:
+                _snap_wall_thickness(r[0], rooms, scfg, report, jambs)
+            continue
+        left_len = sum(r[0].length for r in rows if r[2] and not r[3])
+        right_len = sum(r[0].length for r in rows if r[3] and not r[2])
+        jamb_left = jamb_right = False
+        for r in rows:
+            on_jamb = _jamb_sides(r[0], jambs)
+            if r[1] < 0.0:
+                on_jamb = (on_jamb[1], on_jamb[0])
+            jamb_left, jamb_right = jamb_left or on_jamb[0], jamb_right or on_jamb[1]
+        if left_len > 0.0 or right_len > 0.0:
+            fixed = "left" if left_len >= right_len else "right"
+        elif jamb_left != jamb_right:  # a face of the line is the jamb of a door in a crossing wall
+            fixed = "left" if jamb_left else "right"
+        else:
+            spread_left = np.ptp([r[4] + r[0].thickness / 2.0 for r in rows])
+            spread_right = np.ptp([r[4] - r[0].thickness / 2.0 for r in rows])
+            if abs(spread_left - spread_right) <= 1e-3:
+                fixed = "centre"
+            else:
+                fixed = "left" if spread_left < spread_right else "right"
+        measured_line = round(mean, 3)
+        for w, sign, _left, _right, _centre, _kind in rows:
+            measured = float(w.thickness)
+            change = target - measured
+            shift = {"left": -change / 2.0, "right": change / 2.0}.get(fixed, 0.0) * sign
+            own_fixed = fixed if sign > 0.0 or fixed == "centre" else ("right" if fixed == "left" else "left")
+            _apply_thickness(w, target, shift)
+            report.wall_thickness.append(
+                {
+                    "wall": w.id,
+                    "type": line_kind,
+                    "measured_m": round(measured, 3),
+                    "standard_m": target,
+                    "fixed_face": own_fixed,
+                    "snapped": abs(change) > 1e-6,
+                    "line": line_id,
+                    "line_measured_m": measured_line,
+                    "centre_shift_m": round(shift, 5),
+                }
+            )
 
 
 def _merge_pair(keep: _Wall, other: _Wall) -> None:
     """Extend ``keep`` along its own line to the union of both intervals; keep its thickness."""
     d = keep.direction
-    lo = min(0.0, float(np.dot(other.p0 - keep.p0, d)), float(np.dot(other.p1 - keep.p0, d)))
-    hi = max(keep.length, float(np.dot(other.p0 - keep.p0, d)), float(np.dot(other.p1 - keep.p0, d)))
+    lo = min(
+        0.0, float(np.dot(other.p0 - keep.p0, d)), float(np.dot(other.p1 - keep.p0, d))
+    )
+    hi = max(
+        keep.length,
+        float(np.dot(other.p0 - keep.p0, d)),
+        float(np.dot(other.p1 - keep.p0, d)),
+    )
     keep.set_interval(lo, hi)
     keep.members.extend(other.members)
     measured_heights = [value for value in (keep.height, other.height) if value]
@@ -316,7 +821,9 @@ def _merge_pair(keep: _Wall, other: _Wall) -> None:
 def _overlap_len(a: _Wall, b: _Wall) -> float:
     d = a.direction
     lo = max(0.0, min(float(np.dot(b.p0 - a.p0, d)), float(np.dot(b.p1 - a.p0, d))))
-    hi = min(a.length, max(float(np.dot(b.p0 - a.p0, d)), float(np.dot(b.p1 - a.p0, d))))
+    hi = min(
+        a.length, max(float(np.dot(b.p0 - a.p0, d)), float(np.dot(b.p1 - a.p0, d)))
+    )
     return max(0.0, hi - lo)
 
 
@@ -327,14 +834,25 @@ def _collinear(a: _Wall, b: _Wall, max_angle: float, offset_factor: float) -> bo
     return abs(a.offset(mid)) < offset_factor * max(a.thickness, b.thickness)
 
 
-def _band_difference(keep: _Wall, other: _Wall, points: tuple[np.ndarray, ...]) -> float:
+def _band_difference(
+    keep: _Wall, other: _Wall, points: tuple[np.ndarray, ...]
+) -> float:
     """Largest distance between the faces of two parallel pieces at ``points`` (on or beside their lines)."""
     half = abs(keep.thickness - other.thickness) / 2.0
-    return max(abs(keep.offset(other.p0 + other.direction * other.along(point))) for point in points) + half
+    return (
+        max(
+            abs(keep.offset(other.p0 + other.direction * other.along(point)))
+            for point in points
+        )
+        + half
+    )
 
 
 def _dedup(
-    walls: list[_Wall], cfg: dict[str, Any], report: SceneBuildReport, hosts: frozenset[str] = frozenset()
+    walls: list[_Wall],
+    cfg: dict[str, Any],
+    report: SceneBuildReport,
+    hosts: frozenset[str] = frozenset(),
 ) -> tuple[list[_Wall], dict[str, str]]:
     """Merge duplicate and touching collinear pieces.  Pieces that only touch never chain when that moves a face of a host (``hosts``)."""
     dcfg = cfg["walls"]["dedup"]
@@ -343,23 +861,41 @@ def _dedup(
     changed = True
     while changed:
         changed = False
-        order = sorted(range(len(walls)), key=lambda i: (-walls[i].length, -walls[i].thickness, walls[i].id))
+        order = sorted(
+            range(len(walls)),
+            key=lambda i: (-walls[i].length, -walls[i].thickness, walls[i].id),
+        )
         for pos, i in enumerate(order):
             keep = walls[i]
-            for j in order[pos + 1:]:
+            for j in order[pos + 1 :]:
                 other = walls[j]
-                if other is keep or not _collinear(keep, other, dcfg["max_angle_deg"], dcfg["offset_factor"]):
+                if other is keep or not _collinear(
+                    keep, other, dcfg["max_angle_deg"], dcfg["offset_factor"]
+                ):
                     continue
                 shorter = min(keep.length, other.length)
                 overlap = _overlap_len(keep, other)
                 d = keep.direction
-                lo = min(float(np.dot(other.p0 - keep.p0, d)), float(np.dot(other.p1 - keep.p0, d)))
-                hi = max(float(np.dot(other.p0 - keep.p0, d)), float(np.dot(other.p1 - keep.p0, d)))
+                lo = min(
+                    float(np.dot(other.p0 - keep.p0, d)),
+                    float(np.dot(other.p1 - keep.p0, d)),
+                )
+                hi = max(
+                    float(np.dot(other.p0 - keep.p0, d)),
+                    float(np.dot(other.p1 - keep.p0, d)),
+                )
                 gap = max(lo - keep.length, 0.0 - hi, 0.0)
                 if overlap > dcfg["min_overlap_share"] * shorter:
                     report.duplicates_merged += 1
-                elif gap <= dcfg["chain_gap_m"] and abs(keep.thickness - other.thickness) <= dcfg["chain_thickness_tol_m"]:
-                    if hosts.intersection([*keep.members, *other.members]) and _band_difference(keep, other, (other.p0, other.p1)) > flush:
+                elif (
+                    gap <= dcfg["chain_gap_m"]
+                    and abs(keep.thickness - other.thickness)
+                    <= dcfg["chain_thickness_tol_m"]
+                ):
+                    if (
+                        hosts.intersection([*keep.members, *other.members])
+                        and _band_difference(keep, other, (other.p0, other.p1)) > flush
+                    ):
                         continue
                     report.chained += 1
                 else:
@@ -381,7 +917,12 @@ def _dedup(
 
 
 def _opening_spans_gap(
-    first: _Wall, start: float, end: float, openings: list[PlanOpening], upm: float, cfg: dict[str, Any]
+    first: _Wall,
+    start: float,
+    end: float,
+    openings: list[PlanOpening],
+    upm: float,
+    cfg: dict[str, Any],
 ) -> bool:
     """Whether an opening occupies a proposed collinear exterior-wall bridge."""
     axis_tolerance = float(cfg["openings"]["host_angle_deg"])
@@ -390,7 +931,9 @@ def _opening_spans_gap(
         if _angle_between(first.direction, axis) > axis_tolerance:
             continue
         centre = np.asarray(opening.center, dtype=float) / upm
-        reach = max(first.thickness, float(opening.wall_thickness_m)) / 2.0 + float(cfg["openings"]["host_offset_m"])
+        reach = max(first.thickness, float(opening.wall_thickness_m)) / 2.0 + float(
+            cfg["openings"]["host_offset_m"]
+        )
         if abs(first.offset(centre)) > reach:
             continue
         half = float(opening.width_m) / 2.0
@@ -423,10 +966,15 @@ def _bridge_exterior_t_gaps(
     changed = True
     while changed:
         changed = False
-        exterior = sorted((wall for wall in walls if wall.kind == "exterior"), key=lambda wall: wall.id)
+        exterior = sorted(
+            (wall for wall in walls if wall.kind == "exterior"),
+            key=lambda wall: wall.id,
+        )
         for index, first in enumerate(exterior):
-            for second in exterior[index + 1:]:
-                if not _collinear(first, second, dcfg["max_angle_deg"], dcfg["offset_factor"]):
+            for second in exterior[index + 1 :]:
+                if not _collinear(
+                    first, second, dcfg["max_angle_deg"], dcfg["offset_factor"]
+                ):
                     continue
                 projected = sorted((first.along(second.p0), first.along(second.p1)))
                 if projected[0] >= first.length:
@@ -446,19 +994,34 @@ def _bridge_exterior_t_gaps(
                 for candidate in walls:
                     if candidate is first or candidate is second:
                         continue
-                    if _angle_between(first.direction, candidate.direction) < cfg["walls"]["join"]["min_angle_deg"]:
+                    if (
+                        _angle_between(first.direction, candidate.direction)
+                        < cfg["walls"]["join"]["min_angle_deg"]
+                    ):
                         continue
                     for endpoint in (candidate.p0, candidate.p1):
                         along = first.along(endpoint)
-                        contact = abs(first.offset(endpoint)) <= (first.thickness + candidate.thickness) / 2.0 + 0.01
-                        if contact and start - first.thickness <= along <= end + first.thickness:
+                        contact = (
+                            abs(first.offset(endpoint))
+                            <= (first.thickness + candidate.thickness) / 2.0 + 0.01
+                        )
+                        if (
+                            contact
+                            and start - first.thickness
+                            <= along
+                            <= end + first.thickness
+                        ):
                             has_t = True
                             break
                     if has_t:
                         break
                 if not has_t:
                     continue
-                keep, other = (first, second) if (first.length, first.id) >= (second.length, second.id) else (second, first)
+                keep, other = (
+                    (first, second)
+                    if (first.length, first.id) >= (second.length, second.id)
+                    else (second, first)
+                )
                 _merge_pair(keep, other)
                 merged_into[other.id] = keep.id
                 walls.remove(other)
@@ -471,7 +1034,10 @@ def _bridge_exterior_t_gaps(
 
 
 def _trim_overlaps(
-    walls: list[_Wall], cfg: dict[str, Any], report: SceneBuildReport, protected: set[int] | None = None
+    walls: list[_Wall],
+    cfg: dict[str, Any],
+    report: SceneBuildReport,
+    protected: set[int] | None = None,
 ) -> list[_Wall]:
     """Shorten parallel pieces whose end regions overlap laterally touching bands.
 
@@ -484,12 +1050,19 @@ def _trim_overlaps(
     while changed:
         changed = False
         for ia, a in enumerate(walls):
-            for b in walls[ia + 1:]:
+            for b in walls[ia + 1 :]:
                 if _angle_between(a.direction, b.direction) > max_angle:
                     continue
-                if abs(a.offset((b.p0 + b.p1) / 2.0)) >= (a.thickness + b.thickness) / 2.0:
+                if (
+                    abs(a.offset((b.p0 + b.p1) / 2.0))
+                    >= (a.thickness + b.thickness) / 2.0
+                ):
                     continue
-                keep, victim = (a, b) if (a.thickness, a.length) >= (b.thickness, b.length) else (b, a)
+                keep, victim = (
+                    (a, b)
+                    if (a.thickness, a.length) >= (b.thickness, b.length)
+                    else (b, a)
+                )
                 if protected and id(victim) in protected:
                     if id(keep) in protected:
                         continue  # both host openings: leave the overlap to the QA report
@@ -520,7 +1093,9 @@ def _trim_overlaps(
     return walls
 
 
-def _split_crossings(walls: list[_Wall], cfg: dict[str, Any], report: SceneBuildReport) -> list[_Wall]:
+def _split_crossings(
+    walls: list[_Wall], cfg: dict[str, Any], report: SceneBuildReport
+) -> list[_Wall]:
     """Split walls that cross another wall (X crossing) into two walls that end at the crossing.
 
     The core joins only wall ends (L / T); an X crossing becomes two T joins.  The thinner wall
@@ -531,7 +1106,7 @@ def _split_crossings(walls: list[_Wall], cfg: dict[str, Any], report: SceneBuild
     while changed:
         changed = False
         for ia, a in enumerate(walls):
-            for b in walls[ia + 1:]:
+            for b in walls[ia + 1 :]:
                 if _angle_between(a.direction, b.direction) < min_angle:
                     continue
                 da, db = a.direction, b.direction
@@ -543,14 +1118,29 @@ def _split_crossings(walls: list[_Wall], cfg: dict[str, Any], report: SceneBuild
                 point = a.p0 + da * t
                 sa, sb = a.along(point), b.along(point)
                 margin_a, margin_b = b.thickness / 2.0 + 0.05, a.thickness / 2.0 + 0.05
-                if not (margin_a < sa < a.length - margin_a and margin_b < sb < b.length - margin_b):
+                if not (
+                    margin_a < sa < a.length - margin_a
+                    and margin_b < sb < b.length - margin_b
+                ):
                     continue
                 victim = a if (a.thickness, a.length) < (b.thickness, b.length) else b
                 walls.remove(victim)
-                for suffix, (q0, q1) in (("a", (victim.p0, point)), ("b", (point, victim.p1))):
+                for suffix, (q0, q1) in (
+                    ("a", (victim.p0, point)),
+                    ("b", (point, victim.p1)),
+                ):
                     walls.append(
-                        _Wall(f"{victim.id}{suffix}", q0.copy(), q1.copy(), victim.thickness, victim.kind,
-                              [*victim.members], victim.height, victim.single_line, evidence=victim.evidence)
+                        _Wall(
+                            f"{victim.id}{suffix}",
+                            q0.copy(),
+                            q1.copy(),
+                            victim.thickness,
+                            victim.kind,
+                            [*victim.members],
+                            victim.height,
+                            victim.single_line,
+                            evidence=victim.evidence,
+                        )
                     )
                 report.split_crossings += 1
                 changed = True
@@ -560,7 +1150,14 @@ def _split_crossings(walls: list[_Wall], cfg: dict[str, Any], report: SceneBuild
     return walls
 
 
-def _extension_blocked(host: _Wall, lo: float, hi: float, walls: list[_Wall], ignore: set[int], tolerance: float = 0.005) -> bool:
+def _extension_blocked(
+    host: _Wall,
+    lo: float,
+    hi: float,
+    walls: list[_Wall],
+    ignore: set[int],
+    tolerance: float = 0.005,
+) -> bool:
     """True when growing ``host`` to ``[lo, hi]`` (along its line) would cross another wall.
 
     Reaching the axis of a wall within ``tolerance`` (the flush tolerance, metres) is a corner, no crossing.
@@ -607,22 +1204,34 @@ def _lintel_host(
         kind = reference.kind
     else:
         reach = float(ocfg.get("lintel_reach_m", 1.0))
-        if not any(LineString([w.p0, w.p1]).distance(Point(centre)) <= reach for w in walls):
+        if not any(
+            LineString([w.p0, w.p1]).distance(Point(centre)) <= reach for w in walls
+        ):
             return None  # nothing near enough to belong to a building: genuinely without host
         d = _unit(axis)
-        thickness = float(opening.wall_thickness_m) if opening.wall_thickness_m and opening.wall_thickness_m > 0 else cfg["walls"]["default_interior_thickness_m"]
+        thickness = (
+            float(opening.wall_thickness_m)
+            if opening.wall_thickness_m and opening.wall_thickness_m > 0
+            else cfg["walls"]["default_interior_thickness_m"]
+        )
         c = centre
         kind = "interior"
     half = opening.width_m / 2.0
     lo, hi = -half, half
     segment = LineString([c + d * lo, c + d * hi])
     normal = np.array([-d[1], d[0]])
-    lintel_body = LineString([c + d * lo, c + d * hi]).buffer(thickness / 2.0, cap_style=2)
-    trims: list[tuple[_Wall, str, float]] = []  # (wall, end to move, new position along the wall)
+    lintel_body = LineString([c + d * lo, c + d * hi]).buffer(
+        thickness / 2.0, cap_style=2
+    )
+    trims: list[
+        tuple[_Wall, str, float]
+    ] = []  # (wall, end to move, new position along the wall)
     for other in walls:
         if other is reference or _angle_between(other.direction, d) < min_angle:
             continue
-        body = LineString([other.p0, other.p1]).buffer(other.thickness / 2.0, cap_style=2)
+        body = LineString([other.p0, other.p1]).buffer(
+            other.thickness / 2.0, cap_style=2
+        )
         piece = segment.intersection(body)
         if piece.is_empty or piece.length <= 1e-6:
             continue
@@ -636,11 +1245,24 @@ def _lintel_host(
             od = other.direction
             denominator = float(np.dot(od, normal))
             if abs(denominator) > 1e-6:
-                target = float(np.dot(c + normal * side * thickness / 2.0 - other.p0, normal)) / denominator
-                if 0.05 < target < other.length and abs(target - (0.0 if inside_start else other.length)) < thickness * 4.0:
+                target = (
+                    float(
+                        np.dot(c + normal * side * thickness / 2.0 - other.p0, normal)
+                    )
+                    / denominator
+                )
+                if (
+                    0.05 < target < other.length
+                    and abs(target - (0.0 if inside_start else other.length))
+                    < thickness * 4.0
+                ):
                     trims.append((other, end, target))
                     continue
-        ts = [float(np.dot(np.array(pt) - c, d)) for geom in getattr(piece, "geoms", [piece]) for pt in geom.coords]
+        ts = [
+            float(np.dot(np.array(pt) - c, d))
+            for geom in getattr(piece, "geoms", [piece])
+            for pt in geom.coords
+        ]
         a0, b0 = min(ts), max(ts)
         if a0 <= lo + 1e-6 and b0 >= hi - 1e-6:
             return None
@@ -660,36 +1282,81 @@ def _lintel_host(
             other.set_interval(target, other.length)
         else:
             other.set_interval(0.0, target)
-        report.warnings.append(f"opening {opening.id}: wall {other.id} cut back to the lintel face")
+        report.warnings.append(
+            f"opening {opening.id}: wall {other.id} cut back to the lintel face"
+        )
     # The lintel reaches as high as the wall it sits in (measured wall heights; None = storey height).
-    neighbours = [reference] if reference is not None else [w for w in walls if LineString([w.p0, w.p1]).distance(Point(c)) <= thickness + 0.30]
+    neighbours = (
+        [reference]
+        if reference is not None
+        else [
+            w
+            for w in walls
+            if LineString([w.p0, w.p1]).distance(Point(c)) <= thickness + 0.30
+        ]
+    )
     measured = [(w.height, w.height_source) for w in neighbours if w.height]
     lintel_height, lintel_source = max(measured) if measured else (None, "storey")
-    wall = _Wall(f"L_{opening.id}", c + d * lo, c + d * hi, thickness, kind, [], lintel_height, False, lintel_source)
+    wall = _Wall(
+        f"L_{opening.id}",
+        c + d * lo,
+        c + d * hi,
+        thickness,
+        kind,
+        [],
+        lintel_height,
+        False,
+        lintel_source,
+    )
     new_opening = opening
     if hi - lo < opening.width_m - 0.005:
         mid = c + d * ((lo + hi) / 2.0)
         new_opening = replace(
-            opening, width_m=float(hi - lo), center=[float(mid[0] * plan.units_per_metre), float(mid[1] * plan.units_per_metre)]
+            opening,
+            width_m=float(hi - lo),
+            center=[
+                float(mid[0] * plan.units_per_metre),
+                float(mid[1] * plan.units_per_metre),
+            ],
         )
         report.warnings.append(
             f"opening {opening.id}: lintel host clipped at crossing walls, width {opening.width_m:.2f} -> {hi - lo:.2f} m"
         )
     report.openings_lintel += 1
-    why = "axis inconsistent" if reference is not None and _angle_between(reference.direction, axis) > ocfg["host_angle_deg"] else "hosting would cross another wall"
-    report.warnings.append(f"opening {opening.id}: dedicated lintel wall {wall.id} created ({why})")
+    why = (
+        "axis inconsistent"
+        if reference is not None
+        and _angle_between(reference.direction, axis) > ocfg["host_angle_deg"]
+        else "hosting would cross another wall"
+    )
+    report.warnings.append(
+        f"opening {opening.id}: dedicated lintel wall {wall.id} created ({why})"
+    )
     return wall, new_opening
 
 
-def _line_reference(opening: PlanOpening, centre: np.ndarray, axis: np.ndarray, walls: list[_Wall], cfg: dict[str, Any]) -> _Wall | None:
+def _line_reference(
+    opening: PlanOpening,
+    centre: np.ndarray,
+    axis: np.ndarray,
+    walls: list[_Wall],
+    cfg: dict[str, Any],
+) -> _Wall | None:
     """The nearest piece on the line of an opening that lies in a gap (or beyond a wall end): the lintel continues its band."""
     ocfg = cfg["openings"]
     best: tuple[float, _Wall] | None = None
     for wall in walls:
-        if _angle_between(wall.direction, axis) > ocfg["host_angle_deg"] or abs(wall.offset(centre)) > wall.thickness / 2.0 + ocfg["host_offset_m"]:
+        if (
+            _angle_between(wall.direction, axis) > ocfg["host_angle_deg"]
+            or abs(wall.offset(centre)) > wall.thickness / 2.0 + ocfg["host_offset_m"]
+        ):
             continue
         along = wall.along(centre)
-        gap = max(along - opening.width_m / 2.0 - wall.length, -along - opening.width_m / 2.0, 0.0)
+        gap = max(
+            along - opening.width_m / 2.0 - wall.length,
+            -along - opening.width_m / 2.0,
+            0.0,
+        )
         if gap <= ocfg["lintel_reach_m"] and (best is None or gap < best[0]):
             best = (gap, wall)
     return None if best is None else best[1]
@@ -719,7 +1386,9 @@ def _resolve_openings(
             wall_id = removed[wall_id]
         return by_id.get(wall_id)
 
-    def candidates_for(opening: PlanOpening, centre: np.ndarray, axis: np.ndarray, aligned: bool) -> list[tuple[float, _Wall]]:
+    def candidates_for(
+        opening: PlanOpening, centre: np.ndarray, axis: np.ndarray, aligned: bool
+    ) -> list[tuple[float, _Wall]]:
         found: list[tuple[float, _Wall]] = []
         for wall in walls:
             angle = _angle_between(wall.direction, axis)
@@ -732,37 +1401,64 @@ def _resolve_openings(
             lo, hi = u - opening.width_m / 2.0, u + opening.width_m / 2.0
             # distance of the opening span to the wall interval (0 when overlapping)
             gap = max(lo - wall.length, 0.0 - hi, 0.0)
-            if gap > ocfg["bridge_gap_m"] + 1e-9 and live(opening.host_wall_id) is not wall:
+            if (
+                gap > ocfg["bridge_gap_m"] + 1e-9
+                and live(opening.host_wall_id) is not wall
+            ):
                 continue
             overlap = max(0.0, min(hi, wall.length) - max(lo, 0.0))
-            score = (live(opening.host_wall_id) is wall) * 0.5 + overlap / opening.width_m - offset - (0.0 if aligned else angle / 90.0)
+            score = (
+                (live(opening.host_wall_id) is wall) * 0.5
+                + overlap / opening.width_m
+                - offset
+                - (0.0 if aligned else angle / 90.0)
+            )
             found.append((score, wall))
         found.sort(key=lambda item: -item[0])
         return found
 
-    def try_host(opening: PlanOpening, centre: np.ndarray, candidates: list[tuple[float, _Wall]]) -> _Wall | None:
+    def try_host(
+        opening: PlanOpening, centre: np.ndarray, candidates: list[tuple[float, _Wall]]
+    ) -> _Wall | None:
         host = candidates[0][1]
         u = host.along(centre)
         lo, hi = u - opening.width_m / 2.0, u + opening.width_m / 2.0
         if lo < -0.02 or hi > host.length + 0.02:
             # bridge collinear neighbours that touch the opening span, then extend if still short
             for _, other in candidates[1:]:
-                if other is host or not _collinear(host, other, ocfg["host_angle_deg"], 1.0):
+                if other is host or not _collinear(
+                    host, other, ocfg["host_angle_deg"], 1.0
+                ):
                     continue
                 # Two pieces on either side of an opening are one wall only when their axes really coincide.  A thin partition
                 # next to a thick exterior piece (offset 0.1-0.2 m) is a different wall: merging them skews the merged axis and
                 # the solid then cuts into the neighbouring room.
-                if abs(host.offset((other.p0 + other.p1) / 2.0)) > 0.5 * min(host.thickness, other.thickness):
+                if abs(host.offset((other.p0 + other.p1) / 2.0)) > 0.5 * min(
+                    host.thickness, other.thickness
+                ):
                     continue
                 d = host.direction
-                a, b = sorted((float(np.dot(other.p0 - host.p0, d)), float(np.dot(other.p1 - host.p0, d))))
+                a, b = sorted(
+                    (
+                        float(np.dot(other.p0 - host.p0, d)),
+                        float(np.dot(other.p1 - host.p0, d)),
+                    )
+                )
                 if b < lo - ocfg["bridge_gap_m"] or a > hi + ocfg["bridge_gap_m"]:
                     continue
                 # Two pieces with both faces measured and a clear step are a real reveal: the opening takes the host's faces.
-                if host.evidence in _MEASURED_WALL_FACES and other.evidence in _MEASURED_WALL_FACES:
-                    if _band_difference(host, other, (centre,)) >= ocfg["proven_step_m"]:
+                if (
+                    host.evidence in _MEASURED_WALL_FACES
+                    and other.evidence in _MEASURED_WALL_FACES
+                ):
+                    if (
+                        _band_difference(host, other, (centre,))
+                        >= ocfg["proven_step_m"]
+                    ):
                         continue
-                if _extension_blocked(host, min(0.0, a), max(host.length, b), walls, {id(other)}):
+                if _extension_blocked(
+                    host, min(0.0, a), max(host.length, b), walls, {id(other)}
+                ):
                     continue
                 _merge_pair(host, other)
                 removed[other.id] = host.id
@@ -771,7 +1467,9 @@ def _resolve_openings(
             u = host.along(centre)
             lo, hi = u - opening.width_m / 2.0, u + opening.width_m / 2.0
             if lo < -0.02 or hi > host.length + 0.02:
-                if _extension_blocked(host, min(0.0, lo), max(host.length, hi), walls, set()):
+                if _extension_blocked(
+                    host, min(0.0, lo), max(host.length, hi), walls, set()
+                ):
                     return None
                 host.set_interval(min(0.0, lo), max(host.length, hi))
                 report.openings_extended_wall += 1
@@ -781,8 +1479,16 @@ def _resolve_openings(
         report.openings_in += 1
         if opening.width_m < ocfg["min_width_m"]:
             report.openings_skipped += 1
-            report.skipped_openings.append({"id": opening.id, "kind": opening.kind, "reason": f"width {opening.width_m:.2f} m below minimum {ocfg['min_width_m']} m"})
-            report.warnings.append(f"opening {opening.id}: width {opening.width_m:.2f} m too small, skipped")
+            report.skipped_openings.append(
+                {
+                    "id": opening.id,
+                    "kind": opening.kind,
+                    "reason": f"width {opening.width_m:.2f} m below minimum {ocfg['min_width_m']} m",
+                }
+            )
+            report.warnings.append(
+                f"opening {opening.id}: width {opening.width_m:.2f} m too small, skipped"
+            )
             continue
         centre = np.asarray(opening.center, dtype=float) / upm
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
@@ -800,12 +1506,26 @@ def _resolve_openings(
                 )
         host = try_host(opening, centre, candidates) if candidates else None
         if host is None:
-            reference = reference or (candidates[0][1] if candidates else _line_reference(opening, centre, axis, walls, cfg))
-            made = _lintel_host(opening, centre, axis, reference, walls, plan, cfg, report)
+            reference = reference or (
+                candidates[0][1]
+                if candidates
+                else _line_reference(opening, centre, axis, walls, cfg)
+            )
+            made = _lintel_host(
+                opening, centre, axis, reference, walls, plan, cfg, report
+            )
             if made is None:
                 report.openings_skipped += 1
-                report.skipped_openings.append({"id": opening.id, "kind": opening.kind, "reason": "no host wall within reach"})
-                report.warnings.append(f"opening {opening.id}: no host wall within reach, skipped")
+                report.skipped_openings.append(
+                    {
+                        "id": opening.id,
+                        "kind": opening.kind,
+                        "reason": "no host wall within reach",
+                    }
+                )
+                report.warnings.append(
+                    f"opening {opening.id}: no host wall within reach, skipped"
+                )
                 continue
             host, opening = made
             walls.append(host)
@@ -817,7 +1537,12 @@ def _resolve_openings(
 
 
 def _clear_join_cut(
-    opening: PlanOpening, position: float, width: float, geometry: Any, cfg: dict[str, Any], report: SceneBuildReport
+    opening: PlanOpening,
+    position: float,
+    width: float,
+    geometry: Any,
+    cfg: dict[str, Any],
+    report: SceneBuildReport,
 ) -> tuple[float, float]:
     """Move (<= ``max_join_shift_m``) or narrow an opening that reaches into the join-cut end of its host wall."""
     tolerance = 0.005
@@ -830,19 +1555,27 @@ def _clear_join_cut(
     if left > tolerance and right > tolerance:
         if available >= cfg["openings"]["min_width_m"]:
             report.openings_shifted += 1
-            report.warnings.append(f"opening {opening.id}: narrowed {width:.2f} -> {available:.2f} m to clear the wall joins")
+            report.warnings.append(
+                f"opening {opening.id}: narrowed {width:.2f} -> {available:.2f} m to clear the wall joins"
+            )
             return (geometry.s_start + geometry.s_end) / 2.0, available
     else:
         shift = left if left > tolerance else -right
         if abs(shift) <= limit:
             report.openings_shifted += 1
-            report.warnings.append(f"opening {opening.id}: shifted {shift:+.3f} m along its wall to clear a join cut")
+            report.warnings.append(
+                f"opening {opening.id}: shifted {shift:+.3f} m along its wall to clear a join cut"
+            )
             return position + shift, width
-    report.warnings.append(f"opening {opening.id}: lies in the join-cut region of its host wall (needs {max(left, right):.2f} m), kept in place")
+    report.warnings.append(
+        f"opening {opening.id}: lies in the join-cut region of its host wall (needs {max(left, right):.2f} m), kept in place"
+    )
     return position, width
 
 
-def _inside_third_wall(point: np.ndarray, a: _Wall, b: _Wall, walls: list[_Wall]) -> bool:
+def _inside_third_wall(
+    point: np.ndarray, a: _Wall, b: _Wall, walls: list[_Wall]
+) -> bool:
     """True when the L-join corner ``point`` lies inside the body of a wall other than ``a`` / ``b``.
 
     Such a join would extend both ends through the third wall and stack their bodies on it (the end is
@@ -852,18 +1585,23 @@ def _inside_third_wall(point: np.ndarray, a: _Wall, b: _Wall, walls: list[_Wall]
         if other is a or other is b:
             continue
         s = other.along(point)
-        if 0.0 <= s <= other.length and abs(other.offset(point)) < other.thickness / 2.0 - 0.01:
+        if (
+            0.0 <= s <= other.length
+            and abs(other.offset(point)) < other.thickness / 2.0 - 0.01
+        ):
             return True
     return False
 
 
-def _build_joins(walls: list[_Wall], cfg: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+def _build_joins(
+    walls: list[_Wall], cfg: dict[str, Any]
+) -> list[tuple[str, str, str, str, str]]:
     """Return ``(type, wall_a, end_a, wall_b, end_b)`` tuples (T: b is the path wall, end_b ``path``)."""
     jcfg = cfg["walls"]["join"]
     reach = jcfg["reach_m"]
     candidates: list[tuple[int, float, str, _Wall, str, _Wall, str]] = []
     for ia, a in enumerate(walls):
-        for b in walls[ia + 1:]:
+        for b in walls[ia + 1 :]:
             if _angle_between(a.direction, b.direction) < jcfg["min_angle_deg"]:
                 continue
             da, db = a.direction, b.direction
@@ -890,9 +1628,17 @@ def _build_joins(walls: list[_Wall], cfg: dict[str, Any]) -> list[tuple[str, str
             # A T-join whose end must be EXTENDED to a corner inside a third wall would run through that wall: the decision
             # follows the geometry, not the reach threshold (a lintel end touching the next wall piece was T-joined through it
             # to the wall behind at 0.398 m and left alone at 0.402 m reach).  An end already reaching into the path wall is kept.
-            if ta and 0.0 <= sb <= b.length and not (corner_blocked and dista > b.thickness / 2.0):
+            if (
+                ta
+                and 0.0 <= sb <= b.length
+                and not (corner_blocked and dista > b.thickness / 2.0)
+            ):
                 candidates.append((1, dista, "T", a, ea, b, "path"))
-            if tb and 0.0 <= sa <= a.length and not (corner_blocked and distb > a.thickness / 2.0):
+            if (
+                tb
+                and 0.0 <= sa <= a.length
+                and not (corner_blocked and distb > a.thickness / 2.0)
+            ):
                 candidates.append((1, distb, "T", b, eb, a, "path"))
     candidates.sort(key=lambda item: (item[0], item[1], item[3].id, item[5].id))
     used: set[tuple[str, str]] = set()
@@ -906,7 +1652,435 @@ def _build_joins(walls: list[_Wall], cfg: dict[str, Any]) -> list[tuple[str, str
     return joins
 
 
-def door_hand(hinge_side: str | None, swing_side: int | None) -> tuple[DoorOperation, Side]:
+def _preview_footprints(
+    walls: list[_Wall], joins: list[tuple[str, str, str, str, str]]
+) -> dict[str, Polygon]:
+    """Plan footprints (after the join cuts) of the working walls, as the export will build them."""
+    elements = [
+        WallElement(
+            id=wall.id,
+            name=wall.id,
+            storey_id="preview",
+            params=WallParams(
+                start=(float(wall.p0[0]), float(wall.p0[1])),
+                end=(float(wall.p1[0]), float(wall.p1[1])),
+                thickness=float(wall.thickness),
+                height=float(wall.height or 2.5),
+            ),
+        )
+        for wall in walls
+        if wall.length > 1e-6
+    ]
+    known = {element.id for element in elements}
+    join_elements = [
+        WallJoinElement(
+            id=f"preview/{index}",
+            name=f"{a}-{b}",
+            storey_id="preview",
+            params=WallJoinParams(
+                wall_a=a,
+                wall_b=b,
+                join_type=JoinType(kind),
+                end_a=JoinEnd(end_a),
+                end_b=JoinEnd(end_b),
+            ),
+        )
+        for index, (kind, a, end_a, b, end_b) in enumerate(joins)
+        if a in known and b in known and a != b
+    ]
+    # the core function itself (not this module's name for it): the preview is no export pass
+    from samcloud.bim.core.geometry import walls as core_walls
+
+    geometries, _ = core_walls.compute_wall_geometries(elements, join_elements, {"preview": 0.0})
+    footprints: dict[str, Polygon] = {}
+    for key, geometry in geometries.items():
+        footprint = _valid_footprint(geometry.footprint)
+        if footprint is not None:
+            polygons = _polygons(footprint)
+            if polygons:
+                footprints[key] = max(polygons, key=lambda p: p.area)
+    return footprints
+
+
+def _close_slits(
+    walls: list[_Wall], slit_m: float, max_angle: float, report: SceneBuildReport
+) -> list[dict[str, Any]]:
+    """Close narrow slits between parallel, overlapping wall pieces (two layers of one wall with a crack between them).
+
+    The shorter piece (the thinner one when equal) grows across the slit up to the other piece's face; its far face stays.
+    Pieces that already touch or overlap, or that overlap along their axes by less than half of the shorter one, stay.
+    """
+    closed: list[dict[str, Any]] = []
+    for ia, a in enumerate(walls):
+        for b in walls[ia + 1 :]:
+            if _angle_between(a.direction, b.direction) > max_angle:
+                continue
+            shorter = min(a.length, b.length)
+            if shorter <= 0 or _overlap_len(a, b) < 0.5 * shorter:
+                continue
+            grow, other = (a, b) if (a.length, a.thickness) <= (b.length, b.thickness) else (b, a)
+            # lateral distance of the other piece's axis from the grown one (at the middle of their common stretch)
+            mid = (grow.p0 + grow.p1) / 2.0
+            foot = other.p0 + other.direction * other.along(mid)
+            offset = grow.offset(foot)
+            gap = abs(offset) - (grow.thickness + other.thickness) / 2.0
+            if gap <= 1e-4 or gap > slit_m:
+                continue
+            direction = grow.direction
+            normal = np.array([-direction[1], direction[0]]) * (1.0 if offset > 0 else -1.0)
+            grow.p0 = grow.p0 + normal * gap / 2.0
+            grow.p1 = grow.p1 + normal * gap / 2.0
+            grow.thickness = float(grow.thickness + gap)
+            closed.append({"wall": grow.id, "against": other.id, "slit_m": round(gap, 3)})
+            report.warnings.append(
+                f"wall {grow.id}: {gap:.3f} m slit to wall {other.id} closed (grown to its face)"
+            )
+    return closed
+
+
+def _extend_free_ends(
+    walls: list[_Wall],
+    plan: BuildingPlan,
+    cfg: dict[str, Any],
+    report: SceneBuildReport,
+) -> list[dict[str, Any]]:
+    """Extend wall ends that stop short of another wall body (no join, a crack before the next wall) up to its face.
+
+    A free end (no L / T join at it, its end face not touching another body) is cast along its axis; the first wall body
+    (the footprint after the join cuts) hit within ``end_reach_m`` is the wall it should meet.  The gap is closed when it
+    is narrower than the narrowest doorway (``end_reach_m`` = 0.6 m: a wider gap is a passage), no plan opening lies in
+    it, the extension crosses no other wall and - for a wall running in line with the hit body - the gap is at most
+    ``inline_gap_m`` (a wider in-line gap is a doorway the plan left open).  The joins are rebuilt afterwards, so a closed
+    corner becomes a proper L / T join where the geometry allows.
+    """
+    ccfg = cfg["walls"].get("closure") or {}
+    reach = float(ccfg.get("end_reach_m", 0.60))
+    inline = float(ccfg.get("inline_gap_m", 0.15))
+    min_angle = float(cfg["walls"]["join"]["min_angle_deg"])
+    upm = plan.units_per_metre or 1.0
+    spans: list[Polygon] = []
+    for opening in plan.openings:
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        normal = np.array([-axis[1], axis[0]])
+        centre = np.asarray(opening.center, dtype=float) / upm
+        half_w = float(opening.width_m) / 2.0
+        half_t = max(float(opening.wall_thickness_m), 0.1) / 2.0 + 0.05
+        spans.append(
+            Polygon(
+                [
+                    tuple(centre + axis * u + normal * v)
+                    for u, v in ((-half_w, -half_t), (half_w, -half_t), (half_w, half_t), (-half_w, half_t))
+                ]
+            )
+        )
+    extended: list[dict[str, Any]] = []
+    for _round in range(3):
+        joins = _build_joins(walls, cfg)
+        footprints = _preview_footprints(walls, joins)
+        ended = {(a, end_a) for _, a, end_a, _, _ in joins} | {
+            (b, end_b) for kind, _, _, b, end_b in joins if kind == "L"
+        }
+        changed = False
+        for wall in list(walls):
+            for end in ("start", "end"):
+                if (wall.id, end) in ended or wall.length < 1e-6:
+                    continue
+                point = wall.p0 if end == "start" else wall.p1
+                outward = -wall.direction if end == "start" else wall.direction
+                normal = np.array([-outward[1], outward[0]])
+                half = wall.thickness / 2.0
+                cap = LineString([tuple(point + normal * half), tuple(point - normal * half)])
+                others = [(o, footprints[o.id]) for o in walls if o is not wall and o.id in footprints]
+                covered = sum(
+                    cap.intersection(fp.buffer(2e-3, join_style=2)).length for _, fp in others
+                )
+                if covered >= 0.5 * cap.length:
+                    continue  # the end face already meets another body
+                ray = LineString([tuple(point), tuple(point + outward * reach)])
+                best: tuple[float, _Wall] | None = None
+                for other, footprint in others:
+                    hit = ray.intersection(footprint)
+                    if hit.is_empty:
+                        continue
+                    coords = [c for g in getattr(hit, "geoms", [hit]) for c in g.coords]
+                    distance = min(float(np.dot(np.asarray(c[:2]) - point, outward)) for c in coords)
+                    if _angle_between(wall.direction, other.direction) < min_angle and distance > inline:
+                        continue  # an in-line gap wider than a crack: a doorway the plan left open
+                    if best is None or distance < best[0]:
+                        best = (distance, other)
+                if best is None or best[0] <= 2e-3 or best[0] >= reach:
+                    continue
+                distance, other = best
+                tip = point + outward * distance
+                band = LineString([tuple(point), tuple(tip)]).buffer(half, cap_style=2)
+                # an opening reaching more than 3 cm into the gap sits in it: a doorway, not a crack (a door ending at the
+                # wall end only touches the gap)
+                if any(span.intersection(band).area > 0.03 * wall.thickness for span in spans):
+                    continue
+                if end == "start":
+                    lo, hi = -distance, wall.length
+                else:
+                    lo, hi = 0.0, wall.length + distance
+                if _extension_blocked(wall, lo, hi, walls, {id(other)}):
+                    continue
+                wall.set_interval(lo, hi)
+                extended.append(
+                    {"wall": wall.id, "end": end, "to": other.id, "gap_m": round(distance, 3)}
+                )
+                report.warnings.append(
+                    f"wall {wall.id}: {end} extended {distance:.3f} m to meet wall {other.id}"
+                )
+                changed = True
+        if not changed:
+            break
+    return extended
+
+
+def _raise_to_ceiling(
+    walls: list[_Wall], plan: BuildingPlan, storey_height: float, cfg: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Walls almost as high as the ceiling beside them run up to it.
+
+    A wall head measured below the ceiling (points end under an occluded or unscanned head) leaves a slot between the
+    wall and the ceiling.  A wall of at least ``min_share`` of the highest ceiling of the rooms beside it (else the storey
+    height) is raised to that ceiling; lower walls are deliberately low walls (parapets, counter walls) and stay.
+    """
+    fcfg = cfg["walls"].get("full_height") or {}
+    share = float(fcfg.get("min_share", 0.75))
+    upm = plan.units_per_metre or 1.0
+    floor = float(plan.floor_z) / upm
+    rooms: list[tuple[Polygon, float]] = []
+    for room in plan.rooms:
+        if getattr(room, "ceiling_plane", None) or getattr(room, "ceiling_planes", None):
+            continue  # a sloped ceiling has no single height over a wall: such walls keep theirs
+        polygons = _room_polygons_m(plan, [room])
+        ceiling = room.ceiling_z if room.ceiling_z is not None else plan.ceiling_z
+        if ceiling is None:
+            continue
+        height = float(ceiling) / upm - floor
+        rooms.extend((polygon, height) for polygon in polygons)
+    raised: list[dict[str, Any]] = []
+    for wall in walls:
+        if not wall.height:
+            continue
+        band = LineString([tuple(wall.p0), tuple(wall.p1)]).buffer(wall.thickness / 2.0 + 0.2, cap_style=2)
+        # a room beside the wall runs along it (a room touching only a wall end does not count)
+        along = 0.3 * wall.length * 0.2
+        beside = [height for polygon, height in rooms if polygon.intersection(band).area >= along]
+        target = max(beside) if beside else storey_height
+        if target <= 0 or not (share * target <= wall.height < target - 0.005):
+            continue
+        raised.append(
+            {"wall": wall.id, "from_m": round(float(wall.height), 3), "to_m": round(float(target), 3)}
+        )
+        wall.height = float(target)
+        wall.height_source = "full_height"
+    return raised
+
+
+def _clip_at_junctions(
+    opening: PlanOpening,
+    wall: _Wall,
+    position: float,
+    width: float,
+    walls: list[_Wall],
+    cfg: dict[str, Any],
+    report: SceneBuildReport,
+) -> tuple[float, float]:
+    """Shrink an opening whose span contains the end of a wall abutting its host (a T-junction inside the void).
+
+    Such a wall would stand free in the doorway and leave an open strip beside it.  The opening keeps the larger side of
+    the junction (up to the abutting wall's face); the smaller side becomes wall again.  Nothing changes when the larger
+    side is narrower than the minimum opening width.
+    """
+    if opening.kind not in ("door", "passage"):
+        return position, width  # a partition may meet a window at a mullion
+    min_angle = float(cfg["walls"]["join"]["min_angle_deg"])
+    lo, hi = position - width / 2.0, position + width / 2.0
+    for other in walls:
+        if other is wall or other.length < 1e-6:
+            continue
+        angle = _angle_between(wall.direction, other.direction)
+        if angle < min_angle:
+            continue
+        half = other.thickness / 2.0 / max(math.sin(math.radians(angle)), 0.3)
+        for end in (other.p0, other.p1):
+            if abs(wall.offset(end)) > (wall.thickness + other.thickness) / 2.0 + 0.02:
+                continue
+            s = wall.along(end)
+            if not (lo + 0.02 < s - half and s + half < hi - 0.02):
+                continue
+            left, right = s - half - lo, hi - (s + half)
+            new_lo, new_hi = (lo, s - half) if left >= right else (s + half, hi)
+            minimum = float(cfg["openings"]["min_width_m"])
+            if opening.kind in ("door", "passage"):
+                minimum = max(minimum, 0.5)
+            if new_hi - new_lo < minimum:
+                continue
+            report.closure.setdefault("openings_clipped", []).append(
+                {
+                    "opening": opening.id,
+                    "wall": other.id,
+                    "from_m": round(hi - lo, 3),
+                    "to_m": round(new_hi - new_lo, 3),
+                }
+            )
+            report.warnings.append(
+                f"opening {opening.id}: wall {other.id} ends inside it, narrowed {hi - lo:.2f} -> {new_hi - new_lo:.2f} m"
+            )
+            lo, hi = new_lo, new_hi
+    return (lo + hi) / 2.0, hi - lo
+
+
+def _standard_door(
+    opening: PlanOpening,
+    wall: _Wall,
+    centre_m: np.ndarray,
+    width: float,
+    rooms: list[Polygon],
+    dcfg: dict[str, Any],
+    report: SceneBuildReport,
+) -> tuple[float, float | None, bool]:
+    """Standard size of a door: ``(opening width, head or None, double door)``.
+
+    ``widths_m`` / ``double_widths_m`` are nominal door sizes (the door leaf / Normtuer size).  The measured width is the
+    clear opening in the wall (reveal to reveal), which is the nominal size plus a frame of ``frame_allowance_m`` on
+    each side: the measured opening takes the nominal size whose opening (nominal + 2 x frame allowance) is nearest,
+    within ``width_tolerance_m``, and the modelled opening is that nominal opening.  A measured head takes the nearest
+    standard height within ``height_tolerance_m``.  A head that was not measured (default) becomes ``entrance_height_m``
+    for an entrance door (a room on one side only) and ``default_height_m`` otherwise.  A measurement farther than the
+    tolerance from every standard is kept and flagged.
+    """
+    singles = [float(v) for v in dcfg.get("widths_m") or []]
+    doubles = [float(v) for v in dcfg.get("double_widths_m") or []]
+    w_tol = float(dcfg.get("width_tolerance_m", 0.07))
+    h_tol = float(dcfg.get("height_tolerance_m", 0.10))
+    frame = max(0.0, float(dcfg.get("frame_allowance_m", 0.0)))
+    # rounded to 0.1 mm: a width exactly halfway between two nominal openings goes to the larger door, not to float noise
+    nominal = _nearest_standard(round(width - 2.0 * frame, 4), singles + doubles, w_tol)
+    target_w = None if nominal is None else round(nominal + 2.0 * frame, 6)
+    double = nominal is not None and nominal in doubles and nominal not in singles
+    # entrance door: a room on one side of the door only (probed beside the door on the host's axis)
+    entrance = False
+    if rooms:
+        direction = wall.direction
+        normal = np.array([-direction[1], direction[0]])
+        centre = wall.p0 + direction * wall.along(centre_m)
+        reach = wall.thickness / 2.0 + float(dcfg.get("room_probe_m", 0.30))
+        sides = [
+            any(room.contains(Point(*(centre + normal * sign * reach))) for room in rooms)
+            for sign in (1.0, -1.0)
+        ]
+        entrance = sides[0] != sides[1]
+    measured_head = float(opening.head_m)
+    head_measured = str(opening.height_source or "default") != "default"
+    if head_measured:
+        target_h = _nearest_standard(measured_head, [float(v) for v in dcfg.get("heights_m") or []], h_tol)
+    else:
+        target_h = float(dcfg.get("entrance_height_m" if entrance else "default_height_m", 2.0))
+    entry = {
+        "opening": opening.id,
+        "host": wall.id,
+        "entrance": entrance,
+        "measured_width_m": round(width, 3),
+        "standard_width_m": nominal,
+        "opening_width_m": round(width if target_w is None else target_w, 3),
+        "leaf_width_m": round((width if target_w is None else target_w) - 2.0 * frame, 3),
+        "frame_allowance_m": frame,
+        "measured_head_m": round(measured_head, 3),
+        "head_measured": head_measured,
+        "standard_head_m": target_h,
+        "double": double,
+    }
+    flags = []
+    if target_w is None:
+        flags.append(f"width {width:.2f} m: no standard opening within {w_tol:.2f} m")
+    if target_h is None:
+        flags.append(f"head {measured_head:.2f} m: no standard within {h_tol:.2f} m")
+    if flags:
+        entry["flag"] = "; ".join(flags)
+        report.warnings.append(f"opening {opening.id}: " + "; ".join(flags) + ", measurement kept")
+    report.door_sizes.append(entry)
+    return (width if target_w is None else target_w), target_h, double
+
+
+def _standard_window(
+    opening: PlanOpening,
+    wall: _Wall,
+    rooms: list[Polygon],
+    wcfg: dict[str, Any],
+    report: list[dict[str, Any]],
+) -> tuple[float, float | None, float | None]:
+    """Standard size of a window: ``(opening width, sill or None, head or None)``.
+
+    ``widths_m`` / ``heights_m`` are nominal window sizes (frame to frame); the measured opening is the clear opening in the
+    wall and lies ``frame_allowance_m`` beyond the nominal size on each side.  The measured width takes the nominal size
+    whose opening (nominal + 2 x frame allowance) is nearest, within ``width_tolerance_m``.  The measured opening height
+    (head - sill) likewise takes the nearest ``heights_m`` within ``height_tolerance_m``, and the measured sill takes the
+    nearest ``sill_heights_m`` within ``sill_tolerance_m``.  A measurement farther than its tolerance from every standard is
+    kept and flagged in ``report`` (one entry per window, never raised).  Feeding an already-snapped opening back through
+    this function yields the same values.
+    """
+    del rooms  # windows do not need the room sides (no entrance rule): kept for the door-like signature
+    widths = [float(v) for v in wcfg.get("widths_m") or []]
+    heights = [float(v) for v in wcfg.get("heights_m") or []]
+    sills = [float(v) for v in wcfg.get("sill_heights_m") or []]
+    w_tol = float(wcfg.get("width_tolerance_m", 0.07))
+    h_tol = float(wcfg.get("height_tolerance_m", 0.10))
+    sill_tol = float(wcfg.get("sill_tolerance_m", 0.10))
+    frame = max(0.0, float(wcfg.get("frame_allowance_m", 0.0)))
+
+    measured_width = float(opening.width_m)
+    # rounded to 0.1 mm, as for doors: a width exactly halfway between two nominal openings goes to the larger one
+    nominal_w = _nearest_standard(round(measured_width - 2.0 * frame, 4), widths, w_tol)
+    target_w = measured_width if nominal_w is None else round(nominal_w + 2.0 * frame, 6)
+
+    sill0 = max(0.0, float(opening.sill_m))
+    measured_height = float(opening.head_m) - sill0
+    nominal_h = _nearest_standard(round(measured_height - 2.0 * frame, 4), heights, h_tol)
+    target_h = measured_height if nominal_h is None else round(nominal_h + 2.0 * frame, 6)
+
+    sill_standard = _nearest_standard(sill0, sills, sill_tol)
+    sill_target = sill0 if sill_standard is None else sill_standard
+    sill_moved = abs(sill_target - sill0) > 1e-9
+
+    head_target: float | None
+    if nominal_h is not None or sill_moved:
+        head_target = sill_target + target_h
+    else:
+        head_target = None  # keep the measured head (sill and height unchanged)
+
+    entry = {
+        "opening": opening.id,
+        "host": wall.id,
+        "measured_width_m": round(measured_width, 3),
+        "standard_width_m": nominal_w,
+        "opening_width_m": round(target_w, 3),
+        "frame_allowance_m": frame,
+        "measured_height_m": round(measured_height, 3),
+        "standard_height_m": nominal_h,
+        "opening_height_m": round(target_h, 3),
+        "measured_sill_m": round(sill0, 3),
+        "standard_sill_m": sill_standard,
+        "sill_height_m": round(sill_target, 3),
+        "head_m": round(float(opening.head_m) if head_target is None else head_target, 3),
+    }
+    flags = []
+    if nominal_w is None:
+        flags.append(f"width {measured_width:.2f} m: no standard opening within {w_tol:.2f} m")
+    if nominal_h is None:
+        flags.append(f"height {measured_height:.2f} m: no standard within {h_tol:.2f} m")
+    if sill_standard is None:
+        flags.append(f"sill {sill0:.2f} m: no standard within {sill_tol:.2f} m")
+    if flags:
+        entry["flag"] = "; ".join(flags)
+    report.append(entry)
+    return target_w, sill_target, head_target
+
+
+def door_hand(
+    hinge_side: str | None, swing_side: int | None
+) -> tuple[DoorOperation, Side]:
     """IFC4 single-swing operation and hinge side of a door from its measured hinge and swing.
 
     ``hinge_side`` is ``left`` when the hinge is at the ``-axis`` end of the opening and ``swing_side`` is +1 when the leaf
@@ -920,12 +2094,17 @@ def door_hand(hinge_side: str | None, swing_side: int | None) -> tuple[DoorOpera
         hinge_on_left = (hinge_side == "left") == (swing_side < 0)
     else:
         hinge_on_left = hinge_side == "left"
-    return (DoorOperation.SINGLE_SWING_LEFT, Side.LEFT) if hinge_on_left else (DoorOperation.SINGLE_SWING_RIGHT, Side.RIGHT)
+    return (
+        (DoorOperation.SINGLE_SWING_LEFT, Side.LEFT)
+        if hinge_on_left
+        else (DoorOperation.SINGLE_SWING_RIGHT, Side.RIGHT)
+    )
 
 
 # --------------------------------------------------------------------------------------
 # main entry
 # --------------------------------------------------------------------------------------
+
 
 def build_scene(
     plan: BuildingPlan,
@@ -957,7 +2136,9 @@ def build_scene(
         )
     )
     site = Site(id=_uid(plan, "site", "0"), name=plan.project_name)
-    building = Building(id=_uid(plan, "building", "0"), name=plan.project_name, site_id=site.id)
+    building = Building(
+        id=_uid(plan, "building", "0"), name=plan.project_name, site_id=site.id
+    )
     storey = Storey(
         id=_uid(plan, "storey", plan.level_id),
         name=plan.level_name or plan.level_id,
@@ -972,7 +2153,12 @@ def build_scene(
     # --- walls --------------------------------------------------------------------
     walls = _plan_walls(plan, cfg, report)
     report.walls_in = len(walls)
-    walls, merged_into = _dedup(walls, cfg, report, frozenset(o.host_wall_id for o in plan.openings if o.host_wall_id))
+    walls, merged_into = _dedup(
+        walls,
+        cfg,
+        report,
+        frozenset(o.host_wall_id for o in plan.openings if o.host_wall_id),
+    )
     walls = _trim_overlaps(walls, cfg, report)
     walls = _split_crossings(walls, cfg, report)
     merged_into = {k: v for k, v in merged_into.items()}
@@ -985,13 +2171,24 @@ def build_scene(
             target = merged_into[target]
         hosted[key] = (live_walls.get(target, wall), opening)
     walls = _trim_overlaps(walls, cfg, report, {id(w) for w, _ in hosted.values()})
+    ccfg = cfg["walls"].get("closure") or {}
+    if ccfg.get("enabled", False):
+        # a closed shell: slits between parallel layers closed, wall ends that stop short of the next wall extended to it
+        report.closure["slits_closed"] = _close_slits(
+            walls, float(ccfg.get("slit_m", 0.06)), float(cfg["walls"]["dedup"]["max_angle_deg"]), report
+        )
+        report.closure["ends_extended"] = _extend_free_ends(walls, plan, cfg, report)
+    if (cfg["walls"].get("full_height") or {}).get("enabled", False):
+        report.closure["raised_to_ceiling"] = _raise_to_ceiling(walls, plan, height, cfg)
     joins = _build_joins(walls, cfg)
 
     wall_ids: dict[str, str] = {}
     for wall in sorted(walls, key=lambda w: w.id):
         wall_id = _uid(plan, "wall", wall.id)
         wall_ids[wall.id] = wall_id
-        function = WallFunction.EXTERIOR if wall.kind == "exterior" else WallFunction.INTERIOR
+        function = (
+            WallFunction.EXTERIOR if wall.kind == "exterior" else WallFunction.INTERIOR
+        )
         notes = []
         if len(wall.members) > 1:
             notes.append("merged plan pieces: " + ", ".join(wall.members))
@@ -1014,8 +2211,12 @@ def build_scene(
                 param_origin={
                     "start": ParamOrigin.FITTED,
                     "end": ParamOrigin.FITTED,
-                    "thickness": ParamOrigin.ASSUMED if wall.single_line else ParamOrigin.MEASURED,
-                    "height": ParamOrigin.MEASURED if wall.height and wall.height_source in _MEASURED_WALL_HEIGHTS else ParamOrigin.ASSUMED,
+                    "thickness": ParamOrigin.ASSUMED
+                    if wall.single_line
+                    else ParamOrigin.MEASURED,
+                    "height": ParamOrigin.MEASURED
+                    if wall.height and wall.height_source in _MEASURED_WALL_HEIGHTS
+                    else ParamOrigin.ASSUMED,
                 },
                 notes=notes,
             )
@@ -1041,35 +2242,90 @@ def build_scene(
         else:
             report.joins_t += 1
 
-    for _attempt in range(3):
-        wall_elements = [e for e in scene.elements.values() if isinstance(e, WallElement)]
-        join_elements = [e for e in scene.elements.values() if isinstance(e, WallJoinElement)]
-        geometries, _ = compute_wall_geometries(wall_elements, join_elements, {storey.id: elevation})
+    unjoined: set[str] = set()
+    for _attempt in range(4):
+        wall_elements = [
+            e for e in scene.elements.values() if isinstance(e, WallElement)
+        ]
+        join_elements = [
+            e for e in scene.elements.values() if isinstance(e, WallJoinElement)
+        ]
+        geometries, _ = compute_wall_geometries(
+            wall_elements, join_elements, {storey.id: elevation}
+        )
         # stubs that vanish in their join cuts cannot be exported: drop them (with their joins) and rebuild
-        degenerate = {key for key, g in geometries.items() if any("no positive extent" in issue for issue in g.issues)}
-        if not degenerate:
+        degenerate = {
+            key
+            for key, g in geometries.items()
+            if any("no positive extent" in issue for issue in g.issues)
+        }
+        # join cuts that cross each other inside a short (oblique) wall leave a bow-tie footprint: rebuild that wall
+        # without its joins (square ends); still invalid without joins -> dropped like a degenerate stub
+        crossed = {
+            key
+            for key, g in geometries.items()
+            if key not in degenerate and not _outline_is_valid(g.footprint)
+        }
+        retry = crossed - unjoined
+        degenerate |= crossed & unjoined
+        if not degenerate and not retry:
             break
+        for key in sorted(retry):
+            report.warnings.append(
+                f"wall {scene.elements[key].name}: join cuts cross each other, joins dropped"
+            )
+            for join_key in [
+                k
+                for k, e in scene.elements.items()
+                if isinstance(e, WallJoinElement)
+                and key in (e.params.wall_a, e.params.wall_b)
+            ]:
+                if scene.elements[join_key].params.join_type == JoinType.L:
+                    report.joins_l -= 1
+                else:
+                    report.joins_t -= 1
+                del scene.elements[join_key]
+            unjoined.add(key)
+        if not degenerate:
+            continue
         for key in sorted(degenerate):
-            report.warnings.append(f"wall {scene.elements[key].name}: shorter than its join cuts, dropped")
+            report.warnings.append(
+                f"wall {scene.elements[key].name}: shorter than its join cuts, dropped"
+            )
             del scene.elements[key]
             report.walls_out -= 1
-        for key in [k for k, e in scene.elements.items() if isinstance(e, WallJoinElement)
-                    and (e.params.wall_a in degenerate or e.params.wall_b in degenerate)]:
+        for key in [
+            k
+            for k, e in scene.elements.items()
+            if isinstance(e, WallJoinElement)
+            and (e.params.wall_a in degenerate or e.params.wall_b in degenerate)
+        ]:
             del scene.elements[key]
     wall_ids = {name: key for name, key in wall_ids.items() if key in scene.elements}
     geometries = {key: g for key, g in geometries.items() if key in scene.elements}
-    footprints = {key: Polygon(g.footprint) for key, g in geometries.items()}
+    footprints: dict[str, BaseGeometry] = {}
     for key, g in geometries.items():
         for issue in g.issues:
             report.warnings.append(f"wall {scene.elements[key].name}: {issue}")
-    wall_union = unary_union(list(footprints.values())) if footprints else Polygon()
+        footprint = _valid_footprint(g.footprint)
+        if footprint is None:
+            report.warnings.append(
+                f"wall {scene.elements[key].name}: footprint not polygonal, left out of the wall union"
+            )
+            continue
+        if not isinstance(footprint, Polygon) or not Polygon(g.footprint).is_valid:
+            report.warnings.append(
+                f"wall {scene.elements[key].name}: invalid footprint repaired for the wall union"
+            )
+        footprints[key] = footprint
+    wall_union = _safe_union(list(footprints.values()))
 
     # wall overlap QA (after joins)
     limit = cfg["qa"]["max_wall_overlap_share"]
     names = {key: scene.elements[key].name for key in footprints}
     keys = sorted(footprints)
     for i, ka in enumerate(keys):
-        for kb in keys[i + 1:]:
+        for kb in keys[i + 1 :]:
             fa, fb = footprints[ka], footprints[kb]
             if not fa.intersects(fb):
                 continue
@@ -1077,51 +2333,110 @@ def build_scene(
             share = area / max(min(fa.area, fb.area), 1e-12)
             if share > limit:
                 report.wall_overlaps.append(
-                    {"a": names[ka], "b": names[kb], "area_m2": round(area, 5), "share_of_smaller": round(share, 4)}
+                    {
+                        "a": names[ka],
+                        "b": names[kb],
+                        "area_m2": round(area, 5),
+                        "share_of_smaller": round(share, 4),
+                    }
                 )
 
     # --- openings -----------------------------------------------------------------
-    reveals: dict[str, Polygon] = {}  # door / passage: the stretch of its host between both faces
+    reveals: dict[
+        str, Polygon
+    ] = {}  # door / passage: the stretch of its host between both faces
     lintels: list[Polygon] = []  # ... those with wall above them up to the top
+    door_cfg = cfg["openings"].get("standard_doors") or {}
+    door_rooms = _room_polygons_m(plan) if door_cfg.get("enabled", False) else []
+    # standard doors: the frame allowance is the IFC door's lining, so its leaf is the nominal door size
+    frame_allowance = float(door_cfg.get("frame_allowance_m", 0.0)) if door_cfg.get("enabled", False) else 0.0
+    door_lining = frame_allowance if frame_allowance > 0.0 else None
+    # standard windows: like doors, the wall opening equals the snapped window (nominal + 2 x frame allowance per side)
+    window_cfg = cfg["openings"].get("standard_windows") or {}
+    window_sizes: list[dict[str, Any]] = []
     for opening_id in sorted(hosted):
         wall, opening = hosted[opening_id]
         centre = np.asarray(opening.center, dtype=float) / upm
         wall_height = float(wall.height or height)
         position = wall.along(centre)
         width = float(opening.width_m)
+        standard_head: float | None = None
+        standard_sill: float | None = None
+        double_door = False
+        nominal_width: float | None = None
+        if opening.kind == "door" and door_cfg.get("enabled", False):
+            width, standard_head, double_door = _standard_door(
+                opening, wall, centre, width, door_rooms, door_cfg, report
+            )
+            nominal_width = report.door_sizes[-1].get("standard_width_m")
+        if opening.kind == "window" and window_cfg.get("enabled", False):
+            width, standard_sill, standard_head = _standard_window(
+                opening, wall, [], window_cfg, window_sizes
+            )
         if wall.id not in wall_ids:
             report.openings_skipped += 1
-            report.skipped_openings.append({"id": opening.id, "kind": opening.kind, "reason": f"host wall {wall.id} vanished in its join cuts"})
-            report.warnings.append(f"opening {opening.id}: host wall {wall.id} vanished in its join cuts, skipped")
+            report.skipped_openings.append(
+                {
+                    "id": opening.id,
+                    "kind": opening.kind,
+                    "reason": f"host wall {wall.id} vanished in its join cuts",
+                }
+            )
+            report.warnings.append(
+                f"opening {opening.id}: host wall {wall.id} vanished in its join cuts, skipped"
+            )
             continue
         trimmed = geometries.get(wall_ids[wall.id])
         if trimmed is not None:
-            position, width = _clear_join_cut(opening, position, width, trimmed, cfg, report)
+            position, width = _clear_join_cut(
+                opening, position, width, trimmed, cfg, report
+            )
+        if ccfg.get("enabled", False) and ccfg.get("clip_openings_at_junctions", True):
+            position, width = _clip_at_junctions(
+                opening, wall, position, width, walls, cfg, report
+            )
         if opening.kind == "window":
-            sill = max(0.0, float(opening.sill_m))
+            sill = max(0.0, float(opening.sill_m)) if standard_sill is None else float(standard_sill)
         else:
             sill = 0.0
         # A passage is open up to the ceiling (measured: no point up to the ceiling): no lintel is built above it.  A door keeps its measured
         # (or default) head; the lintel above it exists where the points showed a head strip / wall above the opening.
-        top = wall_height if opening.kind == "passage" else min(float(opening.head_m), wall_height)
+        top = (
+            wall_height
+            if opening.kind == "passage"
+            else min(
+                float(opening.head_m if standard_head is None else standard_head),
+                wall_height,
+            )
+        )
         op_height = top - sill
         if op_height < 0.1:
-            report.warnings.append(f"opening {opening.id}: head {opening.head_m} m below sill, skipped")
+            report.warnings.append(
+                f"opening {opening.id}: head {opening.head_m} m below sill, skipped"
+            )
             report.openings_skipped += 1
             continue
         scene_open_id = _uid(plan, "opening", opening.id)
         host_id = wall_ids[wall.id]
         props: dict[str, PropertyValue] = {
             "PlanOpeningId": PropertyValue(value=opening.id, value_type="text"),
-            "HeightSource": PropertyValue(value=str(opening.height_source), value_type="text"),
+            "HeightSource": PropertyValue(
+                value=str(opening.height_source), value_type="text"
+            ),
             "Evidence": PropertyValue(value=str(opening.evidence), value_type="text"),
         }
         if opening.kind == "window":
-            props["MullionCount"] = PropertyValue(value=float(opening.mullion_count), value_type="number")
+            props["MullionCount"] = PropertyValue(
+                value=float(opening.mullion_count), value_type="number"
+            )
         if opening.confidence is not None:
-            props["MeasuredConfidence"] = PropertyValue(value=float(opening.confidence), value_type="number")
+            props["MeasuredConfidence"] = PropertyValue(
+                value=float(opening.confidence), value_type="number"
+            )
         if opening.kind in ("door", "window"):
-            props["Glazed"] = PropertyValue(value=bool(opening.glazed), value_type="boolean")
+            props["Glazed"] = PropertyValue(
+                value=bool(opening.glazed), value_type="boolean"
+            )
         label = {"door": "Door", "window": "Window"}.get(opening.kind, "Passage")
         scene.add(
             OpeningElement(
@@ -1142,13 +2457,26 @@ def build_scene(
         )
         if opening.kind == "door":
             operation, side = door_hand(opening.hinge_side, opening.swing_side)
+            if double_door:
+                operation = DoorOperation.DOUBLE_SWING
             door_props = dict(props)
             if opening.hinge_side:
-                door_props["HingeSide"] = PropertyValue(value=str(opening.hinge_side), value_type="text")
+                door_props["HingeSide"] = PropertyValue(
+                    value=str(opening.hinge_side), value_type="text"
+                )
             if opening.swing_side in (1, -1):
-                door_props["SwingNormalSide"] = PropertyValue(value="+normal" if opening.swing_side > 0 else "-normal", value_type="text")
+                door_props["SwingNormalSide"] = PropertyValue(
+                    value="+normal" if opening.swing_side > 0 else "-normal",
+                    value_type="text",
+                )
+            if nominal_width is not None:
+                door_props["NominalWidth"] = PropertyValue(
+                    value=float(nominal_width), value_type="number"
+                )
             if opening.leaf_angle_deg is not None:
-                door_props["LeafOpeningAngleDeg"] = PropertyValue(value=float(opening.leaf_angle_deg), value_type="number")
+                door_props["LeafOpeningAngleDeg"] = PropertyValue(
+                    value=float(opening.leaf_angle_deg), value_type="number"
+                )
             scene.add(
                 DoorElement(
                     id=_uid(plan, "door", opening.id),
@@ -1156,10 +2484,20 @@ def build_scene(
                     tag=opening.id,
                     storey_id=storey.id,
                     building_id=building.id,
-                    params=DoorParams(opening_id=scene_open_id, operation=operation, swing_side=side, glazed=bool(opening.glazed)),
+                    params=DoorParams(
+                        opening_id=scene_open_id,
+                        operation=operation,
+                        swing_side=side,
+                        glazed=bool(opening.glazed),
+                        lining_thickness=door_lining,
+                    ),
                     param_origin={
-                        "operation": ParamOrigin.MEASURED if opening.hinge_side else ParamOrigin.ASSUMED,
-                        "swing_side": ParamOrigin.MEASURED if opening.swing_side else ParamOrigin.ASSUMED,
+                        "operation": ParamOrigin.MEASURED
+                        if opening.hinge_side
+                        else ParamOrigin.ASSUMED,
+                        "swing_side": ParamOrigin.MEASURED
+                        if opening.swing_side
+                        else ParamOrigin.ASSUMED,
                     },
                     properties=door_props,
                 )
@@ -1172,7 +2510,10 @@ def build_scene(
                     tag=opening.id,
                     storey_id=storey.id,
                     building_id=building.id,
-                    params=WindowParams(opening_id=scene_open_id, mullion_positions=_mullion_positions(opening, wall, width)),
+                    params=WindowParams(
+                        opening_id=scene_open_id,
+                        mullion_positions=_mullion_positions(opening, wall, width),
+                    ),
                     param_origin={"operation": ParamOrigin.ASSUMED},
                     properties=props,
                 )
@@ -1181,13 +2522,25 @@ def build_scene(
         if opening.kind in ("door", "passage") and trimmed is not None:
             placed = max(position, width / 2.0)
             first, last = placed - width / 2.0, placed + width / 2.0
-            right, left = trimmed.offset_right - 1e-6, trimmed.offset_left + 1e-6  # (1 micrometre: no hairlines along the faces)
-            reveals[opening.id] = Polygon([trimmed.point(first, right), trimmed.point(last, right), trimmed.point(last, left), trimmed.point(first, left)])
+            right, left = (
+                trimmed.offset_right - 1e-6,
+                trimmed.offset_left + 1e-6,
+            )  # (1 micrometre: no hairlines along the faces)
+            reveals[opening.id] = Polygon(
+                [
+                    trimmed.point(first, right),
+                    trimmed.point(last, right),
+                    trimmed.point(last, left),
+                    trimmed.point(first, left),
+                ]
+            )
             if top < wall_height - 1e-3:
                 lintels.append(reveals[opening.id])
 
     # --- spaces + ceilings --------------------------------------------------------
-    room_polygons: list[tuple[str, Polygon, Polygon]] = []  # (space id, clipped, original)
+    room_polygons: list[
+        tuple[str, Polygon, Polygon]
+    ] = []  # (space id, clipped, original)
     # A doorway is no wall at floor level: the plan rooms include their half of each door reveal, so the spaces are clipped by
     # the walls with the door / passage voids taken out (each room ends at the door line; a room reached across a doorway stays one polygon).
     doorways = []
@@ -1200,41 +2553,116 @@ def build_scene(
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
         normal = np.array([-axis[1], axis[0]])
         centre = np.asarray(opening.center, dtype=float) / upm
-        half_w, half_t = float(opening.width_m) / 2.0, max(float(opening.wall_thickness_m), 0.05) / 2.0
-        doorways.append(Polygon([tuple(centre + axis * a + normal * b) for a, b in ((-half_w, -half_t), (half_w, -half_t), (half_w, half_t), (-half_w, half_t))]))
-    room_wall_union = wall_union.difference(unary_union(doorways)) if doorways and not wall_union.is_empty else wall_union
+        half_w, half_t = (
+            float(opening.width_m) / 2.0,
+            max(float(opening.wall_thickness_m), 0.05) / 2.0,
+        )
+        doorways.append(
+            Polygon(
+                [
+                    tuple(centre + axis * a + normal * b)
+                    for a, b in (
+                        (-half_w, -half_t),
+                        (half_w, -half_t),
+                        (half_w, half_t),
+                        (-half_w, half_t),
+                    )
+                ]
+            )
+        )
+    room_wall_union = (
+        wall_union.difference(unary_union(doorways))
+        if doorways and not wall_union.is_empty
+        else wall_union
+    )
     lintel_union = unary_union(lintels) if lintels else Polygon()
     # walls that reach the ceiling (a half-height wall or a pillar hole keeps the ceiling above it)
     reach_top = height - float(cfg["ceiling"]["thickness_m"])
-    tall_walls = unary_union([footprints[key] for key in footprints if geometries[key].height >= reach_top])
+    tall_walls = _safe_union(
+        [footprints[key] for key in footprints if geometries[key].height >= reach_top]
+    )
+    cover_walls = bool(cfg["ceiling"].get("cover_walls", False))
+    pending_ceilings: list[tuple[Any, str, str, Polygon]] = []
+    guard_cfg = cfg.get("guard") or {}
+    guard_on = bool(guard_cfg.get("enabled", True))
+    bounds_m = plan_bounds(plan, metres=True) if guard_on else None
     for room in sorted(plan.rooms, key=lambda r: r.id):
         exterior = np.asarray(room.polygon["exterior"], dtype=float) / upm
-        holes = [np.asarray(h, dtype=float) / upm for h in room.polygon.get("holes", [])]
-        original = _clean_polygon(Polygon(exterior, holes))
+        holes = [
+            np.asarray(h, dtype=float) / upm for h in room.polygon.get("holes", [])
+        ]
+        plan_area_m2 = float(room.area_m2)
+        original = (
+            _guarded_room_polygon(room, exterior, holes, bounds_m, guard_cfg, report)
+            if guard_on
+            else _clean_polygon(Polygon(exterior, holes))
+        )
+        if (
+            original is not None
+            and guard_on
+            and report.outlines_repaired
+            and report.outlines_repaired[-1]["room"] == room.id
+        ):
+            plan_area_m2 = float(
+                original.area
+            )  # the plan area counted the spike: compare the IFC space with the repaired outline
         if original is None:
-            report.warnings.append(f"room {room.id} {room.name!r}: empty polygon, skipped")
-            report.room_areas.append({"id": room.id, "name": room.name, "plan_m2": float(room.area_m2), "ifc_m2": 0.0})
+            report.warnings.append(
+                f"room {room.id} {room.name!r}: empty polygon, skipped"
+            )
+            report.room_areas.append(
+                {
+                    "id": room.id,
+                    "name": room.name,
+                    "plan_m2": plan_area_m2,
+                    "ifc_m2": 0.0,
+                }
+            )
             continue
-        clipped_all = _polygons(original.difference(room_wall_union)) if not room_wall_union.is_empty else [original]
+        clipped_all = (
+            _polygons(original.difference(room_wall_union))
+            if not room_wall_union.is_empty
+            else [original]
+        )
         clipped_all = sorted(
-            [cleaned for piece in clipped_all if (cleaned := _clean_polygon(piece)) is not None and cleaned.area >= 0.05],
+            [
+                cleaned
+                for piece in clipped_all
+                if (cleaned := _clean_polygon(piece)) is not None
+                and cleaned.area >= 0.05
+            ],
             key=lambda p: -p.area,
         )
         if not clipped_all:
-            report.warnings.append(f"room {room.id} {room.name!r}: nothing left after wall clipping, skipped")
-            report.room_areas.append({"id": room.id, "name": room.name, "plan_m2": float(room.area_m2), "ifc_m2": 0.0})
+            report.warnings.append(
+                f"room {room.id} {room.name!r}: nothing left after wall clipping, skipped"
+            )
+            report.room_areas.append(
+                {
+                    "id": room.id,
+                    "name": room.name,
+                    "plan_m2": plan_area_m2,
+                    "ifc_m2": 0.0,
+                }
+            )
             continue
         # The wall footprints can cut a plan room into several pieces: every piece of at least 0.3 m2 becomes a space of its own
         # (same name, tag "R003.1"), so no measured floor is silently dropped; slivers below that are lost (and reported).
-        kept_pieces = [clipped_all[0]] + [piece for piece in clipped_all[1:] if piece.area >= 0.3]
+        kept_pieces = [clipped_all[0]] + [
+            piece for piece in clipped_all[1:] if piece.area >= 0.3
+        ]
         lost = original.area - sum(p.area for p in kept_pieces)
         if len(clipped_all) > 1:
             report.warnings.append(
                 f"room {room.id} {room.name!r}: wall clipping split it into {len(clipped_all)} pieces; {len(kept_pieces)} kept as spaces"
             )
-        report.room_areas.append({"id": room.id, "name": room.name, "plan_m2": float(room.area_m2), "ifc_m2": 0.0})
+        report.room_areas.append(
+            {"id": room.id, "name": room.name, "plan_m2": plan_area_m2, "ifc_m2": 0.0}
+        )
         for piece_index, piece in enumerate(kept_pieces):
-            clipped = _clean_polygon(piece.simplify(1e-4, preserve_topology=True)) or piece
+            clipped = (
+                _clean_polygon(piece.simplify(1e-4, preserve_topology=True)) or piece
+            )
             piece_key = room.id if piece_index == 0 else f"{room.id}.{piece_index}"
             space_id = _uid(plan, "space", piece_key)
             space = SpaceElement(
@@ -1248,73 +2676,210 @@ def build_scene(
                     outline=_ring(clipped),
                     holes=_interior_rings(clipped, min_area_m2=_MIN_INTERIOR_AREA_M2),
                 ),
-                param_origin={"name": ParamOrigin.MEASURED, "outline": ParamOrigin.FITTED},
+                param_origin={
+                    "name": ParamOrigin.MEASURED,
+                    "outline": ParamOrigin.FITTED,
+                },
                 properties={
-                    "PlanArea": PropertyValue(value=float(room.area_m2), value_type="number"),
+                    "PlanArea": PropertyValue(value=plan_area_m2, value_type="number"),
                     "PlanRoomId": PropertyValue(value=room.id, value_type="text"),
+                    **(
+                        {
+                            "NameEN": PropertyValue(
+                                value=str(room.name_en), value_type="text"
+                            )
+                        }
+                        if getattr(room, "name_en", None)
+                        else {}
+                    ),
                     **space_height_properties(room, upm, elevation),
                 },
             )
             scene.add(space)
             room_polygons.append((space_id, clipped, original))
             report.spaces += 1
-            report.room_area_plan_m2 += float(room.area_m2) if piece_index == 0 else 0.0
+            report.room_area_plan_m2 += plan_area_m2 if piece_index == 0 else 0.0
             report.room_area_scene_m2 += float(clipped.area)
             report.room_areas[-1]["ifc_m2"] += float(clipped.area)
             if lost > 0.02 * max(original.area, 1e-9):
-                report.warnings.append(f"room {room.id} {room.name!r}: {lost:.2f} m2 lost to wall clipping")
+                report.warnings.append(
+                    f"room {room.id} {room.name!r}: {lost:.2f} m2 lost to wall clipping"
+                )
 
+            if cover_walls:
+                # The ceilings close over the wall tops (see below): the room shell only marks the room's share of the storey ceiling.
+                pending_ceilings.append(
+                    (
+                        room,
+                        piece_key,
+                        space_id,
+                        Polygon(clipped.exterior, clipped.interiors),
+                    )
+                )
+                continue
             # A hole with a full-height wall in it is an island of walls (or a room inside this one): no ceiling of this room there.
-            ceiling_shell = Polygon(clipped.exterior, [hole for hole in clipped.interiors if Polygon(hole).intersection(tall_walls).area > 1e-4])
+            ceiling_shell = Polygon(
+                clipped.exterior,
+                [
+                    hole
+                    for hole in clipped.interiors
+                    if Polygon(hole).intersection(tall_walls).area > 1e-4
+                ],
+            )
             # The floor runs through a door reveal, the ceiling ends at the wall above the door.
             shells = [ceiling_shell]
             if ceiling_shell.interiors:
                 shells = _without_holes(ceiling_shell)
             if not lintel_union.is_empty and ceiling_shell.intersects(lintel_union):
                 # Room outline and lintel share their edges: opened by 0.1 mm, so no hairline spike of either is left in the outline.
-                trimmed_shell = ceiling_shell.difference(lintel_union).buffer(-1e-4, join_style=2).buffer(1e-4, join_style=2).simplify(1e-5, preserve_topology=True)
-                shells = [piece for part in _polygons(make_valid(trimmed_shell)) for piece in _without_holes(part) if piece.area >= 0.05]
-            # Measured per-room ceiling (flat, sloped plane, or two planes split at the ridge / valley), else the storey ceiling.
-            for ceiling_index, (ceiling_piece, ceiling_elevation, plane_normal, plane_offset, ceiling_measured) in enumerate(
-                piece_of for shell in shells for piece_of in room_ceiling_pieces(room, upm, elevation + height, shell)
-            ):
-                ceiling_key = piece_key if ceiling_index == 0 else f"{piece_key}/c{ceiling_index + 1}"
-                scene.add(
-                    CeilingElement(
-                        id=_uid(plan, "ceiling", ceiling_key),
-                        name=(f"Ceiling {room.name}" if room.name else f"Ceiling {room.id}") + ("" if ceiling_index == 0 else f" {ceiling_index + 1}"),
-                        tag=ceiling_key,
-                        storey_id=storey.id,
-                        building_id=building.id,
-                        space_ids=[space_id],
-                        params=CeilingParams(
-                            outline=_ring(ceiling_piece),
-                            elevation=ceiling_elevation,
-                            plane_normal=plane_normal,
-                            plane_offset=plane_offset,
-                            thickness=float(cfg["ceiling"]["thickness_m"]),
-                            trim_to_walls=False,
-                        ),
-                        param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED if ceiling_measured else ParamOrigin.ASSUMED, "thickness": ParamOrigin.ASSUMED},
-                    )
+                trimmed_shell = (
+                    ceiling_shell.difference(lintel_union)
+                    .buffer(-1e-4, join_style=2)
+                    .buffer(1e-4, join_style=2)
+                    .simplify(1e-5, preserve_topology=True)
                 )
+                shells = [
+                    piece
+                    for part in _polygons(make_valid(trimmed_shell))
+                    for piece in _without_holes(part)
+                    if piece.area >= 0.05
+                ]
+            _add_room_ceilings(
+                scene,
+                plan,
+                storey,
+                building,
+                room,
+                piece_key,
+                space_id,
+                shells,
+                upm,
+                elevation + height,
+                cfg,
+            )
             report.ceilings += 1
-            overlap = unary_union(shells).intersection(room_wall_union).area if shells and not room_wall_union.is_empty else 0.0
-            report.ceiling_wall_overlap_max_m2 = max(report.ceiling_wall_overlap_max_m2, float(overlap))
+            overlap = (
+                unary_union(shells).intersection(room_wall_union).area
+                if shells and not room_wall_union.is_empty
+                else 0.0
+            )
+            report.ceiling_wall_overlap_max_m2 = max(
+                report.ceiling_wall_overlap_max_m2, float(overlap)
+            )
+
+    if cover_walls and pending_ceilings:
+        # One closed ceiling per storey, split per room: every room ceiling reaches over the walls beside it (to the middle of an
+        # interior wall, over an exterior wall), so the ceilings meet each other and sit flush on the wall tops (the walls end at the
+        # ceiling underside).  The storey footprint is the floor slab outline (rooms + wall bodies, small gaps closed).
+        gap = max(
+            float(cfg["slab"]["close_gap_m"]),
+            float(cfg["ceiling"].get("cover_close_m", 0.15)),
+        )
+        storey_outline = _safe_union(
+            [original for _, _, original in room_polygons] + list(footprints.values())
+        )
+        storey_outline = storey_outline.buffer(
+            gap, join_style=2, mitre_limit=5.0
+        ).buffer(-gap, join_style=2, mitre_limit=5.0)
+        # pockets enclosed by rooms and walls that belong to no room (a stub corner, the space behind a removed leaf) are ceiling too
+        fill = float(cfg["ceiling"].get("cover_fill_holes_m2", 2.0))
+        storey_outline = unary_union(
+            [
+                Polygon(
+                    part.exterior,
+                    [hole for hole in part.interiors if Polygon(hole).area > fill],
+                )
+                for part in _polygons(make_valid(storey_outline))
+            ]
+        )
+        grown = _cover_walls_with_ceilings(
+            [shell for *_, shell in pending_ceilings],
+            storey_outline,
+            float(cfg["ceiling"].get("cover_resolution_m", 0.02)),
+        )
+        wall_tops = [
+            (footprints[key], elevation + float(geometries[key].height))
+            for key in footprints
+            if key in geometries
+        ]
+        for (room, piece_key, space_id, shell), cover in zip(
+            pending_ceilings, grown, strict=True
+        ):
+            # a wall reaching above this room's ceiling (the neighbour's ceiling is higher) is not covered by it: the ceiling ends at its face
+            first = room_ceiling_pieces(room, upm, elevation + height, shell)
+            # the underside over each wall footprint (a sloped / gable ceiling is lower at its eaves than at its middle)
+            piercing = [
+                footprint
+                for footprint, top in wall_tops
+                if footprint.intersects(cover)
+                and top
+                > _ceiling_underside_over(first, footprint.intersection(cover)) + 0.005
+            ]
+            if piercing:
+                cover = make_valid(
+                    unary_union([shell, cover.difference(unary_union(piercing))])
+                )
+            shells = [
+                piece
+                for part in _polygons(make_valid(cover))
+                for piece in _without_holes(part)
+                if piece.area >= 0.05
+            ]
+            if not shells:
+                continue
+            elevations = _add_room_ceilings(
+                scene,
+                plan,
+                storey,
+                building,
+                room,
+                piece_key,
+                space_id,
+                shells,
+                upm,
+                elevation + height,
+                cfg,
+            )
+            report.ceilings += 1
+            # a ceiling may lie over a wall top, never inside a wall: count the plan overlap with walls that reach above its underside
+            for piece, bottom in elevations:
+                for footprint, top in wall_tops:
+                    if top > bottom + 0.005 and piece.intersects(footprint):
+                        report.ceiling_wall_overlap_max_m2 = max(
+                            report.ceiling_wall_overlap_max_m2,
+                            float(piece.intersection(footprint).area),
+                        )
 
     # --- floor slabs --------------------------------------------------------------
     slab_cfg = cfg["slab"]
     if room_polygons:
         gap = float(slab_cfg["close_gap_m"])
-        union = unary_union([original for _, _, original in room_polygons] + list(footprints.values()))
-        union = union.buffer(gap, join_style=2, mitre_limit=5.0).buffer(-gap, join_style=2, mitre_limit=5.0)
+        union = _safe_union(
+            [original for _, _, original in room_polygons] + list(footprints.values())
+        )
+        union = union.buffer(gap, join_style=2, mitre_limit=5.0).buffer(
+            -gap, join_style=2, mitre_limit=5.0
+        )
         room_union = unary_union([clipped for _, clipped, _ in room_polygons])
         index = 0
-        for component in sorted(_polygons(union), key=lambda p: (p.bounds[0], p.bounds[1])):
-            if component.area < slab_cfg["min_area_m2"] or not component.intersects(room_union):
+        for component in sorted(
+            _polygons(union), key=lambda p: (p.bounds[0], p.bounds[1])
+        ):
+            if component.area < slab_cfg["min_area_m2"] or not component.intersects(
+                room_union
+            ):
                 continue
-            simple = _clean_polygon(component.simplify(float(slab_cfg["simplify_m"]), preserve_topology=True)) or component
-            holes = _interior_rings(simple, min_area_m2=float(slab_cfg["min_hole_area_m2"]))
+            simple = (
+                _clean_polygon(
+                    component.simplify(
+                        float(slab_cfg["simplify_m"]), preserve_topology=True
+                    )
+                )
+                or component
+            )
+            holes = _interior_rings(
+                simple, min_area_m2=float(slab_cfg["min_hole_area_m2"])
+            )
             index += 1
             scene.add(
                 SlabElement(
@@ -1329,7 +2894,11 @@ def build_scene(
                         top_elevation=elevation,
                         openings=holes,
                     ),
-                    param_origin={"outline": ParamOrigin.FITTED, "thickness": ParamOrigin.ASSUMED, "top_elevation": ParamOrigin.MEASURED},
+                    param_origin={
+                        "outline": ParamOrigin.FITTED,
+                        "thickness": ParamOrigin.ASSUMED,
+                        "top_elevation": ParamOrigin.MEASURED,
+                    },
                 )
             )
             report.slabs += 1
@@ -1337,13 +2906,41 @@ def build_scene(
         report.warnings.append("no rooms: no floor slab built")
 
     # --- furniture ----------------------------------------------------------------
-    _add_furniture(plan, scene, storey, building.id, room_polygons, mapping, cfg, report, instances or {}, elevation, height)
+    _add_furniture(
+        plan,
+        scene,
+        storey,
+        building.id,
+        room_polygons,
+        mapping,
+        cfg,
+        report,
+        instances or {},
+        elevation,
+        height,
+    )
     # --- objects on the ceiling -----------------------------------------------------
     scene.derived["samcloud_ceiling_objects"] = add_ceiling_objects(
-        plan, scene, storey, building.id, lambda key: _uid(plan, "ceiling-object", key), room_polygons, mapping, report.warnings,
+        plan,
+        scene,
+        storey,
+        building.id,
+        lambda key: _uid(plan, "ceiling-object", key),
+        room_polygons,
+        mapping,
+        report.warnings,
     )
     # --- measured structure: columns, beams, stairs ---------------------------------
-    structure_counts = add_structure_elements(plan, scene, storey, building.id, lambda kind, key: _uid(plan, kind, key), elevation, height, report.warnings)
+    structure_counts = add_structure_elements(
+        plan,
+        scene,
+        storey,
+        building.id,
+        lambda kind, key: _uid(plan, kind, key),
+        elevation,
+        height,
+        report.warnings,
+    )
     scene.derived["samcloud_structure"] = structure_counts
 
     scene.derived["samcloud_frame"] = {
@@ -1356,8 +2953,288 @@ def build_scene(
         "ProjectName": plan.project_name,
         "Georeferenced": "no",
     }
+    if guard_on and bounds_m is not None:
+        # export safety net: nothing may reach far outside the storey (repaired from its outline, else dropped with a warning)
+        guard = guard_scene_extents(
+            scene, bounds_m, margin_m=float(guard_cfg.get("extent_margin_m", 5.0))
+        )
+        report.extent_guard = guard
+        report.warnings.extend(guard["warnings"])
+    try:
+        from samcloud.bim.wall_closure import wall_gaps
+
+        report.wall_gaps = wall_gaps(scene)
+    except Exception as error:  # noqa: BLE001 - the closure report never breaks the export
+        report.warnings.append(f"wall closure check failed: {type(error).__name__}: {error}")
     scene.derived["samcloud_build"] = asdict(report)
+    if window_cfg.get("enabled", False):
+        scene.derived["samcloud_build"]["window_sizes"] = window_sizes
+    # German and English names of every element (Raumlot_User NameDE / NameEN) for the viewers' language switch
+    from samcloud.bim.ifc_names import add_bilingual_names
+
+    add_bilingual_names(scene, plan)
     return scene
+
+
+def _guarded_room_polygon(
+    room: Any,
+    exterior: np.ndarray,
+    holes: list[np.ndarray],
+    bounds_m: Any,
+    guard_cfg: dict[str, Any],
+    report: SceneBuildReport,
+) -> Polygon | None:
+    """The room outline (metres) without vertices far outside the plan bounds and without needle spikes, validated.
+
+    A corner computed from two nearly parallel lines (e.g. an edit that moved a wall) can leave a vertex kilometres away; it
+    would turn the space, its ceiling and the floor slab into a needle.  A repair is logged in ``report.outlines_repaired``
+    and, when it changed the outline noticeably (a far vertex, or the perimeter shrank by a third), as a warning."""
+    try:
+        raw = Polygon(exterior, holes) if len(exterior) >= 3 else Polygon()
+    except (TypeError, ValueError):
+        return None
+    cleaned, fixes = clean_outline(
+        raw,
+        bounds_m,
+        margin=float(guard_cfg.get("outline_margin_m", 2.0)),
+        min_angle_deg=float(guard_cfg.get("spike_min_angle_deg", 2.0)),
+    )
+    original = _clean_polygon(cleaned) if cleaned is not None else None
+    if original is None:
+        # nothing usable left after the cleaning (e.g. a room far away from every wall): keep the old repair; the extent guard
+        # at the end of the build still catches an element that reaches far outside the storey
+        return _clean_polygon(raw) if not raw.is_empty else None
+    if fixes:
+        report.outlines_repaired.append(
+            {
+                "room": room.id,
+                "name": room.name,
+                "fixes": fixes,
+                "plan_m2_before": round(float(room.area_m2), 3),
+                "plan_m2_after": round(float(original.area), 3),
+                "perimeter_before_m": round(float(raw.length), 3),
+                "perimeter_after_m": round(float(original.length), 3),
+            }
+        )
+        if any("outside" in fix for fix in fixes) or raw.length > 1.5 * original.length:
+            report.warnings.append(
+                f"room {room.id} {room.name!r}: outline repaired ({'; '.join(fixes)}), perimeter {raw.length:.1f} -> {original.length:.1f} m"
+            )
+    return original
+
+
+def _add_room_ceilings(
+    scene: Scene,
+    plan: BuildingPlan,
+    storey: Storey,
+    building: Building,
+    room: Any,
+    piece_key: str,
+    space_id: str,
+    shells: list[Polygon],
+    upm: float,
+    default_elevation: float,
+    cfg: dict[str, Any],
+) -> list[tuple[Polygon, float]]:
+    """Add the ceiling pieces of one room shell list; returns (outline, underside elevation) of every piece added."""
+    added: list[tuple[Polygon, float]] = []
+    # Measured per-room ceiling (flat, sloped plane, or two planes split at the ridge / valley), else the storey ceiling.
+    for ceiling_index, (
+        ceiling_piece,
+        ceiling_elevation,
+        plane_normal,
+        plane_offset,
+        ceiling_measured,
+    ) in enumerate(
+        piece_of
+        for shell in shells
+        for piece_of in room_ceiling_pieces(room, upm, default_elevation, shell)
+    ):
+        ceiling_key = (
+            piece_key if ceiling_index == 0 else f"{piece_key}/c{ceiling_index + 1}"
+        )
+        scene.add(
+            CeilingElement(
+                id=_uid(plan, "ceiling", ceiling_key),
+                name=(f"Ceiling {room.name}" if room.name else f"Ceiling {room.id}")
+                + ("" if ceiling_index == 0 else f" {ceiling_index + 1}"),
+                tag=ceiling_key,
+                storey_id=storey.id,
+                building_id=building.id,
+                space_ids=[space_id],
+                params=CeilingParams(
+                    outline=_ring(ceiling_piece),
+                    elevation=ceiling_elevation,
+                    plane_normal=plane_normal,
+                    plane_offset=plane_offset,
+                    thickness=float(cfg["ceiling"]["thickness_m"]),
+                    trim_to_walls=False,
+                ),
+                param_origin={
+                    "outline": ParamOrigin.FITTED,
+                    "elevation": ParamOrigin.MEASURED
+                    if ceiling_measured
+                    else ParamOrigin.ASSUMED,
+                    "thickness": ParamOrigin.ASSUMED,
+                },
+            )
+        )
+        added.append((ceiling_piece, float(ceiling_elevation)))
+    return added
+
+
+def _ceiling_underside_over(
+    pieces: list[tuple[Any, ...]], region: BaseGeometry
+) -> float:
+    """Lowest ceiling underside over ``region`` of a room's ceiling pieces (``room_ceiling_pieces``): flat pieces at their elevation,
+    a plane evaluated at the region's vertices (z = (offset - nx x - ny y) / nz)."""
+    points = (
+        [
+            coordinate
+            for part in _polygons(make_valid(region))
+            for coordinate in part.exterior.coords
+        ]
+        if not region.is_empty
+        else []
+    )
+    values: list[float] = []
+    for _outline, elevation, normal, offset, _measured in pieces:
+        if (
+            normal is None
+            or offset is None
+            or not points
+            or abs(float(normal[2])) < 1e-9
+        ):
+            values.append(float(elevation))
+            continue
+        nx, ny, nz = (float(value) for value in normal)
+        values.extend((float(offset) - nx * x - ny * y) / nz for x, y, *_ in points)
+    return min(values) if values else math.inf
+
+
+def _cover_walls_with_ceilings(
+    shells: list[Polygon],
+    footprint: BaseGeometry,
+    resolution: float = 0.02,
+) -> list[BaseGeometry]:
+    """Extend every room ceiling shell over the wall tops next to it, so the ceilings of a storey close over the walls.
+
+    ``shells`` are the room ceiling outlines (inner wall faces), ``footprint`` the closed storey footprint (rooms + wall bodies).
+    The rest of the footprint (wall tops, slivers between rooms and walls) goes to the nearest shell (a 2 cm raster decides; the
+    shells themselves stay exact), so neighbouring room ceilings meet at the middle of the wall between them and an exterior wall
+    is covered by the room inside it.  The result has one geometry per shell, without overlaps.
+    """
+    import cv2
+    from scipy import ndimage
+
+    if not shells or footprint.is_empty:
+        return list(shells)
+    rest = footprint.difference(unary_union(shells))
+    if rest.is_empty or rest.area < 1e-6:
+        return list(shells)
+    x0, y0, x1, y1 = footprint.bounds
+    width, height = (
+        int(math.ceil((x1 - x0) / resolution)) + 3,
+        int(math.ceil((y1 - y0) / resolution)) + 3,
+    )
+    if width * height > 40_000_000:
+        resolution = math.sqrt((x1 - x0) * (y1 - y0) / 40_000_000) + 1e-6
+        width, height = (
+            int(math.ceil((x1 - x0) / resolution)) + 3,
+            int(math.ceil((y1 - y0) / resolution)) + 3,
+        )
+    labels = np.zeros((height, width), dtype=np.int32)
+
+    def pixels(ring: Any) -> np.ndarray:
+        coords = np.asarray(ring.coords, dtype=float)
+        return (
+            np.stack(
+                (
+                    (coords[:, 0] - x0) / resolution + 1.0,
+                    (y1 - coords[:, 1]) / resolution + 1.0,
+                ),
+                axis=1,
+            )
+            .round()
+            .astype(np.int32)
+        )
+
+    for index, shell in enumerate(shells, start=1):
+        for part in _polygons(shell):
+            cv2.fillPoly(labels, [pixels(part.exterior)], int(index))
+            for hole in part.interiors:
+                cv2.fillPoly(labels, [pixels(hole)], 0)
+    if not labels.any():
+        return list(shells)
+    _, (rows, cols) = ndimage.distance_transform_edt(labels == 0, return_indices=True)
+    nearest = labels[rows, cols]
+    cells: list[BaseGeometry] = []
+    for index in range(1, len(shells) + 1):
+        mask = (nearest == index).astype(np.uint8)
+        contours, hierarchy = cv2.findContours(
+            mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
+        )
+        pieces = []
+        if hierarchy is not None:
+            for number, contour in enumerate(contours):
+                if hierarchy[0][number][3] != -1 or len(contour) < 3:
+                    continue
+                outer = [
+                    (
+                        x0 + (float(px) - 1.0 + 0.5) * resolution,
+                        y1 - (float(py) - 1.0 + 0.5) * resolution,
+                    )
+                    for px, py in contour[:, 0, :]
+                ]
+                holes = []
+                child = hierarchy[0][number][2]
+                while child != -1:
+                    if len(contours[child]) >= 3:
+                        holes.append(
+                            [
+                                (
+                                    x0 + (float(px) - 1.0 + 0.5) * resolution,
+                                    y1 - (float(py) - 1.0 + 0.5) * resolution,
+                                )
+                                for px, py in contours[child][:, 0, :]
+                            ]
+                        )
+                    child = hierarchy[0][child][0]
+                polygon = make_valid(Polygon(outer, holes))
+                if not polygon.is_empty:
+                    pieces.append(polygon.buffer(resolution * 0.75, join_style=2))
+        cells.append(unary_union(pieces) if pieces else Polygon())
+    result: list[BaseGeometry] = []
+    taken: BaseGeometry = Polygon()
+    for shell, cell in zip(shells, cells, strict=True):
+        grown = (
+            unary_union([shell, cell.intersection(rest)])
+            if not cell.is_empty
+            else shell
+        )
+        grown = make_valid(grown.difference(taken)) if not taken.is_empty else grown
+        result.append(grown)
+        taken = unary_union([taken, grown])
+    # slivers of the footprint the raster missed go to the ceiling they share the longest edge with
+    leftover = footprint.difference(taken)
+    for piece in _polygons(leftover):
+        if piece.area < 1e-6:
+            continue
+        shared = [
+            (float(piece.boundary.intersection(geometry.buffer(1e-6)).length), index)
+            for index, geometry in enumerate(result)
+            if not geometry.is_empty
+        ]
+        if not shared:
+            continue
+        length, index = max(shared)
+        if length <= 0.0:
+            continue
+        result[index] = unary_union([result[index], piece])
+    return [
+        make_valid(geometry.buffer(1e-5, join_style=2).buffer(-1e-5, join_style=2))
+        for geometry in result
+    ]
 
 
 def _add_furniture(
@@ -1380,10 +3257,18 @@ def _add_furniture(
         report.furniture_in += 1
         polygon = _furniture_polygon(item.footprint, upm, float(fcfg["simplify_m"]))
         if polygon is None or polygon.area < fcfg["min_area_m2"]:
-            report.warnings.append(f"furniture {item.id} {item.label!r}: unusable footprint, skipped")
+            report.warnings.append(
+                f"furniture {item.id} {item.label!r}: unusable footprint, skipped"
+            )
             continue
-        extra_info = instances.get(item.instance_id, {}) if item.instance_id is not None else {}
-        confidence = item.confidence if item.confidence is not None else extra_info.get("confidence")
+        extra_info = (
+            instances.get(item.instance_id, {}) if item.instance_id is not None else {}
+        )
+        confidence = (
+            item.confidence
+            if item.confidence is not None
+            else extra_info.get("confidence")
+        )
         klass, object_type = mapping.resolve(
             label=item.label,
             semantic_label=item.semantic_label,
@@ -1391,7 +3276,12 @@ def _add_furniture(
             layer=item.layer,
         )
         # heights relative to the storey (m)
-        if item.z_source in ("instance_bbox", "points") and item.z_min is not None and item.z_max is not None:
+        # measured heights: scan (instance bbox / points) or set on purpose by the assistant / the user (z_source "assistant" / "user")
+        if (
+            item.z_source in MEASURED_Z_SOURCES
+            and item.z_min is not None
+            and item.z_max is not None
+        ):
             z0 = float(item.z_min) / upm - elevation
             z1 = float(item.z_max) / upm - elevation
         elif item.default_z_m:
@@ -1403,8 +3293,16 @@ def _add_furniture(
         if item.mounting:  # decided by the evidence of the scan, not by the name
             hanging = item.mounting != "standing"
         else:
-            hanging = _is_wall_mounted_furniture(item) and _furniture_near_wall(polygon, plan, upm) and item.floor_contact is not True
-        elevated_component = (item.catalogue_kind or "").lower() in {"worktop", "kitchen_sink", "cooktop"}
+            hanging = (
+                _is_wall_mounted_furniture(item)
+                and _furniture_near_wall(polygon, plan, upm)
+                and item.floor_contact is not True
+            )
+        elevated_component = (item.catalogue_kind or "").lower() in {
+            "worktop",
+            "kitchen_sink",
+            "cooktop",
+        }
         # Scan bboxes often start at the visible tabletop, mattress or fridge
         # front.  Everything that can stand therefore starts on the floor; only
         # verified wall-mounted objects retain a measured suspended height.
@@ -1412,7 +3310,9 @@ def _add_furniture(
             z0 = 0.0
         z1 = min(z1, height)
         if z1 - z0 < 0.02:
-            report.warnings.append(f"furniture {item.id} {item.label!r}: height {z1 - z0:.3f} m, skipped")
+            report.warnings.append(
+                f"furniture {item.id} {item.label!r}: height {z1 - z0:.3f} m, skipped"
+            )
             continue
         centroid = polygon.centroid
         space_id = None
@@ -1426,7 +3326,17 @@ def _add_furniture(
                 space_id = nearest[0]
         label = (item.label or klass.key).strip()
         counters[label] = counters.get(label, 0) + 1
-        solid_parts = _furniture_parts(item, upm, elevation, polygon, z0, z1, hanging or elevated_component, float(fcfg["min_area_m2"]), float(fcfg["simplify_m"]))
+        solid_parts = _furniture_parts(
+            item,
+            upm,
+            elevation,
+            polygon,
+            z0,
+            z1,
+            hanging or elevated_component,
+            float(fcfg["min_area_m2"]),
+            float(fcfg["simplify_m"]),
+        )
         scene.add(
             FurnitureElement(
                 id=_uid(plan, "furniture", item.id),
@@ -1442,7 +3352,11 @@ def _add_furniture(
                     z_bottom=elevation + z0,
                     z_top=elevation + z1,
                     parts=solid_parts,
-                    mounting="resting" if item.mounting == "resting" else "hanging" if hanging else "grounded",
+                    mounting="resting"
+                    if item.mounting == "resting"
+                    else "hanging"
+                    if hanging
+                    else "grounded",
                     object_type=object_type,
                     colour=list(klass.colour),
                     label=item.label,
@@ -1458,25 +3372,45 @@ def _add_furniture(
                     shape_source=item.shape_source,
                     **_furniture_shape(item, upm, elevation + height),
                     # AI-assistant items without point-cloud evidence (samcloud.assistant): only then the key exists at all
-                    **({"evidence": "manual"} if (item.fit or {}).get("evidence") == "manual" else {}),
+                    **(
+                        {"evidence": "manual"}
+                        if (item.fit or {}).get("evidence") == "manual"
+                        else {}
+                    ),
                 ),
             )
         )
         report.furniture_out += 1
 
 
-_WALL_MOUNTED_FURNITURE = frozenset({
-    "upper_cabinet", "wall cabinet", "washbasin", "lavabo", "wall shelf", "shelf", "hood", "wall tv", "tv", "television", "mirror cabinet",
-})
+_WALL_MOUNTED_FURNITURE = frozenset(
+    {
+        "upper_cabinet",
+        "wall cabinet",
+        "washbasin",
+        "lavabo",
+        "wall shelf",
+        "shelf",
+        "hood",
+        "wall tv",
+        "tv",
+        "television",
+        "mirror cabinet",
+    }
+)
 
 
 def _is_wall_mounted_furniture(item: PlanFurniture) -> bool:
     """Whether the semantic kind is allowed to retain a suspended z origin."""
     names = (item.catalogue_kind or "", item.semantic_label or "", item.label or "")
-    return item.layer == "A-OBEN" or any(str(name).strip().lower() in _WALL_MOUNTED_FURNITURE for name in names)
+    return item.layer == "A-OBEN" or any(
+        str(name).strip().lower() in _WALL_MOUNTED_FURNITURE for name in names
+    )
 
 
-def _furniture_near_wall(polygon: Polygon, plan: BuildingPlan, upm: float, maximum_m: float = 0.30) -> bool:
+def _furniture_near_wall(
+    polygon: Polygon, plan: BuildingPlan, upm: float, maximum_m: float = 0.30
+) -> bool:
     """Require a wall face within a small metric distance for hanging furniture."""
     if not plan.walls:
         return False
@@ -1496,10 +3430,20 @@ def _furniture_shape(item: PlanFurniture, upm: float, z_limit: float) -> dict[st
 
     Solids: {"type", "role", "part_source", "outline" (ring), "z_bottom", "z_top", "center"/"radius" for cylinders}; z absolute, capped at
     the storey top ``z_limit``.  Mesh: {"vertices", "faces"} (absolute metres)."""
-    if item.shape_source == "mesh" and item.mesh and item.mesh.get("vertices") and item.mesh.get("faces"):
+    if (
+        item.shape_source == "mesh"
+        and item.mesh
+        and item.mesh.get("vertices")
+        and item.mesh.get("faces")
+    ):
         vertices = np.asarray(item.mesh["vertices"], dtype=float) / upm
         vertices[:, 2] = np.minimum(vertices[:, 2], z_limit)
-        return {"mesh": {"vertices": vertices.tolist(), "faces": [[int(v) for v in face] for face in item.mesh["faces"]]}}
+        return {
+            "mesh": {
+                "vertices": vertices.tolist(),
+                "faces": [[int(v) for v in face] for face in item.mesh["faces"]],
+            }
+        }
     if item.shape_source != "parametric" or not item.solids:
         return {}
     solids: list[dict[str, Any]] = []
@@ -1511,19 +3455,37 @@ def _furniture_shape(item: PlanFurniture, upm: float, z_limit: float) -> dict[st
         if top - bottom < 0.005:
             continue
         solid = {
-            "type": str(raw.get("type") or "extrusion"), "role": str(raw.get("role") or ""), "part_source": str(raw.get("part_source") or "measured"),
-            "outline": [[float(x) / upm, float(y) / upm] for x, y in ring], "z_bottom": bottom, "z_top": top,
+            "type": str(raw.get("type") or "extrusion"),
+            "role": str(raw.get("role") or ""),
+            "part_source": str(raw.get("part_source") or "measured"),
+            "outline": [[float(x) / upm, float(y) / upm] for x, y in ring],
+            "z_bottom": bottom,
+            "z_top": top,
         }
-        if solid["type"] == "cylinder" and raw.get("center") is not None and raw.get("radius"):
-            solid["center"] = [float(raw["center"][0]) / upm, float(raw["center"][1]) / upm]
+        if (
+            solid["type"] == "cylinder"
+            and raw.get("center") is not None
+            and raw.get("radius")
+        ):
+            solid["center"] = [
+                float(raw["center"][0]) / upm,
+                float(raw["center"][1]) / upm,
+            ]
             solid["radius"] = float(raw["radius"]) / upm
         solids.append(solid)
     return {"solids": solids} if solids else {}
 
 
 def _furniture_parts(
-    item: PlanFurniture, upm: float, elevation: float, fallback: Polygon, z0: float, z1: float, hanging: bool,
-    min_area: float, simplify: float,
+    item: PlanFurniture,
+    upm: float,
+    elevation: float,
+    fallback: Polygon,
+    z0: float,
+    z1: float,
+    hanging: bool,
+    min_area: float,
+    simplify: float,
 ) -> list[dict[str, Any]]:
     """Convert optional local-plan stepped parts to scene metres, with safe fallback."""
     output: list[dict[str, Any]] = []
@@ -1533,29 +3495,60 @@ def _furniture_parts(
         polygon = _furniture_polygon(raw.get("footprint") or [], upm, simplify)
         if polygon is None or polygon.area < min_area:
             continue
-        low = float(raw.get("z_min", item.z_min if item.z_min is not None else elevation * upm)) / upm - elevation
-        high = float(raw.get("z_max", item.z_max if item.z_max is not None else z1 * upm)) / upm - elevation
+        low = (
+            float(
+                raw.get(
+                    "z_min", item.z_min if item.z_min is not None else elevation * upm
+                )
+            )
+            / upm
+            - elevation
+        )
+        high = (
+            float(raw.get("z_max", item.z_max if item.z_max is not None else z1 * upm))
+            / upm
+            - elevation
+        )
         if not hanging:
             low = 0.0
         high = min(high, z1)
         if high - low < 0.02:
             continue
-        output.append({"footprint": [[float(x), float(y)] for x, y in _ring(polygon)], "z_bottom": elevation + low, "z_top": elevation + high})
+        output.append(
+            {
+                "footprint": [[float(x), float(y)] for x, y in _ring(polygon)],
+                "z_bottom": elevation + low,
+                "z_top": elevation + high,
+            }
+        )
     if output:
         return output
-    return [{"footprint": [[float(x), float(y)] for x, y in _ring(fallback)], "z_bottom": elevation + z0, "z_top": elevation + z1}]
+    return [
+        {
+            "footprint": [[float(x), float(y)] for x, y in _ring(fallback)],
+            "z_bottom": elevation + z0,
+            "z_top": elevation + z1,
+        }
+    ]
 
 
-def _mullion_positions(opening: PlanOpening, wall: "_Wall", width: float) -> list[float]:
+def _mullion_positions(
+    opening: PlanOpening, wall: "_Wall", width: float
+) -> list[float]:
     """Mullion centres in metres from the left edge along the host wall direction (the opening frame's x axis).
 
     ``PlanOpening.mullion_u`` is measured along the opening axis (``axis_angle``); when the wall runs the other
     way the positions are mirrored.
     """
-    positions = [float(value) for value in opening.mullion_u if 0.0 < float(value) < width]
+    positions = [
+        float(value) for value in opening.mullion_u if 0.0 < float(value) < width
+    ]
     if not positions:
         # Older plan models only know the count: spread the bars evenly.
-        return [width * (index + 1) / (opening.mullion_count + 1) for index in range(max(int(opening.mullion_count), 0))]
+        return [
+            width * (index + 1) / (opening.mullion_count + 1)
+            for index in range(max(int(opening.mullion_count), 0))
+        ]
     axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
     if float(np.dot(wall.direction, axis)) < 0.0:
         positions = [width - value for value in positions]
@@ -1574,7 +3567,9 @@ def _opening_origins(opening: PlanOpening) -> dict[str, ParamOrigin]:
     }
 
 
-def _furniture_polygon(points: list[list[float]], upm: float, simplify: float) -> Polygon | None:
+def _furniture_polygon(
+    points: list[list[float]], upm: float, simplify: float
+) -> Polygon | None:
     if not points or len(points) < 3:
         return None
     polygon = Polygon(np.asarray(points, dtype=float) / upm)
@@ -1585,7 +3580,12 @@ def _furniture_polygon(points: list[list[float]], upm: float, simplify: float) -
         return None
     if simplify > 0:
         simple = polygon.simplify(simplify, preserve_topology=True)
-        if isinstance(simple, Polygon) and not simple.is_empty and simple.is_valid and len(simple.exterior.coords) > 3:
+        if (
+            isinstance(simple, Polygon)
+            and not simple.is_empty
+            and simple.is_valid
+            and len(simple.exterior.coords) > 3
+        ):
             polygon = simple
     if not polygon.is_valid or polygon.is_empty or len(polygon.exterior.coords) < 4:
         rect = polygon.minimum_rotated_rectangle

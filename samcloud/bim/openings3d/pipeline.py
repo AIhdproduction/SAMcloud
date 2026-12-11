@@ -32,7 +32,13 @@ from samcloud.dxf.cancel import Cancelled
 
 from .config import Settings, config_hash, load_openings_config
 from .classify import classify_openings
-from .detect import Detection, detect_openings
+from .detect import (
+    Detection,
+    apply_line_edges,
+    detect_openings,
+    line_edges_from_arrays,
+    load_photo_evidence,
+)
 from .evidence import LineEvidence, build_line_evidence
 from .images import camera_key, select_images, usable_cameras
 from .model import OpeningsResult, load_openings_3d, openings_3d_path, openings_3d_sha256, save_openings_3d
@@ -40,7 +46,7 @@ from .points import collect_point_evidence
 from .pointsonly import detect_point_openings, points_only_detection
 from .scoring import Scorer, Sam3Scorer, score_images, scores_directory
 from .voting import LineVotes, merge_faces, vote_faces
-from .walls import WallLine, plan_frame, wall_faces, wall_lines, walls_fingerprint, walls_match
+from .walls import WallLine, opening_placement, plan_frame, wall_faces, wall_lines, walls_fingerprint, walls_match
 
 _LOGGER = logging.getLogger(__name__)
 ProgressFn = Callable[[float, str], None]
@@ -73,6 +79,52 @@ def _stamp(path: Path | None) -> list[Any] | None:
         return [path.name, int(stat.st_size), int(stat.st_mtime_ns)]
     except OSError:
         return None
+
+
+def line_edges_enabled(config: Settings) -> bool:
+    """True when the ``line_edges`` refinement switch is on (a config without the section is off)."""
+    section = getattr(config, "line_edges", None)
+    return bool(section is not None and getattr(section, "enabled", False))
+
+
+def evidence_enabled(config: Settings) -> bool:
+    """True when the ``window_mirror_evidence`` switch is on (a config without the section is off)."""
+    section = getattr(config, "window_mirror_evidence", None)
+    return bool(section is not None and getattr(section, "enabled", False))
+
+
+def _photo_evidence_paths(project_root: Path | str) -> list[Path]:
+    root = Path(project_root)
+    return [
+        root / "reports" / "window_evidence.json",
+        root / "reports" / "window_filter.json",
+        root / "reports" / "mirror_evidence.json",
+        root / "products" / "dense" / "surface_fusion.json",
+        root / "processing_cache" / "dense" / "surface_fusion.json",
+    ]
+
+
+def _load_line_edges(
+    root: Path, lines: list[WallLine], plan: BuildingPlan, config: Settings
+) -> dict[str, list[Any]] | None:
+    """The class-aware jamb / head edges of ``lines3d.npz``, or None when there are none / no kinds."""
+    from samcloud.lines3d.io import load_lines3d
+
+    arrays = load_lines3d(root)
+    if not arrays:
+        return None
+    kinds = np.asarray(arrays.get("kind", []))
+    if kinds.size == 0 or not np.any(kinds >= 0):
+        return None
+    edges = line_edges_from_arrays(arrays, lines, plan, config)
+    return edges or None
+
+
+def _load_photo_evidence(root: Path, config: Settings) -> dict[str, Any] | None:
+    product = load_photo_evidence(root, config)
+    if product and (product.get("windows") or product.get("mirrors")):
+        return product
+    return None
 
 
 def resolve_sparse_model(project_root: Path, level_key: str) -> Path | None:
@@ -124,19 +176,25 @@ def cuda_available() -> bool:
 def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path, level_key: str, config: Settings, point_source: Path | None) -> dict[str, Any]:
     """Fingerprint of every input that can change the refinement. Walls only, never the openings."""
     sparse = resolve_sparse_model(project_root, level_key)
-    return {
+    inputs = {
         "walls": walls_fingerprint(lines),
         "config_hash": config_hash(config),
         "sparse_model": _stamp(sparse / "images.bin") if sparse is not None else None,
         "point_source": _stamp(point_source),
         "photo_path": bool(cuda_available() and photographs_available(project_root) and sparse is not None),
     }
+    # Only when the refinement switch is on, so openings_3d.json stays byte-identical when off.
+    if line_edges_enabled(config):
+        inputs["line_edges"] = _stamp(Path(project_root) / "lines3d" / "lines3d.npz")
+    if evidence_enabled(config):
+        inputs["photo_evidence"] = [_stamp(path) for path in _photo_evidence_paths(project_root)]
+    return inputs
 
 
 def inputs_match(stored: dict[str, Any], current: dict[str, Any], tolerance_units: float) -> bool:
     if not stored:
         return False
-    for key in ("config_hash", "sparse_model", "point_source", "photo_path"):
+    for key in ("config_hash", "sparse_model", "point_source", "photo_path", "line_edges", "photo_evidence"):
         if stored.get(key) != current.get(key):
             return False
     return walls_match(list(stored.get("walls", [])), list(current["walls"]), tolerance_units)
@@ -210,6 +268,105 @@ def _classify_doors(detection: Detection, lines: list[WallLine], evidence_points
     return summary
 
 
+def _load_refinement_inputs(
+    root: Path, lines: list[WallLine], plan: BuildingPlan, config: Settings
+) -> tuple[dict[str, list[Any]] | None, dict[str, Any] | None]:
+    """Optional WP5 inputs; a failure here only logs and falls back to the plain detection."""
+    line_edges = None
+    photo_evidence = None
+    if line_edges_enabled(config) or evidence_enabled(config):
+        try:
+            if line_edges_enabled(config):
+                line_edges = _load_line_edges(root, lines, plan, config)
+            if evidence_enabled(config):
+                photo_evidence = _load_photo_evidence(root, config)
+        except Cancelled:
+            raise
+        except Exception as error:  # noqa: BLE001 - optional refinement evidence
+            _LOGGER.warning(
+                "openings3d: refinement evidence unavailable, falling back: %s", error
+            )
+            line_edges, photo_evidence = None, None
+    return line_edges, photo_evidence
+
+
+def _detect_full(
+    evidence: dict[str, LineEvidence],
+    plan: BuildingPlan,
+    config: Settings,
+    root: Path,
+    lines: list[WallLine],
+) -> Detection:
+    line_edges, photo_evidence = _load_refinement_inputs(root, lines, plan, config)
+    return detect_openings(
+        evidence,
+        _seeds(plan),
+        plan,
+        config,
+        line_edges=line_edges,
+        photo_evidence=photo_evidence,
+    )
+
+
+def _refine_points_only(
+    detection: Detection,
+    evidence: dict[str, LineEvidence],
+    line_edges: dict[str, list[Any]] | None,
+    photo_evidence: dict[str, Any] | None,
+    plan: BuildingPlan,
+    config: Settings,
+) -> None:
+    """Apply the optional line edges / plane evidence to points-only records (no photograph items)."""
+    from .detect import apply_photo_evidence
+
+    by_line: dict[str, list[Any]] = {}
+    for record in detection.openings:
+        if record.line is not None:
+            by_line.setdefault(record.line, []).append(record)
+    for line_id, records in by_line.items():
+        ev = evidence.get(line_id)
+        if ev is None:
+            continue
+        items = []
+        for record in records:
+            item = {
+                "type": "window" if record.kind == "window" else "door",
+                "u0": record.u0,
+                "u1": record.u1,
+                "v0": record.sill_m,
+                "v1": record.head_m,
+            }
+            if record.kind != "window":
+                item["head_pts"] = record.head_m
+            items.append(item)
+        if line_edges and line_id in line_edges:
+            apply_line_edges(items, line_edges[line_id], config)
+        if photo_evidence:
+            ev.items = items
+            apply_photo_evidence({line_id: ev}, photo_evidence, plan, config, [])
+            items = ev.items
+            ev.items = []
+        for record, item in zip(records, items):
+            width = float(item["u1"]) - float(item["u0"])
+            if width <= 0:
+                continue
+            centre, host, angle, thickness = opening_placement(
+                ev.line, (item["u0"] + item["u1"]) / 2.0, plan
+            )
+            record.u0 = round(float(item["u0"]), 3)
+            record.u1 = round(float(item["u1"]), 3)
+            record.width_m = round(width, 3)
+            record.center = centre
+            record.host_wall_id = host
+            record.axis_angle = round(angle, 4)
+            record.wall_thickness_m = round(thickness, 3)
+            if record.kind == "window":
+                record.sill_m = round(float(item["v0"]), 3)
+                record.head_m = round(float(item["v1"]), 3)
+            elif item.get("head_pts") is not None:
+                record.head_m = round(float(item["head_pts"]), 3)
+
+
 def _compute_full(
     root: Path, level_key: str, plan: BuildingPlan, lines: list[WallLine], config: Settings, point_source: Path, scorer: Scorer | None, device: str,
     progress: ProgressFn, cancel: Callable[[], bool] | None,
@@ -246,7 +403,7 @@ def _compute_full(
         by_line.setdefault(line_id, []).append(face_votes)
     line_by_id = {line.id: line for line in lines}
     evidence = {line_id: build_line_evidence(line_by_id[line_id], evidence_points.grids[line_id], merge_faces(parts), config) for line_id, parts in by_line.items()}
-    detection = detect_openings(evidence, _seeds(plan), plan, config)
+    detection = _detect_full(evidence, plan, config, root, lines)
     unconfirmed = _unconfirmed(plan, evidence, detection, config)
     door_summary = _classify_doors(detection, lines, evidence_points, plan, config)
     # Only deterministic numbers go into openings_3d.json (its hash tells whether the openings changed); timings are logged.
@@ -262,6 +419,25 @@ def _compute_points(root: Path, plan: BuildingPlan, lines: list[WallLine], confi
     progress(0.85, "Detecting openings from points")
     evidence = {line.id: build_line_evidence(line, evidence_points.grids[line.id], None, config) for line in lines}
     detection = points_only_detection(evidence, _seeds(plan), plan, config)
+    line_edges = None
+    photo_evidence = None
+    if line_edges_enabled(config) or evidence_enabled(config):
+        try:
+            if line_edges_enabled(config):
+                line_edges = _load_line_edges(root, lines, plan, config)
+            if evidence_enabled(config):
+                photo_evidence = _load_photo_evidence(root, config)
+        except Cancelled:
+            raise
+        except Exception as error:  # noqa: BLE001 - optional refinement evidence
+            _LOGGER.warning(
+                "openings3d: refinement evidence unavailable, falling back: %s", error
+            )
+            line_edges, photo_evidence = None, None
+    if line_edges or photo_evidence:
+        _refine_points_only(
+            detection, evidence, line_edges, photo_evidence, plan, config
+        )
     door_summary = _classify_doors(detection, lines, evidence_points, plan, config)
     _LOGGER.info("openings3d: points-only detection took %.1f s", time.time() - started)
     return detection, {"points": evidence_points.point_count, "doors": door_summary}, []

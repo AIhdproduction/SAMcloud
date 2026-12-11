@@ -1,14 +1,26 @@
 {
   "settings": {
     "title": "KI-Assistent",
-    "intro": "Optional: Ein KI-Modell hilft beim Bearbeiten der DXF/IFC-Pläne eines Projekts. Standardmässig aus.",
+    "intro": "Ein KI-Modell prüft und verbessert die DXF/IFC-Pläne eines Projekts und hilft im Chat beim Bearbeiten. Standardmässig an, mit Ollama (lokal, kostenlos).",
     "enabled": "KI-Assistent aktivieren",
     "provider_label": "Anbieter",
     "provider": {
       "ollama": "Ollama (lokal)",
+      "claude_code": "Claude (Abo)",
       "anthropic": "Claude (Anthropic)",
       "openai": "OpenAI",
-      "openrouter": "OpenRouter"
+      "openrouter": "OpenRouter",
+      "other": "Andere"
+    },
+    "effort": "Aufwand",
+    "effort_values": {
+      "low": "Niedrig",
+      "medium": "Mittel",
+      "high": "Hoch",
+      "xhigh": "Sehr hoch",
+      "max": "Maximal",
+      "on": "An",
+      "off": "Aus"
     },
     "ollama_url": "Server-Adresse",
     "ollama_hint": "Mit lokalen Modellen verlassen keine Daten diesen Computer oder Ihr eigenes Netzwerk.",
@@ -20,7 +32,7 @@
     "key_deleted": "Der gespeicherte Schlüssel wurde gelöscht.",
     "cost_request": "Kostenlimit pro Anfrage (USD)",
     "cost_day": "Kostenlimit pro Projekt und Tag (USD)",
-    "cost_hint": "0 = kein Limit. Ohne bekannten Preis werden Anfragen blockiert, solange ein Limit gesetzt ist.",
+    "cost_hint": "0 = kein Limit. Ein Modell ohne bekannten Preis wird nie blockiert; seine Kosten werden als unbekannt protokolliert.",
     "model_select": "Modell",
     "model_text": "Modell (Freitext, hat Vorrang, wenn ausgefüllt)",
     "load_models": "Modelle laden",
@@ -43,7 +55,7 @@
     "num_ctx_auto": "Automatisch (Modell-Maximum, begrenzt)",
     "num_ctx_value": "{tokens} Tokens",
     "num_ctx_hint": "Ein grösseres Kontextfenster lässt mehr Chatverlauf und Elemente pro Frage zu, braucht aber mehr Grafikspeicher. Empfohlen: Automatisch.",
-    "text_only": "Nur Text (keine Bilder)",
+    "text_only": "Nur Text (keine Bilder, auch nicht in der KI-Prüfung; Standard: aus = Fotos, immer unscharf gemacht)",
     "text_only_forced": "Dieses Modell kann keine Bilder lesen; «Nur Text» bleibt eingeschaltet.",
     "test_button": "Verbindung testen",
     "testing": "Verbindung wird getestet ...",
@@ -73,6 +85,10 @@
       "cancel": "Abbrechen"
     },
     "error": {
+      "other_url": "Gib eine HTTP- oder HTTPS-Basisadresse ohne Zugangsdaten, Abfrage oder Fragment ein.",
+      "other_key": "Für einen entfernten Endpunkt ist ein API-Schlüssel erforderlich.",
+      "other_kind": "Wähle eine OpenAI- oder Anthropic-kompatible API.",
+      "other_context": "Gib ein Kontextfenster von null oder mehr Tokens ein.",
       "auth": "Der Schlüssel wurde abgelehnt ({detail}).",
       "no_key": "Für diesen Anbieter ist kein API-Schlüssel gespeichert.",
       "unreachable": "Server {url} ist nicht erreichbar ({detail}).",
@@ -117,7 +133,10 @@
     "blocks_opening": "Die neue Wand {id} würde die Öffnung {opening} versperren.",
     "split_failed": "Die Linie teilt Raum {id} nicht in zwei Teile.",
     "not_adjacent": "Die Räume {id} und {other} berühren sich nicht (zuerst die Wand dazwischen löschen).",
-    "no_match": "Kein Element vom Typ {kind} passt zum Filter."
+    "no_match": "Kein Element vom Typ {kind} passt zum Filter.",
+    "photo_evidence_missing": "Keine Foto-Messung {id}: zuerst mit photo_evidence messen.",
+    "photo_not_thin": "Die Punktwolke ist bei {kind} dicht und zeigt nichts; Fotos ersetzen dichte Punkte nicht ({reason}).",
+    "photo_window_guard": "Das Verschieben von {id} würde die Fensterabdeckung senken ({before} -> {after})."
   },
   "history": {
     "outdated": "Der Plan hat sich seit dem Vorschlag geändert. Bitte erneut fragen.",
@@ -172,6 +191,9 @@
   "panel": {
     "title": "KI-Assistent",
     "model_line": "{provider} · {model}",
+    "model_line_effort": "Aufwand: {effort}",
+    "choose_model": "KI-Modell",
+    "model_picker_failed": "Der Dialog für das KI-Modell konnte nicht geöffnet werden.",
     "selection": "Auswahl",
     "selection_empty": "Nichts ausgewählt. Element im 2D-Plan oder im 3D-Modell anklicken; Strg+Klick fügt weitere hinzu.",
     "clear_selection": "Auswahl leeren",
@@ -380,8 +402,79 @@
     },
     "duplicate": "Hier steht schon ein Element ({id}).",
     "no_match": "Kein passendes Element gefunden.",
+    "use_close_roof": "{id}: Dächer, Dachteile und Brüstungen werden mit close_roof / set_parapet modelliert, nie als Proxy-Körper.",
+    "no_roof_hole": "{id} hat kein Dachloch, das geschlossen werden könnte.",
+    "rebuild_worse": "Das neu aufgebaute {id} misst schlechter als das bestehende Gebäude; es wurde verworfen.",
+    "rebuild_no_draft": "{id} hat keinen Neubau-Entwurf (zuerst Schritt \"start\").",
     "no_terrain": "An dieser Stelle gibt es kein Gelände.",
     "no_road_side": "Für den Randstein {id} ist die Strassenseite unbekannt; eine Rinne ist nicht möglich.",
     "export_running": "DXF und IFC werden aktualisiert (schnelle Umgebungsberechnung) …"
+  },
+  "review": {
+    "reason_required": "Die KI-Prüfung hat eine Änderung ohne Begründung versucht ({tool}); sie wurde abgelehnt."
+  },
+  "apply_mode": {
+    "auto_note": "Auto: nur übernommen, wenn messbar besser (Realismus, Hygiene); Umbenennen, Typ ändern und Löschen ohne Verschlechterung ebenfalls."
+  },
+  "model_picker": {
+    "title": "KI-Modell / AI model",
+    "intro": "Anbieter und Modell für dieses Projekt wählen. Schlüssel und Tokens werden global gespeichert, nie im Projekt.",
+    "provider": "Anbieter",
+    "model": "Modell",
+    "model_text": "Modell (Freitext)",
+    "load_models": "Modelle laden",
+    "effort": "Aufwand",
+    "chat_photos": "Fotos im Chat erlauben",
+    "chat_photos_off": "Dieses Modell kann keine Bilder lesen.",
+    "apply_mode": "Änderungen übernehmen",
+    "apply_yes": "Ja",
+    "apply_no": "Nein",
+    "apply_auto": "Auto",
+    "apply_auto_note": "Auto: nur übernommen, wenn messbar besser (Realismus, Hygiene); Umbenennen, Typ ändern und Löschen ohne Verschlechterung ebenfalls.",
+    "api_key": "API-Schlüssel",
+    "api_key_hint": "Wird global gespeichert, nie im Projekt.",
+    "oauth_token": "Claude Abo-Token (aus `claude setup-token`)",
+    "oauth_save": "Token speichern",
+    "oauth_clear": "Token entfernen",
+    "save": "Speichern",
+    "cancel": "Abbrechen",
+    "saved": "Für dieses Projekt gespeichert.",
+    "no_models": "Keine Modelle gefunden.",
+    "model_unknown": "Kein Modell bekannt – bitte „Modelle laden“ oder eine Modell-ID eintragen.",
+    "failed": "Modelle konnten nicht geladen werden: {detail}",
+    "provider_not_configured": "Der Anbieter {provider} ist nicht eingerichtet.",
+    "provider_setup": "Einrichten"
+  },
+  "auto": {
+    "title": "Auto",
+    "applied_better": "Auto: übernommen – messbar besser ({numbers}).",
+    "applied_cosmetic": "Auto: übernommen – Wunsch ({wish}) ohne Verschlechterung ({numbers}).",
+    "kept_regression": "Auto: als Vorschlag behalten – würde {names} verschlechtern ({numbers}).",
+    "kept_not_better": "Auto: als Vorschlag behalten – nicht messbar besser ({numbers}).",
+    "kept_unmeasured": "Auto: als Vorschlag behalten – die Qualität liess sich nicht messen.",
+    "kept_failed": "Auto: besser, aber nicht übernommen – {reason} ({numbers}).",
+    "metric_line": "{name} {before} → {after}",
+    "no_numbers": "keine Zahlen",
+    "metric": {
+      "realism_photo": "Foto-Realismus",
+      "realism": "Punktwolken-Realismus",
+      "hygiene": "Hygiene"
+    },
+    "wish": {
+      "rename": "Umbenennen",
+      "delete": "Löschen",
+      "type": "Typ ändern",
+      "text": "Text",
+      "cosmetic": "Umbenennen / Typ / Löschen"
+    }
+  },
+  "feedback": {
+    "question": "Ist es jetzt besser?",
+    "better": "Besser",
+    "not_better": "Nicht besser",
+    "saved_better": "Danke – Änderung {id} als besser markiert; die KI lernt daraus.",
+    "saved_not_better": "Änderung {id} rückgängig gemacht und als nicht besser markiert; die KI lernt daraus.",
+    "badge_better": "besser",
+    "badge_not_better": "nicht besser"
   }
 }

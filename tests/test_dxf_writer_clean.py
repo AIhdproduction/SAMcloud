@@ -175,10 +175,14 @@ def test_symbol_blocks_defined_and_door_insert_readback(work_dir: Path) -> None:
     )
     dxf_path = export_plan(result, work_dir, "local")
     doc = ezdxf.readfile(dxf_path)
-    assert "DOOR" in doc.blocks
+    from samcloud.ortho.vector.symbols import door_block_name, door_leaf_ratio
+
+    # a DOOR insert gets the DOOR variant of its leaf thickness (DOOR_T<permille of the width>)
+    assert door_block_name(door_leaf_ratio(0.85)) in doc.blocks
     assert "WINDOW" in doc.blocks
     assert "TREE" in doc.blocks
-    insert = next(e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name == "DOOR")
+    insert = next(e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name.startswith("DOOR"))
+    assert insert.dxf.name == door_block_name(door_leaf_ratio(0.85))
     assert insert.dxf.xscale == pytest.approx(0.85)
     assert insert.dxf.yscale == pytest.approx(0.85)
     assert insert.dxf.rotation == pytest.approx(90.0)

@@ -117,7 +117,7 @@ def render_pointcloud_viewer(
           </div>
           {class_panel}
           {camera_card}
-          <div class="sam-cloud-status">{_text("preview.status.loading")}</div>
+          <div class="sam-cloud-status" role="status"><progress aria-label="{_text("preview.status.loading")}"></progress> {_text("preview.status.loading")}</div>
         </div>
         """,
         sanitize=False,
@@ -285,7 +285,8 @@ def _script(
       const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
       const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
       const ct = Math.cos(state.terrainTilt), st = Math.sin(state.terrainTilt);
-      for (let i = 0; i < state.count; i++) {{
+      const visibleCount = state.mode ? state.count : 0;
+      for (let i = 0; i < visibleCount; i++) {{
         if (state.classVisible[state.classes[i]] === false) continue;
         const p = i * 3;
         const x = state.points[p] - state.center[0], y = state.points[p + 1] - state.center[1], z = state.points[p + 2] - state.center[2];
@@ -400,8 +401,9 @@ def _script(
         state.baseCenter = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
         state.center = [...state.baseCenter];
         state.span3D = Math.max(Math.hypot(spanX, spanY, spanZ), .001);
+        resize();
         status.textContent = text('ready', 'Preview: {{count}} points. Left drag rotates around the nearest point, right drag moves, wheel zooms.', {{ count: count.toLocaleString() }});
-        await loadMarkers(); await loadCameras(); resize();
+        await loadMarkers(); await loadCameras();
       }} catch (error) {{ status.textContent = text('unavailable', 'Point cloud unavailable: {{error}}', {{ error: error.message }}); }}
     }};
     const loadMarkers = async () => {{
@@ -450,7 +452,7 @@ def _script(
       if (chosen && chosen.kind === 'apriltag' && chosen.tag_id !== undefined) window.location.href = '/control-points?tag=' + encodeURIComponent(chosen.tag_id);
     }});
     const setRotationPivot = (clientX, clientY) => {{
-      if (!state.points) return;
+      if (!state.points || !state.mode) return;
       const rect = canvas.getBoundingClientRect(), width = rect.width, height = rect.height;
       const targetX = clientX - rect.left, targetY = clientY - rect.top;
       const fitSpan = state.span3D, scale = Math.min(width, height) * .82 * state.zoom / fitSpan;
@@ -508,7 +510,11 @@ def _script(
       root.querySelectorAll('[data-view]').forEach(item => item.classList.toggle('is-selected', item === button));
       fitAll();
     }});
-    root.querySelectorAll('[data-mode]').forEach(button => button.onclick = () => {{ state.mode = button.dataset.mode; root.querySelectorAll('[data-mode]').forEach(item => item.classList.toggle('is-selected', item === button)); draw(); }});
+    root.querySelectorAll('[data-mode]').forEach(button => button.onclick = () => {{
+      state.mode = button.dataset.mode === state.mode ? null : button.dataset.mode;
+      root.querySelectorAll('[data-mode]').forEach(item => item.classList.toggle('is-selected', item.dataset.mode === state.mode));
+      draw();
+    }});
     root.querySelector('[data-action="size"]').oninput = event => {{ state.pointSize = Number(event.target.value); draw(); }};
     [['camera-size', 'cameraSize'], ['camera-path-width', 'cameraPathWidth'], ['camera-photo-size', 'cameraPhotoSize']].forEach(([action, key]) => {{ const control = root.querySelector(`[data-action="${{action}}"]`); if (control) control.oninput = event => {{ state[key] = Number(event.target.value); saveCameraSettings(); draw(); }}; }});
     syncCameraControls();

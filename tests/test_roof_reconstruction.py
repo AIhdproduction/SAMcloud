@@ -201,6 +201,10 @@ def test_chimney_and_dormer_are_generalised_into_two_planes_and_reported():
     assert len(model.heights["roof_planes"]) == 2
     assert len(model.faces) < 40
     superstructures = model.heights["superstructures"]
+    # the chimney is its own element (samcloud.buildings.chimneys); shortcut: this flat-topped 2 x 1.5 m box
+    # "dormer" can also pass as a chimney (known limit of the chimney rules, a real dormer has its own roof)
+    chimneys = model.heights["chimneys"]
+    assert any(abs(c["center"][0] - 3.0) < 0.2 and abs(c["center"][1] - 4.0) < 0.2 for c in chimneys)
     assert superstructures["count"] >= 2
     assert 3.5 < superstructures["area_m2"] < 6.0
     assert model.heights["rmse_lod2"] <= 0.05

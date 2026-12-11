@@ -1,0 +1,273 @@
+# Snap CAD edges (DXF + IFC) to measured 3D line segments (samcloud.cad_snap).
+#
+# Input: <project>/lines3d/lines3d.npz (samcloud.lines3d) + lines3d.json ("frame_kind", optional "class_id_space").
+# The snap runs once on the shared geometric model (indoor: before the clean plan result and plan_model.json are
+# written; outdoor: before the scene's DXF and IFC are built), so DXF and IFC stay consistent.  Edges without a
+# trustworthy line stay exactly as they are; without a lines file (older projects) nothing is snapped.
+# Enabled by default since 2026-11-28 (indoor wall + opening_jamb only, see types); with enabled false nothing changes,
+# not even fingerprints.
+enabled: true
+
+# Override the lines file (absolute, or relative to the project folder); empty = <project>/lines3d/lines3d.npz.
+lines_path: ""
+
+# Line quality gates (applied before any matching).
+quality:
+  min_views: 3
+  max_reproj_px: 1.5
+  # 20 cm: with the round-2 lines this gave the best held-out wall result (5 cm: fewer lines, more worse edges)
+  max_cloud_dist_m: 0.20
+  # Lines whose cloud distance is unknown (nan) pass the cloud gate.
+  allow_unknown_cloud_dist: true
+  min_length_m: 0.10
+
+# Displacement field (how shifted edges move every vertex that lies on them).
+field:
+  band_margin_m: 0.03
+  direction_cluster_deg: 10.0
+  min_pair_angle_deg: 25.0
+  max_corner_factor: 2.5
+
+# Per element type.  Lengths in metres.  tolerance_m = max line-to-edge offset accepted as a candidate; a robust shift
+# above max_shift_m is rejected (not clamped).  Evidence: >= min_lines agreeing lines, or one line seen in
+# >= single_line_min_views photos; coverage >= min_overlap_fraction of the edge or >= min_overlap_m.  keep_share: lines
+# confirming the CAD position with this weight share keep the element.  classes: pairs [set_a, set_b] of LAS codes
+# (lines3d class ids are mapped with the project's class list), "*" = any.
+#
+# Enabled flags follow the held-out photo evaluations of 2026-11-27 rounds 2 and 3 (see the cad_snap report): a type is on only
+# when its snapped edges got better on photos that did not produce the lines.
+types:
+  # ---- indoor ----
+  wall:
+    enabled: true
+    tolerance_m: 0.12
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.15
+    z_margin_m: 0.10
+    use_vertical_lines: true
+    vertical_evidence_m: 1.0
+    min_vertical_m: 0.30
+    conflict_gap_m: 0.05
+    conflict_share: 0.30
+    inlier_m: 0.04
+    min_shift_m: 0.005
+    min_lines: 2
+    single_line_min_views: 5
+    # no protection of the CAD position for walls: with it almost no wall snapped and the vertical corners gained most
+    keep_share: 1.01
+    # only the face with line evidence moves; the thickness changes within bounds (else the wall moves rigidly)
+    move_far_face: false
+    min_thickness_m: 0.06
+    max_thickness_m: 0.60
+    allow_rotation: false
+    # horizontal lines only as wall | floor or wall | ceiling junctions, never behind the room face
+    horizontal_classes:
+      - [[100], [101, 102]]
+    horizontal_room_side_only: true
+    classes:
+      - [[100], ["*"]]          # wall | anything
+      - [[103, 104], ["*"]]     # door / window frame in the wall plane
+  opening_jamb:
+    enabled: true
+    tolerance_m: 0.10
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_vertical_m: 0.50
+    z_margin_m: 0.10
+    conflict_gap_m: 0.04
+    conflict_share: 0.30
+    inlier_m: 0.03
+    min_shift_m: 0.005
+    min_lines: 2
+    single_line_min_views: 5
+    min_width_m: 0.40
+    classes:
+      - [[103, 104], ["*"]]
+      - [[100], [103, 104, 102, 101]]
+  # ---- outdoor ----
+  curb:
+    enabled: false
+    tolerance_m: 0.20
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.30
+    z_margin_m: 0.30
+    conflict_gap_m: 0.08
+    conflict_share: 0.30
+    inlier_m: 0.04
+    min_shift_m: 0.01
+    min_lines: 1
+    single_line_min_views: 5
+    keep_share: 0.25
+    # the curb line is the axis between its two stone edges: both edges needed, shift = mean of both
+    two_face_axis: true
+    allow_rotation: false
+    run_max_angle_deg: 5.0
+    run_min_length_m: 0.8
+    classes:
+      - [[74], ["*"]]
+      - [[11, 73], [11, 73, 2, 3]]
+  paving:
+    enabled: false
+    tolerance_m: 0.20
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.30
+    z_margin_m: 0.30
+    conflict_gap_m: 0.08
+    conflict_share: 0.30
+    inlier_m: 0.04
+    min_shift_m: 0.01
+    min_lines: 2
+    single_line_min_views: 5
+    keep_share: 0.25
+    allow_rotation: false
+    run_max_angle_deg: 5.0
+    run_min_length_m: 0.8
+    # per polygon the code adds: the line must separate the polygon's own surface from a different neighbour class
+    classes:
+      - [[11, 73, 74], ["*"]]
+  # The building footprint follows the facade, not the eave: vertical corner lines and horizontal lines below
+  # horizontal_max_rel_z of floor..eave only.  LoD2 roofs have no own eave edges, so there is no roof-edge type.
+  building_outline:
+    enabled: false
+    horizontal_max_rel_z: 0.75
+    tolerance_m: 0.20
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.30
+    z_margin_m: 0.50
+    use_vertical_lines: true
+    vertical_evidence_m: 0.5
+    min_vertical_m: 0.80
+    conflict_gap_m: 0.08
+    conflict_share: 0.30
+    inlier_m: 0.05
+    min_shift_m: 0.01
+    min_lines: 2
+    single_line_min_views: 5
+    keep_share: 0.25
+    allow_rotation: false
+    run_max_angle_deg: 5.0
+    run_min_length_m: 1.0
+    classes:
+      - [[6], ["*"]]
+  site_wall:
+    enabled: false
+    tolerance_m: 0.15
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.30
+    z_margin_m: 0.30
+    conflict_gap_m: 0.06
+    conflict_share: 0.30
+    inlier_m: 0.04
+    min_shift_m: 0.01
+    min_lines: 2
+    single_line_min_views: 5
+    keep_share: 0.25
+    allow_rotation: false
+    run_max_angle_deg: 5.0
+    run_min_length_m: 1.0
+    classes:
+      - [[72], ["*"]]
+  fence:
+    enabled: false
+    tolerance_m: 0.15
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.6
+    min_overlap_m: 2.0
+    min_line_overlap_m: 0.30
+    z_margin_m: 0.40
+    conflict_gap_m: 0.06
+    conflict_share: 0.30
+    inlier_m: 0.04
+    min_shift_m: 0.01
+    min_lines: 2
+    single_line_min_views: 5
+    keep_share: 0.25
+    allow_rotation: false
+    run_max_angle_deg: 5.0
+    run_min_length_m: 1.0
+    classes:
+      - [[77], ["*"]]
+  # ---- kind-matched evidence (WP2 boundary codes, default off) ----
+  # `kinds` are the WP2 boundary codes of samcloud.lines3d.boundaries (never renumber them): 1 = wall|floor,
+  # 2 = wall|ceiling, 3 = jamb, 4 = head.  When wall_floor / wall_ceiling / opening_edge are enabled, the generic
+  # wall / opening_jamb types yield those kinds to the dedicated type (the generic type then ignores them).
+  wall_floor:
+    enabled: false
+    kinds: [1]
+    tolerance_m: 0.12
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.5
+    min_overlap_m: 1.0
+    min_line_overlap_m: 0.20
+    z_margin_m: 0.10
+    inlier_m: 0.04
+    min_shift_m: 0.005
+    min_lines: 1
+    single_line_min_views: 2
+    keep_share: 1.01
+    min_kind_share: 0.6
+    min_views: 2
+    move_far_face: false
+    min_thickness_m: 0.06
+    max_thickness_m: 0.60
+    use_vertical_lines: false
+    use_horizontal_lines: true
+    horizontal_room_side_only: true
+  wall_ceiling:
+    enabled: false
+    kinds: [2]
+    tolerance_m: 0.12
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_overlap_fraction: 0.5
+    min_overlap_m: 1.0
+    min_line_overlap_m: 0.20
+    z_margin_m: 0.10
+    inlier_m: 0.04
+    min_shift_m: 0.005
+    min_lines: 1
+    single_line_min_views: 2
+    keep_share: 1.01
+    min_kind_share: 0.6
+    min_views: 2
+    move_far_face: false
+    min_thickness_m: 0.06
+    max_thickness_m: 0.60
+    use_vertical_lines: false
+    use_horizontal_lines: true
+    horizontal_room_side_only: true
+  opening_edge:
+    enabled: false
+    kinds: [3, 4]
+    min_kind_share: 0.6
+    min_views: 2
+    tolerance_m: 0.10
+    max_shift_m: 0.08
+    max_angle_deg: 5.0
+    min_vertical_m: 0.5
+    z_margin_m: 0.10
+    conflict_gap_m: 0.04
+    conflict_share: 0.30
+    inlier_m: 0.03
+    min_shift_m: 0.005
+    min_lines: 1
+    single_line_min_views: 2
+    min_width_m: 0.40
+    use_vertical_lines: true

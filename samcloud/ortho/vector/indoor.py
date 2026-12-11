@@ -339,6 +339,7 @@ def opening_entities(
             direction = axis if hinge_side == "left" else -axis
             hinge = np.asarray(opening.center) - axis * (opening.width / 2.0) if hinge_side == "left" else np.asarray(opening.center) + axis * (opening.width / 2.0)
             normal = np.asarray((-axis[1], axis[0]))
+            hinge = _snap_door_hinge_to_jamb(hinge, direction, normal, swing_side, opening, free_space_mask, grid)
             half = axis * (opening.width / 2.0)
             thickness = max(opening.wall_thickness, 0.01)
             centre_marker = [float(opening.center[0]), float(opening.center[1])]
@@ -740,6 +741,46 @@ def _free_space_by_normal(opening: Opening, free_space_mask: np.ndarray, grid: R
                 total += 1
         counts.append(total)
     return counts[0], counts[1]
+
+
+def _snap_door_hinge_to_jamb(
+    hinge: np.ndarray,
+    direction: np.ndarray,
+    normal: np.ndarray,
+    swing_side: int,
+    opening: Opening,
+    free_space_mask: np.ndarray | None,
+    grid: RasterGrid | None,
+) -> np.ndarray:
+    """Move a hinge embedded in the wall body to the face on its swing side.
+
+    The opening is often centred on the wall axis, while the door block must
+    start at the room-side jamb. A short probe just beyond the opening finds
+    the wall-to-room transition without changing a hinge already on that edge.
+    """
+    if free_space_mask is None or grid is None:
+        return hinge
+    mask = np.asarray(free_space_mask, dtype=bool)
+    if mask.shape != (grid.height, grid.width):
+        return hinge
+    side = 1.0 if swing_side >= 0 else -1.0
+    probe_depth = min(0.05, max(grid.pixel_size, opening.wall_thickness * 0.25))
+    probe = hinge - direction * probe_depth
+    reach = max(opening.wall_thickness, 2.0 * grid.pixel_size) + 2.0 * grid.pixel_size
+    step = grid.pixel_size / 2.0
+    offsets = np.arange(-reach, reach + step * 0.5, step)
+    values = [_free_space_at(probe + normal * side * offset, mask, grid) for offset in offsets]
+    for index in range(1, len(values)):
+        if not values[index - 1] and values[index]:
+            return hinge + normal * side * float(offsets[index])
+    return hinge
+
+
+def _free_space_at(point: np.ndarray, mask: np.ndarray, grid: RasterGrid) -> bool:
+    """Return the free-space value at the nearest raster-cell centre."""
+    row, col = grid.local_to_pixel(float(point[0]), float(point[1]))
+    row_index, col_index = int(round(row)), int(round(col))
+    return 0 <= row_index < grid.height and 0 <= col_index < grid.width and bool(mask[row_index, col_index])
 
 
 def _component_axis_angle(points: np.ndarray) -> float:

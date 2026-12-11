@@ -54,6 +54,25 @@ def props_path(project_root: Path | str, level_key: str) -> Path | None:
     return path if path.is_file() else None
 
 
+BUILDING_KEY = "building"
+"""Key of the combined multi-storey IFC (``products/bim/building``)."""
+
+
+def has_building_viewer(project_root: Path | str) -> bool:
+    """True when the combined building IFC has viewer assets (model.glb + readable props.json)."""
+    return glb_path(project_root, BUILDING_KEY) is not None and bool(props(project_root, BUILDING_KEY))
+
+
+def default_ifc_key(project_root: Path | str, level_key: str | None, choice: str | None = None) -> str | None:
+    """Key the IFC viewer shows: a still-valid ``choice``, else the building when it has viewer data, else ``level_key``."""
+    building = has_building_viewer(project_root)
+    if choice == BUILDING_KEY and building:
+        return BUILDING_KEY
+    if choice is not None and choice == level_key:
+        return level_key
+    return BUILDING_KEY if building else level_key
+
+
 def props(project_root: Path | str, level_key: str) -> dict[str, Any]:
     """Parsed props.json (cached by mtime and size); an empty dict when missing or unreadable."""
     path = props_path(project_root, level_key)
@@ -260,8 +279,62 @@ def category_index(data: dict[str, Any], outdoor: bool | None = None) -> tuple[d
     return by_node, {key: counts[key] for key in order if key in counts}
 
 
+def _storey_elevation(info: dict[str, Any]) -> tuple[float | None, float | None]:
+    """(StoreyElevation, BBoxMinZ) of one props.json element from ``Raumlot_Location`` (None when absent)."""
+    psets = info.get("psets")
+    location = psets.get("Raumlot_Location") if isinstance(psets, dict) else None
+    if not isinstance(location, dict):
+        return None, None
+    values = []
+    for key in ("StoreyElevation", "BBoxMinZ"):
+        value = location.get(key)
+        values.append(float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None)
+    return values[0], values[1]
+
+
+def storey_index(data: dict[str, Any]) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """(GlobalId -> storey name, storeys) from a parsed props.json.
+
+    ``storeys`` is ``[{"name", "elevation", "count"}]`` ordered by elevation (the median ``StoreyElevation`` of the
+    storey's elements, else their lowest ``BBoxMinZ``; storeys without any height come last, by name). Elements
+    without a storey (outdoor sites) are not in the map and are never hidden by the storey filter.
+    """
+    by_node: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    levels: dict[str, list[float]] = {}
+    lows: dict[str, list[float]] = {}
+    elements = data.get("elements") if isinstance(data, dict) else None
+    if isinstance(elements, dict):
+        for guid, info in elements.items():
+            if not isinstance(info, dict):
+                continue
+            storey = info.get("storey")
+            if storey is None or str(storey) == "":
+                continue
+            name = str(storey)
+            by_node[str(guid)] = name
+            counts[name] = counts.get(name, 0) + 1
+            level, low = _storey_elevation(info)
+            if level is not None:
+                levels.setdefault(name, []).append(level)
+            if low is not None:
+                lows.setdefault(name, []).append(low)
+    storeys: list[dict[str, Any]] = []
+    for name, count in counts.items():
+        elevation: float | None = None
+        if levels.get(name):
+            ordered = sorted(levels[name])
+            elevation = ordered[len(ordered) // 2]
+        elif lows.get(name):
+            elevation = min(lows[name])
+        storeys.append({"name": name, "elevation": elevation, "count": count})
+    storeys.sort(key=lambda item: (item["elevation"] is None, item["elevation"] or 0.0, item["name"]))
+    return by_node, storeys
+
+
 def viewer_config(level_key: str | None, data: dict[str, Any]) -> dict[str, Any]:
-    """Everything the IFC viewer card needs: outdoor flag, node->category, counts, hidden-by-default set, colours.
+    """Everything the IFC viewer card needs: outdoor flag, node->category, counts, hidden-by-default set, colours,
+    node->storey and the storey list (see ``storey_index``).
 
     Outdoor: every category visible by default and a colour per category. Indoor: unchanged (no colours,
     spaces/openings/ceilings hidden).
@@ -270,7 +343,11 @@ def viewer_config(level_key: str | None, data: dict[str, Any]) -> dict[str, Any]
     by_node, counts = category_index(data, outdoor)
     hidden = set() if outdoor else {name for name in HIDDEN_BY_DEFAULT if name in counts}
     colors = {name: OUTDOOR_COLORS[name] for name in counts} if outdoor else {}
-    return {"outdoor": outdoor, "by_node": by_node, "counts": counts, "hidden": hidden, "colors": colors}
+    storey_by_node, storeys = storey_index(data)
+    return {
+        "outdoor": outdoor, "by_node": by_node, "counts": counts, "hidden": hidden, "colors": colors,
+        "storey_by_node": storey_by_node, "storeys": storeys,
+    }
 
 
 # --------------------------------------------------------------------------------------

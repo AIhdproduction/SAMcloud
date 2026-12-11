@@ -34,3 +34,5 @@ networkx==3.7
 segno==1.6.6
 reportlab==5.1.1
 boto3==1.44.8
+# optional: AI assistant / automatic AI review with the Claude subscription (provider claude_code; bundles the claude CLI)
+claude-agent-sdk==0.2.189

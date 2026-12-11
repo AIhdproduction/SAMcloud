@@ -9,6 +9,8 @@ outline and removes those triangles from the terrain product.
 
 from __future__ import annotations
 
+import uuid
+
 import logging
 import math
 from collections.abc import Callable, Sequence
@@ -19,8 +21,10 @@ from shapely.geometry import Polygon
 
 from samcloud.bim.core.model import (ParamOrigin, ShrubElement, ShrubParams, Status, TreeElement, TreeParams,
                                      VegetationAreaElement, VegetationAreaParams)
+from samcloud.outdoor_model.element_ids import tag_element
 from samcloud.drone.contracts import LocalFrame, QAEntry, ShrubInstance, TreeInstance, load_drone_config
 from samcloud.dxf.writer import outdoor_symbol_insert
+from samcloud.bim.core.ifc.outdoor_props import shrub_dimensions, tree_dimensions, value_source
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +36,21 @@ LAYER_SHRUB = "S-SHRUB"
 LAYER_VEG = "S-VEG"
 LAWN_3D_RANGE_M = 0.3
 _STATUS = {"ok": Status.OK, "warning": Status.WARNING}
+TRUNK_RANGE_M = (0.05, 2.0)       # plausible trunk diameters
+CROWN_PER_TRUNK = 22.0            # urban-tree allometry: crown diameter ~ 20..25 x trunk diameter (DBH)
+
+
+def allometric_trunk_diameter(crown_diameter: float, height: float, cfg: dict | None = None) -> float:
+    """Trunk diameter stand-in when nothing about the trunk was measured (``vegetation.trunk_fallback``).
+
+    ``allometric`` (default): crown diameter / 22, clipped to 0.08..1.0 m and to at most a third of the crown;
+    ``default``: the fixed ``default_trunk_diameter_m`` (legacy 0.30 m).  Always marked ``ASSUMED``.
+    """
+    cfg = cfg or {}
+    if str(cfg.get("trunk_fallback", "allometric")) == "default":
+        return float(cfg.get("default_trunk_diameter_m", 0.30))
+    value = float(crown_diameter) / float(cfg.get("crown_per_trunk", CROWN_PER_TRUNK))
+    return float(min(max(value, 0.08), 1.0, max(float(crown_diameter) / 3.0, 0.05)))
 
 
 @dataclass
@@ -110,10 +129,14 @@ def _build_tree(tree: TreeInstance, cfg: dict) -> TreeElement:
         crown = max(1.5, float(tree.height_m) * 0.5)
         origin["crown_diameter"] = ParamOrigin.ASSUMED
     trunk_measured = trunk is not None
+    estimate = getattr(tree, "trunk_estimate_m", None)
     if trunk_measured:
         origin["trunk_diameter"] = ParamOrigin.MEASURED
+    elif _finite(estimate) and TRUNK_RANGE_M[0] <= float(estimate) <= TRUNK_RANGE_M[1] and float(estimate) <= crown / 3.0:  # a trunk under a third of its crown
+        trunk = float(estimate)                   # robust estimate from the trunk points (no strict circle fit)
+        origin["trunk_diameter"] = ParamOrigin.FITTED
     else:
-        trunk = float(cfg.get("default_trunk_diameter_m", 0.30))
+        trunk = allometric_trunk_diameter(crown, float(tree.height_m), cfg)
         origin["trunk_diameter"] = ParamOrigin.ASSUMED
     shape = str(getattr(tree, "crown_shape", None) or "ellipsoid")
     shape_status = str(getattr(tree, "crown_shape_status", "assumed"))
@@ -134,12 +157,21 @@ def _build_tree(tree: TreeInstance, cfg: dict) -> TreeElement:
         trunk_xy = (trunk_xy[0] + offset[0] * k, trunk_xy[1] + offset[1] * k)
         offset = (offset[0] * (1.0 - k), offset[1] * (1.0 - k))
         notes.append("trunk position clamped to the crown footprint")
+    widths = getattr(tree, "crown_width_xy", None)
+    width_x = width_y = None
+    if widths is not None and len(widths) == 2 and all(_finite(w) and float(w) > 0 for w in widths):
+        width_x, width_y = float(widths[0]), float(widths[1])
+        origin["crown_width_x"] = origin["crown_width_y"] = ParamOrigin.MEASURED
+    origin["trunk_xy"] = ParamOrigin.MEASURED if (tree.evidence.notes or {}).get("trunk_xy", "trunk_points") == "trunk_points" \
+        else ParamOrigin.FITTED                                   # no trunk points: the crown centre stands in
+    origin["crown_base_z"] = ParamOrigin.MEASURED if crown_base is not None and shape_status == "measured" else ParamOrigin.ASSUMED
     params = TreeParams(trunk_xy=trunk_xy, base_z=float(tree.base_z),
                         height=float(tree.height_m), crown_diameter=crown, trunk_diameter=trunk,
                         crown_shape=shape, crown_base_z=None if crown_base is None else float(crown_base),
-                        crown_offset=(float(offset[0]), float(offset[1])), trunk_measured=trunk_measured)
+                        crown_offset=(float(offset[0]), float(offset[1])), trunk_measured=trunk_measured,
+                        crown_width_x=width_x, crown_width_y=width_y)
     # The crown shape is a stylisation choice, it does not downgrade the element status.
-    assumed = [k for k, v in origin.items() if v is ParamOrigin.ASSUMED and k != "crown_shape"]
+    assumed = [k for k, v in origin.items() if v is ParamOrigin.ASSUMED and k not in ("crown_shape", "crown_base_z")]
     status = _STATUS.get(tree.status, Status.UNSURE)
     if assumed and status is Status.OK:
         status = Status.WARNING
@@ -210,10 +242,13 @@ def _build_shrub(shrub: ShrubInstance, dtm_sampler: DtmSampler | None) -> ShrubE
     samples = samples[np.isfinite(samples)]
     if len(samples) == 0:
         return "no terrain height"
-    base_z = float(np.median(samples))
+    raised = max(0.0, float(getattr(shrub, "base_rel_m", 0.0) or 0.0))  # A plant on a wall starts at its points
+    if raised >= float(shrub.height_m) - 0.1:
+        return "no body between its lowest and highest points"
+    base_z = float(np.median(samples)) + raised
     origin = {"outline": ParamOrigin.MEASURED, "base_z": ParamOrigin.MEASURED, "height": ParamOrigin.MEASURED}
     return ShrubElement(
-        name=f"Busch {shrub.shrub_id}", params=ShrubParams(outline=ring, base_z=base_z, height=float(shrub.height_m)),
+        name=f"Busch {shrub.shrub_id}", params=ShrubParams(outline=ring, base_z=base_z, height=float(shrub.height_m) - raised),
         param_origin=origin, status=_STATUS.get(shrub.status, Status.UNSURE),
         source_instance_ids=[f"shrub-{shrub.shrub_id}"], evidence=_evidence(shrub, "shrub_id", shrub.shrub_id),
     )
@@ -291,7 +326,36 @@ def build_vegetation(
                               {"height_m": shrub.height_m, "status": shrub.status}))
         else:
             elements.append(built)
+    _stable_ids(elements)
     return VegetationResult(elements, qa, build_lawn_areas(lawn_polygons, dtm_sampler))
+
+
+_ID_NAMESPACE = uuid.UUID("5d0e8a3c-6f1b-4f7e-9a51-2b8c1e7d4a90")
+_ID_GRID_M = 0.25
+
+
+def _stable_ids(elements: Sequence[object]) -> None:
+    """Trees / shrubs get ids (= IFC GlobalIds) from their position (a 25 cm grid) instead of a random uuid4: the same
+    tree keeps its GlobalId on every run (stable GUIDs; assistant edits keep their target after a recompute).  Two
+    elements on one grid cell get a running suffix in the order of the input.  In place."""
+    used: set[str] = set()
+    for element in elements:
+        if isinstance(element, TreeElement):
+            x, y = element.params.trunk_xy[:2]
+            kind = "tree"
+        elif isinstance(element, ShrubElement):
+            ring = np.asarray(element.params.outline, dtype=float)
+            x, y = (ring[:, 0].mean(), ring[:, 1].mean()) if len(ring) else (0.0, 0.0)
+            kind = "shrub"
+        else:
+            continue
+        key = f"{kind}/{round(float(x) / _ID_GRID_M)}/{round(float(y) / _ID_GRID_M)}"
+        candidate, number = key, 1
+        while str(uuid.uuid5(_ID_NAMESPACE, candidate)) in used:
+            number += 1
+            candidate = f"{key}/{number}"
+        element.id = str(uuid.uuid5(_ID_NAMESPACE, candidate))
+        used.add(element.id)
 
 
 def build_vegetation_elements(
@@ -314,6 +378,34 @@ def _text_height(config: dict | None) -> float | None:
     return float(value) if value else None
 
 
+def _tree_dxf_entities(element: TreeElement, frame: LocalFrame, text_height: float | None) -> list[Entity]:
+    """TREE insert (crown circle to scale + labels KRONE/STAMM/HOEHE + every dimension as attribute) at the crown
+    centre and the TREE_STEM trunk circle (to scale) at the trunk position.  An estimated or assumed trunk is drawn
+    too; its label reads ``STAMM=~0.30 m`` and ``TRUNK_SRC`` says ESTIMATED / ASSUMED."""
+    p = element.params
+    origin = element.param_origin
+    crown_ok = origin.get("crown_diameter") is not ParamOrigin.ASSUMED
+    dims = tree_dimensions(p)
+    trunk_src = value_source(element, "trunk_diameter")
+    if p.trunk_measured is False and trunk_src == "MEASURED":
+        trunk_src = "ASSUMED"
+    trunk_text = f"STAMM={'' if trunk_src == 'MEASURED' else '~'}{float(p.trunk_diameter):.2f} m"
+    shape = p.crown_shape if origin.get("crown_shape") is ParamOrigin.MEASURED else None
+    attrs = {"HEIGHT": p.height, "CROWN_DIA": p.crown_diameter if crown_ok else None, "TRUNK_DIA": p.trunk_diameter,
+             "STAMM": trunk_text, "TRUNK_H": dims["trunk_height"], "CROWN_H": dims["crown_height"], "CROWN_BASE": dims["crown_base"],
+             "CROWN_W_X": getattr(p, "crown_width_x", None), "CROWN_W_Y": getattr(p, "crown_width_y", None), "SHAPE": shape,
+             "TRUNK_SRC": trunk_src, "CROWN_SRC": value_source(element, "crown_diameter"), "CATEGORY": "TREE"}
+    offset = p.crown_offset or (0.0, 0.0)
+    return [
+        tag_element(outdoor_symbol_insert(          # crown circle + labels at the crown centre
+            "TREE", _lv95(frame, p.trunk_xy[0] + offset[0], p.trunk_xy[1] + offset[1], p.base_z), attrs,
+            crown_radius=p.crown_diameter / 2.0 if crown_ok else None, text_height=text_height), element),
+        tag_element(outdoor_symbol_insert(
+            "TREE_STEM", _lv95(frame, p.trunk_xy[0], p.trunk_xy[1], p.base_z), None,
+            crown_radius=p.trunk_diameter / 2.0), element),
+    ]
+
+
 def to_dxf_entities(
     elements: Sequence[object], frame: LocalFrame, dtm_sampler: DtmSampler | None = None,
     lawn_areas: Sequence[LawnArea] = (), config: dict | None = None,
@@ -328,34 +420,22 @@ def to_dxf_entities(
     text_height = _text_height(config)
     for element in elements:
         if isinstance(element, TreeElement):
-            p = element.params
-            origin = element.param_origin
-            crown_ok = origin.get("crown_diameter") is not ParamOrigin.ASSUMED
-            trunk_ok = origin.get("trunk_diameter") is not ParamOrigin.ASSUMED
-            if p.trunk_measured is not None:
-                trunk_ok = bool(p.trunk_measured)
-            attrs = {"HEIGHT": p.height, "CROWN_DIA": p.crown_diameter if crown_ok else None,
-                     "TRUNK_DIA": p.trunk_diameter if trunk_ok else None}
-            offset = p.crown_offset or (0.0, 0.0)
-            out[LAYER_TREE].append(outdoor_symbol_insert(          # crown circle + labels at the crown centre
-                "TREE", _lv95(frame, p.trunk_xy[0] + offset[0], p.trunk_xy[1] + offset[1], p.base_z), attrs,
-                crown_radius=p.crown_diameter / 2.0 if crown_ok else None, text_height=text_height))
-            if trunk_ok:
-                out[LAYER_TREE].append(outdoor_symbol_insert(
-                    "TREE_STEM", _lv95(frame, p.trunk_xy[0], p.trunk_xy[1], p.base_z), None,
-                    crown_radius=p.trunk_diameter / 2.0))
+            out[LAYER_TREE].extend(_tree_dxf_entities(element, frame, text_height))
         elif isinstance(element, ShrubElement):
             ring = element.params.outline
             polygon = Polygon(ring)
             centroid = polygon.centroid
             elevation = float(element.params.base_z)
             radius = math.sqrt(polygon.area / math.pi)
-            out[LAYER_SHRUB].append(outdoor_symbol_insert(
-                "SHRUB", _lv95(frame, centroid.x, centroid.y, elevation), {"HEIGHT": element.params.height},
-                crown_radius=radius))
+            dims = shrub_dimensions(ring)
+            attrs = {"HEIGHT": element.params.height, "WIDTH": dims["width"], "LENGTH": dims["length"], "AREA": dims["area"],
+                     "CATEGORY": "SHRUB", "LABEL": f"Gebüsch h={float(element.params.height):.2f} m"}
+            out[LAYER_SHRUB].append(tag_element(outdoor_symbol_insert(
+                "SHRUB", _lv95(frame, centroid.x, centroid.y, elevation), attrs,
+                crown_radius=radius, text_height=text_height), element))
             points = [_lv95(frame, x, y, elevation) for x, y in ring]
-            out[LAYER_SHRUB].append({"type": "lwpolyline", "closed": True, "elevation": points[0][2],
-                                     "points": [pt[:2] for pt in points]})
+            out[LAYER_SHRUB].append(tag_element({"type": "lwpolyline", "closed": True, "elevation": points[0][2],
+                                                 "points": [pt[:2] for pt in points]}, element))
     for area in lawn_areas:
         rings = [(_ring(area.polygon), area.ring_z)]
         for hole in area.polygon.interiors:

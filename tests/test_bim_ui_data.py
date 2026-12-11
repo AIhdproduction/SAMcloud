@@ -174,3 +174,28 @@ def test_explicit_mullion_count_and_missing_data_and_other_classes() -> None:
     assert "mullions" not in details and details["glazed"] is True
     assert ui_data.opening_details({"ifc_class": "IfcWall", "psets": {}}) is None
     assert ui_data.opening_details({}) is None
+
+
+def _storey_el(storey: str | None, level: float | None = None, low: float | None = None) -> dict:
+    location = {key: value for key, value in (("StoreyElevation", level), ("BBoxMinZ", low)) if value is not None}
+    return {"ifc_class": "IfcWall", "storey": storey, "psets": {"Raumlot_Location": location} if location else {}}
+
+
+def test_storey_index_orders_by_elevation_and_maps_nodes() -> None:
+    data = {"elements": {
+        "a": _storey_el("OG", 2.95), "b": _storey_el("OG", 3.05), "c": _storey_el("OG"),
+        "d": _storey_el("EG", -0.02), "e": _storey_el("UG", low=-2.9), "f": _storey_el(None), "g": _storey_el("Dach"),
+    }}
+    by_node, storeys = ui_data.storey_index(data)
+    assert [item["name"] for item in storeys] == ["UG", "EG", "OG", "Dach"]  # no height known -> last
+    assert [item["count"] for item in storeys] == [1, 1, 3, 1]
+    assert storeys[0]["elevation"] == pytest.approx(-2.9) and storeys[2]["elevation"] == pytest.approx(3.05)
+    assert storeys[3]["elevation"] is None
+    assert "f" not in by_node and by_node["c"] == "OG" and by_node["e"] == "UG"
+    config = ui_data.viewer_config("1", data)
+    assert config["storey_by_node"] == by_node and config["storeys"] == storeys
+
+
+def test_storey_index_empty_and_outdoor_without_storeys() -> None:
+    assert ui_data.storey_index({}) == ({}, [])
+    assert ui_data.storey_index({"elements": {"x": {"ifc_class": "IfcCivilElement", "storey": None}}}) == ({}, [])

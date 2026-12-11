@@ -1,6 +1,8 @@
 {
   "card": {
     "title": "IFC model",
+    "building": "Building (all storeys)",
+    "source": "Show",
     "empty": "No IFC yet – 'Compute everything' creates DXF and IFC.",
     "download": "Download IFC",
     "download_missing": "No IFC file yet",
@@ -22,6 +24,9 @@
     "none": "none",
     "section": "Horizontal section",
     "section_height": "Section height: {height} m",
+    "storeys": "Storeys",
+    "storeys_all": "all on",
+    "storeys_none": "all off",
     "section_off": "Off"
   },
   "category": {

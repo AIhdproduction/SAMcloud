@@ -81,12 +81,15 @@ def wall_lines(plan: BuildingPlan, config: Settings) -> list[WallLine]:
         d = (b - a) / length
         if d[0] < -1e-9 or (abs(d[0]) < 1e-9 and d[1] < 0):
             d, a, b = -d, b, a
-        pieces.append({"id": wall.id, "a": a, "b": b, "d": d, "t": float(wall.thickness_m), "kind": wall.kind})
+        pieces.append({"id": wall.id, "a": a, "b": b, "d": d, "t": float(wall.thickness_m), "kind": wall.kind, "glazed": wall.evidence == "glazed-partition"})
     lines: list[dict[str, Any]] = []
     sin_limit = math.sin(math.radians(cfg.merge_angle_deg))
     for piece in pieces:
         for line in lines:
             normal = np.array([-line["d"][1], line["d"][0]])
+            # a glazed partition is scanned on its own line: merged with a measured wall nearby, the averaged line would sit beside the glass
+            if line["pieces"][0].get("glazed", False) != piece["glazed"]:
+                continue
             if abs(float(line["d"][0] * piece["d"][1] - line["d"][1] * piece["d"][0])) < sin_limit and abs(float((piece["a"] - line["a"]) @ normal)) < cfg.merge_offset_m * upm:
                 line["pieces"].append(piece)
                 break

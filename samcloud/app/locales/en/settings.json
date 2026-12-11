@@ -1,4 +1,10 @@
 {
+  "other_endpoint": {
+    "url": "Base URL",
+    "kind": "Compatible API",
+    "context": "Context window in tokens (0 = automatic)",
+    "key_hint": "The key is optional on this computer and required for a remote endpoint."
+  },
   "language": {
     "title": "Sprache / Language",
     "label": "Interface language",
@@ -61,16 +67,20 @@
   },
   "refinement": {
     "title": "Improve & filter (step 6)",
-    "hint": "Indoor only: Depth-Anything-V2 predicts depth where COLMAP finds no texture (white walls) and helps to remove floating points and to fill floors, ceilings and walls.",
+    "hint": "For indoor scenes, the depth model estimates distances on surfaces where COLMAP finds little texture, such as white walls.",
+    "depth_usage": "Usage",
+    "non_commercial": "Non-commercial only (Depth Anything V2 Large, CC-BY-NC-4.0)",
+    "commercial": "Commercial",
+    "depth_moge2": "MoGe-2 (recommended, MIT)",
+    "depth_small": "Depth Anything V2 Small (lightweight, Apache-2.0)",
+    "depth_off": "Turn off the depth model",
+    "depth_fill": "Fill gaps where the predicted depth agrees with COLMAP",
     "depth_model": "Depth model",
-    "depth_large": "Depth-Anything-V2 Large (best, CC-BY-NC-4.0 weights)",
-    "depth_small": "Depth-Anything-V2 Small (faster, Apache-2.0 weights)",
-    "depth_off": "Off",
-    "depth_fill": "Fill gaps with Depth Anything (only where it agrees with the COLMAP depth maps)",
     "surface_fusion": "Merge surfaces: fuse all depth maps into one point layer (one plane each for wall, ceiling and floor)"
   },
   "errors": {
     "unsupported_engine": "Select a supported classification model",
+    "unsupported_depth_usage": "Select a supported depth usage",
     "unsupported_depth_model": "Select a supported depth model",
     "min_votes": "Minimum agreeing images must be at least 1",
     "unsupported_mode": "Select a supported classification mode",

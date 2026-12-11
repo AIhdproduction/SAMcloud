@@ -1,4 +1,10 @@
 {
+  "other_endpoint": {
+    "url": "Basisadresse",
+    "kind": "Kompatible API",
+    "context": "Kontextfenster in Tokens (0 = automatisch)",
+    "key_hint": "Auf diesem Computer ist der Schlüssel optional. Entfernte Endpunkte benötigen einen Schlüssel."
+  },
   "language": {
     "title": "Sprache / Language",
     "label": "Sprache der Oberfläche",
@@ -61,16 +67,20 @@
   },
   "refinement": {
     "title": "Verbessern & filtern (Schritt 6)",
-    "hint": "Nur innen: Depth-Anything-V2 schätzt die Tiefe dort, wo COLMAP keine Textur findet (weisse Wände), und hilft, schwebende Punkte zu entfernen sowie Böden, Decken und Wände zu füllen.",
+    "hint": "Bei Innenaufnahmen schätzt das Tiefenmodell Abstände auf Flächen, auf denen COLMAP wenig Textur findet, etwa auf weissen Wänden.",
+    "depth_usage": "Nutzung",
+    "non_commercial": "Nur nicht-kommerziell (Depth Anything V2 Large, CC-BY-NC-4.0)",
+    "commercial": "Kommerziell",
+    "depth_moge2": "MoGe-2 (empfohlen, MIT)",
+    "depth_small": "Depth Anything V2 Small (leichtgewichtig, Apache-2.0)",
+    "depth_off": "Tiefenmodell aus",
+    "depth_fill": "Lücken füllen, wo die geschätzte Tiefe mit COLMAP übereinstimmt",
     "depth_model": "Tiefenmodell",
-    "depth_large": "Depth-Anything-V2 Large (beste Qualität, Gewichte CC-BY-NC-4.0)",
-    "depth_small": "Depth-Anything-V2 Small (schneller, Gewichte Apache-2.0)",
-    "depth_off": "Aus",
-    "depth_fill": "Lücken mit Depth-Anything füllen (nur wo es mit den COLMAP-Tiefenkarten übereinstimmt)",
     "surface_fusion": "Oberflächen zusammenführen: alle Tiefenkarten zu einer Punktlage (Wand, Decke, Boden je eine Ebene)"
   },
   "errors": {
     "unsupported_engine": "Wählen Sie ein unterstütztes Klassifizierungsmodell",
+    "unsupported_depth_usage": "Wählen Sie eine unterstützte Nutzungsart",
     "unsupported_depth_model": "Wählen Sie ein unterstütztes Tiefenmodell",
     "min_votes": "Die Mindestanzahl übereinstimmender Bilder muss mindestens 1 sein",
     "unsupported_mode": "Wählen Sie einen unterstützten Klassifizierungsmodus",

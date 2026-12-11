@@ -5,6 +5,11 @@ plausible for the kind, with a real height spread above the floor.  Without that
 (``samcloud.assistant.edits``) refuses the edit, unless the user explicitly asks for a manual item (it is then
 flagged ``fit["evidence"] = "manual"``, drawn on ``A-FURN-MANUAL`` and marked in the IFC).
 
+Second evidence path (:func:`decide_evidence`): where the cloud is thin (:mod:`samcloud.assistant.cloud_quality`) an
+object seen consistently in at least two photos (:mod:`samcloud.assistant.photo_evidence`, SAM3 masks triangulated over
+the COLMAP cameras) counts as evidence too; such items carry ``fit["evidence"] = "photo"``.  A dense cloud that shows
+nothing is never overruled by photos.
+
 The furniture kind table (:data:`FURNITURE_KINDS`) lives here too: one row per kind gives the display label the
 automatic pipeline uses (German, ``samcloud.ortho.plan.FINE_LABEL_GERMAN_NAMES``), the canonical English semantic
 label (the fine term), the catalogue kind, the DXF layer, default dimensions for manual items and the plausible
@@ -91,6 +96,13 @@ FURNITURE_KINDS: dict[str, FurnitureKind] = {kind.key: kind for kind in (
     FurnitureKind("plant", "Pflanze", "Plant", "plant", None, "A-FURN", (0.40, 0.40, 1.00), (CLASS_FURNITURE, CLASS_LOOSE_ITEMS), aliases=("pflanze",)),
     FurnitureKind("cat_tree", "Kratzbaum", "Cat tree", "cat tree", None, "A-FURN", (0.50, 0.50, 1.50), _F, aliases=("kratzbaum", "cat tree")),
     FurnitureKind("floor_lamp", "Stehlampe", "Floor lamp", "floor lamp", None, "A-FURN", (0.40, 0.40, 1.60), _F, aliases=("stehlampe", "floor lamp")),
+    # built-in / kitchen units and devices with the labels the automatic pipeline writes (IFC / DXF follow them)
+    FurnitureKind("builtin_wardrobe", "Einbauschrank", "Built-in wardrobe", "builtin_front", "builtin_front", "A-EINB", (1.20, 0.60, 2.40), _F, aliases=("einbauschrank", "built-in wardrobe", "built in wardrobe")),
+    FurnitureKind("kitchen_base", "Unterschrank", "Kitchen base cabinet", "kitchen cabinet", "kitchen_base", "A-EINB", (0.60, 0.60, 0.90), _FA, aliases=("unterschrank", "base cabinet", "kitchen cabinet")),
+    FurnitureKind("kitchen_upper", "Oberschrank", "Kitchen wall cabinet", "upper_cabinet", "upper_cabinet", "A-OBEN", (0.60, 0.35, 0.70), _FA, default_z_m=(1.45, 2.15), aliases=("oberschrank", "wall cabinet", "upper cabinet")),
+    FurnitureKind("tall_unit", "Hochschrank", "Tall unit", "tall unit", "tall_unit", "A-EINB", (0.60, 0.60, 2.10), _FA, aliases=("hochschrank", "tall cabinet")),
+    FurnitureKind("monitor", "Monitor", "Monitor", "monitor", None, "A-FURN", (0.60, 0.20, 0.45), _FA, aliases=("bildschirm", "screen")),
+    FurnitureKind("television", "TV", "Television", "television", None, "A-FURN", (1.20, 0.25, 0.70), _FA, aliases=("tv", "fernseher")),
     FurnitureKind("radiator", "Heizkörper", "Radiator", "radiator", None, "A-FURN", (1.00, 0.10, 0.60), (CLASS_HVAC, CLASS_FURNITURE, CLASS_APPLIANCES), default_z_m=(0.15, 0.75), aliases=("heizkörper",)),
 )}
 
@@ -162,3 +174,71 @@ def check_evidence(cloud: Any, box: dict[str, Any], kind: str) -> Evidence:
     if count < EVIDENCE_MIN_PLAUSIBLE_SHARE * total:
         return Evidence(False, count, classes, f"only {count} of {total} points are of class {names}", spread, total)
     return Evidence(True, count, classes, f"{count} points of class {names}, {spread:.2f} m high", spread, total)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# second evidence path: photos where the point cloud is thin
+# --------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class EvidenceDecision:
+    """Result of :func:`decide_evidence`: which evidence path holds (``source`` "points" | "photo" | "").
+
+    ``key`` / ``params`` are the i18n key and parameters of the refusal (``ok`` False)."""
+
+    ok: bool
+    source: str
+    reason: str
+    key: str = "assistant.edit.no_evidence"
+    params: dict[str, Any] = field(default_factory=dict)
+    points: Evidence | None = None
+    cloud: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"ok": self.ok, "source": self.source, "reason": self.reason,
+                "points": None if self.points is None else self.points.to_dict(), "cloud": self.cloud}
+
+
+def photo_box(photo: dict[str, Any] | None, fallback: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The plan box of a photo measurement (its footprint), else ``fallback``."""
+    ring = np.asarray((photo or {}).get("footprint_m") or [], dtype=float).reshape(-1, 2)
+    if len(ring) >= 3:
+        lo, hi = ring.min(axis=0), ring.max(axis=0)
+        if hi[0] > lo[0] and hi[1] > lo[1]:
+            return {"x": [float(lo[0]), float(hi[0])], "y": [float(lo[1]), float(hi[1])]}
+    return fallback
+
+
+def decide_evidence(cloud: Any, box: dict[str, Any] | None, kind: str, photo: dict[str, Any] | None = None) -> EvidenceDecision:
+    """Point evidence first; the photo evidence (``photo``, a :func:`samcloud.assistant.photo_evidence.measure_object`
+    result) replaces it ONLY where the cloud is thin (:func:`samcloud.assistant.cloud_quality.box_quality` over the
+    photo footprint).  A dense cloud that shows nothing there wins over the photos (they may show a mirror, a picture or
+    an object outside the box)."""
+    from samcloud.assistant.cloud_quality import box_quality
+
+    spec = resolve_kind(kind)
+    label = spec.key if spec is not None else str(kind)
+    region = photo_box(photo, box) or box
+    points = check_evidence(cloud, region, label) if (cloud is not None and region is not None and spec is not None) else None
+    if points is not None and points.ok:
+        return EvidenceDecision(True, "points", points.reason, points=points)
+    if photo is None:
+        reason = points.reason if points is not None else "no project point cloud"
+        return EvidenceDecision(False, "", reason, params={"kind": label, "points": 0 if points is None else points.points,
+                                                           "reason": reason}, points=points)
+    if not photo.get("ok"):
+        reason = f"photo evidence not enough: {photo.get('reason') or 'not consistent in two views'}"
+        return EvidenceDecision(False, "", reason, params={"kind": label, "points": 0, "reason": reason}, points=points)
+    if cloud is None or region is None:
+        quality = {"thin": True, "reason": "no point cloud"}
+    else:
+        quality = box_quality(cloud, region)
+    if not quality.get("thin"):
+        reason = (f"the point cloud is dense there ({quality.get('reason')}) and shows no {label}: photos do not "
+                  f"replace dense points ({points.reason if points is not None else 'no points'})")
+        return EvidenceDecision(False, "", reason, key="assistant.edit.photo_not_thin",
+                                params={"kind": label, "reason": str(quality.get("reason") or "")}, points=points,
+                                cloud=quality)
+    views = len(photo.get("views") or [])
+    return EvidenceDecision(True, "photo", f"photo evidence in {views} views where the cloud is thin "
+                                           f"({quality.get('reason')})", points=points, cloud=quality)

@@ -22,6 +22,7 @@ import ifcopenshell
 import ifcopenshell.api.aggregate
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
+import ifcopenshell.api.spatial
 import ifcopenshell.api.type
 
 from samcloud.bim.core.geometry import FlightGeometry, LandingGeometry, StairGeometry
@@ -179,6 +180,53 @@ def _write_landing(
     return entity
 
 
+def is_outdoor_stair(element: StairElement) -> bool:
+    """An outdoor stair (``samcloud.outdoor_model.stairs``): absolute heights, contained in the site."""
+    return bool(element.evidence.get("outdoor"))
+
+
+def outdoor_stair_props(
+    element: StairElement, geometry: StairGeometry, offset: tuple[float, float, float]
+) -> tuple[dict[str, object], dict[str, float]]:
+    """``(SAMcloud_Stair values, Qto_SAMcloud_Stair quantities)`` of an outdoor stair.
+
+    ``Stufenanzahl`` counts the risers (Steigungen), ``Auftritte_Anzahl`` the treads between them; positions are LV95
+    (the foot of the first riser) and heights LN02 (local height + the georeference offset ``offset``).
+    """
+    from samcloud.bim.core.ifc import outdoor_props
+
+    p = element.params
+    run = float(geometry.total_run)
+    foot = (float(geometry.start[0]), float(geometry.start[1]))
+    values: dict[str, object] = outdoor_props._common(element, "stair", offset, foot, None)
+    values.update(
+        {
+            "Stufenanzahl": int(p.step_count),
+            "Auftritte_Anzahl": int(geometry.tread_count),
+            "Steigung_m": round(float(p.riser_height), 4),
+            "Auftritt_m": round(float(p.tread_length), 4),
+            "Breite_m": round(float(p.width), 3),
+            "Laufrichtung_Grad": round(float(p.direction) % 360.0, 2),
+            "Lauflaenge_m": round(run, 3),
+            "Hoehe_m": round(float(geometry.total_rise), 3),
+            "Fusshoehe_LN02": round(float(geometry.base_z) + float(offset[2]), 3),
+            "Nasenueberstand_m": round(float(p.nosing), 3),          # Every model value of the stair
+            "Podestdicke_m": round(float(p.landing_thickness), 3),
+        }
+    )
+    volume = sum(float(flight.gross_volume) for flight in geometry.flights)
+    quantities = {
+        "Stufenanzahl": float(p.step_count),
+        "Auftritte_Anzahl": float(geometry.tread_count),
+        "Lauflaenge_m": round(run, 3),
+        "Breite_m": round(float(p.width), 3),
+        "Hoehe_m": round(float(geometry.total_rise), 3),
+        "Grundflaeche_m2": round(run * float(p.width), 3),
+        "Volumen_m3": round(volume, 3),
+    }
+    return values, quantities
+
+
 def write_stairs(ctx: ExportContext) -> None:
     """IfcStair with type, aggregated flights and landings for every stair of the scene."""
     for element in ctx.scene.elements.values():
@@ -189,6 +237,7 @@ def write_stairs(ctx: ExportContext) -> None:
             ctx.flag(element.id, "no geometry: stair not exported")
             continue
         predefined = stair_predefined(ctx, element, len(geometry.flights))
+        outdoor = is_outdoor_stair(element)
         stair = new_product(
             ctx,
             element,
@@ -201,7 +250,11 @@ def write_stairs(ctx: ExportContext) -> None:
                 geometry.tread_length,
                 geometry.width,
             ),
+            contained=not outdoor,
         )
+        if outdoor:  # no storey: the stair stands in the site, its base height is absolute
+            site = ctx.sites.get(element.site_id or "", ctx.sites[ctx.default_site_id])
+            ifcopenshell.api.spatial.assign_container(ctx.file, products=[stair], relating_structure=site)
         type_entity = stair_type(ctx, element, predefined)
         ifcopenshell.api.type.assign_type(
             ctx.file,
@@ -222,3 +275,9 @@ def write_stairs(ctx: ExportContext) -> None:
             _write_flight(ctx, element, stair, geometry, flight)
         for landing in geometry.landings:
             _write_landing(ctx, element, stair, landing)
+        if outdoor:  # SAMcloud_Stair + Qto_SAMcloud_Stair + SAMcloud_Herkunft like the other outdoor products
+            from samcloud.bim.core.ifc.outdoor import _pset
+
+            offset = tuple(float(v) for v in ctx.scene.settings.origin_offset)
+            values, quantities = outdoor_stair_props(element, geometry, offset)
+            _pset(ctx, stair, "Stair", element, values, quantities)

@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 import math
 
 import numpy as np
+import shapely.errors
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point as shapely_point, Polygon
 from shapely.ops import nearest_points, polygonize, split, unary_union
 
+from samcloud.buildings.straighten import straighten_partition, straighten_settings
 from samcloud.drone.contracts import RoofPlane
-from samcloud.ortho.vector.regularize import dominant_direction
+from samcloud.ortho.vector.regularize import dominant_direction, regularize_polygon
 
 
 @dataclass
@@ -22,6 +24,7 @@ class Partition:
     footprint: Polygon | None = None  # reduced footprint when roofless parts were removed
     superstructures: list = field(default_factory=list)  # generalised chimneys/dormers/vents
     feature_geometry: object = None  # union of generalised superstructure regions
+    straighten: dict = field(default_factory=dict)  # report of the straight-edge stage (samcloud.buildings.straighten)
 
 
 def _height(plane: RoofPlane, x: float, y: float) -> float:
@@ -192,8 +195,14 @@ def partition_footprint(footprint: Polygon, lines: list[LineString], *, min_cell
     return Partition(cells, _adjacency(cells))
 
 
-def _label_image(raster_xyz: np.ndarray, planes: list[RoofPlane], resolution: float, tolerance: float, margin: float, low_xyz: np.ndarray | None = None, min_none_area_m2: float = 0.8, footprint: Polygon | None = None, min_feature_area_m2: float = 6.0, min_step_m: float = 0.35):
-    """Rasterize DSM cells into plane labels; return (labels, x0, y_top, feature_mask, features)."""
+def _label_image(raster_xyz: np.ndarray, planes: list[RoofPlane], resolution: float, tolerance: float, margin: float, low_xyz: np.ndarray | None = None, min_none_area_m2: float = 0.8, footprint: Polygon | None = None, min_feature_area_m2: float = 6.0, min_step_m: float = 0.35,
+                 absorb_roofless: bool = False):
+    """Rasterize DSM cells into plane labels; return (labels, x0, y_top, feature_mask, features).
+
+    ``absorb_roofless`` (``buildings.roof_closure.absorb_roofless``): a large region that fits no roof plane is
+    only roofless (cut out of the footprint) when it lies clearly *below* the roof around it (terrace, courtyard,
+    ground); a region at or above the roof level (clutter, shrubs or a parapet strip on the roof, DSM noise) is
+    generalised into the neighbouring roof plane, so the roof stays closed."""
     from scipy import ndimage
 
     xyz = np.asarray(raster_xyz, dtype=float)
@@ -251,7 +260,12 @@ def _label_image(raster_xyz: np.ndarray, planes: list[RoofPlane], resolution: fl
                 feature_mask |= members
                 features.append({"kind": "protrusion", "area_m2": float(area), "x": float(X[members].mean()), "y": float(Y[members].mean()), "height_m": None})
             elif sizes[component] >= max(1, int(round(float(min_none_area_m2) / pixel_area))):
-                image[members] = none
+                if absorb_roofless and _not_below_roof(members, image, zimg, planes, X, Y, min_step_m, none):
+                    feature_mask |= members  # stays roof: filled by the neighbouring plane below
+                    features.append({"kind": "roof_clutter", "area_m2": float(area), "x": float(X[members].mean()),
+                                     "y": float(Y[members].mean()), "height_m": None})
+                else:
+                    image[members] = none
 
     def fill(values: np.ndarray) -> np.ndarray:
         missing = values < 0
@@ -326,6 +340,26 @@ def _label_image(raster_xyz: np.ndarray, planes: list[RoofPlane], resolution: fl
     return image, x0, y1, feature_mask, features
 
 
+def _not_below_roof(members: np.ndarray, image: np.ndarray, zimg: np.ndarray, planes: list[RoofPlane], X: np.ndarray, Y: np.ndarray,
+                    min_step_m: float, none: int) -> bool:
+    """True when the DSM of ``members`` is not clearly below the plane of the roof around it (roof, not a terrace)."""
+    from scipy import ndimage
+
+    ring = ndimage.binary_dilation(members, structure=np.ones((3, 3), dtype=bool), iterations=2) & ~members
+    around = image[ring]
+    around = around[(around >= 0) & (around < none)]
+    if not len(around):
+        return False
+    host = planes[int(np.bincount(around).argmax())]
+    if abs(float(host.normal[2])) < 1e-6:
+        return False
+    z = zimg[members]
+    plane = -(host.normal[0] * X[members] + host.normal[1] * Y[members] + host.d) / host.normal[2]
+    delta = z - plane
+    delta = delta[np.isfinite(delta)]
+    return bool(len(delta)) and float(np.median(delta)) > -float(min_step_m)
+
+
 def partition_from_raster(
     footprint: Polygon,
     raster_xyz: np.ndarray,
@@ -343,6 +377,12 @@ def partition_from_raster(
     min_step_m: float = 0.35,
     low_xyz: np.ndarray | None = None,
     ridge_snap_m: float = 0.35,
+    reduce_min_area_m2: float = 0.0,
+    keep_outline: bool = False,
+    straighten: dict | None = None,
+    absorb_roofless: bool = False,
+    merge_parapet_strips: bool = False,
+    outline_clean: dict | None = None,
 ) -> tuple[Partition, np.ndarray]:
     """Partition a footprint by DSM-cell plane labels; return cells and 1-based plane labels.
 
@@ -350,6 +390,14 @@ def partition_from_raster(
     majority filter and a minimum region size, polygonized and simplified as one
     coverage so that shared region boundaries stay identical.  Heights of a cell
     therefore always come from its labelled plane.
+
+    ``reduce_min_area_m2`` ignores roofless regions smaller than this when the footprint is
+    reduced, and ``keep_outline`` keeps the remaining outline edges straight (a facade-derived
+    footprint is already exact; simplifying it would round its corners).
+
+    ``straighten`` (``buildings.straighten`` settings; None = defaults, on) replaces the raster
+    staircase of step boundaries and of the outline by straight lines snapped to the building's
+    directions (``samcloud.buildings.straighten``); ``{"enabled": False}`` keeps the raster boundaries.
     """
     import shapely
     from rasterio import features
@@ -358,7 +406,8 @@ def partition_from_raster(
     if footprint.is_empty or not planes or len(raster_xyz) == 0:
         return Partition([footprint], []), np.zeros(1, dtype=int)
     image, x0, y_top, feature_mask, feature_list = _label_image(
-        raster_xyz, planes, resolution, tolerance, 1.0, low_xyz, footprint=footprint, min_feature_area_m2=min_feature_area_m2, min_step_m=min_step_m
+        raster_xyz, planes, resolution, tolerance, 1.0, low_xyz, footprint=footprint, min_feature_area_m2=min_feature_area_m2, min_step_m=min_step_m,
+        absorb_roofless=absorb_roofless,
     )
     transform = Affine(resolution, 0.0, x0 - resolution / 2.0, 0.0, -resolution, y_top + resolution / 2.0)
     feature_geometry = None
@@ -377,15 +426,31 @@ def partition_from_raster(
     roof_ids = [index for index, item in enumerate(regions) if item[1] + 1 < none_label]
     none_ids = [index for index, item in enumerate(regions) if item[1] + 1 == none_label]
     reduced = footprint
-    if none_ids:
+    # the region area counts inside the footprint only (the raster margin outside is no roofless part)
+    removable = [simplified[index] for index in none_ids if reduce_min_area_m2 <= 0 or simplified[index].intersection(footprint).area >= reduce_min_area_m2]
+    if removable and keep_outline:
+        # Cut the roofless parts with straight edges in the outline's directions, never with
+        # the raster staircase of the DSM regions.
+        direction = dominant_direction([footprint])
+        removable = [regularize_polygon(item.simplify(0.15), direction=direction, angle_tolerance_deg=20.0, min_edge_length=0.75) for item in removable]
+        removable = [item for item in removable if isinstance(item, Polygon) and not item.is_empty and item.is_valid]
+    if removable:
         # Roofless parts (terrace, courtyard, ground) leave the footprint.  A mitred
         # opening removes notches and corner contacts that cannot be extruded.
-        reduced = footprint.difference(unary_union([simplified[index] for index in none_ids]))
+        reduced = footprint.difference(unary_union(removable))
         reduced = reduced.buffer(-0.1, join_style=2).buffer(0.1, join_style=2)
         pieces = [item for item in getattr(reduced, "geoms", [reduced]) if isinstance(item, Polygon) and not item.is_empty]
         if not pieces:
             return Partition([footprint], []), np.zeros(1, dtype=int)
-        reduced = Polygon(max(pieces, key=lambda item: item.area).exterior).simplify(outline_simplify_m)
+        reduced = Polygon(max(pieces, key=lambda item: item.area).exterior)
+        reduced = reduced.simplify(0.02 if keep_outline else outline_simplify_m)
+        if outline_clean is not None:
+            # The cut leaves no kinks or bevels (straight facades, sharp corners) on the reduced outline
+            from samcloud.buildings.outline_clean import clean_outline
+
+            cleaned, _report = clean_outline(reduced, outline_clean)
+            if cleaned.is_valid and not cleaned.is_empty and isinstance(cleaned, Polygon):
+                reduced = cleaned
     # Node all region boundaries and the footprint outline together so that
     # neighbouring cells share exactly identical vertices (watertight extrusion).
     roof_polygons = [simplified[index] for index in roof_ids]
@@ -467,11 +532,14 @@ def partition_from_raster(
                 if length <= 1e-8:
                     break
                 first, second = planes[labels[index] - 1], planes[labels[neighbour] - 1]
-                shared = cell.boundary.intersection(cells[neighbour].boundary)
-                samples = [np.asarray(point, dtype=float) for part_ in getattr(shared, "geoms", [shared]) for point in getattr(part_, "coords", [])]
+                # the jump is judged over the whole island outline: on the shared edge alone two planes that
+                # meet there always look flush, even when the island's far edge is metres off the neighbour plane
+                samples = [np.asarray(point, dtype=float) for point in cell.exterior.coords]
                 jump = max((abs(_plane_height(first, point) - _plane_height(second, point)) for point in samples), default=0.0)
-                if jump >= (0.6 if thin else merge_jump_m):
-                    continue
+                parapet_strip = (merge_parapet_strips and thin and jump <= 1.5
+                                 and cell.boundary.intersection(reduced.exterior.buffer(0.15)).length >= 0.4 * cell.length)
+                if jump >= (0.6 if thin else merge_jump_m) and not parapet_strip:
+                    continue  # a thin raised strip along the outline is a parapet: an own element (buildings.eaves), not roof
                 merged = cell.union(cells[neighbour])
                 if not isinstance(merged, Polygon) or merged.interiors:
                     continue
@@ -486,7 +554,20 @@ def partition_from_raster(
     cells = [cells[item] for item in order]
     labels = [labels[item] for item in order]
     cells = clean_cells(cells, np.asarray(labels, dtype=int), planes, reduced, ridge_tolerance=simplify_m, step_tolerance=step_simplify_m) if ridge_snap_m > 0 else cells
-    return Partition(cells, _adjacency(cells), reduced, feature_list, feature_geometry), np.asarray(labels, dtype=int)
+    straight_report: dict = {}
+    straight_cfg = straighten_settings(straighten)
+    if straight_cfg["enabled"] and ridge_snap_m > 0:
+        cells, straight_report = straighten_partition(
+            cells, np.asarray(labels, dtype=int), planes, reduced, settings=straight_cfg, keep_outline=keep_outline,
+            dsm_xyz=np.asarray(raster_xyz, dtype=float), resolution=resolution,
+        )
+        if straight_report.get("applied") and not keep_outline:
+            union = unary_union(cells)
+            if isinstance(union, Polygon):
+                reduced = Polygon(union.exterior)  # the straightened outline is the new footprint
+    else:
+        straight_report = {"applied": False, "reason": "disabled"}
+    return Partition(cells, _adjacency(cells), reduced, feature_list, feature_geometry, straight_report), np.asarray(labels, dtype=int)
 
 
 def _plane_xy_line(first: RoofPlane, second: RoofPlane) -> tuple[float, float, float] | None:
@@ -595,7 +676,13 @@ def clean_cells(
             if not shapes[cell].is_valid:
                 return False
             for other in range(len(rings)):
-                if other != cell and other in shapes and shapes[cell].intersection(shapes[other]).area > 1e-6:
+                if other == cell or other not in shapes:
+                    continue
+                try:
+                    overlap = shapes[cell].intersection(shapes[other]).area
+                except shapely.errors.GEOSException:
+                    return False  # an invalid neighbour ring: never move into an undecidable state
+                if overlap > 1e-6:
                     return False
         return True
 

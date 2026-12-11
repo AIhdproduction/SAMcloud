@@ -23,7 +23,7 @@ import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol
 
 from samcloud.app.i18n import t
 from samcloud.assistant.credentials import redact
@@ -34,6 +34,37 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 USER_AGENT = "SAMcloud"
 _DETAIL_LIMIT = 300
+
+# Effort / thinking levels each provider family accepts (an empty tuple = no choice offered).
+CLAUDE_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+OPENAI_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+OPENROUTER_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+OLLAMA_THINK_LEVELS: tuple[str, ...] = ("off", "on")
+
+# Context windows of the Claude models (shared by the API-key and the subscription adapter).
+CLAUDE_CONTEXT_TOKENS: dict[str, int] = {
+    "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
+}
+DEFAULT_CLAUDE_CONTEXT_TOKENS = 200_000
+
+
+def claude_context_length(model: str) -> int:
+    """Context window of ``model``: longest matching prefix of :data:`CLAUDE_CONTEXT_TOKENS`, else the default.
+
+    Longest-prefix matching makes dated ids such as ``claude-opus-5-5-20260101`` resolve to their family."""
+    name = str(model or "")
+    best = max(
+        (prefix for prefix in CLAUDE_CONTEXT_TOKENS if name.startswith(prefix)),
+        key=len,
+        default=None,
+    )
+    return (
+        CLAUDE_CONTEXT_TOKENS[best]
+        if best is not None
+        else DEFAULT_CLAUDE_CONTEXT_TOKENS
+    )
 
 
 @dataclass
@@ -63,14 +94,34 @@ class ChatMessage:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     images: list[bytes] = field(default_factory=list)  # PNG bytes
+    # provider blocks that must go back to the provider UNCHANGED with this assistant message (Anthropic: the
+    # ``thinking`` / ``redacted_thinking`` blocks of a tool-use answer); other adapters ignore them
+    blocks: list[dict] = field(default_factory=list)
 
 
 @dataclass
 class Usage:
-    """Token usage of one request."""
+    """Token usage of one request.
+
+    ``input_tokens`` are the uncached prompt tokens; ``cache_read_tokens`` / ``cache_write_tokens`` the prompt tokens
+    read from / written to the provider's prompt cache (0 when the provider does not report them).  ``cost_usd`` is a
+    cost the provider reported itself (the Claude subscription reports its API-equivalent cost), else None.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None
+
+    @property
+    def total_input_tokens(self) -> int:
+        """All prompt tokens (uncached + cache read + cache write)."""
+        return (
+            int(self.input_tokens or 0)
+            + int(self.cache_read_tokens or 0)
+            + int(self.cache_write_tokens or 0)
+        )
 
 
 @dataclass
@@ -101,6 +152,9 @@ class ModelInfo:
     size_bytes: int | None = None
     parameter_size: str | None = None
     remote: bool = False
+    effort_levels: tuple[str, ...] = ()
+    # unix timestamp the provider reports for the model (OpenAI / OpenRouter ``created``); None when unknown
+    created: int | None = None
 
 
 @dataclass
@@ -190,8 +244,16 @@ class Provider(Protocol):
 
     def model_info(self, model: str) -> ModelInfo: ...
 
-    def chat(self, messages: list[ChatMessage], tools: list[ToolSpec], *, model: str, max_tokens: int,
-             timeout: float) -> ChatResponse: ...
+    def chat(
+        self,
+        messages: list[ChatMessage],
+        tools: list[ToolSpec],
+        *,
+        model: str,
+        max_tokens: int,
+        timeout: float,
+        effort: str | None = None,
+    ) -> ChatResponse: ...
 
     def test_connection(self, model: str | None) -> ConnectionResult: ...
 
@@ -200,13 +262,31 @@ class Provider(Protocol):
 # HTTP
 # ------------------------------------------------------------------------------------------------
 
-_NO_TOOLS_MARKERS = ("does not support tools", "support tool use", "tool use is not supported",
-                     "tools is not supported", "does not support function")
+_NO_TOOLS_MARKERS = (
+    "does not support tools",
+    "support tool use",
+    "tool use is not supported",
+    "tools is not supported",
+    "does not support function",
+)
 # error texts of a full context window or a repeating model (Ollama, llama.cpp, OpenAI, Anthropic, OpenRouter)
-CONTEXT_ERROR_MARKERS = ("token repeat limit", "repeat limit reached", "prediction aborted", "context length",
-                         "context_length", "maximum context", "context window", "prompt too long", "prompt is too long",
-                         "too many tokens", "exceeds the context", "exceed context", "input is too long",
-                         "reduce the length of the messages", "num_ctx")
+CONTEXT_ERROR_MARKERS = (
+    "token repeat limit",
+    "repeat limit reached",
+    "prediction aborted",
+    "context length",
+    "context_length",
+    "maximum context",
+    "context window",
+    "prompt too long",
+    "prompt is too long",
+    "too many tokens",
+    "exceeds the context",
+    "exceed context",
+    "input is too long",
+    "reduce the length of the messages",
+    "num_ctx",
+)
 CHARS_PER_TOKEN = 3.0  # conservative: JSON with many digits needs more tokens per character than prose
 
 
@@ -219,8 +299,17 @@ def is_context_error(error: BaseException) -> bool:
     """True when ``error`` says the context window is full or the model aborted because it kept repeating."""
     if isinstance(error, ContextError):
         return True
-    if not isinstance(error, ProviderError) or isinstance(error, (AuthError, Unreachable, ModelMissing, RateLimited,
-                                                                  NoToolSupport, ProviderTimeout)):
+    if not isinstance(error, ProviderError) or isinstance(
+        error,
+        (
+            AuthError,
+            Unreachable,
+            ModelMissing,
+            RateLimited,
+            NoToolSupport,
+            ProviderTimeout,
+        ),
+    ):
         return False
     lowered = str(error).lower()
     return any(marker in lowered for marker in CONTEXT_ERROR_MARKERS)
@@ -253,11 +342,20 @@ def _detail(body: str, secrets: Iterable[str]) -> str:
 
 
 def _is_timeout(reason: Any) -> bool:
-    return isinstance(reason, (socket.timeout, TimeoutError)) or "timed out" in str(reason).lower()
+    return (
+        isinstance(reason, (socket.timeout, TimeoutError))
+        or "timed out" in str(reason).lower()
+    )
 
 
-def map_http_error(code: int, body: str, headers: Any, *, secrets: Iterable[str] = (),
-                   not_found_is_model: bool = True) -> ProviderError:
+def map_http_error(
+    code: int,
+    body: str,
+    headers: Any,
+    *,
+    secrets: Iterable[str] = (),
+    not_found_is_model: bool = True,
+) -> ProviderError:
     """Translate an HTTP error status into the matching :class:`ProviderError`."""
     detail = _detail(body, secrets)
     lowered = detail.lower()
@@ -267,20 +365,37 @@ def map_http_error(code: int, body: str, headers: Any, *, secrets: Iterable[str]
         return AuthError(t("assistant.settings.error.auth", detail=detail))
     if code == 404 and not_found_is_model:
         return ModelMissing(t("assistant.settings.error.model_missing", detail=detail))
-    if code in (400, 413, 422, 500, 503) and any(marker in lowered for marker in CONTEXT_ERROR_MARKERS):
-        return ContextError(t("assistant.settings.error.context", code=code, detail=detail))
+    if code in (400, 413, 422, 500, 503) and any(
+        marker in lowered for marker in CONTEXT_ERROR_MARKERS
+    ):
+        return ContextError(
+            t("assistant.settings.error.context", code=code, detail=detail)
+        )
     if code == 429:
         retry = _retry_after(headers)
         if retry is not None:
-            message = t("assistant.settings.error.rate_limited_retry", seconds=int(round(retry)), detail=detail)
+            message = t(
+                "assistant.settings.error.rate_limited_retry",
+                seconds=int(round(retry)),
+                detail=detail,
+            )
         else:
             message = t("assistant.settings.error.rate_limited", detail=detail)
         return RateLimited(message, retry)
     return BadResponse(t("assistant.settings.error.http", code=code, detail=detail))
 
 
-def http_json(method: str, url: str, *, headers: dict[str, str] | None = None, body: Any = None,
-              timeout: float = 30.0, secrets: Iterable[str] = (), not_found_is_model: bool = True) -> Any:
+def http_json(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: Any = None,
+    timeout: float = 30.0,
+    secrets: Iterable[str] = (),
+    not_found_is_model: bool = True,
+    on_response: Callable[[Any], None] | None = None,
+) -> Any:
     """Send one JSON request and return the decoded JSON answer; every failure becomes a :class:`ProviderError`."""
     secrets = tuple(item for item in secrets if item)
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -290,33 +405,75 @@ def http_json(method: str, url: str, *, headers: dict[str, str] | None = None, b
         data = json.dumps(body).encode("utf-8")
         request_headers.setdefault("Content-Type", "application/json")
     try:
-        request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
+        request = urllib.request.Request(
+            url, data=data, headers=request_headers, method=method
+        )
+        # Credentials belong to this endpoint and must not follow HTTP redirects.
+        for name in ("Authorization", "X-api-key"):
+            if request.has_header(name):
+                value = request.get_header(name)
+                request.remove_header(name)
+                request.add_unredirected_header(name, value)
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - user-configured endpoints
+            if on_response is not None:
+                try:
+                    on_response(response)
+                except Exception:  # noqa: BLE001 - a tracking callback must never break the request
+                    pass
             raw = response.read()
     except urllib.error.HTTPError as error:
         try:
             text = error.read().decode("utf-8", "replace")
         except Exception:  # body not readable
             text = ""
-        mapped = map_http_error(error.code, text, error.headers, secrets=secrets, not_found_is_model=not_found_is_model)
-        LOGGER.info("AI provider request %s %s failed: %s", method, redact(url, secrets), mapped)
+        mapped = map_http_error(
+            error.code,
+            text,
+            error.headers,
+            secrets=secrets,
+            not_found_is_model=not_found_is_model,
+        )
+        LOGGER.info(
+            "AI provider request %s %s failed: %s", method, redact(url, secrets), mapped
+        )
         raise mapped from None
     except urllib.error.URLError as error:
         reason = redact(getattr(error, "reason", error), secrets)
         if _is_timeout(getattr(error, "reason", None)):
-            raise ProviderTimeout(t("assistant.settings.error.timeout", seconds=int(round(timeout)))) from None
-        raise Unreachable(t("assistant.settings.error.unreachable", url=_origin(url), detail=reason)) from None
+            raise ProviderTimeout(
+                t("assistant.settings.error.timeout", seconds=int(round(timeout)))
+            ) from None
+        raise Unreachable(
+            t("assistant.settings.error.unreachable", url=_origin(url), detail=reason)
+        ) from None
     except (socket.timeout, TimeoutError):
-        raise ProviderTimeout(t("assistant.settings.error.timeout", seconds=int(round(timeout)))) from None
+        raise ProviderTimeout(
+            t("assistant.settings.error.timeout", seconds=int(round(timeout)))
+        ) from None
     except (ConnectionError, OSError) as error:
-        raise Unreachable(t("assistant.settings.error.unreachable", url=_origin(url),
-                            detail=redact(error, secrets))) from None
+        raise Unreachable(
+            t(
+                "assistant.settings.error.unreachable",
+                url=_origin(url),
+                detail=redact(error, secrets),
+            )
+        ) from None
     except http.client.HTTPException as error:
-        raise Unreachable(t("assistant.settings.error.unreachable", url=_origin(url),
-                            detail=redact(type(error).__name__, secrets))) from None
+        raise Unreachable(
+            t(
+                "assistant.settings.error.unreachable",
+                url=_origin(url),
+                detail=redact(type(error).__name__, secrets),
+            )
+        ) from None
     except ValueError as error:  # malformed URL
-        raise Unreachable(t("assistant.settings.error.unreachable", url=_origin(url),
-                            detail=redact(error, secrets))) from None
+        raise Unreachable(
+            t(
+                "assistant.settings.error.unreachable",
+                url=_origin(url),
+                detail=redact(error, secrets),
+            )
+        ) from None
     try:
         return json.loads(raw.decode("utf-8")) if raw else {}
     except ValueError:
@@ -337,6 +494,7 @@ def _origin(url: str) -> str:
 # ------------------------------------------------------------------------------------------------
 # shared adapter behaviour
 # ------------------------------------------------------------------------------------------------
+
 
 def tool_names_by_id(messages: Iterable[ChatMessage]) -> dict[str, str]:
     """Map tool-call ids of the assistant messages to the tool names (some wire formats need the name)."""
@@ -364,6 +522,57 @@ class BaseProvider:
     """Shared ``test_connection`` logic; subclasses implement the wire format."""
 
     name = "base"
+    configured_context: int = 0
+    api_kind: str = ""
+
+    def endpoint_model_info(self, model: str) -> ModelInfo:
+        """Read compatible endpoint metadata once per model, using the serving window first."""
+        from samcloud.assistant.review_budget import DEFAULT_CONTEXT, model_window, reported_window
+
+        cached = getattr(self, "_endpoint_models", {})
+        if model in cached:
+            return cached[model]
+        root = self.base_url.removesuffix("/v1")
+
+        def metadata(path: str) -> dict:
+            try:
+                data = http_json("GET", root + path, headers=self._headers(), timeout=min(self.timeout, 3),
+                                 secrets=self._secrets(), not_found_is_model=False)
+            except (Unreachable, ProviderTimeout, AuthError):
+                if path == "/v1/models":
+                    raise
+                return {}
+            except ProviderError:
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        props = {} if self.configured_context else metadata("/props")
+        defaults = props.get("default_generation_settings")
+        context = self.configured_context or reported_window(
+            defaults.get("n_ctx") if isinstance(defaults, dict) else None, props.get("n_ctx"))
+        entry = {}
+        if not context or not props:
+            models = metadata("/v1/models").get("data")
+            if isinstance(models, list):
+                entry = next((row for row in models if isinstance(row, dict) and row.get("id") == model), {})
+            context = context or model_window(entry)
+        if not context:
+            context = DEFAULT_CONTEXT
+            LOGGER.info("[AI review] Endpoint context window unavailable, using %d tokens", context)
+        modalities = props.get("modalities", entry.get("input_modalities"))
+        vision = True
+        if isinstance(modalities, dict):
+            vision = modalities.get("vision", True)
+        elif isinstance(modalities, list):
+            vision = "image" in modalities
+        info = ModelInfo(model, supports_tools=True, supports_images=bool(vision), context_length=context,
+                         effort_levels=CLAUDE_EFFORT_LEVELS if self.api_kind == "anthropic" else OPENAI_EFFORT_LEVELS)
+        cached[model] = info
+        self._endpoint_models = cached
+        return info
+
+    def cancel(self) -> None:
+        """Abort the current request / subprocess; default no-op."""
 
     def _secrets(self) -> tuple[str, ...]:
         return ()
@@ -381,11 +590,20 @@ class BaseProvider:
         self._check_auth()
         if not model:
             models = self.list_models()
-            return ConnectionResult(True, "ok", t("assistant.settings.test.ok_models", count=len(models)))
+            return ConnectionResult(
+                True, "ok", t("assistant.settings.test.ok_models", count=len(models))
+            )
         info = self.model_info(model)
         if info.supports_tools is False:
-            return ConnectionResult(False, "no_tools", t("assistant.settings.error.no_tools", detail=model), info)
-        return ConnectionResult(True, "ok", t("assistant.settings.test.ok_model", model=model), info)
+            return ConnectionResult(
+                False,
+                "no_tools",
+                t("assistant.settings.error.no_tools", detail=model),
+                info,
+            )
+        return ConnectionResult(
+            True, "ok", t("assistant.settings.test.ok_model", model=model), info
+        )
 
     def test_connection(self, model: str | None) -> ConnectionResult:
         """Tiny request that checks address, key, model and tool support; never raises."""
@@ -394,12 +612,40 @@ class BaseProvider:
         except ProviderError as error:
             return ConnectionResult(False, error.kind, str(error))
         except Exception as error:  # never raise from a connection test
-            LOGGER.info("AI provider connection test failed: %s", redact(type(error).__name__, self._secrets()))
-            return ConnectionResult(False, "error", t("assistant.settings.error.unexpected",
-                                                      detail=redact(error, self._secrets())[:_DETAIL_LIMIT]))
+            LOGGER.info(
+                "AI provider connection test failed: %s",
+                redact(type(error).__name__, self._secrets()),
+            )
+            return ConnectionResult(
+                False,
+                "error",
+                t(
+                    "assistant.settings.error.unexpected",
+                    detail=redact(error, self._secrets())[:_DETAIL_LIMIT],
+                ),
+            )
 
 
-def get_provider(name: str, settings: "AssistantSettings", creds: dict[str, Any]) -> Provider:
+def endpoint_url(value: str) -> str:
+    """Validate a compatible API base URL before storing or using it."""
+    from urllib.parse import urlsplit
+
+    url = str(value or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(url)
+        valid = (parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+                 and parts.username is None and not parts.query and not parts.fragment
+                 and not any(c.isspace() or c == chr(92) for c in url))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(t("assistant.settings.error.other_url"))
+    return url
+
+
+def get_provider(
+    name: str, settings: "AssistantSettings", creds: dict[str, Any]
+) -> Provider:
     """Adapter for ``name`` built from the settings (base URLs) and credentials (keys, Ollama address).
 
     Raises :class:`AuthError` when a cloud provider has no key and :class:`ValueError` for an unknown name.
@@ -409,9 +655,45 @@ def get_provider(name: str, settings: "AssistantSettings", creds: dict[str, Any]
     if name == "ollama":
         from samcloud.assistant.providers.ollama import OllamaProvider
 
-        url = str(creds.get("ollama_url") or settings.ollama_url_default or DEFAULT_OLLAMA_URL)
-        return OllamaProvider(url, num_ctx=getattr(settings, "ollama_num_ctx", "auto"),
-                              num_ctx_max=getattr(settings, "ollama_num_ctx_max", None))
+        url = str(
+            creds.get("ollama_url") or settings.ollama_url_default or DEFAULT_OLLAMA_URL
+        )
+        return OllamaProvider(
+            url,
+            num_ctx=getattr(settings, "ollama_num_ctx", "auto"),
+            num_ctx_max=getattr(settings, "ollama_num_ctx_max", None),
+        )
+    if (
+        name == "claude_code"
+    ):  # Claude subscription: token optional (fallback: the claude CLI login)
+        from samcloud.assistant.providers.claude_code import ClaudeCodeProvider
+
+        return ClaudeCodeProvider(
+            oauth_token=str(creds.get(KEY_FIELDS["claude_code"]) or "").strip(),
+            cli_path=str(getattr(settings, "claude_cli_path", "") or "").strip()
+            or None,
+        )
+    if name == "other":
+        from samcloud.assistant.providers.ollama import is_local_url
+        from samcloud.assistant.providers.anthropic import AnthropicProvider
+        from samcloud.assistant.providers.openai_compat import OpenAICompatProvider
+
+        url = endpoint_url(settings.other_base_url)
+        key = str(creds.get(KEY_FIELDS[name]) or "").strip()
+        if not key and not is_local_url(url):
+            raise AuthError(t("assistant.settings.error.other_key"))
+        if settings.other_api_kind == "anthropic":
+            adapter = AnthropicProvider(key, url)
+            adapter.name = name
+        elif settings.other_api_kind == "openai":
+            adapter = OpenAICompatProvider(name, key, url.removesuffix("/v1") + "/v1")
+        else:
+            raise ValueError(t("assistant.settings.error.other_kind"))
+        adapter.api_kind = settings.other_api_kind
+        adapter.configured_context = int(settings.other_context_window)
+        if adapter.configured_context < 0:
+            raise ValueError(t("assistant.settings.error.other_context"))
+        return adapter
     if name not in KEY_FIELDS:
         raise ValueError(f"unknown AI provider: {name}")
     key = str(creds.get(KEY_FIELDS[name]) or "").strip()

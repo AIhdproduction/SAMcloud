@@ -725,6 +725,14 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
     warnings = _list(processing.get("warnings"))
+    for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
+        data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
+        runs = data if isinstance(data, list) else _list(_dict(data).get("runs"))
+        latest = _dict(runs[-1]) if runs else {}
+        if latest.get("status") == "incomplete":
+            scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
+            reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
+            warnings.append(f"AI review incomplete ({scope}): {reason}")
     if warnings:
         b.run = True
     else:

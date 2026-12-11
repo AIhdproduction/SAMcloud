@@ -41,6 +41,9 @@ from samcloud.bim.core.model import (
 
 TOLERANCE = 1e-9
 """Geometric tolerance for containment checks (m)."""
+MITER_CAP_M = 1.0
+"""A join cut vertex may lie at most ``max(MITER_CAP_M, MITER_CAP_FACTOR * thickness)`` from the wall's axis end point."""
+MITER_CAP_FACTOR = 6.0
 
 
 @dataclass(frozen=True)
@@ -223,6 +226,19 @@ def _t_cut(frame_a: _Frame, end_a: JoinEnd, frame_b: _Frame) -> _EndPoints | Non
     return right, left
 
 
+def _end_point(frame: _Frame, end: JoinEnd) -> Vec2:
+    """Axis point of the given (untrimmed) wall end."""
+    return frame.start if end == JoinEnd.START else add_scaled(frame.start, frame.direction, frame.length)
+
+
+def _cut_capped(frame: _Frame, end: JoinEnd, cut: _EndPoints) -> bool:
+    """True when both cut vertices lie within the miter cap of the wall end (two nearly parallel walls put the
+    intersection of their faces metres or kilometres away: that join is refused and the end stays square)."""
+    cap = max(MITER_CAP_M, MITER_CAP_FACTOR * (frame.hi - frame.lo))
+    point = _end_point(frame, end)
+    return all(math.isfinite(v[0]) and math.isfinite(v[1]) and math.hypot(v[0] - point[0], v[1] - point[1]) <= cap for v in cut)
+
+
 def _axis_s(frame: _Frame, right: Vec2, left: Vec2) -> float:
     """Axis distance where the end cut line (through both face vertices) crosses the axis."""
     s_right = dot(sub(right, frame.start), frame.direction)
@@ -276,6 +292,9 @@ def compute_wall_geometries(
             if l_result is None:
                 fail(join, "joined walls are parallel; ends stay square")
                 continue
+            if not (_cut_capped(frames[p.wall_a], p.end_a, l_result[0]) and _cut_capped(frames[p.wall_b], p.end_b, l_result[1])):
+                fail(join, "join cut too far from the wall ends (nearly parallel walls); ends stay square")
+                continue
             cuts[keys[0]] = l_result[0]
             cuts[keys[1]] = l_result[1]
         else:
@@ -287,6 +306,9 @@ def compute_wall_geometries(
             t_result = _t_cut(frames[abutting], end, frames[path])
             if t_result is None:
                 fail(join, "T join walls are parallel; end stays square")
+                continue
+            if not _cut_capped(frames[abutting], end, t_result):
+                fail(join, "T join cut too far from the wall end (nearly parallel walls); end stays square")
                 continue
             cuts[(abutting, end)] = t_result
 

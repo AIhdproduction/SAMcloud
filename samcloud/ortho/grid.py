@@ -52,12 +52,23 @@ class OrthoGrid:
         return float(dx[0]), float(dx[1]), float(dy[0]), float(dy[1]), float(origin[0]), float(origin[1])
 
 
-def grid_for_bounds(bounds: tuple[float, float, float, float], pixel_size: float, max_side: int) -> OrthoGrid:
-    """Build an outward-rounded grid, increasing pixel size where a side exceeds ``max_side``."""
+def grid_for_bounds(bounds: tuple[float, float, float, float], pixel_size: float, max_side: int, align: float = 0.0) -> OrthoGrid:
+    """Build an outward-rounded grid, increasing pixel size where a side exceeds ``max_side``.
+
+    ``align`` > 0 puts the anchors on a fixed lattice: the west edge is rounded down and the north edge up to a multiple
+    of ``align`` (rows are counted from the north edge), so a point falls into the same pixel whatever the extent.  The
+    lattice is skipped when the pixel size had to grow beyond ``pixel_size`` (``max_side``).
+    """
     min_x, min_y, max_x, max_y = (float(value) for value in bounds)
     if pixel_size <= 0 or max_side < 1 or max_x < min_x or max_y < min_y:
         raise ValueError("Invalid orthophoto grid bounds")
     requested = max(pixel_size, (max_x - min_x) / max_side, (max_y - min_y) / max_side)
+    if align > 0.0 and requested <= pixel_size:
+        min_x = math.floor(min_x / align + 1e-9) * align
+        top = math.ceil(max_y / align - 1e-9) * align
+        width = max(1, math.ceil((max_x - min_x) / requested - 1e-9))
+        height = max(1, math.ceil((top - min_y) / requested - 1e-9))
+        return OrthoGrid(min_x, top - height * requested, min_x + width * requested, top, requested, width, height)
     width = max(1, math.ceil((max_x - min_x) / requested))
     height = max(1, math.ceil((max_y - min_y) / requested))
     return OrthoGrid(min_x, min_y, min_x + width * requested, min_y + height * requested, requested, width, height)

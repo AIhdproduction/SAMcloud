@@ -42,9 +42,16 @@ outdoor_extra_layers:
   - {name: S-BLDG-ROOF-EDGE, color: 151, linetype: CONTINUOUS, lineweight: 35}
   - {name: S-BLDG-WIND, color: 141, linetype: CONTINUOUS, lineweight: 18}
   - {name: S-BLDG-DOOR, color: 37, linetype: CONTINUOUS, lineweight: 18}
+  # roof parts (samcloud/buildings/roof_beams.py, canopies.py): beam rectangles, canopy outlines (overhead = dashed), canopy supports
+  - {name: S-BLDG-BEAM, color: 8, linetype: CONTINUOUS, lineweight: 25}
+  - {name: S-BLDG-CANP, color: 23, linetype: DASHED, lineweight: 25}
+  - {name: S-BLDG-COLS, color: 7, linetype: CONTINUOUS, lineweight: 25}
+  - {name: S-BLDG-CHIM, color: 1, linetype: CONTINUOUS, lineweight: 25}   # Chimneys / flue pipes (samcloud/buildings/chimneys.py)
+  - {name: S-BLDG-SKYL, color: 5, linetype: CONTINUOUS, lineweight: 25}   # Roof windows (samcloud/buildings/skylights.py)
   - {name: S-SHRUB, color: 81, linetype: CONTINUOUS, lineweight: 18}
   - {name: S-PATH, color: 252, linetype: CONTINUOUS}
   - {name: S-GUTR, color: 251, linetype: CONTINUOUS, lineweight: 25}
+  - {name: S-STAIR, color: 30, true_color: [201, 122, 58], linetype: CONTINUOUS, lineweight: 25}
   - {name: S-TOPO-TIN, color: 53, linetype: CONTINUOUS, frozen: true}
   # Outdoor colours (ACI + true colour) come from config/outdoor_style.yaml (single source of truth); the ACI values here only mirror it as a fallback.
   - {name: S-TOPO-MAJR, color: 34, true_color: [150, 60, 40], linetype: CONTINUOUS, lineweight: 25}
@@ -52,6 +59,12 @@ outdoor_extra_layers:
   - {name: S-TOPO-TEXT, color: 34, true_color: [150, 60, 40], linetype: CONTINUOUS, lineweight: 18}
   - {name: S-ELEV, color: 7, linetype: CONTINUOUS, lineweight: 18}
   - {name: S-ANNO-GRENZE, color: 1, linetype: DASHED, lineweight: 25}
+  # Survey-plan labels (samcloud/outdoor_model/labels.py): kept off the geometry layers, so area/curb/block rules stay clean.
+  - {name: S-BLDG-TEXT, color: 41, linetype: CONTINUOUS, lineweight: 18}
+  - {name: S-PAVE-TEXT, color: 8, linetype: CONTINUOUS, lineweight: 13}
+  - {name: S-WALL-TEXT, color: 35, linetype: CONTINUOUS, lineweight: 13}
+  - {name: S-FENC-TEXT, color: 33, linetype: CONTINUOUS, lineweight: 13}
+  - {name: S-CURB-TEXT, color: 137, linetype: CONTINUOUS, lineweight: 13}
 
 # AI assistant (samcloud/assistant/dxf_patch.py): layers drawn only into plans the assistant edited (not class-driven,
 # ignored by the loader in samcloud/dxf/layers.py; plans without assistant edits never get them).

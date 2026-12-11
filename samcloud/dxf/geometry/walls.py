@@ -117,8 +117,13 @@ def opening_entities(
     *,
     swing_arc: bool = False,
     wall_thickness: float = 0.2,
+    leaf_thickness: float | None = None,
 ) -> list[dict[str, object]]:
-    """Return jambs and window glazing lines, plus optional door swing arcs."""
+    """Return jambs and window glazing lines, plus optional door swing arcs.
+
+    With ``swing_arc`` a door gets a thin true ARC and its open leaf as a closed rectangle ``leaf_thickness`` thick
+    (metres; default ``symbols.door_leaf_thickness_m`` of dxf_export.yaml, 0 = one leaf line), like the DOOR block.
+    """
     if wall_thickness <= 0:
         raise ValueError("Wall thickness must be positive")
     entities: list[dict[str, object]] = []
@@ -144,7 +149,19 @@ def opening_entities(
         elif swing_arc:
             jamb = np.asarray(spec["start"])
             angle = math.degrees(math.atan2(direction[1], direction[0]))
-            entities.append({"type": "arc", "center": jamb.tolist(), "radius": float(spec["width"]), "start_angle": angle, "end_angle": angle + 90.0})
+            width = float(spec["width"])
+            entities.append({"type": "arc", "center": jamb.tolist(), "radius": width, "start_angle": angle, "end_angle": angle + 90.0})
+            if leaf_thickness is None:
+                from samcloud.ortho.vector.symbols import door_leaf_thickness_m
+
+                leaf_thickness = door_leaf_thickness_m()
+            thickness = min(max(float(leaf_thickness), 0.0), 0.25 * width)
+            tip = jamb + normal * width
+            if thickness > 0.0:
+                leaf = [jamb, jamb + direction * thickness, tip + direction * thickness, tip]
+                entities.append({"type": "polyline", "points": [point.tolist() for point in leaf], "closed": True})
+            else:
+                entities.append({"type": "line", "start": jamb.tolist(), "end": tip.tolist()})
     return entities
 
 

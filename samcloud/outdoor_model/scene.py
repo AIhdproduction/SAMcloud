@@ -19,6 +19,7 @@ def assemble_scene(*element_lists: Iterable[object], frame: LocalFrame) -> Scene
         origin_offset=tuple(float(v) for v in frame.origin_lv95),
         crs=CrsInfo(epsg=frame.epsg, name=f"EPSG:{frame.epsg}", vertical_datum=frame.vertical_datum, source="input"))
     scene = Scene(settings=settings, sites={site.id: site})
+    element_lists = _without_site_elements_on_buildings(element_lists)
     for group in element_lists:
         for element in group or ():
             if isinstance(element, BuildingElement):
@@ -29,7 +30,50 @@ def assemble_scene(*element_lists: Iterable[object], frame: LocalFrame) -> Scene
                 # This can occur when a caller supplies facade records before the envelope.
                 scene.buildings[element.building_id] = Building(id=element.building_id, name=element.building_id, site_id=site.id)
             scene.add(element)
+    try:  # Every door bottom on the ground at its facade (in place: DXF and IFC are drawn from these objects)
+        from samcloud.outdoor_model.buildings import lift_windows_above_ground, place_openings_in_facade, seat_doors
+
+        placed = place_openings_in_facade(list(scene.elements.values()))  # Every frame in the visible facade
+        for new_host, original in placed["new_hosts"]:
+            scene.add(new_host)
+            for group in element_lists:  # the DXF builders get the same lists: the new host goes next to its original
+                if isinstance(group, list) and any(item is original for item in group):
+                    group.append(new_host)
+                    break
+        seat_doors(list(scene.elements.values()))
+        lift_windows_above_ground(list(scene.elements.values()))  # no window reaches into the ground
+    except Exception:  # noqa: BLE001 - the doors keep their measured heights
+        pass
     return scene
+
+
+DROPPED_ON_BUILDINGS: list[tuple[str, str]] = []  # (element id, reason) of the last assembly (report / tests)
+
+
+def _without_site_elements_on_buildings(element_lists):
+    """Pipeline site walls / fences on a building roof or measured again as a building's own wall
+    (:func:`samcloud.outdoor_model.site_walls.site_elements_on_buildings`) are dropped.  List groups are changed IN PLACE,
+    so the DXF builders that get the same lists draw exactly the IFC elements."""
+    groups = [group for group in element_lists]
+    DROPPED_ON_BUILDINGS.clear()
+    try:
+        from samcloud.outdoor_model.site_walls import site_elements_on_buildings
+
+        found = site_elements_on_buildings([element for group in groups for element in (group or ())])
+    except Exception:  # noqa: BLE001 - nothing is dropped
+        return groups
+    drop = {id(element) for element, _reason in found}
+    if not drop:
+        return groups
+    DROPPED_ON_BUILDINGS.extend((str(element.id), reason) for element, reason in found)
+    out = []
+    for group in groups:
+        if isinstance(group, list):
+            group[:] = [element for element in group if id(element) not in drop]
+            out.append(group)
+        else:
+            out.append([element for element in (group or ()) if id(element) not in drop])
+    return out
 
 
 def _styles() -> tuple[dict[str, int], dict[str, str], dict[str, dict]]:

@@ -10,6 +10,41 @@ from pathlib import Path
 
 import pytest
 
+# The real user config dir, captured before any test can change APPDATA. Nothing in the suite may resolve to it.
+_REAL_APPDATA = os.environ.get("APPDATA")
+REAL_USER_CONFIG_DIR = Path(os.path.realpath(Path(_REAL_APPDATA) / "SAMcloud")) if _REAL_APPDATA else None
+
+
+def _is_real_user_dir(path: Path) -> bool:
+    if REAL_USER_CONFIG_DIR is None:
+        return False
+    real = Path(os.path.realpath(path))
+    return real == REAL_USER_CONFIG_DIR or REAL_USER_CONFIG_DIR in real.parents
+
+
+@pytest.fixture(autouse=True)
+def _isolated_user_config(monkeypatch: pytest.MonkeyPatch):
+    """Every test gets its own APPDATA / XDG_CONFIG_HOME below the test workdir, and a guard that raises when the
+    SAMcloud user config dir (ai_settings.yaml, ai_credentials.yaml, share_credentials.yaml, ai_knowledge) still
+    resolves to the real ``%APPDATA%\SAMcloud`` (2026-12-03: a test run overwrote the owner's real AI settings and key).
+    Tests that need a specific location still call ``monkeypatch.setenv("APPDATA", ...)`` themselves."""
+    from samcloud.core import secretfile
+
+    base = Path(os.environ.get("SAMCLOUD_TEST_WORKDIR") or tempfile.gettempdir())
+    base = Path(os.path.realpath(base)) / f"userconfig_{uuid.uuid4().hex}"
+    monkeypatch.setenv("APPDATA", str(base / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "xdg"))
+    original = secretfile.config_dir
+
+    def guarded() -> Path:
+        result = original()
+        if _is_real_user_dir(result):
+            raise RuntimeError(f"test touched the real SAMcloud user config dir: {result}")
+        return result
+
+    monkeypatch.setattr(secretfile, "config_dir", guarded)
+    yield
+
 
 @pytest.fixture
 def tmp_path(request: pytest.FixtureRequest) -> Path:
@@ -53,3 +88,27 @@ def _english_ui(monkeypatch: pytest.MonkeyPatch):
     i18n.reload_translations()
     yield
     i18n.reload_translations()
+
+
+@pytest.fixture(autouse=True)
+def _no_automatic_ai_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The automatic AI review step of the DXF/IFC jobs (samcloud.dxf.ai_review) never contacts a real AI model in tests;
+    tests of the step opt in with ``monkeypatch.delenv("SAMCLOUD_AI_REVIEW_STEP")`` or an explicit ``ai_review=True``."""
+    monkeypatch.setenv("SAMCLOUD_AI_REVIEW_STEP", "0")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _release_gpu_cache_after_module():
+    """Hand torch's cached GPU memory back after every test module (the orthophoto tests otherwise keep ~16 GB reserved
+    until the whole suite ends, and the GPU is shared with Ollama / real runs). Never imports torch itself."""
+    yield
+    import sys
+
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    try:
+        if torch.cuda.is_available() and torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001 - best effort
+        pass

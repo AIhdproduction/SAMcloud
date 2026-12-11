@@ -85,7 +85,7 @@ def make_plan(units_per_metre: float = 1.0) -> BuildingPlan:
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory):
-    scene = build_scene(make_plan())
+    scene = build_scene(make_plan(), config={"openings": {"standard_doors": {"enabled": False}}})  # measured door head kept
     path = tmp_path_factory.mktemp("ifc") / "synthetic.ifc"
     result = write_ifc(scene, path)
     return scene, result, ifcopenshell.open(str(path)), path
@@ -139,12 +139,23 @@ def test_two_spaces_with_plan_areas(built) -> None:
     assert box[1][2] == pytest.approx(CEILING_Z, abs=1e-3)
 
 
-def test_ceilings_end_at_the_wall_faces(built) -> None:
+def test_ceilings_cover_the_wall_tops_by_default(built) -> None:
+    # config/bim_scene.yaml ceiling.cover_walls: true (2026-11-30): one closed ceiling per storey, split per room, over the wall tops
     scene, _, file, _ = built
+    geometry = compute_scene_geometry(scene)
+    assert len(file.by_type("IfcCovering")) == 2
+    shells = [Polygon(ceiling.outline) for ceiling in geometry.ceilings.values()]
+    assert unary_union(shells).area == pytest.approx(8.3 * 5.3, rel=0.01)  # the storey up to the outer wall faces
+    assert shells[0].intersection(shells[1]).area <= 1e-4
+    assert all(ceiling.elevation == pytest.approx(CEILING_Z) for ceiling in geometry.ceilings.values())
+
+
+def test_ceilings_end_at_the_wall_faces_without_cover_walls() -> None:
+    scene = build_scene(make_plan(), config={"ceiling": {"cover_walls": False}})
     geometry = compute_scene_geometry(scene)
     walls = unary_union([Polygon(g.footprint) for g in geometry.walls.values()])
 
-    assert len(file.by_type("IfcCovering")) == 2
+    assert len(geometry.ceilings) == 2
     for ceiling in geometry.ceilings.values():
         shell = Polygon(ceiling.outline)
         assert shell.intersection(walls).area <= 1e-4  # 1 cm2
@@ -253,7 +264,7 @@ def test_export_is_valid_and_deterministic(built, tmp_path: Path) -> None:
     assert report.express_findings == []
     assert report.ids_failures == []
     assert report.reimport_checked and report.reimport_mismatches == []
-    other = write_ifc(build_scene(make_plan()), tmp_path / "again.ifc")
+    other = write_ifc(build_scene(make_plan(), config={"openings": {"standard_doors": {"enabled": False}}}), tmp_path / "again.ifc")
     ids_first = sorted(e.GlobalId for e in file.by_type("IfcRoot"))
     ids_second = sorted(e.GlobalId for e in ifcopenshell.open(other.path).by_type("IfcRoot"))
     assert ids_first == ids_second
@@ -421,7 +432,7 @@ def test_door_gap_never_merges_a_thin_partition_with_an_offset_thick_wall() -> N
     plan.rooms = []
     plan.furniture = []
 
-    scene = build_scene(plan)
+    scene = build_scene(plan, config={"walls": {"standard_thickness": {"enabled": False}}})  # measured 0.17 m kept
     report = scene.derived["samcloud_build"]
     geometry = compute_scene_geometry(scene)
     footprints = sorted((Polygon(item.footprint) for item in geometry.walls.values() if item.footprint), key=lambda poly: poly.bounds[1])
@@ -472,3 +483,77 @@ def test_export_level_cancel_raises_between_stages(tmp_path: Path) -> None:
 def test_export_level_without_plan_model_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         export_level(tmp_path, "level_1")
+
+
+def test_valid_footprint_repairs_a_bow_tie() -> None:
+    from samcloud.bim.scene_builder import _safe_union, _valid_footprint
+
+    bow_tie = [(3.8, 0.0), (4.2, 1.0), (4.2, 0.0), (3.8, 1.0)]
+    assert not Polygon(bow_tie).is_valid
+    repaired = _valid_footprint(bow_tie)
+    assert repaired is not None and repaired.is_valid and repaired.area == pytest.approx(0.2)
+    assert _valid_footprint([(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)]) is None  # nothing polygonal left
+    square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    assert _valid_footprint(square).equals(Polygon(square))
+    union = _safe_union([Polygon([(0, 0), (4, 0), (4, 0.3), (0, 0.3)]), repaired, Polygon([(3.9, 0), (4.1, 0), (4.1, 3), (3.9, 3)])])
+    assert union.is_valid and union.area > 1.2
+
+
+def _bow_tie_scene(monkeypatch: pytest.MonkeyPatch, calls_with_bow_tie: int):
+    """build_scene with the first wall's footprint turned into a bow-tie (crossed join cuts) for the first
+    ``calls_with_bow_tie`` geometry passes; returns (scene, name of that wall)."""
+    import dataclasses
+
+    import samcloud.bim.scene_builder as scene_builder
+
+    real = scene_builder.compute_wall_geometries
+    state = {"calls": 0, "key": None}
+
+    def with_bow_tie(walls, joins, elevations):
+        geometries, rest = real(walls, joins, elevations)
+        state["calls"] += 1
+        if state["key"] is None:
+            state["key"] = sorted(geometries)[0]
+        key = state["key"]
+        if key in geometries and state["calls"] <= calls_with_bow_tie:
+            xs = [point[0] for point in geometries[key].footprint]
+            ys = [point[1] for point in geometries[key].footprint]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            geometries[key] = dataclasses.replace(geometries[key], footprint=((x0, y0), (x1, y1), (x1, y0), (x0, y1)))
+        return geometries, rest
+
+    monkeypatch.setattr(scene_builder, "compute_wall_geometries", with_bow_tie)
+    scene = scene_builder.build_scene(make_plan())
+    return scene, state
+
+
+def test_crossed_join_cuts_rebuild_the_wall_without_joins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Crossed join cuts leave a bow-tie footprint; the wall union used to raise a GEOS TopologyException."""
+    scene, state = _bow_tie_scene(monkeypatch, calls_with_bow_tie=1)
+    warnings = scene.derived["samcloud_build"]["warnings"]
+    assert any("join cuts cross each other, joins dropped" in warning for warning in warnings)
+    assert state["key"] in scene.elements  # rebuilt with square ends, not dropped
+    assert sum(1 for e in scene.elements.values() if e.kind == ElementKind.SPACE) == 2
+
+
+def test_wall_that_stays_invalid_is_dropped_and_the_scene_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    scene, state = _bow_tie_scene(monkeypatch, calls_with_bow_tie=99)
+    warnings = scene.derived["samcloud_build"]["warnings"]
+    assert state["key"] not in scene.elements
+    assert any("dropped" in warning for warning in warnings)
+    assert sum(1 for e in scene.elements.values() if e.kind == ElementKind.SPACE) == 2
+
+
+def test_export_qa_wall_union_survives_an_invalid_footprint() -> None:
+    from types import SimpleNamespace
+
+    from samcloud.bim.export import _solid_wall_union
+
+    walls = {
+        "a": SimpleNamespace(footprint=[(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.0, 0.3)]),
+        "b": SimpleNamespace(footprint=[(3.8, 0.0), (4.2, 1.0), (4.2, 0.0), (3.8, 1.0)]),  # bow-tie from a join cut
+        "c": SimpleNamespace(footprint=[(3.9, 0.0), (4.1, 0.0), (4.1, 3.0), (3.9, 3.0)]),
+        "d": SimpleNamespace(footprint=[(5.0, 5.0), (6.0, 5.0)]),  # nothing polygonal: skipped
+    }
+    merged = _solid_wall_union(SimpleNamespace(walls=walls, openings={}))
+    assert merged.is_valid and merged.area > 1.2

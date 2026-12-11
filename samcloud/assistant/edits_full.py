@@ -84,9 +84,9 @@ BULK_MAX_RENAMES = 200
 
 # element operations apply_to_kind may run per kind (door / window / passage are openings)
 BULK_OPS: dict[str, tuple[str, ...]] = {
-    "wall": ("move_wall", "set_wall_thickness", "delete_wall"),
+    "wall": ("move_wall", "set_wall_thickness", "delete_wall", "set_wall_height"),
     "opening": ("set_opening", "delete_opening"),
-    "furniture": ("move_furniture", "rotate_furniture", "delete_furniture", "set_furniture_class"),
+    "furniture": ("move_furniture", "rotate_furniture", "delete_furniture", "set_furniture_class", "resize_furniture"),
     "ceiling_object": ("move_ceiling_object", "delete_ceiling_object", "set_ceiling_object_height"),
 }
 BULK_KINDS: dict[str, str] = {"wall": "wall", "opening": "opening", "door": "opening", "window": "opening",
@@ -420,7 +420,8 @@ def _op_split_room(ctx: _Context, op: EditOp) -> list[Change]:
     if len(parts) < 2:
         raise EditError(f"The line does not split room {room.id} into two parts of at least {MIN_ROOM_AREA_M2} m2.",
                         key="assistant.edit.split_failed", params={"id": room.id})
-    name = _room_name(op.params.get("name"))
+    name = _room_name(op.params.get("name_de") or op.params.get("name"))
+    name_en = _room_name(op.params.get("name_en") or None)
     before = snapshot(plan, "room", room)
     label = Point(float(room.label_point[0]), float(room.label_point[1]))
     keep = next((part for part in parts if part.contains(label)), parts[0])
@@ -429,6 +430,8 @@ def _op_split_room(ctx: _Context, op: EditOp) -> list[Change]:
     for index, part in enumerate(part for part in parts if part is not keep):
         new_name = name if index == 0 and name else _unique_name(plan, room.name)
         new_room = _new_room(plan, room, part, new_name)
+        if index == 0 and name and name_en:  # the new room carries its own English name, not the old room's
+            new_room.name_en = name_en
         plan.rooms.append(new_room)
         changes.append(Change(new_room.id, "room", "added", None, snapshot(plan, "room", new_room), f"split from {room.id}"))
     return changes
@@ -464,7 +467,8 @@ def _op_merge_rooms(ctx: _Context, op: EditOp) -> list[Change]:
     if len(parts) != 1:
         raise EditError(f"Rooms {room.id} and {', '.join(ids)} do not touch (a wall between them must be deleted first).",
                         key="assistant.edit.not_adjacent", params={"id": room.id, "other": ", ".join(ids)})
-    name = _room_name(op.params.get("name"))
+    name = _room_name(op.params.get("name_de") or op.params.get("name"))
+    name_en = _room_name(op.params.get("name_en") or None)
     _check_room_overlaps(plan, room.id, parts[0], ignore=set(ids))
     before = snapshot(plan, "room", room)
     changes: list[Change] = []
@@ -474,6 +478,8 @@ def _op_merge_rooms(ctx: _Context, op: EditOp) -> list[Change]:
     _set_room_geometry(plan, room, parts[0])
     if name:
         room.name = name
+        if name_en:
+            room.name_en = name_en
     changes.insert(0, Change(room.id, "room", "modified", before, snapshot(plan, "room", room), f"merged with {', '.join(ids)}"))
     return changes
 
@@ -494,9 +500,11 @@ def _op_rename_rooms_bulk(ctx: _Context, op: EditOp) -> list[Change]:
         if current in seen:
             raise EditError(f"Room {current} is listed twice.", key="assistant.edit.bad_params", params={"param": "names"})
         seen.add(current)
-        name = _room_name(entry.get("name"))
-        changes.extend(_op_rename_room(ctx, EditOp("rename_room", current, {"name": name})))
-        resolved.append({"id": current, "name": str(name)})
+        name = _room_name(entry.get("name_de") or entry.get("name"))
+        name_en = _room_name(entry.get("name_en")) if entry.get("name_en") else None
+        params = {"name": name} | ({"name_en": name_en} if name_en else {})
+        changes.extend(_op_rename_room(ctx, EditOp("rename_room", current, params)))
+        resolved.append({"id": current, **{key: str(value) for key, value in params.items()}})
     ctx.resolved["names"] = resolved
     return changes
 
@@ -766,12 +774,16 @@ FULL_OPS: dict[str, OpSpec] = {
     "split_room": OpSpec(_op_split_room, _schema({
         "target": _TARGET,
         "line": {"type": "array", "items": _POINT, "minItems": 2, "maxItems": 2, "description": "Split line across the room."},
-        "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "Name of the new room (optional)."},
-    }, ["target", "line"]), "Split a room in two along a line.", "room"),
+        "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "German name of the new room (= name_de)."},
+        "name_de": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "German name of the new room."},
+        "name_en": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "English name of the new room."},
+    }, ["target", "line"]), "Split a room in two along a line (name the new room in German and English).", "room"),
     "merge_rooms": OpSpec(_op_merge_rooms, _schema({
         "target": _TARGET,
         "rooms": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Rooms merged into the target."},
-        "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "Name of the merged room (optional)."},
+        "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "New German name of the merged room (optional)."},
+        "name_de": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "New German name (optional, with name_en)."},
+        "name_en": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "New English name (optional, with name_de)."},
     }, ["target", "rooms"]), "Merge touching rooms into the target room.", "room"),
     "move_opening_to_wall": OpSpec(_op_move_opening_to_wall, _schema({
         "target": _TARGET,
@@ -798,11 +810,17 @@ FULL_OPS: dict[str, OpSpec] = {
     "rename_rooms_bulk": OpSpec(_op_rename_rooms_bulk, _schema({
         "names": {"type": "array", "minItems": 1, "maxItems": BULK_MAX_RENAMES,
                   "items": {"type": "object", "properties": {"id": {"type": "string"},
-                                                             "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH}},
-                            "required": ["id", "name"], "additionalProperties": False}},
+                                                             "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH},
+                                                             "name_de": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH},
+                                                             "name_en": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH}},
+                            "required": ["id"], "additionalProperties": False}},
     }, ["names"]), "Rename several rooms at once.", None),
 }
 
+# the review ops (wall height / length, wall -> furniture, furniture size) belong to the full-control tier too
+from samcloud.assistant.edits_review import REVIEW_NOTES, REVIEW_OPS  # noqa: E402 - needs the helpers above
+
+FULL_OPS.update(REVIEW_OPS)
 FULL_OP_NAMES: tuple[str, ...] = tuple(FULL_OPS)
 
 _FULL_NOTES: dict[str, str] = {
@@ -811,14 +829,16 @@ _FULL_NOTES: dict[str, str] = {
                 "on an existing wall or block an opening. Measure first (fit_surface kind wall) when the user did not give "
                 "the position.",
     "set_room_polygon": "The outline is clipped to the wall faces; area and label point are recomputed; rooms must not overlap.",
-    "split_room": "The new room keeps the heights of the old one; area and label points are recomputed.",
+    "split_room": "name_de and name_en of the new room are required. The new room keeps the heights of the old one; area and "
+                  "label points are recomputed.",
     "merge_rooms": "Rooms must touch; delete the wall between them first (delete_wall) in the same turn. The other rooms are removed.",
     "move_opening_to_wall": "The opening takes the new wall's thickness and direction and must fit without overlapping other openings.",
     "move_ceiling_object": "dx_m / dy_m in plan metres; footprint and 3D shape move together.",
     "set_ceiling_object_height": "Metres above the floor.",
     "apply_to_kind": "Use it for 'all ...' requests, e.g. kind wall, op set_wall_thickness, params {thickness_m: 0.12}, "
                      "filter {wall_kind: interior}. All matches change in one step (all or nothing); chain defaults to false.",
-    "rename_rooms_bulk": "names: [{id, name}].",
+    "rename_rooms_bulk": "names: [{id, name_de, name_en}] (German and English name of each room).",
+    **REVIEW_NOTES,
 }
 
 

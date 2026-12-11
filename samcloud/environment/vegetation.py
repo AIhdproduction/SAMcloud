@@ -22,6 +22,7 @@ from shapely import concave_hull
 from shapely.geometry import MultiPoint, Polygon
 
 from samcloud.drone.contracts import (
+    LOW_VEGETATION,
     MEDIUM_VEGETATION,
     SHRUB,
     TREE,
@@ -141,6 +142,55 @@ def _trunk_diameter(
     if not float(tc["min_diameter_m"]) <= diameter <= float(tc["max_diameter_m"]):
         return None, rms
     return float(diameter), rms
+
+
+_ESTIMATE_BAND_M = (0.3, 2.5)
+_ESTIMATE_MIN_POINTS = 8
+
+
+def trunk_diameter_estimate(
+    trunk_xyz: np.ndarray, trunk_xy: tuple[float, float], base_z: float, trunk_cfg: dict | None = None,
+) -> float | None:
+    """Robust trunk diameter from the trunk points when the strict circle fit fails (sparse, one-sided or noisy).
+
+    Band 0.3..2.5 m above the terrain within ``search_radius_m`` of the trunk: an algebraic (Kasa) circle fit is used
+    when its residual is plausible (<= 25 % of the radius + 3 cm), otherwise twice the p80 distance from the median
+    centre.  The value must lie within ``min_diameter_m``..``max_diameter_m`` (0.05..2 m), else None.
+    """
+    tc = _trunk_config({"trunk": trunk_cfg or {}})
+    pts = np.asarray(trunk_xyz, dtype=np.float64).reshape(-1, 3)
+    z = pts[:, 2] - float(base_z)
+    near = np.hypot(pts[:, 0] - trunk_xy[0], pts[:, 1] - trunk_xy[1]) <= float(tc["search_radius_m"])
+    band = pts[(z >= _ESTIMATE_BAND_M[0]) & (z <= _ESTIMATE_BAND_M[1]) & near][:, :2]
+    if len(band) < _ESTIMATE_MIN_POINTS:
+        return None
+    lo, hi = float(tc["min_diameter_m"]), float(tc["max_diameter_m"])
+    a = np.column_stack([2 * band[:, 0], 2 * band[:, 1], np.ones(len(band))])
+    b = (band ** 2).sum(axis=1)
+    try:
+        sol, *_ = np.linalg.lstsq(a, b, rcond=None)
+        radius = math.sqrt(max(float(sol[2] + sol[0] ** 2 + sol[1] ** 2), 0.0))
+        resid = np.hypot(band[:, 0] - sol[0], band[:, 1] - sol[1]) - radius
+        rms = float(np.sqrt(np.mean(resid ** 2)))
+        if lo <= 2 * radius <= hi and rms <= 0.25 * radius + 0.03:
+            return float(2 * radius)
+    except (np.linalg.LinAlgError, ValueError):
+        pass
+    centre = np.median(band, axis=0)
+    diameter = 2.0 * float(np.percentile(np.hypot(band[:, 0] - centre[0], band[:, 1] - centre[1]), 80))
+    return diameter if lo <= diameter <= hi else None
+
+
+def crown_width_xy(crown_xyz: np.ndarray, crown_base_z: float | None = None) -> tuple[float, float] | None:
+    """Crown extent along local x and y (p2..p98 of the crown points above the crown base); None below 20 points."""
+    pts = np.asarray(crown_xyz, dtype=np.float64).reshape(-1, 3)
+    if crown_base_z is not None and math.isfinite(float(crown_base_z)):
+        pts = pts[pts[:, 2] >= float(crown_base_z)]
+    if len(pts) < 20:
+        return None
+    lo, hi = np.percentile(pts[:, :2], 2, axis=0), np.percentile(pts[:, :2], 98, axis=0)
+    width = hi - lo
+    return (float(width[0]), float(width[1])) if np.all(width > 0) else None
 
 
 # ---------------------------------------------------------------------------
@@ -370,6 +420,13 @@ def detect_trees(
         trunk_d, rms = (None, None)
         if len(candidates) >= min_trunk:
             trunk_d, rms = _trunk_diameter(candidates, trunk_xy, float(base), tc)
+        estimate = None
+        if trunk_d is None and len(candidates):
+            estimate = trunk_diameter_estimate(candidates, trunk_xy, float(base), tc)
+            if estimate is not None and estimate >= crown_d:
+                estimate = None                        # a trunk is never wider than its crown
+        crown_kw["trunk_estimate_m"] = estimate
+        crown_kw["crown_width_xy"] = crown_width_xy(xyz[own_tree], fit.base_z) if len(own_tree) else None
         evidence.rmse = rms
         status, reason = "ok", ""
         if height is None or height < min_height:
@@ -393,20 +450,27 @@ def _connected_clusters(xy: np.ndarray, eps: float) -> np.ndarray:
 
 
 def detect_shrubs(
-    ps: PointSet, dtm_sampler: DtmSampler, *, min_area: float = 0.5, max_height: float = 3.0
+    ps: PointSet, dtm_sampler: DtmSampler, *, min_area: float = 0.5, max_height: float = 3.0, raised_min_m: float | None = 0.5,
 ) -> list[ShrubInstance]:
-    """Shrub clusters (class 94 plus untreed medium vegetation) with concave outline and p95 height."""
+    """Shrub / hedge clusters with concave outline and p95 height.
+
+    Candidates: class 94 (legacy shrub code), untreed medium vegetation and -- shrubs are *low vegetation* in the
+    classification -- low-vegetation points standing ``raised_min_m`` .. ``max_height`` above the terrain (a lawn stays a
+    lawn; a green roof is far above the terrain and never a shrub).  ``raised_min_m=None`` keeps the old candidates."""
     xyz = np.asarray(ps.xyz, dtype=np.float64)
     classes = np.asarray(ps.classes)
     ground = np.full(len(xyz), np.nan)
-    cand = np.flatnonzero((classes == SHRUB) | (classes == MEDIUM_VEGETATION))
+    low = (classes == LOW_VEGETATION) if raised_min_m is not None else np.zeros(len(classes), dtype=bool)
+    cand = np.flatnonzero((classes == SHRUB) | (classes == MEDIUM_VEGETATION) | low)
     if len(cand) == 0:
         return []
     ground[cand] = _sample(dtm_sampler, xyz[cand, :2])
     rel = xyz[:, 2] - ground
     ok = np.isfinite(rel[cand])
-    is_medium = classes[cand] == MEDIUM_VEGETATION
+    is_medium = (classes[cand] == MEDIUM_VEGETATION) | (classes[cand] == LOW_VEGETATION)
     keep = ok & (~is_medium | (rel[cand] < max_height))
+    if raised_min_m is not None:
+        keep &= (classes[cand] != LOW_VEGETATION) | (rel[cand] >= float(raised_min_m))
     cand = cand[keep]
     if len(cand) == 0:
         return []
@@ -419,7 +483,7 @@ def detect_shrubs(
             inside = (rows >= 0) & (rows < grid.height) & (cols >= 0) & (cols < grid.width)
             in_tree = np.zeros(len(cand), dtype=bool)
             in_tree[inside] = mask[rows[inside], cols[inside]]
-            drop = in_tree & (classes[cand] == MEDIUM_VEGETATION)
+            drop = in_tree & ((classes[cand] == MEDIUM_VEGETATION) | (classes[cand] == LOW_VEGETATION))
             cand = cand[~drop]
     if len(cand) == 0:
         return []
@@ -437,11 +501,72 @@ def detect_shrubs(
             views = int(np.median(np.asarray(ps.view_count)[idx]))
         evidence = Evidence(views=views, points=int(len(idx)))
         status, reason = "ok", ""
+        lowest = float(np.percentile(rel[idx], 2))
+        # Points only well above the terrain (a plant on a wall, in a raised planter, on a roof edge): the body
+        # starts at its points, not at the ground (a tall column standing on the ground had no points below)
+        base_rel = lowest if raised_min_m is not None and lowest > float(raised_min_m) + SHRUB_RAISED_GAP_M else 0.0
+        fill = (shrub_body_fill(np.column_stack([xyz[idx, :2], rel[idx]]), outline, height, max(float(raised_min_m or 0.0), base_rel))
+                if raised_min_m is not None else 1.0)
         if outline.area < min_area:
             status, reason = "rejected", f"outline area below {min_area:.2f} m2"
         elif height > max_height:
             status, reason = "rejected", f"height above {max_height:.1f} m (not a shrub)"
-        shrubs.append(ShrubInstance(len(shrubs), outline, height, evidence, status, reason))
+        elif fill < SHRUB_MIN_FILL:  # No body without matching points (a few branches give no 3 m shrub)
+            status, reason = "rejected", f"body backed by its points on {fill:.0%} only (< {SHRUB_MIN_FILL:.0%})"
+        shrubs.append(ShrubInstance(len(shrubs), outline, height, evidence, status, reason, base_rel_m=round(base_rel, 3)))
+    return shrubs
+
+
+SHRUB_UNDER_CROWN_SHARE = 0.5   # A shrub this much under a tree crown ...
+SHRUB_CROWN_GAP_M = 0.5         # ... reaching within this of the crown base is that tree's crown, no separate body
+SHRUB_MIN_FILL = 0.25           # a shrub body whose 0.5 m cells / 0.25 m layers hold points on less than this is no shrub
+SHRUB_RAISED_GAP_M = 0.5        # lowest points this far above the candidate floor: the shrub stands on something
+
+
+def shrub_body_fill(points_rel: np.ndarray, outline: Polygon, height: float, raised_min_m: float = 0.5) -> float:
+    """How well a shrub body is backed by its points: (share of the outline's 0.5 m cells with points) x (share of
+    the 0.25 m layers between ``raised_min_m`` and ``height`` with points).  ``points_rel``: x, y, height above terrain."""
+    from shapely import contains_xy
+
+    if outline.is_empty or not len(points_rel) or height <= raised_min_m:
+        return 0.0
+    x0, y0, x1, y1 = outline.bounds
+    gx, gy = np.meshgrid(np.arange(x0 + 0.25, x1, 0.5), np.arange(y0 + 0.25, y1, 0.5))
+    inside = contains_xy(outline, gx.ravel(), gy.ravel())
+    cells = max(int(inside.sum()), 1)
+    occupied = {(int(a), int(b)) for a, b in np.floor((points_rel[:, :2] - (x0, y0)) / 0.5)}
+    plan = min(1.0, len(occupied) / cells)
+    layers = np.arange(raised_min_m, height, 0.25)
+    filled = len(np.unique(np.floor((points_rel[:, 2] - raised_min_m) / 0.25))) if len(layers) else 0
+    return float(plan * min(1.0, filled / max(len(layers), 1)))
+
+
+def shrubs_beside_trees(shrubs: list[ShrubInstance], trees: list[TreeInstance], dtm_sampler: DtmSampler) -> list[ShrubInstance]:
+    """A shrub standing at least ``SHRUB_UNDER_CROWN_SHARE`` under the crown disc of
+    a tree and reaching within ``SHRUB_CROWN_GAP_M`` of its crown base is the lower part of that crown (hanging
+    branches), not a separate body: it is rejected (with the reason).  Understorey shrubs well below a crown stay."""
+    from shapely.geometry import Point
+
+    crowns = []
+    for tree in trees:
+        if tree.status != "ok" or not tree.crown_diameter_m:
+            continue
+        ox, oy = tree.crown_offset_xy or (0.0, 0.0)
+        disc = Point(tree.trunk_xy[0] + ox, tree.trunk_xy[1] + oy).buffer(float(tree.crown_diameter_m) / 2.0)
+        crowns.append((tree, disc))
+    for shrub in shrubs:
+        if shrub.status != "ok" or shrub.outline.is_empty or not shrub.height_m:
+            continue
+        centre = shrub.outline.representative_point()
+        ground = float(np.asarray(_sample(dtm_sampler, np.array([[centre.x, centre.y]])), dtype=float)[0])
+        top = ground + float(shrub.height_m)
+        for tree, disc in crowns:
+            share = float(shrub.outline.intersection(disc).area / max(shrub.outline.area, 1e-9))
+            base = tree.crown_base_z if tree.crown_base_z is not None else tree.base_z
+            if share >= SHRUB_UNDER_CROWN_SHARE and np.isfinite(top) and top >= float(base) - SHRUB_CROWN_GAP_M:
+                shrub.status, shrub.reason = "rejected", (f"under the crown of tree {tree.tree_id} ({share:.0%}) up to its crown base: "
+                                                          "part of the tree, no separate body")
+                break
     return shrubs
 
 

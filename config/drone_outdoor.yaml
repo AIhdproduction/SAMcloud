@@ -12,6 +12,11 @@ semantics:
   plane_k: 24                # maximum neighbours for local planar metrics
   plane_chunk_size: 500000   # points processed per local-PCA batch
 terrain:
+  wall_foot_settle:          # TIN vertices in the 0.5 m band at a building footprint that stand > spike_m above even the
+    enabled: true            # p90 of the ground 0.5-3 m away are lowered to its median before the walls take their bottoms
+    band_m: 0.5              # from the TIN (wall-foot / plinth cells; a terrace or slope reaches into the ring and stays)
+    spike_m: 0.3
+    radius_m: 2.5
   dsm_resolution_m: 0.10     # DSM raster cell size
   dtm_resolution_m: 0.25     # DTM raster cell size
   ground_filter: auto        # auto|pmf|csf (auto = winner of the comparison)
@@ -21,6 +26,16 @@ terrain:
     class_threshold_m: 0.15  # max distance cloth-to-point for ground
     iterations: 500          # simulation iterations
     time_step: 0.65          # simulation time step
+  holes:                     # holes of the final ground surface (samcloud/terrain/holes.py)
+    enabled: true
+    small_area_m2: 4.0       # always closed
+    max_close_area_m2: 400.0 # larger holes without a clear reason stay open
+    tall_m: 2.0              # points this high above the hole rim are tall
+    building_share: 0.4      # tall building points: the building covers the hole, it stays open
+    structure_min_area_m2: 10.0      # possible structure (marked, not filled): at least this area,
+    structure_min_tall_share: 0.5    # this share of tall points that are no vehicle / vegetation / building,
+    structure_min_density: 20.0      # and this many of them per m2
+    steiner_spacing_m: 1.0   # interior vertices of a closing patch
   clean:                     # DTM clean-up before the TIN (samcloud/terrain/clean.py)
     enabled: true
     window_m: 5.0            # window of the robust local surface (morphological opening)
@@ -55,9 +70,12 @@ terrain:
     support_spacing_m: 0.50      # DTM cell spacing used for robust TIN support selection
     max_vertices: 60000          # hard cap
     max_refinement_rounds: 2     # bounded batched error-refinement iterations
-  lawn_ground_percentile: 20.0   # former lawn cells: this percentile of the ground/low-vegetation heights per cell is the ground
+  lawn_ground_percentile: 5.0    # lawn cells: this percentile of the ground/low-vegetation heights per cell is the ground (the
+                                 # lowest points, not the grass tops; drone test project vegetation_in_tin 0.885 (20) -> 0.902 (5), QA 18 equal)
   lawn_ground_min_points: 4      # fewer points in a lawn cell -> interpolated from the surrounding ground
   lawn_ground_max_lowering_m: 0.25   # a lawn cell never drops further than this below the cleaned DTM
+  lawn_min_excess_green: null   # opt-in (e.g. 0.05): green ground points (lawn made ground by class_refine R3) also mark
+                                 # lawn cells; off: on a drone test project it flipped building-1 (facade_straight 0.938 -> 0.855)
   manhole_ring_segments: 16      # polygon ring that makes a manhole a TIN constraint
   manhole_below_m: 0.001         # the terrain lies this far below the manhole cover
   step:                          # vertical steps (curb faces, path edges, retaining walls) as top + bottom edge (samcloud/terrain/steps.py)
@@ -85,6 +103,99 @@ buildings:
     epsilon_m: 0.08          # max point-to-plane distance
     min_points: 200          # min points per region
     normal_angle_deg: 10     # max normal deviation
+  footprint:                 # outline of the walls (samcloud/buildings/facade_footprint.py)
+    # on since 2026-12-09, with a per-building choice: the building is also built with the previous method and the model
+    # whose walls fit the facade points clearly better (facade_fit rule, roof not worse, plausible, not "open below") is kept.
+    # A/B on trakt4 / gcp / industrie: weighted facade fit 0.707 -> 0.866, 0.588 -> 0.708, 0.477 -> 0.668 (k18_probe/eval_abcd.txt)
+    method: facade_arrangement   # facade_arrangement: walls on the measured facade traces (line arrangement + graph cut), per-building choice; facades: previous facade-intersection/roof-outline method only
+    grid_m: 0.25             # occupancy raster of the building points
+    closing_m: 0.5           # gaps in the occupancy closed up to this
+    facade_max_nz: 0.3       # vertical points: |normal z| below this
+    facade_min_height_m: 0.5 # facade points must lie this far above the terrain
+    min_wall_height_m: 1.0   # a wall trace needs this vertical extent (fascia boards and roof edges are lower strips)
+    line_bin_m: 0.05         # offset histogram bin of the trace detection
+    line_tolerance_m: 0.12   # facade points within this of a trace belong to it
+    direction_tolerance_deg: 15  # facade normals within this of a wall direction vote for it
+    direction_snap_deg: 6    # further facade directions closer than this to the main pair are snapped onto it
+    min_direction_share: 0.08    # a further facade direction needs this share of the strongest one
+    min_segment_m: 1.0       # shortest wall / roof-edge trace
+    max_gap_m: 1.5           # gaps along a trace up to this are bridged (windows, occlusion)
+    min_points_per_m: 8      # facade points per metre of a trace
+    min_facade_lines: 1      # fewer wall traces: previous method
+    roof_edge_support: 0.3   # boundary cost share of a straight roof edge where no facade was measured (facade = 1)
+    edge_direction_tolerance_deg: 8  # outline traces follow the facade directions within this
+    edge_direction_min_m: 4.0        # a long straight outline edge in another direction (bevel, survey cut) adds its direction ...
+    edge_direction_min_delta_deg: 10 # ... when it differs this much from every facade direction
+    min_width_m: 0.5         # thinner wedges/strips of the result are removed
+    roof_edge_merge_m: 1.5   # an outline edge this close to a parallel facade trace is the roof overhang, not a wall
+    smoothness_m: 0.6        # graph-cut weight of unsupported outline length against occupancy area (m2 per m)
+    max_lines: 120           # most wall traces per building
+    reduce_min_area_m2: 1.0  # roofless regions (terrace, low annex) at least this large are cut out of the facade outline, with straight edges
+    min_area_ratio: 0.5      # result area / occupancy area outside this range: previous method
+    max_area_ratio: 1.3
+  facade_inset:              # walls on the measured facade, the roof overhang as a slab (samcloud/buildings/overhang.py)
+    enabled: true            # on since 2026-12-02 (bench BETTER on a drone bench project + hold-out); false: walls stand on the DSM roof outline (roof overhang included)
+    min_inset_m: 0.05        # smaller facade offsets keep the wall on the roof outline
+    max_inset_m: 0.8         # facade searched at most this far behind the roof outline (larger projections are canopies) ...
+    max_outset_m: 0.5        # ... and this far in front of it (roof outline too small: the roof plane is extended to the wall)
+    eave_clearance_m: 0.3    # facade points end this far below the roof edge (fascia, gutter, eaves)
+    min_height_above_ground_m: 0.5  # facade points start this far above the terrain
+    max_normal_z: 0.3        # facade points: |normal z| below this
+    normal_tolerance_deg: 25 # facade point normals within this of the outline edge normal
+    corner_margin_m: 0.3     # points this close to the edge ends belong to the other facade
+    min_edge_m: 1.0          # shorter outline edges are not measured
+    bin_m: 0.02              # offset histogram bin
+    layer_tolerance_m: 0.08  # points within this of the dominant offset (line) form the facade layer
+    min_points_per_m: 15     # facade layer points per metre of covered edge
+    min_coverage: 0.3        # share of the edge length the layer must cover (0.5 m bins)
+    min_wall_height_m: 1.0   # vertical extent of the layer (p5..p95)
+    rotation_gain: 1.25      # a turned facade line must hold this many times the layer points of the unturned one
+    max_rotation_deg: 10     # the facade line may turn this much against the outline edge (a steeper fit keeps the edge direction)
+    soffit_thickness_m: 0.2  # roof overhang slab thickness (assumed)
+    min_area_ratio: 0.6      # facade polygon / roof outline area below this: rejected
+    fold_short_edges: true   # on since 2026-12-02 (bench: facade fit 0.441 -> 0.468, hold-out equal); short unmeasured outline jogs (< min_edge_m, raster staircase at a corner) may fold over when a long neighbour moves onto its facade
+  roof_slabs:                # IFC: one IfcSlab ROOF per roof face under the IfcRoof container (IfcRelAggregates)
+    enabled: true            # on since 2026-12-02 (IFC valid, DXF/IFC ids equal, IfcRoof GUID unchanged); false: one IfcRoof with a single body
+  green_roof:                # Green roofs count as roof (samcloud/buildings/green_roof.py); evidence green_roof + roof faces marked green for IFC / DXF
+    enabled: true            # on (drone test project: ~4.9 M "low vegetation" points are planted flat roofs); false: low vegetation on a roof is ignored as before
+    reconstruct: false       # Also feed the green roof into the reconstruction (outline, roof planes); drone test project: facade_straight 1.0 -> 0.57, windows 368 -> 215, so opt-in
+    buffer_m: 0.5            # vegetation this far outside the outline still belongs to the roof
+    min_above_ground_m: 2.0  # a green roof is at least this high above the terrain (lawn beside the building is not)
+    cell_m: 0.5              # evaluation cell
+    min_points_per_cell: 3
+    max_cell_spread_m: 0.6   # p5..p95 height in a cell; planted surface is flat, a shrub / tree crown is not
+    roof_band_m: 1.0         # a cell lies within this of the measured roof points next to it (inclined roofs too)
+    reference_radius_m: 3.0  # ... roof points within this radius
+    grow_step_m: 0.5         # a flat cell next to an accepted cell joins it when the heights differ at most this
+    min_patch_m2: 12.0       # flat patch without a measured roof point nearby: at least this large ...
+    min_patch_inside: 0.7    # ... and this share inside the outline
+    min_area_m2: 1.0         # smaller green roof areas are not reported
+    slab_share: 0.5          # a roof face (params.roof_slabs) is green when this share of it is green roof
+  eaves:                     # roof edge / fascia at the measured wall top (parapet, upstand) - needs facade_inset (samcloud/buildings/eaves.py)
+    enabled: true            # on since 2026-12-06 - parapets per edge, consistent per building; false: the roof edge follows the fitted roof plane
+    parapet_mode: element    # element: parapets are own IfcWall PARAPET elements on the roof edge; raise: the roof mesh is raised in the band (previous)
+    parapet_majority: 0.5    # parapets along at least this share of the flat edge length: edges without evidence get one too
+    parapet_hysteresis: 0.5  # ... and edges measured at least this share of min_raise_m above the roof
+    default_parapet_width_m: 0.25  # parapet thickness where the DSM gives none
+    corner_snap_m: 1.0       # parapet ends this close to a facade corner run to the corner
+    line_tolerance_m: 0.12   # facade points this close to the facade line carry the wall top
+    normal_tolerance_deg: 25 # their normals face out within this
+    max_normal_z: 0.3        # vertical wall points only
+    corner_margin_m: 0.3     # points this close to the edge ends belong to the other facade
+    min_edge_m: 2.0          # shorter facade edges keep the plane height
+    bin_m: 0.5               # wall-top bins along the edge
+    min_bin_points: 8        # facade points per bin
+    top_rank: 5              # wall top of a bin: its highest point with 4 more within 15 cm below (single outliers ignored)
+    min_bin_share: 0.4       # share of the edge bins with facade points
+    flat_tolerance_m: 0.15   # bin tops this close to the eave level form the eave line ...
+    min_flat_share: 0.5      # ... which must hold this share of the measured bins
+    max_roof_range_m: 0.3    # model roof along the edge varies at most this (eave, not verge / gable end)
+    min_raise_m: 0.15        # smaller differences keep the plane height
+    max_raise_m: 1.5         # larger ones are another storey / an attached wall
+    max_fascia_m: 0.8        # a wall top up to this far below the roof edge lowers the overhang soffit (deep fascia)
+    parapet_width_m: 0.6     # the raised band reaches at most this far behind the facade line ...
+    min_parapet_width_m: 0.1 # ... as far as the DSM stays at the wall top (measured parapet width), at least this far
+    dsm_support_m: 0.25      # the DSM over the band must reach the raised top within this
   label_pruning_buffer_m: 2.5    # buffer when pruning stray building labels
   complexity_factor: 0.7     # roof model complexity trade-off
   max_seconds_per_building: 60   # time budget per building
@@ -100,6 +211,17 @@ buildings:
     min_step_m: 0.35         # height differences below this are not roof steps
     merge_normal_deg: 4.0    # roof planes with normals closer than this may be merged
     merge_offset_m: 0.15     # ... when their plane offset is below this
+    ridge_weld_m: 0.15       # ridge/hip/valley ends off the exact plane intersection by up to this are joined (no sliver step wall); 0 = off
+    max_slope_deg: 65.0      # Steeper DSM planes are wall / step faces, not roof (the roof meets in a vertical step)
+    cell_refit_tolerance_m: 0.2  # A roof cell whose plane misses its own DSM points by more than this (median) is refitted; 0 = off
+  roof_form:                 # Roof form from a Poisson mesh of the building points (samcloud/buildings/roof_form.py, CPU)
+    enabled: true            # off = no mesh, the roof is built from the DSM planes only
+    voxel_m: 0.1             # mesh input spacing (Poisson depth 9)
+    fill_max_m: 0.6          # mesh farther than this from a point is dropped (Poisson closes holes up to ~1.2 m, no balloons)
+    min_confidence: 0.6      # pitched / barrel forms from this confidence drive the roof (idealised planes); flat roofs keep their levels
+    axis_snap_deg: 5.0       # roof parts this close to the building axis are snapped parallel to it (each part: faces exactly opposite / square)
+    symmetry_deg: 5.0        # opposite faces this close in pitch share one pitch
+    fit_tolerance_m: 0.02    # the form roof is kept only when roof RMSE and p90 against the points are at most this much worse
   dxf:
     coplanar_deg: 2.0        # roof edges between faces closer than this are not drawn in the DXF
   base:                      # wall bottoms follow the terrain
@@ -121,6 +243,55 @@ buildings:
     eave_tol_m: 0.15         # shared eave-height reconciliation tolerance
     min_footprint_iou: 0.92  # retain only footprint changes close to the source
     max_rmse_increase_m: 0.03  # retain only roof changes within fit tolerance
+  straighten:                # straight roof steps, ridges and outline instead of the DSM raster staircase (samcloud/buildings/straighten.py)
+    enabled: true            # false: previous raster region boundaries
+    step_tolerance_m: 0.35   # a step boundary deviating less than this from a straight line becomes one line
+    outline_tolerance_m: 0.5 # the same for the roof outline (not used when the outline comes from facade_arrangement)
+    min_segment_m: 0.8       # shorter pieces are dropped or kept only as a perpendicular jog
+    snap_deg: 15             # lines within this of the building directions snap to them (only when the snapped line still fits)
+    merge_offset_m: 0.2      # parallel step pieces closer than this become one line
+    outline_merge_offset_m: 0.45  # the same for the outline
+    max_shift_m: 0.6         # a straightened step may not leave its raster course by more than this
+    outline_max_shift_m: 0.7 # the same for the outline
+    max_mean_shift_m: 0.25   # area between the raster course and the straight line / length (a generalised spike or notch stays small)
+    ridge_max_offset_m: 0.5  # a region boundary this close to the plane intersection line is a ridge/hip/valley on that line
+    direction_min_edge_m: 4.0     # outline edges this long in another direction add a snapping direction ...
+    direction_min_delta_deg: 10   # ... when they differ this much from the main axes
+    max_rmse_increase_m: 0.05     # DSM residual guard: chains that cost more accuracy fall back to finer fits
+    straighten_outline: true # false: only roof steps and ridges are straightened, the outline stays as it is
+  beams:                     # beams on a roof (girders, purlins): own IfcBeam + DXF rectangle, lowered out of the roof (samcloud/buildings/roof_beams.py)
+    enabled: true
+    min_height_m: 0.25       # a beam stands at least this much above the roof below it ...
+    max_height_m: 1.5        # ... and at most this much (higher = a roof step / superstructure)
+    max_width_m: 0.8         # wider strips are roof parts, not beams
+    min_width_m: 0.1         # narrowest measured strip (DSM cells) that can be part of a beam
+    min_length_m: 2.0        # straight run needed on the DSM raster
+    min_beam_length_m: 3.0   # a beam (after joining collinear runs) is at least this long
+    merge_gap_m: 4.0         # collinear runs of one height are one beam across a gap this long with no measured roof in it
+    min_aspect: 3.0          # length / width
+    opening_m: 1.5           # grey opening size: wider than any beam (roof surface below the beams)
+    edge_clearance_m: 0.5    # strips along the roof outline (parapet / Attika) ...
+    parapet_share: 0.7       # ... over this share of their length stay roof
+    max_top_spread_m: 0.25   # the beam top is straight along its axis (p90 - p10 of the residuals)
+    min_roof_height_m: 1.5   # the roof below is at least this high above the terrain
+  canopies:                  # canopies (Vordach) beside the facades (samcloud/buildings/canopies.py); unproven ones only go to the AI review
+    enabled: true
+    max_projection_m: 6.0    # searched this far out from the roof outline
+    min_clearance_m: 2.0     # top at least this high above the terrain ...
+    max_height_m: 6.5        # ... and at most this high
+    min_area_m2: 2.0
+    min_touch_m: 1.0         # touches the building over at least this length
+    min_depth_m: 0.6         # projects at least this far
+    min_roof_share: 0.5      # share of building / roof / steel classes at its top (trees, vehicles, material piles, stairs: no canopy)
+    max_plane_rmse_m: 0.15   # the top is one thin plane ...
+    max_slope_deg: 25.0      # ... horizontal or slightly inclined
+    max_wall_share: 0.3      # wall points below the free edges on more of the outline: an annex, only a candidate
+    min_ground_share: 0.25   # free space proven when the ground below is seen on this share (or supports stand there)
+    thickness_m: 0.2         # assumed slab thickness (marked as assumed in the IFC)
+    column_max_size_m: 0.8   # a support is a compact upright cluster at most this wide ...
+    column_min_height_share: 0.5  # ... over at least this share of the clear height
+    min_column_points: 15
+    open_parts: true         # Building parts open underneath (ground seen below the roof, no walls down to it: walkway roof) become canopies
 openings:
   min_views: 3               # min camera views as evidence
   min_area_m2: 0.3           # smallest accepted opening
@@ -128,11 +299,89 @@ openings:
   door_bottom_tolerance_m: 0.20  # door bottom vs. ground tolerance
   window_min_sill_m: 0.40    # min sill height for windows
   reference_strip_m: 0.5     # facade strip used as depth reference
+  method: grid               # grid: window points + facade holes + piers on a facade grid (samcloud/buildings/openings.py); plane: previous labelled components
+  context_radius_m: 1.0      # window/door-class points of the whole cloud this close to a building count as its evidence
+  grid_m: 0.1                # facade grid cell
+  hole_evidence: true        # windows grow into unmeasured facade holes next to window points
+  min_window_points: 12      # fewer window/door-class points: no opening
+  pier_min_m: 0.2            # a wall column at least this wide inside a candidate splits it into two windows
+  align_tolerance_m: 0.15    # sill/head heights of windows on one facade closer than this are aligned (window rows)
+  mullion_min_m: 0.1         # a narrower wall column (mullion / Pfosten) also splits a window band ...
+  mullion_share: 0.8         # ... when it is this full of wall points over the window height ...
+  min_piece_m: 0.4           # ... and both parts stay at least this wide (also for splits at 3D lines)
+  line_snap: true            # window edges snap to measured 3D lines (samcloud/lines3d) in the facade plane
+  line_snap_m: 0.15          # largest edge move onto a line
+  line_max_depth_m: 0.35     # a line counts when both ends are this close to the facade plane
+  line_min_overlap: 0.5      # it must cover this share of the window height (vertical) / width (horizontal)
+  mullion_line_overlap: 0.6  # a vertical line inside a window covering this share of its height is a mullion: two windows
+  measure_reveal: false      # reveal (Leibung) depth from window/door points; default of samcloud/buildings/openings.py
+  photo:                     # windows / doors labelled by SAM3 on rectified original facade photos (samcloud/buildings/facade_photos.py)
+    enabled: true            # on since 2026-12-02 (bench BETTER: realism 69.4 -> 70.9, silhouette 0.386 -> 0.425); false: point-grid openings only
+    conf: 0.4                # SAM3 mask confidence
+    pixel_m: 0.04            # rectified facade cell (coarser for long facades: max_image_px)
+    max_image_px: 1400       # longest side of a rectified image
+    min_facade_m: 2.0        # shorter facade surfaces are not photographed ...
+    min_facade_height_m: 1.5 # ... nor lower ones
+    max_views: 4             # best photos per facade (front-facing, sharp, unoccluded)
+    max_view_angle_deg: 65   # facade normal vs. direction to the camera
+    min_visible_share: 0.5   # share of the facade a photo must see unoccluded
+    min_pixels_per_m: 25     # photo resolution on the facade
+    occlusion_m: 0.4         # a depth-map surface this much in front of the facade occludes it
+    min_vote_share: 0.5      # a facade cell is window / door when this share of the photos seeing it say so
+    min_photo_views: 2       # photos that must label an opening
+    min_width_m: 0.4         # smaller labelled regions are noise
+    min_height_m: 0.4
+    min_fill: 0.5            # labelled share of a region's bounding rectangle
+    evidence_window_points: 3  # a photo-only opening needs this many window/door points ...
+    evidence_hole_ratio: 0.6   # ... or a hole in the wall points (density inside below this share of the density around)
+    blank_min_density: 100     # ... or an unmeasured wall part (fewer wall points per m2): only a measured blank wall rejects
+    veto: true               # grid openings on facade parts the photos saw clearly without a window label are dropped
+    veto_seen_share: 0.8     # ... seen by min_photo_views photos on this share of the rectangle
+    veto_max_vote_share: 0.05  # ... with at most this labelled share
+    align_columns: true      # left / right edges of stacked openings closer than align_tolerance_m are aligned
+    min_gpu_gb: 6.0          # free GPU memory needed to load SAM3 (else point-grid openings only)
+  regularize: true           # Repeated window sizes snap to one size, rows share sill + lintel, stacked windows share edges, doors on the DTM
+  row_tolerance_m: 0.15      # ... sills / lintels closer than this are one row
+  column_tolerance_m: 0.15   # ... left / right edges of stacked windows closer than this are one column
+  size_tolerance_m: 0.12     # ... widths / heights closer than this are one size
+facade_ortho:                # Rectified facade orthophotos (samcloud/buildings/facade_ortho.py) -> products/environment/facades/<building>_facade-<n>.png + .json
+  enabled: true              # orthographic view onto every facade plane, blended from the photos that see it (depth-checked, privacy-blurred)
+  pixel_m: 0.02              # facade ortho cell (coarser for very long facades: max_image_px)
+  max_image_px: 4096         # longest side of a facade ortho
+  max_views: 6               # photos blended per facade (front-facing, close, unoccluded ones first)
+  max_view_angle_deg: 70     # facade normal vs. direction to the camera
+  min_visible_share: 0.3     # share of the facade a photo must see unoccluded
+  min_pixels_per_m: 20       # photo resolution on the facade
+  occlusion_m: 0.4           # a depth-map surface this much in front of the facade occludes it
+  sharpness: 4.0             # blend exponent: higher = closer to "best view per pixel only"
+  feather_px: 12             # seam-free fade at the edge of each photo's footprint
+  privacy: true              # persons / screens pixelated with the privacy masks; photos without a valid mask are left out (fail-closed)
+  windows:                   # windows / doors on the facade orthos (samcloud/buildings/facade_windows.py)
+    enabled: true
+    sam: true                # SAM3 ("window", "door", "garage door") on the ortho when a GPU is usable (>= min_gpu_gb free) ...
+    min_gpu_gb: 6.0
+    cpu_fallback: true       # ... else the classic detector (glass darker / greyer than the wall, band split at repeated mullions)
+    replace: more_regular    # a SAM ortho result replaces the photo result of a facade when at least as regular; "never" = only add
+    # Architectural window rules for every facade and source (samcloud/buildings/facade_windows.py: window_rules)
+    rule_min_m: 0.2          # smaller than 0.2 m x 0.2 m is no window (dropped)
+    rule_max_width_m: 6.0    # wider is no single window unless a curtain wall with evidence
+    storey_margin_m: 0.3     # a window is at most storey height minus this high (else split at the storey levels)
+    stack_gap_m: 0.15        # sashes of one bay stacked with at most this gap (>= 80 % overlap) inside a storey are one window
+    min_spacing_m: 0.05      # neighbouring windows of a row keep at least this gap (band mullions 7-9 cm)
+    single_size_share: 0.4   # a window alone in its row and column, this far off the typical size ...
+    single_min_views: 3      # ... and seen in fewer photos than this is dropped (no strong evidence)
+    trust_regularity: 0.9    # SAM3 ortho windows of a facade at least this regular need no point evidence / second photo
 vegetation:
   tree_min_height_m: 2.0     # min height to count as tree
   tree_min_points: 200       # min points per tree
   crown_triangles: {min: 60, max: 120}   # crown mesh triangle budget
   default_trunk_diameter_m: 0.30     # used only with ParamOrigin.ASSUMED
+  trunk_fallback: allometric # No trunk fit and no estimate from the trunk points -> crown / 22 (0.08..1 m, ASSUMED); 'default' = default_trunk_diameter_m
+  crown_per_trunk: 22.0      # urban-tree allometry crown diameter / trunk diameter
+  shrub_raised_m: [0.5, 3.0] # Low vegetation this high above the ground model is a shrub / hedge volume (terrain runs underneath)
+  shrub_lower_terrain: false    # Lower the ground model under shrub volumes (opt-in: QA rule 18 fails, 29/764 pavement-edge samples > 1 cm; building-2 windows no longer depend on it)
+  shrub_pavement_margin_m: 1.0  # No shrub lowering of the ground model this close to pavement (edges stay flush)
+  shrub_building_margin_m: 1.0  # No shrub lowering inside or this close to a building footprint (green roof edges, courtyards)
   crown:                     # crown shape fit (sphere/ellipsoid/cone/umbrella/cylinder)
     min_crown_points: 150    # fewer crown points -> ellipsoid, status assumed
     slices: 12               # height slices of the upper-envelope profile
@@ -165,6 +414,35 @@ pavement:
     min_area_m2: 2.0         # discard small disconnected footprint parts
     min_hole_m2: 1.0         # discard tiny footprint holes
     simplify_m: 0.05         # topology-preserving Douglas-Peucker tolerance
+  edge_clean:                # conservative classified-boundary cleanup before later image/line fitting
+    enabled: true
+    sliver_area_m2: 0.25     # detached or protruding artefacts at or below this area are removed
+    sliver_width_m: 0.15     # opening width used to remove pavement-edge spikes
+    island_max_area_m2: 1.0  # small uncurbed islands and holes take the surrounding surface
+    curb_snap_m: 0.12        # classified boundary vertices within this distance snap to a curb axis
+    curb_bound_m: 0.10       # a curb this close around an island marks it as a real traffic island
+    line_tolerance_m: 0.05   # raster stair-steps this close to a line are regularised
+    max_boundary_shift_m: 0.25 # never move an edge farther from its classified position
+    min_width_m: {sidewalk: 1.0, path: 0.8} # narrow surfaces are widened or merged
+    narrow_action: widen     # widen | merge
+    gap_tolerance_m: 0.10    # nearby surfaces receive one exact shared boundary
+  fill_under_objects:        # the ground under parked cars / machines / material takes the kind of its surroundings
+    enabled: true            # false = old behaviour (a car leaves a hole in the road that becomes terrain)
+    classes: [91, 151, 180]  # movable objects: vehicle, construction machinery, loose objects / material
+    terrain_classes: [2, 3, 4, 94, 9]   # visible classes that mean "terrain" (ground, low/medium vegetation, shrub, water)
+    close_m: 0.3             # close small gaps inside one object's footprint
+    grow_m: 0.2              # grow the footprint by this (wheels, shadow edge)
+    max_area_m2: 150.0       # larger footprints (depots, material yards) are left as they are
+    max_fill_distance_m: 4.0 # footprint cells farther than this from any visible surface stay unfilled
+    occlusion_m: 0.8         # cells without any point this close to an object are hidden by it too (oblique views) and are filled with it
+    uniform_share: 0.7       # an object whose surroundings (ring_m) are at least this share one kind is filled with that kind as a whole;
+    ring_m: 1.0              # below it (a car across a road edge) every cell takes the kind of the nearest visible surface
+    curb_barrier_m: 0.05     # curb axes (half width) cut a footprint: a car across a curb is filled road / sidewalk up to the curb line
+    island_max_m2: 12.0      # a pavement island / hole up to this area that is almost completely hidden under objects ...
+    island_visible_m2: 1.0   # ... (at most this much of it visible from above) takes the pavement it borders most / is filled
+    island_touch_m: 0.15     # neighbours closer than this share the island's edge
+    gap_share: 0.5           # an object footprint the pavement borders on at least this share of its outline ring is closed with that pavement
+    gap_ring_m: 0.3          # width of that ring
 curb:
   min_length_m: 0.3          # shorter curb axes are not emitted
   dp_tolerance_m: 0.015      # Douglas-Peucker tolerance for axis thinning
@@ -194,6 +472,14 @@ curb:
   surface_probe_m: 0.06      # distance beyond the curb face where the TIN is sampled for the curb top / road side
   gutter_pavement_reach_m: 0.3   # a gutter stone needs a road/sidewalk polygon this close on its side
   dxf_flat_tol_m: 0.003      # only curbs with a smaller Z range are written as flat LWPOLYLINE (at the median z)
+  bridge_under_objects:      # join collinear curb pieces across a stretch hidden by a parked car / machine / material
+    enabled: true
+    max_gap_m: 10.0          # longest hidden stretch that is bridged
+    max_angle_deg: 12.0      # both end directions must point along the gap within this angle
+    max_offset_m: 0.25       # lateral offset of the far end from each end's direction line
+    max_dz_m: 0.15           # height difference between the two curb tops
+    min_cover: 0.6           # share of the gap that must lie on a movable-object footprint (grown by cover_buffer_m)
+    cover_buffer_m: 0.5
 site:
   fence:
     eps_m: 0.3               # XY neighbour distance of fence points (neighbouring fences stay separate)
@@ -211,10 +497,32 @@ site:
     bottom_smooth_window: 9  # median filter of the bottom edge (stations)
     bottom_dp_m: 0.03        # Douglas-Peucker tolerance of the bottom edge
     ground_snap_m: 0.15      # envelope within this of the terrain: bottom = smooth terrain, else the envelope itself
-    terrain_radius_m: 0.5    # disc radius of the terrain median
-    merge_gap_m: 1.0         # collinear fragments with an end gap below this are one fence
+    terrain_radius_m: 0.7    # disc radius of the terrain quantile (0 = sample the final TIN directly)
+    terrain_quantile: 10.0   # fence ground = the disc median, but this percentile where the median lies more than terrain_step_m above it
+    terrain_step_m: 0.15     # (a step / a TIN spike next to the ground)
+    merge_gap_m: 2.0         # collinear fragments with an end gap below this are one fence (gates / passages on pavement stay open)
     merge_angle_deg: 15.0    # direction difference of mergeable fragment ends
-    merge_height_diff_m: 0.3 # height difference of mergeable fragments
+    merge_height_diff_m: 0.5 # height difference of mergeable fragments (fragments below short_fragment_m skip this test)
+    short_fragment_m: 3.0
+    raised_min_length_m: 2.0 # a fence high above the terrain (roof, structure) needs this length and raised_min_points points
+    raised_min_points: 60
+    duplicate_offset_m: 0.5  # a part running alongside a longer fence within this for duplicate_share of its length is dropped
+    duplicate_share: 0.7
+    bottom_to_terrain: true  # the fence stands on the terrain unless a wall / building / roof carries it (no hole at the bottom)
+    support_classes: [72, 6, 103, 104, 144, 145]
+    support_radius_m: 0.3
+    support_min_points: 5
+    max_drop_m: 1.2          # a fence bottom higher than this above the terrain keeps its own bottom (dock, roof edge)
+    uniform_height: true     # one height per run: tops of sparse stations are raised, short peaks lowered
+    height_percentile: 75.0
+    height_tolerance_m: 0.25
+    min_step_length_m: 2.0   # a higher stretch at least this long is a real height step
+    bridge_occluded_m: 6.0   # gaps up to this are bridged when vehicles / vegetation / material hide the fence
+    bridge_min_cover: 0.5
+    occluder_radius_m: 1.2
+    occluder_classes: [91, 151, 180, 3, 4, 5, 94]
+    passage_classes: [11, 71, 73, 82, 83]
+    passage_share: 0.5
   wall:
     eps_m: 0.75              # XY neighbour distance of site wall points
     step_m: 0.4              # station spacing along the wall
@@ -227,6 +535,36 @@ site:
     min_thickness_m: 0.1
     top_variation_m: 0.10    # top or base varying more than this along the wall makes a triangulated solid
     terrain_radius_m: 0.5    # disc radius of the terrain median (wall base)
+markings:                    # road markings (samcloud/outdoor_model/civil.py): class 82 points plus ...
+  ortho:                     # ... white / yellow paint on the colour ortho of the pavement (samcloud/environment/ortho_markings.py)
+    enabled: true            # also in captures where class 82 is empty; DXF S-MARK + IFC annotation 7 mm above the TIN
+                             # Typed + vectorised with the TerraMark rules (line, dash, zebra, parking, transverse, triangle,
+                             # arrow, rest; attribute "Typ"); never on vehicles, manholes, control point targets; all keys: DEFAULT_MARKINGS
+    kinds: [road]            # pavement kinds searched
+    edge_margin_m: 0.15      # this far inside the pavement edge (no kerb stones)
+    white_contrast: 15.0     # white paint: L* above the local pavement median
+    yellow_contrast: 14.0    # yellow paint: b* above the local pavement median
+    max_height_m: 0.08       # paint is flat: objects standing on the road are no marking
+    line_max_width_m: 0.35   # plausible line width (stroke)
+    parallel_snap_deg: 8.0   # straight lines / rectangles near parallel or perpendicular to the road are snapped onto it
+stairs:                      # Outdoor stairs (samcloud/outdoor_model/stairs.py): IFC IfcStair + DXF S-STAIR, only with evidence
+  enabled: true
+  min_risers: 3              # at least this many consecutive risers (ramps, one curb edge, noise give no stair)
+  riser_m: [0.12, 0.20]      # every riser height within this range
+  tread_m: [0.25, 0.40]      # every tread length (nosing to nosing) within this range
+  riser_std_m: 0.025         # the risers of a flight agree within this standard deviation
+  tread_std_m: 0.04          # ... and the treads within this
+  plateau_flat_m: 0.06       # robust height scatter on a tread (a sloped sawtooth is no stair; drone test project stairs scatter 3-6 cm)
+  min_width_m: 0.6
+  min_points: 60             # points supporting the flight
+  stair_class: 105           # LAS class "stairs" (config/classes.json; 108 is column)
+  context_classes: [2, 11, 71, 73, 83, 82, 105]   # ground-like classes giving the level at the foot / top of a flight
+  terrain:                   # stepped slopes without a stairs class (height raster edges of riser size)
+    enabled: true
+    cell_m: 0.05
+    edge_dz_m: [0.08, 0.30]  # neighbouring cells that differ by this mark a riser edge
+    grow_m: 0.3
+    min_edge_cells: 6
 manhole:
   thickness_m: 0.05          # IFC cover body thickness (top = cover height)
   standard_diameters_m: [0.27, 0.42, 0.62, 0.745, 0.785, 0.85, 0.92, 1.05]   # visible outer diameter of Swiss covers/frames from above
@@ -247,6 +585,19 @@ dxf:
   contour_building_gap_m: 0.10    # contours are cut this far outside the building footprints
   block_text_height_m: 0.2   # text height of the visible TREE/MANHOLE block attributes
   fence_bottom_line: false   # also write the fence bottom edge (S-FENC)
+  labels:                    # survey-plan labels (samcloud/outdoor_model/labels.py), in the app language
+    enabled: true            # buildings (number, ridge/eave or roof height), pavement type, walls/fences (height), curbs (measured reveal)
+    building_text_height_m: 0.8
+    area_text_height_m: 0.6
+    line_text_height_m: 0.3
+    min_text_height_m: 0.2   # a label is shrunk down to this to fit; walls/fences/curbs/areas are left out below it
+    min_area_m2: 5.0         # smaller pavement areas get no type label
+    area_label_spacing_m: 40.0   # large areas get one label per cell of this size
+    min_line_length_m: 1.0   # shorter walls / fences get no label
+    reuse_label_m: 1.5       # a wall / fence piece next to a label with the same text (same run, same height) shares it
+    min_curb_length_m: 3.0   # shorter curbs get no label
+    flat_roof_tolerance_m: 0.25  # ridge - eave below this: one "Dach" height
+    ifc_property: true       # also store the label as IFC property "Beschriftung"
 ifc:
   curb_sweep: auto           # auto|extrude_only
   epsg: 2056                 # CRS code

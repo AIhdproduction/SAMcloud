@@ -70,6 +70,14 @@ def check_opening_flush(
     upm = float(plan.units_per_metre) or 1.0
     openings = {opening.id: opening for opening in plan.openings}
     pieces = {wall.id: wall for wall in plan.walls}
+    # a deliberate standard-thickness snap of the scene builder moves the faces of a plan piece: the host is compared with
+    # the snapped band (standard thickness, centreline shifted along the piece's left normal)
+    build = getattr(scene, "derived", {}).get("samcloud_build") or {}
+    snapped = {
+        str(item["wall"]): (float(item["standard_m"]), float(item.get("centre_shift_m") or 0.0))
+        for item in build.get("wall_thickness") or []
+        if item.get("standard_m") is not None
+    }
     elements = sorted((e for e in scene.elements.values() if isinstance(e, OpeningElement)), key=lambda e: e.id)
     walls = {e.id: e for e in scene.elements.values() if isinstance(e, WallElement) and e.id in geometry.walls}
     footprints = {key: Polygon(geometry.walls[key].footprint) for key in walls}
@@ -92,10 +100,10 @@ def check_opening_flush(
     open_jambs: list[dict[str, Any]] = []
     blocked_spans: list[dict[str, Any]] = []
     checked: set[str] = set()
-    solids: dict[float, Any] = {}
+    solids: dict[tuple[float, bool], Any] = {}
 
-    def solid_at(z: float) -> Any:
-        key = round(z, 4)
+    def solid_at(z: float, voids: bool = True) -> Any:
+        key = (round(z, 4), voids)
         if key not in solids:
             parts = []
             for wall_id, footprint in footprints.items():
@@ -103,7 +111,7 @@ def check_opening_flush(
                 if not body.base_z <= z <= body.top_z:
                     continue
                 for host, z0, z1, rectangle in cuts:
-                    if host == wall_id and z0 < z < z1:
+                    if voids and host == wall_id and z0 < z < z1:
                         footprint = footprint.difference(rectangle)
                 parts.append(footprint)
             solids[key] = unary_union(parts) if parts else Polygon()
@@ -127,7 +135,9 @@ def check_opening_flush(
             line = np.asarray(piece.centreline, dtype=float) / upm
             along = (line[-1] - line[0]) / max(float(np.linalg.norm(line[-1] - line[0])), 1e-12)
             if abs(float(along[0] * direction[1] - along[1] * direction[0])) <= _PARALLEL_SINE:
-                piece_band = _band(line, float(piece.thickness_m), axis_point, normal)
+                standard, shift = snapped.get(str(piece.id), (float(piece.thickness_m), 0.0))
+                shifted = line + np.asarray((-along[1], along[0])) * shift
+                piece_band = _band(shifted, standard, axis_point, normal)
                 size = max(abs(piece_band[0] - low), abs(piece_band[1] - high))
                 if size > tolerance_m:
                     add(opening, "host", size)
@@ -173,12 +183,18 @@ def check_opening_flush(
                 for (first, _), (_, last) in zip(bands[1:], bands[:-1]):
                     if worst is None or first - last > worst[0]:
                         worst = (first - last, f"{level}_{jamb}_hole", (first + last) / 2.0, z)
-                for face, outward, edge, label in ((low, -1.0, bands[0][0], "right"), (high, 1.0, bands[-1][1], "left")):
+                # without the voids of the other openings: a crossing wall that runs on from the jamb but is cut by the void of
+                # another opening a few centimetres further (two doors at one corner) is still a corner, no short return
+                full = [item for item in _intervals(solid_at(z, False), origin, normal, low - reach, high + reach) if item[1] > low + tolerance_m and item[0] < high - tolerance_m]
+                full_edges = (full[0][0], full[-1][1]) if full else (low, high)
+                for face, outward, edge, full_edge, label in (
+                    (low, -1.0, bands[0][0], full_edges[0], "right"), (high, 1.0, bands[-1][1], full_edges[1], "left"),
+                ):
                     size = abs(edge - face)
                     if size <= tolerance_m:
                         continue
                     beyond = (edge - face) * outward > 0.0
-                    if beyond and size > corner_reach_m:
+                    if beyond and max(size, (full_edge - face) * outward) > corner_reach_m:
                         point = Point(tuple(origin + normal * (face + outward * min(size / 2.0, 0.05))))
                         parallel = any(
                             footprints[key].covers(point) and abs(float(np.asarray(body.direction)[0] * direction[1] - np.asarray(body.direction)[1] * direction[0])) <= _PARALLEL_SINE

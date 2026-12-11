@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -9,6 +11,7 @@ from nicegui import ui
 
 from samcloud.app.dxf_controller import REVIEW_BACKGROUND
 from samcloud.app.i18n import t
+from samcloud.bim import ui_data
 
 MODEL_ROUTE = "/api/bim"
 
@@ -18,11 +21,46 @@ def model_url(level_key: str, version: str | int) -> str:
     return f"{MODEL_ROUTE}/{quote(level_key)}/model.glb?v={version}"
 
 
+@dataclass
+class IfcAssets:
+    key: str | None
+    has_building: bool
+    url: str = ""
+    data: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
+    stale: bool = False
+    failures: int | None = None
+    storey_data: dict[str, Any] | None = None
+
+
+def load_ifc_assets(project: Path, own_key: str | None, choice: str | None, assistant_storey: str | None) -> IfcAssets:
+    """Read and index model metadata before handing it to the UI thread."""
+    if choice is None and own_key == "site" and ui_data.glb_path(project, own_key):
+        choice = own_key
+    key = ui_data.default_ifc_key(project, own_key, choice)
+    assets = IfcAssets(key, ui_data.has_building_viewer(project))
+    if key is None:
+        return assets
+    glb = ui_data.glb_path(project, key)
+    data = ui_data.props(project, key)
+    if glb is None or not data:
+        return assets
+    assets.url = model_url(key, glb.stat().st_mtime_ns)
+    assets.data = data
+    assets.config = ui_data.viewer_config(key, data)
+    assets.stale = key != ui_data.BUILDING_KEY and ui_data.ifc_status(project, key) == "stale"
+    assets.failures = ui_data.qa(project, key).get("ids_failures")
+    if key == ui_data.BUILDING_KEY and assistant_storey is not None:
+        assets.storey_data = ui_data.props(project, assistant_storey)
+    return assets
+
+
 class IfcViewer(ui.element, component="ifc_viewer.js"):
     """three.js view of ``model.glb`` (one node per IFC element, node.name = GlobalId).
 
     Python -> JS (props): ``src`` (GLB url), ``hidden-classes`` (category keys to hide), ``class-by-node``
-    (GlobalId -> category key), ``category-colors`` (category -> hex colour, outdoor only), ``clip-height`` (model Y height in metres, None = no section),
+    (GlobalId -> category key), ``hidden-storeys`` (storey names to hide), ``storey-by-node`` (GlobalId -> storey name;
+    an element is shown only when neither its category nor its storey is hidden), ``category-colors`` (category -> hex colour, outdoor only), ``clip-height`` (model Y height in metres, None = no section),
     ``background`` ([r, g, b]), ``selected`` (GlobalId to highlight), ``strings`` (translated texts).
     Method ``fit()`` reframes the camera.
 
@@ -41,6 +79,8 @@ class IfcViewer(ui.element, component="ifc_viewer.js"):
         self._props["src"] = ""
         self._props["hidden-classes"] = []
         self._props["class-by-node"] = {}
+        self._props["hidden-storeys"] = []
+        self._props["storey-by-node"] = {}
         self._props["clip-height"] = None
         self._props["category-colors"] = {}
         self._props["background"] = list(REVIEW_BACKGROUND)
@@ -52,9 +92,15 @@ class IfcViewer(ui.element, component="ifc_viewer.js"):
             "no_model": t("ifc.viewer.no_model"),
         }
 
-    def show(self, src: str, class_by_node: dict[str, str]) -> None:
+    def show(self, src: str, class_by_node: dict[str, str], storey_by_node: dict[str, str] | None = None) -> None:
         self._props["src"] = src
         self._props["class-by-node"] = dict(class_by_node)
+        if storey_by_node is not None:
+            self._props["storey-by-node"] = dict(storey_by_node)
+        self.update()
+
+    def set_hidden_storeys(self, names: Any) -> None:
+        self._props["hidden-storeys"] = sorted(str(name) for name in names)
         self.update()
 
     def set_hidden_classes(self, names: Any) -> None:
@@ -99,3 +145,17 @@ class IfcViewer(ui.element, component="ifc_viewer.js"):
         self._props["boxes"] = [{"min": [float(v) for v in box["min"]], "max": [float(v) for v in box["max"]],
                                  "color": str(box.get("color") or "#4bc692")} for box in boxes or []]
         self.update()
+
+
+def element_display_name(info: dict[str, Any], language: str | None = None) -> str:
+    """Name of one props.json element in the app language (NameDE / NameEN, else the translated IFC name)."""
+    from samcloud.bim.ifc_names import display_name
+
+    if language is None:
+        try:
+            from samcloud.app.i18n import current_language
+
+            language = current_language()
+        except Exception:  # noqa: BLE001
+            language = "de"
+    return display_name(info, "en" if language == "en" else "de")

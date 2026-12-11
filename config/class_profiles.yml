@@ -1,0 +1,599 @@
+# Per-class plausibility profiles (samcloud/engine/profiles). The indoor/outdoor profile sections are OFF; the indoor
+# cleanup chain and the window filter further below are ON by default since 2026-11-28 (indoor runs only).
+#
+# Neutral placeholders only: every class is listed with enabled: false and no checks, so the
+# pipeline output is identical to running without this file. Winning rules from the class
+# experiments are entered per class later. Schema: samcloud/engine/profiles/schema.py,
+# checks + parameters: `python -m samcloud.engine.profiles checks`, validation:
+# `python -m samcloud.engine.profiles validate --profiles <file>`.
+#
+# Example of a filled class entry (not active):
+#   window:
+#     enabled: true
+#     segment_source: instance          # instance | superpoint | component | point
+#     priority: 10
+#     require: all                      # all | any
+#     checks:
+#       - {name: min_points, params: {min: 30}}
+#       - {name: host_plane_return, params: {host_classes: [wall], max_offset_m: 0.03, min_host_share: 0.5}}
+#       - {name: min_view_ratio, params: {min_ratio: 0.3, stat: median}}
+#     on_fail: [host, top2, {neighbour: {min_share: 0.2}}, {delete_if_isolated: {radius_m: 0.2, max_points: 50}}, unknown]
+#     fine_terms:
+#       skylight: {mode: replace, checks: [{name: height_band, params: {reference: local_ceiling, stat: min, max: 0.3}}]}
+#
+# conflicts (specific over generic, evaluated before the class checks), e.g.
+#   - {specific: railing, generic: wall, ratio: 0.4, evidence: [top2, win], min_points: 20, require_profile: true}
+#
+# local_ceiling heights are the distance BELOW the local ceiling: 'stat: min' = the segment's topmost point
+# (a mounted fixture reaches up to the ceiling: max 0.15); 'stat: max' would test its lowest point.
+
+version: 1
+indoor:
+  enabled: false
+  mode: apply                 # apply | audit (audit = report only)
+  before_superpoint: true     # hook 1: after plane_fill, before superpoint_vote
+  after_superpoint: false     # hook 2: after superpoint_vote
+  after_instances: false      # stage 3: end of step 6, inside the indoor cleanup chain (needs indoor_cleanup.enabled)
+  segment_source: component
+  fallback_source: component
+  component_voxel_m: 0.05
+  component_connectivity: 26
+  neighbour_voxel_m: 0.05
+  floor_cell_m: 1.0
+  instance_attach_m: 0.05
+  conflicts: []
+  classes:
+    construction material: {enabled: false, checks: [], on_fail: []}
+    wall: {enabled: false, checks: [], on_fail: []}
+    ceiling: {enabled: false, checks: [], on_fail: []}
+    floor: {enabled: false, checks: [], on_fail: []}
+    door: {enabled: false, checks: [], on_fail: []}
+    window: {enabled: false, checks: [], on_fail: []}
+    stairs: {enabled: false, checks: [], on_fail: []}
+    railing: {enabled: false, checks: [], on_fail: []}
+    column: {enabled: false, checks: [], on_fail: []}
+    beam: {enabled: false, checks: [], on_fail: []}
+    steel structure: {enabled: false, checks: [], on_fail: []}
+    pipe: {enabled: false, checks: [], on_fail: []}
+    cable: {enabled: false, checks: [], on_fail: []}
+    electrical: {enabled: false, checks: [], on_fail: []}
+    hvac: {enabled: false, checks: [], on_fail: []}
+    ceiling equipment: {enabled: false, checks: [], on_fail: []}
+    furniture: {enabled: false, checks: [], on_fail: []}
+    appliances: {enabled: false, checks: [], on_fail: []}
+    sanitary fixtures: {enabled: false, checks: [], on_fail: []}
+outdoor:
+  enabled: false
+  mode: apply
+  before_majority: true       # hook 1: after rules + neighbour_reassign, before neighbourhood_majority
+  after_majority: false       # hook 2: after neighbourhood_majority
+  segment_source: component
+  fallback_source: component
+  component_voxel_m: 0.5
+  component_connectivity: 26
+  neighbour_voxel_m: 0.5
+  floor_cell_m: 1.0
+  instance_attach_m: 0.05
+  conflicts: []
+  classes:
+    ground: {enabled: false, checks: [], on_fail: []}
+    road: {enabled: false, checks: [], on_fail: []}
+    sidewalk: {enabled: false, checks: [], on_fail: []}
+    curb: {enabled: false, checks: [], on_fail: []}
+    low vegetation: {enabled: false, checks: [], on_fail: []}
+    tree: {enabled: false, checks: [], on_fail: []}
+    building: {enabled: false, checks: [], on_fail: []}
+    vehicle: {enabled: false, checks: [], on_fail: []}
+    construction machinery: {enabled: false, checks: [], on_fail: []}
+    utility pole: {enabled: false, checks: [], on_fail: []}
+    traffic sign: {enabled: false, checks: [], on_fail: []}
+    fence: {enabled: false, checks: [], on_fail: []}
+    outdoor wall: {enabled: false, checks: [], on_fail: []}
+    power line: {enabled: false, checks: [], on_fail: []}
+    construction material: {enabled: false, checks: [], on_fail: []}
+    water: {enabled: false, checks: [], on_fail: []}
+    window: {enabled: false, checks: [], on_fail: []}
+    stairs: {enabled: false, checks: [], on_fail: []}
+    column: {enabled: false, checks: [], on_fail: []}
+    beam: {enabled: false, checks: [], on_fail: []}
+    steel structure: {enabled: false, checks: [], on_fail: []}
+    manhole: {enabled: false, checks: [], on_fail: []}
+    tree trunk: {enabled: false, checks: [], on_fail: []}
+
+# Indoor classification cleanup chain (samcloud/engine/indoor_cleanup), stage after_instances at the end of
+# step 6 (pipeline._finish_classification, after the instance ids are attached). ON by default since 2026-11-28
+# (indoor runs only; enabled: false = previous output); a failing stage is reported and never breaks the run. The step
+# ORDER is fixed in code (indoor_cleanup/chain.py STEP_ORDER); here only the enabled flags and parameters. Decided
+# steps are enabled, incl. window_offplane (G1R) and mixed_openings (D1R) with SAM view evidence; ceiling_wall_plane
+# (U1c) is optional and off. Lengths in metres; class names as above.
+# Order with the window filter (section window_filter below): the filter runs AFTER this chain. G1R turns far-side
+# window points into unknown (the filter deletes them anyway when seen through an opening) and leaves fewer off-plane
+# window points for the filter's window planes; D1R with evidence keeps the panes of a glazed door as window, so the
+# filter still finds that opening. Both together: outside scenery unknown or deleted, glazing kept.
+# Standalone on finished products: python -m samcloud.engine.indoor_cleanup --help
+# Experiments: SAMCLOUD_CONFIG_OVERLAY with {class_profiles: {indoor_cleanup: {enabled: false, steps: ...}}}.
+indoor_cleanup:
+  enabled: true
+  mode: apply
+  geometry:
+    voxel_m: 0.05
+    horizontal_nz: 0.85
+    horizontal_planarity: 0.2
+    vertical_nz: 0.3
+    wall_extent_margin_m: 0.1
+  guards:
+    curtain: {enabled: true, wall_plane_m: 0.03}
+    mirror: {enabled: false, band_m: 0.05, margin_m: 0.05}   # changes on mirror planes: reported; true = frozen
+    # real pillars (compact 2D cluster of column points, >= 1.2 m tall, reaching the ceiling) keep their class in these steps
+    pillar: {enabled: true, classes: [column], cell_m: 0.05, merge_m: 0.1, max_width_m: 1.0, min_span_m: 1.2, top_reach_m: 0.3, min_points: 200, steps: [structure_gates]}
+    recipients:
+      enabled: true
+      classes: [unknown, wall, ceiling, floor, furniture, appliances, sanitary fixtures, construction material]
+      steps: [structure_gates, service_gates, indoor_profiles, ceiling_attached, sanitary_stray, floor_veto]
+  steps:
+    instance_sanity:
+      enabled: true
+      params:
+        classes: [furniture, appliances]
+        min_points: 30
+        box_shrink: 0.1
+        min_height_m: 0.05
+        min_box_points: 50
+        own_share_max: 0.15
+        wall_share_min: 0.3
+        wall_share_thin: 0.5
+        thickness_max_m: 0.15
+        near_wall_m: 0.6
+        min_near_points: 20
+        relabel_to_wall: true
+        relabel_wall_distance_m: 0.05
+        protect_labels: []
+    instance_compactness:
+      enabled: true
+      params:
+        classes: [hvac, ceiling equipment, electrical]
+        volume_ratio: 4.0
+        height_limit_m: 1.2
+        own_share_limit: 0.2
+        min_points: 5
+        voxel_m: 0.05
+        pad_m: 0.05
+        dissolve: true
+        # true: points a shrunk / dissolved instance of relabel_classes loses go to the wall plane (vertical, within
+        # host_wall_m) or the ceiling level (horizontal, within host_ceiling_m) they lie on; the rest keeps its class
+        # (F2, default true since 2026-11-28: no hvac left on slatted ceiling panels; false = old)
+        relabel_unlinked_on_host: true
+        relabel_classes: [hvac, ceiling equipment]
+        host_wall_m: 0.04
+        host_ceiling_m: 0.05
+    # One instance = one object. Person instances (camera operator; SAM person masks of the photos) dropped ->
+    # unknown, oversize chairs / stools split, adjacent pieces of one table / desk / shelf merged, floor-standing storage
+    # completed to the floor, labels fixed on clear fine-term / screen evidence. All parameters: indoor_cleanup/config.py
+    instance_repair:
+      enabled: true
+    structure_gates:
+      enabled: true
+      params:
+        segment_source: component
+        fallback_source: component
+        component_voxel_m: 0.05
+        component_connectivity: 26
+        neighbour_voxel_m: 0.05
+        floor_cell_m: 1.0
+      profiles:
+        column:
+          enabled: true
+          checks:
+          - name: extent
+            params: {min_height: 1.8}
+          - name: orientation
+            params: {axis: vertical, max_angle_deg: 10}
+          - id: hb_floor
+            name: height_band
+            params: {reference: local_floor, stat: min, max: 0.15}
+          - id: hb_ceil
+            name: height_band
+            params: {reference: local_ceiling, stat: min, max: 0.2}
+          on_fail: &profile_on_fail
+          - top2
+          - neighbour: {min_share: 0.2}
+          - delete_if_isolated: {radius_m: 0.2, max_points: 20}
+          - unknown
+        beam:
+          enabled: true
+          checks:
+          - name: height_band
+            params: {reference: local_ceiling, stat: min, max: 0.15}
+          - name: orientation
+            params: {axis: horizontal, max_angle_deg: 10}
+          - name: extent
+            params: {min_length: 0.8}
+          on_fail: *profile_on_fail
+        stairs:
+          enabled: true
+          checks:
+          - name: extent
+            params: {min_footprint: 0.5, min_height: 0.3}
+          - name: min_points
+            params: {min: 500}
+          on_fail: *profile_on_fail
+        railing:
+          enabled: true
+          checks:
+          - name: extent
+            params: {min_length: 0.6, min_height: 0.6, max_height: 1.4}
+          - name: horizontal_length
+            params: {min: 0.6}
+          on_fail: *profile_on_fail
+        steel structure:
+          enabled: true
+          checks:
+          - name: min_points
+            params: {min: 2000}
+          - name: extent
+            params: {min_length: 1.5}
+          on_fail: *profile_on_fail
+    service_gates:
+      enabled: true
+      params:
+        segment_source: component
+        fallback_source: component
+        component_voxel_m: 0.05
+        component_connectivity: 26
+        neighbour_voxel_m: 0.05
+        floor_cell_m: 1.0
+      profiles:
+        ceiling equipment:
+          enabled: true
+          checks:
+          # hangs from the ceiling: top within 0.8 m of it (pendants without a scanned cable hang 0.5 m and more,
+          # as in the IFC ceiling-object band) and bottom above head height (a floor lamp stands on the floor)
+          - id: mounted
+            name: height_band
+            params: {reference: local_ceiling, stat: min, max: 0.8}
+          - id: above_head
+            name: height_band
+            params: {reference: local_floor, stat: min, min: 1.5}
+          - id: size
+            name: min_points
+            params: {min: 30}
+          on_fail: *profile_on_fail
+        pipe:
+          enabled: true
+          checks:
+          - id: lin
+            name: linearity
+            params: {min: 0.6}
+          - id: size
+            name: min_points
+            params: {min: 30}
+          on_fail: *profile_on_fail
+    levels:
+      enabled: true
+      params:
+        ceiling_classes: [wall, unknown, door, window, column, beam, steel structure, pipe, railing, stairs]
+        ceiling_tolerance_m: 0.1
+        level_normal_z: 0.8
+        ceiling_protect_below_m: 0.1
+        ceiling_body_classes: [ceiling equipment, hvac, electrical]
+        ceiling_body_distance_m: 0.03
+        ceiling_linear_classes: [pipe, beam, cable]   # linear runs on/flush with the ceiling keep their class here; ducts: ceiling_attached
+        linear_depth_m: 0.3
+        linear_cell_m: 0.05
+        linear_max_width_m: 0.5
+        linear_min_length_m: 0.5
+        linear_min_elongation: 3.0
+        floor_classes: [wall, unknown, door, window]
+        floor_tolerance_m: 0.1
+        floor_secondary_min_share: 0.25   # further floor levels with >= this share of the main level's support
+        # top / foot of a vertical face (wall, lintel, door) keeps its class: its class continues within face_reach_m
+        # beyond the level band in the same face_cell_m xy column (>= face_min_points points); 0 = off. The DXF/IFC
+        # plan needs these face ends (wall height bins, floor contact); real level patches are still relabelled.
+        face_reach_m: 0.4
+        face_cell_m: 0.05
+        face_min_points: 3
+        ceiling_face_margin_m: 0.2      # ceiling candidates within this of a face column of their class stay
+        floor_face_margin_m: 0.3        # structural floor candidates within this of a face column of their class stay
+        object_face_margin_m: 0.6       # object footprints (F1) within this of a wall / door / window face stay
+        object_classes: [sanitary fixtures, furniture, appliances, construction material]
+        object_tolerance_m: 0.03
+        object_cell_m: 0.05
+        body_min_points: 20
+        body_low_m: 0.05
+        body_high_m: 0.4
+        tray_guard: true
+        tray_triggers: [instance, brightness]
+        tray_area_m2: 0.3
+        tray_pad_m: 0.1
+        tray_brightness: 1.2
+        tray_instance_share: 0.0
+        tray_height_m: 0.1
+        tray_cell_m: 0.05
+        tray_floor_radius_m: 1.0
+        tray_floor_min_points: 50
+        tray_floor_subsample: 3
+        seethrough: true
+        seethrough_margin_m: 0.05
+        seethrough_share: 0.9
+        seethrough_radius_m: 2.0
+        seethrough_extent_margin_m: 0.5
+        floor_band_m: 0.05
+    # C4 (round 4): the ceiling AND the installation attached to it are class ceiling. A component of the classes
+    # (+ lamps) that reaches the local ceiling (min depth <= attach_m) and hangs at most max_depth_m becomes ceiling
+    # when it is mostly always_classes (HVAC grilles, duct bodies) or its footprint is >= duct_min_width_m thick (a
+    # duct, not a thin pipe/cable run such as a spotlight track). Free-standing / deeper units stay. Lamps:
+    # lamps_to_ceiling false = variant B (lamps keep their class; lamp speckles that are a minority inside a duct or
+    # grille move), true = variant A (lamps become ceiling too). Beams move only as a minority (duct fragments).
+    ceiling_attached:
+      enabled: true
+      params:
+        classes: [hvac, pipe, cable, beam]
+        always_classes: [hvac]
+        lamp_classes: [ceiling equipment]
+        lamps_to_ceiling: false
+        minority_classes: [beam]
+        minority_share: 0.5
+        always_share: 0.5
+        voxel_m: 0.05
+        attach_m: 0.06
+        max_depth_m: 0.8
+        duct_min_width_m: 0.18
+        shape_cell_m: 0.05
+        surface_cell_m: 0.5
+        surface_min_points: 30
+        surface_band_m: 0.5
+        # fixtures the IFC exports as their own elements (air terminals, luminaires) keep their class inside an
+        # installation: flat panels (thinnest principal std <= terminal_flat_m, >= terminal_min_points) of
+        # terminal_classes with a footprint <= terminal_max_m long, flat lamp sub-clusters (variant B, any length),
+        # and the points of instances labelled terminal_labels (default list in indoor_cleanup/config.py). Duct
+        # pieces wrapped in one label are no panel and still become ceiling.
+        terminal_guard: true
+        terminal_classes: [hvac]
+        terminal_min_points: 30
+        terminal_max_m: 1.6
+        terminal_flat_m: 0.035
+    kitchen:
+      enabled: true
+      params:
+        anchor_labels: [kitchen counter, kitchen cabinet, stove, oven, kitchen sink, dishwasher, microwave oven, range hood]
+        free_standing_labels: [chair, table, dining table, stool, sofa, armchair, bed, coffee table, desk, floor lamp, plant,
+          cushion, blanket, pillow]
+        fridge_labels: [refrigerator]
+        grow_classes: [furniture]
+        object_classes: [furniture, appliances, sanitary fixtures]
+        pad_m: 0.15
+        overlap: 0.5
+        overlap_samples: 8
+        door_offplane_m: 0.04
+        near_wall_m: 0.6
+        plane_guard_m: 0.03
+        zone_top_m: 0.1
+        zone_bottom_m: 0.05
+        level_guard_m: 0.03
+        ceiling_band_m: 0.15
+        anchor_box_shrink: 0.1
+        anchor_wall_max: 0.5
+        anchor_min_points: 200
+        anchor_link_m: 1.0
+        grow_min_points: 30
+        touch_points: 20
+        touch_gap_m: 0.05
+        own_guard: true
+        k2: true
+        k2_voxel_m: 0.05
+        seed_min_points: 1000
+        seed_share: 0.5
+        near_share: 0.2
+        top_low_m: 0.8
+        top_high_m: 1.0
+        top_bin_m: 0.02
+        tall_m: 1.8
+        reach_m: 0.3
+        instance_share: 0.5
+        k2_sanitary: true
+        k2_own_guard: true
+        k2_iterations: 10
+        sanitary_in_zone_share: 0.5
+        wall_band_m: 0.03
+        wall_band_low_m: 0.05
+        wall_band_high_m: 1.0
+        k2_wall_outside_zone: false
+        # furniture instances with these labels whose points became appliances are renamed rename_to (IFC/DXF names; "" = off)
+        rename_labels: [wardrobe, shelf, sideboard, chest of drawers, cabinet, cupboard]
+        rename_to: kitchen cabinet
+        rename_min_share: 0.5
+    washbasin:
+      enabled: true
+      params:
+        basin_labels: [washbasin, sink]
+        anchor_labels: [kitchen counter, kitchen cabinet, stove, oven, kitchen sink, dishwasher, microwave oven, range hood]
+        kitchen_pad_m: 0.15
+        kitchen_min_points: 30
+        column_pad_m: 0.05
+        rim_low_m: 0.55
+        rim_high_m: 1.05
+        rim_min_points: 30
+        rim_fallback_below_top_m: 0.25
+        offplane_m: 0.03
+        rim_above_m: 0.35
+        w3: true
+        w3_ratio: 0.3
+        w3_delta_m: 0.2
+        w3_pad_m: 0.03
+        w3_band_low_m: 0.03
+        w3_grow_share: 0.15
+        w3_voxel_m: 0.05
+        w3_grow_min_points: 30
+        w1: true
+        w1_delta_m: 0.2
+        cover: 0.5
+        width_ratio: 0.3
+        w1_pad_m: 0.08
+        pedestal_max_width_m: 0.3
+        body_low_m: 0.15
+        body_gap_m: 0.2
+        body_offwall_m: 0.1
+        body_min_height_m: 0.15
+        slice_m: 0.05
+        slice_min_points: 15
+        footprint_cell_m: 0.05
+        footprint_min_points: 10
+        band_low_m: 0.03
+    sanitary_fill:
+      enabled: true
+      params:
+        classes: [sanitary fixtures]
+        foreign_classes: [wall, floor, construction material, unknown, door, window]
+        hull_shrink_m: 0.02
+        plane_guard_m: 0.03
+        floor_guard_m: 0.03
+        ceiling_guard_m: 0.03
+        z_low_add_m: 0.03
+        z_low_percentile: 5.0
+        z_high_percentile: 98.0
+        min_own_points: 50
+        protect_other_instances: true
+        cm_guard: true
+        cm_min_points: 30
+        cm_min_height_m: 0.05
+        cm_offplane_share: 0.5
+        cm_voxel_m: 0.05
+    sanitary_stray:
+      enabled: true
+      params:
+        pad_m: 0.4
+        keep_min_points: 300
+        keep_min_height_m: 0.2
+        keep_min_thickness_m: 0.1
+        neighbour_radius_m: 0.1
+        neighbour_share: 0.3
+        receivers: [unknown, construction material, wall, ceiling, floor, door, window, furniture, appliances]
+        delete_max_points: 20
+        delete_radius_m: 0.2
+        voxel_m: 0.05
+        kitchen_zone_is_stray: true
+        max_rounds: 5
+    floor_veto:
+      enabled: true
+      params:
+        raised_m: 0.08
+        reference: local
+        cell_m: 1.0
+        percentile: 10.0
+        min_floor_points: 30
+        floor_band_m: 0.5
+        vertical_height_m: 0.03
+        neighbour_radius_m: 0.1
+        neighbour_share: 0.3
+        neighbour_min: 3
+        defer_to_levels: true
+        level_band_m: 0.1
+        level_normal_z: 0.8
+    ceiling_wall_plane:
+      enabled: false
+      params: {wall_plane_m: 0.03, level_guard_m: 0.05}
+    window_offplane:   # G1R: far-side window points -> unknown / floor / ceiling (on by default since 2026-11-28)
+      enabled: true
+      params:
+        slab_distance_m: 0.2
+        reveal_m: 0.35
+        floor_tolerance_m: 0.1
+        far_level_to_host: true     # far-side points level with the floor (ceiling) within floor_tolerance_m -> floor (ceiling), not unknown
+        far_level_normal_z: 0.8
+        footprint_guard: false      # envelope: window points just outside the floor/ceiling footprint edge are never far side; all: anywhere inside (both cost the buero plan a room); false = old
+        footprint_dilate_m: 0.35
+        footprint_cell_m: 0.05
+        footprint_close_m: 0.8
+        neighbour_share: 0.3
+        neighbour_min: 5
+        recess: true
+        recess_share: 0.6
+        recess_parallel_deg: 5.0
+        recess_min_m: 0.05
+        recess_max_m: 0.35
+        ransac_tolerance_m: 0.02
+        ransac_iterations: 200
+        ransac_max_points: 20000
+        guard: true
+        guard_vertical_share: 0.7
+        guard_planarity: 0.3
+        guard_min_area_m2: 0.3
+        guard_max_m: 0.5
+        min_instance_points: 200
+        top2_min_conf: 0.15
+        sanitary_pad_m: 0.05
+        side_extent_margin_m: 0.5
+        replacements: [door, furniture, appliances, sanitary fixtures, construction material]
+        # SAM view evidence (score columns seen_valid / win1..3_class / win1..3_views; older runs without them and
+        # depth-fill rows get the geometry-only result). Far-side points stay unknown even with window consensus
+        # (SAM labels the scenery seen through the glass as window); a room-side point keeps window with window
+        # share >= keep_share in >= min_views valid views, else takes its SAM winner among the replacements (share
+        # >= winner_share); in-plane window points whose winner is an object class (window share <= contra_window_max)
+        # take that class. reach_m: rows without own evidence borrow the nearest evidenced row within this distance.
+        evidence: true
+        evidence_reach_m: 0.05
+        evidence_min_views: 3
+        evidence_keep_share: 0.6
+        evidence_winner_share: 0.6
+        evidence_contra_window_max: 0.2
+        evidence_contra_classes: [furniture, appliances, construction material, sanitary fixtures]
+    mixed_openings:    # D1R: openings mixed door/window become one class (on by default since 2026-11-28)
+      enabled: true
+      params:
+        mix_min: 0.1
+        door_bottom_m: 0.2
+        door_min_height_m: 1.6
+        min_points: 200
+        near_m: 0.15
+        attach_m: 0.15
+        kitchen_labels: [kitchen counter, kitchen cabinet, stove, oven, kitchen sink, dishwasher, microwave oven, range
+            hood, refrigerator]
+        kitchen_pad_m: 0.1
+        sanitary_pad_m: 0.05
+        # SAM view evidence (ignored when absent): a door-shaped unit never becomes window, but its points with window
+        # share >= keep_share (and door share < target_min_share) keep window - patio door: frame/handle door, panes
+        # window. A unit that is not door-shaped becomes window with glass proof (>= glass_min of its evidenced window
+        # points with window share >= glass_share, mean window share leads by margin; glass_to_window) or door when the
+        # door evidence leads by margin.
+        evidence: true
+        evidence_reach_m: 0.05
+        evidence_min_views: 2
+        evidence_keep_share: 0.6
+        evidence_target_min_share: 0.3
+        evidence_glass_share: 0.5
+        evidence_glass_min: 0.6
+        evidence_margin: 0.15
+        evidence_glass_to_window: true
+        # Score caches older than the evidence columns (seen_valid, win1..3) carry no evidence: then the step is
+        # skipped instead of falling back to the geometry-only rule, which turns whole glazed patio doors into doors
+        # (decided: the evidence variant). false = geometry-only rule without evidence.
+        require_evidence: true
+# Points seen THROUGH windows to the outside (scenery, reflections) float outside the building. Per camera
+# position (like the mirror filter): window planes from the window class, openings on them; a point more than
+# margin_m behind a window plane is removed when >= through_share of the cameras whose depth map confirms it see it
+# through an opening. The window surface/frame (within margin_m) stays; points inside the floor/ceiling footprint
+# (rooms behind interior glass) never go. Runs after the indoor cleanup at the end of step 6 and needs the dense
+# workspace (sparse/ + stereo/depth_maps; skipped without it). On by default since 2026-11-28 (indoor runs only).
+# samcloud/colmap/window_filter.py
+# Its window planes come from the window labels the cleanup leaves (window_offplane / mixed_openings, see above).
+window_filter:
+  enabled: true
+  mode: apply
+  window_classes: [window]
+  guard_classes: [floor, ceiling]
+  margin_m: 0.25               # 0.25 keeps the glass / blind layer 14-24 cm beyond the window frame (0.15 cut it)
+  through_share: 0.8
+  plane_tolerance_m: 0.05
+  min_plane_points: 120
+  max_planes: 60
+  max_normal_z: 0.35
+  opening_max_outside_m: 0.6   # a 'window' plane mostly farther outside the floor/ceiling footprint is a reflection sheet, not an opening (0 = off)
+  remove_outside_envelope: true   # also remove points beyond that envelope observed only from cameras inside the footprint (seen through glass)
+  cell_m: 0.04
+  close_m: 0.30
+  dilate_m: 0.08
+  observer_abs_m: 0.10
+  observer_rel: 0.03
+  guard: true
+  guard_close_m: 0.8
+  guard_dilate_m: 0.10

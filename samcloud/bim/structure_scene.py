@@ -167,4 +167,11 @@ def space_height_properties(room: PlanRoom, upm: float, elevation: float) -> dic
     if room.ceiling_plane is not None:
         a, b, _ = room.ceiling_plane
         props["CeilingSlopeDeg"] = PropertyValue(value=round(math.degrees(math.atan(math.hypot(float(a), float(b)))), 3), value_type="number")
+    # Room-level plane shell (samcloud.bim.plane_shell): the solved floor is the space floor (spaces.py reads FloorElevation),
+    # so the IFC space height is the shell's ceiling minus its floor.  Only set for shell floors: other rooms are unchanged.
+    from samcloud.bim.plane_shell import room_floor_elevation
+
+    shell_floor = room_floor_elevation(room, upm)
+    if shell_floor is not None:
+        props["FloorElevation"] = PropertyValue(value=round(shell_floor, 6), value_type="number")
     return props

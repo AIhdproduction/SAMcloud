@@ -24,8 +24,10 @@ walk-around, and the plan rules for it were written after its first export
 (section 5), so it is not an independent test. The limits are in section 8.
 
 The screenshots show the English interface (**Settings** switches between
-German and English). The exporter writes the room and object names inside the
-plan in German.
+German and English). The pipeline stores the room and object names of the plan
+in German; the DXF export writes every text in the language of the app
+(German or English, see [Languages](../i18n.md)). The plan screenshot and the
+tables below use the English names.
 
 The dense cloud images (sections 3 and 4) look at the room from the same side,
 with the ceiling hidden by the viewer's height filter (upper limit 2.2 m
@@ -127,6 +129,9 @@ everything**.
 
 <img src="../../assets/phone_dxf.jpg" alt="DXF/IFC page with the clean plan of the bedroom and the hall" width="800">
 
+Screenshot re-exported in English with the current version; areas and dimensions
+can differ slightly from the values of the documented run below.
+
 The clean plan (orthophoto variant) is in metres from the AprilTag scale. The
 plan frame is turned by about 24.5 degrees so the walls run along the axes;
 there is no georeference, so the orientation is arbitrary (here the window is at
@@ -134,14 +139,14 @@ the top and the hall at the bottom). Its two rooms:
 
 | Room | Area |
 |---|---|
-| Schlafen | 18.40 m² |
-| Flur (fragment) | 2.66 m² |
+| Bedroom (Schlafen) | 18.40 m² |
+| Hall (Flur), fragment | 2.66 m² |
 | Total | 21.07 m² |
 
 The bedroom is closed on all four sides by walls of 0.193 m. That thickness is
 an assumption: a single room scanned from the inside has no measured wall
 thickness, so every wall takes the prior of 0.20 m (scaled by the room height
-estimate). The "Flur" is only the part of the hall that the video shows
+estimate). The "Hall" is only the part of the hall that the video shows
 through the passage and two doors. The plan has these openings:
 
 | Opening | Count | Width |
@@ -150,8 +155,8 @@ through the passage and two doors. The plan has these openings:
 | Passage (no door) | 1 | 1.25 m, head 2.36 m |
 | Window | 1 | 1.83 m, sill 0.96 m, head 2.17 m |
 
-The plan also holds the chest of drawers (*Kommode*), the bed (*Bett*, 2.19 x
-1.87 m) and the built-in wardrobe along the wall (*Einbauschrank*, 4.07 x
+The plan also holds the chest of drawers (*Chest of drawers*, German *Kommode*), the bed (*Bed*, German *Bett*, 2.19 x
+1.87 m) and the built-in wardrobe along the wall (*Built-in cabinet*, German *Einbauschrank*, 4.07 x
 0.65 m, 2.37 m high). The ceiling lamp and a pendant light are on the dashed
 layer `A-CLNG-OBJ` of the exported DXF; the preview on the page does not show
 that layer. A 3D DXF (`test_handy_video_1tag_v2_1_3d.dxf`, 17 meshes) is
@@ -231,7 +236,7 @@ See [IFC export](../ifc_export.md).
 ## 7. The same bedroom in the 360 degree example
 
 The 360 degree example (`test_home_v13_tag`, section 6 of the
-[360 degree indoor example](indoor_360.md)) contains this bedroom as *Schlafen*
+[360 degree indoor example](indoor_360.md)) contains this bedroom as *Bedroom*
 and gives a reference from a second, independent recording. Both models come
 from the same code; neither was measured with a tape.
 
@@ -245,7 +250,7 @@ from the same code; neither was measured with a tape.
 | Bed (long side x short side) | 2.19 x 1.87 m, 1.19 m high | 1.99 x 1.79 m, 1.21 m high |
 | Chest of drawers | 0.92 x 0.47 m, 0.95 m high | 0.88 x 0.51 m, 0.96 m high |
 | Built-in wardrobe | 4.07 x 0.65 m, 2.37 m high | 3.49 x 0.33 m, 2.41 m high |
-| Hall | fragment of 2.66 m² with 2 doors | whole flat, *Flur* of 2.74 m² |
+| Hall | fragment of 2.66 m² with 2 doors | whole flat, *Hall* of 2.74 m² |
 
 The room agrees within 1.2 % in area; window width and height differ by 9 cm
 and 6 cm, the chest by 4 cm. Where the two differ clearly:
@@ -277,7 +282,7 @@ and 6 cm, the chest by 4 cm. Where the two differ clearly:
 - **Arbitrary plan orientation.** The reconstruction is in the `LOCAL` frame
   without georeference. Geometric refinement is not applied because it needs
   one.
-- **The hall is only partly seen.** The "Flur" fragment has two doors whose
+- **The hall is only partly seen.** The "Hall" fragment has two doors whose
   heads are default values (confidence about 0.35), and its outline is ragged.
 - **The passage is 1.25 m**, see section 7; the passage also overlaps the end
   of the east wall by 251 mm (QA warning).
@@ -384,10 +389,10 @@ type **Standard camera** (`camera`).
 | Level | Camera up vectors plus floor plane, automatic | control points |
 | Scale / georeference | AprilTags or control points | control points (or AprilTags when switched on) |
 | Classification | SAM3, multi-view voting | SAM3 or FlurSeg, multi-view voting |
-| Improve & filter (step 6) | Depth-Anything prior, mirror filter, surface fusion, superpoint vote | floating-point removal only |
+| Improve & filter (step 6) | Depth prior (`depth_prior.usage` in `config/colmap.yml`: Depth-Anything V2 Large non-commercial, MoGe-2 or V2 Small commercial), mirror filter, surface fusion, superpoint vote | floating-point removal; an optional depth model (`outdoor_depth`) is off by default and can be switched on per project |
 | Geometric refinement | not applied | only when georeferenced |
 | LAS export | `LOCAL`, or the georeferenced CRS | `LOCAL`, or the georeferenced CRS |
-| DXF / IFC export | one plan and one IFC model per storey | one site plan (SAM3 only) |
+| DXF / IFC export | one plan and one IFC model per storey | one site plan (SAM3 only); the site IFC of drone projects comes from the outdoor environment chain, see [IFC export](../ifc_export.md) |
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
 [Improve & filter (step 6)](../../README.md#improve--filter-step-6),

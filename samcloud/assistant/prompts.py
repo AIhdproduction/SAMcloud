@@ -309,4 +309,132 @@ def context_message(plan: BuildingPlan, selection: list[dict[str, Any]] | None, 
     return f"{labels['intro']}\n{text}"
 
 
-__all__ = ["context_message", "format_findings", "images_note", "ordered_elements", "qa_feedback", "system_prompt", "tier_rule"]
+__all__ = ["REVIEW_VERDICTS", "context_message", "format_findings", "images_note", "ordered_elements", "parse_review_lessons",
+           "parse_review_line", "parse_review_suggestions", "qa_feedback", "review_batch_prompt", "review_cluster_prompt", "review_final_prompt", "review_system_extra", "system_prompt", "tier_rule"]
+
+
+# ------------------------------------------------------------------------------------------- automatic review (batches)
+# The review context lives in its own modules: a small shared core (samcloud.assistant.prompts_review) and two separate,
+# self-contained domain contexts chosen by the review kind (prompts_indoor / prompts_outdoor).  The functions below keep
+# the names the review and older callers use.
+
+REVIEW_VERDICTS = ("ok", "fixed", "type_changed", "deleted", "doubtful")
+
+
+def review_system_extra(kind: str, lang: str | None = None, *, project_type: str = "", storey: dict[str, Any] | None = None,
+                        photos: bool = True, photos_per_batch: int | None = None, goal: str = "",
+                        visual: str = "", photo_tools: bool = True) -> str:
+    """The complete system prompt of an automatic review turn for ``kind`` (``"indoor"`` | ``"outdoor"``): the shared
+    core, the goal block of the run (``goal``, see :func:`samcloud.assistant.prompts_review.goal_block`) plus ONLY
+    that domain's context (see :func:`samcloud.assistant.prompts_review.review_system`)."""
+    from samcloud.assistant.prompts_review import review_system
+
+    text = review_system(kind, lang, project_type=project_type, storey=storey, photos=photos,
+                         photos_per_batch=photos_per_batch, goal=goal, visual=visual, photo_tools=photo_tools)
+    if photo_tools and visual != "compact":  # (a small window keeps the short prompt; the tools explain themselves)
+        text = text + "\n\n" + K4_REVIEW_RULES
+    if str(kind) == "outdoor":
+        text = text + "\n" + K7_OUTDOOR_RULES
+    return text
+
+
+# The same for every provider; SAMcloud measures (photos AND depth maps), the model decides
+K4_REVIEW_RULES = (
+    "Every edit is measured against the photos AND the depth maps (numbers in the candidate lines). No op / kind "
+    "fits: add_custom_element or define_object_type + place_object_type. Unsure: attempt_variant tries variants on a "
+    "copy (with self_check).")
+
+
+# Roofs are never proxies; a building that does not fit at all is rebuilt, not patched
+K7_OUTDOOR_RULES = (
+    "Never put add_custom_element proxies on or into a roof: close holes with close_roof, parapets with set_parapet, "
+    "corners with set_corner (arc only with photo / SAM evidence). If a building does not fit at all (cut in two, wrong "
+    "outline, wrong roof type), rebuild it with rebuild_building (start, footprint, roof, parapet, openings, commit) instead "
+    "of many patches.")
+
+
+def review_batch_prompt(batch: list[dict[str, Any]], *, index: int, total: int, lang: str | None = None,
+                        kind: str = "indoor", context: dict[str, Any] | None = None) -> str:
+    """The question of one review turn: the batch elements with their key data, pre-computed accuracy metrics and the
+    batch context of the domain."""
+    from samcloud.assistant import prompts_review
+
+    return prompts_review.review_batch_prompt(batch, index=index, total=total, kind=kind, context=context, lang=lang)
+
+
+def review_final_prompt(summary: dict[str, Any], *, kind: str = "indoor", context: dict[str, Any] | None = None) -> str:
+    """The open final turn: the whole storey / site, for anything the per-element pass did not cover."""
+    from samcloud.assistant import prompts_review
+
+    return prompts_review.review_final_prompt(summary, kind=kind, context=context)
+
+
+def review_cluster_prompt(clusters: list[dict[str, Any]], *, kind: str = "indoor", lean: bool = False,
+                          missing: list[dict[str, Any]] | None = None) -> str:
+    """The inventory turn of the review: the point clusters no element explains and the missing-furniture work list
+    (see prompts_review)."""
+    from samcloud.assistant import prompts_review
+
+    return prompts_review.review_cluster_prompt(clusters, kind=kind, lean=lean, missing=missing)
+
+
+def parse_review_suggestions(text: str) -> list[str]:
+    """The free-text suggestions of the final ``REVIEW {...}`` line."""
+    data = _review_json(text)
+    rows = data.get("suggestions") if isinstance(data, dict) else None
+    return [str(item)[:300] for item in (rows or []) if isinstance(item, (str, int, float)) and str(item).strip()][:20]
+
+
+MAX_REVIEW_LESSONS = 5
+
+
+def parse_review_lessons(text: str) -> list[str]:
+    """The generic rules of the ``lessons`` field of the final ``REVIEW {...}`` line (at most 5, each one sentence)."""
+    data = _review_json(text)
+    rows = data.get("lessons") if isinstance(data, dict) else None
+    result: list[str] = []
+    for item in rows or []:
+        if isinstance(item, dict):
+            item = item.get("text") or item.get("rule") or item.get("lesson")
+        value = " ".join(str(item or "").split())
+        if len(value) >= 20 and value not in result:
+            result.append(value[:320])
+    return result[:MAX_REVIEW_LESSONS]
+
+
+def _review_json(text: str) -> Any:
+    raw = str(text or "")
+    start = raw.rfind("REVIEW")
+    if start < 0:
+        return None
+    candidate = raw[start + len("REVIEW"):]
+    brace = candidate.find("{")
+    if brace < 0:
+        return None
+    depth = 0
+    for position in range(brace, len(candidate)):
+        char = candidate[position]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(candidate[brace:position + 1])
+                except ValueError:
+                    return None
+    return None
+
+
+def parse_review_line(text: str) -> list[dict[str, Any]]:
+    """The per-element verdicts of the final ``REVIEW {...}`` line (empty when missing or unreadable)."""
+    data = _review_json(text)
+    rows = data.get("elements") if isinstance(data, dict) else None
+    result = []
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        verdict = str(row.get("verdict") or "").strip().lower()
+        result.append({"id": str(row["id"]), "verdict": verdict if verdict in REVIEW_VERDICTS else "ok",
+                       "reason": str(row.get("reason") or "")[:200]})
+    return result

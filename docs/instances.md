@@ -54,10 +54,41 @@ and `samcloud/engine/classify.py`.
    before it (`instances_source.npz`) and moved onto the final cloud by nearest
    neighbour within 5 cm, guarded by the class (`attach_instances`). Objects that
    end up below `min_points` are removed. The same snapshot pattern is used for
-   fine terms (`samcloud/engine/fine_terms.py`).
+   fine terms (`samcloud/engine/fine_terms.py`). The snapshot also checks the
+   metadata against the cloud: an ID that `instances.json` does not know, or whose
+   recorded class covers less than 20 % of its points (a file of another run),
+   takes class and label from the majority class of its points, and a bare number
+   is never used as a label.
+5. **Indoor cleanup** (`samcloud/engine/indoor_cleanup/`, section `indoor_cleanup`
+   of `config/class_profiles.yml`, on by default, indoor only). At the end of step
+   6, after the IDs are attached, three steps work on the instances; a failing
+   step is reported and the run goes on:
+   - `instance_sanity`: a furniture or appliance instance that only sits on a
+     plain wall (a fake box) is dropped or relabelled as wall;
+   - `instance_repair`: one instance becomes one object. The rules run in this
+     order on furniture and appliances: *transient* (an instance that the photos
+     show as a person, for example the operator of a 360 camera, share of its
+     visible points on SAM person masks at least `person_share_min` 0.5 in at
+     least `person_min_views` 2 views, loses its ID and its points become
+     unknown; without photos or masks the rule is skipped), *split* (an instance
+     too large for its label, for example a chair above 0.9 m, that falls apart
+     into separate cores is split and each part is labelled by the fine terms of
+     its points), *merge* (touching pieces of one table, desk or counter at the
+     same top height become one instance), *complete* (floor-standing storage
+     whose points stop high above the floor takes the unassigned points of its
+     class below it) and *relabel* (the label follows a clear majority of fine
+     terms within the same role, or a television standing on a desk becomes a
+     monitor);
+   - `instance_compactness`: an implausibly large hvac, ceiling equipment or
+     electrical instance is shrunk or dissolved.
+   Only the transient rule changes point classes; the other rules edit instance
+   IDs and `instances.json`.
 
 Settings: `instances` in `config/sam.yml` and `classification.instances` in a
-project (see [configuration.md](configuration.md)).
+project (see [configuration.md](configuration.md)); the cleanup steps in
+`config/class_profiles.yml` (all parameters of `instance_repair`:
+`samcloud/engine/indoor_cleanup/config.py`). To run the cleanup on finished
+products: `python -m samcloud.engine.indoor_cleanup --help`.
 
 ## Products
 

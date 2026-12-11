@@ -12,6 +12,8 @@ NiceGUI pages  (samcloud/app)
         -> engine.export_las  LAS 1.4 export
         -> viewer             Potree octrees, previews
         -> dxf / ortho        optional CAD plans (background jobs)
+        -> bim                IFC export of the clean plan and the drone site scene
+        -> assistant          optional AI review and chat for DXF / IFC
 ```
 
 ## Packages
@@ -21,15 +23,23 @@ NiceGUI pages  (samcloud/app)
 | `samcloud/app/` | NiceGUI pages (`pages/`), layout and navigation, the process launcher (`processing.py`), the Potree and canvas viewers, DXF page controllers, the IFC viewer (`ifc_viewer.py`, `ifc_viewer.js`; three.js is vendored in `assets/vendor/three/`), the REST endpoints in `application.py`, and the UI translations (`i18n.py`, `locales/`) |
 | `samcloud/core/` | paths, configuration loading, project creation and persistence (`project_manager.py`), workflow state, project deletion, storage compaction (`storage.py`) |
 | `samcloud/acquisition/` | validation of exported Insta360 media, fixed-interval frame extraction, six perspective cubemap views per panorama, `inputs/panorama_manifest.json` |
-| `samcloud/colmap/` | COLMAP command construction, alignment and camera groups, panorama gravity alignment, and the step 6 modules: `depth_prior`, `depth_fill`, `surface_fusion`, `mirror_filter`, `depth_edges`, `point_cleaning`, `plane_fill`, `superpoint_vote` |
+| `samcloud/colmap/` | COLMAP command construction, alignment and camera groups, panorama gravity alignment, and the step 6 modules: `depth_prior`, `depth_fill`, `surface_fusion`, `mirror_filter`, `depth_edges`, `point_cleaning`, `plane_fill`, `superpoint_vote`, `window_filter` (removes points seen through windows) |
 | `samcloud/control_points/` | control point CSV and observations, automatic bow-tie target detection (`targets.py`, `auto_detect.py`), GCP adjustment, georeferencing, AprilTag detection/scale/print (`apriltags.py`, `apriltag_print.py`), cross target print (`cross_target_print.py`) |
 | `samcloud/classification/` | class definitions, per-project custom classes, model profiles (Cyclone code mapping per model), service helpers |
 | `samcloud/pointcloud/` | coordinate transformation and georeference services |
 | `samcloud/viewer/` | point cloud previews, Potree conversion (`potree.py`), camera payloads, sparse display cleaning |
 | `samcloud/dxf/` | DXF page backend: LAS/PLY source, scale, alignment, levels, point-cloud plan generation, writer, cancellable background jobs (`jobs.py`, `job_runner.py`) |
 | `samcloud/ortho/` | true orthophoto, DSM, segmentation, clean plan generation and vector extraction (`vector/`) |
-| `samcloud/bim/` | IFC4 export of the clean plan (indoor): `plan_model.py` (reads `plan_model.json`), `scene_builder.py` (walls, openings, rooms, slabs, ceilings), `furniture.py` (class mapping), `export.py` (IFC, IDS validation, `qa.json`), `viewer_export.py` (`model.glb`, `props.json`), `jobs.py` (freshness, CLI `python -m samcloud.bim.jobs`), `ui_data.py` (viewer and download data for the page), `core/` (IFC writer, geometry, QA) and `openings3d/` (3D window/door refinement from photos and cloud, `openings_3d.json`); see [ifc_export.md](ifc_export.md) |
-| `samcloud/tools/` | command-line helpers (class import from a Nomivox preset, gravity alignment) |
+| `samcloud/bim/` | IFC4 export of the clean plan (indoor): `plan_model.py` (reads `plan_model.json`), `scene_builder.py` (walls, openings, rooms, slabs, ceilings), `furniture.py` (class mapping), `export.py` (IFC, IDS validation, `qa.json`), `viewer_export.py` (`model.glb`, `props.json`), `jobs.py` (freshness, CLI `python -m samcloud.bim.jobs`), `ui_data.py` (viewer and download data for the page), `core/` (IFC writer, geometry, QA) and `openings3d/` (3D window/door refinement from photos and cloud, `openings_3d.json`); further modules: `photo_fit.py` (bounded photo fit of the plan), `plane_shell.py` (one floor / ceiling height per room, wall faces and standard thicknesses), `wall_closure.py`, `extent_guard.py` and `outline_guard.py` (export safety nets), `deviation_qa.py` (distance of the exported model from the scan per furniture item and wall), `furniture_helper/` (optional shape probe for the AI review), `furniture_recon/`, `depth_evidence/`, `ifc_names.py` (German and English element names); see [ifc_export.md](ifc_export.md) |
+| `samcloud/lines3d/` | 3D line mapping: photos and fixed COLMAP poses give 3D line segments in the frame of the classified cloud (`lines3d/lines3d.npz`); own implementation (line detection, two-view triangulation, track verification, merging); CLI `python -m samcloud.lines3d` |
+| `samcloud/cad_snap/` | snaps wall and opening edges (indoor) and optional outdoor edges to the 3D lines on the shared model, so DXF and IFC stay identical |
+| `samcloud/buildings/` | drone building reconstruction: footprints (also from measured facades, `facade_footprint`), roof planes, partition, `roof_form`, `roof_closure`, `straighten`, `outline_clean`, facade inset and `overhang`, `eaves`, `roof_beams`, `canopies`, `chimneys`, `skylights`, `green_roof`, openings from the point grid and from rectified facade photos (`facade_photos`, `facade_ortho`, `facade_windows`) |
+| `samcloud/terrain/`, `samcloud/environment/`, `samcloud/outdoor_model/`, `samcloud/drone/` | drone outdoor chain: ground filter, DTM / DSM, TIN, holes and edges (`terrain`); vegetation, curbs, pavements and road markings (`environment`); survey-style IFC and DXF elements, stairs, labels and the category styles (`outdoor_model`, styles from `config/outdoor_style.yaml`); the chain steps, QA and publishing (`drone`) |
+| `samcloud/assistant/` | optional AI review and chat for DXF / IFC, see [below](#ai-assistant-and-review) and [ai_review.md](ai_review.md) |
+| `samcloud/bench/` | benchmark harness (`python -m samcloud.bench`, `samcloud.bench.optimize_loop`): measures a `*_bench` copy of a project on fixed metric sets and compares candidate states |
+| `samcloud/report/` | processing report PDF and its data layer (`collect.py`, `run_metrics_writer.py`); see [protocol.md](protocol.md) |
+| `samcloud/share/` | sharing a classified point cloud and the exports as a static viewer package with a QR code |
+| `samcloud/tools/` | command-line helpers (class import from a Nomivox preset, gravity alignment, `class_audit` for comparing classification variants) |
 | `samcloud/engine/` | the processing implementation; see below |
 
 ## Engine
@@ -50,7 +60,10 @@ in `main.py`.
 | `classify.py` | projection into cameras, weighted multi-view voting, depth-aware class check, suppress prompts, confidence and fine-term export |
 | `instances.py` | instance association, refinement, and the `instance_id` product (see [instances.md](instances.md)) |
 | `fine_terms.py` | per-point fine SAM terms (sofa, bed, ...) |
-| `geometry/` | geometric refinement (terrain, support, features, neighbours, per-class rules) |
+| `geometry/` | geometric refinement (terrain, support, features, neighbours, per-class rules); `geometry/outdoor_cleanup/` is the outdoor classification cleanup chain inside it |
+| `indoor_cleanup/` | indoor classification cleanup chain at the end of step 6 (instance sanity and repair, structure and service gates, levels, kitchen and sanitary rules, window and mirror handling); configured in `config/class_profiles.yml` |
+| `profiles/` | per-class plausibility profiles (segments, generic checks, audit reports); shipped as neutral placeholders |
+| `class_refine/` | the last step 6 stage: rule-based relabelling only, never adds, moves or deletes points ([class_refine.md](class_refine.md)) |
 | `export_las.py` | LAS 1.4 export with class mapping, CRS transform, and `fine_term` / `instance_id` extra dimensions |
 | `processing_cache.py` | optional cache of step 6 inputs |
 | `eta.py` | remaining-time estimates learned per capture type |
@@ -75,9 +88,35 @@ import must not use relative imports.
    fusion or depth fill, floating point removal, superpoint vote; then the
    geometric refinement writes `classified.ply`. Fine terms and instance IDs are
    set aside before step 6 changes the point set and attached to the final cloud
-   afterwards by nearest neighbour.
+   afterwards by nearest neighbour. Indoors, the cleanup chain and the window
+   filter follow; the class refinement is the final stage.
+   `samcloud.lines3d` then maps 3D lines from the photos for the later CAD snap.
 6. **Exports (manual).** LAS from the DXF page or the dashboard; DXF plans from
-   the DXF page.
+   the DXF page. The indoor DXF is drawn from the same plan model as the IFC
+   (`plan_sync`), and the outdoor DXF and IFC come from one site scene. When the
+   AI review is on, it runs between the model build and the file export (see
+   below).
+
+## AI assistant and review
+
+`samcloud/assistant/` holds the optional assistant. It works on the shared plan or
+site model, never on the point cloud files, and every change passes the SAMcloud QA
+and is stored in an undoable edit history.
+
+| Part | Role |
+|---|---|
+| `providers/` | adapters over plain HTTP or the Claude CLI: Ollama, Anthropic API, OpenAI, OpenRouter, any OpenAI- or Anthropic-compatible endpoint ("Other") and the Claude subscription (`claude_code`) |
+| `domains/` | one adapter per project type: indoor plan, outdoor site (edits, QA, rebuild of a building) |
+| `review*.py`, `review_tools*.py`, `prompts_*.py` | the automatic review: batches over every element, tools, indoor and outdoor prompt contexts, time and token budgets, review profiles per context window |
+| `dossier/` | object dossiers: IFC attributes, DXF depiction, cloud views, 3D lines and photos per element |
+| `visual/` | scene overviews, photo realism measurement, overlays and the privacy masks that blur persons, faces and screens in every image sent to a model |
+| `quality/` | quality score (checks, goal, ledger) of an indoor storey or an outdoor site |
+| `score_guard.py`, `gate_repair.py`, `check_edit.py`, `attempts.py`, `export_consistency.py` | guards: score regression, end-gate repair, dry run of edits, variant attempts, DXF = IFC comparison |
+| `knowledge/`, `knowledge_base/`, `learned_tools.py`, `learned_repo.py` | lessons learned from reviews and accepted chat wishes, shipped lessons and rules, learned object types |
+| `scripts/`, `scripts_library/` | sandboxed agent scripts, adoption rules and the optional expert-script tournament |
+
+`samcloud/dxf/ai_review.py` starts the review inside the DXF / IFC generation and the drone chain. See
+[ai_review.md](ai_review.md) for behaviour and settings.
 
 ## Projects
 
@@ -117,13 +156,13 @@ All visible UI texts go through `samcloud/app/i18n.py`. Page code calls
 `t("namespace.key", **params)`, or `translate_or(key, fallback)` for keys built
 from data (for example class names via `classes.<name>`). The texts live in
 `samcloud/app/locales/<language>/<namespace>.json` (`de` and `en`, identical
-key sets, enforced by `tests/test_i18n.py`). The active language comes from
+key sets, enforced by `tests/test_i18n.py`; for example `ai_review.json` for the AI review texts). The active language comes from
 the user choice in `.samcloud/user_preferences.json`, then
 `application.language` in `config/defaults.yml`, then `de`.
 
 Translation is a display concern of the UI only: the engine, project files,
-reports, `progress.json`, REST field names, and the LAS/DXF output are
-language-neutral, and stored English engine texts (progress stages, AprilTag
+reports, `progress.json`, REST field names, and the LAS output are
+language-neutral (only the label texts of a DXF plan follow the export language), and stored English engine texts (progress stages, AprilTag
 warnings, viewer server messages) are translated when they are shown. Adding a
 language means a new `locales/<code>/` folder and an entry in
 `SUPPORTED_LANGUAGES`. Details: [i18n.md](i18n.md).

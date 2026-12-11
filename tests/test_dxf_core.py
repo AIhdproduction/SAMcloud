@@ -160,3 +160,44 @@ def test_config_defaults_and_validation(tmp_path) -> None:
     invalid.write_text("loading:\n  chunk_size: 0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="chunk_size"):
         load_dxf_config(invalid)
+
+
+def test_level_detection_rejects_the_stepped_office_ceiling() -> None:
+    """Floor-labelled points 6 cm below the ceiling (reflections / mislabelled ceiling) formed a second storey; a floor peak
+    within [ceiling - 0.5 m, ceiling + 0.1 m] of a lower storey's ceiling is dropped, a real upper floor (slab above) stays."""
+    import dataclasses
+
+    from samcloud.dxf.config import LevelsConfig
+    from samcloud.dxf.levels import detect_levels
+
+    rng = np.random.default_rng(20261127)
+
+    def sheet(z: float, count: int) -> np.ndarray:
+        return np.column_stack([rng.uniform(0.13, 7.91, count), rng.uniform(0.07, 5.93, count), rng.normal(z, 0.004, count)])
+
+    floor, ceiling, fake = sheet(-0.053, 6000), sheet(2.408, 4000), sheet(2.347, 900)
+    xyz = np.vstack([floor, ceiling, fake])
+    cls = np.concatenate([np.full(len(floor), 102), np.full(len(ceiling), 101), np.full(len(fake), 102)]).astype(np.uint8)
+    settings = LevelsConfig()
+    levels = detect_levels(xyz, cls, config=settings)
+    assert len(levels) == 1 and abs(levels[0].floor_z + 0.053) < 0.05 and abs(levels[0].ceiling_z - 2.408) < 0.05
+    old = detect_levels(xyz, cls, config=dataclasses.replace(settings, fake_floor_below_ceiling_m=0.0, fake_floor_above_ceiling_m=0.0))
+    assert [level.floor_z for level in old] == pytest.approx([-0.053, 2.347], abs=0.025)
+    assert old[1].ceiling_z is None
+    upper = sheet(2.713, 6000)  # a real upper floor 0.3 m above the lower ceiling
+    xyz2 = np.vstack([floor, ceiling, upper, sheet(5.17, 4000)])
+    cls2 = np.concatenate([np.full(len(floor), 102), np.full(len(ceiling), 101), np.full(len(upper), 102), np.full(4000, 101)]).astype(np.uint8)
+    assert len(detect_levels(xyz2, cls2, config=settings)) == 2
+
+
+@pytest.mark.parametrize("upper_floor", [2.497, 2.697], ids=["thin slab", "thick slab"])
+def test_level_detection_keeps_two_real_storeys_with_a_stepped_lower_ceiling(upper_floor: float) -> None:
+    # The landing has both a ceiling reflection and a separate upper floor above the slab.
+    upper_ceiling = upper_floor + 2.211
+    counts = [1500, 300, 1000, 1200, 1000]
+    heights = np.repeat([-0.053, 2.347, 2.408, upper_floor, upper_ceiling], counts)
+    xyz = np.column_stack((np.zeros_like(heights), np.zeros_like(heights), heights))
+    classes = np.repeat([102, 102, 101, 102, 101], counts)
+    levels = detect_levels(xyz, classes)
+    assert [level.floor_z for level in levels] == pytest.approx([-0.053, upper_floor], abs=0.025)
+    assert [level.ceiling_z for level in levels] == pytest.approx([2.408, upper_ceiling], abs=0.025)

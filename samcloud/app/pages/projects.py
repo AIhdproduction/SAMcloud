@@ -9,9 +9,29 @@ from typing import Any
 from nicegui import events, ui
 
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.native_dialogs import attach_file_button, attach_folder_button
+from samcloud.app.components.assistant_settings import provider_options
+from samcloud.app.components.model_picker import (
+    effort_options,
+    provider_notice,
+    resolve_provider_default,
+    save_project_ai,
+)
+from samcloud.app.components.native_dialogs import (
+    attach_file_button,
+    attach_folder_button,
+)
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.layout import render_page
+from samcloud.assistant import credentials as ai_creds
+from samcloud.assistant.providers import get_provider
+from samcloud.assistant.settings import (
+    CLOUD_PROVIDERS,
+    effective_model,
+    load_settings,
+    normalize_apply_mode,
+    normalize_effort,
+    provider_default_model,
+)
 from samcloud.app.pages.control_points import crs_options, local_crs_hint
 from samcloud.app.state import state
 from samcloud.classification.custom import standard_classes
@@ -44,32 +64,51 @@ class TranslatedOptions(Mapping):
         return f"{type(self).__name__}({dict(self)!r})"
 
 
-STORAGE_OPTIONS = TranslatedOptions({
-    "keep_control_point_inputs": "projects.storage.keep_control_point_inputs",
-    "keep_classification_inputs": "projects.storage.keep_classification_inputs",
-    "keep_refinement_inputs": "projects.storage.keep_refinement_inputs",
-    "keep_processing_cache": "projects.storage.keep_processing_cache",
-})
+STORAGE_OPTIONS = TranslatedOptions(
+    {
+        "keep_control_point_inputs": "projects.storage.keep_control_point_inputs",
+        "keep_classification_inputs": "projects.storage.keep_classification_inputs",
+        "keep_refinement_inputs": "projects.storage.keep_refinement_inputs",
+        "keep_processing_cache": "projects.storage.keep_processing_cache",
+    }
+)
 
 
-ENGINE_OPTIONS = TranslatedOptions({
-    "sam3": "projects.engine.sam3",
-    "flurseg": "projects.engine.flurseg",
-})
-CAPTURE_TYPE_OPTIONS = TranslatedOptions({
-    "drone_gps": "projects.capture_type.drone_gps",
-    "camera": "projects.capture_type.camera",
-    "panorama_360": "projects.capture_type.panorama_360",
-})
-CLASS_SET_OPTIONS = TranslatedOptions({
-    "outdoor": "projects.class_set.outdoor",
-    "indoor": "projects.class_set.indoor",
-})
-CONTROL_POINTS_MODE_OPTIONS = TranslatedOptions({
-    "auto": "projects.control_points_mode.auto",
-    "none": "projects.control_points_mode.none",
-    "after_alignment": "projects.control_points_mode.after_alignment",
-})
+CREATION_DEPTH_MODELS = TranslatedOptions(
+    {
+        "large": "projects.create.depth_large",
+        "moge2": "projects.create.depth_moge2",
+        "small": "projects.create.depth_small",
+    }
+)
+
+
+ENGINE_OPTIONS = TranslatedOptions(
+    {
+        "sam3": "projects.engine.sam3",
+        "flurseg": "projects.engine.flurseg",
+    }
+)
+CAPTURE_TYPE_OPTIONS = TranslatedOptions(
+    {
+        "drone_gps": "projects.capture_type.drone_gps",
+        "camera": "projects.capture_type.camera",
+        "panorama_360": "projects.capture_type.panorama_360",
+    }
+)
+CLASS_SET_OPTIONS = TranslatedOptions(
+    {
+        "outdoor": "projects.class_set.outdoor",
+        "indoor": "projects.class_set.indoor",
+    }
+)
+CONTROL_POINTS_MODE_OPTIONS = TranslatedOptions(
+    {
+        "auto": "projects.control_points_mode.auto",
+        "none": "projects.control_points_mode.none",
+        "after_alignment": "projects.control_points_mode.after_alignment",
+    }
+)
 
 
 class _ClassEditor:
@@ -81,15 +120,24 @@ class _ClassEditor:
         self.prompt_inputs: dict[str, tuple[ui.input, list[str]]] = {}
         self.added: list[dict] = []
         self.flurseg_note = ui.label(
-            t("projects.class_editor.flurseg_note", summary=t("projects.class_editor.flurseg_summary"))
+            t(
+                "projects.class_editor.flurseg_note",
+                summary=t("projects.class_editor.flurseg_summary"),
+            )
         ).classes("text-sm text-slate-400 max-w-[52rem]")
-        self.expansion = ui.expansion(t("projects.class_editor.title"), icon="tune").classes("w-full")
+        self.expansion = ui.expansion(
+            t("projects.class_editor.title"), icon="tune"
+        ).classes("w-full")
         with self.expansion:
             ui.label(t("projects.class_editor.hint")).classes("text-sm text-slate-400")
             self.standard_column = ui.column().classes("w-full gap-1")
-            ui.label(t("projects.class_editor.custom_classes")).classes("text-base font-medium q-mt-md")
+            ui.label(t("projects.class_editor.custom_classes")).classes(
+                "text-base font-medium q-mt-md"
+            )
             self.added_column = ui.column().classes("w-full gap-2")
-            ui.button(t("projects.class_editor.add"), icon="add", on_click=self.add_class).props("outline")
+            ui.button(
+                t("projects.class_editor.add"), icon="add", on_click=self.add_class
+            ).props("outline")
 
     def update(self, class_set: str, engine: str) -> None:
         sam = class_set == "indoor" or engine == "sam3"
@@ -109,26 +157,52 @@ class _ClassEditor:
             for item in standard_classes(self.class_set):
                 with ui.row().classes("w-full items-center gap-2 no-wrap"):
                     label = translate_or(f"classes.{item['name']}", item["label"])
-                    ui.label(f"{label} ({item['name']})").classes("text-sm w-64 shrink-0")
-                    control = ui.input(value=", ".join(item["prompts"])).props("dense").classes("grow")
+                    ui.label(f"{label} ({item['name']})").classes(
+                        "text-sm w-64 shrink-0"
+                    )
+                    control = (
+                        ui.input(value=", ".join(item["prompts"]))
+                        .props("dense")
+                        .classes("grow")
+                    )
                 self.prompt_inputs[item["name"]] = (control, item["prompts"])
 
     def add_class(self) -> None:
         entry: dict = {}
         with self.added_column:
             with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
-                entry["name"] = ui.input(
-                    t("projects.class_editor.name"), placeholder=t("projects.class_editor.name_placeholder")
-                ).props("dense").classes("w-44")
-                entry["label"] = ui.input(
-                    t("projects.class_editor.label"), placeholder=t("projects.class_editor.label_placeholder")
-                ).props("dense").classes("w-44")
-                entry["prompts"] = ui.input(
-                    t("projects.class_editor.prompts"), placeholder=t("projects.class_editor.prompts_placeholder")
-                ).props("dense").classes("grow")
-                entry["color"] = ui.color_input(t("projects.class_editor.color"), value="#FF00FF").props(
-                    "dense").classes("w-36")
-                ui.button(icon="delete", on_click=lambda: self._remove(entry, row)).props("flat round dense")
+                entry["name"] = (
+                    ui.input(
+                        t("projects.class_editor.name"),
+                        placeholder=t("projects.class_editor.name_placeholder"),
+                    )
+                    .props("dense")
+                    .classes("w-44")
+                )
+                entry["label"] = (
+                    ui.input(
+                        t("projects.class_editor.label"),
+                        placeholder=t("projects.class_editor.label_placeholder"),
+                    )
+                    .props("dense")
+                    .classes("w-44")
+                )
+                entry["prompts"] = (
+                    ui.input(
+                        t("projects.class_editor.prompts"),
+                        placeholder=t("projects.class_editor.prompts_placeholder"),
+                    )
+                    .props("dense")
+                    .classes("grow")
+                )
+                entry["color"] = (
+                    ui.color_input(t("projects.class_editor.color"), value="#FF00FF")
+                    .props("dense")
+                    .classes("w-36")
+                )
+                ui.button(
+                    icon="delete", on_click=lambda: self._remove(entry, row)
+                ).props("flat round dense")
         self.added.append(entry)
 
     def _remove(self, entry: dict, row) -> None:
@@ -141,19 +215,28 @@ class _ClassEditor:
             return None
         prompts = {}
         for name, (control, default) in self.prompt_inputs.items():
-            values = [part.strip() for part in (control.value or "").split(",") if part.strip()]
+            values = [
+                part.strip()
+                for part in (control.value or "").split(",")
+                if part.strip()
+            ]
             if values != default:
                 prompts[name] = values
-        added = [{
-            "name": entry["name"].value or "",
-            "label": entry["label"].value or "",
-            "prompts": entry["prompts"].value or entry["name"].value or "",
-            "color": entry["color"].value or "#FF00FF",
-        } for entry in self.added]
+        added = [
+            {
+                "name": entry["name"].value or "",
+                "label": entry["label"].value or "",
+                "prompts": entry["prompts"].value or entry["name"].value or "",
+                "color": entry["color"].value or "#FF00FF",
+            }
+            for entry in self.added
+        ]
         return {"prompts": prompts, "added": added} if prompts or added else None
 
 
-def creation_engine_and_auto_dxf(class_set: str | None, engine: str | None, auto_dxf: bool = True) -> tuple[str, bool]:
+def creation_engine_and_auto_dxf(
+    class_set: str | None, engine: str | None, auto_dxf: bool = True
+) -> tuple[str, bool]:
     """Effective (engine, auto_dxf) for a new project from the dialog values.
 
     FlurSeg applies to the outdoor class set only; it delivers point clouds, so auto DXF/IFC is forced off.
@@ -162,13 +245,71 @@ def creation_engine_and_auto_dxf(class_set: str | None, engine: str | None, auto
     return effective_engine, bool(auto_dxf) and effective_engine != "flurseg"
 
 
+def creation_ai_defaults() -> dict[str, Any]:
+    """Default AI choice of a new project: the global settings (provider, model, effort). No network."""
+    try:
+        saved = load_settings()
+        creds = ai_creds.load_ai_credentials()
+        return {
+            "provider": str(saved.provider or "ollama"),
+            "model": effective_model(saved, creds) or str(saved.model or ""),
+            "effort": normalize_effort(getattr(saved, "effort", "")),
+        }
+    except Exception:  # noqa: BLE001 - a broken settings file must not block the page
+        return {"provider": "ollama", "model": "", "effort": ""}
+
+
+def create_project_with_ai(
+    manager: Any,
+    name: str,
+    image_directory: str,
+    *,
+    ai_choice: dict[str, Any] | None = None,
+    depth_model: str = "large",
+    **kwargs: Any,
+) -> Path:
+    """Create the project with its depth model and optional AI preferences."""
+    if depth_model not in CREATION_DEPTH_MODELS:
+        raise ValueError(t("settings.errors.unsupported_depth_model"))
+    directory = manager.create_project(name, image_directory, **kwargs)
+    project = manager.load(directory)
+    refinement = project["settings"].setdefault("refinement", {})
+    refinement.update(
+        depth_model=depth_model,
+        depth_usage="non_commercial" if depth_model == "large" else "commercial",
+    )
+    manager.save(directory, project)
+    if ai_choice:
+        try:
+            save_project_ai(
+                directory,
+                provider=str(ai_choice.get("provider") or ""),
+                model=str(ai_choice.get("model") or ""),
+                effort=str(ai_choice.get("effort") or ""),
+                chat_photos=bool(ai_choice.get("chat_photos", True)),
+                apply_mode=str(ai_choice.get("apply_mode") or ""),
+            )
+        except (ValueError, OSError):
+            # an invalid AI choice or an unwritable project never blocks project creation
+            pass
+    return Path(directory)
+
+
 def render() -> None:
     """Render the persistent project manager."""
+
     def content() -> None:
-        panorama_defaults = load_global_config("defaults.yml").get("acquisition", {}).get("panorama", {})
+        panorama_defaults = (
+            load_global_config("defaults.yml")
+            .get("acquisition", {})
+            .get("panorama", {})
+        )
         with ui.card().classes("w-full"):
             ui.label(t("projects.create.title")).classes("text-lg font-medium")
-            name = ui.input(t("projects.create.name"), placeholder=t("projects.create.name_placeholder"))
+            name = ui.input(
+                t("projects.create.name"),
+                placeholder=t("projects.create.name_placeholder"),
+            )
             capture_type = ui.select(
                 dict(CAPTURE_TYPE_OPTIONS),
                 label=t("projects.create.capture_type"),
@@ -179,33 +320,58 @@ def render() -> None:
                 label=t("projects.create.class_set"),
                 value="outdoor",
             )
-            classification_engine = ui.select(
-                dict(ENGINE_OPTIONS),
-                label=t("projects.create.engine"),
-                value="sam3",
-            ).classes("min-w-[26rem]").bind_visibility_from(class_set, "value", lambda value: value == "outdoor")
+            classification_engine = (
+                ui.select(
+                    dict(ENGINE_OPTIONS),
+                    label=t("projects.create.engine"),
+                    value="sam3",
+                )
+                .classes("min-w-[26rem]")
+                .bind_visibility_from(
+                    class_set, "value", lambda value: value == "outdoor"
+                )
+            )
             apriltag_switch = ui.switch(
                 t("projects.create.apriltags"), value=class_set.value == "indoor"
             ).mark("apriltag-switch")
             capture_type.on_value_change(
-                lambda event: setattr(class_set, "value", "indoor") if event.value == "panorama_360" else None
+                lambda event: setattr(class_set, "value", "indoor")
+                if event.value == "panorama_360"
+                else None
             )
-            class_set.on_value_change(lambda event: setattr(apriltag_switch, "value", event.value == "indoor"))
-            camera_outdoor_hint = ui.label(t("projects.create.camera_outdoor_hint")).classes(
-                "sam-muted text-sm").mark("camera-outdoor-hint")
+            class_set.on_value_change(
+                lambda event: setattr(apriltag_switch, "value", event.value == "indoor")
+            )
+            camera_outdoor_hint = (
+                ui.label(t("projects.create.camera_outdoor_hint"))
+                .classes("sam-muted text-sm")
+                .mark("camera-outdoor-hint")
+            )
 
             def update_camera_outdoor_hint() -> None:
                 """Outdoor camera projects need control points; only indoor levels the floor automatically."""
-                camera_outdoor_hint.set_visibility(capture_type.value == "camera" and class_set.value == "outdoor")
+                camera_outdoor_hint.set_visibility(
+                    capture_type.value == "camera" and class_set.value == "outdoor"
+                )
 
             capture_type.on_value_change(lambda _: update_camera_outdoor_hint())
             class_set.on_value_change(lambda _: update_camera_outdoor_hint())
             update_camera_outdoor_hint()
             tag_upload: dict[str, str | None] = {"path": None}
             with ui.column().classes("w-full gap-2"):
-                with ui.column().classes("w-full gap-2").bind_visibility_from(apriltag_switch, "value"):
-                    async def receive_tag_coordinates(event: events.UploadEventArguments) -> None:
-                        target = Path(tempfile.mkdtemp(prefix="samcloud_apriltags_")) / "apriltags_upload.csv"
+                with (
+                    ui.column()
+                    .classes("w-full gap-2")
+                    .bind_visibility_from(apriltag_switch, "value")
+                ):
+
+                    async def receive_tag_coordinates(
+                        event: events.UploadEventArguments,
+                    ) -> None:
+                        target = (
+                            Path(tempfile.mkdtemp(prefix="samcloud_apriltags_"))
+                            / "apriltags_upload.csv"
+                        )
                         await event.file.save(target)
                         tag_upload["path"] = str(target)
 
@@ -213,18 +379,36 @@ def render() -> None:
                         on_upload=receive_tag_coordinates,
                         auto_upload=True,
                         label=t("projects.create.tag_coordinates"),
-                    ).props("accept=.csv,.txt").classes("w-full max-w-md").mark("apriltag-coords-upload")
-                    tag_crs = ui.select(
-                        crs_options(), label=t("projects.create.tag_crs"), value="EPSG:2056+5728"
-                    ).classes("w-full max-w-md").mark("apriltag-crs")
-                    tag_crs_hint = ui.label(local_crs_hint()).classes("sam-muted text-sm").mark("apriltag-crs-local-hint")
+                    ).props("accept=.csv,.txt").classes("w-full max-w-md").mark(
+                        "apriltag-coords-upload"
+                    )
+                    tag_crs = (
+                        ui.select(
+                            crs_options(),
+                            label=t("projects.create.tag_crs"),
+                            value="EPSG:2056+5728",
+                        )
+                        .classes("w-full max-w-md")
+                        .mark("apriltag-crs")
+                    )
+                    tag_crs_hint = (
+                        ui.label(local_crs_hint())
+                        .classes("sam-muted text-sm")
+                        .mark("apriltag-crs-local-hint")
+                    )
                     tag_crs_hint.set_visibility(False)
-                    tag_crs.on_value_change(lambda event: tag_crs_hint.set_visibility(event.value == "LOCAL"))
+                    tag_crs.on_value_change(
+                        lambda event: tag_crs_hint.set_visibility(
+                            event.value == "LOCAL"
+                        )
+                    )
                     ui.label(t("projects.create.tag_hint")).classes("sam-muted text-sm")
             class_editor = _ClassEditor()
 
             def update_class_editor() -> None:
-                class_editor.update(class_set.value or "outdoor", classification_engine.value or "sam3")
+                class_editor.update(
+                    class_set.value or "outdoor", classification_engine.value or "sam3"
+                )
 
             class_set.on_value_change(lambda _: update_class_editor())
             classification_engine.on_value_change(lambda _: update_class_editor())
@@ -234,16 +418,177 @@ def render() -> None:
                 label=t("projects.create.control_points"),
                 value="auto",
             )
-            auto_dxf = ui.switch(t("projects.create.auto_dxf"), value=True).mark("auto-dxf-switch")
+            auto_dxf = ui.switch(t("projects.create.auto_dxf"), value=True).mark(
+                "auto-dxf-switch"
+            )
 
             def update_auto_dxf_visibility() -> None:
                 """DXF/IFC need SAM3: hide the switch while FlurSeg is the effective engine."""
-                engine_value, _ = creation_engine_and_auto_dxf(class_set.value, classification_engine.value, True)
+                engine_value, _ = creation_engine_and_auto_dxf(
+                    class_set.value, classification_engine.value, True
+                )
                 auto_dxf.set_visibility(engine_value != "flurseg")
 
             class_set.on_value_change(lambda _: update_auto_dxf_visibility())
-            classification_engine.on_value_change(lambda _: update_auto_dxf_visibility())
+            classification_engine.on_value_change(
+                lambda _: update_auto_dxf_visibility()
+            )
             update_auto_dxf_visibility()
+
+            depth_model = ui.select(
+                dict(CREATION_DEPTH_MODELS),
+                label=t("settings.refinement.depth_model"),
+                value="large",
+            ).mark("create-depth-model")
+
+            ai_defaults = creation_ai_defaults()
+            try:
+                ai_settings: Any = load_settings()
+            except Exception:  # noqa: BLE001 - the defaults still let the project be created
+                ai_settings = None
+            try:
+                ai_credentials = ai_creds.load_ai_credentials()
+            except Exception:  # noqa: BLE001
+                ai_credentials = {}
+            with ui.card().classes("w-full gap-2").mark("create-ai-card"):
+                ui.label(t("projects.create.ai_title")).classes(
+                    "text-base font-medium"
+                ).mark("create-ai-title")
+                create_ai_provider = (
+                    ui.select(
+                        provider_options(),
+                        label=t("assistant.model_picker.provider"),
+                        value=ai_defaults["provider"],
+                    )
+                    .classes("min-w-[16rem]")
+                    .mark("create-ai-provider")
+                )
+                create_ai_model = (
+                    ui.input(
+                        t("assistant.model_picker.model_text"),
+                        value=ai_defaults["model"],
+                    )
+                    .classes("w-full max-w-[32rem]")
+                    .mark("create-ai-model")
+                )
+                create_ai_model_hint = (
+                    ui.label("")
+                    .classes("text-sm text-warning")
+                    .mark("create-ai-model-hint")
+                )
+                create_ai_model_hint.set_visibility(False)
+                with (
+                    ui.column()
+                    .classes("w-full gap-1")
+                    .mark("create-ai-effort-box") as create_ai_effort_box
+                ):
+                    create_ai_effort = (
+                        ui.select({}, label=t("assistant.model_picker.effort"))
+                        .classes("min-w-[16rem]")
+                        .mark("create-ai-effort")
+                    )
+                with (
+                    ui.row()
+                    .classes(
+                        "items-center gap-2 w-full rounded border border-warning p-2"
+                    )
+                    .mark("create-ai-notice") as create_ai_notice
+                ):
+                    ui.icon("build_circle").classes("text-warning")
+                    create_ai_notice_text = (
+                        ui.label("").classes("text-sm").mark("create-ai-notice-text")
+                    )
+                    ui.link(
+                        t("assistant.model_picker.provider_setup"), "/settings"
+                    ).mark("create-ai-notice-setup")
+                create_ai_notice.set_visibility(False)
+
+                create_ai_effort_state = {
+                    "default": ai_defaults["effort"]
+                    or ("high" if ai_defaults["provider"] in CLOUD_PROVIDERS else "")
+                }
+
+                def refresh_create_ai_effort() -> None:
+                    provider = str(create_ai_provider.value or "")
+                    model = str(create_ai_model.value or "").strip()
+                    options = effort_options(provider, model)
+                    value = (
+                        create_ai_effort_state["default"]
+                        if create_ai_effort_state["default"] in options
+                        else None
+                    )
+                    if create_ai_effort.value in options:
+                        value = create_ai_effort.value
+                    create_ai_effort.set_options(options, value=value)
+                    create_ai_effort_box.set_visibility(bool(options))
+                    create_ai_effort.set_visibility(bool(options))
+
+                def refresh_create_ai_hint() -> None:
+                    """A cloud provider with no model known stays empty and says so (no id is invented)."""
+                    missing = (
+                        str(create_ai_provider.value or "") in CLOUD_PROVIDERS
+                        and not str(create_ai_model.value or "").strip()
+                    )
+                    create_ai_model_hint.set_text(
+                        t("assistant.model_picker.model_unknown") if missing else ""
+                    )
+                    create_ai_model_hint.set_visibility(missing)
+
+                def refresh_create_ai_notice() -> None:
+                    provider = str(create_ai_provider.value or "")
+                    key = provider_notice(provider, ai_settings, ai_credentials)
+                    if not key:
+                        create_ai_notice.set_visibility(False)
+                        return
+                    display = provider_options().get(provider, provider)
+                    create_ai_notice_text.set_text(t(key, provider=display))
+                    create_ai_notice.set_visibility(True)
+
+                def on_create_ai_change(*_: Any) -> None:
+                    refresh_create_ai_effort()
+                    refresh_create_ai_hint()
+                    refresh_create_ai_notice()
+
+                def on_create_ai_provider_change(*_: Any) -> None:
+                    # Switching the provider must not keep another provider's model name.
+                    name = str(create_ai_provider.value or "")
+                    create_ai_effort_state["default"] = (
+                        "high" if name in CLOUD_PROVIDERS else ""
+                    )
+                    create_ai_model.value = ""
+                    create_ai_effort.value = None
+                    refresh_create_ai_effort()
+                    refresh_create_ai_hint()
+                    # Known default without a request (Claude / Ollama / configured default_models fallback).
+                    fallback = provider_default_model(name, ai_settings)
+                    create_ai_model.value = fallback
+                    on_create_ai_change()
+                    if name in ("openai", "openrouter"):
+
+                        async def _live_default() -> None:
+                            value = await resolve_provider_default(
+                                name,
+                                ai_settings,
+                                ai_credentials,
+                                provider_factory=get_provider,
+                            )
+                            if str(create_ai_provider.value or "") != name:
+                                return  # the user changed the provider again while loading
+                            current = str(create_ai_model.value or "").strip()
+                            if current and current != fallback:
+                                return  # the user already typed a model
+                            if value and value != current:
+                                create_ai_model.value = value
+                                on_create_ai_change()
+
+                        ui.timer(0, _live_default, once=True)
+
+                create_ai_provider.on_value_change(on_create_ai_provider_change)
+                create_ai_model.on_value_change(on_create_ai_change)
+                refresh_create_ai_effort()
+                refresh_create_ai_hint()
+                refresh_create_ai_notice()
+
             with ui.card().classes("w-full"):
                 ui.label(t("projects.create.storage")).classes("text-base font-medium")
                 storage_switches = {
@@ -251,21 +596,43 @@ def render() -> None:
                     for key, label in STORAGE_OPTIONS.items()
                 }
 
-            video_defaults = load_global_config("defaults.yml").get("acquisition", {}).get("video", {})
-            camera_video_filetypes = [("Video", "*.mp4 *.mov *.m4v *.avi *.mkv"), ("All files", "*.*")]
+            video_defaults = (
+                load_global_config("defaults.yml")
+                .get("acquisition", {})
+                .get("video", {})
+            )
+            camera_video_filetypes = [
+                ("Video", "*.mp4 *.mov *.m4v *.avi *.mkv"),
+                ("All files", "*.*"),
+            ]
 
-            def add_folder_button(field: Any, title_key: str, icon: str = "folder_open") -> None:
+            def add_folder_button(
+                field: Any, title_key: str, icon: str = "folder_open"
+            ) -> None:
                 attach_folder_button(field, t(title_key), icon)
 
-            def add_video_file_button(field: Any, title_key: str, filetypes: list[tuple[str, str]]) -> None:
+            def add_video_file_button(
+                field: Any, title_key: str, filetypes: list[tuple[str, str]]
+            ) -> None:
                 attach_file_button(field, t(title_key), filetypes)
 
-            with ui.column().classes("w-full gap-3").bind_visibility_from(
-                capture_type, "value", lambda value: value in {"drone_gps", "camera"}
+            with (
+                ui.column()
+                .classes("w-full gap-3")
+                .bind_visibility_from(
+                    capture_type,
+                    "value",
+                    lambda value: value in {"drone_gps", "camera"},
+                )
             ):
-                image_directory = ui.input(
-                    t("projects.create.image_directory"), placeholder="D:\\data\\camera-images"
-                ).classes("w-full").mark("image-directory-input")
+                image_directory = (
+                    ui.input(
+                        t("projects.create.image_directory"),
+                        placeholder="D:\\data\\camera-images",
+                    )
+                    .classes("w-full")
+                    .mark("image-directory-input")
+                )
                 add_folder_button(image_directory, "projects.create.select_directory")
                 rtk_enabled = ui.switch(t("projects.create.rtk"), value=True)
 
@@ -277,53 +644,103 @@ def render() -> None:
                 capture_type.on_value_change(lambda _: update_rtk_option())
                 update_rtk_option()
 
-                with ui.column().classes("w-full gap-1").bind_visibility_from(
-                    capture_type, "value", lambda value: value == "camera"
+                with (
+                    ui.column()
+                    .classes("w-full gap-1")
+                    .bind_visibility_from(
+                        capture_type, "value", lambda value: value == "camera"
+                    )
                 ):
-                    video_path = ui.input(
-                        t("projects.create.camera_video"), placeholder="D:\\data\\clip.mp4"
-                    ).classes("w-full").mark("camera-video-input")
-                    add_video_file_button(video_path, "projects.create.select_video_file", camera_video_filetypes)
-                    add_folder_button(video_path, "projects.create.select_video_folder", "video_library")
-                    ui.label(t("projects.create.camera_video_hint")).classes("sam-muted text-sm")
+                    video_path = (
+                        ui.input(
+                            t("projects.create.camera_video"),
+                            placeholder="D:\\data\\clip.mp4",
+                        )
+                        .classes("w-full")
+                        .mark("camera-video-input")
+                    )
+                    add_video_file_button(
+                        video_path,
+                        "projects.create.select_video_file",
+                        camera_video_filetypes,
+                    )
+                    add_folder_button(
+                        video_path,
+                        "projects.create.select_video_folder",
+                        "video_library",
+                    )
+                    ui.label(t("projects.create.camera_video_hint")).classes(
+                        "sam-muted text-sm"
+                    )
 
-            with ui.column().classes("w-full gap-3").bind_visibility_from(
-                capture_type, "value", lambda value: value == "panorama_360"
+            with (
+                ui.column()
+                .classes("w-full gap-3")
+                .bind_visibility_from(
+                    capture_type, "value", lambda value: value == "panorama_360"
+                )
             ):
                 ui.label(t("projects.create.panorama_hint")).classes("text-sm")
-                panorama_video_path = ui.input(
-                    t("projects.create.panorama_video"), placeholder="D:\\data\\tour.mp4"
-                ).classes("w-full").mark("panorama-video-input")
+                panorama_video_path = (
+                    ui.input(
+                        t("projects.create.panorama_video"),
+                        placeholder="D:\\data\\tour.mp4",
+                    )
+                    .classes("w-full")
+                    .mark("panorama-video-input")
+                )
                 add_video_file_button(
-                    panorama_video_path, "projects.create.select_video_file",
+                    panorama_video_path,
+                    "projects.create.select_video_file",
                     [("MP4", "*.mp4"), ("All files", "*.*")],
                 )
-                add_folder_button(panorama_video_path, "projects.create.select_video_folder", "video_library")
-                panorama_image_directory = ui.input(
-                    t("projects.create.panorama_directory"),
-                    placeholder="D:\\data\\insta360-photos",
-                ).classes("w-full").mark("panorama-directory-input")
-                add_folder_button(panorama_image_directory, "projects.create.select_photo_folder")
+                add_folder_button(
+                    panorama_video_path,
+                    "projects.create.select_video_folder",
+                    "video_library",
+                )
+                panorama_image_directory = (
+                    ui.input(
+                        t("projects.create.panorama_directory"),
+                        placeholder="D:\\data\\insta360-photos",
+                    )
+                    .classes("w-full")
+                    .mark("panorama-directory-input")
+                )
+                add_folder_button(
+                    panorama_image_directory, "projects.create.select_photo_folder"
+                )
 
-            frame_interval_seconds = ui.number(
-                t("projects.create.frame_interval"),
-                value=panorama_defaults.get("frame_interval_seconds", 1.0),
-                min=0.1,
-                step=0.1,
-            ).classes("w-full").mark("frame-interval-input")
+            frame_interval_seconds = (
+                ui.number(
+                    t("projects.create.frame_interval"),
+                    value=panorama_defaults.get("frame_interval_seconds", 1.0),
+                    min=0.1,
+                    step=0.1,
+                )
+                .classes("w-full")
+                .mark("frame-interval-input")
+            )
 
             def update_frame_interval() -> None:
                 """One interval field for 360 videos and camera videos; the default follows the capture type."""
                 frame_interval_seconds.set_visibility(
                     capture_type.value == "panorama_360"
-                    or (capture_type.value == "camera" and bool((video_path.value or "").strip()))
+                    or (
+                        capture_type.value == "camera"
+                        and bool((video_path.value or "").strip())
+                    )
                 )
 
             def set_interval_default(event: Any) -> None:
                 if event.value == "panorama_360":
-                    frame_interval_seconds.value = panorama_defaults.get("frame_interval_seconds", 1.0)
+                    frame_interval_seconds.value = panorama_defaults.get(
+                        "frame_interval_seconds", 1.0
+                    )
                 elif event.value == "camera":
-                    frame_interval_seconds.value = video_defaults.get("frame_interval_seconds", 1.0)
+                    frame_interval_seconds.value = video_defaults.get(
+                        "frame_interval_seconds", 1.0
+                    )
 
             capture_type.on_value_change(set_interval_default)
             capture_type.on_value_change(lambda _: update_frame_interval())
@@ -348,26 +765,51 @@ def render() -> None:
                     if class_set.value is None:
                         raise ValueError(t("projects.create.select_class_set"))
                     engine_value, auto_dxf_value = creation_engine_and_auto_dxf(
-                        class_set.value, classification_engine.value, bool(auto_dxf.value)
+                        class_set.value,
+                        classification_engine.value,
+                        bool(auto_dxf.value),
                     )
                     is_camera = capture_type.value == "camera"
-                    project_directory = state.projects.create_project(
+                    ai_choice = {
+                        "provider": str(create_ai_provider.value or "").strip(),
+                        "model": str(create_ai_model.value or "").strip(),
+                        "effort": normalize_effort(create_ai_effort.value)
+                        if create_ai_effort_box.visible
+                        else "",
+                        "chat_photos": bool(getattr(ai_settings, "chat_photos", True)),
+                        "apply_mode": normalize_apply_mode(
+                            getattr(ai_settings, "apply_mode", "")
+                        ),
+                    }
+                    project_directory = create_project_with_ai(
+                        state.projects,
                         name.value,
-                        "" if capture_type.value == "panorama_360" else (image_directory.value or ""),
+                        ""
+                        if capture_type.value == "panorama_360"
+                        else (image_directory.value or ""),
+                        ai_choice=ai_choice,
+                        depth_model=depth_model.value,
                         capture_type=capture_type.value,
                         class_set=class_set.value,
                         classification_engine=engine_value,
                         custom_classes=class_editor.customization(),
                         panorama_image_directory=panorama_image_directory.value or "",
                         panorama_video_path=panorama_video_path.value or "",
-                        video_path=(video_path.value or "").strip() if is_camera else "",
+                        video_path=(video_path.value or "").strip()
+                        if is_camera
+                        else "",
                         frame_interval_seconds=float(frame_interval_seconds.value or 0),
                         rtk_enabled=rtk_enabled.value,
                         control_points_mode=control_points_mode.value,
-                        storage={key: bool(control.value) for key, control in storage_switches.items()},
+                        storage={
+                            key: bool(control.value)
+                            for key, control in storage_switches.items()
+                        },
                         auto_dxf=auto_dxf_value,
                         apriltags_enabled=bool(apriltag_switch.value),
-                        apriltag_coordinates_csv=tag_upload["path"] if apriltag_switch.value else None,
+                        apriltag_coordinates_csv=tag_upload["path"]
+                        if apriltag_switch.value
+                        else None,
                         apriltag_crs=tag_crs.value if tag_upload["path"] else None,
                     )
                     state.open_project(project_directory)
@@ -392,7 +834,9 @@ def render() -> None:
                     with ui.row().classes("items-center justify-between w-full"):
                         with ui.column().classes("gap-0"):
                             ui.label(project["project"]["name"]).classes("font-medium")
-                            ui.label(str(project_directory)).classes("text-xs text-slate-500")
+                            ui.label(str(project_directory)).classes(
+                                "text-xs text-slate-500"
+                            )
                             acquisition = project.get("acquisition", {})
                             capture_type_value = acquisition.get("type")
                             capture_label = (
@@ -402,12 +846,18 @@ def render() -> None:
                             )
                             ui.label(capture_label).classes("text-xs text-slate-500")
                         with ui.row().classes("items-center gap-2 no-wrap"):
-                            created_text = format_created(project, project_directory, current_language())
+                            created_text = format_created(
+                                project, project_directory, current_language()
+                            )
                             if created_text:
-                                ui.label(created_text).classes("text-xs text-slate-500 whitespace-nowrap")
+                                ui.label(created_text).classes(
+                                    "text-xs text-slate-500 whitespace-nowrap"
+                                )
                             ui.button(
                                 t("common.open"),
-                                on_click=lambda path=project_directory: _open_project(path),
+                                on_click=lambda path=project_directory: _open_project(
+                                    path
+                                ),
                             )
                             ui.button(
                                 t("common.delete"),
@@ -422,7 +872,9 @@ def render() -> None:
     render_page(t("nav.projects"), content, current_path="/projects")
 
 
-def format_created(project: Mapping[str, Any], project_directory: Path, language: str | None) -> str | None:
+def format_created(
+    project: Mapping[str, Any], project_directory: Path, language: str | None
+) -> str | None:
     """Return the localized creation label for a project, or None if unknown."""
     moment: datetime | None = None
     try:
@@ -435,14 +887,20 @@ def format_created(project: Mapping[str, Any], project_directory: Path, language
         moment = None
     if moment is None:
         try:
-            moment = datetime.fromtimestamp((Path(project_directory) / PROJECT_FILENAME).stat().st_mtime)
+            moment = datetime.fromtimestamp(
+                (Path(project_directory) / PROJECT_FILENAME).stat().st_mtime
+            )
         except (OSError, OverflowError, ValueError):
             return None
     try:
         local = moment.astimezone()
     except (OSError, OverflowError, ValueError):
         return None
-    pattern = "%d.%m.%Y %H:%M" if str(language or "").lower().startswith("de") else "%Y-%m-%d %H:%M"
+    pattern = (
+        "%d.%m.%Y %H:%M"
+        if str(language or "").lower().startswith("de")
+        else "%Y-%m-%d %H:%M"
+    )
     template = catalogue(str(language or "")).get("projects.existing.created")
     if not template:
         return t("projects.existing.created", date=local.strftime(pattern))
@@ -474,7 +932,9 @@ def _confirm_delete(project_directory: Path, refresh_projects) -> None:
 
     with ui.dialog() as dialog, ui.card().classes("w-full"):
         ui.label(t("projects.delete.title")).classes("text-lg font-medium")
-        ui.label(t("projects.delete.message", name=project_directory.name)).classes("text-sm")
+        ui.label(t("projects.delete.message", name=project_directory.name)).classes(
+            "text-sm"
+        )
         with ui.row().classes("justify-end w-full gap-2 q-mt-md"):
             ui.button(t("common.cancel"), on_click=dialog.close).props("flat")
 
@@ -489,7 +949,7 @@ def _confirm_delete(project_directory: Path, refresh_projects) -> None:
                 except (OSError, ValueError) as error:
                     ui.notify(str(error), type="negative")
 
-            ui.button(t("projects.delete.confirm"), icon="delete", on_click=delete_confirmed).props(
-                "color=negative"
-            )
+            ui.button(
+                t("projects.delete.confirm"), icon="delete", on_click=delete_confirmed
+            ).props("color=negative")
     dialog.open()

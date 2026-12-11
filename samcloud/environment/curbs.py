@@ -162,6 +162,7 @@ def curb_axes(
     config: dict | None = None,
     report: dict | None = None,
     sections: bool = True,
+    occluders=None,
 ) -> list[c.CurbAxis]:
     """Ordered, Douglas-Peucker thinned 3D axes of the curb (class CURB) points.
 
@@ -172,7 +173,9 @@ def curb_axes(
     axes. Parallel duplicates (``curb.dedupe_*``) are removed (:func:`dedupe_curb_axes`); with
     ``sections`` every axis gets its road-side foot height, gutter width and flush state
     (:func:`analyse_curb_sections`). ``report`` receives ``duplicates_removed`` / ``duplicate_length_m``
-    / ``removed_axes`` and the section statistics.
+    / ``removed_axes`` and the section statistics. ``occluders`` (shapely geometry: footprints of parked cars
+    and other movable objects) lets two collinear axis ends that face each other across such a footprint be
+    joined into one continuous curb (:func:`bridge_occluded_gaps`, ``curb.bridge_under_objects``).
     """
     cfg = (config if config is not None else c.load_drone_config()).get("curb", {})
     axes = _trace_axes(ps, cluster_eps=cluster_eps, min_points=min_points, dp_tolerance=dp_tolerance,
@@ -180,6 +183,16 @@ def curb_axes(
     kept, removed = dedupe_curb_axes(
         axes, offset_m=float(cfg.get("dedupe_offset_m", 0.5)), angle_deg=float(cfg.get("dedupe_angle_deg", 10.0)),
         overlap=float(cfg.get("dedupe_overlap", 0.5)))
+    bridge_cfg = bridge_settings(cfg)
+    if occluders is not None and bridge_cfg["enabled"] and len(kept) > 1:
+        try:
+            kept, bridges = bridge_occluded_gaps(kept, occluders, config=bridge_cfg)
+        except Exception as exc:  # noqa: BLE001 - bridging is an improvement; the unbridged axes stay valid
+            LOGGER.warning("curb bridging under movable objects skipped: %s", exc)
+            bridges = []
+        if report is not None:
+            report["bridged_gaps"] = len(bridges)
+            report["bridged_length_m"] = round(float(sum(b["gap_m"] for b in bridges)), 3)
     kept = [replace(axis, curb_id=i) for i, axis in enumerate(kept)]
     if report is not None:
         report["duplicates_removed"] = len(removed)
@@ -192,6 +205,117 @@ def curb_axes(
 
 def _xy_length(points: np.ndarray) -> float:
     return float(np.hypot(*np.diff(np.asarray(points)[:, :2], axis=0).T).sum())
+
+
+#: Defaults of ``curb.bridge_under_objects`` (config/drone_outdoor.yaml); read defensively.
+BRIDGE_DEFAULTS: dict = {
+    "enabled": True,
+    "max_gap_m": 10.0,         # longest hidden stretch that is bridged
+    "max_angle_deg": 12.0,     # both end directions must point along the gap within this angle
+    "max_offset_m": 0.25,      # lateral offset of the far end from each end's direction line
+    "max_dz_m": 0.15,          # height difference between the two curb tops
+    "min_cover": 0.6,          # share of the gap that must lie on a movable-object footprint (grown by cover_buffer_m)
+    "cover_buffer_m": 0.5,
+    "end_window_m": 1.0,       # end direction from this last stretch of each axis
+}
+
+
+def bridge_settings(curb_cfg: dict | None) -> dict:
+    """``curb.bridge_under_objects`` merged over :data:`BRIDGE_DEFAULTS` (``curb_cfg`` = the ``curb`` section)."""
+    raw = (curb_cfg or {}).get("bridge_under_objects")
+    cfg = dict(BRIDGE_DEFAULTS)
+    if isinstance(raw, dict):
+        cfg.update({k: v for k, v in raw.items() if v is not None})
+    elif isinstance(raw, bool):
+        cfg["enabled"] = raw
+    return cfg
+
+
+def _end_direction(points: np.ndarray, at_start: bool, window: float) -> np.ndarray:
+    """Unit XY direction pointing out of the axis at one end, from its last ``window`` metres."""
+    pts = np.asarray(points, dtype=np.float64)[:, :2]
+    seq = pts if at_start else pts[::-1]
+    tip = seq[0]
+    back = seq[-1]
+    for q in seq[1:]:
+        back = q
+        if np.hypot(*(q - tip)) >= window:
+            break
+    d = tip - back
+    n = float(np.hypot(*d))
+    return d / n if n > 1e-9 else np.zeros(2)
+
+
+def bridge_occluded_gaps(axes: list[c.CurbAxis], occluders, *, config: dict | None = None) -> tuple[list[c.CurbAxis], list[dict]]:
+    """Join collinear curb axes whose facing ends are separated by a hidden stretch under a movable object.
+
+    A pair of ends qualifies when the gap is at most ``max_gap_m`` long, both end directions point along the
+    gap (``max_angle_deg``), the far end lies within ``max_offset_m`` of each end's direction line, the tops
+    differ by at most ``max_dz_m`` and at least ``min_cover`` of the gap lies on ``occluders`` (grown by
+    ``cover_buffer_m``). Shortest gaps are joined first and every end is used once; the joined axis is the
+    point list of both axes with the straight gap between (heights linear). Returns ``(axes, bridges)``.
+    """
+    cfg = bridge_settings({"bridge_under_objects": config or {}})
+    if occluders is None or getattr(occluders, "is_empty", True) or len(axes) < 2:
+        return list(axes), []
+    cover_geom = occluders.buffer(float(cfg["cover_buffer_m"]))
+    shapely.prepare(cover_geom)
+    max_gap, max_off, max_dz = float(cfg["max_gap_m"]), float(cfg["max_offset_m"]), float(cfg["max_dz_m"])
+    cos_lim = float(np.cos(np.radians(float(cfg["max_angle_deg"]))))
+    window, min_cover = float(cfg["end_window_m"]), float(cfg["min_cover"])
+    current: list[c.CurbAxis | None] = list(axes)
+    bridges: list[dict] = []
+
+    def ends_of(i: int):
+        pts = np.asarray(current[i].points, dtype=np.float64)
+        return [(i, True, pts[0], _end_direction(pts, True, window)), (i, False, pts[-1], _end_direction(pts, False, window))]
+
+    while True:
+        ends = [e for i, a in enumerate(current) if a is not None and len(a.points) >= 2 for e in ends_of(i)]
+        best = None
+        for x in range(len(ends)):
+            i, si, p, d = ends[x]
+            for y in range(x + 1, len(ends)):
+                j, sj, q, g = ends[y]
+                if i == j:
+                    continue
+                v = q[:2] - p[:2]
+                gap = float(np.hypot(*v))
+                if gap > max_gap or (best is not None and gap >= best[0]):
+                    continue
+                if abs(float(q[2]) - float(p[2])) > max_dz:
+                    continue
+                if gap > 1e-6:
+                    u = v / gap
+                    if float(d @ u) < cos_lim or float(g @ -u) < cos_lim:
+                        continue
+                    if abs(float(d[0] * v[1] - d[1] * v[0])) > max_off or abs(float(g[0] * v[1] - g[1] * v[0])) > max_off:
+                        continue
+                    seg = LineString([p[:2], q[:2]])
+                    if seg.intersection(cover_geom).length < min_cover * gap:
+                        continue
+                elif float(d @ -g) < cos_lim:
+                    continue
+                best = (gap, i, si, j, sj)
+        if best is None:
+            break
+        gap, i, si, j, sj = best
+        a = np.asarray(current[i].points, dtype=np.float64)
+        b = np.asarray(current[j].points, dtype=np.float64)
+        first = a[::-1] if si else a          # ... -> end of A at the gap
+        second = b if sj else b[::-1]         # start of B at the gap -> ...
+        if gap <= 1e-6:
+            second = second[1:]
+        merged = np.vstack([first, second])
+        ev_a, ev_b = current[i].evidence, current[j].evidence
+        notes = dict(ev_a.notes or {})
+        notes["bridged_gaps_m"] = list(notes.get("bridged_gaps_m", [])) + list((ev_b.notes or {}).get("bridged_gaps_m", [])) + [round(gap, 3)]
+        joined = replace(current[i], points=merged,
+                         evidence=c.Evidence(views=max(ev_a.views, ev_b.views), points=ev_a.points + ev_b.points, notes=notes))
+        bridges.append({"gap_m": round(gap, 3), "at": [round(float(first[-1][0]), 3), round(float(first[-1][1]), 3)]})
+        current[i] = joined
+        current[j] = None
+    return [a for a in current if a is not None], bridges
 
 
 def dedupe_curb_axes(

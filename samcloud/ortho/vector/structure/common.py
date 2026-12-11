@@ -48,6 +48,13 @@ class StructureSettings:
     wall_ceiling_tolerance_m: float = 0.10  # a wall within this of the ceiling reaches the ceiling
     wall_free_above_ratio: float = 0.15  # density above / below a low wall top that proves free space
     wall_min_height_m: float = 0.30
+    # A wall ends below the ceiling (height from its points) only when the scan clearly shows the open space above it: no point above
+    # its top (wall_free_above_ratio) AND the ceiling itself seen above the wall body (ceiling-class points over the inside of the wall
+    # band on at least wall_half_ceiling_share of its stations).  Space hidden behind a wardrobe or above a desk is unobserved, not
+    # free: such a wall runs up to the ceiling.  False = old behaviour (no point above the top is enough).
+    wall_half_needs_ceiling_above: bool = False
+    wall_half_ceiling_share: float = 0.50
+    wall_half_ceiling_points: int = 3
     # --- per-room floor / ceiling ---------------------------------------------------------------------------------
     room_erode_m: float = 0.15
     room_cell_m: float = 0.25

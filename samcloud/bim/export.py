@@ -30,7 +30,7 @@ from samcloud.bim.core.qa.validate import validate_ifc
 from samcloud.bim.invariants import plan_violations
 from samcloud.bim.opening_flush import check_opening_flush
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model
-from samcloud.bim.scene_builder import build_scene
+from samcloud.bim.scene_builder import _safe_union, _valid_footprint, build_scene
 
 BIM_PRODUCT_DIRECTORY = ("products", "bim")
 
@@ -101,6 +101,9 @@ def export_level(
 
     stage(0.85, "write QA report")
     qa = _qa_payload(plan, scene, export, report, started, ifc_path)
+    from samcloud.bim.deviation_qa import deviation_report
+
+    qa["deviation"] = deviation_report(project_root, str(level_key), plan)
     qa_json = out_dir / "qa.json"
     qa_html = out_dir / "qa.html"
     qa_json.write_text(json.dumps(qa, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
@@ -218,13 +221,16 @@ def check_openings_consistency(
     return {"plan": plan_counts, "ifc": ifc_counts, "ok": not errors, "errors": errors}
 
 
-def _solid_wall_union(geometry: Any) -> Any:
-    """Plan union of what reaches the wall tops: the footprints without the voids that are open up to the top (passages)."""
-    from shapely.ops import unary_union
+def _solid_wall_union(geometry: Any, above: float | None = None) -> Any:
+    """Plan union of what reaches the wall tops: the footprints without the voids that are open up to the top (passages).
 
+    Invalid (bow-tie) footprints left by join cuts are repaired first; a footprint with nothing polygonal is skipped.  ``above``: only
+    walls whose top is higher than this elevation."""
     solids = []
     for key, wall in geometry.walls.items():
-        solid = Polygon(wall.footprint)
+        solid = _valid_footprint(wall.footprint)
+        if solid is None or (above is not None and float(wall.top_z) <= above):
+            continue
         for opening in geometry.openings.values():
             if opening.host_wall_id != key or opening.z_max < wall.top_z - 1e-3:
                 continue
@@ -233,26 +239,30 @@ def _solid_wall_union(geometry: Any) -> Any:
                 wall.point(opening.s_min, right), wall.point(opening.s_max, right), wall.point(opening.s_max, left), wall.point(opening.s_min, left),
             ]))
         solids.append(solid)
-    return unary_union(solids) if solids else Polygon()
+    return _safe_union(solids)
 
 
 def _qa_payload(
     plan: BuildingPlan, scene: Any, export: Any, report: Any, started: float, ifc_path: Path | str | None = None
 ) -> dict[str, Any]:
     geometry = compute_scene_geometry(scene)
-    wall_union = [Polygon(g.footprint) for g in geometry.walls.values()]
+    wall_solids = [(footprint, float(g.top_z)) for footprint, g in ((_valid_footprint(g.footprint), g) for g in geometry.walls.values()) if footprint is not None]
+    wall_union = [footprint for footprint, _ in wall_solids]
+    # A ceiling that lies ON a wall top (its underside at or above the wall top: the closed storey ceiling) does not overlap the wall;
+    # only walls reaching above a ceiling's underside count (ceilings that end at the wall faces give the same numbers as before).
     ceiling_overlap = 0.0
     for ceiling in geometry.ceilings.values():
         shell = Polygon(ceiling.outline)
-        for wall in wall_union:
-            if shell.intersects(wall):
+        for wall, top in wall_solids:
+            if top > float(ceiling.bottom_z) + 0.005 and shell.intersects(wall):
                 ceiling_overlap = max(ceiling_overlap, float(shell.intersection(wall).area))
     # overlap of one ceiling with the union of walls (several small overlaps add up)
     union_overlap = 0.0
     if wall_union:
-        merged = _solid_wall_union(geometry)
         for ceiling in geometry.ceilings.values():
-            union_overlap = max(union_overlap, float(Polygon(ceiling.outline).intersection(merged).area))
+            merged = _solid_wall_union(geometry, above=float(ceiling.bottom_z) + 0.005)
+            if not merged.is_empty:
+                union_overlap = max(union_overlap, float(Polygon(ceiling.outline).intersection(merged).area))
     build = dict(scene.derived.get("samcloud_build", {}))
     counts = dict(export.counts)
     warnings = list(dict.fromkeys(list(export.warnings) + list(build.get("warnings", []))))
@@ -365,6 +375,10 @@ def _qa_html(qa: dict[str, Any]) -> str:
     for title, key in (("Opening consistency errors", "openings_consistency_errors"), ("Wall overlaps", "wall_overlaps"), ("IDS failures", "ids_failure_details"), ("EXPRESS findings", "express_finding_details"), ("Re-import mismatches", "reimport_mismatches")):
         if qa[key]:
             parts.append(f"<h2>{title}</h2><ul>" + "".join(f"<li>{esc(json.dumps(item, ensure_ascii=False))}</li>" for item in qa[key]) + "</ul>")
+    if "deviation" in qa:
+        from samcloud.bim.deviation_qa import deviation_html
+
+        parts.append(deviation_html(qa["deviation"]))
     parts.append(f"<h2>Warnings ({len(qa['warnings'])})</h2><ul>" + "".join(f"<li>{esc(w)}</li>" for w in qa["warnings"]) + "</ul>")
     parts.append("</body></html>")
     return "".join(parts)

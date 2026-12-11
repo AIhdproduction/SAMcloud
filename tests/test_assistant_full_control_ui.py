@@ -33,6 +33,7 @@ def _private_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.anyio
 async def test_settings_switch_follows_the_provider_until_chosen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = _config_home(tmp_path, monkeypatch)
+    __import__('samcloud.assistant.settings', fromlist=['x']).save_settings(__import__('samcloud.assistant.settings', fromlist=['x']).AssistantSettings(enabled=False))  # AI is on by default now
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
         switch = _element(user, "assistant-full-control")
@@ -80,7 +81,7 @@ async def test_settings_switch_follows_the_provider_until_chosen(tmp_path: Path,
 async def test_panel_applies_directly_exports_and_undoes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list) -> None:  # noqa: F811
     _enable_assistant(full_control=None)  # OpenAI: full control by default
     project = _project(tmp_path, ifc=False)
-    _use(monkeypatch, FakeProvider([call("rename_room", target="R002", name="Gast"), say("Raum R002 wird zu Gast.")]))
+    _use(monkeypatch, FakeProvider([call("rename_room", target="R002", name="Gast", name_en="Guest room"), say("Raum R002 wird zu Gast.")]))
     service = AssistantService(project, LEVEL_ID)
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="assistant-full-mode")
@@ -103,7 +104,7 @@ async def test_panel_applies_directly_exports_and_undoes(tmp_path: Path, monkeyp
 async def test_panel_without_full_control_keeps_accept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list) -> None:  # noqa: F811
     _enable_assistant()
     project = _project(tmp_path, ifc=False)
-    _use(monkeypatch, FakeProvider([call("rename_room", target="R002", name="Gast"), say("Vorschlag: Gast.")]))
+    _use(monkeypatch, FakeProvider([call("rename_room", target="R002", name="Gast", name_en="Guest room"), say("Vorschlag: Gast.")]))
     async with _dxf_user(project, monkeypatch) as user:
         await _ask(user, "Raum umbenennen", "Vorschlag: Gast.")
         await user.should_see(marker="assistant-accept")

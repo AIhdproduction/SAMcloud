@@ -197,6 +197,109 @@ def crown_mesh(
     return vertices, triangles
 
 
+HEDGE_MIN_ASPECT = 2.0  # An outline at least this elongated (minimum rotated rectangle) is a hedge
+
+
+def _cap(ring: np.ndarray, offset: int, up: bool) -> list[tuple[int, int, int]] | None:
+    """Triangles closing a ring (constrained Delaunay, no new vertices), facing up or down; None when it fails."""
+    import shapely
+    from shapely.geometry import Polygon as _Polygon
+
+    polygon = _Polygon(ring)
+    if not polygon.is_valid or polygon.area <= 1e-6:
+        return None
+    index = {(round(float(x), 6), round(float(y), 6)): k for k, (x, y) in enumerate(ring)}
+    out = []
+    for triangle in shapely.constrained_delaunay_triangles(polygon).geoms:
+        corners = np.asarray(triangle.exterior.coords, dtype=float)[:3]
+        ids = [index.get((round(float(x), 6), round(float(y), 6))) for x, y in corners]
+        if None in ids:
+            return None
+        ccw = (corners[1, 0] - corners[0, 0]) * (corners[2, 1] - corners[0, 1]) - (corners[1, 1] - corners[0, 1]) * (corners[2, 0] - corners[0, 0]) > 0
+        a, b, c = (offset + i for i in ids)
+        out.append((a, b, c) if ccw == up else (a, c, b))
+    return out
+
+
+def hedge_mesh(polygon, base_z: float, height: float, width: float) -> tuple[list[Vec3], list[tuple[int, int, int]]] | None:
+    """Hedge body: the outline with rounded ends (radius up to 0.4 x width, at most 0.6 m), vertical sides from
+    ``base_z`` and a rounded top edge (shoulder up to 0.35 x height), flat on top at ``base_z + height``.  None when the
+    outline gives no valid closed body (the caller falls back to the ellipsoid)."""
+    from shapely.geometry import Polygon as _Polygon
+
+    radius = min(0.4 * width, 0.6)
+    shape = polygon.buffer(-radius).buffer(radius, quad_segs=4) if radius > 0.02 else polygon
+    if shape.geom_type == "MultiPolygon":
+        shape = max(shape.geoms, key=lambda g: g.area)
+    if shape.is_empty or shape.geom_type != "Polygon" or shape.area < 0.5 * polygon.area:
+        shape = polygon
+    shape = _Polygon(shape.exterior).simplify(0.02)
+    ring = np.asarray(shape.exterior.coords, dtype=float)[:-1, :2]
+    if not shape.exterior.is_ccw:
+        ring = ring[::-1]
+    if len(ring) < 3:
+        return None
+    prev, nxt = np.roll(ring, 1, axis=0), np.roll(ring, -1, axis=0)
+    t_in = ring - prev
+    t_out = nxt - ring
+    t_in /= np.maximum(np.linalg.norm(t_in, axis=1, keepdims=True), 1e-12)
+    t_out /= np.maximum(np.linalg.norm(t_out, axis=1, keepdims=True), 1e-12)
+    n_in = np.column_stack((-t_in[:, 1], t_in[:, 0]))  # left of a ccw ring = inward
+    n_out = np.column_stack((-t_out[:, 1], t_out[:, 0]))
+    bisector = n_in + n_out
+    bisector /= np.maximum(np.linalg.norm(bisector, axis=1, keepdims=True), 1e-12)
+    miter = 1.0 / np.maximum(np.einsum("ij,ij->i", bisector, n_in), 0.5)
+    top = base_z + height
+    for shoulder in (min(0.35 * height, 0.8 * radius), 0.0):  # a shoulder that folds the top ring over: flat-topped prism
+        steps = [(0.0, base_z), (0.0, top - shoulder)] if shoulder > 0.01 else [(0.0, base_z), (0.0, top)]
+        if shoulder > 0.01:
+            steps += [(shoulder * (1.0 - np.cos(np.radians(a))), top - shoulder + shoulder * np.sin(np.radians(a))) for a in (45.0, 90.0)]
+        rings = [ring + bisector * (inset * miter)[:, None] for inset, _z in steps]
+        if not all(_Polygon(r).is_valid for r in rings):
+            continue
+        n = len(ring)
+        bottom, cap = _cap(rings[0], 0, up=False), _cap(rings[-1], (len(rings) - 1) * n, up=True)
+        if bottom is None or cap is None:
+            continue
+        vertices = [(float(x), float(y), float(z)) for r, (_inset, z) in zip(rings, steps) for x, y in r]
+        triangles = list(bottom) + list(cap)
+        for level in range(len(rings) - 1):
+            lo, hi = level * n, (level + 1) * n
+            for k in range(n):
+                a, b = lo + k, lo + (k + 1) % n
+                triangles += [(a, b, hi + (k + 1) % n), (a, hi + (k + 1) % n, hi + k)]
+        return vertices, triangles
+    return None
+
+
+def shrub_mesh(
+    outline: Sequence[Vec2], base_z: float, height: float,
+) -> tuple[list[Vec3], list[tuple[int, int, int]]]:
+    """Shrub / hedge body: the closed ``ellipsoid`` crown (a narrow tall umbrella dome looked like a cylinder) from ``base_z`` to
+    ``base_z + height``, scaled to the length and width of the outline's minimum rotated rectangle and turned along it
+    (a hedge becomes an elongated dome).  Its plan extent equals that rectangle (widest ring = radius 1).  An outline at
+    least HEDGE_MIN_ASPECT times longer than wide is a hedge (:func:`hedge_mesh`: its own plan shape, vertical sides)."""
+    from shapely.geometry import Polygon as _Polygon
+
+    polygon = _Polygon([(float(p[0]), float(p[1])) for p in outline])
+    rect = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords, dtype=float)[:4]
+    e0, e1 = rect[1] - rect[0], rect[2] - rect[1]
+    if np.linalg.norm(e0) < np.linalg.norm(e1):
+        e0, e1 = e1, e0
+    length, width = max(float(np.linalg.norm(e0)), 0.05), max(float(np.linalg.norm(e1)), 0.05)
+    if length >= HEDGE_MIN_ASPECT * width and polygon.is_valid:  # A hedge keeps its plan shape (no ellipsoid)
+        hedge = hedge_mesh(polygon, float(base_z), float(height), width)
+        if hedge is not None:
+            return hedge
+    ux = e0 / max(float(np.linalg.norm(e0)), 1e-12)
+    uy = np.array([-ux[1], ux[0]])
+    centre = rect.mean(axis=0)
+    unit_v, triangles = crown_mesh((0.0, 0.0), float(base_z), float(height), 2.0, "ellipsoid")  # crown-shaped, never a column
+    vertices = [(float(centre[0] + x * length / 2.0 * ux[0] + y * width / 2.0 * uy[0]),
+                 float(centre[1] + x * length / 2.0 * ux[1] + y * width / 2.0 * uy[1]), float(z)) for x, y, z in unit_v]
+    return vertices, triangles
+
+
 def trunk_mesh(
     centre_xy: Vec2, base_z: float, height: float, diameter: float, sides: int = 12,
 ) -> tuple[list[Vec3], list[tuple[int, int, int]]]:

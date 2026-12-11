@@ -56,7 +56,7 @@ def _type(ctx: ExportContext, ifc_class: str, predefined: str, name: str) -> Ent
     return entity
 
 
-def _finish(ctx: ExportContext, product: Entity, type_entity: Entity, predefined: str, solid: Entity, pset: str, qto: str, quantities: dict[str, float], reference: str) -> None:
+def _finish(ctx: ExportContext, product: Entity, type_entity: Entity, predefined: str, solid: Entity, pset: str, qto: str | None, quantities: dict[str, float], reference: str) -> None:
     ifcopenshell.api.type.assign_type(ctx.file, related_objects=[product], relating_type=type_entity, should_map_representations=False)
     product.PredefinedType = predefined
     body = shapes.swept_solid_representation(ctx, [solid])
@@ -64,8 +64,9 @@ def _finish(ctx: ExportContext, product: Entity, type_entity: Entity, predefined
     shapes.assign_representations(ctx, product, [body])
     common = ifcopenshell.api.pset.add_pset(ctx.file, product=product, name=pset)
     ifcopenshell.api.pset.edit_pset(ctx.file, pset=common, properties={"Reference": reference})
-    quantity_set = ifcopenshell.api.pset.add_qto(ctx.file, product=product, name=qto)
-    ifcopenshell.api.pset.edit_qto(ctx.file, qto=quantity_set, properties=quantities)
+    if qto:
+        quantity_set = ifcopenshell.api.pset.add_qto(ctx.file, product=product, name=qto)
+        ifcopenshell.api.pset.edit_qto(ctx.file, qto=quantity_set, properties=quantities)
 
 
 def write_columns(ctx: ExportContext) -> int:
@@ -86,14 +87,53 @@ def write_columns(ctx: ExportContext) -> int:
             reference = f"Column {params.width * 1000:.0f}x{depth * 1000:.0f}"
             profile = shapes.rectangle_profile(f, (0.0, 0.0), params.width, depth)
             area = params.width * depth
-        product = new_product(ctx, element, "IfcColumn", element_name(element, "Column"), description=f"{reference}, h {params.height:.2f} m")
+        if element.ifc_class == "IfcWindow":  # Roof window lying in the roof plane
+            written += _write_skylight(ctx, element)
+            continue
+        chimney = element.ifc_class == "IfcChimney"  # Chimney / flue pipe on a roof, same column body
+        ifc_class = "IfcChimney" if chimney else "IfcColumn"
+        if chimney:
+            predefined = "NOTDEFINED"
+            reference = reference.replace("Column", "Chimney")
+        product = new_product(ctx, element, ifc_class, element_name(element, "Chimney" if chimney else "Column"), description=f"{reference}, h {params.height:.2f} m")
         angle = math.radians(params.rotation)
         shapes.place(ctx, product, (float(params.center[0]), float(params.center[1]), float(params.base_z)), x_axis=(math.cos(angle), math.sin(angle), 0.0))
         solid = shapes.extrusion(f, profile, params.height)
-        _finish(ctx, product, _type(ctx, "IfcColumn", predefined, reference), predefined, solid, "Pset_ColumnCommon", "Qto_ColumnBaseQuantities",
-                {"Length": float(params.height), "CrossSectionArea": float(area), "GrossVolume": float(area * params.height)}, reference)
+        if chimney:
+            _finish(ctx, product, _type(ctx, ifc_class, predefined, reference), predefined, solid, "Pset_ChimneyCommon", None, {}, reference)
+        else:
+            _finish(ctx, product, _type(ctx, "IfcColumn", predefined, reference), predefined, solid, "Pset_ColumnCommon", "Qto_ColumnBaseQuantities",
+                    {"Length": float(params.height), "CrossSectionArea": float(area), "GrossVolume": float(area * params.height)}, reference)
         written += 1
     return written
+
+
+def _write_skylight(ctx: ExportContext, element: ColumnElement) -> int:
+    """IfcWindow SKYLIGHT: a ``width`` x true depth glazing body of ``height`` thickness on the roof surface, its local Z
+    the roof normal (``evidence["normal"]``), local X the plan ``rotation`` (the roof's level line)."""
+    params = element.params
+    normal = [float(v) for v in (element.evidence or {}).get("normal") or (0.0, 0.0, 1.0)]
+    length = math.sqrt(sum(v * v for v in normal)) or 1.0
+    normal = [v / length for v in normal]
+    if normal[2] < 0.2:
+        normal = [0.0, 0.0, 1.0]
+    angle = math.radians(params.rotation)
+    x = [math.cos(angle), math.sin(angle), 0.0]
+    dot = sum(a * b for a, b in zip(x, normal))
+    x = [a - dot * b for a, b in zip(x, normal)]
+    x_len = math.sqrt(sum(v * v for v in x))
+    if x_len < 1e-6:
+        x = [1.0, 0.0, 0.0] if abs(normal[0]) < 0.9 else [0.0, 1.0, 0.0]
+        x_len = 1.0
+    x = [v / x_len for v in x]
+    depth = float(params.depth or params.width) / max(normal[2], 0.2)  # plan depth -> depth in the roof plane
+    reference = f"Roof window {params.width * 1000:.0f}x{depth * 1000:.0f}"
+    product = new_product(ctx, element, "IfcWindow", element_name(element, "Roof window"), description=reference)
+    shapes.place(ctx, product, (float(params.center[0]), float(params.center[1]), float(params.base_z)), x_axis=tuple(x), z_axis=tuple(normal))
+    solid = shapes.extrusion(ctx.file, shapes.rectangle_profile(ctx.file, (0.0, 0.0), params.width, depth), params.height)
+    product.OverallWidth, product.OverallHeight = float(params.width), float(depth)
+    _finish(ctx, product, _type(ctx, "IfcWindow", "SKYLIGHT", reference), "SKYLIGHT", solid, "Pset_WindowCommon", None, {}, reference)
+    return 1
 
 
 def write_beams(ctx: ExportContext) -> int:

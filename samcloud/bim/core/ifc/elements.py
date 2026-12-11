@@ -510,6 +510,7 @@ def _filling_solids(
     frame_depth: float,
     mullions: Sequence[float] = (),
     glazed: bool = False,
+    lining_thickness: float | None = None,
 ) -> tuple[list[Entity], list[Entity]]:
     """Body items of a window or door in the opening frame: ``(opaque items, glass items)``.
 
@@ -518,7 +519,7 @@ def _filling_solids(
     * Door: lining, leaf; a glazed door has a kick panel and a glass panel above it instead of the full leaf.
     """
     f = ctx.file
-    lining = min(LINING_THICKNESS, width / 4.0, height / 4.0)
+    lining = min(lining_thickness or LINING_THICKNESS, width / 4.0, height / 4.0)
     depth = min(frame_depth, thickness)
     axis = (0.0, -1.0, 0.0)
     ref = (1.0, 0.0, 0.0)
@@ -662,6 +663,7 @@ def write_fillings(ctx: ExportContext) -> None:
             frame_depth=frame_depth,
             mullions=() if is_door else element.params.mullion_positions,
             glazed=is_door and element.params.glazed,
+            lining_thickness=element.params.lining_thickness if is_door else None,
         )
         shapes.assign_representations(
             ctx, product, [shapes.swept_solid_representation(ctx, [*opaque, *glass])]

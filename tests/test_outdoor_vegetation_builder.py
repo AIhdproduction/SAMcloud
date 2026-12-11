@@ -76,12 +76,16 @@ def test_two_trees_elements_and_dxf_inserts(tmp_path: Path) -> None:
 def test_tree_without_trunk_diameter_is_assumed_and_na(tmp_path: Path) -> None:
     (element,), _ = veg.build_vegetation_elements([_tree(3, (3.0, 4.0), trunk=None)], [])
     assert element.param_origin["trunk_diameter"] is ParamOrigin.ASSUMED
-    assert element.params.trunk_diameter == pytest.approx(0.30)
+    assert element.params.trunk_diameter == pytest.approx(5.0 / 22.0)          # allometric stand-in (crown / 22)
     entities = veg.to_dxf_entities([element], FRAME)
     _, doc = _dxf(entities, tmp_path)
-    (insert,) = [e for e in doc.modelspace() if e.dxftype() == "INSERT"]  # no TREE_STEM: trunk not measured
-    assert _attrs(insert)["TRUNK_DIA"] == "n/a" and _attrs(insert)["STAMM"] == "STAMM=nicht gemessen"
+    inserts = {e.dxf.name: e for e in doc.modelspace() if e.dxftype() == "INSERT"}
+    assert set(inserts) == {"TREE", "TREE_STEM"}                               # the trunk circle is always drawn
+    insert = inserts["TREE"]
+    assert float(_attrs(insert)["TRUNK_DIA"]) == pytest.approx(0.23, abs=0.005)
+    assert _attrs(insert)["STAMM"] == "STAMM=~0.23 m" and _attrs(insert)["TRUNK_SRC"] == "ASSUMED"
     assert _attrs(insert)["CROWN_DIA"] != "n/a"
+    assert inserts["TREE_STEM"].dxf.xscale == pytest.approx(5.0 / 44.0)
 
 
 def test_rejected_tree_only_in_qa(tmp_path: Path) -> None:

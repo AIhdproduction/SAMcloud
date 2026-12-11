@@ -143,6 +143,17 @@ def build_dtm(
     return opened, origin.astype(np.float64), float(cell_size)
 
 
+def bulk_mask(xy: np.ndarray, margin_share: float = 0.05, min_margin_m: float = 5.0) -> np.ndarray:
+    """True for points inside the xy box of the bulk of the cloud: the 0.1/99.9 percentiles plus a margin (``margin_share``
+    of the span, at least ``min_margin_m``). A few far-away photogrammetry outliers outside it would otherwise blow up
+    every dense raster over the extent (6 km -> ~10^8 cells at 0.5 m)."""
+    if len(xy) == 0:
+        return np.zeros(0, dtype=bool)
+    lo, hi = np.percentile(xy, [0.1, 99.9], axis=0)
+    margin = np.maximum(margin_share * (hi - lo), min_margin_m)
+    return ((xy >= lo - margin) & (xy <= hi + margin)).all(axis=1)
+
+
 def populated_terrain_cells(xyz: np.ndarray, ground_mask: np.ndarray, cell_size: float, min_points: int) -> int:
     """Count raster cells that have enough selected terrain observations."""
     if not np.any(ground_mask):

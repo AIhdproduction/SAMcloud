@@ -40,7 +40,11 @@
     "color": "Color"
   },
   "create": {
+    "depth_large": "V2 Large (non-commercial)",
+    "depth_moge2": "MoGe-2",
+    "depth_small": "V2 Small",
     "title": "Create project",
+    "ai_title": "AI model",
     "name": "Project name",
     "name_placeholder": "example-site",
     "capture_type": "Capture type",

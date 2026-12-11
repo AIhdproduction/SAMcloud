@@ -1,30 +1,170 @@
-# Defaults of the optional AI assistant (samcloud/assistant). Off by default.
-# The app never writes this file: user choices go to <user config dir>/ai_settings.yaml and API keys to
-# <user config dir>/ai_credentials.yaml (both outside the repository). No secrets belong in this file.
-enabled: false
-provider: ollama              # ollama | anthropic | openai | openrouter
-model: ""                     # model id of the selected provider
-text_only: true               # true = never send images to the model
+# Defaults of the AI assistant (samcloud/assistant): on by default, with the local Ollama server.
+# The app never writes this file: user choices go to <user config dir>/ai_settings.yaml and API keys / the Claude
+# subscription token to <user config dir>/ai_credentials.yaml (both outside the repository). No secrets belong in this file.
+enabled: true
+provider: ollama              # ollama | claude_code (Claude subscription) | anthropic (Claude API key) | openai | openrouter | other
+model: smtek/Qwen3.8-27B:Q3_K_XL  # model id of the selected provider ("" = its recommended model); sees images (vision).
+                              # Install: ollama pull smtek/Qwen3.8-27B:Q3_K_XL (13.4 GB). Also listed: qwen3.5:27b (vision)
+text_only: auto               # auto = photos go to every model that sees images (vision), never to a text model;
+                              # true = never send images to the model (respected); always through the privacy blur
+privacy_blur: true            # ALWAYS ON (binding safety rule, not a UI switch): persons, faces and screens are
+                              # pixelated in every image sent to any AI model and in every image stored in an AI
+                              # dossier. A false value in yaml is ignored with a warning. Missing masks = the photo is
+                              # withheld ("photo withheld: privacy mask missing"), never sent or saved unblurred.
+privacy_min_gpu_gb: 6         # free GPU memory (GB) needed to build missing privacy masks with SAM3; with less the
+                              # masks are not built and the photos are withheld (never run while Ollama holds the GPU)
+privacy_prestep_s: 0          # time budget (s) of the review's privacy-mask pre-step for the measured photos (worst
+                              # first); 0 = automatic: max(240, 30 + 4 x photos) s, capped at 900 s (122 photos = 518 s);
+                              # a value > 0 is a fixed budget. Photos left over are masked on demand or withheld,
+                              # never sent unblurred
+# Screen precision (persons/faces are always strict and unaffected): a SAM screen instance or a reused product polygon
+# is kept only if confident, small enough and roughly rectangular; a reused polygon that covers a window is dropped.
+privacy_screen_min_conf: 0.5       # SAM / product confidence below this is not a screen
+privacy_screen_max_share: 0.12     # max share of the image for a screen (a flat wardrobe/wall front is larger)
+privacy_screen_close_max_share: 0.45  # a genuine TV close-up may reach this share (border-touching, near-perfect rectangle)
+privacy_screen_min_fill: 0.8       # reused product polygon: min-area-rectangle fill ratio (roughly rectangular)
+privacy_screen_sam_min_fill: 0.55  # SAM instances tolerate angled monitors (lower fill than product polygons)
+privacy_window_iou_max: 0.3        # a reused polygon covering more than this share of a SAM window is not a screen
 max_tool_calls: 20            # tool calls per user request before the assistant stops
 request_timeout_s: 120        # seconds per provider request
 max_output_tokens: 4096
-cost_limit_request_usd: 0.50  # 0 = no limit (cloud providers only; Ollama is never limited)
-cost_limit_project_day_usd: 5.00
+cost_limit_request_usd: 0     # 0 = no limit (cloud providers only; Ollama and the Claude subscription are never limited)
+cost_limit_project_day_usd: 0 # 0 = no limit
+other_base_url: ""
+other_api_kind: openai        # openai | anthropic
+other_model: ""
+other_context_window: 0       # 0 = detect from the endpoint
 ollama_url_default: http://localhost:11434
 ollama_num_ctx: auto          # Ollama context window: auto (model maximum, capped below) or a fixed number of tokens
-ollama_num_ctx_max: 32768     # upper bound for "auto" (larger windows need more GPU memory)
+ollama_num_ctx_max: 98304     # upper bound for "auto"; the AI review picks the largest context up to it that fits the
+                              # free GPU memory (smtek/Qwen3.8-27B:Q3_K_XL measured with a photo: 65536 = 18.1 GB,
+                              # 98304 = 18.4 GB; 131072 no longer fits a 24 GB GPU). With less free memory the context and
+                              # the review batches shrink; the model is never switched
+ollama_num_ctx_min: 16384     # floor of that adaptive context (if not even this fits: a clear error, no other model)
+ollama_vram_reserve_gb: 1.0   # GPU memory (GB) kept free beyond the estimate (desktop growth, other CUDA programs)
 context_history_turns: 3      # previous question/answer pairs sent with each request
 full_control: null            # full control (changes applied after a passed QA): null = on for cloud providers, off for Ollama
+recut_rooms_after_wall_edit: false  # re-cut adjacent room (and therefore floor / ceiling) outlines after a wall move, turn or extension
+# Automatic AI review while DXF / IFC are generated: the AI checks the fresh plan / site scene against the point cloud,
+# completes, extends and beautifies it. Every change passes the SAMcloud QA, lands in the edit history (undo in the UI)
+# and is re-applied after recomputes. Off, unreachable or failing AI = DXF / IFC exactly as without it.
+auto_review: true
+review_batch_size: 6          # related elements per review turn; the review goes through EVERY element once
+review_batch_size_max: 10     # batch size with a large context window (Claude, Ollama with 64k); more context = bigger
+                              # batches and more photos per batch
+local_max_tool_calls_per_batch: 0  # all review batches (legacy setting name): 0 = off; otherwise stop after this many tool calls and finalise edits
+review_seconds_per_object: 0  # time budget per object (seconds); 0 = shared default of 180
+review_final_turn_s: 1800     # time budget of the open final turn (seconds)
+review_timeout_s: 0           # optional hard total limit (seconds); 0 = objects x seconds per object + final turn
+review_stall_s: 600           # hang protection: no answer / tool call for this long -> that batch is skipped (unchecked)
+review_token_budget: 0        # total tokens (input + output) of one review; 0 = no limit
+# Indoor shape probes: before the review the worst unclean furniture (deviation QA: P90, size, wall, floating) is
+# checked. Kinds with a structure (table, desk, chair, stool, shelf, sofa) get a TRELLIS shape probe (WSL + GPU, cached;
+# without them: 'unavailable', no error); cabinets, kitchens and built-ins only get their deviation line (points).
+review_shape_probes: 6        # TRELLIS probes per review (worst first); 0 = off
+review_shape_probe_min_coverage: 0.30  # photo coverage of the TRELLIS mesh below which a set_furniture_structure
+                              # proposal is withheld ('not reliable'); the measured parameters stay as evidence
+review_photos: true           # photo evidence (crops of the source photos) for models that see images
+review_scene_overview: true   # whole-scene overview pictures for the review (indoor: storey top, cuts, room cuts,
+                              # axonometric; outdoor: site top, roof and facade elevations) via the scene_overview tool
+dossier_canopy_candidates: false  # expose unproven outdoor canopy candidates as optional AI dossiers
+# P1e visual review flow: the photo realism of the model is measured once per review (point cloud depth + photo edges +
+# SAM silhouettes); a visual pass shows the model drawn into about every 10th photo (worst elements first, contact
+# sheets) plus the overview images and lets the AI write a todo list that seeds the batch order; the tools photo_overlay,
+# mismatch_hotspots, rerender_check and facade_elevation and the dossiers carry overlays and signed offsets; after every
+# stored batch the changed elements are measured again and an edit that lowers their photo realism is taken back
+# (extends the score guard). Every photo passes the privacy blur (fail-closed: no mask = photo withheld). false = the
+# previous flow exactly.
+review_visual_flow: true
+review_overlay_share: 0.1     # share of the measured photos the visual pass draws the model into (~ every 10th photo)
+review_realism_drop: 0.03     # check loop: an element's photo realism (0..1) may fall at most this much in one turn
+# The same review settings apply to every provider. Small context windows are handled at runtime.
+review_provider_profiles:
+  default:
+    images_per_turn: 24
+    images_per_call: 4
+    image_long_side: 1568     # Claude's native image size (larger is downscaled by the API anyway)
+    parallel_tool_calls: true
+    review_effort: high
+    max_output_tokens: 32000
+    request_timeout_s: 600
+    caching: true
+    compact: false
+    models:
+      claude-opus-5-5: {review_effort: xhigh}
+review_max_turns: 4           # kept for old settings files (the batches replace the turn limit)
+claude_cli_path: ""           # optional path of claude.exe for the Claude subscription ("" = bundled with the SDK / PATH)
+# Self-improving review (samcloud/assistant/knowledge): every review measures a quality score before / after, reads the
+# lessons of earlier projects into its prompt and stores new ones; a change you ask for in the DXF / IFC chat and accept
+# becomes a lesson too. Local store: <user config dir>/ai_knowledge (lessons, quality ledger, script candidates).
+# "Export to repo" in the settings writes the general, scrubbed part to samcloud/assistant/knowledge_base.
+knowledge_enabled: true       # false = no learning: only the lessons shipped with SAMcloud are used, nothing is stored
+knowledge_max_lessons: 20     # lessons put into a review prompt at most (fewer with a small context window)
+score_guard: true             # the review may not lower the quality score: after every turn the scorecard is measured again;
+                              # a turn that lowers a check is taken back or must be fixed first, the end score stays >= start
+# Agent scripts (samcloud/assistant/scripts): the review AI may write small Python analysis scripts. They run in a
+# sandbox (static check, separate process, no files / network, time and memory limit) on a snapshot of the plan and only
+# return measurements or edit proposals, which pass the normal QA gate. Each script is stored as a candidate in
+# <user config dir>/ai_knowledge/scripts and adopted automatically as a permanent tool when the rule below holds.
+scripts_enabled: true         # let the AI write and run sandboxed scripts (env SAMCLOUD_AI_SCRIPTS=0 switches it off)
+scripts_auto_adopt: true      # adopt a candidate automatically when it helped on enough projects
+scripts_min_projects: 3       # distinct projects on which the candidate ran with a before / after score
+scripts_max_reject_ratio: 0.5 # QA rejections must stay below this share of its proposed edits
+scripts_min_mean_delta: 0.0   # mean score delta (after - before) must be above this; no run may lower the score
+scripts_crash_window: 3       # no crash / timeout in the last N runs
+scripts_retire_after_failures: 3  # consecutive failed runs -> retired (kept on disk, no longer offered)
+scripts_timeout_s: 20         # wall clock per script call (seconds)
+scripts_memory_mb: 1024       # memory limit of the script process
+scripts_max_code_chars: 20000 # size limit of one script
+scripts_max_output_kb: 512    # JSON a script may return
+scripts_max_input_mb: 16      # snapshot of the plan / scene handed to a script
+scripts_max_edits: 50         # edit proposals kept from one script call
+scripts_max_new_per_run: 8    # new candidates one review may store
+# Expert-script tournament (P3, samcloud/assistant/scripts/tournament.py): scripts are stored per task slot
+# (<user config dir>/ai_knowledge/scripts/<slot>/vN.py + ledger.jsonl). Every review runs all active versions of every
+# slot on a copy, applies the best one (QA gate + score guard on realism AND hygiene, undoable) and lets the AI improve
+# the best version into a new one; after scripts_retire_min_runs runs a version without wins or with a consistently
+# negative delta moves to <slot>/retired/. Outdoor plugin slots (facade_plane, roof_faces, pavement_boundary) run inside
+# the drone reconstruction steps (SAMCLOUD_SLOT_PLUGINS=0 = built-in v0 only). OFF until the owner has reviewed it.
+scripts_tournament: false
+scripts_tournament_timeout_s: 20     # wall clock per version run (seconds)
+scripts_tournament_min_gain: 0.05    # quality score points a version must beat v0 by (and no realism / hygiene drop)
+scripts_tournament_max_merge: 4      # extra versions merged per slot for elements the winner did not touch
+scripts_tournament_max_new_per_run: 3  # new versions the AI may add in one review
+scripts_retire_min_runs: 10          # runs before a version can be retired
+scripts_retire_negative_share: 0.6   # share of negative-delta runs that counts as "consistently worse"
+scripts_slot_max_active: 6           # active versions per slot
+scripts_evidence_max_kb: 512         # JSON size of one evidence package
+scripts_holdout_projects:            # a new version becomes active only without a regression on these (scripts only)
+  - buero_v1_360_bench
+  - test_handy_video_1tag_v2_bench
+  - drohnenrekonstruktion_3d_test_gcp_bench
 base_urls:
   anthropic: https://api.anthropic.com
   openai: https://api.openai.com/v1
   openrouter: https://openrouter.ai/api/v1
-# Prices in USD per million tokens, keyed by model-id prefix (the longest matching prefix wins).
-# OpenRouter prices are read live from its /models endpoint and need no entry here.
-# Without a price, a cloud request is blocked while a cost limit is set. Enter current prices from the provider's
-# price list, for example:
-#   prices_usd_per_mtok:
-#     some-model-family:
-#       input: 1.00
-#       output: 5.00
-prices_usd_per_mtok: {}
+# Fallback model id per cloud provider when no API key is set up (or the live model list cannot be reached). The app
+# NEVER invents model ids: leave a value empty until you know the id your account may use; with an empty value and no
+# key the model field stays empty with a hint. With a key set up the newest model that supports tools and images from
+# the provider's live list wins over this fallback.
+default_models:
+  openai: ""          # e.g. "gpt-5.5" (must be an id your OpenAI account can use)
+  openrouter: ""      # e.g. "anthropic/claude-opus-5-5" (OpenRouter id)
+# Prices in USD per million tokens, keyed by model-id prefix (the longest matching prefix wins); optional cache_read /
+# cache_write (default 0.1x / 1.25x of input). OpenRouter prices are read live from its /models endpoint.
+# 0 = no limit. A model without a known price is never blocked; its cost is logged as unknown.
+# The Claude subscription (claude_code) is not billed per token; its runs show the API-equivalent cost the CLI reports.
+prices_usd_per_mtok:
+  claude-opus-5-5:
+    input: 4.00
+    output: 20.00
+    cache_read: 0.20
+    cache_write: 5.00
+  claude-sonnet-5-5:
+    input: 2.00
+    output: 10.00
+    cache_read: 0.10
+    cache_write: 2.50
+  claude-haiku-5-5:
+    input: 0.10
+    output: 0.50

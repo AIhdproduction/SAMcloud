@@ -19,7 +19,8 @@ def _plan(openings, upm=1.0):
 
 
 def _heights(plan):
-    scene = build_scene(plan)
+    # measured heads are kept here (standard door sizes off: they would snap 2.05 m to 2.00 m)
+    scene = build_scene(plan, config={"openings": {"standard_doors": {"enabled": False}}})
     return {e.tag: float(e.params.height) for e in scene.elements.values() if type(e).__name__ == "OpeningElement"}
 
 

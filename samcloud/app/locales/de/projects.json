@@ -40,7 +40,11 @@
     "color": "Farbe"
   },
   "create": {
+    "depth_large": "V2 Large (nicht kommerziell)",
+    "depth_moge2": "MoGe-2",
+    "depth_small": "V2 Small",
     "title": "Projekt erstellen",
+    "ai_title": "KI-Modell",
     "name": "Projektname",
     "name_placeholder": "beispiel-projekt",
     "capture_type": "Aufnahmeart",

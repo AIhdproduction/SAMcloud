@@ -22,6 +22,7 @@ this module returns.
 """
 
 import math
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -326,6 +327,98 @@ def reduce_prompt_scores(scores, owner, num_classes):
     return torch.stack([scores[index == class_index].amax(dim=0) for class_index in range(num_classes)])
 
 
+# Masks per batch of the vectorised instance association: bounds the float32 work array to
+# about 64 MB (masks x distinct mask pixels hit by the tile's points).
+INSTANCE_BATCH_ELEMENTS = 1 << 24
+DEFAULT_INSTANCE_MAX_MASKS_PER_TILE = 400
+
+
+def instance_mask_pixel_counts(masks, threshold, batch_elements=None):
+    """Pixels per mask with probability >= ``threshold`` (same comparison as one mask at a time)."""
+    count = len(masks)
+    result = np.zeros(count, dtype=np.int64)
+    if not count:
+        return result
+    per_mask = max(1, int(np.prod(masks.shape[1:])))
+    step = max(1, int(batch_elements or INSTANCE_BATCH_ELEMENTS) // per_mask)
+    for start in range(0, count, step):
+        result[start:start + step] = np.count_nonzero(masks[start:start + step] >= threshold, axis=(1, 2))
+    return result
+
+
+def cap_instance_masks(candidates, confidences, max_masks):
+    """Keep at most ``max_masks`` of ``candidates`` (mask indices in order), the most confident ones.
+
+    Ties keep the earlier mask; the result stays in mask order. ``max_masks`` <= 0 disables the cap.
+    """
+    candidates = np.asarray(candidates, dtype=np.int64)
+    max_masks = int(max_masks or 0)
+    if max_masks <= 0 or len(candidates) <= max_masks:
+        return candidates
+    order = np.argsort(-np.asarray(confidences, dtype=np.float32)[candidates], kind="stable")[:max_masks]
+    return np.sort(candidates[order])
+
+
+def compete_instance_masks(masks, kept, confidences, secondary, lu, lv, tile_w, tile_h, threshold,
+                           batch_elements=None):
+    """Per-point winning instance mask of one tile, vectorised over the masks.
+
+    ``kept`` are the mask indices taking part (in order), ``secondary`` one bool per kept mask (its
+    own competition). Every point is sampled at its nearest mask pixel (pixel centres, as the
+    semantic maps); only the distinct mask pixels hit by the points are gathered, in batches of
+    masks. A mask's strength at a point is ``conf * prob`` where ``prob >= threshold``; the
+    strongest mask wins, the first one on ties - exactly as updating mask by mask with ``>``.
+
+    Returns ``(has_point, groups)``: ``has_point`` marks the kept masks with at least one point;
+    ``groups`` holds for the primary and the secondary competition ``(strength, winner)`` per point
+    (float32 with -inf where no mask holds the point, index into ``kept`` or -1).
+    """
+    kept = np.asarray(kept, dtype=np.int64)
+    secondary = np.asarray(secondary, dtype=bool)
+    point_count = len(lu)
+    mask_h, mask_w = masks.shape[1:]
+    mx = np.clip(((lu + 0.5) * mask_w / tile_w).astype(np.int64), 0, mask_w - 1)
+    my = np.clip(((lv + 0.5) * mask_h / tile_h).astype(np.int64), 0, mask_h - 1)
+    pixel = my * mask_w + mx
+    covered = np.zeros(mask_h * mask_w, dtype=bool)
+    covered[pixel] = True
+    unique_pixels = np.flatnonzero(covered)
+    lookup = np.zeros(mask_h * mask_w, dtype=np.int64)
+    lookup[unique_pixels] = np.arange(len(unique_pixels))
+    inverse = lookup[pixel]
+    flat = masks.reshape(len(masks), -1)
+    pixel_count = len(unique_pixels)
+    best = [np.full(pixel_count, -np.inf, dtype=np.float32) for _ in range(2)]
+    best_index = [np.full(pixel_count, -1, dtype=np.int64) for _ in range(2)]
+    has_point = np.zeros(len(kept), dtype=bool)
+    step = max(1, int(batch_elements or INSTANCE_BATCH_ELEMENTS) // max(pixel_count, 1))
+    columns = np.arange(pixel_count)
+    for start in range(0, len(kept), step):
+        batch = kept[start:start + step]
+        probabilities = flat[batch][:, unique_pixels].astype(np.float32)
+        belongs = probabilities >= threshold
+        has_point[start:start + len(batch)] = belongs.any(axis=1)
+        strength = np.where(belongs, confidences[batch, None] * probabilities, np.float32(-np.inf))
+        batch_secondary = secondary[start:start + len(batch)]
+        for group, rows in enumerate((~batch_secondary, batch_secondary)):
+            rows = np.flatnonzero(rows)
+            if not len(rows):
+                continue
+            group_strength = strength[rows]
+            winner = group_strength.argmax(axis=0)
+            value = group_strength[winner, columns]
+            better = value > best[group]
+            best[group][better] = value[better]
+            best_index[group][better] = start + rows[winner[better]]
+    groups = []
+    for group in range(2):
+        if point_count and pixel_count:
+            groups.append((best[group][inverse], best_index[group][inverse]))
+        else:
+            groups.append((np.full(point_count, -np.inf, dtype=np.float32), np.full(point_count, -1, dtype=np.int64)))
+    return has_point, groups
+
+
 class SemanticLabeler:
     def __init__(self, class_names, unknown_id=0,
                  model_path=Path(__file__).resolve().parents[2] / "models" / "sam3.pt", conf=0.4,
@@ -601,10 +694,17 @@ class HeadFusionLabeler:
                 raw_labels = np.zeros((height, width), dtype=np.uint8)
                 raw_best = np.zeros((height, width), dtype=np.float32)
         excluded = np.asarray(sorted(label_exclude_ids or ()), dtype=np.intp) - 1
+        instance_params = getattr(self, "instance_params", None) or {}
+        max_masks = int(instance_params.get("max_masks_per_tile", DEFAULT_INSTANCE_MAX_MASKS_PER_TILE) or 0)
+        # Diagnostics of this call (read by the view timing in classify.py); never change results.
+        stats = {"points": int(u.size), "tiles": 0, "masks": 0, "masks_used": 0, "capped_tiles": 0,
+                 "instance_seconds": 0.0}
+        self.last_score_stats = stats
         for x0, y0, x1, y1 in iter_tiles(width, height, effective_tile_size(width, height, self.tile_size), self.min_overlap_frac):
             selected = (u >= x0) & (u < x1) & (v >= y0) & (v < y1)
             if not np.any(selected):
                 continue
+            stats["tiles"] += 1
             final_probs = self._score_tile(image[y0:y1, x0:x1])
             local_u = torch.from_numpy(u[selected] - x0).to(final_probs.device)
             local_v = torch.from_numpy(v[selected] - y0).to(final_probs.device)
@@ -620,55 +720,57 @@ class HeadFusionLabeler:
                 prompt_indices = np.asarray(raw_instances.get("prompt_idx", ()), dtype=np.int32)
                 confidences = np.asarray(raw_instances.get("conf", ()), dtype=np.float32)
                 if masks.ndim == 3 and len(masks) == len(prompt_indices) == len(confidences):
+                    instance_start = time.perf_counter()
                     threshold = float(self.instance_params.get("mask_threshold", 0.5))
                     min_pixels = int(self.instance_params.get("min_mask_pixels", 12))
                     local_positions = np.flatnonzero(selected)
-                    lu = u[selected] - x0
-                    lv = v[selected] - y0
+                    lu = u[local_positions] - x0
+                    lv = v[local_positions] - y0
                     tile_h, tile_w = y1 - y0, x1 - x0
-                    for mask, prompt_idx, confidence in zip(masks, prompt_indices, confidences):
-                        pixel_count = int(np.count_nonzero(mask >= threshold))
-                        if pixel_count < min_pixels:
+                    pixel_counts = instance_mask_pixel_counts(masks, threshold)
+                    candidates = np.flatnonzero(pixel_counts >= min_pixels)
+                    for index in candidates:
+                        if int(prompt_indices[index]) not in record_ids:  # also without a single visible point: a dark screen
                             continue
-                        if int(prompt_idx) in record_ids:  # also without a single visible point: a dark screen
-                            try:
-                                outline = mask_outline(mask, (x0, y0, x1, y1), threshold)
-                                if outline is not None:
-                                    recorded_masks.append({
-                                        "prompt_idx": int(prompt_idx), "conf": float(confidence), "outline": outline[0],
-                                        "cut": outline[1],
-                                    })
-                            except Exception as error:  # noqa: BLE001 - optional product: stop recording, keep classifying
-                                record_error = error
-                                record_ids = self.record_prompt_ids = set()
-                        # Nearest sampling at the mask grid via pixel centres, matching the
-                        # coordinate scale used when mask-resolution semantic
-                        # maps are expanded to the tile.
-                        mx = np.clip(((lu + 0.5) * mask.shape[1] / tile_w).astype(np.int64), 0, mask.shape[1] - 1)
-                        my = np.clip(((lv + 0.5) * mask.shape[0] / tile_h).astype(np.int64), 0, mask.shape[0] - 1)
-                        probabilities = mask[my, mx].astype(np.float32)
-                        belongs = probabilities >= threshold
-                        if not np.any(belongs):
-                            continue
-                        local_id = len(local_instances)
-                        class_id = int(self._prompt_owner[int(prompt_idx)]) + 1
-                        local_instances.append({
-                            "class_id": class_id,
-                            "prompt_idx": int(prompt_idx),
-                            "conf": float(confidence),
-                            "pixel_count": pixel_count,
-                        })
-                        positions = local_positions[belongs]
-                        strength = float(confidence) * probabilities[belongs]
-                        winner, winning = (
-                            (point_secondary_instance, secondary_best) if int(prompt_idx) in secondary_ids
-                            else (point_local_instance, instance_best)
+                        try:
+                            outline = mask_outline(masks[index], (x0, y0, x1, y1), threshold)
+                            if outline is not None:
+                                recorded_masks.append({
+                                    "prompt_idx": int(prompt_indices[index]), "conf": float(confidences[index]),
+                                    "outline": outline[0], "cut": outline[1],
+                                })
+                        except Exception as error:  # noqa: BLE001 - optional product: stop recording, keep classifying
+                            record_error = error
+                            record_ids = self.record_prompt_ids = set()
+                    # Safety cap for scenes with very many instance masks per tile (association only).
+                    kept = cap_instance_masks(candidates, confidences, max_masks)
+                    stats["masks"] += int(len(candidates))
+                    stats["masks_used"] += int(len(kept))
+                    if len(kept) < len(candidates):
+                        stats["capped_tiles"] += 1
+                    if len(kept):
+                        secondary = np.asarray([int(prompt_indices[index]) in secondary_ids for index in kept], dtype=bool)
+                        has_point, groups = compete_instance_masks(
+                            masks, kept, confidences, secondary, lu, lv, tile_w, tile_h, threshold,
                         )
-                        better = strength > winning[positions]
-                        if np.any(better):
-                            chosen = positions[better]
-                            winner[chosen] = local_id
-                            winning[chosen] = strength[better]
+                        base = len(local_instances)
+                        for index in kept[has_point]:
+                            local_instances.append({
+                                "class_id": int(self._prompt_owner[int(prompt_indices[index])]) + 1,
+                                "prompt_idx": int(prompt_indices[index]),
+                                "conf": float(confidences[index]),
+                                "pixel_count": int(pixel_counts[index]),
+                            })
+                        local_id_of = base + np.cumsum(has_point) - 1
+                        for (strength, winner_index), (winner, winning) in zip(
+                            groups, ((point_local_instance, instance_best), (point_secondary_instance, secondary_best)),
+                        ):
+                            better = strength > winning[local_positions]
+                            if np.any(better):
+                                chosen = local_positions[better]
+                                winner[chosen] = local_id_of[winner_index[better]]
+                                winning[chosen] = strength[better]
+                    stats["instance_seconds"] += time.perf_counter() - instance_start
             if labels is not None:
                 raw_tile_best, raw_tile_class = final_probs.max(dim=0)
                 raw_tile_best = raw_tile_best.detach().float().cpu().numpy()
@@ -692,6 +794,9 @@ class HeadFusionLabeler:
                     raw_better = raw_tile_best > raw_region_best
                     raw_labels[y0:y1, x0:x1][raw_better] = raw_tile_class[raw_better]
                     raw_region_best[raw_better] = raw_tile_best[raw_better]
+        if stats["capped_tiles"]:
+            print(f"      Instance mask cap: {stats['capped_tiles']} tile(s) over {max_masks} masks, "
+                  f"kept {stats['masks_used']:,} of {stats['masks']:,} masks (highest confidence)", flush=True)
         if instances_out is not None:
             instances_out.clear()
             instances_out["point_local_instance"] = point_local_instance

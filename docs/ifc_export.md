@@ -87,6 +87,14 @@ measures them again on the wall planes, in the manner of a RoomPlan scan
   as a casing) where no opening exists yet. A found frame becomes a door of the
   measured width hosted on its wall; a flat leaf lying against a wall, a single
   jamb or an empty gap never does (`scan:` in `config/bim_openings.yaml`).
+- A floor gap is split at the body of a crossing wall line, and a gap that ends at such a wall
+  is bounded by its face (a door beside a corner), `doors.junction_gaps: true`. A door kept by its
+  lintel alone needs floor points under half of its width also where the plan saw a door
+  (`classify.seeded_lintel_needs_floor: true`), so a gap behind a washbasin under a head is no door.
+- Two optional refinements are off by default and leave `openings_3d.json` byte-identical while
+  off: `line_edges` (edges of an opening from the class-aware jamb and head 3D lines in
+  `lines3d.npz`) and `window_mirror_evidence` (detected window planes as positive evidence, mirror
+  planes as a guard so a mirror never becomes an opening).
 - Without CUDA or usable photos the refinement falls back to points only. On
   any other error the plan keeps its 2D openings and the log shows a warning.
   When code or plan settings change during a run the refined openings cannot
@@ -108,9 +116,22 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
 - project, site, building and one storey (`IfcBuildingStorey`);
 - `IfcWall` with `IfcOpeningElement` voids, joined at corners and T-junctions,
   with the measured height where there is one. An opening takes both faces of
-  its host wall, so lintel, sill and jambs are flush with it;
+  its host wall, so lintel, sill and jambs are flush with it. The scene builder
+  (`config/bim_scene.yaml`) closes the wall shell: a free wall end that stops short of another wall
+  body (gap under `walls.closure.end_reach_m`, no opening in it) is extended to it and joined, a slit
+  up to 6 cm between parallel pieces is closed, and larger gaps stay passages; a wall at least 75 %
+  as high as the ceiling beside it runs up to that ceiling (`walls.full_height`); measured wall
+  thickness snaps to the nearest standard (interior 0.10 to 0.25 m, exterior 0.175 to 0.40 m,
+  within 3 cm, one standard per straight wall line, `walls.standard_thickness`), else it is kept and
+  flagged in the build report;
 - `IfcDoor` and `IfcWindow` hosted in the walls with their lining and panel
-  properties. Windows have a lining, mullions, panes and a `PartitioningType`.
+  properties. Door sizes snap to Swiss standard sizes (`openings.standard_doors`: nominal
+  leaf widths 0.60 to 1.10 m, double doors 1.20 to 1.80 m, heights 2.00 to 2.20 m, default 2.00 m,
+  entrance door 2.10 m); the modelled opening is the nominal size plus a frame of 0.025 m on each
+  side (`frame_allowance_m`), and the same 0.025 m is the `IfcDoorLiningProperties`
+  `LiningThickness` (the door's `lining_thickness`), so the leaf has the nominal size. A measured size
+  outside the tolerance is kept and flagged. Snapping of window sizes (`standard_windows`) is off
+  by default. Windows have a lining, mullions, panes and a `PartitioningType`.
   A door with a measured open leaf gets `OperationType` `SINGLE_SWING_LEFT` or
   `SINGLE_SWING_RIGHT` from its hinge and swing, named as IFC4 defines it: seen
   from the side the door opens towards, the hinge is on the left (a door hinged
@@ -122,8 +143,10 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   A passage is only the `IfcOpeningElement` in its wall (no `IfcDoor`);
 - `IfcSpace` per room with name and area (door reveals belong to the spaces)
   and the source of its floor and ceiling height, `IfcSlab` for the floor and
-  `IfcCovering` for the ceilings, per room and flat, sloped or with two planes
-  (ceiling and wall do not overlap);
+  `IfcCovering` for the ceilings, per room and flat, sloped or with two planes.
+  With `ceiling.cover_walls: true` (default) the room ceilings close over the wall tops of the
+  storey (to the middle of an interior wall, over an exterior wall) and the walls end at the
+  ceiling underside, so ceiling and wall do not overlap;
 - `IfcColumn` (rectangle or circle), `IfcBeam`, and `IfcStair` with
   `IfcStairFlight` (straight stairs), each only with evidence in the points
   (`structure` in `config/ortho_plan.yaml`);
@@ -138,6 +161,16 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   `IfcSensor` (smoke detector), `IfcFireSuppressionTerminal` (sprinkler),
   `IfcAirTerminal` (grille), `IfcAudioVisualAppliance` (projector) or a typed
   proxy when the kind is unknown.
+
+### Optional room plane shell
+
+`config/plane_shell.yml` (`samcloud/bim/plane_shell.py`, off by default, `SAMCLOUD_PLANE_SHELL=0|1`
+overrides it) solves per room one floor height, one ceiling height (one sloped plane only when
+strongly supported) and the faces and standard thickness of the walls beside it, from the classified
+floor, ceiling and wall points and the wall-floor and wall-ceiling 3D lines. Wall faces move the
+shared plan before the DXF and `plan_model.json` are written, so DXF and IFC stay identical; the
+result is the `plane_shell` block of `plan_model.json`. Details in
+[configuration.md](configuration.md).
 
 ### Shapes and objects from the scan
 
@@ -162,6 +195,26 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   an upright rectangle. Clouds classified before this file existed do not have
   it until they are reclassified.
 
+### DXF = IFC
+
+The indoor 2D DXF is drawn from the same scene as the IFC (`plan_sync.enabled` in
+`config/dxf_export.yaml`, `samcloud/dxf/plan_sync.py`): wall bodies, doors, windows and passages,
+rooms and furniture of the DXF are the IFC elements. Each entity carries its element id, IFC class and
+IFC GlobalId as XDATA application `SAMCLOUD`. With `plan_sync.enabled: false` the cached
+orthophoto drawing is exported instead. See [Orthophoto clean plan](ortho_plan.md#4-export).
+
+### Outdoor element types
+
+Outdoor projects get their IFC from the environment chain (see above); besides walls, roofs and
+site elements it writes these building parts when they are measured: `IfcSlab` `ROOF` per roof face
+and per canopy, `IfcWall` `PARAPET` on roof edges (layer `S-BLDG-PARP`), `IfcBeam` for roof beams
+(`S-BLDG-BEAM`), `IfcColumn` for canopy supports (`S-BLDG-COLS`), `IfcChimney` for chimneys and flue
+pipes (`S-BLDG-CHIM`), `IfcWindow` `SKYLIGHT` for roof windows lying in the roof plane
+(`S-BLDG-SKYL`), and `IfcStair` with `IfcStairFlight` for outdoor flights of steps, contained in the
+site with absolute heights and the property sets `SAMcloud_Stair` and `Qto_SAMcloud_Stair`
+(`S-STAIR`, see [outdoor_stairs.md](outdoor_stairs.md)). Outdoor values are described in
+[outdoor_attributes.md](outdoor_attributes.md).
+
 ### 3D DXF and building IFC
 
 The 3D DXF is the written IFC as meshes (`samcloud/dxf/writer3d.py`): metres,
@@ -175,6 +228,10 @@ arrives. The levels must share plan frame and scale (within 1 %); otherwise
 `building.json` gives the reason and no file is written. This is tested on
 synthetic data only.
 
+GlobalIds are stable: property and quantity sets of a product derive their GlobalId from the
+product and the set name, so adding or removing an element does not renumber the others, and a
+GlobalId that would occur twice in a file is replaced by a derived one.
+
 Validation runs on every export: an **IDS** check against
 `config/bim/samcloud.ids` (mandatory attributes per element class),
 EXPRESS/schema checks and a re-import of the file. `qa.json` and `qa.html` also
@@ -184,7 +241,16 @@ stairs, the room area, and `openings_consistency`, which compares every door
 and window of the DXF plan with the IFC. `opening_flush` checks that lintel
 and jambs are flush with their wall (5 mm): a step prevents "IFC4 OK", a
 measured reveal is listed as `proven`, and an opening that is wider than the
-space between two crossing walls is a warning under `blocked_spans`.
+space between two crossing walls is a warning under `blocked_spans`. The build report in `qa.json` lists the gaps that remain in the closed wall shell (`wall_gaps`); the
+ceiling-to-wall overlap check does not count a ceiling that rests on a wall top. Every element must lie inside the storey's plan bounds plus a margin (5 m): needle
+spikes and far vertices of rooms, floors and ceilings are repaired, any other element that leaves the
+box is dropped with its dependants and reported (`build.extent_guard` in `qa.json`).
+
+**Deviation to the point cloud** (`samcloud/bim/deviation_qa.py`, `deviation` in `qa.json`, a section
+of `qa.html`): per furniture item the RMSE and P90 of the scan points to the model surface, the oriented
+size of model and points, the footprint reaching into walls, the gap between its bottom and the floor,
+and overlaps with other furniture; per wall the RMS and P90 of its points to the nearest wall face and the
+covered share of its length. It is read only and never fails the export; the AI review uses it.
 
 ### Outputs
 
@@ -221,6 +287,8 @@ Below the DXF preview the page shows the IFC model in 3D (`/api/bim/<level>/mode
   with lamps, screens and radiators, built-ins, rooms, openings, other). The furniture of the plan is split over *furniture* (`IfcFurniture`), *sanitary*, *appliances* and *other* (proxies), so each count is a part of the total; ceilings,
   rooms and openings are hidden by default so the view looks into the flat,
   while ceiling objects stay visible;
+- with several levels the model selector offers the combined building (all storeys) and
+  the storeys can be switched on and off;
 - a click selects an element and opens its property panel: name, class, type,
   GlobalId, for windows and doors the width, height, sill (BRH), head (STH),
   mullions and glazing, then the quantities and property sets;

@@ -40,7 +40,7 @@ from samcloud.colmap.alignment import (
 from samcloud.colmap.camera_groups import assign_camera_groups
 from samcloud.colmap.gravity import align_camera_model, align_sparse_model
 from samcloud.colmap.plane_fill import fill_classified_cloud
-from samcloud.core.configuration import load_global_config
+from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
 from samcloud.core.project_manager import ProjectManager
 from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings
 from samcloud.engine.run_summary import RunSummary
@@ -2020,41 +2020,66 @@ def _cleaning_settings(args) -> dict | None:
     return settings if bool(settings.get("enabled", False)) else None
 
 
+def _outdoor_depth_settings(args) -> dict | None:
+    """``dense_reconstruction.outdoor_depth`` of colmap.yml for outdoor class sets, None while it is off (or indoor).
+
+    Its ``depth_fill`` / ``surface_fusion`` keys override the indoor values for drone and 360 outdoor captures.
+    """
+    if getattr(args, "class_set", None) == "indoor":
+        return None
+    block = load_global_config("colmap.yml").get("dense_reconstruction", {}).get("outdoor_depth") or {}
+    return block if isinstance(block, dict) and bool(block.get("enabled", False)) else None
+
+
+def _step6_section(args, name: str) -> dict:
+    """Profile settings of a step 6 depth section; outdoor class sets add their ``outdoor_depth`` overrides."""
+    settings = dict(_dense_settings(args)[name])
+    outdoor = _outdoor_depth_settings(args)
+    if outdoor is not None:
+        settings.update(outdoor.get(name) or {})
+    return settings
+
+
 def _depth_prior_settings(args) -> dict | None:
-    """Depth-Anything-V2 prior for step 6: indoor class set only, model chosen per project."""
-    if getattr(args, "class_set", None) != "indoor":
+    """Resolve the step 6 depth model (indoor; outdoor with ``outdoor_depth``) from global and project usage settings."""
+    if getattr(args, "class_set", None) != "indoor" and _outdoor_depth_settings(args) is None:
         return None
     if str(getattr(args, "depth_fill", "1")) != "1":  # Depth-Anything switched off in the project settings
         return None
-    model = str(getattr(args, "depth_model", "large") or "off").lower()
-    if model == "off":
-        return None
-    from samcloud.colmap.depth_prior import DEFAULTS as PRIOR_DEFAULTS
+    from samcloud.colmap.depth_prior import DEFAULTS, resolve_depth_model
 
-    return {**PRIOR_DEFAULTS, "model": model}
+    configured = load_global_config("colmap.yml").get("depth_prior", {})
+    settings = {**DEFAULTS, **(configured if isinstance(configured, dict) else {})}
+    choice = resolve_depth_model(settings, getattr(args, "depth_usage", None), getattr(args, "depth_model", None))
+    if choice is None:
+        return None
+    settings["provider"], settings["model"] = choice
+    return settings
 
 
 def _depth_fill_settings(args) -> dict | None:
-    """Depth-Anything point fill of step 6: indoor only, with a depth model.
+    """Depth-Anything point fill of step 6: indoor (outdoor with ``outdoor_depth``), with a depth model.
 
     Replaced by surface fusion in ``extract`` mode, which fills from the same
     priors but only where they agree with COLMAP.
     """
     if _depth_prior_settings(args) is None or _fusion_rebuilds_cloud(args):
         return None
-    settings = _dense_settings(args)["depth_fill"]
+    settings = _step6_section(args, "depth_fill")
     return settings if bool(settings.get("enabled", False)) else None
 
 
 def _surface_fusion_settings(args) -> dict | None:
-    """TSDF surface fusion of step 6 (indoor): one surface layer from all depth maps.
+    """TSDF surface fusion of step 6 (indoor; outdoor with ``outdoor_depth``): one surface layer from all depth maps.
 
     Works with COLMAP depth alone; Depth-Anything (when on) adds depth only
     where it agrees with COLMAP. Switchable per project.
     """
-    if getattr(args, "class_set", None) != "indoor" or str(getattr(args, "surface_fusion", "1")) != "1":
+    if str(getattr(args, "surface_fusion", "1")) != "1":
         return None
-    settings = _dense_settings(args)["surface_fusion"]
+    if getattr(args, "class_set", None) != "indoor" and _outdoor_depth_settings(args) is None:
+        return None
+    settings = _step6_section(args, "surface_fusion")
     return settings if bool(settings.get("enabled", False)) else None
 
 
@@ -2102,9 +2127,23 @@ def _fuse_dense(
 
 
 def _labels_arguments(args, dense_dir: Path) -> list[str]:
-    """Ask classify.py to keep per-view SAM label rasters when a fill step will use them."""
+    """Ask classify.py to keep per-view SAM label rasters.
+
+    Always when a fill step uses them (indoor); otherwise when ``keep_label_rasters`` is on (default,
+    all class sets) so the processing cache keeps them for later evidence and audit steps. Without a
+    processing cache step 6 removes them again (see ``_refine_after_classification``).
+    """
     needed = _plane_fill_settings(args) is not None or _depth_fill_settings(args) is not None
+    needed = needed or str(getattr(args, "keep_label_rasters", "1")) == "1"
     return ["--labels-dir", str(dense_dir / "sam_labels")] if needed else []
+
+
+def _depth_check_arguments(args) -> list[str]:
+    """Normal-aware SAM label refinement for classify.py; nothing is passed while it is off (default)."""
+    if str(getattr(args, "depth_check_normals", "0")) != "1":
+        return []
+    return ["--depth-check-normals", "1",
+            "--depth-check-normal-tol", str(float(getattr(args, "depth_check_normal_tol", 25.0)))]
 
 
 def _estimator_progress(progress: "ProgressTracker | None"):
@@ -2165,6 +2204,67 @@ def _resolve_units_per_metre(args, dense_dir: Path, classified_raw: Path, fill_s
     return fill_settings, fusion
 
 
+def _profile_units_per_metre(*settings: dict | None) -> float:
+    """Resolved storey-height scale of step 6 (1.0 when unknown)."""
+    for entry in settings:
+        try:
+            value = float((entry or {}).get("units_per_metre", 1.0))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return 1.0
+
+
+def _overlay_config_file(name: str, report_dir: Path | None) -> Path | None:
+    """Merged copy of ``config/<name>`` when the optional config overlay changes that file, else None."""
+    path = Path(effective_config_file(name, report_dir))
+    return None if path == CONFIG_DIRECTORY / name else path
+
+
+def _geometry_config_args(report_dir: Path | None) -> list[str]:
+    """``--config`` (and, with an overlay section, ``--class-profiles``) for the geometric refinement subprocess."""
+    geometry = _overlay_config_file("geometry.yml", report_dir) or PROJECT_ROOT / "config" / "geometry.yml"
+    profiles = _overlay_config_file("class_profiles.yml", report_dir)
+    return ["--config", str(geometry), *(["--class-profiles", str(profiles)] if profiles is not None else [])]
+
+
+def _class_profiles_stage(
+    args, stage: str, classified_raw: Path, scores_path: Path, summary: RunSummary, report_dir: Path | None,
+    units_per_metre: float, superpoint_settings: dict | None = None,
+) -> None:
+    """Optional class-profile hook of step 6 (config/class_profiles.yml, indoor section; off by default)."""
+    if getattr(args, "class_set", None) != "indoor":
+        return
+    started_at = time.perf_counter()
+    try:
+        from samcloud.engine.profiles.hooks import run_indoor_stage
+
+        overlay_profiles = _overlay_config_file(
+            "class_profiles.yml", report_dir if report_dir is not None else getattr(summary, "report_dir", None))
+        report = run_indoor_stage(
+            stage, classified_raw, scores_path, classes_json=getattr(args, "classes_json", None),
+            profiles_path=overlay_profiles,
+            units_per_metre=units_per_metre, superpoint_settings=superpoint_settings,
+            report_dir=report_dir if report_dir is not None else getattr(summary, "report_dir", None),
+        )
+    except Exception as error:  # noqa: BLE001 - the cloud before this stage remains valid
+        print(f"WARNING: Class profiles ({stage}) were skipped: {error}")
+        summary.settings[f"class_profiles_{stage}"] = {"enabled": True, "error": str(error)}
+        return
+    if report is None:
+        return
+    summary.record_stage(f"Class profiles ({stage})", time.perf_counter() - started_at)
+    summary.settings[f"class_profiles_{stage}"] = {
+        key: report.get(key) for key in ("mode", "changed_points", "deleted_points", "would_change_points",
+                                         "would_delete_points", "relabel_matrix", "messages", "seconds")
+        if key in report
+    }
+    changed = report.get("changed_points", 0) or report.get("would_change_points", 0)
+    deleted = report.get("deleted_points", 0) or report.get("would_delete_points", 0)
+    print(f"Class profiles ({stage}, {report.get('mode')}): {changed:,} points relabelled, {deleted:,} deleted.")
+
+
 def _refine_after_classification(
     args, dense_dir: Path, classified_raw: Path, scores_path: Path, summary: RunSummary,
     progress: "ProgressTracker | None" = None, *, report_dir: Path | None = None,
@@ -2172,15 +2272,15 @@ def _refine_after_classification(
 ) -> None:
     """Workflow step 6 "Verbessern & filtern" (before the geometric refinement).
 
-    1. indoor: Depth-Anything-V2 depth priors aligned to COLMAP,
-    2. indoor: fill measurement gaps with prior depth confirmed by several views,
+    1. indoor (outdoor with ``outdoor_depth``): depth-model depth priors aligned to COLMAP,
+    2. same: fill measurement gaps with prior depth confirmed by several views,
     3. all capture types: remove points that any camera proves to float in free
        space (after the fill, so it also checks every filled point against all
        cameras, not only the fill's neighbouring views),
     4. optional plane grid fill (off by default).
     Afterwards the depth caches, SAM label rasters and priors are released.
     """
-    from samcloud.colmap.depth_prior import availability, compute_depth_priors, prior_reader
+    from samcloud.colmap.depth_prior import availability, compute_depth_priors, prior_cache_matches, prior_reader
     from samcloud.colmap.plane_fill import load_views
     from samcloud.colmap.point_cleaning import clean_classified_cloud
 
@@ -2190,10 +2290,14 @@ def _refine_after_classification(
         snapshot_fine_terms(classified_raw, scores_path)
     except Exception as error:  # noqa: BLE001 - the classification itself stays valid without fine terms
         print(f"WARNING: Fine terms could not be set aside for step 6: {error}")
-    try:
-        snapshot_instances(classified_raw, classified_raw.with_name(INSTANCES_SOURCE_NAME))
-    except Exception as error:  # noqa: BLE001 - classifications remain usable without instances
-        print(f"WARNING: Instances could not be set aside for step 6: {error}")
+    # full runs and --refine-from-cache already hold the step-5 snapshot; re-snapshotting here would pair the
+    # step-5 IDs with whatever instances.json lies next to the cloud (the renumbered final one of an earlier run)
+    instance_source = classified_raw.with_name(INSTANCES_SOURCE_NAME)
+    if not instance_source.is_file():
+        try:
+            snapshot_instances(classified_raw, instance_source, class_names=_instance_class_names(args))
+        except Exception as error:  # noqa: BLE001 - classifications remain usable without instances
+            print(f"WARNING: Instances could not be set aside for step 6: {error}")
     scores = scores_path if scores_path.is_file() else None
     has_depth = (dense_dir / "stereo" / "depth_maps").is_dir()
     views = None
@@ -2204,16 +2308,25 @@ def _refine_after_classification(
             print(f"WARNING: Dense views could not be loaded for step 6: {error}")
     priors = None
     prior_settings = _depth_prior_settings(args)
-    prior_dir = dense_dir / "depth_prior"
-    if prior_settings is not None and views is not None and reuse_priors and prior_dir.is_dir() and any(prior_dir.rglob("*.npy")):
-        print("Reusing the cached Depth-Anything-V2 priors.")
-        summary.settings["depth_prior"] = {"reused": True}
+    if prior_settings is not None and views is not None and reuse_priors and prior_cache_matches(dense_dir, prior_settings):
+        label = f"{prior_settings.get('provider', 'depth_anything_v2')} ({prior_settings.get('model')})"
+        print(f"Reusing the cached {label} depth priors.")
+        summary.settings["depth_prior"] = {
+            "reused": True,
+            "provider": prior_settings.get("provider"),
+            "model": prior_settings.get("model"),
+            "normals": bool(prior_settings.get("normals", False)),
+        }
         priors = prior_reader(dense_dir)
     elif prior_settings is not None and views is not None:
-        reason = availability(prior_settings["model"])
+        reason = availability(prior_settings)
         if reason:
-            print(f"WARNING: Depth-Anything-V2 skipped: {reason}")
-            summary.settings["depth_prior"] = {"skipped": reason}
+            print(f"Depth prior skipped: {reason}")
+            summary.settings["depth_prior"] = {
+                "skipped": reason,
+                "provider": prior_settings.get("provider"),
+                "model": prior_settings.get("model"),
+            }
         else:
             if progress:
                 progress.begin("depth_prior", len(views))
@@ -2221,18 +2334,21 @@ def _refine_after_classification(
             try:
                 report = compute_depth_priors(dense_dir, views, prior_settings, progress=_estimator_progress(progress))
             except Exception as error:  # noqa: BLE001 - the run continues without priors
-                print(f"WARNING: Depth-Anything-V2 failed: {error}")
+                print(f"WARNING: Depth prior failed: {error}")
                 summary.settings["depth_prior"] = {"error": str(error)}
             else:
                 summary.record_stage("Depth prior", time.perf_counter() - started_at)
                 summary.settings["depth_prior"] = report
-                print(f"Depth-Anything-V2 ({report['model']}) aligned {report['aligned_views']} + "
-                      f"{report['global_fit_views']} views to COLMAP.")
+                print(f"{report.get('provider', 'depth_anything_v2')} ({report['model']}) aligned "
+                      f"{report['aligned_views']} + {report['global_fit_views']} views to COLMAP.")
                 priors = prior_reader(dense_dir)
                 if not keep_caches and str(getattr(args, "keep_processing_cache", "0")) == "1":
                     from samcloud.engine.processing_cache import save_depth_priors
 
-                    save_depth_priors(dense_dir.parent.parent, dense_dir)
+                    try:
+                        save_depth_priors(dense_dir.parent.parent, dense_dir)
+                    except (OSError, ValueError) as error:
+                        print(f"WARNING: The depth prior cache was not saved: {error}")
     labels_dir = dense_dir / "sam_labels"
     fill_settings = _depth_fill_settings(args)
     fusion = _surface_fusion_settings(args)
@@ -2246,7 +2362,8 @@ def _refine_after_classification(
         mirror_settings = {**active_fusion.get("mirror_filter", {}),
                            "depth_edge_filter": active_fusion.get("depth_edge_filter", {}),
                            "units_per_metre": active_fusion.get("units_per_metre", 1.0)}
-        if bool(mirror_settings.get("enabled", True)):
+        # mirrors are an indoor phenomenon (the ring label ids are indoor classes)
+        if bool(mirror_settings.get("enabled", True)) and getattr(args, "class_set", None) == "indoor":
             started_at = time.perf_counter()
             try:
                 mirrors = detect_mirrors(views, dense_dir / "stereo", dense_dir / "sam_mirror", mirror_settings, labels_dir)
@@ -2302,6 +2419,7 @@ def _refine_after_classification(
             report = consolidate_classified_cloud(
                 dense_dir, classified_raw, views, priors, fusion, scores_path=scores,
                 labels_dir=labels_dir, class_names=class_names, progress=_estimator_progress(progress), mirrors=mirrors,
+                evidence_dir=report_dir if report_dir is not None else getattr(summary, "report_dir", None),
             )
         except Exception as error:  # noqa: BLE001 - the unfused cloud stays valid
             print(f"WARNING: Surface fusion was skipped: {error}")
@@ -2330,6 +2448,9 @@ def _refine_after_classification(
             print(f"Plane filling added {report.get('added_points', 0):,} points (SAM + plane + free space).")
         summary.settings["plane_fill"] = report
     superpoint = _superpoint_vote_settings(args)
+    profile_units = _profile_units_per_metre(fusion, fill_settings)
+    _class_profiles_stage(args, "before_superpoint", classified_raw, scores_path, summary, report_dir,
+                          profile_units, superpoint)
     if superpoint is not None:
         from samcloud.colmap.superpoint_vote import vote_classified_cloud
 
@@ -2349,6 +2470,8 @@ def _refine_after_classification(
             summary.record_stage("Superpoint voting", time.perf_counter() - started_at)
             print(f"Superpoint voting changed {report.get('changed_points', {}).get('count', 0):,} points.")
         summary.settings["superpoint_vote"] = report
+    _class_profiles_stage(args, "after_superpoint", classified_raw, scores_path, summary, report_dir,
+                          profile_units, superpoint)
     # The depth maps and SAM rasters are released immediately below.  Preserve
     # their fused BIM evidence first, independently of keep_processing_cache.
     if getattr(args, "class_set", None) == "indoor":
@@ -2370,7 +2493,8 @@ def _refine_after_classification(
     if keep_caches:  # running on the processing cache itself: never delete it
         return
     if (dense_dir.parent.parent / "project.samcloud.yml").is_file():
-        for generated in (labels_dir, dense_dir / "depth_prior"):
+        for generated in (labels_dir, dense_dir / "depth_prior", dense_dir / "depth_normals",
+                          dense_dir / "sam_mirror"):
             if generated.exists():
                 remove_generated(generated, dense_dir.parent)
     _release_fusion_cache(dense_dir, summary)
@@ -2399,6 +2523,15 @@ def _instance_params(args) -> dict:
     }
 
 
+def _instance_class_names(args) -> list | None:
+    """Class names for instance labels; None when the class list is not available."""
+    try:
+        names = json.loads(Path(args.classes_json).read_text(encoding="utf-8"))[args.class_set]
+    except Exception:  # noqa: BLE001 - labels then fall back to names already in the metadata
+        return None
+    return list(names) if isinstance(names, list) else None
+
+
 def _instances_active(args) -> bool:
     """Instance IDs are produced only when enabled and not switched off."""
     return getattr(args, "instances_enabled", "0") == "1" and not bool(getattr(args, "no_instances", False))
@@ -2418,7 +2551,8 @@ def _snapshot_instances_safely(args, classified_raw: Path) -> None:
     if not _instances_active(args):
         return
     try:
-        snapshot_instances(classified_raw, Path(classified_raw).with_name(INSTANCES_SOURCE_NAME))
+        snapshot_instances(classified_raw, Path(classified_raw).with_name(INSTANCES_SOURCE_NAME),
+                           class_names=_instance_class_names(args))
     except Exception as error:  # noqa: BLE001 - classifications remain usable without instances
         print(f"WARNING: Instances could not be set aside for step 6: {error}")
 
@@ -2438,6 +2572,186 @@ def _attach_instances(args, classified_scores: Path, classified_output: Path, su
         return
     summary.settings["instances"] = {key: value for key, value in report.items() if key != "instances"}
     print(f"Instances: {report.get('count', 0):,} objects, {report.get('points', 0):,} points carry an instance ID.")
+
+
+def _indoor_cleanup_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
+                          report_dir: Path | None) -> None:
+    """Optional indoor cleanup chain (stage after_instances; config/class_profiles.yml section indoor_cleanup, on by
+    default). Rewrites the product PLY, the score NPZ and instances.json in place; a failure keeps them as they are."""
+    if getattr(args, "class_set", None) != "indoor" or not Path(classified_output).is_file():
+        return
+    started_at = time.perf_counter()
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    try:
+        from samcloud.engine.indoor_cleanup import planes_with_mirrors, run_stage
+
+        units = summary.settings.get("units_per_metre")
+        units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
+        scores = Path(classified_scores) if Path(classified_scores).is_file() else None
+        instances = Path(classified_output).with_name("instances.json")
+        report = run_stage(
+            classified_output, scores, instances if instances.is_file() else None,
+            planes_with_mirrors(summary.settings.get("surface_fusion")),
+            _overlay_config_file("class_profiles.yml", report_dir), report_dir,
+            units_per_metre=units, classes_json=getattr(args, "classes_json", None),
+            project_dir=_cleanup_project_dir(Path(classified_output)),
+        )
+    except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
+        print(f"WARNING: Indoor cleanup was skipped: {error}")
+        summary.settings["indoor_cleanup"] = {"enabled": True, "error": str(error)}
+        return
+    if report is None:
+        return
+    summary.record_stage("Indoor cleanup", time.perf_counter() - started_at)
+    summary.settings["indoor_cleanup"] = {
+        key: report.get(key) for key in ("mode", "changed_points", "deleted_points", "would_change_points",
+                                         "would_delete_points", "instances_changed", "relabel_matrix", "levels",
+                                         "seconds")
+        if key in report
+    }
+    summary.settings["indoor_cleanup"]["steps"] = [
+        {key: entry.get(key) for key in ("step", "enabled", "changed_points", "deleted_points", "seconds", "skipped",
+                                         "error") if key in entry}
+        for entry in report.get("steps", [])
+    ]
+    changed = report.get("changed_points", 0) or report.get("would_change_points", 0)
+    deleted = report.get("deleted_points", 0) or report.get("would_delete_points", 0)
+    print(f"Indoor cleanup ({report.get('mode')}): {changed:,} points relabelled, {deleted:,} deleted.")
+
+
+def _cleanup_project_dir(classified_output: Path) -> Path | None:
+    """The project folder of <project>/products/classified/classified.ply (photo evidence of the instance repair)."""
+    for parent in list(Path(classified_output).resolve().parents)[:4]:
+        if (parent / "project.samcloud.yml").is_file():
+            return parent
+    return None
+
+
+def _lines3d_project_dir(outdir: Path) -> Path:
+    """The project folder of a run: the nearest folder (outdir's parent first) with project.samcloud.yml, else the
+    parent of a ``products`` output folder, else ``outdir`` itself."""
+    outdir = Path(outdir).resolve()
+    for candidate in (outdir.parent, outdir, *outdir.parents[1:]):
+        if (candidate / "project.samcloud.yml").is_file():
+            return candidate
+    return outdir.parent if outdir.name.lower() == "products" else outdir
+
+
+def _lines3d_stage(args, outdir: Path, summary: RunSummary, report_dir: Path | None,
+                   classified_output: Path | None = None) -> None:
+    """Optional 3D line mapping (config/lines3d.yml, on by default) into <project>/lines3d; a failure only warns."""
+    try:
+        from samcloud.lines3d.config import load_lines3d_config
+
+        settings = load_lines3d_config(_overlay_config_file("lines3d.yml", report_dir))
+    except Exception as error:  # noqa: BLE001 - an unreadable optional config must not stop the run
+        print(f"WARNING: 3D line settings could not be read: {error}")
+        return
+    if not settings.get("enabled"):
+        return
+    started_at = time.perf_counter()
+    try:
+        from samcloud.lines3d.cameras import find_dense_workspace
+        from samcloud.lines3d.run import run_lines3d
+
+        project_dir = _lines3d_project_dir(outdir)
+        dense_dir = None
+        for candidate in (Path(outdir) / "dense", project_dir / "processing_cache" / "dense", project_dir / "products" / "dense"):
+            try:
+                dense_dir = find_dense_workspace(project_dir, candidate)
+                break
+            except FileNotFoundError:
+                continue
+        if dense_dir is None:
+            raise FileNotFoundError(f"no undistorted dense workspace below {project_dir} or {outdir}")
+        cloud = Path(classified_output) if classified_output is not None and Path(classified_output).is_file() else None
+        device = "cuda" if str(getattr(args, "gpu", "1")) == "1" else "cpu"
+        meta = run_lines3d(project_dir, out_dir=project_dir / "lines3d", config=settings, device=device,
+                           dense_dir=dense_dir, cloud_path=cloud)
+    except Exception as error:  # noqa: BLE001 - the classified products stay valid
+        print(f"WARNING: 3D line mapping was skipped: {error}")
+        summary.settings["lines3d"] = {"enabled": True, "error": str(error)}
+        return
+    summary.record_stage("3D lines", time.perf_counter() - started_at)
+    summary.settings["lines3d"] = {"lines": meta.get("counts", {}).get("final"),
+                                   "detector": meta.get("detector", {}).get("detector"), "frame_kind": meta.get("frame_kind")}
+
+
+def _window_filter_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
+                         report_dir: Path | None, outdir: Path) -> None:
+    """Optional removal of points seen through windows (config/class_profiles.yml section window_filter, on by
+    default; after the indoor cleanup). Rewrites the product PLY and the score NPZ in place; a failure keeps them."""
+    if getattr(args, "class_set", None) != "indoor" or not Path(classified_output).is_file():
+        return
+    started_at = time.perf_counter()
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    try:
+        from samcloud.colmap.window_filter import find_dense_workspace, load_settings, run_stage
+
+        settings = load_settings(_overlay_config_file("class_profiles.yml", report_dir))
+        if not settings["enabled"]:
+            return
+        units = summary.settings.get("units_per_metre")
+        units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
+        outdir = Path(outdir)
+        dense_dir = find_dense_workspace([outdir / "dense", outdir.parent / "processing_cache" / "dense"])
+        report = run_stage(classified_output, Path(classified_scores), dense_dir, settings, units_per_metre=units,
+                           classes_json=getattr(args, "classes_json", None), report_dir=report_dir)
+    except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
+        print(f"WARNING: Window filter was skipped: {error}")
+        summary.settings["window_filter"] = {"enabled": True, "error": str(error)}
+        return
+    if report is None:
+        return
+    summary.record_stage("Window filter", time.perf_counter() - started_at)
+    summary.settings["window_filter"] = {
+        key: report.get(key) for key in ("mode", "removed_points", "would_remove_points", "openings", "views_used",
+                                         "guarded_points", "points_without_observer", "skipped", "seconds")
+        if key in report
+    }
+    removed = report.get("removed_points", 0) or report.get("would_remove_points", 0)
+    extra = f" ({report['skipped']})" if report.get("skipped") else ""
+    print(f"Window filter ({report.get('mode')}): {removed:,} points seen through windows removed{extra}.")
+
+
+def _class_refine_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
+                        report_dir: Path | None, georeferenced: bool = True) -> None:
+    """Optional class refinement rules (config/class_refine.yml; samcloud/engine/class_refine): relabel-only rules
+    for vegetation, ground, roofs, facades, spikes and islands (outdoor) or floor objects, orientation and islands
+    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor needs a georeferenced
+    (z-up) cloud."""
+    class_set = getattr(args, "class_set", None)
+    if class_set not in ("outdoor", "indoor") or not Path(classified_output).is_file():
+        return
+    if class_set == "outdoor" and not georeferenced:
+        print("Class refinement skipped: the outdoor reconstruction is not georeferenced (no reliable vertical).")
+        summary.settings["class_refine"] = {"skipped": "not georeferenced"}
+        return
+    started_at = time.perf_counter()
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    try:
+        from samcloud.engine.class_refine import run_stage
+
+        units = summary.settings.get("units_per_metre") if class_set == "indoor" else 1.0
+        units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
+        report = run_stage(classified_output, Path(classified_scores), class_set,
+                           _overlay_config_file("class_refine.yml", report_dir), report_dir, units_per_metre=units,
+                           classes_json=getattr(args, "classes_json", None), engine=_classification_engine(args))
+    except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
+        print(f"WARNING: Class refinement was skipped: {error}")
+        summary.settings["class_refine"] = {"enabled": True, "error": str(error)}
+        return
+    if report is None:
+        return
+    summary.record_stage("Class refinement", time.perf_counter() - started_at)
+    summary.settings["class_refine"] = {
+        "mode": report.get("mode"), "changed_points": report.get("changed_points"),
+        "would_change_points": report.get("would_change_points"), "seconds": report.get("seconds"),
+        "rules": [{key: entry.get(key) for key in ("rule", "enabled", "changed_points", "skipped", "error", "seconds")
+                   if key in entry} for entry in report.get("rules", [])],
+    }
+    changed = report.get("changed_points", 0) or report.get("would_change_points", 0)
+    print(f"Class refinement ({report.get('mode')}): {changed:,} points relabelled.")
 
 
 def _cache_after_sam(args, dense_dir: Path, classified_raw: Path, classified_scores: Path) -> None:
@@ -2488,6 +2802,8 @@ def _refine_from_cache(
         classified_scores.unlink()
     if (cache / INSTANCES_SOURCE).is_file():
         shutil.copy2(cache / INSTANCES_SOURCE, classified_scores.with_name(INSTANCES_SOURCE))
+    else:  # a snapshot left by an earlier run belongs to another point set
+        classified_scores.with_name(INSTANCES_SOURCE).unlink(missing_ok=True)
     views = int(manifest.get("files", {}).get("images", 0)) or 1
     if progress:
         plan = []
@@ -2646,7 +2962,7 @@ def _stage_reclassify_cache(cache_dense: Path) -> Path:
     staging_root = staging_base / f"reclassify_staging_{uuid.uuid4().hex}"
     staging_root.mkdir()
     staging = staging_root / "dense"
-    mutable_trees = {"sam_labels", "sam_mirror", "depth_prior"}
+    mutable_trees = {"sam_labels", "sam_mirror", "depth_prior", "depth_normals"}
     # Step 6 writes reports beside the read-only dense inputs. Do not stage
     # report files as hard links: replacing or truncating one must never alter
     # the cache inode.
@@ -2702,7 +3018,7 @@ def _classify_and_finish(
         "--engine", _classification_engine(args),
         "--background-threshold", str(args.background_threshold), "--query-threshold", str(args.query_threshold),
         "--summary-file", str(report_dir / "classification_summary.json"), "--out", str(classified_raw),
-        *_labels_arguments(args, dense_dir), *_instance_arguments(args)]
+        *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args)]
     if args.threshold_sweep:
         classify_command.extend(["--threshold-sweep", args.threshold_sweep])
     if _writes_scores(args):
@@ -2742,7 +3058,7 @@ def _finish_classification(
             progress.begin("geometry_refinement")
         run([sys.executable, str(refine_script), "--input", str(classified_raw), "--output", str(classified_output),
             "--classes-json", str(args.classes_json), "--class-set", args.class_set, "--engine", _classification_engine(args),
-            "--config", str(PROJECT_ROOT / "config" / "geometry.yml"), "--summary-file", str(report_dir / "geometry_summary.json"),
+            *_geometry_config_args(report_dir), "--summary-file", str(report_dir / "geometry_summary.json"),
             *(["--scores", str(classified_scores)] if with_scores else [])], summary=summary, stage="Geometric refinement")
     elif geometry_enabled:
         if progress and progress.estimator is not None:
@@ -2750,6 +3066,10 @@ def _finish_classification(
         shutil.copy2(classified_raw, classified_output)
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
+    _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
+    _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
+    _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -2767,7 +3087,9 @@ def _finish_classification(
     summary.write("Completed")
 
 
-def main():
+def _argument_parser() -> argparse.ArgumentParser:
+    from samcloud.colmap.depth_prior import DEPTH_USAGES, PROJECT_MODELS
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--capture-type", choices=("drone_gps", "camera", "panorama_360"), default="drone_gps")
     ap.add_argument("--images", help="folder with normal drone or camera photos")
@@ -2817,14 +3139,23 @@ def main():
                     help="semantic class set used for SAM3 classification")
     ap.add_argument("--keep-processing-cache", choices=("0", "1"), default="0",
                     help="keep SAM result and dense workspace so step 6 can be re-run quickly")
+    ap.add_argument("--keep-label-rasters", choices=("0", "1"), default="1",
+                    help="1 = classify.py writes per-view SAM label rasters for every class set (kept in the "
+                         "processing cache); 0 = only when an indoor fill step needs them")
+    ap.add_argument("--depth-check-normals", choices=("0", "1"), default="0",
+                    help="1 = SAM label refinement also requires matching depth-map normals (same surface)")
+    ap.add_argument("--depth-check-normal-tol", type=float, default=25.0,
+                    help="normal angle tolerance in degrees for --depth-check-normals")
     ap.add_argument("--refine-from-cache", action="store_true",
                     help="only re-run step 6 (improve & filter) from the project's processing cache")
     ap.add_argument("--depth-fill", choices=("0", "1"), default="1",
-                    help="indoor step 6: 1 = use Depth-Anything-V2 to fill textureless gaps (only where it agrees with COLMAP)")
+                    help="step 6 (indoor; outdoor with outdoor_depth): 1 = use the selected depth model to fill textureless gaps (only where it agrees with COLMAP)")
     ap.add_argument("--surface-fusion", choices=("0", "1"), default="1",
-                    help="indoor step 6: 1 = merge all depth maps into one surface layer (TSDF)")
-    ap.add_argument("--depth-model", choices=("large", "small", "base", "off"), default="large",
-                    help="Depth-Anything-V2 model for the indoor step 6 (default large; off disables it)")
+                    help="step 6 (indoor; outdoor with outdoor_depth): 1 = merge all depth maps into one surface layer (TSDF)")
+    ap.add_argument("--depth-model", choices=PROJECT_MODELS, default=None,
+                    help="indoor depth prior override (large is non-commercial only, off disables the prior)")
+    ap.add_argument("--depth-usage", choices=DEPTH_USAGES, default=None,
+                    help="depth model usage for this project (default from config/colmap.yml)")
     ap.add_argument("--geometry-refinement", choices=("0", "1"), default="1",
                     help="1 = apply post-classification height and flatness checks to georeferenced outdoor clouds (default on; skipped for non-georeferenced projects)")
     ap.add_argument("--colmap-bin", default=None)
@@ -2884,10 +3215,29 @@ def main():
         help="path for the dashboard progress JSON file",
     )
     ap.add_argument(
+        "--config-overlay", default=None,
+        help="experiment overlay YAML (top-level keys colmap/geometry/class_profiles, deep-merged into those "
+             "config files; same as the SAMCLOUD_CONFIG_OVERLAY environment variable)",
+    )
+    ap.add_argument(
         "--auto-dxf", choices=("0", "1"), default="0",
         help="after a successful run, create the DXF/IFC export as a separate final stage",
     )
+    ap.add_argument("--ai-review", choices=("0", "1"), default=None,
+                    help="automatic AI review of the DXF/IFC stage off (0) / on (1) for this run (default: AI settings)")
+    ap.add_argument("--ai-provider", default=None, help="AI provider of the review for this run only (e.g. ollama, claude_code)")
+    ap.add_argument("--ai-model", default=None, help="AI model of the review for this run only (empty = recommended)")
+    return ap
+
+
+def main():
+    ap = _argument_parser()
     args = ap.parse_args()
+    if args.config_overlay:
+        overlay_path = Path(args.config_overlay).resolve()
+        if not overlay_path.is_file():
+            ap.error(f"--config-overlay file not found: {overlay_path}")
+        os.environ[CONFIG_OVERLAY_ENV] = str(overlay_path)  # subprocesses (classification, geometry) inherit it
     if args.video and args.capture_type != "camera":
         ap.error("--video is only supported with --capture-type camera")
     _request_auto_dxf(args)
@@ -2960,6 +3310,9 @@ def main():
         else outdir / "classified.ply"
     )
     report_dir = outdir.parent / "reports"
+    overlay_report = write_config_overlay_report(report_dir)
+    if overlay_report is not None:
+        print(f"Config overlay applied: {os.environ.get(CONFIG_OVERLAY_ENV)} (recorded in {overlay_report})")
     summary = RunSummary(outdir, {
         "image_count": None,
         "capture_type": args.capture_type,
@@ -3492,7 +3845,7 @@ def main():
          "--query-threshold", str(args.query_threshold),
          "--summary-file", str(report_dir / "classification_summary.json"),
          "--out", str(classified_raw),
-         *_labels_arguments(args, dense_dir), *_instance_arguments(args)]
+         *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args)]
     if args.threshold_sweep:
         classify_command.extend(["--threshold-sweep", args.threshold_sweep])
     if _writes_scores(args):
@@ -3525,7 +3878,7 @@ def main():
                 "--classes-json", str(args.classes_json),
                 "--class-set", args.class_set,
                 "--engine", _classification_engine(args),
-                "--config", str(PROJECT_ROOT / "config" / "geometry.yml"),
+                *_geometry_config_args(report_dir),
                 "--summary-file", str(geometry_summary),
                 *(["--scores", str(classified_scores)]
                   if _writes_scores(args) else []),
@@ -3541,6 +3894,10 @@ def main():
 
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
+    _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
+    _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
+    _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -3590,6 +3947,8 @@ def _request_auto_dxf(args) -> None:
         "capture_type": getattr(args, "capture_type", ""),
         "class_set": getattr(args, "class_set", ""),
         "rerun_environment": bool(getattr(args, "refine_from_cache", False) or getattr(args, "reclassify", False)),
+        "ai_review": {"SAMCLOUD_AI_REVIEW": getattr(args, "ai_review", None), "SAMCLOUD_AI_PROVIDER": getattr(args, "ai_provider", None),
+                      "SAMCLOUD_AI_MODEL": getattr(args, "ai_model", None)},
     }
 
 
@@ -3680,6 +4039,9 @@ def run_auto_dxf_stage() -> None:
         return
     if not request or not request["enabled"]:
         return
+    for name, value in (request.get("ai_review") or {}).items():  # per-run AI choice, inherited by the DXF job processes
+        if value is not None:
+            os.environ[name] = str(value)
     if request.get("capture_type") == "drone_gps" or request.get("class_set") == "outdoor":
         started = time.perf_counter()
         result = None

@@ -26,17 +26,22 @@ LOGGER = logging.getLogger(__name__)
 TIN_LAYER = "S-TOPO-TIN"
 MISSING_VALUE = "n/a"
 OUTDOOR_BLOCK_ATTRIBUTES: dict[str, tuple[str, ...]] = {
-    "TREE": ("HEIGHT", "CROWN_DIA", "TRUNK_DIA", "KRONE", "STAMM", "HOEHE"),
+    # Every tree dimension of the model (metres) plus the value sources travel as (invisible) attributes.
+    "TREE": ("HEIGHT", "CROWN_DIA", "TRUNK_DIA", "KRONE", "STAMM", "HOEHE", "TRUNK_H", "CROWN_H", "CROWN_BASE",
+             "CROWN_W_X", "CROWN_W_Y", "SHAPE", "TRUNK_SRC", "CROWN_SRC", "CATEGORY"),
     "TREE_STEM": (),
-    "SHRUB": ("HEIGHT",),
+    "SHRUB": ("HEIGHT", "WIDTH", "LENGTH", "AREA", "CATEGORY", "LABEL"),
     "MANHOLE": ("Z_DECKEL", "TYP"),
 }
 # Attributes written as visible text next to the symbol (all others stay invisible data).
 VISIBLE_BLOCK_ATTRIBUTES: dict[str, tuple[str, ...]] = {
     "TREE": ("KRONE", "STAMM", "HOEHE"),
+    "SHRUB": ("LABEL",),
     "MANHOLE": ("Z_DECKEL",),
 }
 DEFAULT_BLOCK_TEXT_HEIGHT_M = 0.2
+OPENING_LABEL_TEXT_HEIGHT_M = 0.12
+OPENING_LABEL_GAP_M = 0.06
 NOT_MEASURED = "nicht gemessen"
 _MANHOLE_BLOCK_RADIUS = 0.3
 # Block contents on layer 0 with BYBLOCK colour take the colour of the layer of their INSERT.
@@ -111,7 +116,8 @@ def build_dxf_document(
     _ensure_furniture_block(document)
     # outdoor symbols (TREE, TREE_STEM, SHRUB, MANHOLE) are already defined by _ensure_used_outdoor_items; the ortho
     # symbol table does not know TREE_STEM, so they are not passed on (existing blocks are skipped there anyway)
-    symbol_blocks = [name for name in result.blocks if not (name in OUTDOOR_BLOCK_ATTRIBUTES and name in document.blocks)]
+    # DOOR inserts get the DOOR variant of their leaf thickness (``ensure_door_block`` in _add_entity), not the plain block
+    symbol_blocks = [name for name in result.blocks if name != "DOOR" and not (name in OUTDOOR_BLOCK_ATTRIBUTES and name in document.blocks)]
     if symbol_blocks:
         from samcloud.ortho.vector.symbols import add_symbol_blocks
         add_symbol_blocks(document, symbol_blocks)
@@ -122,7 +128,10 @@ def build_dxf_document(
         for layer, entities in result.layers.items():
             for entity in entities:
                 if _draw_stage(entity) == stage:
+                    first = len(modelspace)
                     _add_entity(modelspace, entity, layer, result, coordinates, scale_div, yaw)
+                    if entity.get("_element_id"):
+                        _tag_element(document, modelspace, first, entity)
     lower_left = _note_point(result, coordinates)
     note_text = f"{result.project_name} | {result.level_name} | {result.profile_name or 'unknown profile'} | scale {result.scale_factor:.6g} | {datetime.now().date().isoformat()}"
     if result.variant != "pointcloud":
@@ -261,9 +270,17 @@ def _add_attdefs(block: Any, kind: str) -> None:
 
 
 def _layout_symbol_attribs(reference: Any, entity: dict[str, Any], rotation: float, scale_div: float) -> None:
-    """Give the visible attributes of an INSERT a fixed text height and stack them right of the symbol."""
+    """Give the visible attributes of an INSERT a fixed text height and stack them right of the symbol.
+
+    A tag that the block shows by default but the entity leaves out of ``visible_tags`` (e.g. ``STAMM`` of a tree
+    whose trunk was not measured) stays in the INSERT as invisible data.
+    """
     height = entity.get("text_height")
     visible = set(entity.get("visible_tags", ()))
+    if "visible_tags" in entity:
+        for attrib in reference.attribs:
+            if attrib.dxf.tag not in visible and not attrib.is_invisible:
+                attrib.is_invisible = True
     if not height or not visible:
         return
     h = float(height) / scale_div
@@ -278,6 +295,25 @@ def _layout_symbol_attribs(reference: Any, entity: dict[str, Any], rotation: flo
         attrib.dxf.height = h
         attrib.dxf.rotation = rotation
         attrib.dxf.insert = (base.x + dx * cos - dy * sin, base.y + dx * sin + dy * cos, base.z)
+
+
+def _layout_opening_label(reference: Any, rotation: float, xscale: float, yscale: float, scale_div: float, units_per_metre: float) -> None:
+    """Place an opening label beside its symbol at a fixed, readable height."""
+    label = next((attrib for attrib in reference.attribs if attrib.dxf.tag == "LABEL"), None)
+    if label is None:
+        return
+    height = OPENING_LABEL_TEXT_HEIGHT_M * units_per_metre / scale_div
+    gap = OPENING_LABEL_GAP_M * units_per_metre / scale_div
+    cos, sin = math.cos(math.radians(rotation)), math.sin(math.radians(rotation))
+    base = reference.dxf.insert
+    normal_side = -1.0 if yscale >= 0.0 else 1.0
+    along = 0.5 * xscale
+    label.is_invisible = False
+    label.dxf.layer = reference.dxf.layer
+    label.dxf.height = height
+    label.dxf.rotation = rotation
+    label.dxf.insert = (base.x + along * cos - normal_side * (height + gap) * sin,
+                        base.y + along * sin + normal_side * (height + gap) * cos, base.z)
 
 
 def _attribute_text(value: object) -> str:
@@ -317,8 +353,8 @@ def outdoor_symbol_insert(
     The block scale is the measured radius (``crown_radius``: crown radius of TREE/SHRUB, trunk radius of
     TREE_STEM, cover radius of MANHOLE); without a radius the scale is 1.
     A TREE without an explicit CROWN_DIA gets ``2 * crown_radius`` (a measured value).
-    TREE also gets the visible labels ``KRONE=<d> m``, ``STAMM=<d> m`` / ``STAMM=nicht gemessen`` and
-    ``HOEHE=<h> m`` (the crown shape is only in the IFC); MANHOLE shows ``Z_DECKEL``.
+    TREE also gets the labels ``KRONE=<d> m``, ``STAMM=<d> m`` / ``STAMM=nicht gemessen`` and ``HOEHE=<h> m``
+    (the crown shape is only in the IFC); ``STAMM`` is shown only for a measured trunk. MANHOLE shows ``Z_DECKEL``.
     Visible labels are ``text_height`` (default ``dxf.block_text_height_m``) metres high.
     """
     name = str(kind).upper()
@@ -328,6 +364,7 @@ def outdoor_symbol_insert(
     radius = float(crown_radius) if crown_radius is not None and math.isfinite(float(crown_radius)) and float(crown_radius) > 0 else None
     if name == "TREE" and radius is not None and given.get("CROWN_DIA") is None:
         given["CROWN_DIA"] = 2.0 * radius
+    trunk_ok = False
     if name == "TREE":
         trunk = given.get("TRUNK_DIA")
         trunk_ok = trunk is not None and not isinstance(trunk, str) and math.isfinite(float(trunk))
@@ -353,7 +390,10 @@ def outdoor_symbol_insert(
         "attributes": texts,
     }
     if name in VISIBLE_BLOCK_ATTRIBUTES:
-        insert["visible_tags"] = list(VISIBLE_BLOCK_ATTRIBUTES[name])
+        shown = list(VISIBLE_BLOCK_ATTRIBUTES[name])
+        if name == "TREE" and not trunk_ok:
+            shown.remove("STAMM")   # the trunk is labelled only when it was measured (the attribute stays as data)
+        insert["visible_tags"] = shown
         insert["text_height"] = float(text_height) if text_height else _default_text_height()
         insert["label_offset"] = float(symbol_radius)
     return insert
@@ -506,6 +546,8 @@ def _add_entity(
         modelspace.add_polyline3d(points, close=bool(entity.get("closed", False)), dxfattribs=attributes)
     elif entity_type == "lwpolyline":
         # Elevated 2D polyline: x/y from the points, constant elevation from `elevation` (or the first point z).
+        if entity.get("thickness"):  # An extruded outline (custom element: elevation = bottom, thickness = height)
+            attributes = {**attributes, "thickness": float(entity["thickness"])}
         raw = [list(point) for point in entity["points"]]
         elevation = entity.get("elevation")
         points3 = [
@@ -547,13 +589,23 @@ def _add_entity(
         rotation = float(entity.get("rotation", 0.0)) + yaw
         xscale = float(entity.get("xscale", 1.0)) / scale_div
         yscale = float(entity.get("yscale", 1.0)) / scale_div
+        source_name = str(entity["name"]).upper()
+        name = source_name
+        if source_name == "DOOR":
+            from samcloud.ortho.vector.symbols import ensure_door_block
+
+            name = ensure_door_block(modelspace.doc, float(entity.get("xscale", 1.0)), float(result.fingerprint_inputs.get("units_per_metre", 1.0) or 1.0))
         reference = modelspace.add_blockref(
-            str(entity["name"]),
+            name,
             _point(entity["point"], result, coordinates),
             dxfattribs={**attributes, "rotation": rotation, "xscale": xscale, "yscale": yscale},
         )
         reference.add_auto_attribs(entity.get("attributes", {}))
-        _layout_symbol_attribs(reference, entity, rotation, scale_div)
+        if source_name in {"DOOR", "WINDOW"}:
+            _layout_opening_label(reference, rotation, xscale, yscale, scale_div,
+                                  float(result.fingerprint_inputs.get("units_per_metre", 1.0) or 1.0))
+        else:
+            _layout_symbol_attribs(reference, entity, rotation, scale_div)
     elif entity_type == "arc":
         radius = float(entity["radius"]) / scale_div
         start_angle = float(entity["start_angle"]) + yaw
@@ -572,6 +624,39 @@ def _add_entity(
             dxfattribs=attributes,
         )
         text_entity.set_placement(point, align=align_enum)
+
+
+ELEMENT_APP_ID = "SAMCLOUD"
+
+
+def _tag_element(document: ezdxf.document.Drawing, modelspace: ezdxf.layouts.Modelspace, first: int, entity: dict) -> None:
+    """XDATA ``SAMCLOUD`` on the DXF entities drawn for one model element (``samcloud.dxf.plan_sync``): element id (plan / IFC tag),
+    IFC class, IFC GlobalId and the plan walls merged into a wall body (space separated)."""
+    if ELEMENT_APP_ID not in document.appids:
+        document.appids.new(ELEMENT_APP_ID)
+    members = entity.get("_element_members") or []
+    values = [(1000, str(entity.get("_element_id") or "")), (1000, str(entity.get("_ifc_class") or "")),
+              (1000, str(entity.get("_ifc_guid") or "")), (1000, " ".join(str(m) for m in members))]
+    attributes = entity.get("_attributes") or {}
+    if attributes and ATTRIBUTE_APP_ID not in document.appids:
+        document.appids.new(ATTRIBUTE_APP_ID)
+    pairs = [(1000, f"{key}={_attribute_text(value)}"[:255]) for key, value in attributes.items()]
+    for index in range(first, len(modelspace)):
+        modelspace[index].set_xdata(ELEMENT_APP_ID, values)
+        if pairs:
+            modelspace[index].set_xdata(ATTRIBUTE_APP_ID, pairs)
+
+
+ATTRIBUTE_APP_ID = "SAMCLOUD_ATTR"   # The element attributes (``KEY=value``, metres) on every DXF entity of an element
+
+
+def read_element_attributes(entity: Any) -> dict[str, str]:
+    """The ``SAMCLOUD_ATTR`` XDATA of a DXF entity as ``{key: value}`` (empty without)."""
+    try:
+        pairs = [str(tag.value) for tag in entity.get_xdata(ATTRIBUTE_APP_ID)]
+    except Exception:  # noqa: BLE001 - no XDATA of this application
+        return {}
+    return dict(pair.split("=", 1) for pair in pairs if "=" in pair)
 
 
 def _point(value: object, result: DxfPlanResult, coordinates: str) -> tuple[float, float, float]:

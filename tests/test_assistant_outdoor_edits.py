@@ -262,7 +262,17 @@ def test_tiers_expose_the_right_ops(domain: OutdoorDomain) -> None:
     elements = {spec.name for spec in ops_for_tier("elements")}
     full = {spec.name for spec in ops_for_tier("full")}
     assert elements < full and full - elements == {"delete_pavement", "set_pavement_kind", "delete_building", "set_building",
-                                                    "adjust_terrain", BULK_OP}
+                                                    "adjust_terrain", BULK_OP,
+                                                    # type changes of the automatic review
+                                                    "convert_fence_to_site_wall", "convert_site_wall_to_fence",
+                                                    # round 2 of the review: merge pieces, railing reference, shrub
+                                                    "merge_curbs", "merge_fences", "set_fence_base", "convert_tree_to_shrub",
+                                                    # round 4 (object dossiers): full tier only, like every review op
+                                                    "fill_pavement_under", "close_fence_gap", "add_window", "set_roof_part",
+                                                    # custom elements of primitives (full tier)
+                                                    "add_custom_element",
+                                                    # closed roofs, parapets and corners instead of proxy bodies
+                                                    "close_roof", "set_parapet", "set_corner", "rebuild_building"}
     assert {name for name, spec in OPS.items() if spec.expensive} == {"adjust_terrain", BULK_OP}
     assert not ({tool.name for tool in domain.tools("elements")} & (full - elements))
     assert full <= {tool.name for tool in domain.tools("full")}

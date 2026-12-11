@@ -129,7 +129,7 @@ def test_rename_room_and_dxf_document_builds(tmp_path) -> None:
     from samcloud.dxf.writer import build_dxf_document
 
     _base, _proposal, result, patched = _patched(
-        EditOp("rename_room", "R002", {"name": "Gast"}),
+        EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}),
         EditOp("add_furniture", None, {"box": EMPTY_BOX, "kind": "table", "manual": True}),
         EditOp("move_wall", "W005", {"offset_m": -0.2}),
     )

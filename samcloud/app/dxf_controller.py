@@ -27,7 +27,7 @@ from samcloud.dxf.overlay import composite, render_dxf_rgba
 from samcloud.dxf.pipeline import is_stale as pipeline_is_stale, load_cached_result
 from samcloud.dxf.result import DxfPlanResult, vector_payload
 from samcloud.dxf.scale import numeric_scale, two_point_scale
-from samcloud.dxf.state import DxfProjectState, load_state, ortho_config_for, plan_settings_for, save_state
+from samcloud.dxf.state import DxfProjectState, load_state, mark_levels_edited, ortho_config_for, plan_settings_for, save_state
 from samcloud.dxf.writer import sanitize_dxf_name
 
 if TYPE_CHECKING:
@@ -466,6 +466,7 @@ class DxfPageController:
             if lvl["id"] == level_id:
                 new_val = not lvl.get("checked", True) if checked is None else bool(checked)
                 lvl["checked"] = new_val
+                mark_levels_edited(self.state)
                 save_state(self.project_dir, self.state)
                 return new_val
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
@@ -479,6 +480,7 @@ class DxfPageController:
         for lvl in self.state.levels:
             if lvl["id"] == level_id:
                 lvl["name"] = str(new_name).strip()
+                mark_levels_edited(self.state)
                 save_state(self.project_dir, self.state)
                 return
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
@@ -491,6 +493,7 @@ class DxfPageController:
                     lvl["floor_z"] = float(floor_z)
                 if ceiling_z is not None:
                     lvl["ceiling_z"] = float(ceiling_z)
+                mark_levels_edited(self.state)
                 save_state(self.project_dir, self.state)
                 return
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
@@ -511,6 +514,7 @@ class DxfPageController:
             "checked": True,
         }
         self.state.levels.append(new_level)
+        mark_levels_edited(self.state)
         save_state(self.project_dir, self.state)
         return dict(new_level)
 
@@ -547,6 +551,7 @@ class DxfPageController:
         self.state.levels = [lvl for lvl in self.state.levels if lvl["id"] != level_id]
         if len(self.state.levels) == orig_len:
             raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
+        mark_levels_edited(self.state)
         save_state(self.project_dir, self.state)
 
     def set_view_option(self, key: str, value: Any) -> None:
@@ -819,6 +824,12 @@ class DxfPageController:
             return None
         if variant == "ortho":
             result = self.with_assistant_edits(result, level_id)
+            try:  # the plan view shows what the DXF export writes: elements drawn from plan_model.json (DXF = IFC)
+                from samcloud.dxf.plan_sync import plan_synced_result
+
+                result, _report = plan_synced_result(result, self.plan_cache_dir(level_id, "ortho"), LOGGER)
+            except Exception:  # noqa: BLE001 - the cached drawing stays a valid view
+                pass
         size = int(grid_size) if grid_size is not None else int(load_dxf_config().geometry.vector_grid_size)
         return vector_payload(result, grid_size=size, language=language)
 

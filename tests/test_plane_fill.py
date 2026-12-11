@@ -463,7 +463,9 @@ def test_pipeline_fills_only_indoor_and_only_with_depth_anything(class_set: str,
         # surface fusion off: the classic Depth-Anything point fill runs (indoor only)
         args = Namespace(class_set=class_set, capture_type=capture_type, depth_model="large", surface_fusion="0")
         assert (_depth_fill_settings(args) is not None) is expected
-        assert bool(_labels_arguments(args, Path("dense"))) is expected
+        fills_only = Namespace(**vars(args), keep_label_rasters="0")  # rasters only where a fill needs them
+        assert bool(_labels_arguments(fills_only, Path("dense"))) is expected
+        assert bool(_labels_arguments(args, Path("dense")))  # default: every class set keeps its rasters
         assert _plane_fill_settings(args) is None  # grid fill is switched off in colmap.yml
         off = Namespace(class_set=class_set, capture_type=capture_type, depth_model="off", surface_fusion="0")
         assert _depth_fill_settings(off) is None
@@ -479,6 +481,41 @@ def test_pipeline_fills_only_indoor_and_only_with_depth_anything(class_set: str,
         assert (_depth_fill_settings(default) is None) is (replaced or not expected)
         # indoors the fusion's GPU visibility check replaces the CPU point cleaning; outdoors cleaning stays
         assert (_cleaning_settings(default) is None) is (replaced or expected)
+
+
+def test_outdoor_classification_keeps_label_rasters_unless_switched_off() -> None:
+    from argparse import Namespace
+
+    from samcloud.engine.pipeline import _depth_check_arguments, _labels_arguments
+
+    dense = Path("products") / "dense"
+    for capture_type in ("drone_gps", "camera"):
+        args = Namespace(class_set="outdoor", capture_type=capture_type, depth_model="large", keep_label_rasters="1")
+        assert _labels_arguments(args, dense) == ["--labels-dir", str(dense / "sam_labels")]
+        args.keep_label_rasters = "0"
+        assert _labels_arguments(args, dense) == []
+    assert _depth_check_arguments(Namespace()) == []  # off by default: classify.py command unchanged
+    assert _depth_check_arguments(Namespace(depth_check_normals="0", depth_check_normal_tol=30.0)) == []
+    assert _depth_check_arguments(Namespace(depth_check_normals="1", depth_check_normal_tol=30)) == [
+        "--depth-check-normals", "1", "--depth-check-normal-tol", "30.0"]
+
+
+def test_pipeline_cli_defaults_keep_rasters_and_leave_the_normal_check_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    import argparse
+
+    from samcloud.engine import pipeline
+
+    seen = {}
+
+    def stop(self, *_args, **_kwargs):
+        seen.update(vars(argparse.ArgumentParser.parse_known_args(self, ["--outdir", "x"])[0]))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", stop)
+    with pytest.raises(SystemExit):
+        pipeline.main()
+    assert seen["keep_label_rasters"] == "1"
+    assert seen["depth_check_normals"] == "0" and seen["depth_check_normal_tol"] == 25.0
 
 
 # --- rule A: SAM + plane + free space ----------------------------------------

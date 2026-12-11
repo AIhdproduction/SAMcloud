@@ -7,8 +7,9 @@ clouds from drone, standard-camera, and 360 degree Insta360 imagery with
 COLMAP. It then assigns semantic LAS classes with SAM3 and checks every class
 geometrically. Indoor scans get a metric scale from printed AprilTags, objects
 get instance IDs, and classified clouds can be turned into clean 2D CAD plans
-(DXF) and, for indoor scans, an IFC4 building model. The project was developed for the Digital Twin Programming module at
-HSLU.
+(DXF) and an IFC4 building model (indoor scans and outdoor drone surveys). An
+optional AI review checks the model against the point cloud and the photos. The
+project was developed for the Digital Twin Programming module at HSLU.
 
 ## Examples
 
@@ -32,15 +33,16 @@ Each page shows the full workflow for that capture type, from input to classifie
 5. [Targets, scale, and control points](#targets-scale-and-control-points)
 6. [LAS export and coordinate systems](#las-export-and-coordinate-systems)
 7. [DXF export](#dxf-export) (incl. [IFC export](#ifc-export))
-8. [User interface](#user-interface) (incl. [sharing by QR code](#sharing-by-qr-code))
-9. [Capture types, processing modes, and coordinates](#capture-types-processing-modes-and-coordinates)
-10. [Architecture](#architecture)
-11. [Configuration](#configuration)
-12. [Project files](#project-files)
-13. [Installation and start on Windows](#installation-and-start-on-windows)
-14. [Tests](#tests) (incl. [synthetic indoor bench](#synthetic-indoor-bench))
-15. [Scope and independent work](#scope-and-independent-work)
-16. [Author and license](#author-and-license)
+8. [AI assistant and AI review](#ai-assistant-and-ai-review)
+9. [User interface](#user-interface) (incl. [sharing by QR code](#sharing-by-qr-code))
+10. [Capture types, processing modes, and coordinates](#capture-types-processing-modes-and-coordinates)
+11. [Architecture](#architecture)
+12. [Configuration](#configuration)
+13. [Project files](#project-files)
+14. [Installation and start on Windows](#installation-and-start-on-windows)
+15. [Tests](#tests) (incl. [synthetic indoor bench](#synthetic-indoor-bench))
+16. [Scope and independent work](#scope-and-independent-work)
+17. [Author and license](#author-and-license)
 
 Further documentation in [`docs/`](docs/):
 
@@ -53,6 +55,13 @@ Further documentation in [`docs/`](docs/):
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
+- [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
+- [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6
+- [Roof forms](docs/roof_forms.md): roof mesh, dormers and roof form of drone buildings
+- [Green roofs](docs/green_roof.md): planted roofs count as roof
+- [Facade orthophotos](docs/facade_ortho.md): facade images, windows from the facade, road markings
+- [Outdoor attributes](docs/outdoor_attributes.md): trees, pavement, fences and other attributes in IFC and DXF
+- [Outdoor stairs](docs/outdoor_stairs.md): flights of steps measured from the point cloud
 
 ## Overview
 
@@ -83,8 +92,14 @@ Main features:
   checks. They use the SAM3 confidence, for example to turn flat roofs that
   SAM3 labels as ground into building.
 - **Indoor clean-up:** floating points, mirror phantoms and gaps are handled in
-  workflow step 6 (Depth-Anything-V2 prior, TSDF surface fusion, superpoint
-  vote); curtains are suppressed to Unknown.
+  workflow step 6 (indoor depth prior, TSDF surface fusion, superpoint
+  vote); curtains are suppressed to Unknown. An indoor cleanup chain, a
+  window filter (points seen through windows) and 3D line mapping follow, see
+  [After the geometric refinement](#after-the-geometric-refinement).
+- **Class refinement:** relabel-only rules at the end of step 6 correct
+  vegetation, ground, roofs, facades and stairs (outdoor) and floor objects and
+  surface orientation (indoor) without adding or moving points
+  ([docs/class_refine.md](docs/class_refine.md)).
 - **AprilTags and control points:** printable 150 mm AprilTags give indoor
   models their metric scale, and with surveyed centres a full georeference.
   Outdoors, printable cross targets are detected automatically and reviewed on
@@ -115,6 +130,23 @@ Main features:
   heights are added where the scan gives evidence. An IFC viewer on the DXF
   page shows the result, see [IFC export](#ifc-export) and
   [docs/ifc_export.md](docs/ifc_export.md).
+- **Outdoor model (drone, 360 degree outdoor):** after step 6 the outdoor chain
+  (`samcloud/drone/run_environment.py`) builds terrain, trees, pavement, curbs,
+  buildings, fences, site walls and manholes and writes a site DXF and an IFC.
+  Buildings get a footprint from the measured facades, roof faces and roof
+  forms ([docs/roof_forms.md](docs/roof_forms.md)), windows and doors (also
+  from facade orthophotos, [docs/facade_ortho.md](docs/facade_ortho.md)), and,
+  where the points give evidence, parapets, roof beams, canopies with supports,
+  chimneys and skylights (roof windows). Green roofs count as roof
+  ([docs/green_roof.md](docs/green_roof.md)). Outdoor stairs become `IfcStair`
+  and layer `S-STAIR` ([docs/outdoor_stairs.md](docs/outdoor_stairs.md)), road
+  markings are read from the ground orthophoto (layer `S-MARK`), and survey-plan
+  labels go to their own `*-TEXT` layers. DXF and IFC are written from the same
+  elements ([docs/outdoor_attributes.md](docs/outdoor_attributes.md)).
+- **AI assistant and automatic AI review:** a chat beside the DXF page and a
+  review that runs during DXF/IFC generation check and correct the model against
+  the point cloud and the source photos, see
+  [AI assistant and AI review](#ai-assistant-and-ai-review).
 - **Storage check:** the create-project form shows the image count, the
   estimated storage and the free space before anything is processed.
 - **Sharing by QR code:** a point cloud, or a whole project with plan, cloud
@@ -141,8 +173,8 @@ dashboard and written to `reports/`.
 | – | *Optional pause for control points* | SAMcloud UI | control point observations; GCP georeferencing is applied on resume |
 | 6 | Dense stereo, fusion | COLMAP | `products/dense/fused.ply` and visibility file `fused.ply.vis` |
 | 7 | Classification | Ultralytics SAM3 or FlurSeg (outdoor) | `classified_raw.ply`, `classified_scores.npz` |
-| 8 | Improve & filter (workflow step 6, see below) | Depth-Anything-V2, depth maps, SAM labels | cleaned `classified_raw.ply` |
-| 9 | Geometric refinement (part of step 6) | `samcloud/engine/geometry` | `classified.ply`, `reports/geometry_summary.json` |
+| 8 | Improve & filter (workflow step 6, see below) | Selected indoor depth model, depth maps, SAM labels | cleaned `classified_raw.ply` |
+| 9 | Geometric refinement, then indoor cleanup, window filter, class refinement and 3D lines (part of step 6) | `samcloud/engine/geometry`, `indoor_cleanup`, `class_refine`, `samcloud/lines3d` | `classified.ply`, `reports/geometry_summary.json`, `reports/class_refine_report.json`, `lines3d/` |
 | 10 | LAS export (manual, workflow step 7) | laspy, PyProj | LAS 1.4 with CRS WKT, class mapping, and CRS-appropriate scale |
 | 11 | DXF export (optional, manual) | ezdxf, orthophoto jobs | per-storey or site DXF files, see [DXF export](#dxf-export) |
 
@@ -156,12 +188,12 @@ never distort the drone estimate.
 
 ### Improve & filter (step 6)
 
-COLMAP's depth maps (and indoors the Depth-Anything-V2 depth) are kept until
+COLMAP's depth maps (and indoors the selected model's depth estimates) are kept until
 this step has finished. The stages run in this order
 (`_refine_after_classification` in `samcloud/engine/pipeline.py`); the
 indoor-only ones are skipped for the outdoor class set:
 
-1. **Depth-Anything-V2 prior (indoor only).** A metric indoor depth is predicted
+1. **Depth prior (indoor only).** A metric indoor depth is predicted
    for every dense view and aligned to COLMAP's own depth map per view
    (`colmap ≈ scale·DA + shift`, robust fit). Views without enough COLMAP depth
    (white walls) use the median fit of all good views, unless that contradicts
@@ -198,10 +230,39 @@ indoor-only ones are skipped for the outdoor class set:
    while fine classes stay protected (`samcloud/colmap/superpoint_vote.py`).
 7. **Geometric refinement** as described below (outdoor, georeferenced).
 
+An outdoor variant of the depth stages (`outdoor_depth` in `config/colmap.yml`,
+same usage and licence switch as indoors) exists and is off by default.
+
+### After the geometric refinement
+
+Four more stages run at the end of step 6 (`_finish_classification` in
+`samcloud/engine/pipeline.py`). A failure in one of them is recorded in the run
+summary and never fails the run.
+
+1. **Indoor cleanup chain** (`samcloud/engine/indoor_cleanup`, indoor only, on by
+   default, `config/class_profiles.yml`): instance sanity and repair, structure
+   and service gates, ceiling-attached installations, kitchen and sanitary
+   fixes, floor veto, and window and door pane rules.
+2. **Window filter** (`samcloud/colmap/window_filter.py`, on by default,
+   `config/class_profiles.yml`): removes points seen through windows (outside
+   scenery behind the glass) while keeping the glazing.
+3. **Class refinement** (`samcloud/engine/class_refine`, on by default,
+   `config/class_refine.yml`): relabel-only rules, see
+   [docs/class_refine.md](docs/class_refine.md). Outdoors it needs a
+   georeferenced cloud.
+4. **3D line mapping** (`samcloud/lines3d`, on by default, `config/lines3d.yml`):
+   own implementation that turns photo line segments and the COLMAP poses into
+   3D line segments (`<project>/lines3d/lines3d.npz`). The CAD snap
+   (`samcloud/cad_snap`, on by default, `config/cad_snap.yml`) moves wall edges
+   and opening jambs of the DXF and IFC onto measured lines. Two further
+   optional indoor steps are off by default: the room plane shell
+   (`config/plane_shell.yml`) and the photo fit of the plan
+   (`config/photo_refine.yml`).
+
 Settings live in `config/colmap.yml` (`point_cleaning`, `depth_fill`,
 `surface_fusion`, `superpoint_vote`, `plane_fill`, with a separate profile per
-capture type under `capture_profiles`) and on the project settings page (depth
-model Large / Small / Off, surface fusion on/off). `config/colmap.yml` also
+capture type under `capture_profiles`) and on the project settings page (depth usage, commercial model, depth prior on/off,
+and surface fusion on/off). `config/colmap.yml` also
 sets `window_step: 2` for the 360 profile, which makes PatchMatch about 2x
 faster.
 
@@ -219,6 +280,26 @@ scene `indoor` or `both`, outdoor those of scene `outdoor` or `both`.
 |---|---|
 | `outdoor` (23) | ground, road, sidewalk, curb, low vegetation, tree, building, vehicle, construction machinery, utility pole, traffic sign, fence, outdoor wall, power line, construction material, water, window, stairs, column, beam, steel structure, manhole, tree trunk |
 | `indoor` (19) | construction material, wall, ceiling, floor, door, window, stairs, railing, column, beam, steel structure, pipe, cable, electrical, HVAC, ceiling equipment, furniture, appliances, sanitary fixtures |
+
+The SAM3 class sets above are the input. The CAD and BIM models add object types
+that come from geometry, evidence and the class refinement and are not SAM3
+classes of their own (each only where the data supports it):
+
+- **Indoor:** kitchen and cabinet types (base cabinet, worktop, bar counter,
+  tall cabinet, wall cabinet, built-in front), glazed partitions (a thin head
+  rail with frame posts and glass becomes an interior wall of
+  `glazed_partition_thickness_m`, `config/ortho_plan.yaml`), and furniture
+  that is never read as a wall (`indoor_furniture_faces`).
+- **Outdoor buildings:** roof beams (`IfcBeam`, layer `S-BLDG-BEAM`), canopies
+  and their supports (`S-BLDG-CANP`, `S-BLDG-COLS`), chimneys and flue pipes
+  (`IfcChimney`, `S-BLDG-CHIM`), skylights (`IfcWindow` roof windows,
+  `S-BLDG-SKYL`), parapets (`IfcWall` type PARAPET, `S-BLDG-PARP`), one
+  `IfcSlab` ROOF per roof face, and green roofs.
+- **Outdoor site:** outdoor stairs (LAS code 105, `IfcStair`, `S-STAIR`) and road
+  markings from the ground orthophoto (types line, dash, zebra, parking,
+  transverse, triangle, arrow and other; DXF `S-MARK`, IFC annotation with the
+  attribute `Typ`). Hedges count as low vegetation and mown lawn as ground
+  (class refinement).
 
 Every prompt is sent to SAM3 on its own and a class keeps the best of its
 prompts. Synonyms must never be joined into one long comma-separated prompt:
@@ -239,7 +320,7 @@ venv\Scripts\python -m samcloud.tools.import_nomivox_classes <nomivox-folder>\pr
 ### Own classes per project (SAM3)
 
 When creating a project with SAM3 (outdoor, and always for indoor), the panel
-**Klassen anpassen (SAM3)** lets you change the prompts of every standard class
+**Customise classes (SAM3)** lets you change the prompts of every standard class
 and add own classes (English name, German label, prompts, colour). The project
 then gets its own `config/classes.json`, which the pipeline, the LAS export and
 the dense viewer use instead of the global file. Standard classes keep their ids
@@ -291,7 +372,7 @@ SAMcloud loads the model from the folder set in `config/flurseg.yml` under `mode
 
 If any required model file is missing from that directory, the run reports `FlurSeg model file missing: <path>`. The weights are based on DINOv3; see `LICENSE` and `NOTICE.md` in the Hugging Face repo for the license.
 
-Grütistrasse test (291 drone photos, same dense cloud with 65 M points, SAM3 as
+A drone test project (291 photos, same dense cloud with 65 M points, SAM3 as
 reference):
 
 | | SAM3 | FlurSeg |
@@ -305,7 +386,7 @@ Ground, low vegetation, vehicle, paved surface and building agree closely
 cannot separate sidewalk from road or detect fences, poles, signs, walls and
 other fine classes. The model is not part of the repository; see *Download and install the model* above.
 
-The dashboard button **Klassifizierung neu rechnen** (pipeline `--reclassify`)
+The dashboard button **Recompute classification** (pipeline `--reclassify`)
 re-runs only classification, step 6 and geometry on the kept dense cloud, so
 SAM3 and FlurSeg can be compared on exactly the same points.
 If the dense inputs are only left in the processing cache, they are hard-linked
@@ -577,7 +658,7 @@ their outlines follow the inner wall faces and never stop at furniture; rooms
 never overlap, a measured wall ledge ends a room, and a small "bed" outline
 names no bedroom; an
 open-plan space with no wall or door between its parts is one room (for
-example "Wohnen / Küche"). Furniture outlines are regularised to rectangles
+example "Wohnen / Küche", living / kitchen). Furniture outlines are regularised to rectangles
 or rectilinear shapes along the wall axes, cut back at walls and overlaps,
 and labelled inside their room; texts are written after the fills, so no
 hatch covers them. Details:
@@ -609,7 +690,7 @@ cloud without such evidence is scaled from the storey height (2.5 m nominal).
 `plan_model.json` records the reason in `source.scale_source`; the scale line
 on the DXF page shows only a factor set on that page.
 
-Instance labels from `instances.json` (for example *Sofa*, *Tisch*) are written
+Instance labels from `instances.json` (for example *Sofa* and *Tisch*, German labels of sofa and table) are written
 as text and block attributes in both variants when the classified cloud has
 instance IDs.
 
@@ -715,7 +796,7 @@ walls, rooms, doors and windows are identical in the files.
   windows); a window head comes from the points when they clearly disagree with
   the photo.
 - **Screens** (TV and monitors) are built from SAM3 masks and points; built-in
-  units get readable names (*Hochschrank*, *Oberschrank*, *Einbauschrank*).
+  units get readable names (German labels *Hochschrank*, *Oberschrank*, *Einbauschrank*: tall, upper and built-in cabinet).
 - **Furniture** is reconstructed from its points: parts such as table top and
   legs, seat and back, a compact mesh, or the footprint body when the evidence
   is weak (`config/furniture_recon.yaml`). Wall-hung and resting objects keep
@@ -731,6 +812,49 @@ walls, rooms, doors and windows are identical in the files.
 
 Details, outputs and the command line are in [docs/ifc_export.md](docs/ifc_export.md).
 
+## AI assistant and AI review
+
+An optional language model can check and improve the DXF and IFC model. It is on
+by default (`enabled` and `auto_review` in `config/ai_assistant.yaml`) and uses a
+local Ollama server unless you choose another provider; if the AI is off,
+unreachable or fails, DXF and IFC are written exactly as without it. Details:
+[docs/ai_review.md](docs/ai_review.md).
+
+- **Chat** beside the DXF page: ask for a change ("make this door 80 cm wide").
+- **Automatic AI review** while DXF and IFC are generated: the AI goes through
+  every element once (indoor: walls, doors, windows, furniture, ceiling objects,
+  rooms; outdoor: buildings, fences, site walls, curbs, trees, manholes,
+  pavement), compares it with the point cloud and crops of the source photos,
+  and fixes what is wrong. Indoor and outdoor use separate contexts.
+- **Providers** (Settings, AI assistant): Ollama (default model
+  `smtek/Qwen3.8-27B:Q3_K_XL`, sees images), Claude subscription (through the
+  optional `claude-agent-sdk` package in `requirements.txt`), Claude API key,
+  OpenAI, OpenRouter, and **Other**: the base URL of any running OpenAI- or
+  Anthropic-compatible endpoint, for example a local server. Every provider
+  gets the same review profile (`review_provider_profiles.default`).
+- **Photos are on by default** (`review_photos`): images go to every model that
+  can see images and never to a text-only model (`text_only: auto`).
+- **Privacy blur is always on:** persons, faces and screens are pixelated in
+  every image sent to a model or stored with the review; a photo without a mask
+  is withheld. The setting cannot be switched off.
+- **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
+  final turn of `review_final_turn_s` (1800 s); changes made before the limit
+  stay.
+- **Safety:** every change needs a reason, passes the SAMcloud QA gate, is
+  stored in the edit history (undo in the DXF page) and is re-applied after a
+  recompute. A quality score must not fall during the review.
+- **Learning:** lessons of earlier reviews go into the prompt, and the AI may
+  write small sandboxed analysis scripts that are adopted after they helped on
+  several projects (`knowledge_enabled`, `scripts_enabled`); the script
+  tournament is off by default.
+- **Furniture shape probe (optional):** a TRELLIS helper in a WSL2 distro can
+  suggest the shape of a piece of furniture from photos as extra evidence;
+  without it the probe answers "unavailable". `setup.bat` offers to install it.
+
+Settings and defaults: **Settings, AI assistant** and `config/ai_assistant.yaml`;
+your own choices and keys are stored outside the repository in the user
+configuration folder (`%APPDATA%\SAMcloud` on Windows).
+
 ## User interface
 
 The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
@@ -744,7 +868,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, and **Share (QR)** for the point cloud |
 | DXF (indoor: DXF/IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
-| Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches |
+| Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
 **Storage check.** The create-project form shows the images found (for 360
 degree sources: panoramas and cube faces), the storage needed during and after
@@ -897,9 +1021,20 @@ samcloud/
 ├── bim/                         IFC4 export from plan_model.json, 3D opening refinement (openings3d/),
 │                                furniture_recon/, room_objects/, viewer assets, IDS/QA
 │                                (python -m samcloud.bim.jobs), synthbench/
-├── drone/                       outdoor environment chain (site DXF and IFC)
+├── drone/                       outdoor environment chain (site DXF and IFC, python -m samcloud.drone.run_environment)
+├── terrain/                     ground filter, DTM/DSM rasters, TIN, footprints, holes, green roofs
+├── buildings/                   outdoor building reconstruction: footprint, roof faces and forms, eaves and
+│                                parapets, beams, canopies, chimneys, skylights, facade orthophotos and windows
+├── environment/                 trees and vegetation, pavement edges, road markings
+├── outdoor_model/               outdoor BIM/CAD elements: stairs, attributes, labels, element ids
+├── assistant/                   AI assistant and automatic AI review: providers, review tools, QA gate,
+│                                knowledge base, sandboxed scripts, photo evidence and privacy blur
+├── lines3d/                     own 3D line mapping from photos and COLMAP poses
+├── cad_snap/                    snaps DXF/IFC edges onto the measured 3D lines
+├── report/                      processing protocol data layer (PDF report)
+├── bench/                       benchmark harness for code and config states
 ├── share/                       sharing by QR code (point cloud, whole project)
-├── tools/                       command-line helpers (class import, gravity alignment)
+├── tools/                       command-line helpers (class import, gravity alignment, class audit)
 └── engine/                      processing implementation (run as subprocesses)
     ├── pipeline.py              orchestrates all stages
     ├── sam_labeler.py           SAM3 tiling, raw heads, SegEarth-OV3 fusion
@@ -907,6 +1042,9 @@ samcloud/
     ├── classify.py              projection into cameras, weighted 3D voting, confidence export
     ├── instances.py             SAM instance association, refinement, instance_id product
     ├── fine_terms.py            per-point fine SAM terms
+    ├── class_refine/            relabel-only class refinement rules (end of step 6)
+    ├── indoor_cleanup/          indoor classification cleanup chain (end of step 6)
+    ├── profiles/                per-class plausibility profiles (class_profiles.yml)
     ├── geometry/                geometric refinement
     │   ├── terrain.py           robust terrain model and height above ground
     │   ├── support.py           height above local horizontal support (roofs)
@@ -928,7 +1066,7 @@ More details are in [the architecture documentation](docs/architecture.md).
 |---|---|
 | `config/defaults.yml` | UI language default (`application.language: de`), project defaults: coordinate systems, workflow, control points, AprilTags, classification, instances, acquisition, sparse display cleaning |
 | `config/export_crs.yml` | LAS export CRS presets, output height systems, and required PROJ grids |
-| `config/colmap.yml` | camera, matching, GPS/RTK, control point, dense, and step 6 settings (per capture type) |
+| `config/colmap.yml` | camera, matching, GPS/RTK, control point, dense, depth prior (`depth_prior`), and step 6 settings (per capture type) |
 | `config/sam.yml` | SAM3 model, thresholds, tiles, voting, and instance settings |
 | `config/flurseg.yml` | FlurSeg model folder, sliding window, and class mapping |
 | `config/geometry.yml` | terrain model, SAM3 confidence use, and per-class geometric rules |
@@ -938,6 +1076,10 @@ More details are in [the architecture documentation](docs/architecture.md).
 | `config/cyclone_codes.yaml`, `config/model_profiles/` | Cyclone 3DR classification codes and per-model profiles |
 | `config/ortho.yaml`, `config/ortho_segment.yaml`, `config/ortho_plan.yaml` | orthophoto, orthophoto segmentation, and clean plan settings |
 | `config/furniture_recon.yaml`, `config/room_objects.yaml` | 3D furniture reconstruction; wall-hung objects, screens, and ceiling objects |
+| `config/class_refine.yml`, `config/class_profiles.yml` | class refinement rules; indoor cleanup chain and window filter (both on; the per-class profile sections are off) |
+| `config/lines3d.yml`, `config/cad_snap.yml`, `config/plane_shell.yml`, `config/photo_refine.yml` | 3D line mapping, CAD snap (both on), room plane shell and photo fit of the plan (both off) |
+| `config/drone_outdoor.yaml`, `config/outdoor_style.yaml` | outdoor model: terrain, buildings, facade orthophotos, pavement, markings, stairs, DXF and IFC; outdoor DXF colours |
+| `config/ai_assistant.yaml` | AI assistant and AI review: provider, model, photos, privacy blur, time budget, learning (no secrets) |
 | `config/share.yaml` | sharing by QR code: provider, link lifetime, point limit (no secrets) |
 | `config/bim_export.yaml`, `config/bim_scene.yaml`, `config/bim_openings.yaml`, `config/bim_furniture.yaml`, `config/bim/` | IFC export defaults, scene building, 3D opening refinement, furniture mapping, IDS file and tolerances (see [docs/ifc_export.md](docs/ifc_export.md)) |
 
@@ -955,6 +1097,7 @@ projects/<project-name>/
 ├── control_points/              CSV points, image observations, detections, apriltags.csv,
 │                                apriltag_detections.json
 ├── colmap/                      COLMAP working files
+├── lines3d/                     3D line segments (lines3d.npz) used by the CAD snap
 ├── products/
 │   ├── sparse/                  sparse model (0), georeferenced model (0_geo), AprilTag-scaled (0_tagscale)
 │   ├── dense/                   fused.ply, visibility file, undistorted images
@@ -970,8 +1113,9 @@ projects/<project-name>/
 │   ├── dxf/                     DXF page state and caches, export/, snapshots/
 │   ├── share/                   QR codes of shared links
 │   └── bim/<level>/             IFC, qa.json, viewer model (DXF page); building/ for several levels
-└── reports/                     pipeline log, run summary, classification, geometry and
-                                 control point summaries, apriltag_report.json
+└── reports/                     pipeline log, run summary, classification, geometry, class refinement and
+                                 control point summaries, apriltag_report.json,
+                                 ai_review_<level>.json (AI review report)
 ```
 
 Which of these folders exist depends on the project and the storage options
@@ -1004,7 +1148,11 @@ state. If images are moved, their path can be updated in the project settings.
 
 The complete pin set is in [`requirements.txt`](requirements.txt). Further
 pinned modules: Pandas (control point CSV), PyProj (CRS validation and
-transformation), PyYAML, laspy, plyfile, ExifRead, tqdm, and Matplotlib.
+transformation), PyYAML, laspy, plyfile, ExifRead, tqdm, Matplotlib, the IFC
+stack (IfcOpenShell, ifctester), geometry and raster libraries (trimesh, Open3D,
+NetworkX, rasterio), QR code and PDF output (segno, reportlab), the
+Cloudflare R2 upload (boto3) and the optional `claude-agent-sdk` for the Claude
+subscription provider.
 Pillow is installed as a dependency and used for the printable PDFs. Do not
 replace the CUDA COLMAP build with the `nocuda` archive, because dense
 reconstruction requires CUDA.
@@ -1019,7 +1167,7 @@ reconstruction requires CUDA.
    print `COLMAP 4.2.0 ... with CUDA` for `colmap\COLMAP.bat --help`.
 4. Request SAM3 model access at <https://huggingface.co/facebook/sam3>.
 5. Store the downloaded checkpoint as `models/sam3.pt`.
-6. **Depth-Anything-V2 (indoor step 6), added by hand like SAM3:**
+6. **Indoor depth prior (step 6).** For Depth-Anything-V2, add the code and weights locally.
    - Code: `git clone https://github.com/DepthAnything/Depth-Anything-V2 third_party/Depth-Anything-V2`
      (Apache-2.0; only `metric_depth/depth_anything_v2` is used, no extra packages).
    - Weights (metric indoor / Hypersim) into `models/depth_anything_v2/`:
@@ -1027,10 +1175,11 @@ reconstruction requires CUDA.
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Large>
      and/or `depth_anything_v2_metric_hypersim_vits.pth` (Small, ~100 MB) from
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Small>.
-   - **Licence:** the Large and Base weights are CC-BY-NC-4.0 (non-commercial
-     use only); Small is Apache-2.0. Choose the model per project on the
-     settings page (Large / Small / Off). Without code or weights the step is
-     skipped with a warning and the rest of the pipeline runs normally.
+   - Non-commercial use selects V2 Large (CC-BY-NC-4.0). Commercial use selects
+     MoGe-2 ViT-L Normal (MIT) by default or V2 Small (Apache-2.0). Choose the
+     usage in Settings, where you can also switch off the prior. For MoGe-2,
+     provide the optional `moge` package and `models/moge2/vitl-normal/model.pt`.
+     Step 6 continues without a prior if code or weights are missing.
 7. **Potree viewer (optional, recommended).** Without it the viewers fall back to
    a downsampled canvas preview. Copy a Potree 1.8.x distribution (`build/` and
    `libs/`, from <https://github.com/potree/potree>) into `assets/potree/` so that
@@ -1038,11 +1187,25 @@ reconstruction requires CUDA.
    (<https://github.com/potree/PotreeConverter/releases>) into
    `tools/PotreeConverter/` so that `PotreeConverter.exe` exists. Both folders are
    excluded from Git; keep their `LICENSE` files next to them.
-8. Run `setup.bat` once from the repository root. It creates the Python 3.13
+8. **AI assistant (optional).** The default provider is a local
+   [Ollama](https://ollama.com/download) server with a vision model, for example
+   `ollama pull smtek/Qwen3.8-27B:Q3_K_XL`. Alternatively choose the Claude
+   subscription (needs a Claude login or token), an API key, or the
+   provider **Other** with the URL of a local OpenAI- or Anthropic-compatible
+   server, in Settings, AI assistant. Without any provider DXF and IFC are
+   written without AI changes, see [AI assistant and AI review](#ai-assistant-and-ai-review).
+9. Run `setup.bat` once from the repository root. It creates the Python 3.13
    `venv`, checks COLMAP, and installs the pinned CUDA/Python dependencies,
    with retry-friendly pip timeouts for the large CUDA packages. It also fetches
    the swisstopo LN02 geoid grid with `pyproj sync` (needed for LV95 exports).
-9. Run `start.bat`. Keep its console window open and open
+   At the end it asks two optional questions. The first offers the **TRELLIS
+   helper** for the AI review's furniture shape probe (needs WSL2, an NVIDIA GPU,
+   about 40 GB on the data drive and a Hugging Face account for the gated
+   DINOv3 image encoder; it runs `tools/trellis/setup_trellis.py`). The second
+   (answered No after 15 s) shows how to connect a **local AI server**: install
+   it separately, start it on a free local port and enter its URL for the
+   provider **Other**; the script installs nothing for it.
+10. Run `start.bat`. Keep its console window open and open
    `http://127.0.0.1:8080` if the browser does not open automatically.
 
 To verify the installation before starting the UI:
@@ -1064,7 +1227,7 @@ committed.
 
 ## Tests
 
-`tests/` holds 4,019 tests (4,012 passed, 7 skipped on 2026-11-23) covering, among other things:
+`tests/` holds 6,906 tests (collected with pytest on 2026-12-11) covering, among other things:
 
 - project persistence, storage compaction, and 360 degree acquisition
 - control points, automatic target detection, GCP adjustment, and the review API
@@ -1081,6 +1244,9 @@ committed.
   symbol catalogue, kitchen, niches, and outdoor contours
 - the indoor IFC and 3D DXF: openings and flush check, wall sides, furniture,
   room objects, kitchen fronts, structure, and metric scale
+- the outdoor model: terrain, buildings, roofs, facade orthophotos, pavement, stairs and the outdoor IFC/DXF
+- class refinement, 3D line mapping and the CAD snap
+- the AI assistant and review: providers, tool budget, QA gate, privacy blur and knowledge base
 - the storage check and sharing by QR code
 - the UI translations: identical German/English key sets and placeholders,
   language resolution and fallbacks, and the settings language card
@@ -1147,8 +1313,8 @@ third-party information.
 - **Network use:** anyone who lets other people use a modified version over a
   network must offer them its source code (AGPL section 13).
 - **Third-party components:** COLMAP, Ultralytics, the SAM 3 model weights,
-  the FlurSeg/DINOv3 weights, Depth-Anything-V2 (code Apache-2.0; Large/Base
-  weights CC-BY-NC-4.0, Small weights Apache-2.0), Potree and PotreeConverter,
+  the FlurSeg/DINOv3 weights, Depth-Anything-V2 (Apache-2.0 code and Small
+  weights, CC-BY-NC-4.0 Large weights), MoGe-2 (MIT), Potree and PotreeConverter,
   the AprilTag `tag36h11` family, PyTorch, geodetic grids, and the other
   dependencies are not part of SAMcloud. [NOTICE.md](NOTICE.md) lists them with
   their licenses. The AGPL licence of SAMcloud does not change their

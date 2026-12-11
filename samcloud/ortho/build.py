@@ -110,7 +110,8 @@ def build_orthophoto(project_dir: Path, *, level: Level | None, crop: tuple[floa
     bounds = (float(local_xyz[mask, 0].min()), float(local_xyz[mask, 1].min()), float(local_xyz[mask, 0].max()), float(local_xyz[mask, 1].max()))
     if crop is not None:
         bounds = _validated_crop(crop)
-    grid = grid_for_bounds(bounds, settings.pixel_size_indoor if level is not None else settings.pixel_size_outdoor, settings.max_side)
+    grid = grid_for_bounds(bounds, settings.pixel_size_indoor if level is not None else settings.pixel_size_outdoor, settings.max_side,
+                           align=0.0 if crop is not None else settings.grid_align_m)
     output_dir = _crop_output_dir(project, crop) if crop is not None else ortho_output_dir(project, level)
     work_dir = output_dir / "work"
     check_cancel(cancel)

@@ -34,12 +34,15 @@ def is_process_alive(pid: int) -> bool:
         return False
     if sys.platform == "win32":
         try:
+            # tasklist answers in the console code page (e.g. cp850 "ausgefhrt"): decode leniently, the PID is ASCII
             result = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             )
-            return str(pid) in result.stdout
+            return str(pid) in (result.stdout or "")
         except Exception:
             return False
     try:
@@ -133,12 +136,21 @@ class DxfJobRunner:
         force: bool = False,
         language: str | None = None,
         assistant: bool = False,
+        ai_review: bool | None = None,
+        ai_provider: str | None = None,
+        ai_model: str | None = None,
+        ai_review_fresh: bool = False,
     ) -> subprocess.Popen[str]:
         """Launch a background DXF job subprocess with sys.executable (only one at a time).
 
         Export actions (``LANGUAGE_ACTIONS``) always pass ``--lang``: ``language`` or the current UI language.
         ``assistant`` (export only) passes ``--assistant``: the AI assistant's export after accept / undo, which exports
         a stale cached plan as it is instead of failing.
+        ``ai_review`` (run_all only) passes ``--ai-review 1|0``: the automatic AI review on / off for this run; None keeps
+        the user's AI settings (the default for the page and the automatic stage). ``ai_provider`` / ``ai_model``
+        (run_all only) fix the review's provider / model for this run (``--ai-provider`` / ``--ai-model``); without them
+        the project's ``settings.workflow.ai_review`` or the global AI settings decide. ``ai_review_fresh`` (run_all only)
+        passes ``--ai-review-fresh 1``: undo the earlier automatic-review edits first and ignore the review stamp.
         """
         if self.is_running():
             raise RuntimeError(f"A DXF job is already running for project '{self.project_dir.name}'")
@@ -171,6 +183,14 @@ class DxfJobRunner:
             command.append("--force")
         if assistant and str(action) == "export":
             command.append("--assistant")
+        if ai_review is not None and str(action) == "run_all":
+            command.extend(["--ai-review", "1" if ai_review else "0"])
+        if ai_provider and str(action) == "run_all":
+            command.extend(["--ai-provider", str(ai_provider)])
+        if ai_model is not None and str(action) == "run_all":
+            command.extend(["--ai-model", str(ai_model)])
+        if ai_review_fresh and str(action) == "run_all":
+            command.extend(["--ai-review-fresh", "1"])
         if str(action) in LANGUAGE_ACTIONS:
             text_language = language or dxf_text_language()
             if text_language is not None:

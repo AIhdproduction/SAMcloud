@@ -74,7 +74,22 @@
     "vehicle": "Vehicle",
     "worksite_equipment": "Worksite equipment",
     "water": "Water",
-    "construction_material": "Construction material"
+    "construction_material": "Construction material",
+    "road": "Road",
+    "path": "Path",
+    "fence": "Fence",
+    "site_wall": "Wall",
+    "curb": "Curb",
+    "base_cabinet": "Base cabinet",
+    "worktop": "Worktop",
+    "bar_counter": "Bar counter",
+    "tall_cabinet": "Tall cabinet",
+    "upper_cabinet": "Wall cabinet",
+    "object": "Object",
+    "builtin_front": "Built-in front",
+    "building_part": "Building part",
+    "site_furniture": "Site furniture",
+    "green_roof": "green roof"
   },
   "patterns": {
     "room_area": "{name}  {area} m²",
@@ -93,6 +108,8 @@
     "tree_crown_attr": "CROWN={value}",
     "tree_trunk_attr": "TRUNK={value}",
     "tree_height_attr": "HEIGHT={value}",
+    "building_number": "Building {number}",
+    "stair_label": "Stairs {count} risers {riser}/{tread} cm",
     "height_label": "{name} h={height}"
   },
   "note": {

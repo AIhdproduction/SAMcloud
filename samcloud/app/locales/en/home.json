@@ -57,6 +57,7 @@
   "status": {
     "not_started": "not started",
     "queued": "queued",
+    "queued_ai_review": "queued incl. AI review",
     "running": "running",
     "completed": "completed",
     "failed": "failed",

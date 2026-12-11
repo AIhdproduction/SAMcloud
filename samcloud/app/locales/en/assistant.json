@@ -1,14 +1,26 @@
 {
   "settings": {
     "title": "AI assistant",
-    "intro": "Optional: an AI model helps you edit the DXF/IFC plans of a project. Off by default.",
+    "intro": "An AI model reviews and improves the DXF/IFC plans of a project and helps you edit them in the chat. On by default, with Ollama (local, free).",
     "enabled": "Activate AI assistant",
     "provider_label": "Provider",
     "provider": {
       "ollama": "Ollama (local)",
+      "claude_code": "Claude (subscription)",
       "anthropic": "Claude (Anthropic)",
       "openai": "OpenAI",
-      "openrouter": "OpenRouter"
+      "openrouter": "OpenRouter",
+      "other": "Other"
+    },
+    "effort": "Effort",
+    "effort_values": {
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "xhigh": "Extra high",
+      "max": "Max",
+      "on": "On",
+      "off": "Off"
     },
     "ollama_url": "Server address",
     "ollama_hint": "With local models no data leaves this computer or your own network.",
@@ -20,7 +32,7 @@
     "key_deleted": "The stored key was deleted.",
     "cost_request": "Cost limit per request (USD)",
     "cost_day": "Cost limit per project and day (USD)",
-    "cost_hint": "0 = no limit. Without a known price, requests are blocked while a limit is set.",
+    "cost_hint": "0 = no limit. A model without a known price is never blocked; its cost is logged as unknown.",
     "model_select": "Model",
     "model_text": "Model (free text, wins when filled)",
     "load_models": "Load models",
@@ -43,7 +55,7 @@
     "num_ctx_auto": "Automatic (model maximum, capped)",
     "num_ctx_value": "{tokens} tokens",
     "num_ctx_hint": "A larger context window allows more chat history and elements per question but needs more graphics memory. Recommended: Automatic.",
-    "text_only": "Text only (no images)",
+    "text_only": "Text only (no images, also not in the AI review; default: off = photos, always blurred)",
     "text_only_forced": "This model cannot read images; text only stays on.",
     "test_button": "Test connection",
     "testing": "Testing connection ...",
@@ -73,6 +85,10 @@
       "cancel": "Cancel"
     },
     "error": {
+      "other_url": "Enter an HTTP or HTTPS base URL without credentials, query or fragment.",
+      "other_key": "A remote endpoint requires an API key.",
+      "other_kind": "Select an OpenAI-compatible or Anthropic-compatible API.",
+      "other_context": "Enter a context window of zero or more tokens.",
       "auth": "The key was rejected ({detail}).",
       "no_key": "No API key stored for this provider.",
       "unreachable": "Server {url} is not reachable ({detail}).",
@@ -117,7 +133,10 @@
     "blocks_opening": "The new wall {id} would block opening {opening}.",
     "split_failed": "The line does not split room {id} into two parts.",
     "not_adjacent": "Rooms {id} and {other} do not touch (delete the wall between them first).",
-    "no_match": "No element of type {kind} matches the filter."
+    "no_match": "No element of type {kind} matches the filter.",
+    "photo_evidence_missing": "No photo measurement {id}: measure it with photo_evidence first.",
+    "photo_not_thin": "The point cloud is dense at the {kind} and shows nothing; photos do not replace dense points ({reason}).",
+    "photo_window_guard": "Moving {id} would lower the window coverage ({before} -> {after})."
   },
   "history": {
     "outdated": "The plan changed since the proposal was made. Please ask again.",
@@ -172,6 +191,9 @@
   "panel": {
     "title": "AI assistant",
     "model_line": "{provider} · {model}",
+    "model_line_effort": "effort: {effort}",
+    "choose_model": "AI model",
+    "model_picker_failed": "The AI model dialog could not be opened.",
     "selection": "Selection",
     "selection_empty": "Nothing selected. Click an element in the 2D plan or the 3D model; Ctrl+click adds more.",
     "clear_selection": "Clear selection",
@@ -380,8 +402,79 @@
     },
     "duplicate": "There is already an element here ({id}).",
     "no_match": "No matching element found.",
+    "use_close_roof": "{id}: roofs, roof parts and parapets are modelled with close_roof / set_parapet, never as a proxy body.",
+    "no_roof_hole": "{id} has no roof hole to close.",
+    "rebuild_worse": "The rebuilt {id} measures worse than the existing building; it was discarded.",
+    "rebuild_no_draft": "{id} has no rebuild draft (start with step \"start\").",
     "no_terrain": "There is no terrain at this position.",
     "no_road_side": "The road side of curb {id} is unknown; a gutter is not possible.",
     "export_running": "DXF and IFC are being updated (fast environment computation) …"
+  },
+  "review": {
+    "reason_required": "The AI review tried a change without a reason ({tool}); it was refused."
+  },
+  "apply_mode": {
+    "auto_note": "Auto: applied only when measurably better (realism, hygiene); renames, type changes and deletions without regression too."
+  },
+  "model_picker": {
+    "title": "KI-Modell / AI model",
+    "intro": "Choose the AI provider and model for this project. Keys and tokens are stored globally, never in the project.",
+    "provider": "Provider",
+    "model": "Model",
+    "model_text": "Model (free text)",
+    "load_models": "Load models",
+    "effort": "Effort",
+    "chat_photos": "Allow photos in the chat",
+    "chat_photos_off": "This model cannot read images.",
+    "apply_mode": "Apply changes",
+    "apply_yes": "Yes",
+    "apply_no": "No",
+    "apply_auto": "Auto",
+    "apply_auto_note": "Auto: applied only when measurably better (realism, hygiene); renames, type changes and deletions without regression too.",
+    "api_key": "API key",
+    "api_key_hint": "Stored globally, never in the project.",
+    "oauth_token": "Claude subscription token (from `claude setup-token`)",
+    "oauth_save": "Save token",
+    "oauth_clear": "Remove token",
+    "save": "Save",
+    "cancel": "Cancel",
+    "saved": "Saved for this project.",
+    "no_models": "No models found.",
+    "model_unknown": "No model known – click “Load models” or enter a model id.",
+    "failed": "Could not load models: {detail}",
+    "provider_not_configured": "The provider {provider} is not configured.",
+    "provider_setup": "Set up"
+  },
+  "auto": {
+    "title": "Auto",
+    "applied_better": "Auto: applied – measurably better ({numbers}).",
+    "applied_cosmetic": "Auto: applied – {wish} wish without regression ({numbers}).",
+    "kept_regression": "Auto: kept as proposal – it would lower {names} ({numbers}).",
+    "kept_not_better": "Auto: kept as proposal – not measurably better ({numbers}).",
+    "kept_unmeasured": "Auto: kept as proposal – the quality could not be measured.",
+    "kept_failed": "Auto: better, but not applied – {reason} ({numbers}).",
+    "metric_line": "{name} {before} → {after}",
+    "no_numbers": "no numbers",
+    "metric": {
+      "realism_photo": "photo realism",
+      "realism": "point-cloud realism",
+      "hygiene": "hygiene"
+    },
+    "wish": {
+      "rename": "rename",
+      "delete": "delete",
+      "type": "type change",
+      "text": "text",
+      "cosmetic": "rename / type / delete"
+    }
+  },
+  "feedback": {
+    "question": "Is it better now?",
+    "better": "Better",
+    "not_better": "Not better",
+    "saved_better": "Thanks – change {id} marked as better; the AI learns from it.",
+    "saved_not_better": "Change {id} undone and marked as not better; the AI learns from it.",
+    "badge_better": "better",
+    "badge_not_better": "not better"
   }
 }

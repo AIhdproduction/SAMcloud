@@ -251,6 +251,7 @@ def wall_heights(
     tolerance = max(0.04, 2.0 * spacing)
     wall_xyz, wall_x = _sorted_index(points.of((WALL, STAIRS_WALL)))
     all_xyz, all_x = _sorted_index(points.xyz[~points.mask((CEILING,))])
+    ceiling_xyz, ceiling_x = _sorted_index(points.of((CEILING,))) if settings.wall_half_needs_ceiling_above else (np.empty((0, 3)), np.empty(0))
     result: list[WallHeight] = []
     for p0, p1, thickness in walls:
         p0, p1 = np.asarray(p0, dtype=float), np.asarray(p1, dtype=float)
@@ -303,12 +304,36 @@ def wall_heights(
             below_lo = max(0.0, top - 1.0)
             above = int(((z >= above_lo) & (z <= above_hi)).sum()) / max(above_hi - above_lo, 0.05)
             below = int(((z >= below_lo) & (z <= top)).sum()) / max(top - below_lo, 0.05)
-            if below > 0 and above / below <= settings.wall_free_above_ratio and top >= settings.wall_min_height_m:
+            open_above = below > 0 and above / below <= settings.wall_free_above_ratio and top >= settings.wall_min_height_m
+            if open_above and settings.wall_half_needs_ceiling_above:
+                open_above = _ceiling_seen_above(ceiling_xyz, ceiling_x, p0, direction, normal, length, float(thickness), settings)
+            if open_above:
                 entry.height_m, entry.source = top, "points"
             else:
                 entry.source = "ceiling_occluded"
         result.append(entry)
     return result
+
+
+def _ceiling_seen_above(
+    ceiling_xyz: np.ndarray, ceiling_x: np.ndarray, p0: np.ndarray, direction: np.ndarray, normal: np.ndarray, length: float, thickness: float,
+    settings: StructureSettings,
+) -> bool:
+    """True when ceiling-class points lie over the inside of the wall band (3 cm in from both faces) on enough stations.
+
+    A wall that reaches the ceiling hides the ceiling above its body; only above a wall that stops below it is the ceiling seen there.
+    """
+    if not len(ceiling_xyz) or length <= 0.0:
+        return False
+    half = max(thickness / 2.0 - 0.03, 0.02)
+    p1 = p0 + direction * length
+    window = _window(ceiling_xyz, ceiling_x, min(p0[0], p1[0]) - half, max(p0[0], p1[0]) + half)
+    relative = window[:, :2] - p0
+    along, offset = relative @ direction, relative @ normal
+    member = (np.abs(offset) <= half) & (along >= 0.0) & (along <= length)
+    stations = max(1, int(math.ceil(length / settings.wall_bin_m)))
+    counts = np.bincount(np.clip((along[member] / settings.wall_bin_m).astype(int), 0, stations - 1), minlength=stations)
+    return float(np.mean(counts >= settings.wall_half_ceiling_points)) >= settings.wall_half_ceiling_share
 
 
 def summarise_levels(levels: list[RoomLevel]) -> list[dict[str, Any]]:

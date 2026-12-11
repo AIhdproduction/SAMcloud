@@ -3,7 +3,9 @@
 Source: Cyclone 3DR class dropdown (screenshots, 2026-10-28).
 Names marked with (r) were truncated in the screenshot and reconstructed. Verify them in Cyclone.
 
-## 1. Custom model classes mapped to Cyclone codes
+## 1. FlurSeg model classes mapped to Cyclone codes
+
+Profile `config/model_profiles/flurseg_v1.yaml`; the registry of all 256 codes is `config/cyclone_codes.yaml`.
 
 | Model ID | Class | Cyclone code | Cyclone name |
 |---|---|---|---|
@@ -16,7 +18,7 @@ Names marked with (r) were truncated in the screenshot and reconstructed. Verify
 | 6 | Vehicle | 91 | Vehicle |
 | 7 | Construction | 151 | Worksite equipment |
 | 8 | Curb | 74 | Curbstone |
-| 9 | Road marking | 82 | Custom 82 (rename to "Road marking") |
+| 9 | Road marking | 82 | Road marking |
 | 10 | Utility cover | 75 | Manhole |
 | 255 | Ignore | not exported | |
 
@@ -75,8 +77,8 @@ Alternatives for a construction-focused set: 180 HCS construction material, 181 
 | 79 | Traffic light |
 | 80 | Street lamp |
 | 81 | Rail/Road sign |
-| 82 | Custom 82 |
-| 83 | Custom 83 |
+| 82 | Road marking (registry name; a free custom slot in the original list) |
+| 83 | Path (registry name; a free custom slot in the original list) |
 | 84 | Pole |
 | 85 | Tunnel |
 | 86 | Bridge |
@@ -179,6 +181,46 @@ Alternatives for a construction-focused set: 180 HCS construction material, 181 
 
 ## 3. SAMcloud export mapping
 
-The former collision in `export_las.py` is fixed. SAM3 profiles now use the effective `classes.json` mapping, including 151 for construction machinery, 72 for outdoor walls and 180 for construction material. Indoor appliances and sanitary fixtures use Custom 120 and Custom 121. Project-defined classes are allocated only from free Cyclone Custom ranges (excluding 82, which is reserved for FlurSeg road markings). Every exported LAS records its model profile and mode.
+The SAM3 profiles take their codes from `las_codes` of the effective `classes.json` (the project's own copy
+when it exists, otherwise `config/classes.json`); the legacy table of `config/model_profiles/legacy_v1.yaml`
+only reads old files. Every exported LAS records its model profile and mode. Points that no image saw keep
+code 0, unknown points get code 1 (Unclassified).
 
-The indoor set (75 to 82) has the same problem.
+Indoor class set:
+
+| Class | Code | Class | Code |
+|---|---|---|---|
+| Unknown / noise | 1 | pipe | 111 |
+| construction material | 180 | cable | 112 |
+| wall | 100 | electrical | 113 |
+| ceiling | 101 | hvac | 114 |
+| floor | 102 | ceiling equipment | 116 |
+| door | 103 | furniture | 117 |
+| window | 104 | appliances | 120 (Custom 120) |
+| stairs | 105 | sanitary fixtures | 121 (Custom 121) |
+| railing | 107 | column | 108 |
+| beam | 109 | steel structure | 110 |
+
+Outdoor class set:
+
+| Class | Code | Class | Code |
+|---|---|---|---|
+| Unknown / noise | 1 | power line | 14 |
+| ground | 2 | construction material | 180 |
+| road | 11 | water | 9 |
+| sidewalk | 73 | window | 104 |
+| curb | 74 | stairs | 105 |
+| low vegetation | 3 | column | 108 |
+| tree | 5 | beam | 109 |
+| building | 6 | steel structure | 110 |
+| vehicle | 91 | manhole | 75 |
+| construction machinery | 151 | tree trunk | 95 |
+| utility pole | 84 | traffic sign | 81 |
+| fence | 77 | outdoor wall | 72 |
+
+Classes that the user adds in the project dialog get a free custom code from 200 upwards (the codes 82 and 83
+are no custom slots any more). The DXF layers are chosen by these codes (`config/dxf_layers.yaml`: for
+example 100 gives `A-WALL`, 103 `A-DOOR`, 104 `A-WIND`, 117 `A-FURN`, 121 `P-SANI` indoors and 2 gives `S-GRND`,
+6 `S-BLDG`, 74 `S-CURB`, 82 `S-MARK` outdoors). Outdoor layers that are not class driven (roof beams `S-BLDG-BEAM`,
+canopies `S-BLDG-CANP`, chimneys `S-BLDG-CHIM`, roof windows `S-BLDG-SKYL`, parapets, stairs `S-STAIR`, label layers
+such as `S-BLDG-TEXT`) are listed under `outdoor_extra_layers` of the same file.

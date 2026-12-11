@@ -89,11 +89,14 @@ def clean_dtm(
     *,
     protect: np.ndarray | None = None,
     config: Mapping | None = None,
+    no_wall: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Remove residual non-ground bumps and apply a light noise filter.
 
     Returns ``(cleaned dtm, report)``.  ``protect`` marks cells that must never change (pavement
-    and curb cells).  The report lists the removed bump count, cell count, area and maximum height.
+    and curb cells).  ``no_wall`` marks cells where a steep linear feature is a building's wall foot, never a
+    retaining wall to protect (:func:`samcloud.terrain.footprints.ground_under_objects`).  The report lists the
+    removed bump count, cell count, area and maximum height.
     """
     cfg = _cfg(config, "terrain", "clean")
     res = float(resolution)
@@ -117,6 +120,8 @@ def clean_dtm(
     # long steep linear features are retaining walls
     gy, gx = np.gradient(filled, res)
     steep = (np.hypot(gx, gy) > float(cfg.get("steep_slope", 1.0))) & valid
+    if no_wall is not None and np.shape(no_wall) == steep.shape:
+        steep &= ~np.asarray(no_wall, dtype=bool)  # wall feet of buildings are no retaining walls
     labels, count = ndimage.label(steep, structure=np.ones((3, 3), dtype=int))
     wall = np.zeros(z.shape, dtype=bool)
     min_len = float(cfg.get("wall_min_length_m", 2.0))
@@ -285,6 +290,22 @@ def _cell_flat(xyz: np.ndarray, bounds, resolution: float, shape: tuple[int, int
     return row * shape[1] + col, inside
 
 
+def lawn_points(classes: np.ndarray, rgb: np.ndarray | None, config: Mapping | None = None) -> np.ndarray:
+    """Points that mark lawn cells: low vegetation, and opt-in (``terrain.lawn_min_excess_green``) green ground
+    points, because class_refine R3 makes a mowed lawn ground. Off by default: on a drone test project the green ground
+    marks doubled the lawn cells (8 719 -> 18 241) and flipped building-1 (green roof 154 -> 68 m2, facade_straight
+    0.938 -> 0.855, parapet_present 1.0 -> 0.973); vegetation_in_tin 0.918 without, 0.902 with them."""
+    from samcloud.drone import contracts as c
+
+    mask = np.asarray(classes) == c.LOW_VEGETATION
+    threshold = _cfg(config, "terrain").get("lawn_min_excess_green")
+    if rgb is not None and threshold is not None:
+        from samcloud.engine.geometry.surface import excess_green
+
+        mask |= (np.asarray(classes) == c.GROUND) & (excess_green(np.asarray(rgb)) >= float(threshold))
+    return mask
+
+
 def lawn_cell_mask(
     lawn_xyz: np.ndarray, bounds, resolution: float, shape: tuple[int, int], *,
     protect: np.ndarray | None = None, min_points: int = 3,
@@ -325,7 +346,7 @@ def lawn_ground_dtm(
 
     Lawn points contain grass and shrub tops (several cm above the soil), so the per-cell median of the ground
     points over-estimates the terrain.  In the lawn cells (see :func:`lawn_cell_mask`) the DTM becomes the
-    ``terrain.lawn_ground_percentile`` (default 20) of the ``support_xyz`` heights per cell (never higher than
+    ``terrain.lawn_ground_percentile`` (default 5) of the ``support_xyz`` heights per cell (never higher than
     before), cells with fewer than ``terrain.lawn_ground_min_points`` points are interpolated (a cell never drops more than ``terrain.lawn_ground_max_lowering_m``, default 0.25 m)
      from the surrounding
     ground (every non-lawn DTM cell, pavement edges included), and a 3x3 median removes single-cell noise.
@@ -334,7 +355,7 @@ def lawn_ground_dtm(
     from samcloud.terrain.rasters import _cell_percentile
 
     tcfg = _cfg(config, "terrain")
-    percentile = float(tcfg.get("lawn_ground_percentile", 20.0))
+    percentile = float(tcfg.get("lawn_ground_percentile", 5.0))
     min_points = int(tcfg.get("lawn_ground_min_points", 4))
     max_lowering = float(tcfg.get("lawn_ground_max_lowering_m", 0.25))
     z = np.asarray(dtm, dtype=np.float64).copy()
@@ -424,4 +445,4 @@ def tin_deviation(tin, ground_xyz: np.ndarray, *, max_points: int = 400_000, tri
     return out
 
 
-__all__ = ["clean_dtm", "lawn_cell_mask", "lawn_ground_dtm", "points_in_mask", "protect_mask", "smooth_pavement_surfaces", "tin_deviation"]
+__all__ = ["clean_dtm", "lawn_cell_mask", "lawn_ground_dtm", "lawn_points", "points_in_mask", "protect_mask", "smooth_pavement_surfaces", "tin_deviation"]

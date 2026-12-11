@@ -95,8 +95,19 @@ def save_depth_priors(project_directory: Path, dense_dir: Path) -> int:
     count = _link_tree(dense_dir / "depth_prior", cache / "dense" / "depth_prior")
     if (dense_dir / "depth_prior.json").is_file():
         shutil.copy2(dense_dir / "depth_prior.json", cache / "dense" / "depth_prior.json")
+    normals_enabled = False
+    report_path = dense_dir / "depth_prior.json"
+    if report_path.is_file():
+        try:
+            normals_enabled = bool(json.loads(report_path.read_text(encoding="utf-8")).get("normals"))
+        except (OSError, ValueError):
+            normals_enabled = False
+    normals = 0
+    if normals_enabled and (dense_dir / "depth_normals").is_dir():
+        normals = _link_tree(dense_dir / "depth_normals", cache / "dense" / "depth_normals")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["depth_prior"] = count > 0
+    manifest["depth_normals"] = normals > 0
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return count
 

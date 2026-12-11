@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from samcloud.core.configuration import load_yaml
+from samcloud.core.configuration import apply_config_overlay, load_yaml
 from samcloud.core.paths import CONFIG_DIRECTORY
 
 
@@ -80,11 +80,17 @@ class OrthoConfig:
     jpeg_quality: int = 92
     affine_max_residual: float = 0.002
     max_model_cloud_distance: float = 0.10
+    # Raster origin on a fixed lattice: the grid's west edge and north edge are rounded outward to a multiple of grid_align_m
+    # (local metres), so the same point lands in the same pixel and DSM cell whatever the cloud extent (stray points far
+    # outside, a point filter, a crop of the outskirts).  Without it the origin is the cloud minimum and every raster
+    # shifts by a fraction of a pixel when the extent changes.  Use a multiple of both pixel sizes and DSM cells (0.06).
+    # 0 = off (old behaviour).
+    grid_align_m: float = 0.0
 
 
 def load_ortho_config(path: Path | None = None) -> OrthoConfig:
-    """Read and validate a YAML orthophoto configuration file."""
-    data = load_yaml(path or CONFIG_DIRECTORY / "ortho.yaml")
+    """Read and validate a YAML orthophoto configuration file (the global file honours ``SAMCLOUD_CONFIG_OVERLAY``)."""
+    data = load_yaml(path) if path is not None else apply_config_overlay("ortho.yaml", load_yaml(CONFIG_DIRECTORY / "ortho.yaml"))
     indoor = dict(data.get("indoor", {}))
     dsm = dict(data.get("dsm", {}))
     zbuffer = dict(data.get("zbuffer", {}))
@@ -152,6 +158,7 @@ def load_ortho_config(path: Path | None = None) -> OrthoConfig:
         jpeg_quality=int(data.get("jpeg_quality", 92)),
         affine_max_residual=float(data.get("affine_max_residual", 0.002)),
         max_model_cloud_distance=float(data.get("max_model_cloud_distance", 0.10)),
+        grid_align_m=float(data.get("grid_align_m", 0.0)),
     )
     if (
         min(result.pixel_size_outdoor, result.pixel_size_indoor) <= 0

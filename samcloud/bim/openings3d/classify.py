@@ -59,9 +59,12 @@ def classify_features(features: FrameFeatures, config: Settings, seeded: bool = 
     # unmeasured cells look "free" without photographs).
     floor_through = seeded or features.floor_fraction >= float(getattr(cfg, "unseeded_min_floor_fraction", 0.0) or 0.0)
     lintel_free = seeded or (features.free_fraction >= float(getattr(cfg, "lintel_unseeded_min_free_fraction", 0.0) or 0.0) and floor_through)
+    # ``seeded_lintel_needs_floor``: a lintel alone also needs the floor running through the wall band when the plan saw a door there
+    # (wall points missing under a lintel-like head behind a washbasin or cabinet are an occluded wall, not a doorway).
+    lintel_floor = (not bool(getattr(cfg, "seeded_lintel_needs_floor", False))) or features.floor_fraction >= float(getattr(cfg, "unseeded_min_floor_fraction", 0.0) or 0.0)
     lintel = (
         head_is_door_head and features.headroom_m is not None
-        and features.headroom_m >= float(cfg.lintel_min_headroom_m) and lintel_free
+        and features.headroom_m >= float(cfg.lintel_min_headroom_m) and lintel_free and lintel_floor
     )
     weak = bool(features.frame_jambs or features.head_frame or features.flat_leaf_sides) or features.door_fraction >= float(cfg.weak_door_fraction)
     # Headroom below the limit, or no point at all between the search height and the ceiling (the gap runs up to the ceiling).
@@ -75,7 +78,10 @@ def classify_features(features: FrameFeatures, config: Settings, seeded: bool = 
     if on_wall and to_ceiling and features.free_fraction >= float(cfg.passage_min_free_fraction) and floor_through:
         shown = "no point up to the ceiling" if features.headroom_m is None else f"headroom {features.headroom_m:.2f} m"
         return "passage", f"free gap to the ceiling ({shown}, free cells {features.free_fraction:.2f}), no frame"
-    if weak and seeded:
+    # Weak evidence keeps a plan door only on an observed wall (``classify.weak_door_needs_wall``): door-class points in a gap
+    # with no wall beside it are an open leaf standing in the room (a leaf lying along the wall it hinges at, or across a hall).
+    weak_needs_wall = bool(getattr(cfg, "weak_door_needs_wall", False))
+    if weak and seeded and (on_wall or not weak_needs_wall):
         return "door", "weak door evidence kept (safe default)"
     if not on_wall:
         return "none", f"no door evidence and not on an observed wall (wall beside the opening {max(features.side_wall_cov.values(), default=0.0):.2f})"
@@ -169,10 +175,13 @@ def drop_leaf_shadows(records: list[RefinedOpening], config: Settings, units_per
     that leaf and no opening.  A candidate with frame evidence is never dropped here.
     """
     reach = float(config.classify.leaf_shadow_distance_m)
+    # A single casing strip is what the edge of an open leaf leaves in the wall plane; with ``classify.leaf_shadow_full_frame`` only a
+    # jamb AND the head strip (a real frame) protect a candidate.  False: any strip protects it (old behaviour).
+    full_frame = bool(getattr(config.classify, "leaf_shadow_full_frame", False))
     dropped: list[dict[str, Any]] = []
     kept: list[RefinedOpening] = []
     for record in records:
-        framed = bool(record.frame_jambs) or record.head_frame
+        framed = (bool(record.frame_jambs) and record.head_frame) if full_frame else (bool(record.frame_jambs) or record.head_frame)
         shadow_of = None
         if record.kind in ("door", "passage") and not framed and not record.leaf_detected:
             centre = np.asarray(record.center, float) / units_per_metre

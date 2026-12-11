@@ -40,6 +40,10 @@ page uses, with the DXF frame: scale, gravity alignment, level) and builds:
 
 Indoors the cut is below the ceiling (`indoor.cut_below_ceiling`); outdoors the
 whole surface is used. Default pixel size is 1 cm indoors and 2 cm outdoors.
+The raster's west and north edge sit on a multiple of `grid_align_m` (0.06 m,
+`config/ortho.yaml`), so the same point falls on the same pixel whatever the
+extent of the cloud and the plan does not shift by a sub-pixel phase; `0`
+starts the raster at the cloud minimum.
 Outputs: `ortho.png` (RGBA), `ortho_8000.jpg`, `ortho_4096.jpg`, `preview.jpg`,
 `dsm.npy`, `dtm.npy`, `classes_pc.npy`, per-point fine labels (`fine_pc.npy`),
 instance IDs (`instance_pc.npy`), `valid.png`, `view_count.png`, world files
@@ -98,7 +102,9 @@ stored as `source.scale_source` in `plan_model.json`.
   per instance;
 - a **kitchen run** along the walls (straight, L or U) with cooktop and sink
   inserts (`kitchen_run.py`), upper cabinets on `A-OBEN` (`upper_cabinets.py`),
-  and recessed **niches** such as an open wardrobe or coat niche (`niche.py`);
+  and recessed **niches** such as an open wardrobe or coat niche (`niche.py`;
+  `indoor_niche.skip_doorways`, off by default, would keep door-class pixels and recesses that open
+  onto a door or passage from becoming niches);
 - other furniture traced from the height map as an outline with height-step
   detail lines (`A-FURN-DETL`) and a text label such as "Sofa h=0.85";
   built-in fronts that are really a unit's face go to `A-EINB`
@@ -106,6 +112,19 @@ stored as `source.scale_source` in `plan_model.json`.
   a wardrobe whose back wall was only seen as a short stub at the unit's end (one room scanned
   from the inside) is followed along its front up to `indoor_builtin_fronts.stub_bridge_m` to
   that stub, so the wall runs behind the whole unit;
+- optional **wardrobe fronts** (`indoor_wardrobe_fronts`, `vector/wardrobe_fronts.py`, off by
+  default): after the double-line walls a vertical front of furniture or loose-item points
+  (classes 17 and 1) from near the floor up to at least `top_min_m` (1.70 m), parallel to a wall
+  face and `min_depth_m`..`max_depth_m` (0.25 to 1.00 m) in front of it, becomes a built-in unit on
+  `A-EINB` from the wall face to that front, with its measured top height. The wall keeps its
+  measured position; strips that are measured free floor or seen open inside, or that a built-in
+  or furniture outline already covers, are left alone;
+- **furniture is never a wall** (`indoor_furniture_faces`, `vector/furniture_faces.py`, on): a
+  fitted wall face that the classification took from a desk, shelf or cabinet and that ends
+  clearly below the ceiling (at most 40 % of its judged stretches reach `max_top_fraction` = 0.83
+  of the storey height) is dropped, and its wall-evidence cells no longer bound rooms. Storey-high
+  faces are never touched; a parapet or half-height partition on the line of, or touching, a
+  storey-high face stays;
 - instance labels name furniture and fixtures (Regal, Tisch, Stuhl, Schrank); a label that cannot be that
   large (a "nightstand" on a 2 x 1.8 m footprint, `indoor_label_size`) is replaced by the next plausible vote (bed).
 
@@ -181,12 +200,42 @@ measured faces. The steps below decide the other walls.
    0.30 m reaches its side). Same idea as the bedroom wardrobe rule (`builtin_fronts.py`),
    which works on the single wall lines before this stage.
 
+10. **Glazed partitions** (`glazed_partitions: true`). A glass wall returns hardly any points at
+   mid height, so no face is measured and the rooms behind it would flood into each other. A
+   thin straight head rail or bulkhead under the ceiling with at least `glazed_partition_min_posts`
+   frame posts (no pane wider than `glazed_partition_max_pane_m`), at most
+   `glazed_partition_max_mid_share` of its line with points at mid height and floor on both sides
+   becomes an interior wall of `glazed_partition_thickness_m` (0.10 m) where no wall body exists
+   (`vector/glazed_partitions.py`). The rooms behind it close and the opening refinement searches
+   its doors like in any other wall.
+11. **Free wall ends and stubs.** A free wall end continues along its line to the wall body it
+   points at when the gap is no doorway (`extend_free_ends`, up to `extend_free_end_max_m`, 1.2 m;
+   no opening in it, little measured free floor, no camera of the walk close to it). A short piece
+   with a free end and no wall points of its own is the edge of clutter or of a ceiling patch and
+   is peeled from the free end inwards (`stub_peel`). A short face between two openings of one
+   wall line whose ends meet their jambs (a pier between two windows) is a wall
+   (`isolated_opening_ends`). All three are on in the shipped config.
+
 Short faces with no other wall nearby (furniture sides) and the reveals of
 openings are not walls. Rooms (`A-AREA`) then follow the inner faces: a room grows
 up to `room_gap_m` towards the faces and fills a wall-enclosed cell it is alone in;
 two ceiling fragments with no wall between them are one room when either is below
 `room_merge_max_area_m2`. Window blocks span the wall thickness and door jamb lines
 run from face to face.
+
+### Snapping to 3D lines and plane shell
+
+Two optional refinements move the shared plan geometry before the DXF result and `plan_model.json`
+are written, so DXF and IFC stay identical; both are never fatal and fall back to the unmoved plan:
+
+- **Edge snap** (`config/cad_snap.yml`, `samcloud/cad_snap/`): indoor walls and opening jambs are
+  snapped to the measured 3D line segments of the project (`<project>/lines3d/lines3d.npz`, written
+  by the 3D line step `samcloud/lines3d/`, `config/lines3d.yml`, a pipeline step after the
+  classification). Edges without a trustworthy line stay as they are; projects without a lines file
+  are not snapped. Only types that got better on held-out photos are enabled.
+- **Plane shell** (`config/plane_shell.yml`, `samcloud/bim/plane_shell.py`, off by default): one
+  floor and one ceiling height per room and the faces and standard thickness of the walls next to
+  it, from classified points and the line junctions. Details in [configuration.md](configuration.md).
 
 ### Door classification in the second pass
 
@@ -243,7 +292,9 @@ After the double-line walls, `samcloud/ortho/vector/plan_polish.py` cleans the p
   becomes floor), wall gaps narrower than any door and missing stretches of an exterior wall (up to
   `exterior_gap_max_m`, bridged along the wall line) are closed for room building, a measured room
   that a door line runs through is cut at the line, and a floor piece closed in by doors is a room
-  of its own. A door always separates two rooms, whatever else is open between them (rooms open to
+  of its own. A passage joins at most one room per side (the one in front of its middle) and
+  keeps the passage floor (`passage_front_only`); needle spikes in room outlines are removed
+  (`clean_spikes`). A door always separates two rooms, whatever else is open between them (rooms open to
   each other along at least `merge_contact_m` without a wall or door line are one room). A passage (no door)
   never separates. Room edges that follow the contour of the measured ground are
   closed straight along the wall axes (`support_step_m`). In the wall stage a stretch of a measured wall run that has no wall
@@ -260,6 +311,20 @@ After the double-line walls, `samcloud/ortho/vector/plan_polish.py` cleans the p
   clutter below `furniture_min_area_m2` is dropped and ragged height-step lines are
   removed. A label that cannot be right for the size (a 4 m² "Kissen", a 1.8 m high
   "Bett") becomes "Möbel".
+- **Furniture tidy** (`plan_furniture_tidy`, `vector/plan_furniture_tidy.py`, on): applied after the 3D
+  reconstruction to the plan model, so DXF and IFC agree. A raised bar top and the worktop of the run
+  below it at the same level become one board on fronts of the usual base height; kitchen units,
+  worktops and sinks that reach into a wall body by less than `max_wall_share` of their area are cut
+  at the wall face; a desk is built under monitors that no furniture carries when the scan instances
+  show a desk or table below them (nothing is invented without such an instance), and it replaces a
+  desk that is already there. A free-standing item with fewer than `unsupported_min_points` (30)
+  reconstructed points is dropped, a fridge, oven or dishwasher farther than `appliance_kitchen_reach_m`
+  from every kitchen unit becomes a generic cabinet (no points: dropped), a piece that reaches into a
+  wall body moves out by at most `furniture_wall_max_shift_m` (0.20 m), and a standing table or desk
+  with only a top gets prior legs to the floor (`table_prior_legs`). A kitchen run also ends where its
+  measured front ends (`indoor_kitchen_run_ends`, on: up to 0.60 m per end, never into a wall or another
+  item). Two experimental kitchen rules, `indoor_kitchen_front_depth` and `indoor_kitchen_open_bar`,
+  are off by default.
 - **Dining tables and chairs** (`footprints.py`, before the furniture loop): table pieces,
   chairs and unlabelled furniture touching them form a dining group with one table top: the
   largest table piece shaped like a top (short side ≥ 0.5 m, ≥ 0.35 m², filling 45 % of its
@@ -348,6 +413,17 @@ original coordinates, as chosen on the page) and audits it with ezdxf before it
 is moved into `products/dxf/export/`. The file is named
 `<project>_<level>_clean.dxf` (`<project>_site_clean.dxf` outdoors). Export is
 refused when the cached plan is stale; run **Generate clean plan** again.
+
+Indoors the 2D drawing is redrawn from the same building scene the IFC is built
+from (`plan_sync.enabled: true` in `config/dxf_export.yaml`,
+`samcloud/dxf/plan_sync.py`): walls (one outline per IFC wall body, opening voids cut out),
+doors, windows and passages, rooms (outline and label with the IFC area) and furniture are the
+IFC elements, so DXF and IFC cannot disagree. Every such entity carries the XDATA
+application `SAMCLOUD` with its element id, IFC class and IFC GlobalId. Entities of these layers
+that belong to no IFC element are dropped; stairs, columns, ceiling objects and the background stay
+the cached drawing. With `plan_sync.enabled: false` the cached orthophoto drawing is exported as
+before. The door leaf is drawn as a closed rectangle `symbols.door_leaf_thickness_m` (0.04 m) thick
+beside the swing arc.
 
 Indoors the export adds what comes from `plan_model.json`: furniture outlines
 as the projection of the [3D shapes](ifc_export.md#shapes-and-objects-from-the-scan)

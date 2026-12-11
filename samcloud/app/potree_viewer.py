@@ -56,6 +56,17 @@ _HEAD = f"""
 .sam-potree-classes.is-open {{ display:block; }}
 .sam-potree-classes label {{ display:flex; align-items:center; gap:7px; padding:3px 0; cursor:pointer; }}
 .sam-potree-classes i {{ width:12px; height:12px; border-radius:2px; display:inline-block; }}
+.sam-potree-ifc {{ position:absolute; z-index:20; top:64px; left:12px; max-height:calc(100% - 90px); overflow:auto; width:min(290px,32vw); padding:10px; border:1px solid #365c74; border-radius:8px; background:rgba(9,19,29,.94); color:#eaf2f8; font-size:12px; display:none; }}
+.sam-potree-ifc.is-open {{ display:block; }}
+.sam-potree-ifc strong {{ display:block; margin-bottom:6px; font-size:13px; }}
+.sam-potree-ifc label {{ display:flex; align-items:center; gap:7px; padding:3px 0; cursor:pointer; }}
+.sam-potree-ifc label span {{ flex:1; }}
+.sam-potree-ifc label em {{ font-style:normal; color:#9fb4c4; font-variant-numeric:tabular-nums; }}
+.sam-potree-ifc i {{ width:12px; height:12px; border-radius:2px; display:inline-block; }}
+.sam-potree-ifc select, .sam-potree-ifc input[type=range] {{ flex:1; min-width:0; }}
+.sam-potree-ifc-actions {{ display:flex; gap:6px; margin:4px 0 6px; }}
+.sam-potree-ifc-actions button {{ border:1px solid #47718a; border-radius:5px; padding:3px 8px; background:#102131; color:#dcecf6; cursor:pointer; font-size:12px; }}
+.sam-potree-ifc-note {{ margin:6px 0 0; color:#ffc46b; }}
 .sam-potree .annotation-titlebar {{ font-size:14px; font-weight:700; padding:3px 9px; border:2px solid #ffffff; border-radius:6px; color:#06202f; box-shadow:0 0 0 2px rgba(0,0,0,.55); }}
 .sam-potree .annotation {{ opacity:1 !important; }}
 .sam-potree .annotation-titlebar {{ color:#06202f !important; }}
@@ -465,7 +476,8 @@ def render_potree_viewer(
     markers_disabled = False
     if kind == "dense" and marker_endpoint:
         marker_endpoint, markers_disabled = _dense_marker_setup()
-    config = _viewer_config(kind, title, class_colors, class_labels, class_names_de, instance_labels_de, marker_endpoint, camera_endpoint, fine_term_names_de)
+    ifc_overlay = _ifc_overlay_setup() if kind == "dense" else None
+    config = _viewer_config(kind, title, class_colors, class_labels, class_names_de, instance_labels_de, marker_endpoint, camera_endpoint, fine_term_names_de, ifc_overlay)
     element_id = config["element_id"]
     ui.add_head_html(_HEAD)
     ui.html(
@@ -476,6 +488,7 @@ def render_potree_viewer(
             show_cameras=config["show_cameras"],
             markers_label=t("nav.control_points"),
             markers_disabled=markers_disabled,
+            show_ifc=config["show_ifc"],
         ),
         sanitize=False,
     ).classes("w-full")
@@ -488,10 +501,29 @@ def _dense_marker_setup() -> tuple[str, bool]:
         from samcloud.app.state import state
 
         register_control_point_routes()
-        return CONTROL_POINT_MARKERS_URL, not control_point_markers(state.active_project_directory)
+        project = state.active_project_directory
+        has_sources = project is not None and (
+            (project / "reports" / "apriltag_report.json").is_file() or bool(_survey_files(project))
+        )
+        return CONTROL_POINT_MARKERS_URL, not has_sources
     except Exception as error:  # the markers are optional and must never break the viewer
         LOGGER.warning("control point markers unavailable: %s", error)
         return CONTROL_POINT_MARKERS_URL, True
+
+
+def _ifc_overlay_setup() -> dict | None:
+    """Overlay config when the active project has an IFC model (button shown), else None; never breaks the viewer."""
+    try:
+        from samcloud.app.ifc_overlay import overlay_config, register_overlay_routes
+        from samcloud.app.state import state
+
+        overlay = overlay_config(state.active_project_directory)
+        if overlay is not None:
+            register_overlay_routes()
+        return overlay
+    except Exception as error:  # the IFC overlay is optional
+        LOGGER.warning("IFC overlay unavailable: %s", error)
+        return None
 
 
 def _viewer_config(
@@ -504,8 +536,9 @@ def _viewer_config(
     marker_endpoint: str | None = None,
     camera_endpoint: str | None = None,
     fine_term_names_de: list[str] | None = None,
+    ifc_overlay: dict | None = None,
 ) -> dict:
-    """Build the browser configuration for one Potree cloud."""
+    """Build the browser configuration for one Potree cloud (``ifc_overlay``: see ``ifc_overlay.overlay_config``)."""
     language = current_language()
     labels = class_labels or []
     names_de = class_names_de or []
@@ -532,6 +565,8 @@ def _viewer_config(
         "show_classes": kind == "dense",
         "show_markers": bool(marker_endpoint),
         "show_cameras": bool(camera_endpoint),
+        "ifc_overlay": ifc_overlay if kind == "dense" else None,
+        "show_ifc": bool(ifc_overlay) and kind == "dense",
     }
 
 
@@ -612,6 +647,8 @@ def _viewer_strings() -> dict[str, object]:
         "class_other": t("viewer.classes.other"),
         "unavailable": t("viewer.status.unavailable"),
         "prepare_failed": t("viewer.status.prepare_failed"),
+        "loading": t("viewer.status.loading"),
+        "markers_none": t("viewer.markers.none"),
         "preparing_elapsed": t("viewer.status.preparing_elapsed"),
         "ready_count": t("viewer.status.ready_count"),
         "ready": t("viewer.status.ready"),
@@ -630,6 +667,14 @@ def _viewer_strings() -> dict[str, object]:
         "tag_outlier": t("viewer.tag.outlier"),
         "tag_ok": t("viewer.tag.ok"),
         "tag_no_check": t("viewer.tag.no_check"),
+        "ifc_classes": t("viewer.ifc.classes"),
+        "ifc_model": t("viewer.ifc.model"),
+        "ifc_opacity": t("viewer.ifc.opacity"),
+        "ifc_all": t("viewer.ifc.all"),
+        "ifc_none": t("viewer.ifc.none"),
+        "ifc_loading": t("viewer.ifc.loading"),
+        "ifc_failed": t("viewer.ifc.failed"),
+        "ifc_unaligned": t("viewer.ifc.unaligned"),
     }
 
 
@@ -641,6 +686,7 @@ def _html(
     show_cameras: bool = False,
     markers_label: str | None = None,
     markers_disabled: bool = False,
+    show_ifc: bool = False,
 ) -> str:
     def esc(value: str) -> str:
         return html.escape(value, quote=True)
@@ -671,12 +717,18 @@ def _html(
         if show_cameras
         else ""
     )
+    ifc_btn = (
+        f'    <button data-action="ifc" title="{esc(t("viewer.ifc.tooltip"))}">{esc(t("viewer.ifc.button"))}</button>\n'
+        if show_ifc
+        else ""
+    )
+    ifc_panel = '  <div class="sam-potree-ifc"></div>\n' if show_ifc else ""
     return f"""
 <div id="{element_id}" class="sam-potree">
   <div class="sam-potree-area"></div>
   <div class="sam-potree-toolbar">
     <button data-action="fit">{esc(t("viewer.toolbar.fit"))}</button>
-{markers_btn}{cameras_btns}{classes_btns}    <button data-action="earth" class="is-selected">{esc(t("viewer.toolbar.terrain"))}</button>
+{markers_btn}{cameras_btns}{classes_btns}{ifc_btn}    <button data-action="earth" class="is-selected">{esc(t("viewer.toolbar.terrain"))}</button>
     <button data-action="orbit">{esc(t("viewer.toolbar.orbit"))}</button>
     <button data-action="edl" class="is-selected">{esc(t("viewer.toolbar.shading"))}</button>
     <button data-action="fullscreen">{esc(t("viewer.toolbar.fullscreen"))}</button>
@@ -685,11 +737,23 @@ def _html(
 {camera_sliders}
   </div>
   <div class="sam-potree-classes"></div>
-  <aside class="sam-potree-camera-card"></aside>
+{ifc_panel}  <aside class="sam-potree-camera-card"></aside>
   <aside class="sam-potree-point-card"></aside>
-  <div class="sam-potree-status">{esc(t("viewer.status.preparing"))}</div>
+  <div class="sam-potree-status" role="status">
+    <progress aria-label="{esc(t("viewer.status.loading"))}"></progress>
+    <span>{esc(t("viewer.status.preparing"))}</span>
+  </div>
 </div>
 """
+
+
+def _ifc_overlay_js(config: dict) -> str:
+    """Overlay script part, only when the config enables the IFC overlay (else the viewer script is unchanged)."""
+    if not config.get("ifc_overlay"):
+        return ""
+    from samcloud.app.ifc_overlay import OVERLAY_JS
+
+    return OVERLAY_JS
 
 
 def _script(config: dict) -> str:
@@ -711,9 +775,11 @@ const serverText = message => {
 };
 const start = () => {
   const root = document.getElementById(config.element_id);
-  if (!root || root.dataset.ready === "1" || typeof Potree === "undefined") { setTimeout(start, 200); return; }
+  if (!root || typeof Potree === "undefined") { setTimeout(start, 200); return; }
+  if (root.dataset.ready === "1") return;
   root.dataset.ready = "1";
-  const status = root.querySelector(".sam-potree-status");
+  const status = root.querySelector(".sam-potree-status span");
+  const progress = root.querySelector(".sam-potree-status progress");
   const viewer = new Potree.Viewer(root.querySelector(".sam-potree-area"));
   viewer.setEDLEnabled(true);
   viewer.setFOV(60);
@@ -750,7 +816,8 @@ const start = () => {
     scheme[key].visible = event.target.checked;
     viewer.setClassifications(scheme);
   });
-   let cloud = null;
+  let cloud = null;
+  let cloudMode = "rgb";
    const cameraSettingsKey = "samcloud:sparse-camera-settings:v1";
    const savedCameraSettings = (() => { try { return JSON.parse(localStorage.getItem(cameraSettingsKey) || "{}"); } catch (_error) { return {}; } })();
   const select = (actions, active) => actions.forEach(name => { const button = root.querySelector(`[data-action="${name}"]`); if (button) button.classList.toggle("is-selected", name === active); });
@@ -793,9 +860,10 @@ const start = () => {
       updateCameraColours();
       event.target.classList.toggle("is-selected", cameraErrorColours);
     }
-    if ((action === "rgb" || action === "classification") && cloud) {
-      cloud.material.activeAttributeName = action === "rgb" ? "rgba" : "classification";
-      select(["rgb", "classification"], action);
+    if (action === "rgb" || action === "classification") {
+      cloudMode = cloudMode === action ? null : action;
+      applyCloudMode();
+      if (!cloudMode) clearPointInfo();
     }
     if (action === "classes") panel.classList.toggle("is-open");
     if (action === "earth") { viewer.setControls(viewer.earthControls); select(["earth", "orbit"], "earth"); }
@@ -803,6 +871,12 @@ const start = () => {
     if (action === "edl") { viewer.setEDLEnabled(!viewer.getEDLEnabled()); event.target.classList.toggle("is-selected", viewer.getEDLEnabled()); }
     if (action === "fullscreen") { document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen(); }
    });
+  function applyCloudMode() {
+    select(["rgb", "classification"], cloudMode);
+    if (!cloud) return;
+    cloud.visible = cloudMode !== null;
+    if (cloud.visible) cloud.material.activeAttributeName = cloudMode === "rgb" ? "rgba" : "classification";
+  }
    root.querySelector('[data-action="size"]').addEventListener("input", event => { if (cloud) cloud.material.size = Number(event.target.value); });
    /* Höhenfilter: ein Regler mit zwei Knöpfen (unten/oben) von tiefstem bis höchstem Punkt; alles ausserhalb wird über eine
       unsichtbare Potree-Clipbox ausgeblendet. Die Box wird nur in scene.volumes geführt (nicht in
@@ -871,6 +945,7 @@ const start = () => {
     return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
   };
   const showError = message => {
+    progress.hidden = true;
     status.innerHTML = "";
     status.append(`${tr("unavailable", { message })} `);
     const retry = document.createElement("button");
@@ -878,17 +953,24 @@ const start = () => {
     retry.textContent = tr("retry");
     retry.className = "sam-potree-retry";
     retry.style.cssText = "margin-left:8px;padding:2px 8px;border-radius:4px;border:1px solid #3a5a74;background:#16324a;color:#e6f1f8;cursor:pointer;";
-    retry.addEventListener("click", () => { loadAttempts = 0; pollStatus(); });
+    retry.addEventListener("click", () => {
+      loadAttempts = 0;
+      progress.hidden = false;
+      status.textContent = tr("loading");
+      pollStatus();
+    });
     status.append(retry);
   };
   const loadCloud = () => {
+    status.textContent = tr("loading");
     Potree.loadPointCloud(config.metadata_url, config.kind).then(event => {
       cloud = event.pointcloud;
       viewer.scene.addPointCloud(cloud);
       cloud.material.size = 1.5;
       cloud.material.pointSizeType = Potree.PointSizeType.ADAPTIVE;
       cloud.material.shape = Potree.PointShape.CIRCLE;
-      cloud.material.activeAttributeName = "rgba";
+      applyCloudMode();
+      progress.hidden = true;
       viewer.fitToScreen(0.55);
       setTimeout(() => viewer.fitToScreen(0.55), 1500);
       fetch(config.metadata_url, { cache: "no-store" }).then(response => response.json()).then(metadata => {
@@ -909,6 +991,7 @@ const start = () => {
     try {
       const response = await fetch(config.status_url, { cache: "no-store" });
       state = await response.json();
+      if (!response.ok) { showError(serverText(state.error) || tr("prepare_failed")); return; }
     } catch (error) {
       setTimeout(pollStatus, 2000);
       return;
@@ -916,7 +999,7 @@ const start = () => {
     if (state.state === "ready") { loadCloud(); return; }
     if (state.state === "error") { showError(serverText(state.message) || tr("prepare_failed")); return; }
     if (state.state === "missing" && state.message && !String(state.message).includes("not been prepared")) {
-      status.textContent = tr("unavailable", { message: serverText(state.message) });
+      showError(serverText(state.message));
       return;
     }
     const startedMs = state.started_at ? state.started_at * 1000 : pageStarted;
@@ -1020,6 +1103,12 @@ const start = () => {
       if (!response.ok) return;
       const payload = await response.json();
       markerWarnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+      const markerButton = root.querySelector('[data-action="markers"]');
+      if (config.kind === "dense" && markerButton && !payload.markers?.length) {
+        markerButton.disabled = true;
+        markerButton.title = tr("markers_none");
+        markerButton.classList.remove("is-selected");
+      }
       for (const marker of payload.markers || []) {
         if (!Array.isArray(marker.coordinates) || marker.coordinates.length !== 3) continue;
         const annotation = new Potree.Annotation({ position: new THREE.Vector3(...marker.coordinates), title: marker.name });
@@ -1195,6 +1284,7 @@ const start = () => {
     const response = await fetch(`/api/instances/${encodeURIComponent(instance.id)}/points`, { cache: "no-store" });
     if (!response.ok) return;
     const buffer = await response.arrayBuffer();
+    if (!cloud.visible) return;
     const view = new DataView(buffer);
     const count = view.getUint32(8, true);
     if (buffer.byteLength < 16 + count * 15) return;
@@ -1282,7 +1372,7 @@ const start = () => {
     showPointCard(event, `AprilTag ${marker.tag_id}`, lines);
   };
   const handlePointClick = async event => {
-    if (!config.enable_point_info || !cloud) return;
+    if (!config.enable_point_info || !cloud?.visible) return;
     const canvasRect = viewer.renderer.domElement.getBoundingClientRect();
     const mouse = { x: event.clientX - canvasRect.left, y: event.clientY - canvasRect.top };
     const hit = Potree.Utils.getMousePointCloudIntersection(mouse, viewer.scene.getActiveCamera(), viewer, viewer.scene.pointclouds, { pickClipped: true });
@@ -1300,6 +1390,7 @@ const start = () => {
     try {
       const response = await fetch("/api/instances", { cache: "no-store" });
       const payload = response.ok ? await response.json() : { instances: [] };
+      if (!cloud.visible) return;
       const instance = (payload.instances || []).find(item => Number(item.id) === instanceId);
       if (!instance) { clearPointInfo(); showFallback(); return; }
       /* German UI: configured German object names; other languages: the detector's (English) object label. */
@@ -1312,8 +1403,8 @@ const start = () => {
       const pointCount = tr("points", { count: Number(instance.point_count || 0).toLocaleString(numberLocale) });
       showPointCard(event, title, [className, pointCount]);
       await showInstanceOverlay(instance);
-      showPointCard(event, title, [className, pointCount]);
-    } catch (_error) { clearPointInfo(); showFallback(); }
+      if (cloud.visible) showPointCard(event, title, [className, pointCount]);
+    } catch (_error) { clearPointInfo(); if (cloud.visible) showFallback(); }
   };
   area.addEventListener("pointerdown", event => { pointerDown = { x: event.clientX, y: event.clientY }; });
   area.addEventListener("pointerup", event => {
@@ -1356,7 +1447,8 @@ const start = () => {
        syncCameraBillboards();
     } catch (error) { console.warn("Kamerapositionen konnten nicht geladen werden", error); }
   };
+__IFC_OVERLAY__
 };
 start();
 </script>
-""".replace("__STRINGS__", json.dumps(_viewer_strings()).replace("</", "<\\/")).replace("__CONFIG__", json.dumps(config))
+""".replace("__IFC_OVERLAY__", _ifc_overlay_js(config)).replace("__STRINGS__", json.dumps(_viewer_strings()).replace("</", "<\\/")).replace("__CONFIG__", json.dumps(config))

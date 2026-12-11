@@ -317,3 +317,87 @@ def test_flurseg_refinement_keeps_road_marking_distinct_from_paved_surface():
     refined, _summary = refine_classification(xyz, classes, config, id_to_name, name_to_id)
 
     assert np.all(refined[marked] == road_marking_id)
+
+
+def _power_line_scene(name_to_id):
+    rng = np.random.default_rng(3)
+    ground = np.column_stack((rng.uniform(0, 10, 3000), rng.uniform(0, 10, 3000), rng.normal(0, 0.02, 3000)))
+    canopy = rng.uniform([4.0, 4.0, 7.0], [6.0, 6.0, 9.0], (3000, 3))
+    cable = np.column_stack((np.linspace(4.9, 5.1, 5), np.full(5, 5.0), np.full(5, 8.0)))
+    xyz = np.vstack((ground, canopy, cable))
+    classes = np.concatenate((np.full(3000, name_to_id["ground"]), np.full(3000, name_to_id["tree"]),
+                              np.full(5, name_to_id["power line"]))).astype(np.uint8)
+    return xyz, classes
+
+
+def _power_line_config(protected):
+    return {
+        "terrain": {"cell_size": 1.0, "percentile": 5, "min_points": 1, "opening_window_m": 4.0,
+                    "ground_classes": ["ground"]},
+        "features": {"voxel_size": 0.5, "min_points": 1},
+        "support": {"cell_size": 1.0, "percentile": 5, "min_points": 1, "window_m": 1.0},
+        "confidence": {"protect_above": 1.0, "dtm_min_confidence": 0.0, "second_best_min": 0.2},
+        "neighbors": {"iterations": 1, "voxel_radius": 1, "min_share": 0.05},
+        "flat_roof": {"source_classes": []},
+        "surface": {"enabled": False},
+        "rules": {},
+        "smoothing": {"enabled": True, "voxel_size": 0.3, "iterations": 2, "own_max_share": 0.25,
+                      "majority_min_share": 0.6, "protected_classes": protected},
+    }
+
+
+def test_power_line_rule_is_registered_under_the_class_name_and_the_legacy_key():
+    """Regression: the rule was only registered as 'overhead power line' while the class is 'power line'."""
+    from samcloud.engine.geometry.rules import RULES
+
+    features = {"hag": np.array([4.0, 4.0, 1.0]), "planarity": np.array([0.9, 0.1, 0.1])}
+    for key in ("power line", "overhead power line"):  # the legacy config key still configures the rule
+        assert passes_for_class("power line", features, {key: {"min_hag": 3.0, "max_planarity": 0.4}}).tolist() \
+            == [False, True, False]
+    assert "power line" in RULES
+    _ids, name_to_id = class_name_mapping(Path("config/classes.json"), "outdoor")
+    assert "power line" in name_to_id and "overhead power line" not in name_to_id
+    config = json.loads(json.dumps(__import__("yaml").safe_load(Path("config/geometry.yml").read_text(encoding="utf-8"))))
+    assert "power line" in config["rules"] and "overhead power line" not in config["rules"]
+    assert "power line" in config["smoothing"]["protected_classes"]
+    assert "overhead power line" not in config["smoothing"]["protected_classes"]
+
+
+def test_power_line_is_protected_from_neighbourhood_smoothing():
+    """Regression: smoothing.protected_classes named 'overhead power line', so cables inside a canopy were smoothed away."""
+    from samcloud.engine.geometry.refine import refine_classification
+
+    id_to_name, name_to_id = class_name_mapping(Path("config/classes.json"), "outdoor")
+    xyz, classes = _power_line_scene(name_to_id)
+    cable = slice(6000, 6005)
+    unprotected, _ = refine_classification(xyz, classes, _power_line_config([]), id_to_name, name_to_id)
+    assert np.all(unprotected[cable] == name_to_id["tree"])  # the scene really triggers the smoothing
+    for key in ("power line", "overhead power line"):
+        refined, _ = refine_classification(xyz, classes, _power_line_config([key]), id_to_name, name_to_id)
+        assert np.all(refined[cable] == name_to_id["power line"])
+
+
+def test_protected_curb_points_are_not_re_judged():
+    """Regression: curb was evaluated after ``passed |= protected``, so high-confidence curb points failed anyway."""
+    classes = np.array([1, 1], dtype=np.uint8)
+    features = {"hag": np.full(2, 0.3), "normal_z": np.ones(2), "planarity": np.ones(2),
+                "roughness": np.zeros(2), "hls": np.full(2, np.nan)}
+    voxels = np.array([[0, 0, 0], [5, 0, 0]], dtype=np.int64)
+    config = {"curb": {"max_hag": 0.6, "adjacent_classes": ["road"], "min_adjacent_points": 3,
+                       "adjacent_voxel_radius": 1}}
+    names = {1: "curb", 2: "road"}
+    protected = np.array([True, False])
+    passed = evaluate_rules(classes, features, names, config, voxels, {"curb": 1, "road": 2}, protected)
+    assert passed.tolist() == [True, False]
+
+
+def test_dead_construction_container_rule_is_gone():
+    """Regression: a rule for the non-existent class 'construction container' was registered and configured."""
+    from samcloud.engine.geometry.rules import RULES
+
+    id_to_name, _ = class_name_mapping(Path("config/classes.json"), "outdoor")
+    assert "construction container" not in id_to_name.values()
+    assert "construction container" not in RULES
+    config = __import__("yaml").safe_load(Path("config/geometry.yml").read_text(encoding="utf-8"))
+    assert "construction container" not in config["rules"]
+    assert set(config["rules"]) <= set(id_to_name.values())  # every configured rule names a real class

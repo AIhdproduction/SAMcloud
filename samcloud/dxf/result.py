@@ -122,7 +122,7 @@ def vector_payload(result: DxfPlanResult, *, grid_size: int = 64, language: str 
         browser_entities = []
         for entity in entities:
             if entity.get("type") == "insert":
-                browser_entities.extend(expand_insert(entity))
+                browser_entities.extend(expand_insert(entity, units_per_metre=_units_per_metre(result)))
             else:
                 browser_entities.append(_to_browser_entity(entity))
         bounds = _entity_bounds(browser_entities)
@@ -151,14 +151,28 @@ def _block_primitives(name: str) -> tuple[Entity, ...] | None:
     return None if definition is None else tuple(definition.entities)
 
 
-def expand_insert(entity: Entity) -> list[Entity]:
-    """Expand one neutral ``insert`` into transformed block primitives (lines, polylines, circles).
+def _units_per_metre(result: DxfPlanResult) -> float:
+    try:
+        return float(result.fingerprint_inputs.get("units_per_metre", 1.0) or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
 
-    Arcs and non-uniformly scaled or mirrored circles become polylines.  Unknown blocks fall back
-    to the unit rectangle.  Block geometry comes from ``samcloud.ortho.vector.symbols.SYMBOLS``,
-    the same definitions ``add_symbol_blocks`` writes into the DXF.
+
+def expand_insert(entity: Entity, *, units_per_metre: float = 1.0) -> list[Entity]:
+    """Expand one neutral ``insert`` into transformed block primitives (lines, polylines, circles, arcs).
+
+    Arcs and circles stay true arcs / circles under a uniform scale (mirroring included); a non-uniform
+    scale turns them into fine polylines.  Unknown blocks fall back to the unit rectangle.  Block geometry
+    comes from ``samcloud.ortho.vector.symbols``, the same definitions the DXF writer uses; a DOOR gets the
+    leaf rectangle of its own width (``units_per_metre``: plan units per metre), like the DXF block variant.
     """
-    primitives = _block_primitives(str(entity.get("name", ""))) or _UNIT_SQUARE
+    name = str(entity.get("name", ""))
+    if name.upper() == "DOOR":
+        from samcloud.ortho.vector.symbols import door_leaf_ratio, door_symbol
+
+        primitives: tuple[Entity, ...] = tuple(door_symbol(door_leaf_ratio(float(entity.get("xscale", 1.0)), units_per_metre)).entities)
+    else:
+        primitives = _block_primitives(name) or _UNIT_SQUARE
     point = entity.get("point", [0.0, 0.0])
     px, py = float(point[0]), float(point[1])
     angle = math.radians(float(entity.get("rotation", 0.0)))
@@ -168,8 +182,17 @@ def expand_insert(entity: Entity) -> list[Entity]:
     def move(x: float, y: float) -> list[float]:
         return [px + sx * x * cos - sy * y * sin, py + sx * x * sin + sy * y * cos]
 
+    uniform = math.isclose(abs(sx), abs(sy), rel_tol=1e-9)
+    mirrored = sx * sy < 0.0
+
+    def direction(phi: float) -> float:
+        """World angle (degrees) of the block direction ``phi`` (radians) under scale and rotation."""
+        x, y = sx * math.cos(phi), sy * math.sin(phi)
+        return math.degrees(math.atan2(x * sin + y * cos, x * cos - y * sin))
+
     def ring(cx: float, cy: float, radius: float, start: float, end: float, closed: bool) -> Entity:
-        steps = max(2, int(math.ceil(abs(end - start) / 12.0))) if not closed else 32
+        # one segment per 3 degrees at most (start / end are radians)
+        steps = max(8, int(math.ceil(math.degrees(abs(end - start)) / 3.0))) if not closed else 32
         points = [move(cx + radius * math.cos(start + (end - start) * index / steps), cy + radius * math.sin(start + (end - start) * index / steps)) for index in range(steps + (0 if closed else 1))]
         return {"type": "polyline", "points": points, "closed": closed}
 
@@ -191,7 +214,13 @@ def expand_insert(entity: Entity) -> list[Entity]:
             start, end = math.radians(float(primitive["start_angle"])), math.radians(float(primitive["end_angle"]))
             if end <= start:
                 end += 2.0 * math.pi
-            expanded.append(ring(float(primitive["center"][0]), float(primitive["center"][1]), float(primitive["radius"]), start, end, False))
+            cx, cy, radius = float(primitive["center"][0]), float(primitive["center"][1]), float(primitive["radius"])
+            if uniform:
+                first, last = (direction(end), direction(start)) if mirrored else (direction(start), direction(end))
+                last = first + ((last - first) % 360.0 or 360.0)  # counter-clockwise sweep, end > start (OpenCV overlay)
+                expanded.append({"type": "arc", "center": move(cx, cy), "radius": radius * abs(sx), "start_angle": first, "end_angle": last})
+            else:
+                expanded.append(ring(cx, cy, radius, start, end, False))
     return expanded
 
 
@@ -264,7 +293,7 @@ def _entity_bounds(entities: list[Entity]) -> tuple[float, float, float, float] 
             candidate = entity.get(key)
             if isinstance(candidate, list) and len(candidate) >= 2:
                 values.append((float(candidate[0]), float(candidate[1])))
-        if entity.get("type") == "circle" and isinstance(entity.get("center"), list):
+        if entity.get("type") in ("circle", "arc") and isinstance(entity.get("center"), list):
             x, y = entity["center"][:2]
             radius = float(entity["radius"])
             values.extend([(float(x) - radius, float(y) - radius), (float(x) + radius, float(y) + radius)])

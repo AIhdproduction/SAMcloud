@@ -6,6 +6,8 @@ Every check returns a list of result dicts ``{rule, ok, value, threshold, offend
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 from pathlib import Path
@@ -63,6 +65,7 @@ IFC_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "fence": ("zaun", "fence"),
     "marking": ("markierung", "marking"),
     "gutter": ("wasserstein", "gutter"),
+    "stair": ("treppe", "stair"),
 }
 # IFC classes searched per category (default: IFC_DEFAULT_CLASSES).
 IFC_CATEGORY_CLASSES: dict[str, tuple[str, ...]] = {
@@ -76,6 +79,7 @@ IFC_CATEGORY_CLASSES: dict[str, tuple[str, ...]] = {
     "building": ("IfcBuilding",),
     "window": ("IfcWindow",),
     "door": ("IfcDoor",),
+    "stair": ("IfcStair",),
 }
 IFC_DEFAULT_CLASSES = ("IfcCivilElement", "IfcBuiltElement", "IfcBuildingElementProxy", "IfcDistributionChamberElement", "IfcGeographicElement")
 DXF_CATEGORY_LAYERS: dict[str, str] = {
@@ -83,6 +87,7 @@ DXF_CATEGORY_LAYERS: dict[str, str] = {
     "road": "S-PAVE", "sidewalk": "S-WALK", "path": "S-PATH",
     "building": "S-BLDG", "window": "S-BLDG-WIND", "door": "S-BLDG-DOOR", "site_wall": "S-WALL",
     "fence": "S-FENC", "marking": "S-MARK", "vegetation_area": "S-VEG", "gutter": "S-GUTR",
+    "stair": "S-STAIR",
 }
 PAVEMENT_KINDS = ("road", "sidewalk", "path")
 
@@ -407,12 +412,46 @@ def _geom_triangles(item) -> int:
         return 0
 
 
-def _world_mesh(element) -> tuple[np.ndarray, np.ndarray] | None:
-    """Triangulated geometry of an element in world coordinates (verts N x 3, faces M x 3)."""
+_MESH_MEMO: contextvars.ContextVar[dict | None] = contextvars.ContextVar("qa_cad_mesh_memo", default=None)
+
+
+@contextlib.contextmanager
+def shared_geometry():
+    """Share the world meshes between the rules of ONE IFC file: inside this context ``_world_mesh`` triangulates each
+    element (and opening mode) once, not once per rule (the terrain alone was rebuilt by 4+ rules, ~30 s on a site).
+    Re-entrant: an outer context keeps its memo.  Results are identical (the memo returns copies of the same arrays)."""
+    if _MESH_MEMO.get() is not None:
+        yield
+        return
+    token = _MESH_MEMO.set({})
+    try:
+        yield
+    finally:
+        _MESH_MEMO.reset(token)
+
+
+def _world_mesh(element, *, subtract_openings: bool = True) -> tuple[np.ndarray, np.ndarray] | None:
+    """Triangulated geometry of an element in world coordinates (verts N x 3, faces M x 3).
+
+    ``subtract_openings=False`` skips the boolean subtraction of the element's openings (a wall with 150 windows takes
+    seconds with it, ~0.1 s without).  Inside :func:`shared_geometry` the result is memoised per element."""
+    memo = _MESH_MEMO.get()
+    if memo is None:
+        return _build_world_mesh(element, subtract_openings=subtract_openings)
+    key = (element.id(), bool(subtract_openings))
+    if key not in memo:
+        memo[key] = _build_world_mesh(element, subtract_openings=subtract_openings)
+    mesh = memo[key]
+    return None if mesh is None else (mesh[0].copy(), mesh[1].copy())
+
+
+def _build_world_mesh(element, *, subtract_openings: bool = True) -> tuple[np.ndarray, np.ndarray] | None:
     try:
         import ifcopenshell.geom as geom
         settings = geom.settings()
         settings.set("use-world-coords", True)
+        if not subtract_openings:
+            settings.set("disable-opening-subtractions", True)
         shape = geom.create_shape(settings, element)
         verts = np.asarray(shape.geometry.verts, dtype=float).reshape(-1, 3)
         faces = np.asarray(shape.geometry.faces, dtype=int).reshape(-1, 3)
@@ -473,6 +512,28 @@ def _pavements(ifc) -> list[Any]:
     return out
 
 
+PAVEMENT_THICKNESS_TOLERANCE_M = 1e-4
+SITE_WALL_SKIP_M = 0.05
+
+
+def _site_wall_geometry(ifc):
+    """Union of the XY triangles of every site-wall body (None without site walls).
+
+    Terrain joints under a wall body are hidden by the wall and the TIN is undefined there, so the flush rules
+    18 and 19 do not evaluate samples within ``SITE_WALL_SKIP_M`` of it (like step faces in rule 18).
+    """
+    walls = []
+    for wall in _elements(ifc, "IfcWall", "site_wall"):
+        mesh = _world_mesh(wall)
+        if mesh is None:
+            continue
+        verts, faces = mesh
+        triangles = [poly for poly in (Polygon(verts[face][:, :2]) for face in faces) if poly.is_valid and poly.area > 1e-8]
+        if triangles:
+            walls.append(unary_union(triangles))
+    return unary_union(walls) if walls else None
+
+
 def _rule_pavement_thickness(ifc, cfg: Mapping[str, Any]) -> dict[str, Any]:
     min_t = float(cfg.get("pavement", {}).get("min_thickness_m", 0.10))
     offenders, thicknesses = [], []
@@ -485,7 +546,7 @@ def _rule_pavement_thickness(ifc, cfg: Mapping[str, Any]) -> dict[str, Any]:
         thickness = float(verts[:, 2].max() - verts[:, 2].min())
         thicknesses.append(thickness)
         closed = _is_closed_mesh(verts, faces)
-        if thickness < min_t or not closed:
+        if thickness < min_t - PAVEMENT_THICKNESS_TOLERANCE_M or not closed:  # an exactly min_t thick slab measures 0.0999999
             offenders.append(f"{_label_ifc(element)}: thickness {thickness:.3f} m, closed={closed}")
     return _result("9_pavement_closed_thickness", not offenders,
                    {"pavements": len(thicknesses), "min_thickness": min(thicknesses, default=None)}, f">= {min_t} m, closed", offenders)
@@ -601,6 +662,7 @@ def _rule_flush(ifc, cfg: Mapping[str, Any], spacing: float = 1.0, nudge: float 
     step = _step_faces(verts, faces)
     terrain_at = _surface_sampler(verts, faces[~step])
     step_geom = unary_union([Polygon(verts[f][:, :2]) for f in faces[step] if Polygon(verts[f][:, :2]).area > 0]) if step.any() else None
+    wall_geom = _site_wall_geometry(ifc)
     diffs: list[float] = []
     offenders: list[str] = []
     for element in _pavements(ifc):
@@ -631,6 +693,8 @@ def _rule_flush(ifc, cfg: Mapping[str, Any], spacing: float = 1.0, nudge: float 
                 keep = np.isfinite(zp) & np.isfinite(zt)
                 if step_geom is not None and keep.any():
                     keep &= ~np.asarray(shapely.dwithin(shapely.points(on[:, 0], on[:, 1]), step_geom, 0.05), dtype=bool)
+                if wall_geom is not None and keep.any():
+                    keep &= ~np.asarray(shapely.dwithin(shapely.points(on[:, 0], on[:, 1]), wall_geom, SITE_WALL_SKIP_M), dtype=bool)
                 for point, dz in zip(on[keep], (zt - zp)[keep]):
                     diffs.append(float(dz))
                     if abs(dz) > tol and len(offenders) < MAX_OFFENDERS:
@@ -642,7 +706,8 @@ def _rule_flush(ifc, cfg: Mapping[str, Any], spacing: float = 1.0, nudge: float 
                "p95_m": round(float(np.percentile(values, 95)), 4) if len(values) else 0.0}
     ok = bad <= max_bad_share * max(len(diffs), 1) and (not len(values) or float(values.max()) <= max_lip)
     return _result("18_terrain_flush_at_pavement", ok, summary,
-                   f"|terrain - pavement edge| <= {tol} m on 97 % of the outline samples, never above {max_lip} m", offenders)
+                   f"|terrain - pavement edge| <= {tol} m on 97 % of the outline samples, never above {max_lip} m; "
+                   "joints under step faces and site-wall bodies are not evaluated", offenders)
 
 
 def _rule_georef(ifc) -> dict[str, Any]:
@@ -707,10 +772,81 @@ def _host_wall(opening) -> Any | None:
     return None
 
 
+_BOTTOM_EPS_M = 1e-6
+
+
+def _plain_mesh(wall, plains: dict[int, Any] | None):
+    """The unsubtracted world mesh of a wall, once per wall when ``plains`` (a per-rule cache) is given."""
+    if plains is None:
+        return _world_mesh(wall, subtract_openings=False)
+    key = int(wall.id())
+    if key not in plains:
+        plains[key] = _world_mesh(wall, subtract_openings=False)
+    return plains[key]
+
+
+def _wall_bottom(wall, cache: dict[int, float | None], plains: dict[int, Any] | None = None) -> float | None:
+    """Lowest z of a wall's world geometry WITH its openings subtracted (as ``_world_mesh(wall)``), cached per wall.
+
+    The boolean subtraction of many openings is the expensive part (seconds per wall, it ran once per window before).
+    Subtracting openings only removes material, so the lowest z can only change where an opening reaches down to the
+    bottom of the unsubtracted body; when no opening of the wall does, the cheap unsubtracted bottom is the same value.
+    Otherwise (or when an opening has no geometry) the full subtracted mesh decides."""
+    key = int(wall.id())
+    if key in cache:
+        return cache[key]
+    value: float | None = None
+    decided = False
+    plain = _plain_mesh(wall, plains)
+    if plain is not None:
+        bottom = float(plain[0][:, 2].min())
+        reaches = False
+        for rel in getattr(wall, "HasOpenings", None) or []:
+            opening = getattr(rel, "RelatedOpeningElement", None)
+            mesh = _world_mesh(opening, subtract_openings=False) if opening is not None else None
+            if mesh is None or float(mesh[0][:, 2].min()) <= bottom + _BOTTOM_EPS_M:
+                reaches = True
+                break
+        if not reaches:
+            value, decided = bottom, True
+    if not decided:
+        full = _world_mesh(wall)
+        value = float(full[0][:, 2].min()) if full else None
+    cache[key] = value
+    return value
+
+
+def _local_host_bottom(wall, door_vertices, cache: dict[int, Any], plains: dict[int, Any] | None = None) -> float | None:
+    """The host wall's bottom at a door (:func:`samcloud.outdoor_model.buildings.local_wall_bottom` on the wall mesh
+    vertices, along the door's own horizontal axis); None without a usable wall mesh."""
+    key = int(wall.id())
+    if key not in cache:
+        plain = _plain_mesh(wall, plains)
+        cache[key] = None if plain is None else (np.asarray(plain[0], dtype=float), np.asarray(plain[1], dtype=np.int64))
+    mesh = cache[key]
+    if mesh is None or not len(mesh[0]):
+        return None
+    points, faces = mesh
+    xy = np.asarray(door_vertices, dtype=float)[:, :2]
+    centre = xy.mean(axis=0)
+    direction = None
+    if len(xy) >= 3:
+        _s, _v, vt = np.linalg.svd(xy - centre, full_matrices=False)
+        direction = vt[0]  # the door's width axis = along the facade
+    try:
+        from samcloud.outdoor_model.buildings import local_wall_bottom
+    except Exception:  # noqa: BLE001 - outdoor model unavailable: no local reference
+        return None
+    return local_wall_bottom(points, centre, direction, faces=faces)
+
+
 def _rule_openings(ifc, cfg: Mapping[str, Any]) -> dict[str, Any]:
     tol = float(cfg.get("openings", {}).get("door_bottom_tolerance_m", 0.20))
     min_sill = float(cfg.get("openings", {}).get("window_min_sill_m", 0.40))
     sampler = _TerrainSampler([m for m in (_world_mesh(t) for t in _terrain_elements(ifc)) if m is not None])
+    wall_bottoms: dict[int, float | None] = {}
+    wall_points: dict[int, Any] = {}
+    plains: dict[int, Any] = {}
     offenders: list[str] = []
     n_doors = n_windows = 0
     for element in _elements(ifc, "IfcDoor") + _elements(ifc, "IfcWindow"):
@@ -733,9 +869,12 @@ def _rule_openings(ifc, cfg: Mapping[str, Any]) -> dict[str, Any]:
         bottom = float(verts[:, 2].min())
         cx, cy = float(verts[:, 0].mean()), float(verts[:, 1].mean())
         ground = sampler.height(cx, cy)
+        if ground is None and host is not None and is_door:
+            # The terrain ends at the walls, so the ground at a door is the host wall's terrain-following bottom AT the
+            # door (local), not the lowest point of the whole wall (a building on a slope gave doors "+4.8 m")
+            ground = _local_host_bottom(host, verts, wall_points, plains)
         if ground is None and host is not None:
-            wall_mesh = _world_mesh(host)
-            ground = float(wall_mesh[0][:, 2].min()) if wall_mesh else None
+            ground = _wall_bottom(host, wall_bottoms, plains)
         if ground is None:
             offenders.append(f"{_label_ifc(element)}: no ground reference")
             continue
@@ -771,11 +910,12 @@ def check_ifc(path, config: Mapping[str, Any] | None = None, *, pavement_footpri
     import ifcopenshell
     cfg = _cfg(config)
     ifc = ifcopenshell.open(str(path))
-    return [
-        _rule_trees(ifc, cfg), _rule_curbs(ifc), _rule_pavement_thickness(ifc, cfg),
-        _rule_terrain(ifc, pavement_footprints), _rule_georef(ifc), _rule_openings(ifc, cfg), _rule_ids(ifc),
-        _rule_flush(ifc, cfg),
-    ]
+    with shared_geometry():
+        return [
+            _rule_trees(ifc, cfg), _rule_curbs(ifc), _rule_pavement_thickness(ifc, cfg),
+            _rule_terrain(ifc, pavement_footprints), _rule_georef(ifc), _rule_openings(ifc, cfg), _rule_ids(ifc),
+            _rule_flush(ifc, cfg),
+        ]
 
 
 # ============================================================================== topology
@@ -820,6 +960,10 @@ def _count_dxf(msp, category: str) -> int | None:
     entities = msp.query(f'*[layer=="{layer}"]')
     if category == "shrub":
         return sum(1 for e in entities if e.dxftype() == "INSERT" and e.dxf.name == "SHRUB")
+    if category == "stair":  # one stair = outline (closed polyline) + tread lines + walking line + arrow + label: count the outlines
+        return sum(1 for e in entities if _is_closed(e))
+    if category == "door":  # one door = leaf line + swing arc (outdoor_model.buildings.to_dxf_entities): count the leaves
+        return sum(1 for e in entities if e.dxftype() != "ARC")
     if category == "tree":  # TREE_STEM inserts (trunk circle) are no trees
         return sum(1 for e in entities if not (e.dxftype() == "INSERT" and e.dxf.name in EXTRA_BLOCKS["S-TREE"]))
     if layer in AREA_LAYERS:
@@ -844,18 +988,22 @@ def _ring_polygon(entity) -> Polygon | None:
 
 
 def _count_exterior_rings(rings: Sequence[Any]) -> int:
-    """Count closed polylines that do not lie inside another closed polyline of the same layer (holes are not counted)."""
+    """Count the exterior rings of the closed polylines of one layer (holes are not counted).
+
+    The nesting depth decides: a ring inside an even number of other rings is an exterior (an
+    island polygon inside another polygon's hole counts again), an odd depth is a hole.
+    """
     polys = [_ring_polygon(e) for e in rings]
     count = 0
     for i, poly in enumerate(polys):
         if poly is None:
             count += 1
             continue
-        inside = any(
-            j != i and other is not None and (other.area > poly.area or (other.area == poly.area and j < i)) and other.contains(poly)
-            for j, other in enumerate(polys)
+        depth = sum(
+            1 for j, other in enumerate(polys)
+            if j != i and other is not None and (other.area > poly.area or (other.area == poly.area and j < i)) and other.contains(poly)
         )
-        count += 0 if inside else 1
+        count += 1 if depth % 2 == 0 else 0
     return count
 
 
@@ -1083,6 +1231,7 @@ def _rule_gutter_curb_flush(msp, ifc) -> dict[str, Any] | None:
     conv = ifc.by_type("IfcMapConversion") if "IFC4" in ifc.schema else []
     shift = np.array([float(conv[0].Eastings), float(conv[0].Northings), float(conv[0].OrthogonalHeight)]) if conv else np.zeros(3)
     curb_dev: list[float] = []
+    wall_geom = _site_wall_geometry(ifc)
     for number, poly in enumerate(curbs):
         local = poly - shift
         seg = np.diff(local[:, :2], axis=0)
@@ -1098,6 +1247,11 @@ def _rule_gutter_curb_flush(msp, ifc) -> dict[str, Any] | None:
             steep = np.abs(zl_far - zr_far) / 0.6 > CURB_FLUSH_MAX_SLOPE  # on a steep slope "upper side" has no meaning
             upper = np.where(steep, np.nan, upper)
         dev = np.abs(local[:, 2] - upper)
+        if wall_geom is not None:  # vertices under a site-wall body are hidden joints
+            import shapely
+
+            under_wall = np.asarray(shapely.dwithin(shapely.points(local[:, 0], local[:, 1]), wall_geom, SITE_WALL_SKIP_M), dtype=bool)
+            dev = np.where(under_wall, np.nan, dev)
         dev = dev[np.isfinite(dev)]
         if len(dev) == 0:
             continue
@@ -1109,7 +1263,8 @@ def _rule_gutter_curb_flush(msp, ifc) -> dict[str, Any] | None:
                    {"gutters": len(gutter_dev), "curbs": len(curb_dev), "max_median_gutter_m": round(max(gutter_dev, default=0.0), 4),
                     "max_median_curb_m": round(max(curb_dev, default=0.0), 4), "max_p90_gutter_m": round(max(p90_gutter, default=0.0), 4),
                     "max_p90_curb_m": round(max(p90_curb, default=0.0), 4)},
-                   f"median |top - surface| <= {SURFACE_FLUSH_TOLERANCE_M} m", offenders[:MAX_OFFENDERS])
+                   f"median |top - surface| <= {SURFACE_FLUSH_TOLERANCE_M} m; joints under site-wall bodies are not evaluated",
+                   offenders[:MAX_OFFENDERS])
 
 
 # Pset / quantity set suffix per outdoor category (``SAMcloud_<suffix>`` and ``Qto_SAMcloud_<suffix>``).
@@ -1168,9 +1323,15 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
     compared = {"manhole": 0, "tree": 0}
     offenders: list[str] = []
     worst = 0.0
+    tree_keys = (("Kronenmitte_LV95_E", "Kronenmitte_LV95_N"), ("Stamm_LV95_E", "Stamm_LV95_N"))
     for category, layer, block, tags, keys, prop in (
         ("manhole", "S-MANH", "MANHOLE", ("Z_DECKEL",), (("LV95_E", "LV95_N"),), "Deckelhoehe_LN02"),
-        ("tree", "S-TREE", "TREE", ("CROWN_DIA", "KRONE"), (("Kronenmitte_LV95_E", "Kronenmitte_LV95_N"), ("Stamm_LV95_E", "Stamm_LV95_N")), "Kronendurchmesser_m"),
+        ("tree", "S-TREE", "TREE", ("CROWN_DIA", "KRONE"), tree_keys, "Kronendurchmesser_m"),
+        # Every tree dimension of the IFC equals the DXF attribute (total / trunk / crown height, trunk diameter)
+        ("tree", "S-TREE", "TREE", ("HEIGHT",), tree_keys, "Hoehe_m"),
+        ("tree", "S-TREE", "TREE", ("TRUNK_DIA",), tree_keys, "Stammdurchmesser_m"),
+        ("tree", "S-TREE", "TREE", ("TRUNK_H",), tree_keys, "Stammhoehe_m"),
+        ("tree", "S-TREE", "TREE", ("CROWN_H",), tree_keys, "Kronenhoehe_m"),
     ):
         xy, values = dxf_values(layer, block, *tags)
         tree = cKDTree(xy) if len(xy) else None
@@ -1181,6 +1342,8 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
             props = element_util.get_psets(product).get(pset_name, {})
             if prop not in props:
                 continue  # missing attribute sets are reported by rule 20
+            if isinstance(props[prop], str):
+                continue  # legacy text value ("nicht gemessen"): nothing to compare
             if tree is None:
                 continue  # the DXF has no such block at all: the counts (rule 15) and block rule 1 report that
             best = None
@@ -1189,10 +1352,16 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
                     distance, index = tree.query([props[east], props[north]])
                     if best is None or distance < best[0]:
                         best = (float(distance), int(index))
+            extra = category == "tree" and prop != "Kronendurchmesser_m"
+            if extra and best is not None and best[0] <= ATTRIBUTE_MATCH_REACH_M and values[best[1]] is None:
+                continue  # an older DXF without this attribute: the block rule (1) reports missing attributes
             if best is None or best[0] > ATTRIBUTE_MATCH_REACH_M or values[best[1]] is None:
                 offenders.append(f"{_label_ifc(product)}: no matching DXF {block} insert within {ATTRIBUTE_MATCH_REACH_M} m")
                 continue
-            compared[category] += 1
+            if category != "tree" or prop == "Kronendurchmesser_m":
+                compared[category] += 1
+            else:
+                compared[f"tree_{prop}"] = compared.get(f"tree_{prop}", 0) + 1
             deviation = abs(float(props[prop]) - float(values[best[1]]))
             worst = max(worst, deviation)
             if deviation > ATTRIBUTE_TOLERANCE_M:
@@ -1200,7 +1369,7 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
     if not any(compared.values()) and not offenders:
         return None
     return _result("21_ifc_attributes_vs_dxf", not offenders, {**compared, "max_deviation_m": round(worst, 4)},
-                   f"manhole Deckelhoehe_LN02 == DXF Z_DECKEL, tree Kronendurchmesser_m == DXF KRONE within {ATTRIBUTE_TOLERANCE_M} m", offenders[:MAX_OFFENDERS])
+                   f"manhole Deckelhoehe_LN02 == DXF Z_DECKEL, tree Kronendurchmesser_m / Hoehe_m / Stammdurchmesser_m / Stammhoehe_m / Kronenhoehe_m == DXF within {ATTRIBUTE_TOLERANCE_M} m", offenders[:MAX_OFFENDERS])
 
 
 def check_geometry_consistency(dxf_path, ifc_path) -> list[dict[str, Any]]:
@@ -1208,8 +1377,9 @@ def check_geometry_consistency(dxf_path, ifc_path) -> list[dict[str, Any]]:
     import ifcopenshell
     msp = ezdxf.readfile(str(dxf_path)).modelspace()
     ifc = ifcopenshell.open(str(ifc_path))
-    rules = (_rule_fence_heights(msp, ifc), _rule_curb_body_height(msp, ifc), _rule_gutter_curb_flush(msp, ifc),
-             _rule_ifc_attribute_sets(ifc), _rule_ifc_attributes_vs_dxf(msp, ifc))
+    with shared_geometry():
+        rules = (_rule_fence_heights(msp, ifc), _rule_curb_body_height(msp, ifc), _rule_gutter_curb_flush(msp, ifc),
+                 _rule_ifc_attribute_sets(ifc), _rule_ifc_attributes_vs_dxf(msp, ifc))
     return [r for r in rules if r is not None]
 
 

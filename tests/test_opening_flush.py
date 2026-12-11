@@ -28,7 +28,7 @@ from samcloud.ortho.vector.opening_bands import apply_lintel_bands, flush_interr
 SETTINGS = DoubleWallSettings()
 STOREY = 2.5
 HEAD = 2.013
-JAMB_A, JAMB_B = 2.013, 2.903  # off every grid line
+JAMB_A, JAMB_B = 2.013, 2.961  # off every grid line; 0.948 m = opening of a standard 0.90 m door (+ 2 x 0.025 m frame)
 
 
 # --------------------------------------------------------------------------
@@ -289,8 +289,12 @@ def _plan(
     )
 
 
-def _check(plan: BuildingPlan):
-    scene = build_scene(plan)
+# measured thicknesses kept (no standard-thickness snap): for the tests that compare the IFC with the measured bands
+MEASURED = {"walls": {"standard_thickness": {"enabled": False}}}
+
+
+def _check(plan: BuildingPlan, config: dict | None = None):
+    scene = build_scene(plan, config=config)
     geometry = compute_scene_geometry(scene)
     return scene, geometry, check_opening_flush(plan, scene, geometry)
 
@@ -371,7 +375,7 @@ def test_thin_thick_and_slanted_walls_have_flush_lintels_in_ifc_and_3d_dxf(tmp_p
 def test_a_door_beyond_the_end_of_its_wall_piece(angle: float, reach: float) -> None:
     pieces = [((0.0, 0.0), (2.113, 0.0), 0.243, "face"), ((3.1, -1.87), (3.1, 2.11), 0.2, "face"), ((0.0, -1.87), (0.0, 2.11), 0.2, "face")]
     plan = _plan(pieces, [("DOOR", 2.113, reach, 0.1215)], angle)
-    scene, _, result = _check(plan)
+    scene, _, result = _check(plan, MEASURED)
     assert result["ok"] and result["checked"] == 1, result
     host = next(scene.elements[e.params.host_wall_id] for e in scene.elements.values() if isinstance(e, OpeningElement))
     assert host.params.thickness == pytest.approx(0.243)
@@ -382,7 +386,7 @@ def test_an_opening_far_out_in_a_gap_takes_the_band_of_the_pieces_on_its_line(an
     pieces = [((0.0, 0.0), (1.51, 0.0), 0.163, "face"), ((3.53, 0.0), (5.07, 0.0), 0.163, "face")]
     plan = _plan(pieces, [("DOOR", 2.117, 2.917, 0.0815)], angle)
     assert plan.openings[0].host_wall_id is None
-    scene, _, result = _check(plan)
+    scene, _, result = _check(plan, MEASURED)
     assert result["checked"] == 1 and result["ok"], result
     host = next(scene.elements[e.params.host_wall_id] for e in scene.elements.values() if isinstance(e, OpeningElement))
     turn = _turn(angle)
@@ -404,7 +408,7 @@ def test_unequal_neighbour_pieces_get_one_lintel_band() -> None:
 
 def test_a_measured_reveal_stays_and_is_listed() -> None:
     plan = _plan(_straight(0.203, 0.341), [("DOOR", JAMB_A, JAMB_B, 0.1015)])
-    scene, _, result = _check(plan)
+    scene, _, result = _check(plan, MEASURED)
     assert result["ok"] and result["proven"], result
     assert {round(e.params.thickness, 3) for e in scene.elements.values() if type(e).__name__ == "WallElement"} >= {0.203, 0.341}
 
@@ -470,18 +474,22 @@ def test_the_export_reports_steps_and_keeps_the_ceiling_out_of_the_lintel(tmp_pa
     assert qa["room_area_check"]["rooms"][0]["ifc_m2"] == pytest.approx(Polygon(ring).area, abs=1e-3)  # the whole reveal is floor
 
 
+@pytest.mark.parametrize("cover_walls", [False, True])
 @pytest.mark.parametrize("angle", [0.0, 34.0])
-def test_a_lintel_inside_one_room_cuts_the_ceiling_around_it(angle: float) -> None:
+def test_a_lintel_inside_one_room_cuts_the_ceiling_around_it(angle: float, cover_walls: bool) -> None:
     # a free-standing wall with a door: the room reaches across the doorway and all around the wall
     pieces = [((1.07, 0.0), (4.03, 0.0), 0.193, "face")]
     ring = [(-0.51, -1.53), (5.57, -1.53), (5.57, 1.49), (-0.51, 1.49)]
     plan = _plan(pieces, [("DOOR", JAMB_A, JAMB_B, 0.0965)], angle, rooms=[ring])
-    scene = build_scene(plan)
+    scene = build_scene(plan, config={"ceiling": {"cover_walls": cover_walls}})
     geometry = compute_scene_geometry(scene)
     turn = _turn(angle)
     ceiling = unary_union([Polygon(item.outline) for item in geometry.ceilings.values()])
-    assert not ceiling.covers(Point(turn((JAMB_A + JAMB_B) / 2.0, 0.0)))
+    # cover_walls (default since 2026-11-30): the closed ceiling lies ON the wall tops, the lintel included (it ends at the
+    # ceiling underside, no clash); without it the ceiling ends at the lintel faces
+    assert ceiling.covers(Point(turn((JAMB_A + JAMB_B) / 2.0, 0.0))) is cover_walls
     assert ceiling.covers(Point(turn((JAMB_A + JAMB_B) / 2.0, 0.31))) and ceiling.covers(Point(turn(0.31, 0.007)))
+    assert scene.derived["samcloud_build"]["ceiling_wall_overlap_max_m2"] < 1e-4  # never inside a wall reaching above it
 
 
 def test_a_space_around_two_pillars_with_different_corner_counts_is_exported(tmp_path: Path) -> None:
@@ -526,8 +534,9 @@ def test_a_passage_detected_on_one_face_still_joins_the_rooms_across_its_reveal(
         assert rooms[0].covers(Point(middle, thickness / 2.0))
 
 
+@pytest.mark.parametrize("cover_walls", [False, True])
 @pytest.mark.parametrize("island_height", [None, 1.31])
-def test_a_space_around_an_island_of_walls_has_no_ceiling_in_the_full_height_ones(island_height: float | None) -> None:
+def test_a_space_around_an_island_of_walls_has_no_ceiling_in_the_full_height_ones(island_height: float | None, cover_walls: bool) -> None:
     pieces = [
         ((0.0, 0.0), (5.07, 0.0), 0.253, "face"), ((0.0, 4.07), (5.07, 4.07), 0.253, "face"),
         ((0.0, 0.0), (0.0, 4.07), 0.253, "face"), ((5.07, 0.0), (5.07, 4.07), 0.253, "face"),
@@ -536,11 +545,16 @@ def test_a_space_around_an_island_of_walls_has_no_ceiling_in_the_full_height_one
     ring = [(0.1265, 0.1265), (4.9435, 0.1265), (4.9435, 3.9435), (0.1265, 3.9435)]
     plan = _plan(pieces, [], rooms=[ring])
     plan.walls[-1].height_m = island_height
-    geometry = compute_scene_geometry(build_scene(plan))
+    scene = build_scene(plan, config={"ceiling": {"cover_walls": cover_walls}})
+    geometry = compute_scene_geometry(scene)
     ceiling = unary_union([Polygon(item.outline) for item in geometry.ceilings.values()])
     turn = _turn(0.0)
-    assert ceiling.covers(Point(turn(2.52, 2.017))) is (island_height is not None)
+    # cover_walls: the full-height island ends at the ceiling underside and the ceiling closes over it (like over every wall);
+    # without it the ceiling leaves the full-height island out
+    assert ceiling.covers(Point(turn(2.52, 2.017))) is (cover_walls or island_height is not None)
     assert ceiling.covers(Point(turn(2.52, 2.31))) and ceiling.covers(Point(turn(0.51, 2.017)))
+    if cover_walls:  # counted against walls reaching above the ceiling underside only (the old metric counts any wall)
+        assert scene.derived["samcloud_build"]["ceiling_wall_overlap_max_m2"] < 1e-4
 
 
 def test_the_refinement_still_starts_from_the_detection_on_the_face(tmp_path: Path) -> None:
@@ -580,7 +594,7 @@ def test_a_measured_band_does_not_flip_the_host_between_two_pieces_that_tie() ->
 def test_a_door_against_a_slanted_crossing_wall_leaves_no_step_or_hole(lean: float) -> None:
     thickness = 0.217
     shift = math.tan(math.radians(lean))
-    face = 2.903 + thickness / 2.0 * abs(shift)  # the crossing wall's near face meets the door wall beyond the door
+    face = JAMB_B + thickness / 2.0 * abs(shift)  # the crossing wall's near face meets the door wall beyond the door
     axis = face + 0.1 / math.cos(math.radians(lean))
     pieces = [
         ((0.0, 0.0), (JAMB_A, 0.0), thickness, "face"),

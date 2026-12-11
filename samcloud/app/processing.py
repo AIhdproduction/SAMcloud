@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
+from samcloud.colmap.depth_prior import project_depth_model
 from samcloud.core.configuration import load_global_config
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.core.storage import ensure_text_model, storage_settings
@@ -413,8 +414,6 @@ class ProcessingManager:
             "1" if instance_settings.get("debug_ply", False) else "0",
             "--geometry-refinement",
             "1" if classification.get("geometry_refinement", True) else "0",
-            "--depth-model",
-            str(settings.get("refinement", {}).get("depth_model", "large")),
             "--depth-fill",
             "1" if settings.get("refinement", {}).get("depth_fill", True) else "0",
             "--surface-fusion",
@@ -435,6 +434,12 @@ class ProcessingManager:
             "--auto-dxf",
             "1" if auto_dxf_requested(settings) else "0",
         ]
+        refinement = settings.get("refinement", {})
+        model = project_depth_model(refinement.get("depth_model"))
+        if model != "auto":
+            command.extend(["--depth-model", model])
+        if refinement.get("depth_usage"):
+            command.extend(["--depth-usage", refinement["depth_usage"]])
         threshold_sweep = classification.get("threshold_sweep", [])
         if threshold_sweep:
             threshold_sweep_value = (
@@ -443,6 +448,12 @@ class ProcessingManager:
                 else ",".join(str(value) for value in threshold_sweep)
             )
             command.extend(["--threshold-sweep", threshold_sweep_value])
+        # Optional; only passed when they differ from the pipeline defaults (rasters kept, normal check off).
+        if not classification.get("keep_label_rasters", True):
+            command.extend(["--keep-label-rasters", "0"])
+        if classification.get("depth_check_normals", False):
+            command.extend(["--depth-check-normals", "1", "--depth-check-normal-tol",
+                            str(float(classification.get("depth_check_normal_tol", 25.0)))])
         if capture_type == "panorama_360":
             if sources.get("panorama_image_directory"):
                 command.extend(["--panorama-images", sources["panorama_image_directory"]])
@@ -662,6 +673,7 @@ _EXIT_MESSAGES = (
     (re.compile(r"LAS export ended with exit code (-?\d+)\. See reports/export\.log\."), "processing.error.export_exit"),
 )
 _KNOWN_TEXT_PREFIXES = ("workflow.stage.", "workflow.step.")
+_AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
 
 
 def display_progress_text(text: object) -> object:
@@ -675,6 +687,9 @@ def display_progress_text(text: object) -> object:
     key = _PROGRESS_TEXT_KEYS.get(text)
     if key is not None:
         return t(key)
+    review = _AI_REVIEW_DETAIL.fullmatch(text)
+    if review is not None:  # automatic DXF/IFC stage while the AI review of a storey runs
+        return t("ai_review.progress_level", level=review.group(1)) if review.group(1) else t("ai_review.progress")
     for pattern, message_key in _EXIT_MESSAGES:
         match = pattern.fullmatch(text)
         if match is not None:

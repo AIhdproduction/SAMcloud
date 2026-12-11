@@ -20,7 +20,7 @@ products exist and how long every step took. The code is in `samcloud/report/`.
 9. **Improve and filter (step 6)**: points removed or added per stage.
 10. **Products**: files with size and CRS, DXF quality check.
 11. **Runtimes**: seconds per step, hardware.
-12. **Appendix**: warnings from the run log, optional camera list per image.
+12. **Appendix**: warnings from the run log (including an AI review that ended incomplete, with its scope and reason, read from `reports/ai_review_*.json`), optional camera list per image.
 
 ## Creating the report
 
@@ -52,11 +52,12 @@ sections (`camera_list: false`, `class_details: true`).
 
 New runs write `reports/processing_metrics.json` at their end. For older
 projects the report derives what it can from existing reports, logs, the COLMAP
-model and the score files; such sections carry the note "aus Lauf-Daten
-abgeleitet" (derived from run data). A value that only a new run would record
-(software version, hardware, submodels, ...) shows "nicht erfasst (älterer
-Lauf)". A value that does not apply shows its own wording, e.g. "keine
-AprilTags" or "ohne Passpunkte". Nothing is guessed.
+model and the score files; such sections carry the note "derived from run data"
+(German report: "aus Lauf-Daten abgeleitet"). A value that only a new run would
+record (software version, hardware, submodels, ...) shows "not recorded (older
+run)" ("nicht erfasst (älterer Lauf)" in the German report). A value that does
+not apply shows its own wording, for example "no AprilTags" or "without control
+points". Nothing is guessed.
 
 `reports/protocol_data.json` holds all raw values behind the PDF, in source
 units (metres, pixels, seconds). It is the basis for a later HTML export. Texts

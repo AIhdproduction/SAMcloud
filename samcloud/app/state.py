@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from samcloud.core.project_manager import ProjectManager
+from samcloud.core.project_manager import ProjectManager, mark_project_opened
 from samcloud.app.processing import ProcessingManager
 
 
@@ -18,6 +18,7 @@ class ApplicationState:
         """Set the project used by all workflow pages."""
         self.projects.load(project_directory)
         self.active_project_directory = project_directory
+        mark_project_opened(project_directory)  # project lists show the last opened project first
 
     def active_project(self) -> dict | None:
         """Return the open project metadata, if a project has been selected."""

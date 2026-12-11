@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -31,7 +33,62 @@ DEFAULTS = {
     # least this many plain views look straight through is removed (0 disables).  visibility_ignore_masks: SAM
     # mirror-mask pixels give no visibility evidence (their depth is virtual).
     "free_space_views": 2, "visibility_ignore_masks": True,
+    # Experiment switches (all off by default; defaults reproduce the previous behaviour exactly):
+    # phantom_min_behind_m: reflection ghosts are only removed this far (or the visibility margin, whichever is
+    #   larger) behind the mirror plane; 0 keeps the visibility margin alone.
+    # polygon_mask_all_views: project every confirmed mirror polygon into every view and treat the unoccluded
+    #   part like the SAM mirror mask (TSDF fusion and visibility evidence), not only in the detection views.
+    # protect_band_m / protect_front_m: points inside the mirror polygon prism from protect_band_m behind to
+    #   protect_front_m in front of the plane survive the visibility, ray-march, class-coherence and haze removals.
+    # max_area_m2 / require_wall_host_sides: detection sanity checks (0 = off); sanity_action "report" only
+    #   records failing mirrors, "drop" discards them.
+    # protect_phantom: band points also survive the phantom (reflection) removal - otherwise another mirror's
+    #   cone can delete a mirror surface, whose own views see mirror pixels and so never count as direct views.
+    # protect_band_track_input: the band test is made once at the step-6 input positions and the flag follows
+    #   the points through all stages (snap / plane snapping can move a band point out of the band before the
+    #   later removals test it at its new position).
+    # protect_snap: "off" | "keep" | "plane": band points are not dropped by the TSDF snap (free space, behind
+    #   surface, not converged) and are not put onto a wall/ceiling/floor plane; "keep" leaves them at their
+    #   input position, "plane" projects them onto their own mirror plane (the nearest one whose prism holds them).
+    "protect_phantom": False, "protect_band_track_input": False, "protect_snap": "off",
+    "phantom_min_behind_m": 0.0, "polygon_mask_all_views": False, "protect_band_m": 0.0, "protect_front_m": 0.05,
+    "max_area_m2": 0.0, "require_wall_host_sides": 0, "host_side_min_points": 10, "sanity_action": "report",
+    # Detection hardening (all off by default; decisions are logged per mirror in ``Mirror.sanity`` and rejected
+    # mirrors in ``detect_mirrors(...).dropped`` / the report's ``mirrors_dropped``):
+    # plane_gate_max_tilt_deg / plane_gate_max_offset_m (0 = off): compare the mirror plane with the nearest
+    #   roughly parallel wall plane (RANSAC on wall-class depth pixels in a band around the mirror mask,
+    #   ``plane_gate_wall_label_ids``, ``plane_gate_wall_band_px`` beyond the ring); a plane tilted more than
+    #   the maximum or further than the offset from that wall fails.  plane_gate_action: "report" (log only),
+    #   "drop" (discard failing mirrors) or "snap_to_wall_parallel" (tilt failures take the wall normal and
+    #   keep their offset, i.e. the plane through the mirror centre; offset failures are discarded).
+    #   No wall found is only logged ("no_wall") unless plane_gate_require_wall is set.
+    # min_camera_distance_m (0 = off): views whose camera centre lies closer than this to (or behind) the
+    #   fitted plane are dropped as evidence; the group plane is refitted once without them and the mirror is
+    #   rejected when fewer than ``min_views`` independent views remain.
+    # mask_spill_guard: per view, mask pixels whose measured depth is not behind the final mirror plane by at
+    #   least ``min_depth_jump_m`` (tiles, frames, objects in front: real surfaces, not reflections) are
+    #   removed, the rest is opened by ``mask_spill_open_px``, the largest component kept and its convex hull
+    #   becomes the polygon (falls back to the full mask below ``mask_spill_min_keep`` of the mask pixels).
+    # merge_duplicates: after detection, merge mirrors of one physical mirror (normals within
+    #   merge_duplicates_angle_deg, each plane within merge_duplicates_offset_m of the other centre, polygon
+    #   overlap / smaller polygon >= merge_duplicates_overlap) into one record: union polygon, union views,
+    #   area-weighted plane average.  (merge_angle_deg / merge_offset_m are the candidate grouping keys.)
+    "plane_gate_max_tilt_deg": 0.0, "plane_gate_max_offset_m": 0.0, "plane_gate_action": "report",
+    "plane_gate_require_wall": False, "plane_gate_wall_label_ids": [2], "plane_gate_wall_band_px": 40,
+    "plane_gate_wall_ransac_m": 0.03,
+    "min_camera_distance_m": 0.0,
+    "mask_spill_guard": False, "mask_spill_open_px": 2, "mask_spill_min_keep": 0.2,
+    "merge_duplicates": False, "merge_duplicates_angle_deg": 5.0, "merge_duplicates_offset_m": 0.05,
+    "merge_duplicates_overlap": 0.3,
 }
+
+
+class MirrorList(list):
+    """Confirmed mirrors; ``dropped`` lists mirrors/candidates the optional detection checks rejected."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.dropped: list[dict[str, Any]] = []
 
 
 @dataclass
@@ -44,6 +101,9 @@ class MirrorCandidate:
     outline: np.ndarray
     ring_points: np.ndarray
     ring_depths: np.ndarray
+    # optional, only filled when the plane gate / mask spill guard is on
+    wall_points: np.ndarray | None = None
+    mask_depths: np.ndarray | None = None  # geometric depth at the mask pixels (np.nonzero order), 0 = invalid
 
 
 @dataclass
@@ -56,6 +116,12 @@ class Mirror:
     masks: dict[str, np.ndarray] = field(default_factory=dict)
     dilate_px: int = 6
     filter_stats: dict[str, int] = field(default_factory=dict)
+    # minimum removal depth behind the plane in project units (phantom_min_behind_m x units_per_metre; 0 = margin only)
+    min_behind: float = 0.0
+    # detection sanity numbers/flags (only filled when a sanity check is configured)
+    sanity: dict[str, Any] = field(default_factory=dict)
+    # ring inlier points of the plane fit (kept for merging duplicates)
+    ring_points: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
     def area(self) -> float:
@@ -227,7 +293,32 @@ def mirror_candidate(view: View, geometric: np.ndarray, mask: np.ndarray, settin
                                   np.ones(len(hull)))) @ view.rotation
     distances = -(view.center @ normal + offset) / (directions @ normal)
     outline = view.center + directions * distances[:, None]
-    return MirrorCandidate(view, normal, offset, center, mask, outline, points, depths)
+    wall_points = _wall_band_points(view, depth, mask, labels, settings) if _plane_gate_active(settings) else None
+    mask_depths = depth[mask].astype(np.float32) if bool(settings.get("mask_spill_guard", False)) else None
+    return MirrorCandidate(view, normal, offset, center, mask, outline, points, depths, wall_points, mask_depths)
+
+
+def _plane_gate_active(settings: dict[str, Any]) -> bool:
+    return float(settings.get("plane_gate_max_tilt_deg", 0.0) or 0.0) > 0 \
+        or float(settings.get("plane_gate_max_offset_m", 0.0) or 0.0) > 0
+
+
+def _wall_band_points(view: View, depth: np.ndarray, mask: np.ndarray, labels: np.ndarray | None,
+                      settings: dict[str, Any], limit: int = 4000) -> np.ndarray:
+    """World points of wall-class pixels (any class without labels) in a band around the mirror mask."""
+    inner_px = int(settings["ring_inner_px"])
+    outer_px = int(settings["ring_outer_px"]) + max(1, int(settings.get("plane_gate_wall_band_px", 40)))
+    outer = cv2.dilate(mask.astype(np.uint8), np.ones((2 * outer_px + 1,) * 2, np.uint8)) > 0
+    inner = cv2.dilate(mask.astype(np.uint8), np.ones((2 * inner_px + 1,) * 2, np.uint8)) > 0
+    band = outer & ~inner & (depth > 0)
+    if labels is not None:
+        band &= np.isin(labels, np.asarray(settings.get("plane_gate_wall_label_ids", [2]), dtype=np.int64))
+    pixels_yx = np.argwhere(band)
+    if len(pixels_yx) > limit:
+        pixels_yx = pixels_yx[np.random.default_rng(view.index).choice(len(pixels_yx), limit, replace=False)]
+    if not len(pixels_yx):
+        return np.zeros((0, 3))
+    return _world_points(view, pixels_yx[:, ::-1], depth[pixels_yx[:, 0], pixels_yx[:, 1]], depth.shape)
 
 
 def _basis(normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -300,6 +391,9 @@ def detect_mirrors(views: list[View], stereo_dir: Path, masks_dir: Path | str | 
     settings = {**DEFAULTS, **(settings or {})}
     if not bool(settings["enabled"]) or masks_dir is None or not Path(masks_dir).is_dir():
         return []
+    unit = float(settings.get("units_per_metre", 1.0))
+    min_camera = max(0.0, float(settings.get("min_camera_distance_m", 0.0) or 0.0)) * unit
+    result = MirrorList()
     candidates: list[MirrorCandidate] = []
     for view in views:
         mask = read_mirror_mask(masks_dir, view.name)
@@ -309,6 +403,13 @@ def detect_mirrors(views: list[View], stereo_dir: Path, masks_dir: Path | str | 
         labels_path = Path(labels_dir) / f"{view.name}.png" if labels_dir is not None else None
         labels = cv2.imread(str(labels_path), cv2.IMREAD_UNCHANGED) if labels_path is not None and labels_path.is_file() else None
         candidate = mirror_candidate(view, read_colmap_array(path), mask, settings, labels)
+        if candidate is not None and min_camera > 0:
+            distance = float(candidate.normal @ view.center + candidate.offset)
+            if distance < min_camera:
+                result.dropped.append({"stage": "candidate", "reason": "camera_too_close", "views": [view.name],
+                                       "camera_distance_m": round(distance / unit, 3),
+                                       "centre": [round(float(value), 3) for value in candidate.center]})
+                continue
         if candidate is not None:
             candidates.append(candidate)
     groups: list[list[MirrorCandidate]] = []
@@ -319,35 +420,491 @@ def detect_mirrors(views: list[View], stereo_dir: Path, masks_dir: Path | str | 
                 break
         else:
             groups.append([candidate])
-    mirrors: list[Mirror] = []
+    gate_active = _plane_gate_active(settings)
+    spill_guard = bool(settings.get("mask_spill_guard", False))
     for group in groups:
-        independent: list[MirrorCandidate] = []
-        for candidate in group:
-            if not independent or all(np.linalg.norm(candidate.view.center - other.view.center) >= float(settings["min_baseline_m"]) * float(settings.get("units_per_metre", 1.0))
-                                      for other in independent):
-                independent.append(candidate)
-        if len(independent) < int(settings["min_views"]):
+        if len(_independent(group, settings)) < int(settings["min_views"]):
             continue
-        all_points = np.concatenate([candidate.ring_points for candidate in group])
-        all_depths = np.concatenate([candidate.ring_depths for candidate in group])
-        fitted = _fit_plane_ransac(all_points, all_depths, min(candidate.view.index for candidate in group))
-        if fitted is None or fitted[2].mean() < 0.60:
+        plane = _group_plane(group)
+        if plane is None:
             continue
-        normal, offset, inliers = fitted
-        if abs(float(normal[2])) > np.sin(np.deg2rad(10.0)):
-            continue
-        center = all_points[inliers].mean(axis=0)
-        if normal @ (group[0].view.center - center) < 0:
-            normal, offset = -normal, -offset
+        normal, offset, center, ring_inliers = plane
+        decisions: dict[str, Any] = {}
+        if min_camera > 0:
+            group, refit, camera_info = _camera_support(group, plane, min_camera, settings)
+            decisions["camera_distance"] = camera_info
+            if refit is None:
+                result.dropped.append(_drop_record("camera_too_close", normal, center, group, camera_distance=camera_info))
+                print(f"Mirror at {np.round(center, 2).tolist()} dropped: supporting cameras closer than "
+                      f"{min_camera / unit:.2f} m to its plane")
+                continue
+            normal, offset, center, ring_inliers = refit
+        snapped = False
+        if gate_active:
+            walls = [candidate.wall_points for candidate in group if candidate.wall_points is not None]
+            wall_points = np.concatenate(walls) if walls else np.zeros((0, 3))
+            normal, offset, gate_info, keep = _plane_gate(normal, offset, center, wall_points, settings,
+                                                          min(candidate.view.index for candidate in group))
+            decisions["plane_gate"] = gate_info
+            if not keep:
+                result.dropped.append(_drop_record("plane_gate", normal, center, group, plane_gate=gate_info))
+                print(f"Mirror at {np.round(center, 2).tolist()} dropped by the plane gate: {gate_info.get('flags')}")
+                continue
+            snapped = gate_info.get("decision") == "snapped"
+            if snapped and min_camera > 0:
+                close = [candidate for candidate in group if float(normal @ candidate.view.center + offset) < min_camera]
+                decisions["camera_distance"]["dropped_after_snap"] = [candidate.view.name for candidate in close]
+                group = [candidate for candidate in group if all(candidate is not other for other in close)]
+                if not group or len(_independent(group, settings)) < int(settings["min_views"]):
+                    result.dropped.append(_drop_record("camera_too_close", normal, center, group or close,
+                                                       camera_distance=decisions["camera_distance"]))
+                    continue
         first, second = _basis(normal)
         polygons = []
+        spill_status: dict[str, int] = {}
         for candidate in group:
-            relative = candidate.outline - center
+            outline = None
+            if spill_guard:
+                outline, status = _spill_clipped_outline(candidate, normal, offset, settings)
+                spill_status[status] = spill_status.get(status, 0) + 1
+            if outline is None and snapped:
+                outline = _rays_to_plane(candidate.view.center, candidate.outline, normal, offset)
+            if outline is None:
+                outline = candidate.outline
+            relative = outline - center
             polygons.append(np.column_stack((relative @ first, relative @ second)))
-        mirrors.append(Mirror(normal, offset, center, polygons, [candidate.view for candidate in group],
-                              {candidate.view.name: candidate.mask for candidate in group},
-                              int(settings["mirror_dilate_px"])))
-    return mirrors
+        mirror = Mirror(normal, offset, center, polygons, [candidate.view for candidate in group],
+                        {candidate.view.name: candidate.mask for candidate in group},
+                        int(settings["mirror_dilate_px"]))
+        mirror.ring_points = ring_inliers
+        mirror.min_behind = max(0.0, float(settings.get("phantom_min_behind_m", 0.0) or 0.0)) * unit
+        mirror.sanity = mirror_sanity(mirror, ring_inliers, settings)
+        if spill_guard:
+            unclipped = [np.column_stack(((candidate.outline - center) @ first, (candidate.outline - center) @ second))
+                         for candidate in group]
+            before = Mirror(normal, offset, center, unclipped, []).area
+            decisions["spill_guard"] = {"views": spill_status, "area_before_m2": round(before / (unit * unit), 4),
+                                        "area_after_m2": round(mirror.area / (unit * unit), 4)}
+        if decisions:
+            mirror.sanity = {**mirror.sanity, **decisions}
+        if mirror.sanity.get("flags") and str(settings.get("sanity_action", "report")) == "drop":
+            print(f"Mirror at {np.round(center, 2).tolist()} dropped by the sanity checks: {mirror.sanity['flags']}")
+            result.dropped.append(_drop_record("sanity", normal, center, group, flags=list(mirror.sanity["flags"])))
+            continue
+        result.append(mirror)
+    if bool(settings.get("merge_duplicates", False)) and len(result) > 1:
+        merged = MirrorList(merge_duplicate_mirrors(list(result), settings))
+        merged.dropped = result.dropped
+        result = merged
+    return result
+
+
+def _independent(group: list[MirrorCandidate], settings: dict[str, Any]) -> list[MirrorCandidate]:
+    """Candidates of ``group`` whose cameras are at least ``min_baseline_m`` apart (greedy, in order)."""
+    independent: list[MirrorCandidate] = []
+    for candidate in group:
+        if not independent or all(np.linalg.norm(candidate.view.center - other.view.center) >= float(settings["min_baseline_m"]) * float(settings.get("units_per_metre", 1.0))
+                                  for other in independent):
+            independent.append(candidate)
+    return independent
+
+
+def _group_plane(group: list[MirrorCandidate]) -> tuple[np.ndarray, float, np.ndarray, np.ndarray] | None:
+    """(normal towards the first camera, offset, centre, ring inlier points) of a candidate group, or None."""
+    all_points = np.concatenate([candidate.ring_points for candidate in group])
+    all_depths = np.concatenate([candidate.ring_depths for candidate in group])
+    fitted = _fit_plane_ransac(all_points, all_depths, min(candidate.view.index for candidate in group))
+    if fitted is None or fitted[2].mean() < 0.60:
+        return None
+    normal, offset, inliers = fitted
+    if abs(float(normal[2])) > np.sin(np.deg2rad(10.0)):
+        return None
+    center = all_points[inliers].mean(axis=0)
+    if normal @ (group[0].view.center - center) < 0:
+        normal, offset = -normal, -offset
+    return normal, offset, center, all_points[inliers]
+
+
+def _drop_record(reason: str, normal: np.ndarray, center: np.ndarray, group: list[MirrorCandidate],
+                 **details: Any) -> dict[str, Any]:
+    return {"stage": "mirror", "reason": reason, "centre": [round(float(value), 3) for value in center],
+            "normal": [round(float(value), 4) for value in normal],
+            "views": [candidate.view.name for candidate in group], **details}
+
+
+def _camera_support(group: list[MirrorCandidate], plane: tuple, min_camera: float, settings: dict[str, Any]):
+    """Drop views whose camera lies closer than ``min_camera`` to (or behind) the group plane; refit once.
+
+    Returns (remaining group, plane or None when the mirror is rejected, log dict).
+    """
+    unit = float(settings.get("units_per_metre", 1.0))
+    normal, offset = plane[0], plane[1]
+    distances = [float(normal @ candidate.view.center + offset) for candidate in group]
+    close = [candidate for candidate, distance in zip(group, distances) if distance < min_camera]
+    info: dict[str, Any] = {"min_m": round(min(distances) / unit, 3), "dropped_views": [c.view.name for c in close]}
+    if not close:
+        info["decision"] = "kept"
+        return group, plane, info
+    kept = [candidate for candidate in group if all(candidate is not other for other in close)]
+    if not kept or len(_independent(kept, settings)) < int(settings["min_views"]):
+        info["decision"] = "dropped"
+        return kept or group, None, info
+    refit = _group_plane(kept)
+    if refit is None:
+        info["decision"] = "dropped_refit_failed"
+        return kept, None, info
+    after = [float(refit[0] @ candidate.view.center + refit[1]) for candidate in kept]
+    info["min_after_m"] = round(min(after) / unit, 3)
+    if min(after) < min_camera:
+        info["decision"] = "dropped"
+        return kept, None, info
+    info["decision"] = "refit"
+    return kept, refit, info
+
+
+def _vertical_planes(points: np.ndarray, threshold: float, seed: int = 0, max_planes: int = 4,
+                     trials: int = 256) -> list[tuple[np.ndarray, float, int]]:
+    """Sequential RANSAC for near-vertical planes (|n_z| <= sin 10 deg): [(normal, offset, inliers)]."""
+    rng = np.random.default_rng(seed)
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    if len(points) > 20000:
+        points = points[rng.choice(len(points), 20000, replace=False)]
+    minimum = max(30, int(0.05 * len(points)))
+    max_z = np.sin(np.deg2rad(10.0))
+    planes: list[tuple[np.ndarray, float, int]] = []
+    remaining = points
+    for _ in range(max_planes):
+        if len(remaining) < minimum:
+            break
+        best, best_count = None, 0
+        for _trial in range(trials):
+            sample = remaining[rng.choice(len(remaining), 3, replace=False)]
+            normal = np.cross(sample[1] - sample[0], sample[2] - sample[0])
+            norm = np.linalg.norm(normal)
+            if norm < 1e-12:
+                continue
+            normal = normal / norm
+            if abs(float(normal[2])) > max_z:
+                continue
+            offset = -float(normal @ sample[0])
+            count = int((np.abs(remaining @ normal + offset) <= threshold).sum())
+            if count > best_count:
+                best, best_count = (normal, offset), count
+        if best is None or best_count < minimum:
+            break
+        normal, offset = best
+        inliers = np.abs(remaining @ normal + offset) <= threshold
+        centre = remaining[inliers].mean(axis=0)
+        _u, _s, vt = np.linalg.svd(remaining[inliers] - centre, full_matrices=False)
+        refined = vt[-1] / np.linalg.norm(vt[-1])
+        if abs(float(refined[2])) <= max_z:
+            normal, offset = refined, -float(refined @ centre)
+            inliers = np.abs(remaining @ normal + offset) <= threshold
+        planes.append((normal, offset, int(inliers.sum())))
+        remaining = remaining[~inliers]
+    return planes
+
+
+def _plane_gate(normal: np.ndarray, offset: float, center: np.ndarray, wall_points: np.ndarray,
+                settings: dict[str, Any], seed: int = 0) -> tuple[np.ndarray, float, dict[str, Any], bool]:
+    """Compare a mirror plane with the nearest roughly parallel wall plane; returns (normal, offset, log, keep)."""
+    unit = float(settings.get("units_per_metre", 1.0))
+    max_tilt = float(settings.get("plane_gate_max_tilt_deg", 0.0) or 0.0)
+    max_offset = float(settings.get("plane_gate_max_offset_m", 0.0) or 0.0) * unit
+    action = str(settings.get("plane_gate_action", "report"))
+    threshold = float(settings.get("plane_gate_wall_ransac_m", 0.03)) * unit
+    info: dict[str, Any] = {"action": action, "wall_points": int(len(wall_points))}
+    walls = [(n, d) for n, d, _count in _vertical_planes(wall_points, threshold, seed)
+             if abs(float(n @ normal)) >= np.cos(np.deg2rad(45.0))] if len(wall_points) else []
+    if not walls:
+        keep = not (bool(settings.get("plane_gate_require_wall", False)) and action in ("drop", "snap_to_wall_parallel"))
+        info.update({"wall_found": False, "flags": ["no_wall"], "decision": "kept" if keep else "dropped"})
+        return normal, offset, info, keep
+    wall_normal, wall_offset = min(walls, key=lambda wall: abs(float(wall[0] @ center + wall[1])))
+    if float(wall_normal @ normal) < 0:
+        wall_normal, wall_offset = -wall_normal, -wall_offset
+    tilt = float(np.degrees(np.arccos(np.clip(float(wall_normal @ normal), -1.0, 1.0))))
+    signed = float(wall_normal @ center + wall_offset)  # > 0: mirror in front of the wall (camera side)
+    flags = []
+    if max_tilt > 0 and tilt > max_tilt:
+        flags.append("tilt_gt_max")
+    if max_offset > 0 and abs(signed) > max_offset:
+        flags.append("offset_gt_max")
+    info.update({"wall_found": True, "wall_normal": [round(float(v), 4) for v in wall_normal],
+                 "wall_offset": round(float(wall_offset), 4), "tilt_deg": round(tilt, 2),
+                 "offset_m": round(signed / unit, 4), "flags": flags})
+    decision = "kept"
+    if flags and action == "drop":
+        decision = "dropped"
+    elif flags and action == "snap_to_wall_parallel":
+        if "offset_gt_max" in flags:
+            decision = "dropped"
+        else:
+            normal, offset, decision = wall_normal.copy(), -float(wall_normal @ center), "snapped"
+    info["decision"] = decision
+    return normal, offset, info, decision != "dropped"
+
+
+def _rays_to_plane(origin: np.ndarray, points: np.ndarray, normal: np.ndarray, offset: float) -> np.ndarray:
+    """Intersect the rays origin -> points with a plane (orthogonal projection where a ray misses it)."""
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    directions = points - origin
+    denominator = directions @ normal
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fraction = -(origin @ normal + offset) / np.where(np.abs(denominator) > 1e-12, denominator, np.nan)
+    result = origin + directions * fraction[:, None]
+    bad = ~np.isfinite(fraction) | (fraction <= 0)
+    if bad.any():
+        result[bad] = points[bad] - (points[bad] @ normal + offset)[:, None] * normal
+    return result
+
+
+def _spill_clipped_outline(candidate: MirrorCandidate, normal: np.ndarray, offset: float,
+                           settings: dict[str, Any]) -> tuple[np.ndarray | None, str]:
+    """Outline (on the given plane) of the part of the mask that looks through the mirror, or (None, reason).
+
+    A reflection's measured depth is virtual and lies behind the mirror plane.  Mask pixels with a valid depth
+    that is not at least ``min_depth_jump_m`` behind the plane (tiles around the glass, the frame, objects in
+    front) are real surfaces: they are removed.  Pixels without depth stay (unknown).  The rest is opened,
+    the largest component kept and its convex hull projected onto the plane, so inner gaps do not matter.
+    """
+    if candidate.mask_depths is None:
+        return None, "no_depth"
+    view, mask = candidate.view, np.asarray(candidate.mask, dtype=bool)
+    py, px = np.nonzero(mask)
+    measured = np.asarray(candidate.mask_depths, dtype=np.float64)
+    if len(measured) != len(px) or not len(px):
+        return None, "no_depth"
+    height, width = mask.shape
+    u = (px + 0.5) * view.width / width
+    v = (py + 0.5) * view.height / height
+    directions = np.column_stack(((u - view.cx) / view.fx, (v - view.cy) / view.fy, np.ones(len(u)))) @ view.rotation
+    denominator = directions @ normal
+    with np.errstate(divide="ignore", invalid="ignore"):
+        plane = -(view.center @ normal + offset) / np.where(np.abs(denominator) > 1e-12, denominator, np.nan)
+    jump = float(settings["min_depth_jump_m"]) * float(settings.get("units_per_metre", 1.0))
+    spill = (measured > 0) & np.isfinite(plane) & (plane > 0) & (measured < plane + jump)
+    if not spill.any():
+        return None, "no_spill"
+    keep = np.zeros(mask.shape, np.uint8)
+    keep[py[~spill], px[~spill]] = 1
+    radius = int(settings.get("mask_spill_open_px", 2))
+    if radius > 0:
+        keep = cv2.morphologyEx(keep, cv2.MORPH_OPEN, np.ones((2 * radius + 1,) * 2, np.uint8))
+    count, components, stats, _ = cv2.connectedComponentsWithStats(keep, connectivity=8)
+    if count <= 1:
+        return None, "fallback_empty"
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if int(stats[largest, cv2.CC_STAT_AREA]) < float(settings.get("mask_spill_min_keep", 0.2)) * len(px):
+        return None, "fallback_small"
+    hull = _mask_hull(components == largest)
+    if hull is None:
+        return None, "fallback_empty"
+    directions = np.column_stack((((hull[:, 0] + 0.5) * view.width / width - view.cx) / view.fx,
+                                  ((hull[:, 1] + 0.5) * view.height / height - view.cy) / view.fy,
+                                  np.ones(len(hull)))) @ view.rotation
+    points = view.center + directions
+    return _rays_to_plane(view.center, points, normal, offset), "clipped"
+
+
+def _polygons_world(mirror: Mirror) -> list[np.ndarray]:
+    first, second = _basis(mirror.normal)
+    result = []
+    for polygon in mirror.polygons:
+        planar = np.asarray(polygon, dtype=np.float64)
+        if planar.ndim == 2 and len(planar) >= 3 and np.isfinite(planar[:, :2]).all():
+            result.append(mirror.center + planar[:, :1] * first + planar[:, 1:2] * second)
+    return result
+
+
+def evidence_switch_enabled() -> bool:
+    """True when ``window_mirror_evidence.enabled`` (config/bim_openings.yaml) is on; any config problem means off."""
+    try:
+        from samcloud.bim.openings3d.config import load_openings_config
+
+        section = getattr(load_openings_config(), "window_mirror_evidence", None)
+        return bool(section is not None and getattr(section, "enabled", False))
+    except Exception:  # noqa: BLE001 - the evidence products are optional
+        return False
+
+
+def mirror_evidence_product(
+    mirrors: list[Mirror], units_per_metre: float = 1.0
+) -> dict[str, Any]:
+    """Machine-readable mirror planes (world polygons) for the opening refinement (WP5, additive)."""
+    unit = float(units_per_metre) if units_per_metre and units_per_metre > 0 else 1.0
+    planes = []
+    for mirror in mirrors:
+        polygons = [
+            np.asarray(world, dtype=np.float64).tolist()
+            for world in _polygons_world(mirror)
+        ]
+        planes.append(
+            {
+                "normal": [float(value) for value in mirror.normal],
+                "offset": float(mirror.offset),
+                "centre": [float(value) for value in mirror.center],
+                "frame_polygons": polygons,
+                "area_m2": float(mirror.area) / (unit * unit),
+                "views": [view.name for view in mirror.views],
+            }
+        )
+    return {"kind": "mirror_evidence", "planes": planes}
+
+
+def write_mirror_evidence(
+    path: Path | str, mirrors: list[Mirror], units_per_metre: float = 1.0
+) -> Path:
+    """Write ``mirror_evidence_product`` atomically as JSON."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(
+                mirror_evidence_product(mirrors, units_per_metre),
+                indent=2,
+                default=float,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    return target
+
+
+def _polygon_overlap(first: Mirror, second: Mirror, cells: int = 256) -> float:
+    """Overlap area / smaller area of two mirrors' polygon unions, rasterised in ``first``'s plane."""
+    axis_u, axis_v = _basis(first.normal)
+    planes = []
+    for mirror in (first, second):
+        planes.append([np.column_stack(((world - first.center) @ axis_u, (world - first.center) @ axis_v))
+                       for world in _polygons_world(mirror)])
+    if not planes[0] or not planes[1]:
+        return 0.0
+    stacked = np.concatenate(planes[0] + planes[1])
+    low, high = stacked.min(axis=0), stacked.max(axis=0)
+    cell = max(float(np.max(high - low)) / cells, 1e-9)
+    shape = (int(np.ceil((high[1] - low[1]) / cell)) + 2, int(np.ceil((high[0] - low[0]) / cell)) + 2)
+    rasters = []
+    for polygons in planes:
+        raster = np.zeros(shape, np.uint8)
+        for polygon in polygons:
+            corners = (polygon - low) / cell + 0.5
+            cv2.fillPoly(raster, [np.round(corners * 16.0).astype(np.int32)], 1, lineType=cv2.LINE_8, shift=4)
+        rasters.append(raster > 0)
+    smaller = min(int(rasters[0].sum()), int(rasters[1].sum()))
+    return float((rasters[0] & rasters[1]).sum()) / smaller if smaller else 0.0
+
+
+def _mirrors_duplicate(first: Mirror, second: Mirror, settings: dict[str, Any]) -> bool:
+    unit = float(settings.get("units_per_metre", 1.0))
+    if float(first.normal @ second.normal) < np.cos(np.deg2rad(float(settings.get("merge_duplicates_angle_deg", 5.0)))):
+        return False
+    maximum = float(settings.get("merge_duplicates_offset_m", 0.05)) * unit
+    if abs(float(first.normal @ second.center + first.offset)) > maximum \
+            or abs(float(second.normal @ first.center + second.offset)) > maximum:
+        return False
+    return _polygon_overlap(first, second) >= float(settings.get("merge_duplicates_overlap", 0.3))
+
+
+def _merge_two(first: Mirror, second: Mirror, settings: dict[str, Any]) -> Mirror:
+    """One record for two observations of a physical mirror.
+
+    The plane is the area-weighted average of both planes (they already agree within the merge tolerances;
+    a fresh RANSAC on the union ring could bring back a tilt the plane gate removed).
+    """
+    unit = float(settings.get("units_per_metre", 1.0))
+    weights = np.array([max(first.area, 1e-9), max(second.area, 1e-9)])
+    normal = weights[0] * first.normal + weights[1] * second.normal
+    normal = normal / np.linalg.norm(normal)
+    center = (weights[0] * first.center + weights[1] * second.center) / weights.sum()
+    offset = -float(normal @ center)
+    axis_u, axis_v = _basis(normal)
+    polygons = [np.column_stack(((world - center) @ axis_u, (world - center) @ axis_v))
+                for mirror in (first, second) for world in _polygons_world(mirror)]
+    views, masks = list(first.views), dict(first.masks)
+    for view in second.views:
+        if all(view.name != other.name for other in views):
+            views.append(view)
+    for name, mask in second.masks.items():
+        if name in masks and np.shape(masks[name]) == np.shape(mask):
+            masks[name] = np.asarray(masks[name], dtype=bool) | np.asarray(mask, dtype=bool)
+        else:
+            masks.setdefault(name, mask)
+    merged = Mirror(normal, offset, center, polygons, views, masks, max(first.dilate_px, second.dilate_px))
+    merged.min_behind = max(float(first.min_behind or 0.0), float(second.min_behind or 0.0))
+    rings = [mirror.ring_points for mirror in (first, second) if mirror.ring_points is not None]
+    merged.ring_points = np.concatenate(rings) if rings else None
+    members = []
+    for mirror in (first, second):
+        previous = (mirror.sanity or {}).get("merge")
+        members.extend(previous["members"] if previous else [{
+            "centre": [round(float(value), 3) for value in mirror.center],
+            "normal": [round(float(value), 4) for value in mirror.normal],
+            "area_m2": round(float(mirror.area) / (unit * unit), 4), "views": [view.name for view in mirror.views]}])
+    merged.sanity = {**(first.sanity or {}), "merge": {"members": members, "count": len(members)}}
+    return merged
+
+
+def merge_duplicate_mirrors(mirrors: list[Mirror], settings: dict[str, Any]) -> list[Mirror]:
+    """Merge mirror records of one physical mirror (``merge_duplicates``); larger records absorb smaller ones."""
+    order = sorted(range(len(mirrors)), key=lambda index: -float(mirrors[index].area))
+    items = [[index, mirrors[index]] for index in order]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                if _mirrors_duplicate(items[i][1], items[j][1], settings):
+                    first, second = items[i][1], items[j][1]
+                    items[i] = [min(items[i][0], items[j][0]), _merge_two(first, second, settings)]
+                    del items[j]
+                    print(f"Mirror records at {np.round(first.center, 2).tolist()} and "
+                          f"{np.round(second.center, 2).tolist()} merged as duplicates")
+                    changed = True
+                    break
+            if changed:
+                break
+    return [mirror for _index, mirror in sorted(items, key=lambda item: item[0])]
+
+
+def mirror_sanity(mirror: Mirror, ring_inliers: np.ndarray, settings: dict[str, Any]) -> dict[str, Any]:
+    """Detection sanity numbers; empty unless ``max_area_m2`` or ``require_wall_host_sides`` is configured.
+
+    ``host_sides``: on how many of the four sides of the mirror outline (left/right/below/above in the plane)
+    at least ``host_side_min_points`` ring points lie on the mirror plane, i.e. a host wall frames it there.
+    """
+    max_area = float(settings.get("max_area_m2", 0.0) or 0.0)
+    required_sides = int(settings.get("require_wall_host_sides", 0) or 0)
+    if max_area <= 0 and required_sides <= 0:
+        return {}
+    unit = float(settings.get("units_per_metre", 1.0))
+    area_m2 = float(mirror.area) / max(unit * unit, 1e-12)
+    corners = np.concatenate([np.asarray(polygon, dtype=np.float64)[:, :2] for polygon in mirror.polygons]) \
+        if mirror.polygons else np.zeros((1, 2))
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    middle, half = 0.5 * (low + high), np.maximum(0.5 * (high - low), 1e-6)
+    first, second = _basis(mirror.normal)
+    relative = np.asarray(ring_inliers, dtype=np.float64).reshape(-1, 3) - mirror.center
+    local = np.column_stack((relative @ first, relative @ second)) - middle
+    scaled = local / half
+    horizontal = np.abs(scaled[:, 0]) >= np.abs(scaled[:, 1])
+    # in-plane axes are arbitrary: "left/right" = first axis, "below/above" = second axis
+    sides = {"first_neg": horizontal & (scaled[:, 0] < 0), "first_pos": horizontal & (scaled[:, 0] >= 0),
+             "second_neg": ~horizontal & (scaled[:, 1] < 0), "second_pos": ~horizontal & (scaled[:, 1] >= 0)}
+    minimum = int(settings.get("host_side_min_points", 10))
+    host_sides = int(sum(int(mask.sum()) >= minimum for mask in sides.values()))
+    flags = []
+    if max_area > 0 and area_m2 > max_area:
+        flags.append("area_gt_max")
+    if required_sides > 0 and host_sides < required_sides:
+        flags.append("host_sides_lt_required")
+    return {"area_m2": round(area_m2, 4), "host_sides": host_sides,
+            "host_side_points": {name: int(mask.sum()) for name, mask in sides.items()}, "flags": flags,
+            "action": str(settings.get("sanity_action", "report"))}
 
 
 def plane_depth_map(view: View, shape: tuple[int, int], mirror: Mirror) -> np.ndarray:
@@ -394,6 +951,16 @@ def _inside_polygons_torch(points, mirror: Mirror):
     return inside
 
 
+def behind_margin(mirror: Mirror, settings: dict[str, Any], margin_abs: float) -> float:
+    """Absolute removal margin behind ``mirror``: max(min_behind, visibility margin) in project units.
+
+    ``min_behind`` comes from the mirror (set at detection) or from ``phantom_min_behind_m`` in ``settings``;
+    with both 0 (default) this is the visibility margin, i.e. the previous behaviour.
+    """
+    from_settings = float(settings.get("phantom_min_behind_m", 0.0) or 0.0) * float(settings.get("units_per_metre", 1.0))
+    return max(float(margin_abs), float(getattr(mirror, "min_behind", 0.0) or 0.0), from_settings)
+
+
 def behind_mirror_cone(points: np.ndarray, view: View, mirrors: list[Mirror], settings: dict[str, Any]) -> np.ndarray:
     """Return points beyond a mirror plane whose ray from ``view`` crosses its polygon."""
     points = np.asarray(points, dtype=np.float64)
@@ -403,7 +970,7 @@ def behind_mirror_cone(points: np.ndarray, view: View, mirrors: list[Mirror], se
     for mirror in mirrors:
         ray = points - view.center
         distance = np.linalg.norm(ray, axis=1)
-        behind = points @ mirror.normal + mirror.offset < -(margin + margin_rel * distance)
+        behind = points @ mirror.normal + mirror.offset < -(behind_margin(mirror, settings, margin) + margin_rel * distance)
         denominator = ray @ mirror.normal
         fraction = -(view.center @ mirror.normal + mirror.offset) / np.where(np.abs(denominator) > 1e-12, denominator, np.inf)
         crossing = behind & (fraction > 0) & (fraction < 1)
@@ -422,12 +989,173 @@ def _dilated_mask(mask: np.ndarray | None, shape: tuple[int, int], radius: int) 
     return cv2.dilate(resized.astype(np.uint8), np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)) > 0
 
 
-def mirror_mask_reader(masks_dir: Path | str | None, dilate_px: int) -> Callable[[View, tuple[int, int]], np.ndarray | None]:
-    """name -> dilated SAM mirror mask at a depth-map shape, or None (no mask file / empty mask)."""
-    def read(view: View, shape: tuple[int, int]) -> np.ndarray | None:
+def mirror_mask_reader(masks_dir: Path | str | None, dilate_px: int, mirrors: list[Mirror] | None = None,
+                       settings: dict[str, Any] | None = None) -> Callable[..., np.ndarray | None]:
+    """name -> dilated SAM mirror mask at a depth-map shape, or None (no mask file / empty mask).
+
+    With ``settings["polygon_mask_all_views"]`` and confirmed ``mirrors`` the projection of every mirror
+    polygon (``polygon_view_mask``) is ORed in; the reader then takes the view's depth map as an optional
+    third argument (``read.accepts_depth``) so that surfaces in front of the mirror are not masked.
+    """
+    use_polygons = bool(mirrors) and bool((settings or {}).get("polygon_mask_all_views", False))
+
+    def read(view: View, shape: tuple[int, int], depth: np.ndarray | None = None) -> np.ndarray | None:
         mask = _dilated_mask(read_mirror_mask(masks_dir, view.name), shape, int(dilate_px))
+        if use_polygons:
+            polygon, _ = polygon_view_mask(view, shape, mirrors, depth, settings)
+            if polygon is not None:
+                mask = polygon if mask is None else (mask | polygon)
         return mask if mask is not None and mask.any() else None
+    read.accepts_depth = use_polygons
     return read
+
+
+def _clip_near(local: np.ndarray, near: float) -> np.ndarray:
+    """Clip a camera-frame polygon against the plane z = ``near`` (Sutherland-Hodgman)."""
+    clipped = []
+    for index in range(len(local)):
+        first, second = local[index], local[(index + 1) % len(local)]
+        first_in, second_in = first[2] >= near, second[2] >= near
+        if first_in:
+            clipped.append(first)
+        if first_in != second_in:
+            fraction = (near - first[2]) / (second[2] - first[2])
+            clipped.append(first + fraction * (second - first))
+    return np.asarray(clipped, dtype=np.float64).reshape(-1, 3)
+
+
+def mirror_polygon_mask(view: View, shape: tuple[int, int], mirror: Mirror, depth: np.ndarray | None = None,
+                        settings: dict[str, Any] | None = None) -> np.ndarray | None:
+    """Pixels (at ``shape``) where ``view`` looks at the confirmed mirror polygon, or None.
+
+    The polygon is dilated like the SAM masks (``mirror.dilate_px``).  With ``depth`` (the view's geometric
+    depth map, 0 = invalid) pixels whose measured surface lies clearly in front of the mirror plane are left
+    out: an object in front of the mirror is not part of it.  Cameras behind the mirror wall get None.
+    """
+    settings = settings or {}
+    if float(mirror.normal @ view.center + mirror.offset) <= 0:
+        return None
+    height, width = shape
+    first, second = _basis(mirror.normal)
+    raster = np.zeros((height, width), dtype=np.uint8)
+    unit = float(settings.get("units_per_metre", 1.0))
+    for polygon in mirror.polygons:
+        planar = np.asarray(polygon, dtype=np.float64)
+        if planar.ndim != 2 or len(planar) < 3 or not np.isfinite(planar[:, :2]).all():
+            continue
+        world = mirror.center + planar[:, :1] * first + planar[:, 1:2] * second
+        local = _clip_near(world @ view.rotation.T + view.translation, 0.05 * unit)
+        if len(local) < 3:
+            continue
+        x = (view.fx * local[:, 0] / local[:, 2] + view.cx) * width / view.width - 0.5
+        y = (view.fy * local[:, 1] / local[:, 2] + view.cy) * height / view.height - 0.5
+        corners = np.clip(np.column_stack((x, y)), -1.0e5, 1.0e5)
+        cv2.fillPoly(raster, [np.round(corners * 16.0).astype(np.int32)], 1, lineType=cv2.LINE_8, shift=4)
+    if not raster.any():
+        return None
+    radius = int(getattr(mirror, "dilate_px", 0))
+    if radius > 0:
+        raster = cv2.dilate(raster, np.ones((2 * radius + 1, 2 * radius + 1), np.uint8))
+    mask = raster > 0
+    if depth is not None:
+        measured = _resized_depth(np.asarray(depth, dtype=np.float32), shape)
+        plane = plane_depth_map(view, shape, mirror)
+        margin = float(settings.get("polygon_occlusion_margin_m", 0.05)) * unit \
+            + float(settings.get("visibility_margin_rel", 0.01)) * np.where(plane > 0, plane, 0.0)
+        mask &= ~((measured > 0) & (plane > 0) & (measured < plane - margin))
+    return mask if mask.any() else None
+
+
+def _resized_depth(depth: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    if depth.shape[:2] == tuple(shape):
+        return depth
+    return cv2.resize(depth, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
+
+
+def polygon_view_mask(view: View, shape: tuple[int, int], mirrors: list[Mirror] | None, depth: np.ndarray | None = None,
+                      settings: dict[str, Any] | None = None) -> tuple[np.ndarray | None, Mirror | None]:
+    """Union of ``mirror_polygon_mask`` over all mirrors and the mirror covering most pixels (for fill_plane)."""
+    combined = None
+    best, best_pixels = None, 0
+    for mirror in mirrors or []:
+        mask = mirror_polygon_mask(view, shape, mirror, depth, settings)
+        if mask is None:
+            continue
+        pixels = int(mask.sum())
+        if pixels > best_pixels:
+            best, best_pixels = mirror, pixels
+        combined = mask if combined is None else (combined | mask)
+    return combined, best
+
+
+def mirror_band_mask(points: np.ndarray, mirrors: list[Mirror] | None, settings: dict[str, Any]) -> np.ndarray:
+    """Points inside a mirror polygon prism from ``protect_band_m`` behind to ``protect_front_m`` in front of the plane.
+
+    All False when ``protect_band_m`` is 0 (default) or there are no mirrors.
+    """
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    result = np.zeros(len(points), dtype=bool)
+    band = float(settings.get("protect_band_m", 0.0) or 0.0)
+    if band <= 0 or not mirrors or not len(points):
+        return result
+    unit = float(settings.get("units_per_metre", 1.0))
+    behind, front = band * unit, float(settings.get("protect_front_m", 0.05)) * unit
+    for mirror in mirrors:
+        distance = points @ mirror.normal + mirror.offset
+        near = np.flatnonzero((distance >= -behind) & (distance <= front))
+        if len(near):
+            result[near[_inside_polygons(points[near], mirror)]] = True
+    return result
+
+
+PROTECT_SNAP_MODES = ("off", "keep", "plane")
+
+
+def protect_snap_mode(settings: dict[str, Any]) -> str:
+    """``protect_snap`` of the mirror settings ("off" | "keep" | "plane"); raises for other values."""
+    mode = str(settings.get("protect_snap", "off") or "off").lower()
+    if mode in ("false", "none", "0"):
+        mode = "off"
+    if mode not in PROTECT_SNAP_MODES:
+        raise ValueError(f"mirror_filter.protect_snap must be one of {PROTECT_SNAP_MODES}, not {mode!r}")
+    return mode
+
+
+def mirror_band_index(points: np.ndarray, mirrors: list[Mirror] | None, settings: dict[str, Any]) -> np.ndarray:
+    """Per point the index of the mirror whose protection prism holds it (the nearest plane wins), else -1.
+
+    Same prism as ``mirror_band_mask`` (``protect_band_m`` behind to ``protect_front_m`` in front, inside the
+    polygon); all -1 when ``protect_band_m`` is 0 or there are no mirrors.
+    """
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    index = np.full(len(points), -1, dtype=np.int64)
+    band = float(settings.get("protect_band_m", 0.0) or 0.0)
+    if band <= 0 or not mirrors or not len(points):
+        return index
+    unit = float(settings.get("units_per_metre", 1.0))
+    behind, front = band * unit, float(settings.get("protect_front_m", 0.05)) * unit
+    best = np.full(len(points), np.inf)
+    for number, mirror in enumerate(mirrors):
+        distance = points @ mirror.normal + mirror.offset
+        near = np.flatnonzero((distance >= -behind) & (distance <= front) & (np.abs(distance) < best))
+        if not len(near):
+            continue
+        near = near[_inside_polygons(points[near], mirror)]
+        index[near] = number
+        best[near] = np.abs(distance[near])
+    return index
+
+
+def project_onto_mirrors(points: np.ndarray, mirrors: list[Mirror], index: np.ndarray) -> np.ndarray:
+    """``points`` with every row of ``index >= 0`` moved onto the plane of ``mirrors[index]`` (others unchanged)."""
+    out = np.array(points, dtype=np.float64, copy=True).reshape(-1, 3)
+    index = np.asarray(index, dtype=np.int64)
+    for number, mirror in enumerate(mirrors):
+        rows = np.flatnonzero(index == number)
+        if len(rows):
+            normal = np.asarray(mirror.normal, dtype=np.float64)
+            out[rows] -= (out[rows] @ normal + float(mirror.offset))[:, None] * normal[None, :]
+    return out
 
 
 def _prior_valid_mask_torch(depth, tolerance: float):
@@ -477,7 +1205,8 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
     for mirror in mirrors:
         centres = np.stack([view.center for view in mirror.views])
         camera_distance = np.median(np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2), axis=1)
-        behind = points @ mirror.normal + mirror.offset < -(margin_abs + margin_rel * camera_distance)
+        behind = points @ mirror.normal + mirror.offset < -(behind_margin(mirror, settings, margin_abs)
+                                                            + margin_rel * camera_distance)
         candidate_masks.append(behind)
     if not any(mask.any() for mask in candidate_masks):
         return removed
@@ -679,7 +1408,7 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
     return removed
 
 
-def mirror_report(mirrors: list[Mirror], removed: np.ndarray) -> dict[str, Any]:
+def mirror_report(mirrors: list[Mirror], removed: np.ndarray, *, frame_polygons: bool = False) -> dict[str, Any]:
     return {
         "mirrors": [{"normal": [float(value) for value in mirror.normal], "centre": [float(value) for value in mirror.center],
                      "area": mirror.area, "baseline_m": mirror.baseline_m, "views": [view.name for view in mirror.views],
@@ -687,8 +1416,13 @@ def mirror_report(mirrors: list[Mirror], removed: np.ndarray) -> dict[str, Any]:
                      "prior_through": int(mirror.filter_stats.get("prior_through", 0)),
                      "removed": int(mirror.filter_stats.get("removed", 0)),
                      "direct_kept": int(mirror.filter_stats.get("direct_kept", 0)),
-                     "free_space_removed": int(mirror.filter_stats.get("free_space_removed", 0))} for mirror in mirrors],
+                     "free_space_removed": int(mirror.filter_stats.get("free_space_removed", 0)),
+                     **({"sanity": mirror.sanity} if getattr(mirror, "sanity", None) else {}),
+                     **({"frame_polygons": [np.asarray(world, dtype=np.float64).tolist()
+                                            for world in _polygons_world(mirror)]} if frame_polygons else {})}
+                    for mirror in mirrors],
         "mirror_points_removed": int(removed.sum()),
         "mirror_depth_maps_read": max((int(mirror.filter_stats.get("depth_maps_read", 0)) for mirror in mirrors), default=0),
         "mirror_prior_maps_read": max((int(mirror.filter_stats.get("prior_maps_read", 0)) for mirror in mirrors), default=0),
+        **({"mirrors_dropped": list(mirrors.dropped)} if getattr(mirrors, "dropped", None) else {}),
     }
