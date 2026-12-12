@@ -4,8 +4,9 @@ Two levels:
 
 * :func:`model_consistency` (in memory, no files, every turn of the score guard): the plan model against the IFC scene
   the exporter builds from it (:func:`samcloud.bim.scene_builder.build_scene`, the source of the IFC file and of the
-  DXF furniture outlines): the same walls (axis ends, thickness), openings (host, position along the wall, width),
-  rooms (area, centre), furniture and custom elements (centre, oriented size, angle, bottom / top), the same counts and
+  DXF furniture outlines): the same walls (matched geometrically: the exporter merges and splits pieces; axis ends,
+  thickness), openings (global position, width), rooms (area, centre), furniture, custom elements and ceiling objects
+  (centre, oriented size, angle, bottom / top), the same counts and
   one storey per level.  The guard takes back an edit that creates a NEW deviation (a deviation that exists before the
   review is reported, not blamed on an edit).
 * :func:`files_consistency` (after the re-export, ``samcloud/dxf/ai_review.refresh_exports``): the DXF file
@@ -50,7 +51,7 @@ def _rect(ring: Any) -> dict[str, Any] | None:
     angle = math.degrees(math.atan2(long_edge[1], long_edge[0])) % 180.0
     centre = polygon.centroid
     return {"centre": [float(centre.x), float(centre.y)], "size": [max(lengths), min(lengths)], "angle": angle,
-            "area": float(polygon.area)}
+            "area": float(polygon.area), "ring": [[float(x), float(y)] for x, y in polygon.exterior.coords]}
 
 
 def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
@@ -71,7 +72,8 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
             axis = (p1 - p0) / (np.linalg.norm(p1 - p0) or 1.0)
             station = float((np.asarray(opening.center, float)[:2] / upm - p0) @ axis)
         rows[str(opening.id)] = {"kind": "opening", "host": str(getattr(opening, "host_wall_id", "") or ""),
-                                 "station": station, "width": float(opening.width_m)}
+                                 "station": station, "width": float(opening.width_m),
+                                 "centre": (np.asarray(opening.center, float)[:2] / upm).tolist()}
     for room in getattr(plan, "rooms", None) or []:
         outline = (room.polygon or {}).get("exterior") if isinstance(getattr(room, "polygon", None), dict) else None
         rect = _rect([[x / upm, y / upm] for x, y in outline]) if outline else None
@@ -85,6 +87,15 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
         top = None if item.z_max is None else (float(item.z_max) - floor) / upm
         rows[str(item.id)] = {"kind": "custom" if "custom" in (item.fit or {}) else "furniture", **rect,
                               "bottom": bottom, "top": top}
+    for entry in getattr(plan, "ceiling_objects", None) or []:  # the exporter writes them as IFC furniture by their id
+        try:
+            rect = _rect([[float(x) / upm, float(y) / upm] for x, y in entry["footprint"]])
+            heights = np.asarray(entry["mesh"]["vertices"], float)[:, 2] / upm
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        if rect is not None and heights.size:
+            rows[str(entry.get("id"))] = {"kind": "ceiling", **rect, "bottom": float(heights.min()) - floor / upm,
+                                          "top": float(heights.max()) - floor / upm}
     return rows
 
 
@@ -107,8 +118,13 @@ def scene_rows(scene: Any, plan: Any) -> dict[str, dict[str, Any]]:
         tag = str(element.tag or element.id)
         if kind == "opening":
             host = walls_by_uid.get(str(params.host_wall_id))
+            centre = None
+            if host is not None:  # the opening centre in plan metres: host axis start + position along the axis
+                start, end = np.asarray(host.params.start, float), np.asarray(host.params.end, float)
+                axis = (end - start) / (np.linalg.norm(end - start) or 1.0)
+                centre = (start + axis * float(params.position_along_axis)).tolist()
             rows[tag] = {"kind": "opening", "host": str(host.tag) if host is not None else "",
-                         "station": float(params.position_along_axis), "width": float(params.width)}
+                         "station": float(params.position_along_axis), "width": float(params.width), "centre": centre}
         elif kind == "space":
             rect = _rect(params.outline)
             if rect is not None:
@@ -121,13 +137,111 @@ def scene_rows(scene: Any, plan: Any) -> dict[str, dict[str, Any]]:
             bottom, top = extra.get("z_bottom"), extra.get("z_top")
             rows[tag] = {"kind": "furniture", **rect,
                          "bottom": None if bottom is None else float(bottom) - elevation,
-                         "top": None if top is None else float(top) - elevation}
+                         "top": None if top is None else float(top) - elevation,
+                         # stood on the floor by the exporter (every object that is not wall-mounted, by design)
+                         "grounded": extra.get("mounting") == "grounded" and bottom is not None
+                         and abs(float(bottom) - elevation) < 1e-6}
     return rows
+
+
+def _segment(row: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, float]:
+    a, b = np.asarray(row["a"], float), np.asarray(row["b"], float)
+    length = float(np.linalg.norm(b - a))
+    return a, (b - a) / (length or 1.0), length
+
+
+def match_walls(plan_walls: dict[str, dict[str, Any]], scene_walls: dict[str, dict[str, Any]], *,
+                tol_m: float = TOL_M, max_angle_deg: float = 3.5) -> dict[str, list[str]]:
+    """Plan wall id -> the scene walls that carry it.  The exporter merges collinear plan pieces into one wall (keeping
+    one axis; a piece may sit up to half a thickness beside it) and splits a wall at an X crossing (``W021a`` /
+    ``W021b``), so walls are matched geometrically: nearly parallel, within half a thickness of the axis, overlapping."""
+    found: dict[str, list[str]] = {}
+    for wall_id, row in plan_walls.items():
+        a, axis, length = _segment(row)
+        mid = a + axis * length / 2.0
+        hits = []
+        for tag, other in scene_walls.items():
+            b, other_axis, other_length = _segment(other)
+            if other_length <= 0 or math.degrees(math.acos(min(1.0, abs(float(axis @ other_axis))))) > max_angle_deg:
+                continue
+            other_normal = np.array([-other_axis[1], other_axis[0]])
+            if abs(float((mid - b) @ other_normal)) > 0.5 * max(row["thickness"], other["thickness"]) + tol_m:
+                continue
+            lo, hi = sorted((float((b - a) @ axis), float((b + other_axis * other_length - a) @ axis)))
+            if min(hi, length) - max(lo, 0.0) > tol_m or tag == wall_id:
+                hits.append(tag)
+        found[wall_id] = hits
+    return found
+
+
+def _wall_mismatches(plan_walls: dict[str, dict[str, Any]], scene_walls: dict[str, dict[str, Any]], *, tol_m: float,
+                     source: str) -> list[dict[str, Any]]:
+    """Wall deviations through :func:`match_walls`: a plan wall no scene wall carries is missing, a plan axis end
+    that no carrying scene wall reaches (along the axis) or that lies beside it is an axis-end deviation, the thickness
+    is compared with the wall that carries most of it; a scene wall that carries no plan wall is missing in the plan.
+    A wall that kept its own id is held to the 2 cm tolerance; a merged piece may sit beside the kept axis as far as
+    the exporter's merge allows (half a thickness)."""
+    found: list[dict[str, Any]] = []
+    end, side = source.split("/")[0], source.split("/")[-1]
+
+    def add(element: str, what: str, left: Any, right: Any, delta: float | None = None) -> None:
+        found.append({"element": element, "kind": "wall", "what": what, "a": left, "b": right,
+                      "delta": None if delta is None else round(float(delta), 4), "source": source})
+
+    matches = match_walls(plan_walls, scene_walls, tol_m=tol_m)
+    carried = {tag for tags in matches.values() for tag in tags}
+    for wall_id in sorted(plan_walls):
+        row, tags = plan_walls[wall_id], matches.get(wall_id) or []
+        if not tags:
+            add(wall_id, f"missing in {side}", True, False)
+            continue
+        a, axis, length = _segment(row)
+        overlaps = []
+        for key, point in (("a", a), ("b", a + axis * length)):
+            best = None
+            for tag in tags:
+                start, other_axis, other_length = _segment(scene_walls[tag])
+                along = float((point - start) @ other_axis)
+                gap = max(0.0, -along, along - other_length)
+                offset = abs(float((point - start) @ np.array([-other_axis[1], other_axis[0]])))
+                allowed = tol_m + abs(row["thickness"] - scene_walls[tag]["thickness"]) / 2.0
+                if tag != wall_id:  # a merged piece: the exporter keeps the axis of the wall it merged into
+                    allowed = max(allowed, 0.5 * max(row["thickness"], scene_walls[tag]["thickness"]) + tol_m)
+                score = (gap > tol_m or offset > allowed, gap + offset)
+                if best is None or score < best[0]:
+                    best = (score, gap, offset, tag)
+            assert best is not None
+            if best[0][0]:
+                add(wall_id, f"axis end {key}", row[key], scene_walls[best[3]][key], max(best[1], best[2]))
+        for tag in tags:
+            start, other_axis, other_length = _segment(scene_walls[tag])
+            lo, hi = sorted((float((start - a) @ axis), float((start + other_axis * other_length - a) @ axis)))
+            overlaps.append((min(hi, length) - max(lo, 0.0), tag))
+        main = scene_walls[max(overlaps)[1]]
+        if abs(row["thickness"] - main["thickness"]) > tol_m:
+            add(wall_id, "thickness", row["thickness"], main["thickness"], row["thickness"] - main["thickness"])
+    for tag in sorted(set(scene_walls) - carried):
+        add(tag, f"missing in {end}", False, True)
+    return found
 
 
 def _angle_delta(a: float, b: float) -> float:
     delta = abs(float(a) - float(b)) % 180.0
     return min(delta, 180.0 - delta)
+
+
+def _outlines_differ(left: dict[str, Any], right: dict[str, Any], tol_m: float) -> bool:
+    """True unless both outlines are known and lie within ``tol_m`` of each other (Hausdorff).  The angle of the
+    minimum rotated rectangle of an irregular measured outline jumps by degrees when the exporter simplifies it by
+    1 cm; the drawn outline is what has to agree."""
+    if not left.get("ring") or not right.get("ring"):
+        return True
+    from shapely.geometry import Polygon
+
+    try:
+        return Polygon(left["ring"]).exterior.hausdorff_distance(Polygon(right["ring"]).exterior) > tol_m
+    except (TypeError, ValueError):
+        return True
 
 
 def compare_rows(a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], *, tol_m: float = TOL_M,
@@ -157,9 +271,14 @@ def compare_rows(a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], *, 
                 add(element, kind, "thickness", left["thickness"], right["thickness"],
                     left["thickness"] - right["thickness"])
         elif kind == "opening":
-            if left.get("host") and right.get("host") and left["host"] != right["host"]:
+            if left.get("centre") is not None and right.get("centre") is not None:
+                # by the global position: the exporter re-hosts openings on merged / split walls
+                distance = float(np.linalg.norm(np.asarray(left["centre"]) - np.asarray(right["centre"])))
+                if distance > tol_m:
+                    add(element, kind, "position", left["centre"], right["centre"], distance)
+            elif left.get("host") and right.get("host") and left["host"] != right["host"]:
                 add(element, kind, "host wall", left["host"], right["host"])
-            if left.get("station") is not None and right.get("station") is not None and abs(
+            elif left.get("station") is not None and right.get("station") is not None and abs(
                     left["station"] - right["station"]) > tol_m:
                 add(element, kind, "position along the wall", left["station"], right["station"],
                     left["station"] - right["station"])
@@ -180,9 +299,16 @@ def compare_rows(a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], *, 
                     add(element, kind, name, left["size"][index], right["size"][index],
                         left["size"][index] - right["size"][index])
             if min(left["size"]) > 0 and left["size"][0] - left["size"][1] > tol_m and _angle_delta(
-                    left["angle"], right["angle"]) > tol_deg:
+                    left["angle"], right["angle"]) > tol_deg and _outlines_differ(left, right, tol_m):
                 add(element, kind, "angle", left["angle"], right["angle"], _angle_delta(left["angle"], right["angle"]))
+            elif min(left["size"]) > 0 and left["size"][0] - left["size"][1] <= tol_m and left.get("ring") and right.get(
+                    "ring") and _outlines_differ(left, right, tol_m):
+                # nearly square: the long edge (and so the angle) is ambiguous; the outlines decide (90 deg symmetry)
+                delta = _angle_delta(left["angle"], right["angle"]) % 90.0
+                add(element, kind, "angle", left["angle"], right["angle"], min(delta, 90.0 - delta))
             for key in ("bottom", "top"):
+                if key == "bottom" and (left.get("grounded") or right.get("grounded")):
+                    continue  # stood on the floor by the exporter: the measured bottom is not its bottom
                 if left.get(key) is not None and right.get(key) is not None and abs(left[key] - right[key]) > tol_m:
                     add(element, kind, key, left[key], right[key], left[key] - right[key])
     return found
@@ -198,8 +324,10 @@ def _settings_tol(settings: Any) -> tuple[float, float]:
 
 
 def _result(mismatches: list[dict[str, Any]], checked: int, counts: dict[str, Any]) -> dict[str, Any]:
+    """``mismatches`` lists at most :data:`MAX_MISMATCHES` examples; ``mismatch_count`` and ``keys`` cover all."""
     return {"ok": not mismatches, "checked": checked, "mismatches": mismatches[:MAX_MISMATCHES],
-            "mismatch_count": len(mismatches), "counts": counts}
+            "mismatch_count": len(mismatches), "keys": sorted({(str(row.get("element")), str(row.get("what")))
+                                                               for row in mismatches}), "counts": counts}
 
 
 def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> dict[str, Any]:
@@ -214,7 +342,11 @@ def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> 
         return _result([{"element": "-", "kind": "file", "what": f"IFC scene not built ({type(error).__name__})",
                          "a": None, "b": None, "delta": None, "source": "plan/ifc"}], 0, {})
     left, right = plan_rows(plan), scene_rows(scene, plan)
-    mismatches = compare_rows(left, right, tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
+    walls = ({k: v for k, v in left.items() if v["kind"] == "wall"}, {k: v for k, v in right.items() if v["kind"] == "wall"})
+    mismatches = _wall_mismatches(*walls, tol_m=tol_m, source="plan/ifc")
+    mismatches += compare_rows({k: v for k, v in left.items() if k not in walls[0]},
+                               {k: v for k, v in right.items() if k not in walls[1]},
+                               tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
     storeys = len(getattr(scene, "storeys", {}) or {})
     if storeys != 1:
         mismatches.append({"element": "-", "kind": "storey", "what": f"{storeys} storeys in the IFC scene of one level",
@@ -231,7 +363,23 @@ def _count(rows: dict[str, dict[str, Any]]) -> dict[str, int]:
 
 
 def mismatch_keys(result: dict[str, Any]) -> set[tuple[str, str]]:
-    return {(str(row.get("element")), str(row.get("what"))) for row in result.get("mismatches") or []}
+    """(element, what) of every deviation (also those beyond the listed examples)."""
+    keys = {(str(row.get("element")), str(row.get("what"))) for row in result.get("mismatches") or []}
+    return keys | {(str(key[0]), str(key[1])) for key in result.get("keys") or [] if len(key) == 2}
+
+
+def merge_results(*results: dict[str, Any] | None) -> dict[str, Any]:
+    """One deviation list of several checks of the same export (model and files): a deviation (element, what) found
+    by both counts once; ``mismatch_count`` is the number of distinct deviations, the list a capped set of examples."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    keys: set[tuple[str, str]] = set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        keys |= mismatch_keys(result)
+        for row in result.get("mismatches") or []:
+            rows.setdefault((str(row.get("element")), str(row.get("what"))), row)
+    return {"mismatches": list(rows.values())[:MAX_MISMATCHES], "mismatch_count": len(keys), "keys": sorted(keys)}
 
 
 # ------------------------------------------------------------------------------------------------------ files
@@ -257,7 +405,8 @@ def ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], int]:
         elif name == "IfcSpace":
             rows[tag] = {"kind": "room"}
         elif name in ("IfcFurniture", "IfcBuildingElementProxy", "IfcFurnishingElement", "IfcSanitaryTerminal",
-                      "IfcElectricAppliance", "IfcLightFixture", "IfcAudioVisualAppliance", "IfcSpaceHeater"):
+                      "IfcElectricAppliance", "IfcLightFixture", "IfcAudioVisualAppliance", "IfcSpaceHeater",
+                      "IfcAirTerminal", "IfcSensor", "IfcFireSuppressionTerminal"):
             props: dict[str, Any] = {}
             for values in (element_util.get_psets(product) or {}).values():
                 props.update(values)
@@ -270,6 +419,20 @@ def ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], int]:
     return rows, len(model.by_type("IfcBuildingStorey"))
 
 
+def _insert_points(path: Path) -> dict[str, list[float]]:
+    """Element id (XDATA) -> insert point of the block references of a DXF."""
+    import ezdxf
+
+    from samcloud.assistant.quality.indoor_layout import _xdata_id
+
+    points: dict[str, list[float]] = {}
+    for entity in ezdxf.readfile(str(path)).modelspace().query("INSERT"):
+        element = _xdata_id(entity)
+        if element:
+            points.setdefault(element, [float(v) for v in tuple(entity.dxf.insert)[:2]])
+    return points
+
+
 def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any = None, *,
                       dxf_path: Path | None = None, ifc_path: Path | None = None) -> dict[str, Any]:
     """The exported DXF and IFC files against the plan model and each other (after the re-export)."""
@@ -280,8 +443,11 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
     counts: dict[str, Any] = {"plan": _count(expected)}
     if ifc_path is None:
         candidates = sorted((project / "products" / "bim" / str(scope)).glob("*.ifc"))
-        ifc_path = candidates[0] if candidates else None
+        # the newest IFC of the level (a copied project can still hold the IFC of its source under the old name)
+        ifc_path = max(candidates, key=lambda item: item.stat().st_mtime_ns) if candidates else None
     ifc: dict[str, dict[str, Any]] = {}
+    scene_walls: dict[str, dict[str, Any]] = {}
+    grounded: set[str] = set()
     if ifc_path is None or not Path(ifc_path).is_file():
         mismatches.append({"element": "-", "kind": "file", "what": "no IFC file", "a": None, "b": None, "delta": None,
                            "source": "ifc"})
@@ -291,8 +457,12 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
             try:  # the IFC Tag is the scene id of the exporter: back to the plan ids
                 from samcloud.bim.scene_builder import build_scene
 
-                tags = {str(element.id): str(element.tag or element.id) for element in build_scene(plan).elements.values()}
+                scene = build_scene(plan)
+                tags = {str(element.id): str(element.tag or element.id) for element in scene.elements.values()}
                 ifc = {tags.get(key, key): row for key, row in ifc.items()}
+                built = scene_rows(scene, plan)
+                scene_walls = {key: row for key, row in built.items() if row["kind"] == "wall"}
+                grounded = {key for key, row in built.items() if row.get("grounded")}
             except Exception as error:  # noqa: BLE001 - compared by the raw tags
                 LOGGER.info("export consistency: scene ids unavailable (%s)", type(error).__name__)
             counts["ifc"] = _count(ifc)
@@ -304,8 +474,16 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
             mismatches.append({"element": "-", "kind": "file", "what": f"IFC unreadable ({type(error).__name__})",
                                "a": None, "b": None, "delta": None, "source": "ifc"})
     names = {str(room.id): f"room:{room.name}" for room in getattr(plan, "rooms", None) or []}
+    # walls: a plan wall is in the IFC through the scene walls that carry it (merged / split by the exporter)
+    carriers = match_walls({k: v for k, v in expected.items() if v["kind"] == "wall"}, scene_walls, tol_m=tol_m)
+    carried = {tag for tags in carriers.values() for tag in tags}
     for element, row in expected.items():
-        kind = "furniture" if row["kind"] in ("furniture", "custom") else row["kind"]
+        kind = "furniture" if row["kind"] in ("furniture", "custom", "ceiling") else row["kind"]
+        if kind == "wall" and ifc and scene_walls:
+            if not any(tag in ifc for tag in carriers.get(element) or []):
+                mismatches.append({"element": element, "kind": "wall", "what": "missing in ifc", "a": True, "b": False,
+                                   "delta": None, "source": "plan/ifc"})
+            continue
         if kind == "room":
             if ifc and names.get(element) not in ifc:
                 mismatches.append({"element": element, "kind": "room", "what": "missing in ifc", "a": True,
@@ -316,13 +494,13 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                                "delta": None, "source": "plan/ifc"})
         found = ifc.get(element)
         if found and kind == "furniture" and found.get("height") is not None and row.get("top") is not None:
-            height = float(row["top"]) - float(row.get("bottom") or 0.0)
+            height = float(row["top"]) - (0.0 if element in grounded else float(row.get("bottom") or 0.0))
             if abs(float(found["height"]) - height) > tol_m:
                 mismatches.append({"element": element, "kind": row["kind"], "what": "height", "a": height,
                                    "b": float(found["height"]), "delta": round(height - float(found["height"]), 4),
                                    "source": "plan/ifc"})
     for element, row in ifc.items():
-        if element not in expected and row["kind"] in ("wall", "opening", "furniture"):
+        if element not in expected and row["kind"] in ("wall", "opening", "furniture") and element not in carried:
             mismatches.append({"element": element, "kind": row["kind"], "what": "missing in plan", "a": False,
                                "b": True, "delta": None, "source": "plan/ifc"})
     if dxf_path is not None and Path(dxf_path).is_file():
@@ -330,7 +508,12 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
             from samcloud.assistant.quality.indoor_layout import read_dxf_objects
 
             dxf = read_dxf_objects(Path(dxf_path))
-            drawn = {shape["id"]: shape for shape in dxf["shapes"] if shape.get("id")}
+            inserts = _insert_points(Path(dxf_path))
+            drawn: dict[str, dict[str, Any]] = {}
+            for shape in dxf["shapes"]:  # per element its outline: a closed polygon before lines and block symbols
+                rank = (shape["type"] != "INSERT", shape["geometry"].geom_type == "Polygon", shape["geometry"].area)
+                if shape.get("id") and (shape["id"] not in drawn or rank > drawn[shape["id"]]["_rank"]):
+                    drawn[shape["id"]] = {**shape, "_rank": rank}
             counts["dxf_furniture"] = len(drawn)
             for element, row in expected.items():
                 if row["kind"] not in ("furniture", "custom"):
@@ -339,6 +522,20 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                 if shape is None:
                     mismatches.append({"element": element, "kind": row["kind"], "what": "missing in dxf", "a": True,
                                        "b": False, "delta": None, "source": "plan/dxf"})
+                    continue
+                if shape["type"] == "INSERT":
+                    # a catalogue block symbol: its extents are an axis-parallel box of the symbol, not the outline; its
+                    # insert point (the back edge of the object) must lie on the plan footprint (generous tolerance)
+                    point = inserts.get(element)
+                    if point is not None and row.get("ring"):
+                        from shapely.geometry import Point, Polygon
+
+                        allowed = max(0.25, row["size"][1] / 2.0)
+                        distance = float(Polygon(row["ring"]).distance(Point(point)))
+                        if distance > allowed:
+                            mismatches.append({"element": element, "kind": row["kind"], "what": "position",
+                                               "a": row["centre"], "b": point, "delta": round(distance, 4),
+                                               "source": "plan/dxf"})
                     continue
                 geometry = shape["geometry"]
                 ring = list(geometry.exterior.coords) if geometry.geom_type == "Polygon" else list(geometry.coords)
@@ -353,7 +550,9 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                                        "b": True, "delta": None, "source": "plan/dxf"})
             if ifc:
                 for element, row in ifc.items():
-                    if row["kind"] == "furniture" and element not in drawn and element in expected:
+                    # ceiling objects stay in the cached drawing (no element id): not compared with the DXF
+                    if row["kind"] == "furniture" and element not in drawn and expected.get(element, {}).get("kind") in (
+                            "furniture", "custom"):
                         mismatches.append({"element": element, "kind": "furniture", "what": "in ifc, not in dxf",
                                            "a": True, "b": False, "delta": None, "source": "dxf/ifc"})
         except Exception as error:  # noqa: BLE001 - an unreadable DXF is a deviation

@@ -1095,7 +1095,7 @@ def _run_all_steps(
         assert level is not None
         result = run_review_step(project_dir, level.id, "indoor", ai_review=ai_review, provider=ai_provider, model=ai_model,
                                  logger=logger.info, progress=report, cancel_check=cancel.is_cancelled,
-                                 fresh=bool(ai_review_fresh))
+                                 fresh=bool(ai_review_fresh), language=language)
         review_box.clear()
         review_box.update(result)
         if result.get("status") in ("ok", "no_changes"):

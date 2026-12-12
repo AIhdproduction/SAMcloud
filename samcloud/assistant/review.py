@@ -398,6 +398,7 @@ class ReviewReport:
     # round 2: tool use of the run (photo_calls = element_photos / photos_at calls, photos_used = pictures delivered)
     tool_calls: int = 0
     tool_errors: int = 0
+    tool_error_details: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     photo_calls: int = 0
     doubtful: int = 0
     context_tokens: int = 0  # context window the batches were planned for
@@ -1992,6 +1993,8 @@ def _k8_after(learning: Any, project: Path, scope: str, report: ReviewReport, lo
         if report.rejections.get("rows"):
             log("rejections by reason: " + ", ".join(f"{row['category']} {row['count']}"
                                                       for row in report.rejections["rows"]))
+        if report.rejections.get("diagnostics"):
+            log(", ".join(f"{row['title']}: {row['count']}" for row in report.rejections["diagnostics"]))
     except Exception as error:  # noqa: BLE001 - informative only
         LOGGER.info("assistant review: rejection table not built (%s)", type(error).__name__)
     try:
@@ -2652,10 +2655,18 @@ def _review(
         )  # pictures the model really got
         report.overlay_images += int(stats.get("overlay_images", 0) or 0)
         report.tool_calls += len(result.tool_log)
-        report.tool_errors += sum(1 for item in result.tool_log if not item.get("ok"))
         for item in result.tool_log:
             name = base_name(item.get("tool"))
             report.tool_counts[name] = report.tool_counts.get(name, 0) + 1
+            if not item.get("ok"):
+                report.tool_errors += 1
+                key = item.get("error_key") or "unknown"
+                errors = report.tool_error_details.setdefault(name, {})
+                detail = errors.setdefault(key, {"count": 0, "examples": []})
+                detail["count"] += 1
+                args = str(item.get("args") or "")[:160]
+                if args and len(detail["examples"]) < 3 and args not in detail["examples"]:
+                    detail["examples"].append(args)
         report.tool_budget = merge_budget(report.tool_budget, getattr(result, "tool_budget", None) or None)
         reasons = dict(getattr(result, "edit_reasons", None) or {})
         report.rejected_edits += int(result.rejected_changes or 0)

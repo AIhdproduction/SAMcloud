@@ -292,7 +292,8 @@ def read_dxf_objects(path: Path) -> dict[str, list[dict[str, Any]]]:
         try:
             if kind in ("TEXT", "MTEXT"):
                 value = str(entity.dxf.text) if kind == "TEXT" else str(entity.plain_text())
-                texts.append({"layer": layer, "text": value, "xy": np.asarray(entity.dxf.insert, float)[:2]})
+                texts.append({"layer": layer, "text": value, "xy": np.asarray(entity.dxf.insert, float)[:2],
+                              "id": _xdata_id(entity)})
                 continue
             if "DOOR" in layer or "WIND" in layer:  # a door / window symbol: block, leaf lines, swing arc, label
                 if kind == "LINE":
@@ -414,11 +415,16 @@ def check_dxf_ifc_match(ctx: Any) -> Check:
     if duplicates:
         findings.append({"ids": ["dxf-duplicates"], "kind": "dxf_duplicate", "count": duplicates,
                          "text": f"{duplicates} furniture entities are drawn twice on top of each other in the DXF"})
-    # every object label of the DXF (a text with a height "h=...") belongs to one IFC object: the one containing it,
-    # else the nearest within 0.15 m (the smaller one on a tie)
+    # every object label of the DXF (a text with a height "h=...") belongs to one IFC object: the one named by its
+    # element id (XDATA; stacked objects such as a hob under a wall cabinet share one spot), else the one containing
+    # it, else the nearest within 0.15 m (the smaller one on a tie)
     owner: dict[str, list[int]] = {}
+    ifc_ids = {row["id"] for row in ifc}
     for k, text in enumerate(texts):
         if not _HEIGHT_PATTERN.search(text["text"]):
+            continue
+        if text.get("id") in ifc_ids:
+            owner.setdefault(str(text["id"]), []).append(k)
             continue
         point = _point(text["xy"])
         best = None

@@ -10,7 +10,7 @@ Every edit op the review applies gets three fields (:class:`samcloud.assistant.e
     keeps the measurement in ``_evidence``), or the model called the read tool ``photo_evidence`` for the op's target
     in this turn and the measurement was consistent (:attr:`samcloud.assistant.tools.ToolContext.photo_tool_views`);
   - ``declared``: the model only passed ``evidence`` with the edit call (a label for the report, nothing more);
-  - ``default``: nothing said -> ``points``.
+  - ``default``: no label, or an unmeasured photo claim for an add, deletion or opening setting -> ``points``.
 
 * ``evidence``: the label (``photo`` / ``mixed`` for a tool-backed photo op, else what the model declared, else
   ``points``).  The reason text of the model is NEVER read for the label or the views.
@@ -57,8 +57,11 @@ def classify(op_name: str, params: dict[str, Any] | None = None, declared: Any =
     if isinstance(stored, dict):  # a photo op: the server measured and stored it
         views = views_of(stored)
         return ("mixed" if label == "mixed" else "photo"), (views if views is not None else tool_views), "tool"
-    if label in ("photo", "mixed") and tool_views is not None and int(tool_views) > 0:
-        return label, int(tool_views), "tool"
+    if label in ("photo", "mixed"):
+        if tool_views is not None and int(tool_views) > 0:
+            return label, int(tool_views), "tool"
+        if op_name.startswith(("delete_", "add_", "set_opening")):
+            return "points", None, "default"
     if label:
         return label, None, "declared"
     return "points", None, "default"

@@ -296,7 +296,9 @@ def test_a6_rejections_are_grouped_by_reason_and_become_rules() -> None:
               "photo_not_checked": [{"element": "curb-1", "ops": ["delete_curb"]}] * 2}
     result = analyze(LOG, report)
     counts = {row["category"]: row["count"] for row in result["rows"]}
-    assert counts == {"qa_check": 94, "depth_veto": 2, "score_guard": 1, "schema_error": 3, "not_checked": 2}
+    assert counts == {"qa_check": 94, "depth_veto": 2, "score_guard": 1}
+    diagnostics = {row["category"]: row["count"] for row in result["diagnostics"]}
+    assert diagnostics == {"schema_error": 3, "not_checked": 2}
     assert [batch["rejected"] for batch in result["batches"]] == [59, 35] and result["batches"][0]["whole_turn"]
     assert "| QA gate (CAD / BIM rules) | 94 |" in markdown_table(result)
     rules = prompt_rules(result)

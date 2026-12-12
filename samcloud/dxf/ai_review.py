@@ -1036,8 +1036,9 @@ def rescore_after_export(
 Exporter = Callable[[Path, str], dict[str, Any]]
 
 
-def _export_level(project_dir: Path, scope: str) -> dict[str, Any]:
-    """DXF (clean plan, assistant edits applied) and IFC of one indoor level, in-process like the DXF job."""
+def _export_level(project_dir: Path, scope: str, language: str | None = None) -> dict[str, Any]:
+    """DXF (clean plan, assistant edits applied) and IFC of one indoor level, in-process like the DXF job; the DXF in
+    ``language`` (the run's language, so the review's export and the run's final export write the same texts)."""
     from samcloud.app.dxf_controller import chosen_las_path, project_point_source
     from samcloud.dxf import jobs
     from samcloud.dxf.cancel import CancelToken
@@ -1047,7 +1048,7 @@ def _export_level(project_dir: Path, scope: str) -> dict[str, Any]:
     if source is None:
         return {"dxf": False, "ifc": False, "reason": "no point source"}
     jobs.run_export(project_dir, source, scope, lambda *_args: None, CancelToken(), LOGGER, variant="ortho",
-                    allow_stale_plan=True)
+                    allow_stale_plan=True, **jobs._language_kwargs(language))
     jobs.run_export_ifc(project_dir, source, scope, lambda *_args: None, CancelToken(), LOGGER)
     return {"dxf": True, "ifc": True}
 
@@ -1085,10 +1086,13 @@ def refresh_exports(
     exporter: Exporter | None = None,
     logger: Logger | None = None,
     rescore: bool = True,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """Export DXF + IFC again after a review (indoor or outdoor) that left edits applied (``edit_ids`` /
     ``applied_ops``) and measure the score on the fresh files (:func:`rescore_after_export`); records
     ``review["reexport"]``.  Outdoor inside the drone chain: ``{"skipped": ...}`` (the chain exports next).
+    ``language``: DXF text language of the indoor export, the run's language (None = no language, like the run's
+    final export without one).
 
     Returns ``{}`` when nothing was to do, else ``{"dxf", "ifc", "seconds"[, "error"]}``.  Never raises."""
     log = safe_logger(logger)
@@ -1105,8 +1109,12 @@ def refresh_exports(
     started = time.monotonic()
     result: dict[str, Any] = {"dxf": False, "ifc": False}
     try:
-        default = _export_site if kind == "outdoor" else _export_level
-        result.update((exporter or default)(Path(project_dir), str(scope)) or {})
+        if exporter is not None:
+            result.update(exporter(Path(project_dir), str(scope)) or {})
+        elif kind == "outdoor":
+            result.update(_export_site(Path(project_dir), str(scope)) or {})
+        else:
+            result.update(_export_level(Path(project_dir), str(scope), language) or {})
     except Exception as error:  # noqa: BLE001 - the pipeline export after the review still runs
         result["error"] = f"{type(error).__name__}: {str(error)[:200]}"
         LOGGER.info("AI review: export after the edits failed (%s)", type(error).__name__)
@@ -1126,6 +1134,13 @@ def refresh_exports(
 
 OUTDOOR_QA_RULE = "22_dxf_ifc_consistency"
 OUTDOOR_HARD_CHECK = "export.dxf_ifc"
+
+
+def _merged_mismatches(model: dict[str, Any] | None, files: dict[str, Any]) -> dict[str, Any]:
+    """The deviations of the model check and the file check, each counted once (``mismatches`` = capped examples)."""
+    from samcloud.assistant.export_consistency import merge_results
+
+    return merge_results(model, files)
 
 
 def check_outdoor_exports_consistent(project_dir: Path | str, scope: str, review: dict[str, Any] | None,
@@ -1152,12 +1167,12 @@ def check_outdoor_exports_consistent(project_dir: Path | str, scope: str, review
     model = block.get("model") if isinstance(block.get("model"), dict) else None
     block["files"] = result
     block["ok"] = bool(result.get("ok")) and (model is None or bool(model.get("ok", True)))
-    block["mismatches"] = list((model or {}).get("mismatches") or []) + list(result.get("mismatches") or [])
+    block.update(_merged_mismatches(model, result))
     block["hard_check"] = OUTDOOR_HARD_CHECK
     block["checked_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     review["dxf_ifc_consistency"] = block
     log("AI review: DXF = IFC check (outdoor) " + ("ok" if block["ok"] else
-                                                    f"found {len(block['mismatches'])} deviation(s) (hard finding "
+                                                    f"found {block['mismatch_count']} deviation(s) (hard finding "
                                                     f"{OUTDOOR_HARD_CHECK})"))
     return result
 
@@ -1231,12 +1246,13 @@ def check_exports_consistent(project_dir: Path | str, scope: str, review: dict[s
     except Exception as error:  # noqa: BLE001 - the export stands; the check is reported as not done
         result = {"ok": False, "mismatches": [], "error": f"{type(error).__name__}: {str(error)[:200]}"}
     block = dict(review.get("dxf_ifc_consistency") or {})
+    model = block.get("model") if isinstance(block.get("model"), dict) else None
     block["files"] = result
     block["ok"] = bool(result.get("ok")) and bool(block.get("ok", True))
-    block["mismatches"] = list(block.get("mismatches") or []) + list(result.get("mismatches") or [])
+    block.update(_merged_mismatches(model, result))
     review["dxf_ifc_consistency"] = block
     log("AI review: DXF = IFC check " + ("ok" if block["ok"] else
-                                          f"found {len(block['mismatches'])} deviation(s) (hard finding)"))
+                                          f"found {block['mismatch_count']} deviation(s) (hard finding)"))
     return result
 
 
@@ -1255,6 +1271,7 @@ def run_review_step(
     fresh: bool = False,
     reexport: bool | None = None,
     exporter: Exporter | None = None,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """Run the AI review of one level / the site when it is active; always returns a report dict (never raises, except
     ``samcloud.dxf.cancel.Cancelled`` when ``cancel_check`` says the job was cancelled).
@@ -1269,7 +1286,8 @@ def run_review_step(
     and ``ollama_unloaded``.
 
     ``reexport`` (None = setting ``review_reexport``, default on): after an indoor review that left edits applied,
-    DXF and IFC are exported again (:func:`refresh_exports`, ``exporter`` replaces the in-process export in tests).
+    DXF and IFC are exported again (:func:`refresh_exports`, ``exporter`` replaces the in-process export in tests) in
+    ``language`` (the DXF job's ``--lang``, the language its final export writes; None = none, as in that export).
     """
     log = safe_logger(logger)
     started = time.monotonic()
@@ -1437,7 +1455,7 @@ def run_review_step(
         )
     wanted = reexport if reexport is not None else bool(getattr(settings, "review_reexport", True))
     if wanted:
-        refresh_exports(project_dir, scope, kind, report, exporter=exporter, logger=log)
+        refresh_exports(project_dir, scope, kind, report, exporter=exporter, logger=log, language=language)
     report["line"] = format_summary_line(report)
     log(report["line"])
     return report

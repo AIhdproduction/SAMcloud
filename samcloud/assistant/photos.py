@@ -28,6 +28,9 @@ MAX_SIDE_PX = 768
 JPEG_QUALITY = 80
 MAX_IMAGES = 6
 CANDIDATES = 24  # views checked against their depth map after the geometric ranking
+MASK_PREFER_CANDIDATES = (
+    CANDIDATES * 3
+)  # longer candidate budget when new privacy masks cannot be built right now
 MAX_DISTANCE_M = 12.0
 MIN_VISIBLE_SHARE = 0.45  # share of the element's sample points the depth map confirms
 DEPTH_ABS_TOL_M = 0.20
@@ -89,18 +92,30 @@ def clear_cache() -> None:
         _CACHE.clear()
 
 
+def _min_privacy_gpu_gb() -> float | None:
+    try:  # the configured free-memory margin must reach the actual gate (defaults to 6 GB on any problem)
+        from samcloud.assistant.settings import load_settings
+
+        return float(load_settings().privacy_min_gpu_gb)
+    except Exception:  # noqa: BLE001 - a broken settings file must not disable the privacy gate
+        return None
+
+
 def _ensure_privacy_masks(project: Path, view_names: list[str]) -> dict[str, Any]:
     """Build missing / stale privacy masks before photos are read; tests monkeypatch this to stay off SAM / GPU."""
     from samcloud.assistant.visual.privacy_masks import ensure_privacy_masks
 
-    min_gpu_gb = None
-    try:  # the configured free-memory margin must reach the actual gate (defaults to 6 GB on any problem)
-        from samcloud.assistant.settings import load_settings
+    return ensure_privacy_masks(project, view_names, min_gpu_gb=_min_privacy_gpu_gb())
 
-        min_gpu_gb = float(load_settings().privacy_min_gpu_gb)
-    except Exception:  # noqa: BLE001 - a broken settings file must not disable the privacy gate
-        min_gpu_gb = None
-    return ensure_privacy_masks(project, view_names, min_gpu_gb=min_gpu_gb)
+
+def _can_build_masks() -> bool:
+    """True when missing privacy masks can be built on demand (enough free GPU memory or active session)."""
+    try:
+        from samcloud.assistant.visual.privacy_masks import can_build_masks
+
+        return bool(can_build_masks(min_gpu_gb=_min_privacy_gpu_gb()))
+    except Exception:  # noqa: BLE001 - prefer cached masks when readiness cannot be determined
+        return False
 
 
 def _frame(plan: Any) -> Any:
@@ -551,25 +566,31 @@ def _photos(
     )
     spread = view_spread_enabled()
     candidates_seen: list[tuple[float, Any, tuple[int, int, int, int]]] = []
+    project = Path(getattr(model.layout, "root", "."))
+    prefer_masked = not _can_build_masks()
+    candidate_limit = MASK_PREFER_CANDIDATES if prefer_masked else CANDIDATES
+    mask_check: Any = None
+    if prefer_masked:
+        from samcloud.assistant.visual.privacy_masks import valid_mask_lookup
 
-    def pick(
-        relaxed: bool, minimum: float, limit: int
-    ) -> list[tuple[Any, tuple[int, int, int, int], float]]:
-        picked: list[tuple[Any, tuple[int, int, int, int], float]] = []
+        mask_check = valid_mask_lookup(project)
+
+    def _has_mask(view: Any) -> bool:
+        if mask_check is None:
+            return False
+        path = model.layout.image_path(view.name)
+        return path is not None and bool(mask_check(path))
+
+    def _select_from(
+        pool: list[tuple[float, Any, tuple[int, int, int, int]]],
+        picked: list[tuple[Any, tuple[int, int, int, int], float]],
+        checked: int,
+        minimum: float,
+        limit: int,
+    ) -> int:
         spare: list[tuple[Any, tuple[int, int, int, int], float]] = []
-        checked = 0
-        ranked = _rank_views(
-            model,
-            points,
-            max_distance,
-            relaxed=relaxed,
-            prefer_oblique=prefer_oblique,
-        )
-        if spread:  # Different sides and distances first, not the most similar views
-            ranked = spread_views(ranked, centre)
-        candidates_seen.extend(ranked[: SPREAD_POOL])
-        for _score, view, rect in ranked:
-            if len(picked) >= limit or checked >= CANDIDATES:
+        for _score, view, rect in pool:
+            if len(picked) >= limit or checked >= candidate_limit:
                 break
             if any(
                 np.linalg.norm(view.center - other.center) <= spacing
@@ -602,6 +623,33 @@ def _photos(
             if len(picked) >= limit:
                 break
             picked.append(extra)
+        return checked
+
+    def pick(
+        relaxed: bool, minimum: float, limit: int
+    ) -> list[tuple[Any, tuple[int, int, int, int], float]]:
+        picked: list[tuple[Any, tuple[int, int, int, int], float]] = []
+        ranked = _rank_views(
+            model,
+            points,
+            max_distance,
+            relaxed=relaxed,
+            prefer_oblique=prefer_oblique,
+        )
+        if spread:  # Different sides and distances first, not the most similar views
+            ranked = spread_views(ranked, centre)
+        candidates_seen.extend(ranked[: SPREAD_POOL])
+        if not prefer_masked:
+            _select_from(ranked, picked, 0, minimum, limit)
+            return picked
+        # When GPU memory is too tight to build new masks, try already-masked views first across the larger pool.
+        masked: list[tuple[float, Any, tuple[int, int, int, int]]] = []
+        unmasked: list[tuple[float, Any, tuple[int, int, int, int]]] = []
+        for item in ranked:
+            (masked if _has_mask(item[1]) else unmasked).append(item)
+        checked = _select_from(masked, picked, 0, minimum, limit)
+        if len(picked) < limit and checked < candidate_limit:
+            _select_from(unmasked, picked, checked, minimum, limit)
         return picked
 
     fallback = False
@@ -619,7 +667,6 @@ def _photos(
     # are built lazily here when the GPU is free; otherwise the photos below are withheld.
     from samcloud.assistant.visual.privacy_masks import WITHHELD_NOTE, privacy_image
 
-    project = Path(getattr(model.layout, "root", "."))
     view_names = [
         view.name
         for view, _rect, _share in chosen

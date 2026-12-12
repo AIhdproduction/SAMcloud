@@ -469,11 +469,29 @@ def test_dxf_labels_good(tmp_path, plan, monkeypatch):
 
 
 def test_dxf_labels_flags_unlabelled_openings_and_wrong_language(tmp_path, plan, monkeypatch):
-    monkeypatch.setattr(Q, "_current_language", lambda: "en")
-    check = Q.check_dxf_labels(ctx_of(plan, _export(tmp_path, plan, doors=False, windows=False)))
+    from samcloud.dxf.text_language import record_dxf_language
+
+    monkeypatch.setattr(Q, "_current_language", lambda: "de")
+    project = _export(tmp_path, plan, language="en", doors=False, windows=False)
+    # the export asked for English, the file holds German texts: wrong language
+    record_dxf_language(project / "products" / "dxf" / "export" / "plan_clean.dxf", "de")
+    check = Q.check_dxf_labels(ctx_of(plan, project))
     assert not check.passed and set(check.element_ids) == {"O001", "O002"}
-    assert "the UI language is 'en'" in check.details
+    assert "DXF labels are in 'de', the export asked for 'en'" in check.details
     assert check.score == pytest.approx(0.5 * 0.6)
+
+
+def test_dxf_labels_language_follows_the_requested_export_language(tmp_path, plan, monkeypatch):
+    monkeypatch.setattr(Q, "_current_language", lambda: "en")
+    project = _export(tmp_path, plan)  # German asked for and written: right although the UI is English
+    assert Q.check_dxf_labels(ctx_of(plan, project)).passed
+    info_path = project / "products" / "dxf" / "export" / "last_export.json"
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info.pop("language")  # no language recorded: German pipeline texts against the English UI
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    check = Q.check_dxf_labels(ctx_of(plan, project))
+    assert not check.passed and check.score == pytest.approx(0.6)
+    assert "DXF labels are in 'de', the export asked for 'en'" in check.details
 
 
 def test_dxf_labels_skips_without_export(tmp_path, plan):

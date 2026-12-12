@@ -955,6 +955,24 @@ def _current_language() -> str | None:
         return None
 
 
+def _normalized_language(value: Any) -> str | None:
+    try:
+        from samcloud.dxf.text_language import normalize_dxf_language
+
+        return normalize_dxf_language(value) if value else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _file_language(path: Path) -> str | None:
+    try:
+        from samcloud.dxf.text_language import dxf_file_language
+
+        return dxf_file_language(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def check_dxf_labels(ctx: IndoorContext) -> Check:
     if ctx.project is None:
         raise Skip("no project directory")
@@ -1010,20 +1028,24 @@ def check_dxf_labels(ctx: IndoorContext) -> Check:
     parts = [(len(ctx.rooms), room_hits, 0.5), (len(doors), door_hits, 0.25), (len(windows), window_hits, 0.25)]
     weight = sum(w for n, _h, w in parts if n)
     score = sum(w * h / n for n, h, w in parts if n) / weight if weight else 1.0
-    language = _current_language()
-    exported = str(info.get("language") or "") or None
-    language_ok = language is None or exported is None or language == exported
+    ui_language = _current_language()
+    # the language asked for this export (recorded by the export); an export without one asks for the UI language
+    requested = _normalized_language(info.get("language")) or ui_language
+    # the language the file holds: a relabel sidecar, else the recorded one, else the pipeline texts (German)
+    exported = _file_language(path) or _normalized_language(info.get("language")) or "de"
+    language_ok = requested is None or exported == requested
     if not language_ok:
         score *= 0.6
     texts = []
     if missing:
         texts.append(f"unlabelled: {id_list(missing)}")
     if not language_ok:
-        texts.append(f"DXF labels are in '{exported}', the UI language is '{language}'")
-    details = "rooms, doors and windows are labelled in the UI language" if not texts else "; ".join(texts)
+        texts.append(f"DXF labels are in '{exported}', the export asked for '{requested}'")
+    details = "rooms, doors and windows are labelled in the requested language" if not texts else "; ".join(texts)
     return result("indoor.dxf_labels", score, not missing and language_ok, details, missing,
                   metrics={"rooms": [len(ctx.rooms), room_hits], "doors": [len(doors), door_hits], "windows": [len(windows), window_hits],
-                           "language": exported, "ui_language": language, "untranslated": len(info.get("untranslated") or [])})
+                           "language": exported, "requested_language": requested, "ui_language": ui_language,
+                           "untranslated": len(info.get("untranslated") or [])})
 
 
 def _sha256(path: Path) -> str | None:

@@ -14,9 +14,9 @@ Sources of one review run (all optional):
 ``photo_veto``     the photo acceptance: the image check of the element did not get better
 ``depth_veto``     the depth maps contradict the edit (a deleted element they confirm, a surface that got worse)
 ``score_guard``    a quality check fell: the guard / the end gate took the turn's edits back
-``schema_error``   an edit call the tool refused (unknown op / target, wrong parameters, missing reason)
-``not_checked``    an edit declared as photo / mixed without any photo measurement (no proof, not counted)
 =================  ======================================================================================
+
+Tool errors and unverified photo evidence are reported separately as diagnostics.
 
 :func:`markdown_table` writes the table for the report / ``docs/ai_review.md``; :func:`prompt_rules` turns the frequent
 reasons into short prompt rules ("avoid X because Y"); :func:`qa_feedback` gives a rejected QA turn concrete feedback
@@ -31,14 +31,15 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
-CATEGORIES = ("qa_check", "photo_veto", "depth_veto", "score_guard", "schema_error", "not_checked")
+CATEGORIES = ("qa_check", "photo_veto", "depth_veto", "score_guard")
+DIAGNOSTICS = ("schema_error", "not_checked")
 TITLES = {
     "qa_check": "QA gate (CAD / BIM rules)",
     "photo_veto": "photo veto (image check not better)",
     "depth_veto": "depth veto (depth maps contradict the edit)",
     "score_guard": "score guard (a quality check fell)",
-    "schema_error": "schema / tool error (call refused)",
-    "not_checked": "declared photo evidence without measurement",
+    "schema_error": "tool errors",
+    "not_checked": "photo evidence not checked",
 }
 
 _BATCH = re.compile(r"batch (?P<label>[\w.]+)/\d+: (?P<changes>\d+) changes(?P<applied> applied)?, (?P<rejected>\d+) rejected")
@@ -105,7 +106,7 @@ def analyze(log_text: str = "", report: dict[str, Any] | None = None) -> dict[st
     """The rejections of one review run grouped by category (see the module doc).
 
     Returns ``{"total_rejected", "rows": [{category, title, count, examples, ops}], "batches": [...],
-    "sources": [...]}`` (``count`` = rejected element changes / edit operations of that reason)."""
+    "sources": [...], "diagnostics": [...]}``. Only rejection reasons appear in ``rows``."""
     report = dict(report or {})
     counts: Counter[str] = Counter()
     examples: dict[str, list[str]] = defaultdict(list)
@@ -193,7 +194,7 @@ def analyze(log_text: str = "", report: dict[str, Any] | None = None) -> dict[st
                 op = ",".join(str(item) for item in row.get("ops") or [])
                 note("not_checked", 1, f"{row.get('element')} ({op})", op)
         errors = int(report.get("tool_errors") or 0)
-        note("schema_error", errors, f"{errors} tool calls refused (wrong op / parameters / target)")
+        note("schema_error", errors, f"{errors} failed tool calls")
         if log_text:  # the photo-veto rows of the report carry the op names the log lines do not
             for row in report.get("photo_vetoed") or []:
                 if isinstance(row, dict):
@@ -202,15 +203,17 @@ def analyze(log_text: str = "", report: dict[str, Any] | None = None) -> dict[st
                     if op:
                         ops[category].update({op: 1})
     rows = []
-    for category in CATEGORIES:
+    diagnostics = []
+    for category in (*CATEGORIES, *DIAGNOSTICS):
         if not counts.get(category):
             continue
-        rows.append({"category": category, "title": TITLES[category], "count": int(counts[category]),
-                     "examples": examples.get(category, []),
-                     "ops": dict(ops[category].most_common(4)) if ops.get(category) else {}})
+        group = diagnostics if category in DIAGNOSTICS else rows
+        group.append({"category": category, "title": TITLES[category], "count": int(counts[category]),
+                      "examples": examples.get(category, []),
+                      "ops": dict(ops[category].most_common(4)) if ops.get(category) else {}})
     rows.sort(key=lambda row: -row["count"])
     return {"total_rejected": int(report.get("rejected_edits") or 0) if report else None,
-            "rows": rows, "batches": batches, "sources": sources}
+            "rows": rows, "diagnostics": diagnostics, "batches": batches, "sources": sources}
 
 
 def analyze_files(paths: Iterable[Path | str], report_path: Path | str | None = None) -> dict[str, Any]:
@@ -238,14 +241,19 @@ def markdown_table(analysis: dict[str, Any]) -> str:
         ops = ", ".join(f"{name} {count}" for name, count in (row.get("ops") or {}).items() if name) or "-"
         example = (row.get("examples") or ["-"])[0].replace("|", "/")
         lines.append(f"| {row['title']} | {row['count']} | {ops} | {example} |")
+    if analysis.get("diagnostics"):
+        lines.extend(["", "| Diagnostic | Count |", "|---|---:|"])
+        for row in analysis["diagnostics"]:
+            lines.append(f"| {row['title']} | {row['count']} |")
     return "\n".join(lines)
 
 
 def prompt_rules(analysis: dict[str, Any], *, limit: int = 4, min_count: int = 2) -> list[dict[str, Any]]:
-    """The frequent rejection reasons as prompt rules ``{"id", "text", "check", "scope", "count"}`` (most frequent
+    """Frequent rejections and diagnostics as prompt rules ``{"id", "text", "check", "scope", "count"}`` (most frequent
     first, at most ``limit``)."""
     out: list[dict[str, Any]] = []
-    for row in analysis.get("rows") or []:
+    counters = [*(analysis.get("rows") or []), *(analysis.get("diagnostics") or [])]
+    for row in sorted(counters, key=lambda item: -item["count"]):
         if int(row.get("count") or 0) < min_count:
             continue
         category = row["category"]

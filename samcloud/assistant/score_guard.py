@@ -57,6 +57,10 @@ key) and for indoor plans and outdoor sites:
       ``accepted`` | ``vetoed`` (with the name of the check) | ``not_checked`` (with the reason), in the report as
       ``photo_accepted`` / ``photo_vetoed`` / ``photo_not_checked`` (all rows: ``photo_review``).
 
+   e. rescue: the regressions blame more elements than the real cause, so after a take-back the taken-back ops are
+      tried again one element at a time on top of the kept state (at most ``review_rescue_trials`` scorecards per
+      turn); a group stays when it adds no regression, the log says how many ops were rescued;
+
 8. **Gate repair** (:mod:`samcloud.assistant.gate_repair`): before the end rules run, :meth:`ScoreGuard.gate_findings`
    lists what they would take back (check, before / after, turns, edits, elements, planned take-back) and the review
    asks the model in a repair turn (``G1 fix`` / ``G1 undo`` / ``G1 keep: <reason>``).  A keep answer protects a turn
@@ -111,6 +115,7 @@ WINDOW_COVERAGE_TOLERANCE_M = 0.05  # total window width (m) the photo-accepted 
 FLOOR_TOLERANCE_M = 0.15  # photo furniture of a standing kind: its bottom at most this far above the floor
 HANGING_LAYERS = ("A-OBEN",)
 GATE_TRIALS = 8  # End gate: scorecards spent on trial undos when no turn lowered the failing value on its own
+RESCUE_TRIALS = 8  # Take-back: scorecards spent per turn on re-applying taken-back ops one element group at a time
 GATE_EPS = 0.05  # End gate: a turn lowered a value when its recorded change is below -GATE_EPS points
 # Gate repair: checks a "keep" answer can never overrule (the hard limits, DXF = IFC, window coverage / floor contact)
 GATE_HARD = HARD_CHECKS | frozenset({"export.dxf_ifc", "photo.hard_limit"})
@@ -391,6 +396,7 @@ class ScoreGuard:
         self.photo_rows: list[dict[str, Any]] = []
         self.next_label = ""
         self.gate_trials = GATE_TRIALS
+        self.rescue_trials = RESCUE_TRIALS
         self.redone_edits: list[str] = []
         # The model before the review (keep answers are measured against it), the per-element photo realism at the
         # start, the turns a supported "keep" answer protects, every end-gate take-back and the gate repair rounds
@@ -507,6 +513,7 @@ class ScoreGuard:
         self.photo_unknown_cloud = unknown if unknown in ("thin", "dense") else PHOTO_UNKNOWN_CLOUD
         self.added_soft_drop = number("review_added_soft_drop", ADDED_SOFT_DROP)
         self.gate_trials = max(0, int(number("review_gate_trials", GATE_TRIALS)))
+        self.rescue_trials = max(0, int(number("review_rescue_trials", RESCUE_TRIALS)))
         self.consistency = bool(getattr(settings, "review_dxf_ifc_check", True))
         self.consistency_settings = settings
 
@@ -1045,36 +1052,53 @@ class ScoreGuard:
         self._undo(edit_ids, cloud)
         kept_ids: list[str] = []
         kept_changes = 0
+        keep_failed = False
         if keep:
             try:
-                proposal = self.domain.new_proposal(self._load())
-                for op in keep:
-                    proposal.apply(copy.deepcopy(op), cloud=cloud, replay=True)
-                accepted = self._history().accept_with_report(
-                    proposal, prompt=(prompt + " [score guard: kept part of the turn]")[:2000], provider=self.provider,
-                    model=self.model_name, source=REPORT_SOURCE)
-                self._known.add(accepted.edit_id)
-                trial = self._rescore() if self.active else None
-                kept_ok = (trial is not None and before is not None
-                           and not self._trial_regressions(before, trial, culprits)) if self.active else True
-                if kept_ok and realism_ids is not None and self.realism is not None:
-                    kept_ok = not self._realism_drops(dict(self.realism.scores(self._load()) or {}), realism_ids)
-                if kept_ok:
-                    kept_ids = [accepted.edit_id]
-                    self.added_edits.append(accepted.edit_id)
-                    summary = proposal.summary() if callable(getattr(proposal, "summary", None)) else keep
-                    kept_changes = min(changes, len(summary))
-                    card = trial
+                done = self._store_trial(keep, prompt + " [score guard: kept part of the turn]", culprits, before, cloud,
+                                         realism_ids)
+                if done is not None:
+                    kept_ids, card, kept_changes = [done[0]], done[1], min(changes, done[2])
+                    self.added_edits.append(done[0])
                 else:
-                    self._undo([accepted.edit_id], cloud)
-                    if accepted.edit_id in self.reverted_edits:  # never reported: it only lived inside the guard
-                        self.reverted_edits.remove(accepted.edit_id)
+                    keep_failed = True
             except Exception as error:  # noqa: BLE001 - the rest does not apply alone: the whole turn stays undone
+                keep_failed = True
                 LOGGER.info("score guard: kept ops not re-applied (%s)", type(error).__name__)
+        # Rescue: the culprits are the elements of every regression, often more than the real cause.  Each taken-back
+        # element (its ops together) is tried again on top of the kept state and stays when it adds no regression.
+        groups: dict[str, list[tuple[dict[str, Any], set[str]]]] = {}
+        if touches is not None and not keep_failed:
+            for op, ids in zip(ops, touches):
+                if ids & culprits:
+                    target = op.get("target") if isinstance(op, dict) else None
+                    key = str(target) if target not in (None, "") else ",".join(sorted(ids))
+                    groups.setdefault(key, []).append((op, ids))
+        rescued_keys: set[str] = set()
+        tried = 0
+        if len(groups) > 1:  # one group is the blamed element itself: nothing to separate
+            for key, group in list(groups.items())[:self.rescue_trials]:
+                tried += 1
+                group_ids = set().union(*(ids for _op, ids in group))
+                try:
+                    done = self._store_trial([op for op, _ids in group], prompt + " [score guard: rescued part]",
+                                             culprits - group_ids, before, cloud,
+                                             None if realism_ids is None else realism_ids | group_ids)
+                except Exception as error:  # noqa: BLE001 - this group does not apply on the kept state: stays undone
+                    LOGGER.info("score guard: group %s not re-applied (%s)", key, type(error).__name__)
+                    continue
+                if done is not None:
+                    kept_ids.append(done[0])
+                    card, kept_changes = done[1], min(changes, kept_changes + done[2])
+                    self.added_edits.append(done[0])
+                    rescued_keys.add(key)
         if not kept_ids:
             card = self._rescore() if self.active else None
         self.reverted_changes += max(0, changes - kept_changes)
-        removed = culprits if kept_ids else (culprits | self._touched_of(records))
+        rescued_ops = sum(len(groups[key]) for key in rescued_keys)
+        left_ids = set().union(*(ids for key, group in groups.items() if key not in rescued_keys for _op, ids in group))
+        rescued_ids = set().union(*(ids for key in rescued_keys for _op, ids in groups[key]))
+        removed = (culprits - (rescued_ids - left_ids)) if kept_ids else (culprits | self._touched_of(records))
         self.reverted_elements |= removed
         blamed: dict[str, list[str]] = {}
         for item in found:
@@ -1082,11 +1106,42 @@ class ScoreGuard:
                 blamed.setdefault(str(element_id), []).append(item.check_id)
         self._mark_taken_back(removed, blamed, why)
         if kept_ids:
-            self._say(f"{label}: took back {len(ops) - len(keep)} of {len(ops)} edit operations (they changed "
-                      f"{', '.join(sorted(culprits)[:MAX_IDS])}) and kept the rest - {why}")
+            self._say(f"{label}: took back {len(ops) - len(keep) - rescued_ops} of {len(ops)} edit operations (they "
+                      f"changed {', '.join(sorted(removed)[:MAX_IDS])}) and kept the rest - {why}")
         else:
             self._say(f"{label}: took back the edits of the turn ({len(ops)} operations) - {why}")
+        if tried:
+            self._say(f"{label}: rescue tried {tried} of {len(groups)} taken-back element groups, kept "
+                      f"{len(rescued_keys)} ({rescued_ops} of {len(ops) - len(keep)} ops)")
         return card, kept_ids, kept_changes
+
+    def _store_trial(self, ops: list[dict[str, Any]], prompt: str, own: set[str], before: Any, cloud: Any,
+                     realism_ids: set[str] | None) -> tuple[str, Any, int] | None:
+        """Store ``ops`` on the current model as one history edit and score it.  The edit stays when it adds no
+        regression (the elements in ``own`` are not counted as changed by it) and lowers no photo realism of
+        ``realism_ids``; else it is undone again.  Returns (edit id, scorecard, number of changes) or None."""
+        proposal = self.domain.new_proposal(self._load())
+        for op in ops:
+            proposal.apply(copy.deepcopy(op), cloud=cloud, replay=True)
+        accepted = self._history().accept_with_report(proposal, prompt=prompt[:2000], provider=self.provider,
+                                                      model=self.model_name, source=REPORT_SOURCE)
+        self._known.add(accepted.edit_id)
+        ok = False
+        try:
+            trial = self._rescore() if self.active else None
+            ok = (trial is not None and before is not None
+                  and not self._trial_regressions(before, trial, own)) if self.active else True
+            if ok and realism_ids is not None and self.realism is not None:
+                ok = not self._realism_drops(dict(self.realism.scores(self._load()) or {}), realism_ids)
+        finally:
+            if not ok:
+                self._undo([accepted.edit_id], cloud)
+                if accepted.edit_id in self.reverted_edits:  # never reported: it only lived inside the guard
+                    self.reverted_edits.remove(accepted.edit_id)
+        if not ok:
+            return None
+        summary = proposal.summary() if callable(getattr(proposal, "summary", None)) else ops
+        return accepted.edit_id, trial, len(summary)
 
     def _trial_regressions(self, before: Any, trial: Any, culprits: set[str]) -> list[Regression]:
         """Regressions of the kept part of a turn: after the acceptance by the photos / the new-element tolerance, and

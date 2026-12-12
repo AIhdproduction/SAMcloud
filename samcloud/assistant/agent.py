@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -277,6 +279,20 @@ class ContextBudget:
             ratio = chars / float(input_tokens)
             if ratio < self.chars_per_token:
                 self.chars_per_token = max(MIN_CHARS_PER_TOKEN, ratio)
+
+    @contextmanager
+    def request(self, chars: int) -> Iterator[None]:
+        """Learn from a rejected prompt before the caller retries with the same budget."""
+        try:
+            yield
+        except ProviderError as error:
+            match = re.search(r"\bprompt is too long:\s*([1-9][0-9]*)\s+tokens\b", str(error), re.I)
+            if match and is_context_error(error):
+                self.calibrate(chars, int(match[1]))
+                # Even at the ratio floor, leave headroom below the size the server refused.
+                retry_limit = max(512, int(self.tokens(chars) * CONTEXT_BUDGET_RATIO))
+                self.prompt_tokens = min(self.prompt_tokens, retry_limit)
+            raise
 
 
 def context_budget(window: int, max_tokens: int) -> ContextBudget:
@@ -567,14 +583,16 @@ def review_context_plan(
     }
 
 
-def _fit(conv: _Conversation, tools: list[ToolSpec], budget: ContextBudget) -> int:
+def _fit(conv: _Conversation, tools: list[ToolSpec], budget: ContextBudget,
+         messages: Callable[[], list[ChatMessage]] | None = None) -> int:
     """Shrink ``conv`` (and, last, the tool descriptions of ``tools``, in place) until its estimated size fits
     ``budget.prompt_tokens``; returns the estimated prompt tokens.  The system message is never changed."""
-    tokens = budget.tokens(_prompt_chars(conv.messages(), tools))
+    messages = messages or conv.messages
+    tokens = budget.tokens(_prompt_chars(messages(), tools))
     if tokens <= budget.prompt_tokens:
         return tokens
     for _ in _shrink_steps(conv, tools):
-        tokens = budget.tokens(_prompt_chars(conv.messages(), tools))
+        tokens = budget.tokens(_prompt_chars(messages(), tools))
         if tokens <= budget.prompt_tokens:
             return tokens
     raise _ContextFull(tokens, budget.prompt_tokens)
@@ -941,7 +959,8 @@ def _run(
 
     # the same question with the same selection once more: no chat history, short element list, no tool history
     result.retried_fresh = True
-    result.tool_log = []
+    if not review:
+        result.tool_log = []
     try:
         _attempt(result, history=[], element_cap=FRESH_ELEMENT_CAP, **attempt)
     except _CONTEXT_PROBLEMS as error:
@@ -1086,16 +1105,17 @@ def _attempt(
             raise _Stop(reason, "cost_limit")
         effort = _effort_of(settings)
         effort_kwargs = {"effort": effort} if effort else {}
-        response = provider.chat(
-            messages,
-            tools,
-            model=model,
-            max_tokens=budget.max_output,
-            timeout=timeout,
-            **effort_kwargs,
-        )
+        with budget.request(chars):
+            response = provider.chat(
+                messages,
+                tools,
+                model=model,
+                max_tokens=budget.max_output,
+                timeout=timeout,
+                **effort_kwargs,
+            )
         _add_cost(result, response.usage, price, ledger)
-        budget.calibrate(chars, int(response.usage.input_tokens or 0))
+        budget.calibrate(chars, response.usage.total_input_tokens)
         answer = response.message
         answer.images = []
         conv.loop.append(  # provider blocks (Anthropic thinking) go back unchanged with the tool results
@@ -1374,18 +1394,6 @@ def _attempt_agentic(
 
     if session is not None and not resume:
         seed()
-    prompt_text = _agentic_prompt(conv, resumed=bool(resume))
-    chars = _prompt_chars([conv.system, ChatMessage("user", prompt_text)], tools)
-    result.prompt_tokens = max(result.prompt_tokens, budget.tokens(chars))
-    reason = check_limits(
-        settings,
-        estimate_request_cost(chars, budget.max_output, price),
-        ledger,
-        provider=result.provider,
-        model=result.model,
-    )
-    if reason:
-        raise _Stop(reason, "cost_limit")
     state: dict[str, Any] = {
         "calls": 0,
         "qa": None,
@@ -1463,20 +1471,36 @@ def _attempt_agentic(
     effort_kwargs = {"effort": effort} if effort else {}
 
     def run_once(resume_id: str) -> Any:
+        def messages() -> list[ChatMessage]:
+            return [conv.system, ChatMessage("user", _agentic_prompt(conv, resumed=bool(resume_id)))]
+
+        tokens = _fit(conv, tools, budget, messages)
+        result.prompt_tokens = max(result.prompt_tokens, tokens)
+        system, prompt = messages()
+        chars = _prompt_chars([system, prompt], tools)
+        reason = check_limits(settings, estimate_request_cost(chars, budget.max_output, price), ledger,
+                              provider=result.provider, model=result.model)
+        if reason:
+            raise _Stop(reason, "cost_limit")
         resume_kwargs = {"resume": resume_id} if resume_id else {}
-        return provider.run_agent(
-            conv.system.content,
-            prompt_text,
-            tools,
-            handler,
-            model=result.model,
-            max_tokens=budget.max_output,
-            timeout=agent_timeout,
-            max_turns=(tool_budget.hard_cap if tool_budget is not None else max_calls) + AGENT_EXTRA_TURNS,
-            followup=followup,
-            **effort_kwargs,
-            **resume_kwargs,
-        )
+        with budget.request(chars):
+            run = provider.run_agent(
+                system.content,
+                prompt.content,
+                tools,
+                handler,
+                model=result.model,
+                max_tokens=budget.max_output,
+                timeout=agent_timeout,
+                max_turns=(tool_budget.hard_cap if tool_budget is not None else max_calls) + AGENT_EXTRA_TURNS,
+                followup=followup,
+                **effort_kwargs,
+                **resume_kwargs,
+            )
+        # Session usage measures this prompt only for a single, fresh model call.
+        if not resume_id and getattr(run, "num_turns", 0) == 1:
+            budget.calibrate(chars, run.usage.total_input_tokens)
+        return run
 
     try:
         run = run_once(resume)
@@ -1490,7 +1514,6 @@ def _attempt_agentic(
             session.fallback = "resume_failed"
         resume = ""
         seed()
-        prompt_text = _agentic_prompt(conv)
         run = run_once("")
     resumed = bool(resume) and bool(getattr(run, "resumed", True))
     result.session_id = str(getattr(run, "session_id", "") or "")

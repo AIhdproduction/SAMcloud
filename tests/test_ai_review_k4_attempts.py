@@ -195,7 +195,7 @@ def test_the_guard_takes_back_an_edit_that_makes_the_export_deviate(tmp_path: Pa
         guard.after_turn(SimpleNamespace(proposal=proposal, summary=proposal.summary(), cloud=None), True)
     wall = find_element(domain.load_base(), "W005")[1]
     assert float(wall.thickness_m) == pytest.approx(0.22)  # the second edit made the export deviate: taken back
-    assert any("would deviate from the plan (DXF = IFC check): W005" in line for line in logs)
+    assert any("would deviate from the plan (DXF = IFC check)" in line and "W005: axis end" in line for line in logs)
     report = SimpleNamespace(check_loop_rollbacks=0, check_loop=[], photo_accepted=[], photo_vetoed=[],
                              photo_not_checked=[], photo_review=[], notes=[], edit_ids=[], applied_edits=0,
                              elements=[], status="ok", reason="", depth_evidence={}, dxf_ifc_consistency={})

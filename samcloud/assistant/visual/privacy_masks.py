@@ -424,6 +424,21 @@ def gpu_ready(min_gpu_gb: float | None = None) -> tuple[bool, float | None]:
     return (free is not None and float(free) >= needed), free
 
 
+def can_build_masks(min_gpu_gb: float | None = None) -> bool:
+    """True when missing privacy masks can be built now (GPU ready or SAM already loaded within the session budget)."""
+    session = _SESSION
+    if (
+        session is not None
+        and session.deadline is not None
+        and time.monotonic() >= session.deadline
+    ):
+        return False
+    if session is not None and bool(session.labelers):
+        return True
+    ready, _free = gpu_ready(min_gpu_gb)
+    return ready
+
+
 # ------------------------------------------------------------------------------------------------------------ identity
 _HASHES: dict[tuple[str, int, int], str] = {}
 
@@ -1137,6 +1152,35 @@ def _entry_for_image(
     return None
 
 
+def _valid_entry_mask(
+    project: Path | str,
+    entry: dict[str, Any] | None,
+    image_path_value: Path | str,
+) -> Path | None:
+    """Cached mask PNG path for ``entry`` when prompt version, image content, and file on disk are valid."""
+    if entry is None or entry.get("prompt_version") != PRIVACY_VERSION:
+        return None
+    path = Path(image_path_value)
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if not _same_content(entry, path, stat):
+        return None
+    mask_path = cache_dir(project) / str(entry.get("mask") or "")
+    return mask_path if mask_path.is_file() else None
+
+
+def has_valid_mask(project: Path | str, image_path_value: Path | str) -> bool:
+    """True when ``image_path_value`` already has an up-to-date privacy mask on disk."""
+    return (
+        _valid_entry_mask(
+            project, _entry_for_image(project, image_path_value), image_path_value
+        )
+        is not None
+    )
+
+
 def privacy_image(
     project: Path | str, image_path_value: Path | str, image_rgb: np.ndarray
 ) -> np.ndarray | None:
@@ -1145,21 +1189,7 @@ def privacy_image(
     The cached mask is only usable when it belongs to exactly this image (same mtime and size) and was built with the
     current :data:`PRIVACY_VERSION`.
     """
-    entry = _entry_for_image(project, image_path_value)
-    if entry is None or entry.get("prompt_version") != PRIVACY_VERSION:
-        return None
-    try:
-        stat = Path(image_path_value).stat()
-    except OSError:
-        return None
-    if not _same_content(entry, Path(image_path_value), stat):
-        return None
-    mask_path = cache_dir(project) / str(entry.get("mask") or "")
-    if not mask_path.is_file():
-        return None
-    import cv2
-
-    mask = cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
+    mask = mask_for_image(project, image_path_value)
     if mask is None:
         return None
     return apply_privacy(image_rgb, mask)
@@ -1169,21 +1199,57 @@ def mask_for_image(
     project: Path | str, image_path_value: Path | str
 ) -> np.ndarray | None:
     """The cached mask (uint8) of an image at its own resolution, or ``None`` when missing / stale."""
-    entry = _entry_for_image(project, image_path_value)
-    if entry is None or entry.get("prompt_version") != PRIVACY_VERSION:
-        return None
-    try:
-        stat = Path(image_path_value).stat()
-    except OSError:
-        return None
-    if not _same_content(entry, Path(image_path_value), stat):
-        return None
-    mask_path = cache_dir(project) / str(entry.get("mask") or "")
-    if not mask_path.is_file():
+    mask_path = _valid_entry_mask(
+        project, _entry_for_image(project, image_path_value), image_path_value
+    )
+    if mask_path is None:
         return None
     import cv2
 
     return cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
+
+
+_DEFAULT_ENTRY_FOR_IMAGE = _entry_for_image
+_DEFAULT_HAS_VALID_MASK = has_valid_mask
+_DEFAULT_MASK_FOR_IMAGE = mask_for_image
+
+
+def valid_mask_lookup(project: Path | str) -> Callable[[Path | str], bool]:
+    """Per-request predicate ``path -> bool`` loading the index once when lookup helpers are unpatched."""
+    if mask_for_image is not _DEFAULT_MASK_FOR_IMAGE:
+        return lambda path: mask_for_image(project, path) is not None
+    if (
+        _entry_for_image is not _DEFAULT_ENTRY_FOR_IMAGE
+        or has_valid_mask is not _DEFAULT_HAS_VALID_MASK
+    ):
+        return lambda path: bool(has_valid_mask(project, path))
+    index = _load_index(project)
+    by_path: dict[Path, dict[str, Any]] = {}
+    by_rel: dict[str, dict[str, Any]] = {}
+    for entry in (index.get("masks") or {}).values():
+        if not isinstance(entry, dict) or not entry.get("path"):
+            continue
+        try:
+            by_path.setdefault(Path(str(entry["path"])).resolve(), entry)
+        except OSError:
+            pass
+        rel = entry.get("rel_path")
+        if rel:
+            by_rel.setdefault(str(rel), entry)
+
+    def check(image_path_value: Path | str) -> bool:
+        try:
+            wanted = Path(image_path_value).resolve()
+        except OSError:
+            return False
+        entry = by_path.get(wanted)
+        if entry is None:
+            relative = _relative(project, wanted)
+            if relative:
+                entry = by_rel.get(relative)
+        return _valid_entry_mask(project, entry, wanted) is not None
+
+    return check
 
 
 __all__ = [
@@ -1211,10 +1277,13 @@ __all__ = [
     "apply_privacy",
     "build_privacy_masks",
     "cache_dir",
+    "can_build_masks",
     "ensure_privacy_masks",
     "gpu_ready",
+    "has_valid_mask",
     "image_path",
     "mask_for_image",
     "privacy_image",
     "prompt_groups",
+    "valid_mask_lookup",
 ]
