@@ -119,6 +119,9 @@ def read_gps(image_path):
     alt = 0.0
     if alt_tag:
         alt = float(alt_tag.values[0].num) / float(alt_tag.values[0].den)
+        alt_ref = tags.get("GPS GPSAltitudeRef")
+        if alt_ref and alt_ref.values and alt_ref.values[0] == 1:
+            alt = -alt
 
     return lat, lon, alt
 

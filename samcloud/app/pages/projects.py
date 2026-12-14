@@ -625,6 +625,14 @@ def render() -> None:
                     lambda value: value in {"drone_gps", "camera"},
                 )
             ):
+                drone_source = ui.toggle({
+                    "photos": t("projects.create.drone_photos"),
+                    "video": t("projects.create.drone_video"),
+                }, value="photos").bind_visibility_from(capture_type, "value", lambda value: value == "drone_gps")
+
+                def uses_drone_video() -> bool:
+                    return capture_type.value == "drone_gps" and drone_source.value == "video"
+
                 image_directory = (
                     ui.input(
                         t("projects.create.image_directory"),
@@ -637,20 +645,15 @@ def render() -> None:
                 rtk_enabled = ui.switch(t("projects.create.rtk"), value=True)
 
                 def update_rtk_option() -> None:
-                    is_rtk_capture = capture_type.value == "drone_gps"
+                    is_rtk_capture = capture_type.value == "drone_gps" and not uses_drone_video()
                     rtk_enabled.set_visibility(is_rtk_capture)
                     rtk_enabled.value = is_rtk_capture
 
                 capture_type.on_value_change(lambda _: update_rtk_option())
+                drone_source.on_value_change(lambda _: update_rtk_option())
                 update_rtk_option()
 
-                with (
-                    ui.column()
-                    .classes("w-full gap-1")
-                    .bind_visibility_from(
-                        capture_type, "value", lambda value: value == "camera"
-                    )
-                ):
+                with ui.column().classes("w-full gap-1") as video_fields:
                     video_path = (
                         ui.input(
                             t("projects.create.camera_video"),
@@ -669,9 +672,7 @@ def render() -> None:
                         "projects.create.select_video_folder",
                         "video_library",
                     )
-                    ui.label(t("projects.create.camera_video_hint")).classes(
-                        "sam-muted text-sm"
-                    )
+                    video_hint = ui.label().classes("sam-muted text-sm")
 
             with (
                 ui.column()
@@ -714,7 +715,7 @@ def render() -> None:
             frame_interval_seconds = (
                 ui.number(
                     t("projects.create.frame_interval"),
-                    value=panorama_defaults.get("frame_interval_seconds", 1.0),
+                    value=video_defaults.get("frame_interval_seconds", 1.0),
                     min=0.1,
                     step=0.1,
                 )
@@ -722,10 +723,15 @@ def render() -> None:
                 .mark("frame-interval-input")
             )
 
-            def update_frame_interval() -> None:
-                """One interval field for 360 videos and camera videos; the default follows the capture type."""
+            def update_source_fields() -> None:
+                drone_video = uses_drone_video()
+                show_video = drone_video or capture_type.value == "camera"
+                image_directory.set_visibility(not drone_video)
+                video_fields.set_visibility(show_video)
+                video_path.set_visibility(show_video)
+                video_hint.text = t("projects.create.drone_video_hint" if drone_video else "projects.create.camera_video_hint")
                 frame_interval_seconds.set_visibility(
-                    capture_type.value == "panorama_360"
+                    capture_type.value == "panorama_360" or drone_video
                     or (
                         capture_type.value == "camera"
                         and bool((video_path.value or "").strip())
@@ -737,17 +743,18 @@ def render() -> None:
                     frame_interval_seconds.value = panorama_defaults.get(
                         "frame_interval_seconds", 1.0
                     )
-                elif event.value == "camera":
+                elif event.value in {"camera", "drone_gps"}:
                     frame_interval_seconds.value = video_defaults.get(
                         "frame_interval_seconds", 1.0
                     )
 
             capture_type.on_value_change(set_interval_default)
-            capture_type.on_value_change(lambda _: update_frame_interval())
-            video_path.on_value_change(lambda _: update_frame_interval())
-            update_frame_interval()
+            capture_type.on_value_change(lambda _: update_source_fields())
+            drone_source.on_value_change(lambda _: update_source_fields())
+            video_path.on_value_change(lambda _: update_source_fields())
+            update_source_fields()
 
-            PreflightPanel(
+            preflight_panel = PreflightPanel(
                 capture_type=capture_type,
                 image_directory=image_directory,
                 panorama_video_path=panorama_video_path,
@@ -757,6 +764,7 @@ def render() -> None:
                 projects_directory=lambda: state.projects.projects_directory,
                 video_path=video_path,
             )
+            drone_source.on_value_change(lambda _: preflight_panel.schedule())
 
             def create_project() -> None:
                 try:
@@ -769,7 +777,6 @@ def render() -> None:
                         classification_engine.value,
                         bool(auto_dxf.value),
                     )
-                    is_camera = capture_type.value == "camera"
                     ai_choice = {
                         "provider": str(create_ai_provider.value or "").strip(),
                         "model": str(create_ai_model.value or "").strip(),
@@ -785,7 +792,7 @@ def render() -> None:
                         state.projects,
                         name.value,
                         ""
-                        if capture_type.value == "panorama_360"
+                        if capture_type.value == "panorama_360" or uses_drone_video()
                         else (image_directory.value or ""),
                         ai_choice=ai_choice,
                         depth_model=depth_model.value,
@@ -796,7 +803,7 @@ def render() -> None:
                         panorama_image_directory=panorama_image_directory.value or "",
                         panorama_video_path=panorama_video_path.value or "",
                         video_path=(video_path.value or "").strip()
-                        if is_camera
+                        if capture_type.value == "camera" or uses_drone_video()
                         else "",
                         frame_interval_seconds=float(frame_interval_seconds.value or 0),
                         rtk_enabled=rtk_enabled.value,

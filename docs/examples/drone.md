@@ -34,6 +34,20 @@ control points.
   whose tips meet at the survey point) and survey them. The black printed
   variant is only reliably detected on light ground.
 
+## Drone video with DJI SRT
+
+Select **Drone GPS/RTK** and **Video (DJI with .SRT)**, then choose an MP4 or
+a folder of flights. Keep each SRT beside its MP4 with the same base name.
+SAMcloud ignores LRF proxies. The default frame interval is one second.
+
+For each interval SAMcloud selects the sharpest frame and embeds the GPS fix
+nearest its video timestamp. Frames without a fix or absolute altitude are
+skipped. The remaining JPEGs feed the regular drone workflow with standard GPS
+pose priors. The reported absolute altitude is copied as recorded. A range
+below 0.01 m triggers a warning because the vertical position is only approximate.
+See `inputs/video_frames_manifest.json` for frame names, source times, the
+number skipped and each video's altitude range.
+
 ## Project settings
 
 - **Class set:** **Outdoor**.

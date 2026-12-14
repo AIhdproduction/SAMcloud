@@ -181,7 +181,7 @@ class ProjectManager:
         video_defaults = defaults.get("acquisition", {}).get("video", {})
         if frame_interval_seconds is None:
             frame_interval_seconds = float(
-                (video_defaults if capture_type == "camera" and video_path else panorama_defaults).get(
+                (video_defaults if video_path else panorama_defaults).get(
                     "frame_interval_seconds", 1.0
                 )
             )
@@ -258,7 +258,7 @@ class ProjectManager:
                 },
                 "georeferencing": {
                     "mode": "gps" if is_gps_capture else "local",
-                    "rtk_enabled": bool(rtk_enabled) if is_gps_capture else False,
+                    "rtk_enabled": bool(rtk_enabled and is_gps_capture and not video_path),
                 },
             },
             "settings": defaults,

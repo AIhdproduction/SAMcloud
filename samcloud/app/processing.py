@@ -467,7 +467,7 @@ class ProcessingManager:
                 str(acquisition.get("panorama", {}).get("cubemap_face_size", 0) or 0),
             ])
         else:
-            video_source = sources.get("video_path") if capture_type == "camera" else ""
+            video_source = sources.get("video_path")
             if video_source:
                 image_directory = str(effective_image_directory(project_directory, project))
             else:
@@ -479,7 +479,7 @@ class ProcessingManager:
                     "--frame-interval",
                     str(acquisition.get("video", {}).get("frame_interval_seconds", 1.0)),
                 ])
-            if acquisition.get("georeferencing", {}).get("rtk_enabled", False):
+            if not video_source and acquisition.get("georeferencing", {}).get("rtk_enabled", False):
                 command.append("--rtk")
         if apriltags_enabled(project):
             command.append("--apriltags")

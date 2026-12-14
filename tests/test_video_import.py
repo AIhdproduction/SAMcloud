@@ -205,7 +205,8 @@ def test_validate_camera_photos_or_video_not_both(tmp_path: Path) -> None:
         validate_capture_configuration("camera", video_path=str(tmp_path / "gone.mp4"), check_paths=True)
 
 
-def test_validate_drone_rejects_a_video(tmp_path: Path) -> None:
+def test_validate_drone_accepts_photos_or_video() -> None:
+    validate_capture_configuration("drone_gps", video_path="D:/data/clip.mp4")
     with pytest.raises(CaptureValidationError):
         validate_capture_configuration("drone_gps", image_directory="D:/images", video_path="D:/data/clip.mp4")
     validate_capture_configuration("drone_gps", image_directory="D:/images")
@@ -282,7 +283,7 @@ def test_create_project_rejects_photos_and_video_together(tmp_path: Path) -> Non
     with pytest.raises(ValueError):
         manager.create_project("Both", "D:/images", capture_type="camera", video_path="D:/data/clip.mp4")
     with pytest.raises(ValueError):
-        manager.create_project("Drone video", "", capture_type="drone_gps", video_path="D:/data/clip.mp4")
+        manager.create_project("Both drone sources", "D:/images", capture_type="drone_gps", video_path="D:/data/clip.mp4")
 
 
 # --------------------------------------------------------------------------------------- 8. command build
@@ -292,11 +293,12 @@ def _command(project: dict) -> list[str]:
     return ProcessingManager._pipeline_command(object(), Path("D:/demo"), project, "none")
 
 
-def test_command_for_a_camera_video_project() -> None:
+@pytest.mark.parametrize("capture_type", ["camera", "drone_gps"])
+def test_command_for_a_video_project(capture_type: str) -> None:
     project = {
         "settings": {"workflow": {}, "classification": {}, "coordinate_systems": {}},
         "acquisition": {
-            "type": "camera",
+            "type": capture_type,
             "sources": {"image_directory": "", "video_path": "D:/data/clip.mp4"},
             "video": {"frame_interval_seconds": 2.5},
             "georeferencing": {},
@@ -393,15 +395,14 @@ def test_resolve_input_images_reports_an_unusable_video_as_parser_error(tmp_path
                                       tmp_path / "out", parser)
 
 
-def test_video_argument_is_camera_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for capture_type in ("drone_gps", "panorama_360"):
-        monkeypatch.setattr(sys, "argv", [
-            "pipeline", "--capture-type", capture_type, "--video", "D:/data/clip.mp4",
-            "--images", str(tmp_path), "--outdir", str(tmp_path / "products"),
-        ])
-        with pytest.raises(SystemExit) as raised:
-            pipeline.main()
-        assert raised.value.code == 2
+def test_panorama_rejects_the_plain_video_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", [
+        "pipeline", "--capture-type", "panorama_360", "--video", "D:/data/clip.mp4",
+        "--images", str(tmp_path), "--outdir", str(tmp_path / "products"),
+    ])
+    with pytest.raises(SystemExit) as raised:
+        pipeline.main()
+    assert raised.value.code == 2
 
 
 # ------------------------------------------------------------------------------------- 11. native dialogs

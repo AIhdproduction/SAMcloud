@@ -1,7 +1,7 @@
-"""Video sources: discovery, frame extraction and camera video preparation.
+"""Video discovery, frame extraction and DJI telemetry.
 
 One generic extraction routine serves two consumers: 360 degree videos (first frame of each interval
-window, 2:1 check) and plain camera videos (sharpest frame of each interval window). Frames of several
+window, 2:1 check) and camera or drone videos (sharpest frame of each interval window). Frames of several
 videos are numbered continuously as ``frame_000000.jpg``, ``frame_000001.jpg`` ...
 """
 
@@ -10,11 +10,17 @@ from __future__ import annotations
 import json
 import math
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
+from datetime import datetime as DateTime
+from io import BytesIO
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 import cv2
+from PIL import ExifTags, Image
+from PIL.TiffImagePlugin import IFDRational
 
 CAMERA_VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".avi", ".mkv")
 PANORAMA_VIDEO_EXTENSIONS = (".mp4",)
@@ -58,6 +64,149 @@ class PreparedVideoFrames:
     frame_count: int
     video_count: int
     manifest_path: Path
+
+
+@dataclass(frozen=True)
+class DjiSrtRecord:
+    start_seconds: float
+    end_seconds: float
+    frame_count: int | None
+    lat: float
+    lon: float
+    abs_alt: float | None
+    rel_alt: float | None
+    datetime: DateTime | None
+    focal_len: float | None
+
+
+_TIME = r"\d+:\d{2}:\d{2}[,.]\d{1,3}"
+_CUE = re.compile(rf"^\s*({_TIME})\s*-->\s*({_TIME})", re.MULTILINE)
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+_FIELDS = re.compile(rf"\b(latitude|longitude|abs_alt|altitude|rel_alt|focal_len)\s*:\s*({_NUMBER})(?=\s|\]|$)", re.I)
+_GPS = re.compile(rf"\bGPS\s*\(\s*({_NUMBER})\s*,\s*({_NUMBER})\s*,\s*({_NUMBER})\s*\)", re.I)
+_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?")
+
+
+def _cue_seconds(stamp: str) -> float:
+    hours, minutes, seconds = stamp.replace(",", ".").split(":")
+    whole, fraction = seconds.split(".")
+    total = int(hours) * 3600 + int(minutes) * 60 + int(whole)
+    return (total * 1000 + int(fraction.ljust(3, "0"))) / 1000
+
+
+def parse_dji_srt(path: str | Path) -> list[DjiSrtRecord]:
+    """Read timestamped GPS fixes. Cue boundaries preserve gaps in telemetry."""
+    path = Path(path)
+    try:
+        data = path.read_bytes()
+        encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        content = data.decode(encoding).replace("\r\n", "\n")
+    except (OSError, UnicodeError) as error:
+        raise CaptureValidationError(f"SRT-Datei konnte nicht gelesen werden: {path.name}") from error
+    records = []
+    for block in re.split(r"\n[ \t]*\n", content):
+        cue = _CUE.search(block)
+        if not cue:
+            continue
+        start, end = map(_cue_seconds, cue.groups())
+        fields = {key.lower(): float(value) for key, value in _FIELDS.findall(block)}
+        lat, lon = fields.get("latitude"), fields.get("longitude")
+        alt = fields.get("abs_alt", fields.get("altitude"))
+        if (lat is None or lon is None) and (gps := _GPS.search(block)):
+            lon, lat, alt = map(float, gps.groups())
+        if not lat or not lon or abs(lat) > 90 or abs(lon) > 180 or end <= start:
+            continue
+        count = re.search(r"\bFrameCnt\s*:\s*(\d+)", block, re.I) or re.match(r"\s*(\d+)\s*\n", block)
+        date = _DATE.search(block)
+        try:
+            recorded = DateTime.fromisoformat(date[0]) if date else None
+        except ValueError:
+            recorded = None
+        records.append(DjiSrtRecord(
+            start_seconds=start, end_seconds=end, frame_count=int(count[1]) if count else None,
+            lat=lat, lon=lon, abs_alt=alt if alt is not None and math.isfinite(alt) else None,
+            rel_alt=fields.get("rel_alt"), datetime=recorded, focal_len=fields.get("focal_len"),
+        ))
+    return sorted(records, key=attrgetter("start_seconds"))
+
+
+def srt_record_for_time(records: list[DjiSrtRecord], time_seconds: float) -> DjiSrtRecord | None:
+    """Find the nearest cue start in covered footage, without crossing a gap in GPS fixes."""
+    index = bisect_right(records, time_seconds, key=attrgetter("start_seconds"))
+    if not index or time_seconds >= records[index - 1].end_seconds:
+        return None
+    previous = records[index - 1]
+    if index < len(records):
+        following = records[index]
+        if (following.start_seconds <= previous.end_seconds
+                and following.start_seconds - time_seconds < time_seconds - previous.start_seconds):
+            return following
+    return previous
+
+
+def _gps_exif(
+    lat: float, lon: float, alt: float, recorded: DateTime | None, focal_len: float | None, exif: Image.Exif,
+) -> Image.Exif:
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180 and math.isfinite(alt)):
+        raise CaptureValidationError("GPS coordinates or altitude are out of range")
+
+    def dms(value: float) -> tuple[IFDRational, IFDRational, IFDRational]:
+        degrees, remainder = divmod(round(abs(value) * 3_600_000_000), 3_600_000_000)
+        minutes, seconds = divmod(remainder, 60_000_000)
+        return IFDRational(degrees), IFDRational(minutes), IFDRational(seconds, 1_000_000)
+
+    gps = ExifTags.GPS
+    exif[ExifTags.IFD.GPSInfo] = {
+        gps.GPSLatitudeRef: "S" if lat < 0 else "N",
+        gps.GPSLatitude: dms(lat),
+        gps.GPSLongitudeRef: "W" if lon < 0 else "E",
+        gps.GPSLongitude: dms(lon),
+        gps.GPSAltitudeRef: bytes([int(alt < 0)]),
+        gps.GPSAltitude: IFDRational(round(abs(alt) * 1000), 1000),
+    }
+    exif[ExifTags.Base.Make] = "DJI"
+    details = exif.get_ifd(ExifTags.IFD.Exif)
+    if recorded:
+        details[ExifTags.Base.DateTimeOriginal] = recorded.strftime("%Y:%m:%d %H:%M:%S")
+    if focal_len is not None and math.isfinite(focal_len) and focal_len > 0:
+        details[ExifTags.Base.FocalLength] = IFDRational(focal_len)
+    if details:
+        exif[ExifTags.IFD.Exif] = details
+    return exif
+
+
+def write_gps_exif(
+    jpg_path: Path, lat: float, lon: float, alt: float, datetime: DateTime | None = None, focal_len: float | None = None,
+) -> None:
+    """Write DJI GPS metadata to an existing JPEG."""
+    with Image.open(jpg_path) as photo, BytesIO() as output:
+        exif = _gps_exif(lat, lon, alt, datetime, focal_len, photo.getexif())
+        photo.save(output, format="JPEG", quality="keep", exif=exif)
+        data = output.getvalue()
+    Path(jpg_path).write_bytes(data)
+
+
+def video_extensions(capture_type: str) -> tuple[str, ...]:
+    return (".mp4",) if capture_type == "drone_gps" else CAMERA_VIDEO_EXTENSIONS
+
+
+def drone_video_records(video: Path) -> list[DjiSrtRecord]:
+    """Read the matching sidecar and verify it contains an absolute GPS position."""
+    try:
+        candidates = [
+            path for path in video.parent.iterdir()
+            if path.suffix.lower() == ".srt" and path.stem.casefold() == video.stem.casefold() and path.is_file()
+        ]
+    except OSError as error:
+        raise CaptureValidationError(f"SRT-Datei für {video.name} konnte nicht gesucht werden") from error
+    if not candidates:
+        raise CaptureValidationError(f"Passende SRT-Datei fehlt für {video.name}")
+    if len(candidates) > 1:
+        raise CaptureValidationError(f"Mehrere passende SRT-Dateien für {video.name}")
+    records = parse_dji_srt(candidates[0])
+    if not any(r.abs_alt is not None for r in records):
+        raise CaptureValidationError(f"Keine gültigen GPS-Daten mit absoluter Höhe in {candidates[0].name}")
+    return records
 
 
 # ------------------------------------------------------------------------------------------ discovery
@@ -151,6 +300,7 @@ def extract_frames(
     progress_callback: ProgressCallback | None = None,
     label: str = "Video",
     discarded: list[dict[str, Any]] | None = None,
+    frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
 ) -> list[ExtractedFrame]:
     """Write one frame per interval window of every video, numbered continuously.
 
@@ -160,13 +310,14 @@ def extract_frames(
     reports its frame count. Callback errors are ignored. With ``pick="sharpest"`` and a ``discarded`` list,
     every considered frame that lost against a sharper one of its window is appended as
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
+    A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
     """
     if pick not in ("first", "sharpest"):
         raise ValueError("pick must be 'first' or 'sharpest'")
     video_list = [Path(video) for video in videos]
     if not video_list:
         raise CaptureValidationError(f"No {label.lower()} was found")
-    if interval_seconds <= 0:
+    if not math.isfinite(interval_seconds) or interval_seconds <= 0:
         raise CaptureValidationError("Video frame interval must be greater than zero")
     output_directory.mkdir(parents=True, exist_ok=True)
     expected_frames = 0
@@ -179,7 +330,16 @@ def extract_frames(
         if frame_check is not None:
             frame_check(frame)
         frame_path = output_directory / f"frame_{len(extracted):06d}.jpg"
-        if not cv2.imwrite(str(frame_path), frame):
+        if frame_exif is not None:
+            metadata = frame_exif(source, frame_index / fps)
+            if metadata is None:
+                return
+            image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            try:
+                image.save(frame_path, quality=95, exif=metadata)
+            except OSError as error:
+                raise CaptureValidationError(f"Video frame could not be written: {frame_path.name}") from error
+        elif not cv2.imwrite(str(frame_path), frame):
             raise CaptureValidationError(f"Video frame could not be written: {frame_path.name}")
         extracted.append(ExtractedFrame(frame_path, source, frame_index / fps))
         if expected_frames:
@@ -229,7 +389,8 @@ def extract_frames(
                         write(best, video, best_index, fps)
                         best = None
                     score = frame_sharpness(frame)
-                    window_scores.append((frame_index, score))
+                    if discarded is not None:
+                        window_scores.append((frame_index, score))
                     if best is None or score > best_score:
                         best, best_score, best_index = frame.copy(), score, frame_index
                 frame_index += 1
@@ -238,7 +399,7 @@ def extract_frames(
                 write(best, video, best_index, fps)
         finally:
             capture.release()
-    if not extracted:
+    if not extracted and frame_exif is None:
         raise CaptureValidationError(f"No frames could be extracted from the {label.lower()}")
     return extracted
 
@@ -251,21 +412,47 @@ def prepare_camera_video_frames(
     frames_directory: Path,
     interval_seconds: float,
     progress_callback: ProgressCallback | None = None,
+    *,
+    capture_type: str = "camera",
 ) -> PreparedVideoFrames:
-    """Extract the sharpest frame per interval of a camera video (file or folder) into ``frames_directory``.
+    """Extract the sharpest frame per interval, embedding SRT telemetry for drone videos.
 
     Stale ``frame_NNNNNN.jpg`` files directly in the folder are removed first, because COLMAP reads the
     whole folder and a re-run with another interval must not leave old frames behind. A manifest
     ``video_frames_manifest.json`` is written next to the folder.
     """
-    if interval_seconds <= 0:
+    if not math.isfinite(interval_seconds) or interval_seconds <= 0:
         raise CaptureValidationError("Video frame interval must be greater than zero")
-    videos = find_videos(video_source, CAMERA_VIDEO_EXTENSIONS) if video_source else []
+    extensions = video_extensions(capture_type)
+    videos = find_videos(video_source, extensions) if video_source else []
     if not videos:
         raise CaptureValidationError(
-            "No video was found: select a video file (" + ", ".join(CAMERA_VIDEO_EXTENSIONS)
+            "No video was found: select a video file (" + ", ".join(extensions)
             + ") or a folder that contains videos"
         )
+    telemetry = {}
+    altitude_ranges = []
+    dropped_no_gps = 0
+    if capture_type == "drone_gps":
+        for video in videos:
+            records = drone_video_records(video)
+            telemetry[video] = records
+            heights = [r.abs_alt for r in records if r.abs_alt is not None]
+            low, high = min(heights), max(heights)
+            warning = "SRT-Höhe konstant, Höhe nur grob" if round(high - low, 9) < 0.01 else ""
+            altitude_ranges.append({
+                "source_path": str(video), "min_altitude_m": low, "max_altitude_m": high, "warning": warning,
+            })
+            print(f"{video.name}: SRT altitude {low:.3f} to {high:.3f} m" + (f" — {warning}" if warning else ""))
+
+    def frame_exif(source: Path, seconds: float) -> Image.Exif | None:
+        nonlocal dropped_no_gps
+        record = srt_record_for_time(telemetry[source], seconds)
+        if record is None or record.abs_alt is None:
+            dropped_no_gps += 1
+            return None
+        return _gps_exif(record.lat, record.lon, record.abs_alt, record.datetime, record.focal_len, Image.Exif())
+
     frames_directory = Path(frames_directory)
     frames_directory.mkdir(parents=True, exist_ok=True)
     for stale in frames_directory.iterdir():
@@ -274,29 +461,24 @@ def prepare_camera_video_frames(
     discarded: list[dict[str, Any]] = []
     frames = extract_frames(
         videos, frames_directory, interval_seconds, pick="sharpest", progress_callback=progress_callback,
-        discarded=discarded,
+        discarded=None if telemetry else discarded, frame_exif=frame_exif if telemetry else None,
     )
     manifest_path = frames_directory.parent / VIDEO_FRAMES_MANIFEST_NAME
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "frame_interval_seconds": interval_seconds,
-                "pick": "sharpest",
-                "frames": [
-                    {
-                        "frame": frame.path.name,
-                        "source_path": str(frame.source),
-                        "time_seconds": round(frame.time_seconds, 6),
-                    }
-                    for frame in frames
-                ],
-                "discarded": discarded[:MAX_DISCARDED_IN_MANIFEST],
-                "discarded_count": len(discarded),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    manifest = {
+        "frame_interval_seconds": interval_seconds,
+        "pick": "sharpest",
+        "frames": [
+            {"frame": frame.path.name, "source_path": str(frame.source), "time_seconds": round(frame.time_seconds, 6)}
+            for frame in frames
+        ],
+    }
+    if telemetry:
+        manifest.update(dropped_no_gps_count=dropped_no_gps, altitude_ranges=altitude_ranges)
+    else:
+        manifest.update(discarded=discarded[:MAX_DISCARDED_IN_MANIFEST], discarded_count=len(discarded))
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if not frames:
+        raise CaptureValidationError("Keine Videobilder mit gültigen SRT-GPS-Daten gefunden")
     return PreparedVideoFrames(frames_directory, len(frames), len(videos), manifest_path)
 
 
@@ -304,11 +486,11 @@ def prepare_camera_video_frames(
 
 
 def effective_image_directory(project_directory: Path, project: Mapping[str, Any]) -> Path | None:
-    """Folder COLMAP reads photos from: the extracted video frames of a camera video project, else the configured folder."""
+    """Return the project-owned video frames or the configured photo directory."""
     acquisition = project.get("acquisition") or {}
     sources = acquisition.get("sources") or {}
     capture_type = acquisition.get("capture_type") or acquisition.get("type")
-    if capture_type == "camera" and sources.get("video_path"):
+    if capture_type in {"camera", "drone_gps"} and sources.get("video_path"):
         return Path(project_directory) / VIDEO_FRAMES_RELATIVE_DIRECTORY
     configured = sources.get("image_directory") or (project.get("paths") or {}).get("image_directory")
     return Path(configured) if configured else None

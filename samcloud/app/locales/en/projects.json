@@ -70,6 +70,9 @@
     "created": "Project created: {name}",
     "button": "Create project",
     "camera_video": "Video or folder of videos (instead of photos)",
+    "drone_photos": "Photos",
+    "drone_video": "Video (DJI with .SRT)",
+    "drone_video_hint": "Select an MP4 or a folder. Each video needs a matching .SRT file with GPS telemetry.",
     "camera_video_hint": "Either photos or a video: the sharpest frame of each interval (set below) is taken from the video.",
     "select_video_file": "Select video file",
     "select_video_folder": "Select folder with videos",
@@ -101,6 +104,7 @@
     "advice_interval": "Or choose a frame interval of {interval} s or more.",
     "advice_tight": "In the worst case up to {needed} are needed.",
     "note": {
+      "invalid_drone_srt": "{video} needs a readable .SRT file with the same name, valid GPS coordinates and an absolute altitude.",
       "video_not_found": "The video was not found.",
       "video_unreadable": "The video cannot be read.",
       "video_not_mp4": "The video is not an MP4 file and will be rejected.",

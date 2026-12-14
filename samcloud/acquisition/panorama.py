@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 from typing import Iterable
 
@@ -11,14 +12,15 @@ import cv2
 import numpy as np
 
 from samcloud.acquisition.video import (
-    CAMERA_VIDEO_EXTENSIONS,
     PANORAMA_VIDEO_EXTENSIONS,
     CaptureValidationError,
     ProgressCallback,
     expected_frame_count,
+    drone_video_records,
     extract_frames,
     find_videos,
     notify_progress as _notify,
+    video_extensions,
 )
 
 CAPTURE_TYPES = ("drone_gps", "camera", "panorama_360")
@@ -56,12 +58,11 @@ def validate_capture_configuration(
 ) -> None:
     """Validate the selected acquisition mode without changing project data.
 
-    ``video_path`` is the camera video source (one video file or a folder of videos); a camera project
-    uses either an image directory or a video, never both.
+    A camera or drone project uses either an image directory or a video source.
     """
     if capture_type not in CAPTURE_TYPES:
         raise CaptureValidationError("Select a supported capture type")
-    if frame_interval_seconds <= 0:
+    if not math.isfinite(frame_interval_seconds) or frame_interval_seconds <= 0:
         raise CaptureValidationError("Video frame interval must be greater than zero")
 
     if capture_type == "panorama_360":
@@ -86,26 +87,26 @@ def validate_capture_configuration(
             raise CaptureValidationError("Selected panorama image directory was not found")
         return
 
-    if video_path and capture_type != "camera":
-        raise CaptureValidationError("A video source is only supported for the standard camera capture type")
-    if capture_type == "camera" and image_directory and video_path:
+    if image_directory and video_path:
         raise CaptureValidationError("Select either an image directory or a video, not both")
     if not image_directory and not video_path:
-        raise CaptureValidationError(
-            "Select an image directory before creating the project"
-            if capture_type != "camera"
-            else "Select an image directory or a video before creating the project"
-        )
+        raise CaptureValidationError("Select an image directory or a video before creating the project")
     if video_path:
         video_location = Path(video_path)
+        extensions = video_extensions(capture_type)
         if video_location.suffix and not video_location.is_dir() and (
-            video_location.suffix.lower() not in CAMERA_VIDEO_EXTENSIONS
+            video_location.suffix.lower() not in extensions
         ):
             raise CaptureValidationError(
-                "Video must be one of: " + ", ".join(CAMERA_VIDEO_EXTENSIONS)
+                "Video must be one of: " + ", ".join(extensions)
             )
-        if check_paths and not find_videos(video_location, CAMERA_VIDEO_EXTENSIONS):
-            raise CaptureValidationError("Selected video was not found or the folder contains no videos")
+        if check_paths:
+            videos = find_videos(video_location, extensions)
+            if not videos:
+                raise CaptureValidationError("Selected video was not found or the folder contains no videos")
+            if capture_type == "drone_gps":
+                for video in videos:
+                    drone_video_records(video)
         return
     if check_paths and not Path(image_directory).is_dir():
         raise CaptureValidationError("Selected image directory was not found")

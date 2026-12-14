@@ -298,9 +298,9 @@ def _expected_input_long_side(args) -> int | None:
         try:
             import cv2
 
-            from samcloud.acquisition.video import CAMERA_VIDEO_EXTENSIONS, find_videos
+            from samcloud.acquisition.video import find_videos, video_extensions
 
-            first_video = next(iter(find_videos(args.video, CAMERA_VIDEO_EXTENSIONS)), None)
+            first_video = next(iter(find_videos(args.video, video_extensions(args.capture_type))), None)
             if first_video is None:
                 return None
             capture = cv2.VideoCapture(str(first_video))
@@ -1081,9 +1081,9 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
         return sources, 6 * sources
     if getattr(args, "video", None):
         try:
-            from samcloud.acquisition.video import CAMERA_VIDEO_EXTENSIONS, expected_frame_count, find_videos
+            from samcloud.acquisition.video import expected_frame_count, find_videos, video_extensions
 
-            sources = expected_frame_count(find_videos(args.video, CAMERA_VIDEO_EXTENSIONS), args.frame_interval) or 0
+            sources = expected_frame_count(find_videos(args.video, video_extensions(args.capture_type)), args.frame_interval) or 0
         except (OSError, ValueError, TypeError):
             sources = 0
         sources = max(sources, 1)
@@ -1112,11 +1112,12 @@ def resolve_input_images(
             try:
                 prepared_video = prepare_camera_video_frames(
                     args.video, images_dir, args.frame_interval, progress_callback,
+                    capture_type=args.capture_type,
                 )
             except CaptureValidationError as error:
                 parser.error(str(error))
             print(
-                f"Prepared camera video frames: {prepared_video.frame_count} frames "
+                f"Prepared video frames: {prepared_video.frame_count} frames "
                 f"from {prepared_video.video_count} video(s) in {prepared_video.frames_directory}"
             )
             return prepared_video.frames_directory, False, None
@@ -3094,11 +3095,11 @@ def _argument_parser() -> argparse.ArgumentParser:
     ap.add_argument("--capture-type", choices=("drone_gps", "camera", "panorama_360"), default="drone_gps")
     ap.add_argument("--images", help="folder with normal drone or camera photos")
     ap.add_argument("--panorama-images", help="folder with exported 2:1 JPG panoramas")
-    ap.add_argument("--video", help="camera video file or folder of videos; frames are extracted into --images")
+    ap.add_argument("--video", help="camera video or DJI MP4 with SRT, or a folder of videos to extract into --images")
     ap.add_argument("--panorama-video", help="2:1 MP4 panorama video or folder of such videos")
     ap.add_argument("--panorama-workdir", help="project-owned directory for frames, cubemaps, and manifest")
     ap.add_argument("--frame-interval", type=float, default=1.0,
-                    help="fixed 360 degree video frame interval in seconds")
+                    help="video frame interval in seconds")
     ap.add_argument("--cubemap-face-size", type=int, default=0,
                     help="side length in pixels for generated cubemap faces; 0 = native (panorama width / 4)")
     ap.add_argument("--outdir", required=True, help="project/output folder")
@@ -3238,8 +3239,8 @@ def main():
         if not overlay_path.is_file():
             ap.error(f"--config-overlay file not found: {overlay_path}")
         os.environ[CONFIG_OVERLAY_ENV] = str(overlay_path)  # subprocesses (classification, geometry) inherit it
-    if args.video and args.capture_type != "camera":
-        ap.error("--video is only supported with --capture-type camera")
+    if args.video and args.capture_type == "panorama_360":
+        ap.error("use --panorama-video with --capture-type panorama_360")
     _request_auto_dxf(args)
 
     if args.control_points_mode == "after_alignment":

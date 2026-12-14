@@ -287,14 +287,14 @@ def render() -> None:
                     t("settings.capture.rtk"),
                     value=bool(georeferencing.get("rtk_enabled", False)),
                 )
-                rtk_enabled.set_visibility(capture_type == "drone_gps")
+                rtk_enabled.set_visibility(capture_type == "drone_gps" and not sources.get("video_path"))
                 rtk_enabled.set_enabled(not acquisition_locked)
                 panorama_video_path = None
                 panorama_image_directory = None
                 frame_interval_seconds = None
                 video_path = None
                 video_interval = None
-                if capture_type == "camera":
+                if capture_type == "camera" or sources.get("video_path"):
                     video_path = (
                         ui.input(
                             t("settings.capture.camera_video"),
@@ -316,7 +316,8 @@ def render() -> None:
                         t("projects.create.select_video_folder"),
                         "video_library",
                     )
-                    ui.label(t("projects.create.camera_video_hint")).classes(
+                    hint = "drone_video_hint" if capture_type == "drone_gps" else "camera_video_hint"
+                    ui.label(t(f"projects.create.{hint}")).classes(
                         "sam-muted text-sm"
                     )
                     video_interval = (
@@ -597,11 +598,11 @@ def render() -> None:
                         panorama_video_path=sources.get("panorama_video_path", ""),
                         frame_interval_seconds=float(
                             (
-                                video_settings if capture_type == "camera" else panorama
+                                video_settings if capture_type != "panorama_360" else panorama
                             ).get("frame_interval_seconds", 1.0)
                         ),
                         video_path=sources.get("video_path", "")
-                        if capture_type == "camera"
+                        if capture_type != "panorama_360"
                         else "",
                     )
                 coordinates["input_crs"] = input_crs.value

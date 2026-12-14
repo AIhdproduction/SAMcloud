@@ -19,7 +19,7 @@ from samcloud.app.i18n import current_language, t
 DEBOUNCE_SECONDS = 0.5
 _WARNING_NOTES = {
     "video_not_mp4", "video_not_2to1", "photos_not_2to1", "video_format", "videos_unreadable",
-    "camera_photos_and_video",
+    "camera_photos_and_video", "invalid_drone_srt",
 }
 
 
@@ -134,13 +134,14 @@ class PreflightPanel:
             interval = 0.0
         return PreflightInputs(
             capture_type=self._capture_type.value or "",
-            image_directory=(self._image_directory.value or "").strip(),
+            image_directory=(self._image_directory.value or "").strip() if self._image_directory.visible else "",
             panorama_video_path=(self._video.value or "").strip(),
             panorama_image_directory=(self._photos.value or "").strip(),
             interval=interval,
             storage=tuple((key, bool(control.value)) for key, control in self._storage.items()),
             projects_directory=str(self._projects_directory()),
-            video_path=(self._camera_video.value or "").strip() if self._camera_video is not None else "",
+            video_path=(self._camera_video.value or "").strip()
+            if self._camera_video is not None and self._camera_video.visible else "",
         )
 
     def schedule(self) -> None:

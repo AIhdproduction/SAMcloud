@@ -96,6 +96,7 @@ class SourceProbe:
     video_folder: bool = False  # the video source is a folder
     video_folder_empty: bool = False  # ... and it holds no matching video
     photos_and_video: bool = False  # camera: a photo folder AND a video were given
+    invalid_srt_video: str = ""
 
 
 @dataclass(frozen=True)
@@ -247,12 +248,19 @@ def probe_sources(
             if (panorama_image_directory or "").strip() else None
         )
         return SourceProbe(capture_type, video, folder, videos, is_folder, is_empty)
-    if capture_type == "camera" and (video_path or "").strip():
+    if capture_type in {"camera", "drone_gps"} and (video_path or "").strip():
         if (image_directory or "").strip():
             return SourceProbe(capture_type, photos_and_video=True)
-        from samcloud.acquisition.video import CAMERA_VIDEO_EXTENSIONS
+        from samcloud.acquisition.video import CaptureValidationError, drone_video_records, video_extensions
 
-        videos, is_folder, is_empty = _probe_video_source(video_path.strip(), CAMERA_VIDEO_EXTENSIONS)
+        videos, is_folder, is_empty = _probe_video_source(video_path.strip(), video_extensions(capture_type))
+        if capture_type == "drone_gps":
+            for info in videos:
+                if info.status == "ok" and info.is_mp4:
+                    try:
+                        drone_video_records(Path(info.path))
+                    except (OSError, CaptureValidationError):
+                        return SourceProbe(capture_type, invalid_srt_video=Path(info.path).name)
         video = next((v for v in videos if v.status == "ok"), videos[0] if videos else None)
         return SourceProbe(capture_type, video, None, videos, is_folder, is_empty)
     folder = scan_folder(image_directory.strip(), PHOTO_FOLDER_EXTENSIONS) if (image_directory or "").strip() else None
@@ -350,6 +358,9 @@ def estimate(
     is_360 = capture_type == "panorama_360"
     video, folder = probe.video, probe.folder
 
+    if probe.invalid_srt_video:
+        return PreflightResult("unknown", (Note("invalid_drone_srt", {"video": probe.invalid_srt_video}),), capture_type)
+
     if probe.photos_and_video:
         return PreflightResult("unknown", (Note("camera_photos_and_video"),), capture_type)
     if video is None and folder is None and not probe.video_folder_empty:
@@ -375,9 +386,9 @@ def estimate(
             first = usable[0]
             if camera_video:
                 if not first.is_mp4:
-                    from samcloud.acquisition.video import CAMERA_VIDEO_EXTENSIONS
+                    from samcloud.acquisition.video import video_extensions
 
-                    notes.append(Note("video_format", {"extensions": ", ".join(CAMERA_VIDEO_EXTENSIONS)}))
+                    notes.append(Note("video_format", {"extensions": ", ".join(video_extensions(capture_type))}))
                     usable = []  # the format is rejected, nothing is counted
             else:
                 if not first.is_mp4:
