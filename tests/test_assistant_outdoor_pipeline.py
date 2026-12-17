@@ -523,6 +523,10 @@ GOLDEN_LABELS = Path(__file__).parent / "fixtures" / "outdoor_scene_golden_label
 # the two layers S-BLDG-CHIM / S-BLDG-SKYL (chimneys / skylights, config/dxf_layers.yaml).  Checked before renewing:
 # with the two layers taken out of colors / linetypes / styles the styling hash is exactly the old one; every existing layer
 # and the block list are unchanged.
+# Renewed on purpose (2026-12-17, round 7): labelled snapshot only dxf_styling_sha256 because the layer table changed for the
+# road markings and kerbs (config/dxf_layers.yaml): S-MARK is now a yellow polygon layer (colour 7 -> 2, geometry skeleton ->
+# polygon) and S-CURB-OK / S-CURB-UK (kerb top / bottom edges) are registered.  Checked before renewing: with the layer table of
+# main the styling hash is exactly the old one; scene, entities, DXF document and IFC hashes and all counts are unchanged.
 _DIGEST_KEYS = (
     "scene_sha256",
     "dxf_entities_sha256",

@@ -400,9 +400,14 @@ def rule_vegetation_split(ctx: RefineContext, p: dict, report: dict) -> None:
     raised = hag[idx] >= float(p.get("low_max_hag", 0.5))
     raised &= np.bincount(comp[raised], minlength=ncomp)[comp] >= int(p.get("min_raised_points", 30))
     height = np.nan_to_num(_group_quantile(comp[raised], hag[idx][raised], ncomp, 0.98), nan=0.0)
-    shrub = height[comp] < float(p.get("shrub_max_height_m", 2.0))
+    # a tree needs min_raised_points points at tree height: the rim of a green roof (support surface blends into the
+    # terrain there) puts a dozen points above the shrub limit, it stays low vegetation
+    shrub_max = float(p.get("shrub_max_height_m", 2.0))
+    tall = np.bincount(comp[hag[idx] >= shrub_max], minlength=ncomp)
+    height = np.where(tall >= int(p.get("min_raised_points", 30)), height, 0.0)
+    shrub = height[comp] < shrub_max
     labels = ctx.labels[idx]
-    report["shrub_components"] = int(np.count_nonzero(height < float(p.get("shrub_max_height_m", 2.0))))
+    report["shrub_components"] = int(np.count_nonzero(height < shrub_max))
     report["tree_components"] = int(ncomp - report["shrub_components"])
     # shrubs / hedges: one low-vegetation object
     to_low = shrub & ((labels == tree_id) | ((labels == trunk_id) if trunk_id is not None else False))
@@ -494,6 +499,8 @@ def rule_vegetation_on_terrain(ctx: RefineContext, p: dict, report: dict) -> Non
         nz = np.nan_to_num(ctx.features()["normal_z"], nan=0.0)
         bare = lawn & (ctx.excess_green() < float(bare_cfg.get("max_excess_green", 0.0)))             & (nz >= float(bare_cfg.get("min_normal_z", 0.9)))
         report["bare_points"] = int(bare.sum())
+    held = lawn & blocked.ravel()[flat] & ~bare  # hedge skirt and shrub foot: the surface rules after R3 leave them alone
+    ctx.cache["vegetation_held"] = held
     lawn &= ~blocked.ravel()[flat] | bare
     report["blocked_cells"] = int(blocked.sum())
     # green roofs and planted podiums inside a building outline (building points >= building_min_hag up, walls included,

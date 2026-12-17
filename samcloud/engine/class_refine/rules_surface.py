@@ -48,8 +48,9 @@ def rule_surface_islands(ctx: RefineContext, p: dict, report: dict) -> None:
     lut = np.full(256, -1, dtype=np.int64)
     lut[ids] = np.arange(k)
     level = np.isfinite(hag) & (np.abs(hag) <= float(p.get("max_hag", 0.3)))
-    if "raised_vegetation" in ctx.cache:  # hedge tops are no surface
-        level &= ~ctx.cache["raised_vegetation"]
+    for held in ("raised_vegetation", "vegetation_held"):  # hedge tops and the hedge skirt R3 kept are no surface
+        if held in ctx.cache:
+            level &= ~ctx.cache[held]
     inside = _bulk(ctx)
     base = ctx.mask(names) & level & inside
     if int(base.sum()) < 100:
@@ -186,8 +187,9 @@ def rule_surface_mixed(ctx: RefineContext, p: dict, report: dict) -> None:
     lut = np.full(256, -1, dtype=np.int64)
     lut[ids] = np.arange(k)
     level = np.isfinite(hag) & (np.abs(hag) <= float(p.get("max_hag", 0.3)))
-    if "raised_vegetation" in ctx.cache:
-        level &= ~ctx.cache["raised_vegetation"]
+    for held in ("raised_vegetation", "vegetation_held"):  # hedge tops and the hedge skirt R3 kept are no surface
+        if held in ctx.cache:
+            level &= ~ctx.cache[held]
     inside = _bulk(ctx)
     idx = np.flatnonzero(ctx.mask(names) & level & inside)
     if len(idx) < 100:
@@ -257,8 +259,9 @@ def rule_surface_fine(ctx: RefineContext, p: dict, report: dict) -> None:
     lut = np.full(256, -1, dtype=np.int64)
     lut[ids] = np.arange(k)
     level = np.isfinite(hag) & (np.abs(hag) <= float(p.get("max_hag", 0.3)))
-    if "raised_vegetation" in ctx.cache:
-        level &= ~ctx.cache["raised_vegetation"]
+    for held in ("raised_vegetation", "vegetation_held"):  # hedge tops and the hedge skirt R3 kept are no surface
+        if held in ctx.cache:
+            level &= ~ctx.cache[held]
     inside = _bulk(ctx)
     idx = np.flatnonzero(ctx.mask(names) & level & inside)
     if len(idx) < 100:

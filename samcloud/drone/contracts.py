@@ -744,6 +744,14 @@ _DEFAULT_CONFIG: dict = {
             "max_diameter_m": 2.0,
             "band_m": [0.5, 1.6],
             "search_radius_m": 1.0,
+            "multi_band": {  # circle fit per height slice (360 camera sees the trunk from below)
+                "enabled": True,
+                "band_m": [0.3, 2.5],
+                "slice_m": 0.3,
+                "min_slice_points": 12,
+                "min_slices": 3,
+                "max_spread": 0.25,
+            },
         },
     },
     "pavement": {

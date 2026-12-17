@@ -107,7 +107,9 @@ def test_prepare_panorama_progress_with_unknown_frame_count(tmp_path: Path, monk
     _prepare_with_video(tmp_path, monkeypatch, 0, lambda d, t, s: calls.append((d, t, s)))
 
     extraction = [call for call in calls if "Frames" in call[2]]
-    assert extraction and all(total == 0 for _, total, _ in extraction)
+    # Round 7: 360 frames are picked by motion, which reads the video once before extracting, so the selected count
+    # (3 frames + 1 photo -> total 8) is exact even when the container reports no frame count.
+    assert extraction and all(total == 8 for _, total, _ in extraction)
     assert calls[-1][0] == calls[-1][1] == 8
     dones = [done for done, _, _ in calls]
     assert dones == sorted(dones)
