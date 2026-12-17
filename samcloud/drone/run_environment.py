@@ -270,6 +270,16 @@ def _step_terrain(project, out, cfg, cache):
         support = ps.xyz[np.isin(ps.classes, (c.GROUND, c.LOW_VEGETATION)) & ~green_roof_points & ~raised_low]
         lawn_dtm, lawn_mask, lawn_report = lawn_ground_dtm(dtm_clean, terrain["bounds"], float(terrain["resolution"]), low_vegetation, support, protect=protect | no_wall, config=cfg)
         terrain.update(dtm_clean=lawn_dtm, dtm=lawn_dtm.copy(), lawn_mask=lawn_mask, lawn_report=lawn_report)
+    # terraces / ramps: dense, flat ground-class points clearly above the filtered DTM are ground (not a bump)
+    from samcloud.terrain.clean import restore_raised_ground
+    from samcloud.terrain.footprints import polygon_mask
+    in_buildings = polygon_mask(footprints, terrain["bounds"], float(terrain["resolution"]), dtm_raw.shape)
+    raised_dtm, raised_mask, raised_report = restore_raised_ground(
+        terrain["dtm_clean"], terrain["bounds"], float(terrain["resolution"]), ps.xyz[ps.classes == c.GROUND],
+        exclude=in_buildings | not_ground, config=cfg)
+    if raised_mask.any():
+        terrain.update(dtm_clean=raised_dtm, dtm=raised_dtm.copy())
+    clean_report["raised_ground"] = raised_report
     if ground is not None:
         if not_ground.any():  # green-roof / wall-foot / shrub points are not judged as ground
             ground = ground[~points_in_mask(ground, not_ground, terrain["bounds"], float(terrain["resolution"]))]

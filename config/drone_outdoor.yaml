@@ -53,6 +53,15 @@ terrain:
     wall_min_length_m: 2.0   # steep features longer than this are retaining walls and stay untouched
     protect_dilate_m: 0.5    # cells near curbs/pavement points are never modified
     median_cells: 3          # median filter size on measured terrain cells (0 = off)
+  raised_ground:             # terraces / ramps the ground filter smoothed away come back (samcloud/terrain/clean.py restore_raised_ground)
+    enabled: true
+    min_raise_m: 0.25        # dense, flat ground-class points at least this far above the DTM ...
+    max_raise_m: 2.5         # ... and at most this far (higher is an undetected roof / wall top)
+    min_area_m2: 2.0         # smaller raised areas stay generalised
+    min_width_cells: 3       # narrower strips (wall crowns, curbs) are no terrace
+    density_share: 0.3       # points per cell >= this share of the project's median ground count per cell
+    max_cell_spread_m: 0.15  # p90 - p10 of the points in a cell (flat ground, no object)
+    max_slope: 0.35          # rise / run; steeper raised ground is an object
   smooth:                    # robust per-element smoothing of pavement surfaces
     enabled: true
     window_m: 2.0            # local plane window

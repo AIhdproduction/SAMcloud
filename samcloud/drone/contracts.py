@@ -367,6 +367,16 @@ _DEFAULT_CONFIG: dict = {
             "protect_dilate_m": 0.5,
             "median_cells": 3,
         },
+        "raised_ground": {
+            "enabled": True,
+            "min_raise_m": 0.25,
+            "max_raise_m": 2.5,
+            "min_area_m2": 2.0,
+            "min_width_cells": 3,
+            "density_share": 0.3,
+            "max_cell_spread_m": 0.15,
+            "max_slope": 0.35,
+        },
         "smooth": {
             "enabled": True,
             "window_m": 2.0,

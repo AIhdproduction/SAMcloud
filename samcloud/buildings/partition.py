@@ -305,11 +305,25 @@ def _label_image(raster_xyz: np.ndarray, planes: list[RoofPlane], resolution: fl
                 around = around[(around != label) & (around != none)]
                 if not len(around):
                     continue
-                host = int(np.bincount(around).argmax())
+                # the host is the neighbour whose plane fits the region best, not the longest neighbour: a lower roof
+                # part beside a steep face otherwise took the face's plane and the face ran metres through it
+                hosts = np.unique(around)
+                fits = []
+                for candidate in hosts:
+                    signed = zimg[members] - plane_z(planes[int(candidate)], X[members], Y[members])
+                    signed = signed[np.isfinite(signed)]
+                    fits.append(float(np.median(np.abs(signed))) if len(signed) else np.inf)
+                host = int(hosts[int(np.argmin(fits))])
                 small = area < min_feature_area_m2 and (area < 0.5 * min_feature_area_m2 or not (members & ~interior).any())
                 signed = zimg[members] - plane_z(planes[host], X[members], Y[members])
-                deviation = np.abs(signed[np.isfinite(signed)])
+                signed = signed[np.isfinite(signed)]
+                deviation = np.abs(signed)
                 low = len(deviation) > 0 and float(deviation.mean()) < 0.15 and float(np.percentile(deviation, 95)) < min_step_m
+                # a measured roof face (own plane) clearly off every neighbour plane is a roof part of its own (lower
+                # roof, gable side, flat bit of a mansard): generalising it put the roof metres off the cloud.
+                # Superstructures without an own plane (chimneys, vents, boxes) are the protrusions above.
+                if not low and len(signed) and abs(float(np.median(signed))) > min_step_m:
+                    continue
                 if not (small or low):
                     continue
                 image[members] = host

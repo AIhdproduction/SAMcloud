@@ -355,6 +355,7 @@ OPEN_BELOW_MAX_WALL_SHARE = 0.2    # ... on all but this share of its outline is
 OPEN_BELOW_TALL_MIN_WIDTH_M = 4.0  # The tall-wall rule below needs a footprint at least this wide (no walkway roof)
 OPEN_BELOW_MAX_TALL_SHARE = 0.5   # More of the outline than this carries wall points reaching OPEN_BELOW_MIN_CLEARANCE_M: a house
 OPEN_BELOW_TOUCH_M = 1.0           # it becomes a canopy of the building it touches within this distance
+OPEN_SLAB_MIN_M = 0.2              # a free-standing open building keeps its roof; its walls end at least this far below it
 
 
 def open_below(model: Any, xyz: np.ndarray, classes: np.ndarray, ground_sampler: Callable, settings: dict | None = None,
@@ -616,8 +617,24 @@ def convert_open_buildings(models: list, cloud: Any, ground_sampler: Callable, c
             from samcloud.buildings.extrude import extrude_lod1
             from shapely.geometry import Polygon
 
-            v, f, r = extrude_lod1(Polygon(record["outline"]), record["top_z"], record["underside_z"])
-            model.vertices, model.faces, model.face_roles = v, f, r
+            underside = float(record["underside_z"])
+            vertices = np.asarray(model.vertices, dtype=float).copy()
+            faces, roles = np.asarray(model.faces, dtype=int), np.asarray(model.face_roles)
+            roof_ids = np.unique(faces[roles == 2]) if (roles == 2).any() else np.empty(0, dtype=int)
+            if len(roof_ids):
+                # the measured roof stays (levels, gables, superstructures): only the walls end at the underside, and
+                # never closer than OPEN_SLAB_MIN_M below the roof above them (an eave at the underside height)
+                lowest_roof: dict = {}
+                for key, z in zip(map(tuple, np.round(vertices[roof_ids, :2], 3)), vertices[roof_ids, 2]):
+                    lowest_roof[key] = min(lowest_roof.get(key, np.inf), float(z))
+                below = np.flatnonzero(vertices[:, 2] < underside)
+                below = below[~np.isin(below, roof_ids)]
+                for index in below:
+                    cap = lowest_roof.get(tuple(np.round(vertices[index, :2], 3)), np.inf) - OPEN_SLAB_MIN_M
+                    vertices[index, 2] = max(float(vertices[index, 2]), min(underside, cap))
+                model.vertices = vertices
+            else:  # no roof faces: the flat slab of the measured top
+                model.vertices, model.faces, model.face_roles = extrude_lod1(Polygon(record["outline"]), record["top_z"], underside)
             model.heights["open_below"] = record
             report["slabs"].append({"building": int(model.building_id), "area_m2": record["area_m2"], "underside_z": record["underside_z"]})
     return kept, report
