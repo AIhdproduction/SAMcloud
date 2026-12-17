@@ -276,9 +276,14 @@ def resolve_levels(levels: dict | None, xyz: np.ndarray, labels: np.ndarray, ids
     return out
 
 
+# A floor level this far above a ceiling level is the next storey on its slab (reflections lie within a few cm).
+SLAB_MIN_M, SLAB_MAX_M = 0.15, 1.0
+
+
 def secondary_floor_levels(levels: dict | None, min_share: float, min_gap: float) -> list[float]:
-    """Further real floor levels (split-level rooms): fitted floor levels with at least ``min_share`` of the main
-    level's support, more than ``min_gap`` away from it and in the lower half of the room."""
+    """Further real floor levels (split-level rooms, storeys of a stairwell): fitted floor levels with at least
+    ``min_share`` of the main level's support, more than ``min_gap`` away from it and in the lower half of the room
+    or on a slab, i.e. SLAB_MIN_M..SLAB_MAX_M above a fitted ceiling level (the storey below)."""
     if not levels or min_share <= 0:
         return []
     candidates = levels.get("floor_levels") or []
@@ -287,10 +292,12 @@ def secondary_floor_levels(levels: dict | None, min_share: float, min_gap: float
     main_points = support.get(round(float(main), 4))
     if not main_points:
         return []
+    ceilings = [float(level["z"]) for level in levels.get("ceiling_levels") or []]
     out = []
     for level in candidates:
         points, z = level.get("points"), float(level["z"])
-        if points is None or abs(z - main) <= min_gap or z > main + 0.5 * float(levels["Hc"]):
+        on_slab = any(SLAB_MIN_M <= z - ceiling <= SLAB_MAX_M for ceiling in ceilings)
+        if points is None or abs(z - main) <= min_gap or (z > main + 0.5 * float(levels["Hc"]) and not on_slab):
             continue
         if points >= min_share * main_points:
             out.append(z)

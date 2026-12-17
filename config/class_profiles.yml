@@ -489,6 +489,7 @@ indoor_cleanup:
         defer_to_levels: true
         level_band_m: 0.1
         level_normal_z: 0.8
+        floor_secondary_min_share: 0.25   # heights from the own storey floor (main + further real floor levels, as levels step)
     ceiling_wall_plane:
       enabled: false
       params: {wall_plane_m: 0.03, level_guard_m: 0.05}

@@ -56,6 +56,21 @@ class LevelsConfig:
     fake_floor_above_ceiling_m: float = 0.10
     stair_cluster_eps: float = 0.35
     stair_cluster_min_samples: int = 8
+    # Storeys without floor-class points (stairwells: landings and upper floors labelled unclassified / stairs): a
+    # horizontal peak of these LAS classes is a floor when it lies on a slab, i.e. fake_floor_above_ceiling_m ..
+    # max_slab_thickness_m above a ceiling peak, has a ceiling min/max_floor_to_ceiling above it and is at least
+    # min_floor_to_ceiling away from every other floor (half landings are no storeys); () = off.
+    slab_floor_classes: tuple[int, ...] = (1, 105)
+    max_slab_thickness_m: float = 1.0
+    # ... and the storey ceiling above must lie over that slab (share of its plan cells); a gallery / loft bed in a high
+    # room is no storey: the room ceiling also spans the open part of the room.
+    slab_ceiling_overlap: float = 0.5
+    # ... unless the candidate continues a regular storey sequence (storey height of the two floors below +- this) and
+    # stairs lead up to it: the top storey of a stairwell is a landing under the roof of the open shaft.
+    storey_sequence_tolerance_m: float = 0.4
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "slab_floor_classes", tuple(int(value) for value in self.slab_floor_classes))
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +224,12 @@ def _validate_section(name: str, value: object) -> None:
             raise ValueError("levels.floor_point_tolerance must be positive")
         if value.stair_cluster_eps <= 0 or value.stair_cluster_min_samples < 1:
             raise ValueError("levels stair clustering settings are invalid")
+        if value.max_slab_thickness_m <= value.fake_floor_above_ceiling_m:
+            raise ValueError("levels.max_slab_thickness_m must exceed fake_floor_above_ceiling_m")
+        if not 0.0 <= value.slab_ceiling_overlap <= 1.0:
+            raise ValueError("levels.slab_ceiling_overlap must be between 0 and 1")
+        if value.storey_sequence_tolerance_m < 0:
+            raise ValueError("levels.storey_sequence_tolerance_m must not be negative")
     if name == "symbols" and not 0.0 <= value.door_leaf_thickness_m <= 0.2:
         raise ValueError("symbols.door_leaf_thickness_m must be between 0 and 0.2 m")
     if name == "plan_sync" and not isinstance(value.enabled, bool):

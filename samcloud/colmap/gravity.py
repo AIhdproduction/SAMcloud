@@ -147,7 +147,8 @@ def largest_horizontal_plane(
         return None
     if len(values) > 12000:
         values = values[np.linspace(0, len(values) - 1, 12000, dtype=int)]
-    extent = float(np.linalg.norm(np.ptp(values, axis=0)))
+    # robust extent: a few stray sparse points far away (36 m of 122 m in a 9 m stairwell) widened the band to 0.5 m
+    extent = float(np.linalg.norm(np.percentile(values, 98, axis=0) - np.percentile(values, 2, axis=0)))
     threshold = max(extent * 0.004, 1e-6)
     horizontal_limit = math.cos(math.radians(max_angle_deg))
     generator = np.random.default_rng(20261106)

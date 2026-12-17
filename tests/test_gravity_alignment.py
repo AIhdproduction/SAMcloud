@@ -121,3 +121,18 @@ def test_pipeline_hook_selects_gravity_model_and_writes_report(tmp_path: Path, m
     assert aligned == sparse / "0_gravity"
     assert report["frame_count"] == 7
     assert (tmp_path / "reports" / "gravity_alignment.json").is_file()
+
+
+def test_largest_horizontal_plane_band_ignores_far_outliers() -> None:
+    """A few stray sparse points 100 m away must not widen the inlier band (0.4 % of the extent): the floor and a
+    platform 0.3 m above it stay two planes instead of one fat slab."""
+    from samcloud.colmap.gravity import largest_horizontal_plane
+
+    rng = np.random.default_rng(7)
+    floor = np.column_stack([rng.uniform(0, 10, 3000), rng.uniform(0, 10, 3000), rng.normal(0.0, 0.005, 3000)])
+    platform = np.column_stack([rng.uniform(0, 10, 2000), rng.uniform(0, 10, 2000), rng.normal(0.3, 0.005, 2000)])
+    strays = np.column_stack([rng.uniform(90, 110, 25), rng.uniform(90, 110, 25), rng.uniform(-20, 20, 25)])
+    plane = largest_horizontal_plane(np.vstack([floor, platform, strays]))
+    assert plane is not None
+    assert plane.inlier_count < 3100  # the floor only, not floor + platform inside a 0.5 m band
+    assert abs(plane.z_at_origin) < 0.02 and plane.angle_to_z_deg < 0.5

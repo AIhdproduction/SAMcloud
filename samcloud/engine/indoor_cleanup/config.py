@@ -200,7 +200,9 @@ DEFAULT_STEPS: dict[str, dict[str, Any]] = {
     "floor_veto": {"enabled": True, "params": {
         "raised_m": 0.08, "reference": "local", "cell_m": 1.0, "percentile": 10.0, "min_floor_points": 30,
         "floor_band_m": 0.5, "vertical_height_m": 0.03, "neighbour_radius_m": 0.10, "neighbour_share": 0.3,
-        "neighbour_min": 3, "defer_to_levels": True, "level_band_m": 0.10, "level_normal_z": 0.8}},
+        "neighbour_min": 3, "defer_to_levels": True, "level_band_m": 0.10, "level_normal_z": 0.8,
+        # further real floor levels (stairwell storeys, split levels) as in the levels step: heights from the own storey
+        "floor_secondary_min_share": 0.25}},
     # 11. U1c (optional, off): vertical ceiling points on a wall plane -> wall
     "ceiling_wall_plane": {"enabled": False, "params": {"wall_plane_m": 0.03, "level_guard_m": 0.05}},
     # 12. G1R (optional, off): window points off the glazing slab -> unknown / sanitary / SAM winner / neighbours

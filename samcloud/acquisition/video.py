@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 import cv2
+import numpy as np
 from PIL import ExifTags, Image
 from PIL.TiffImagePlugin import IFDRational
 
@@ -27,6 +28,12 @@ PANORAMA_VIDEO_EXTENSIONS = (".mp4",)
 VIDEO_FRAMES_RELATIVE_DIRECTORY = "inputs/video_frames"
 VIDEO_FRAMES_MANIFEST_NAME = "video_frames_manifest.json"
 SHARPNESS_LONG_SIDE = 640
+# pick="motion": an extra frame once the image content moved this share of the frame width since the last kept frame
+# (2 % = 13 px at 640 px; on a 360 capture in a stairwell that is ~0.3 m of walking, where COLMAP still finds 2-3x the
+# matches of the 1 s spacing), but at most every interval / MOTION_MIN_GAP_DIVISOR.
+MOTION_MAX_SHIFT = 0.02
+MOTION_MIN_GAP_DIVISOR = 4
+MOTION_THUMB_WIDTH = 640
 _STALE_FRAME_PATTERN = re.compile(r"^frame_\d{6}\.jpg$")
 
 
@@ -290,6 +297,112 @@ def frame_sharpness(frame: Any) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+def motion_reference(frame: Any) -> tuple[Any, Any] | None:
+    """Grey thumbnail (MOTION_THUMB_WIDTH wide) and its corners for :func:`motion_shift`; None without trackable texture.
+    Corners come from the middle 60 % of the rows (equirectangular poles are stretched)."""
+    gray = frame if getattr(frame, "ndim", 3) == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape[:2]
+    scale = MOTION_THUMB_WIDTH / max(width, 1)
+    gray = cv2.resize(gray, (MOTION_THUMB_WIDTH, max(8, round(height * scale))), interpolation=cv2.INTER_AREA)
+    band = np.zeros_like(gray)
+    band[gray.shape[0] // 5: gray.shape[0] * 4 // 5] = 255
+    corners = cv2.goodFeaturesToTrack(gray, 300, 0.01, 8, mask=band)
+    if corners is None or len(corners) < 20:
+        return None
+    return gray, corners
+
+
+def motion_shift(reference: tuple[Any, Any], frame: Any) -> float:
+    """Median corner displacement from ``reference`` to ``frame`` as a share of the frame width (inf when most corners
+    are lost: the view changed too much)."""
+    gray, corners = reference
+    current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if getattr(frame, "ndim", 3) == 3 else frame
+    current = cv2.resize(current, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_AREA)
+    moved, status, _ = cv2.calcOpticalFlowPyrLK(gray, current, corners, None, winSize=(21, 21), maxLevel=4)
+    tracked = status.ravel() == 1
+    if tracked.sum() < max(10, len(corners) // 2):
+        return math.inf
+    delta = (moved[tracked] - corners[tracked]).reshape(-1, 2)
+    return float(np.median(np.hypot(delta[:, 0], delta[:, 1]))) / gray.shape[1]
+
+
+def _open_video(video: Path, label: str) -> tuple[Any, float]:
+    capture = cv2.VideoCapture(str(video))
+    if not capture.isOpened():
+        capture.release()
+        raise CaptureValidationError(f"{label} cannot be opened: {video.name}")
+    fps = float(capture.get(cv2.CAP_PROP_FPS))
+    if not math.isfinite(fps) or fps <= 0:
+        capture.release()
+        raise CaptureValidationError(f"{label} does not provide a valid frame rate: {video.name}")
+    return capture, fps
+
+
+def motion_steps(video: Path, interval_seconds: float, label: str = "Video") -> tuple[int, int, list[tuple[int, float]]]:
+    """First pass of ``pick="motion"``: (window, min_gap, [(frame index, motion since the previous candidate)]) for the
+    candidate frames (every min_gap-th and every window-th frame). Motion is :func:`motion_shift` as a share of the width,
+    capped at 1.0 (lost tracking); 0 after a frame without texture."""
+    capture, fps = _open_video(video, label)
+    window = max(1, round(fps * interval_seconds))
+    min_gap = max(1, window // MOTION_MIN_GAP_DIVISOR)
+    steps: list[tuple[int, float]] = []
+    reference: tuple[Any, Any] | None = None
+    index = 0
+    try:
+        while True:
+            success, frame = capture.read()
+            if not success:
+                break
+            if index % min_gap == 0 or index % window == 0:
+                step = 0.0 if reference is None else min(motion_shift(reference, frame), 1.0)
+                steps.append((index, step))
+                reference = motion_reference(frame)
+            index += 1
+    finally:
+        capture.release()
+    return window, min_gap, steps
+
+
+def motion_selection(steps: list[tuple[int, float]], window: int, min_gap: int, threshold: float) -> list[int]:
+    """Frame indices kept from :func:`motion_steps` candidates: the first frame, then a frame once ``window`` frames
+    passed or, at least ``min_gap`` frames after the last kept one, the motion summed since then reaches ``threshold``."""
+    kept: list[int] = []
+    moved = 0.0
+    for index, step in steps:
+        moved += step
+        if not kept or index - kept[-1] >= window or (index - kept[-1] >= min_gap and moved >= threshold):
+            kept.append(index)
+            moved = 0.0
+    return kept
+
+
+def capped_motion_selection(
+    runs: list[tuple[int, int, list[tuple[int, float]]]], max_frames: int | None,
+) -> list[list[int]]:
+    """Kept frame indices per video with MOTION_MAX_SHIFT, raised (bisection) until all videos together keep at most
+    ``max_frames``: the extra frames then stay where the camera moves fastest. When even the interval frames alone
+    exceed the cap, only those are kept (old fixed-interval behaviour)."""
+    def select(threshold: float) -> list[list[int]]:
+        return [motion_selection(steps, window, gap, threshold) for window, gap, steps in runs]
+
+    def total(selection: list[list[int]]) -> int:
+        return sum(len(kept) for kept in selection)
+
+    chosen = select(MOTION_MAX_SHIFT)
+    if max_frames is None or total(chosen) <= max_frames:
+        return chosen
+    if total(select(math.inf)) > max_frames:
+        return select(math.inf)
+    low, high = MOTION_MAX_SHIFT, 1000.0  # the steps are capped at 1.0 each, so `high` keeps interval frames only
+    for _ in range(40):
+        middle = (low + high) / 2.0
+        if total(select(middle)) <= max_frames:
+            high = middle
+        else:
+            low = middle
+    return select(high)
+
+
 def extract_frames(
     videos: Iterable[Path],
     output_directory: Path,
@@ -301,19 +414,23 @@ def extract_frames(
     label: str = "Video",
     discarded: list[dict[str, Any]] | None = None,
     frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
+    max_frames: int | None = None,
 ) -> list[ExtractedFrame]:
     """Write one frame per interval window of every video, numbered continuously.
 
     ``pick="first"`` keeps the first frame of each window, ``pick="sharpest"`` the sharpest one (ties:
-    earliest). ``frame_check(frame)`` may raise ``CaptureValidationError`` for an unsuitable frame.
+    earliest). ``pick="motion"`` keeps a frame every interval and in between whenever the view moved
+    MOTION_MAX_SHIFT of the width since the last kept frame (fast walking / turning gives more frames, at most one per
+    interval / MOTION_MIN_GAP_DIVISOR). It reads every video twice (motion first, then the frames) and keeps at most
+    ``max_frames`` over all videos, the extras where the motion is largest (:func:`capped_motion_selection`). ``frame_check(frame)`` may raise ``CaptureValidationError`` for an unsuitable frame.
     ``progress_callback(kept, expected, detail)`` counts over all videos; ``expected`` is 0 when no video
-    reports its frame count. Callback errors are ignored. With ``pick="sharpest"`` and a ``discarded`` list,
+    reports its frame count (with ``pick="motion"`` it is the exact number selected in the first pass). Callback errors are ignored. With ``pick="sharpest"`` and a ``discarded`` list,
     every considered frame that lost against a sharper one of its window is appended as
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
     A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
     """
-    if pick not in ("first", "sharpest"):
-        raise ValueError("pick must be 'first' or 'sharpest'")
+    if pick not in ("first", "sharpest", "motion"):
+        raise ValueError("pick must be 'first', 'sharpest' or 'motion'")
     video_list = [Path(video) for video in videos]
     if not video_list:
         raise CaptureValidationError(f"No {label.lower()} was found")
@@ -321,7 +438,12 @@ def extract_frames(
         raise CaptureValidationError("Video frame interval must be greater than zero")
     output_directory.mkdir(parents=True, exist_ok=True)
     expected_frames = 0
-    if progress_callback is not None:
+    selected: dict[int, set[int]] = {}
+    if pick == "motion":
+        runs = [motion_steps(video, interval_seconds, label) for video in video_list]
+        selected = {position: set(kept) for position, kept in enumerate(capped_motion_selection(runs, max_frames))}
+        expected_frames = sum(len(kept) for kept in selected.values())
+    elif progress_callback is not None:
         expected_frames = expected_frame_count(video_list, interval_seconds) or 0
 
     extracted: list[ExtractedFrame] = []
@@ -348,15 +470,11 @@ def extract_frames(
         else:
             notify_progress(progress_callback, len(extracted), 0, f"Frames extrahieren {len(extracted)}")
 
-    for video in video_list:
-        capture = cv2.VideoCapture(str(video))
+    for position, video in enumerate(video_list):
+        capture, fps = _open_video(video, label)
         try:
-            if not capture.isOpened():
-                raise CaptureValidationError(f"{label} cannot be opened: {video.name}")
-            fps = float(capture.get(cv2.CAP_PROP_FPS))
-            if not math.isfinite(fps) or fps <= 0:
-                raise CaptureValidationError(f"{label} does not provide a valid frame rate: {video.name}")
             window = max(1, round(fps * interval_seconds))
+            keep = selected.get(position, set())
             frame_index = 0
             best: Any = None
             best_score = -1.0
@@ -382,6 +500,9 @@ def extract_frames(
                     break
                 if pick == "first":
                     if frame_index % window == 0:
+                        write(frame, video, frame_index, fps)
+                elif pick == "motion":
+                    if frame_index in keep:
                         write(frame, video, frame_index, fps)
                 else:
                     if frame_index % window == 0 and best is not None:
