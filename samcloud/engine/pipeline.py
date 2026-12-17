@@ -55,7 +55,7 @@ from samcloud.control_points.apriltags import (
     load_tag_detections, save_tag_detections, save_tag_report, tag_detection_entries, tag_edge_lengths, tag_scale,
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
 )
-from samcloud.control_points.auto_detect import _similarity, automatic_detection, populate_undistorted_coordinates, triangulate_observations
+from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, triangulate_observations
 from samcloud.control_points.adjustment import build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
 from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
@@ -719,7 +719,7 @@ def _seed_tag_references(table, detections: dict, crs: str) -> _TagSeed:
 
 def _rerun_control_points(
     model_path: Path, model_txt: Path, images_dir: Path, control_points_dir: Path, control_points_crs: str,
-    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool,
+    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None,
 ) -> Path | None:
     """Re-run the reviewed adjustment: AprilTag seeding for tag projects, GPS seeding otherwise."""
     if _is_tag_project(control_points_dir, gps_ref_path):
@@ -734,7 +734,7 @@ def _rerun_control_points(
             return None
     return _automatic_control_points(
         model_path, model_txt, images_dir, control_points_dir, control_points_crs, gps_ref_path, settings,
-        report_path, rtk=rtk,
+        report_path, rtk=rtk, **({"summary": summary} if summary is not None else {}),
     )
 
 
@@ -1184,7 +1184,7 @@ def _resume_automatic_control_points(
     adjusted_model = _rerun_control_points(
         sparse_dir / "pre_gcp", sparse_dir / "pre_gcp_txt", images_dir, control_points_dir, args.control_points_crs,
         outdir / "gps_ref.txt", dict(load_global_config("defaults.yml").get("control_points", {})),
-        report_dir / "control_points_report.json", rtk=bool(args.rtk),
+        report_dir / "control_points_report.json", rtk=bool(args.rtk), summary=summary if args.rtk else None,
     )
     if adjusted_model is None:
         if progress:
@@ -1485,12 +1485,11 @@ def _resolve_control_points_mode(mode: str, control_points_dir: Path) -> str:
 
 
 def _evaluate_pre_gcp_checkpoints(
-    model_path: Path, images_dir: Path, points, control_points_crs: str, georef: dict,
-    settings: dict, report_dir: Path,
+    reconstruction, images_dir: Path, points, control_points_crs: str, georef: dict,
+    settings: dict, report_dir: Path, *, prediction_shift: np.ndarray | None = None, gps_height_offset_m: float | None = None,
 ) -> dict | None:
     """Write the unadjusted checkpoint baseline; evaluation errors never stop processing."""
     try:
-        import pycolmap
         from pyproj import Transformer
 
         from samcloud.drone.checkpoints import evaluate_checkpoints_model, render_markdown
@@ -1506,7 +1505,8 @@ def _evaluate_pre_gcp_checkpoints(
 
         def to_model(coordinates: np.ndarray) -> np.ndarray:
             ecef = coordinates_to_ecef(np.asarray(coordinates, dtype=float), control_points_crs)
-            return (rotation.T @ ((ecef - translation) / scale).T).T
+            model = (rotation.T @ ((ecef - translation) / scale).T).T
+            return model if prediction_shift is None else model + prediction_shift
 
         def from_model(coordinates: np.ndarray) -> np.ndarray:
             ecef = (scale * (rotation @ np.asarray(coordinates, dtype=float).T)).T + translation
@@ -1514,9 +1514,11 @@ def _evaluate_pre_gcp_checkpoints(
             return np.column_stack((x, y, z))
 
         result = evaluate_checkpoints_model(
-            pycolmap.Reconstruction(model_path), survey, _image_path_map(images_dir),
+            reconstruction, survey, _image_path_map(images_dir),
             to_model=to_model, from_model=from_model, settings=settings, out_dir=report_dir,
         )
+        if gps_height_offset_m is not None:
+            result["gps_height_offset_m"] = gps_height_offset_m
         report_dir.mkdir(parents=True, exist_ok=True)
         (report_dir / "checkpoints_pre_gcp.json").write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
@@ -1562,6 +1564,10 @@ def _apply_quick_height_correction(project_dir: Path, correction: dict | None) -
     """Apply the checkpoint-derived height shift only after a failed GCP quality gate."""
     if not correction or "height_offset_m" not in correction:
         return False
+    georeference_path = project_dir / "products" / "georeference.json"
+    if not georeference_path.is_file():
+        print(f"Skipping quick height correction because {georeference_path} does not exist.")
+        return False
     try:
         from samcloud.drone.height_correction import apply_height_shift
 
@@ -1603,24 +1609,39 @@ def _automatic_control_points(
         for index, (_, row) in enumerate(points.set_index("name").iterrows())
     }
     roles = dict(zip(points["name"].astype(str), points["role"].astype(str), strict=True))
+    reconstruction = pycolmap.Reconstruction(model_path)
+    prediction_references = references
+    gps_height_offset_m = prediction_shift = None
+    if not rtk:
+        model_to_enu = scale * enu_rotation_at_ecef(ecef.mean(axis=0)) @ rotation
+        gps_height_offset_m = estimate_gps_height_offset(reconstruction, references, model_to_enu)
+        if gps_height_offset_m is not None:
+            prediction_shift = np.linalg.solve(model_to_enu, [0.0, 0.0, gps_height_offset_m])
+            prediction_references = {name: xyz + prediction_shift for name, xyz in references.items()}
     checkpoint_result = _evaluate_pre_gcp_checkpoints(
-        model_path, images_dir, points, control_points_crs, georef, settings, report_path.parent,
+        reconstruction, images_dir, points, control_points_crs, georef, settings, report_path.parent,
+        prediction_shift=prediction_shift, gps_height_offset_m=gps_height_offset_m,
     )
     quick_correction = _quick_height_correction(report_path.parent / "checkpoints_pre_gcp.json") if checkpoint_result else None
     if summary is not None and quick_correction is not None:
         summary.settings["quick_correction"] = quick_correction
     paths = _image_path_map(images_dir)
     detections, detection_statistics = automatic_detection(
-        pycolmap.Reconstruction(model_path), references, roles, paths, settings,
+        reconstruction, prediction_references, roles, paths, settings,
         0.03 if rtk else 3.0, 0.05 if rtk else 5.0,
         existing=load_detections(control_points_dir / "detections.json"),
     )
+    del reconstruction
+    if gps_height_offset_m is not None:
+        detection_statistics["gps_height_offset_m"] = gps_height_offset_m
     return _finish_control_point_adjustment(
         model_path, control_points_dir, control_points_crs, settings, report_path,
         detections, detection_statistics, references,
         {str(name): ecef[index] for index, name in enumerate(points["name"].astype(str))},
         [str(name) for name in points.loc[points["role"] == "pass", "name"]],
-        rtk=rtk, use_pose_priors=True, quick_correction=quick_correction, summary=summary,
+        rtk=rtk, use_pose_priors=True, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
+        initial_translation=None if prediction_shift is None else -prediction_shift,
+        summary=summary,
     )
 
 
@@ -1628,12 +1649,15 @@ def _finish_control_point_adjustment(
     model_path: Path, control_points_dir: Path, control_points_crs: str, settings: dict, report_path: Path,
     detections: dict[str, dict], detection_statistics: dict, references: dict[str, np.ndarray],
     ecef_by_name: dict[str, np.ndarray], pass_names: list[str], *, rtk: bool, use_pose_priors: bool,
-    local_frame: bool = False, quick_correction: dict | None = None, summary: RunSummary | None = None,
+    local_frame: bool = False, quick_correction: dict | None = None, ecef_to_model_linear: np.ndarray | None = None,
+    initial_translation: np.ndarray | None = None,
+    summary: RunSummary | None = None,
 ) -> Path | None:
     """Shared GCP adjustment: BA loop, gate, GCP-local ENU transform, leave-one-out, reports, georeference."""
     import pycolmap
 
-    before = camera_intrinsics(pycolmap.Reconstruction(model_path))
+    reconstruction = pycolmap.Reconstruction(model_path)
+    before = camera_intrinsics(reconstruction)
     pose_priors = None
     database_path = model_path.parents[1] / "database.db"
     if use_pose_priors:
@@ -1644,6 +1668,26 @@ def _finish_control_point_adjustment(
         if database_path.is_file():
             with pycolmap.Database.open(database_path) as database:
                 pose_priors = database.read_all_pose_priors()
+    frame_options = {}
+    prior_report = {}
+    offset_m = quick_correction["height_offset_m"] if quick_correction else 0.0
+    if rtk and pose_priors and offset_m and ecef_to_model_linear is not None:
+        up_ecef = enu_rotation_at_ecef(np.mean(list(ecef_by_name.values()), axis=0))[2]
+        initial_translation = (ecef_to_model_linear @ up_ecef) * offset_m
+        prior_report["prior_height_offset_m"] = offset_m
+        if summary is not None:
+            summary.settings.update(prior_report)
+    if initial_translation is not None:
+        # Start cameras, ties and GPS priors in the frame of the original survey constraints.
+        frame_options["initial_translation"] = initial_translation
+        if pose_priors:
+            prior_stddev = 0.05 if rtk else 5.0
+            pose_priors = pose_priors_in_model_frame(
+                reconstruction, pose_priors, fallback_std_xy_m=prior_stddev, fallback_std_z_m=prior_stddev,
+            )
+            for prior in pose_priors:
+                prior.position = prior.position + initial_translation
+    del reconstruction
     raw_adjusted = model_path.parent / "gcp_adjusted_raw"
     adjustment: dict[str, object] = {}
     gate: tuple[bool, list[str], dict[str, dict[str, float]]] | None = None
@@ -1651,7 +1695,7 @@ def _finish_control_point_adjustment(
         iteration_model = raw_adjusted if iteration == 0 else model_path.parent / f"gcp_adjusted_raw_{iteration + 1}"
         adjustment = run_gcp_bundle_adjustment(
             model_path, iteration_model, detections, references, pose_priors=pose_priors,
-            prior_stddev=0.05 if rtk else 5.0,
+            prior_stddev=0.05 if rtk else 5.0, **frame_options,
         )
         adjusted = pycolmap.Reconstruction(iteration_model)
         gate = quality_gate(adjusted, detections, references, settings)
@@ -1664,6 +1708,7 @@ def _finish_control_point_adjustment(
     save_detections(control_points_dir / "detections.json", detections)
     if not gate[0]:
         report = build_control_point_report(detections, gate, before, adjustment["intrinsics"])
+        report.update(prior_report)
         report["detection_statistics"] = detection_statistics
         if quick_correction is not None:
             quick_correction = {**quick_correction, "applied": _apply_quick_height_correction(model_path.parents[2], quick_correction)}
@@ -1705,10 +1750,11 @@ def _finish_control_point_adjustment(
     populate_review_projections(local_recon, detections, local_references)
     leave_one_out = leave_one_out_errors(
         model_path, model_path.parent / "gcp_leave_one_out", detections, references,
-        pose_priors=pose_priors, prior_stddev=0.05 if rtk else 5.0,
+        pose_priors=pose_priors, prior_stddev=0.05 if rtk else 5.0, **frame_options,
     )
     leave_one_out = {name: None if error is None else float(local_scale) * error for name, error in leave_one_out.items()}
     report = build_control_point_report(detections, final_gate, before, adjustment["intrinsics"], leave_one_out=leave_one_out)
+    report.update(prior_report)
     report["detection_statistics"] = detection_statistics
     print("Marker | Error [px] | Projections | Status")
     for point in report["points"]:

@@ -92,13 +92,18 @@ def add_pass_points_to_reconstruction(reconstruction: Any, detections: dict[str,
 def run_gcp_bundle_adjustment(
     model_dir: Path, output_dir: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
     *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, second_pass: bool = True,
+    initial_translation: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Adjust with fixed pass points, filter ordinary ties, then adjust again."""
+    """Adjust with fixed pass points, optionally starting in the translated model frame of the supplied priors."""
     import pycolmap
 
     reconstruction = pycolmap.Reconstruction(model_dir)
+    if initial_translation is not None:
+        # Move cameras and ties together before introducing fixed survey points.
+        reconstruction.transform(pycolmap.Sim3d(translation=initial_translation))
     before = camera_intrinsics(reconstruction)
-    point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev)
+    priors_in_model_frame = initial_translation is not None
+    point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev, priors_in_model_frame)
     if second_pass:
         _filter_tie_points(reconstruction, set(point_ids))
         # The marker tracks are rebuilt for the second solve, preventing their
@@ -106,13 +111,16 @@ def run_gcp_bundle_adjustment(
         for point_id in point_ids:
             if reconstruction.exists_point3D(point_id):
                 reconstruction.delete_point3D(point_id)
-        point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev)
+        point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev, priors_in_model_frame)
     output_dir.mkdir(parents=True, exist_ok=True)
     reconstruction.write(output_dir)
     return {"pass_point_ids": point_ids, "intrinsics_before": before, "intrinsics": camera_intrinsics(reconstruction)}
 
 
-def _solve(reconstruction: Any, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray], pose_priors: list[Any] | None, prior_stddev: float) -> list[int]:
+def _solve(
+    reconstruction: Any, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
+    pose_priors: list[Any] | None, prior_stddev: float, priors_in_model_frame: bool,
+) -> list[int]:
     import pycolmap
 
     point_ids = add_pass_points_to_reconstruction(reconstruction, detections, references)
@@ -129,7 +137,8 @@ def _solve(reconstruction: Any, detections: dict[str, dict[str, object]], refere
         prior_options = pycolmap.PosePriorBundleAdjustmentOptions(prior_position_fallback_stddev=float(prior_stddev))
         prior_options.ceres.prior_position_loss_function_type = pycolmap.LossFunctionType.CAUCHY
         prior_options.ceres.prior_position_loss_scale = float(prior_stddev)
-        pose_priors = pose_priors_in_model_frame(reconstruction, pose_priors, fallback_std_xy_m=float(prior_stddev), fallback_std_z_m=float(prior_stddev))
+        if not priors_in_model_frame:
+            pose_priors = pose_priors_in_model_frame(reconstruction, pose_priors, fallback_std_xy_m=float(prior_stddev), fallback_std_z_m=float(prior_stddev))
         pycolmap.create_pose_prior_bundle_adjuster(options, prior_options, config, pose_priors, reconstruction).solve()
     else:
         pycolmap.create_default_bundle_adjuster(options, config, reconstruction).solve()
@@ -174,7 +183,6 @@ def point_metrics(reconstruction: Any, detections: dict[str, dict[str, object]],
             image = reconstruction.find_image_with_name(str(item["image"]))
             projected = image.project_point(xyz) if image is not None and xyz is not None else None
             value = float("inf") if projected is None else float(np.linalg.norm(np.asarray(projected) - [item["u"], item["v"]]))
-            item["reprojection_px"] = value
             if item.get("enabled", True):
                 residuals.append(value)
         reference = np.asarray(references[name], dtype=float)
@@ -190,18 +198,21 @@ def populate_review_projections(
     for name, entry in detections.items():
         reference = references.get(name)
         active_obs = [item for item in entry.get("observations", []) if item.get("enabled", True)]
+        triangulated = None
         if len(active_obs) >= 2:
             try:
                 tri_xyz, _ = triangulate_observations(reconstruction, active_obs)
-                triangulated = [float(v) for v in tri_xyz]
-                entry["triangulated_model_xyz"] = triangulated
+                triangulated = tri_xyz.tolist()
             except ValueError:
-                triangulated = entry.get("triangulated_model_xyz")
-        else:
-            triangulated = entry.get("triangulated_model_xyz")
+                pass
+        entry["triangulated_model_xyz"] = triangulated
         prediction_xyz = reference if reference is not None else triangulated
         reprojected_xyz = reference if entry.get("role") == "pass" else triangulated
         predictions: list[dict[str, float | str]] = []
+        observations = {item["image"]: item for item in entry.get("observations", [])}
+        for observation in observations.values():
+            for key in ("reprojected_u", "reprojected_v", "reprojection_px"):
+                observation.pop(key, None)
         for image_id in sorted(reconstruction.reg_image_ids()):
             image = reconstruction.image(image_id)
             camera = reconstruction.camera(image.camera_id)
@@ -209,16 +220,18 @@ def populate_review_projections(
                 predicted = project_point(image, camera, np.asarray(prediction_xyz, dtype=float), margin_px=0.0)
                 if predicted is not None:
                     predictions.append({"image": str(image.name), "u": float(predicted[0]), "v": float(predicted[1])})
-            observation = next((item for item in entry.get("observations", []) if item.get("image") == image.name), None)
+            observation = observations.get(image.name)
             if observation is None or reprojected_xyz is None:
                 continue
             reprojected = project_point(image, camera, np.asarray(reprojected_xyz, dtype=float), margin_px=float("inf"))
             if reprojected is None:
                 continue
-            observation["reprojected_u"], observation["reprojected_v"] = map(float, reprojected)
-            observation["reprojection_px"] = float(np.hypot(
+            error = float(np.hypot(
                 reprojected[0] - float(observation["u"]), reprojected[1] - float(observation["v"]),
             ))
+            if math.isfinite(error):
+                observation["reprojected_u"], observation["reprojected_v"] = reprojected
+                observation["reprojection_px"] = error
         entry["predictions"] = predictions
 
 
@@ -235,7 +248,6 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
             image = reconstruction.find_image_with_name(str(item["image"]))
             projected = image.project_point(reference) if image is not None else None
             error = float("inf") if projected is None else float(np.linalg.norm(np.asarray(projected) - [item["u"], item["v"]]))
-            item["reprojection_px"] = error
             if item.get("enabled", True):
                 residuals.append((item, error))
         # A single bad click must not inflate the threshold that is intended to
@@ -288,7 +300,7 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
 
 def leave_one_out_errors(
     model_dir: Path, output_root: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
-    *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0,
+    *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, initial_translation: np.ndarray | None = None,
 ) -> dict[str, float | None]:
     """Measure each pass point after re-adjusting without that marker."""
     enabled = [name for name, entry in detections.items() if entry.get("role") == "pass" and entry.get("enabled")]
@@ -300,7 +312,8 @@ def leave_one_out_errors(
         reduced = copy.deepcopy(detections)
         reduced[name]["enabled"] = False
         output = output_root / f"leave_one_out_{name}"
-        run_gcp_bundle_adjustment(model_dir, output, reduced, references, pose_priors=pose_priors, prior_stddev=prior_stddev, second_pass=False)
+        run_gcp_bundle_adjustment(model_dir, output, reduced, references, pose_priors=pose_priors,
+                                  prior_stddev=prior_stddev, second_pass=False, initial_translation=initial_translation)
         metrics = point_metrics(pycolmap.Reconstruction(output), {name: detections[name]}, {name: references[name]})
         result[name] = float(metrics[name]["error_3d_m"])
     return result
