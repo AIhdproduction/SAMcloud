@@ -78,6 +78,7 @@ Summary key: `class_refine`.
   became low vegetation before; now 89k stay tree, the 36k trunk points stay trunk, and only the grass skirt below 0.5 m goes to low vegetation).
   A component only counts as a tree when at least `min_tree_points` (8) of its raised points are ≥ `shrub_max_height_m` and they make up at least
   `min_tree_share` (10 %) of them: the rim of a green roof (12 of 348 points above 2 m) stays low vegetation, a thin sparse tree (25 of 120) stays a tree.
+  Alternatively the tall points count when their median reaches `shrub_max_height_m + min_crown_rise_m` (1.0 m): a crown 3–6 m over a dense hedge (e.g. 80 of 1000 raised points) is a tree although its share is below 10 %.
 
 **R2b `tree_whole`** (default on, `rules_trees.py`): a whole tree is tree.
 - Low-vegetation points that stand ≥ 0.5 m above the support, lie in a 0.5 m column under a crown (tree point ≥ 2 m, crown columns grown by one cell)

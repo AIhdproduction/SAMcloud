@@ -313,3 +313,15 @@ def test_dense_big_tree_stays_a_tree():
     final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", vegetation_split=True))
     assert np.mean(final[crown] == oid("tree")) > 0.98
     assert reports["vegetation_split"]["tree_components"] == 1
+
+
+def test_crown_over_a_dense_hedge_is_a_tree_although_its_share_is_small():
+    """80 of 1000 raised points (8 %) above 2 m, the crown 3-6 m over a 0.5-1.9 m hedge: a tree, not low vegetation."""
+    scene = Scene(14)
+    ground_scene(scene)
+    z = np.r_[np.linspace(0.5, 1.9, 920), np.linspace(3.0, 6.0, 80)]
+    tree = _column(scene.rng, z, oid("tree"), scene)
+    xyz, rgb, labels = scene.arrays()
+    final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", vegetation_split=True))
+    assert np.all(final[tree][z >= 3.0] == oid("tree"))
+    assert reports["vegetation_split"]["tree_components"] == 1

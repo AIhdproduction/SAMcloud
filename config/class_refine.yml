@@ -58,10 +58,12 @@ outdoor:
     # >= min_tree_share of its raised points. The share (not only a count) keeps the rim of a green roof low vegetation: there the
     # support surface blends into the terrain and 12 of 348 raised points (3.4 %) pass 2 m, while a thin sparse tree has 25 of 120
     # (21 %) and a crown-dominated tree far more; 10 % sits between. min_tree_points 8 drops single noise points on small objects.
+    # Or the tall points reach clearly above the limit (their median >= shrub_max_height_m + min_crown_rise_m, 1.0 m): a crown
+    # 3-6 m over a dense hedge is a small share of the raised points but a tree; the green-roof rim has a median of 2.3 m (a few outliers reach 4 m, so a percentile above the median would turn it into a tree).
     vegetation_split: {enabled: true, classes: [low vegetation, tree, tree trunk], link_voxel_m: 0.3,
                        low_class: low vegetation, tree_class: tree, trunk_class: tree trunk,
                        shrub_max_height_m: 2.0, crown_min_hag: 2.0, low_max_hag: 0.5, min_raised_points: 30,
-                       min_tree_share: 0.10, min_tree_points: 8,
+                       min_tree_share: 0.10, min_tree_points: 8, min_crown_rise_m: 1.0,
                        trunk: {enabled: true, min_hag: 0.3, max_hag: 3.0, max_normal_z: 0.4, max_excess_green: 0.05,
                                cell_m: 0.5, max_footprint_cells: 4}}
     # R2b whole tree: low-vegetation points under / inside a tree crown that belong to it (connected through vegetation,
