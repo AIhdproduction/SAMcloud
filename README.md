@@ -564,7 +564,19 @@ trivial so outliers stay visible). Results show
 in the review workspace on the Sparse page: a marker table with 3D and pixel
 errors, a photo strip filtered by marker, and a pixel-level viewer for
 correcting observations, plus **Optimize** and **Continue processing**. A point
-that cannot be detected stays unrecognised and can be marked by hand.
+that cannot be detected stays unrecognised and can be marked by hand; missing
+points (e.g. round stickers) only count against `min_points`. Before the
+adjustment, the detected targets are compared with the surveyed coordinates:
+a constant offset between the survey heights and the drone GPS heights (other
+height system, drone without RTK) is reported under `height_datum` in
+`reports/control_points_report.json` and in the run summary, the adjustment
+starts at that offset, and a single point that deviates from the shared
+offset is excluded as an outlier (needs review). If RTK was requested but the
+GPS camera fit deviates more than 0.5 m on average, the control points use
+standard-GPS accuracy. Before the alignment, DJI images are checked for an RTK
+fix (`RtkFlag` 50): a RTK request for images without a fix (or with fewer than
+90 % fixed) runs with standard-GPS settings and says so in the run summary;
+images of other makers keep the requested mode.
 
 ## LAS export and coordinate systems
 

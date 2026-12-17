@@ -27,9 +27,9 @@ class PredictedObservation:
 
 
 def estimate_gps_height_offset(
-    reconstruction: Any, references: dict[str, np.ndarray], model_to_enu_linear: np.ndarray,
+    reconstruction: Any, references: dict[str, np.ndarray], model_to_enu_linear: np.ndarray, *, min_offset_m: float = 5.0,
 ) -> float | None:
-    """Estimate local ground minus survey height in metres for non-RTK predictions."""
+    """Estimate local ground minus survey height in metres; offsets below ``min_offset_m`` are ignored."""
     from scipy.spatial import cKDTree
 
     if len(references) < 3 or not len(reconstruction.points3D):
@@ -50,11 +50,49 @@ def estimate_gps_height_offset(
     deviations = np.abs(np.asarray(offsets) - offset)
     # Ignore differences within ordinary GPS height uncertainty. Require a tight
     # majority even when several targets lie on vegetation or lack ground ties.
-    if abs(offset) < 5.0 or np.median(deviations) > min(2.0, abs(offset) / 5):
+    if abs(offset) < min_offset_m or np.median(deviations) > min(2.0, abs(offset) / 5):
         return None
     if np.count_nonzero(deviations <= 3.0) < max(3, 2 * len(offsets) / 3):
         return None
     return offset
+
+
+def survey_datum_offset(
+    detections: dict[str, dict[str, Any]], references: dict[str, np.ndarray], model_to_enu_linear: np.ndarray,
+    *, min_outlier_m: float,
+) -> dict[str, Any] | None:
+    """Robust constant offset of detected minus surveyed pass targets in local ENU metres.
+
+    A constant offset (other height system, drone without RTK) is shared by most targets; a target that deviates
+    from that consensus by more than ``max(min_outlier_m, 4 robust sigma)`` is reported as an outlier.
+    """
+    names = [
+        name for name, entry in detections.items()
+        if name in references and entry.get("role", "pass") == "pass" and entry.get("enabled", True)
+        and entry.get("triangulated_model_xyz") is not None
+    ]
+    if len(names) < 3:
+        return None
+    deltas = np.asarray([
+        model_to_enu_linear @ (np.asarray(detections[name]["triangulated_model_xyz"], dtype=float) - references[name])
+        for name in names
+    ])
+    deviation = np.linalg.norm(deltas - np.median(deltas, axis=0), axis=1)
+    limit = max(float(min_outlier_m), 4.0 * 1.4826 * float(np.median(deviation)))
+    inliers = deviation <= limit
+    if np.count_nonzero(inliers) < max(3, 2 * len(names) / 3):
+        return None  # no majority shares one offset
+    offset = np.median(deltas[inliers], axis=0)
+    return {
+        "offset_enu_m": [float(value) for value in offset],
+        "height_offset_m": float(offset[2]),
+        "height_spread_m": float(np.std(deltas[inliers, 2])),
+        "horizontal_spread_m": float(np.sqrt(np.sum(np.var(deltas[inliers, :2], axis=0)))),
+        "inlier_count": int(np.count_nonzero(inliers)),
+        "outlier_limit_m": float(limit),
+        "points": {name: {"dE": float(d[0]), "dN": float(d[1]), "dH": float(d[2])} for name, d in zip(names, deltas, strict=True)},
+        "outliers": {names[index]: float(deviation[index]) for index in np.flatnonzero(~inliers)},
+    }
 
 
 def project_point(image: Any, camera: Any, xyz: np.ndarray, *, margin_px: float = 20.0) -> tuple[float, float] | None:
@@ -217,7 +255,7 @@ def automatic_detection(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
     """Perform the two detection stages and retain all reviewable outcomes."""
     existing = existing or {}
-    first_predictions = {name: predict_observations(reconstruction, xyz, prior_std_xy_m, prior_std_z_m, settings) for name, xyz in references_model.items()}
+    first_predictions = {name: _central_large_windows(reconstruction, predict_observations(reconstruction, xyz, prior_std_xy_m, prior_std_z_m, settings)) for name, xyz in references_model.items()}
     stage_one, statistics = detect_stage(image_paths, first_predictions, radius_override=None, target_type=str(settings.get("detection", {}).get("target_type", "cross")), settings=settings, existing=existing)
     predicted, triangulated = [], []
     for name, observations in stage_one.items():
@@ -230,9 +268,20 @@ def automatic_detection(
     scale, rotation, translation = correction
     corrected = {name: scale * rotation @ xyz + translation for name, xyz in references_model.items()}
     second_predictions = {name: predict_observations(reconstruction, xyz, prior_std_xy_m, prior_std_z_m, settings) for name, xyz in corrected.items()}
-    stage_two, second_statistics = detect_stage(image_paths, second_predictions, radius_override=float(settings.get("stage2_radius_px", 25)), target_type=str(settings.get("detection", {}).get("target_type", "cross")), settings=settings, existing=existing)
+    primary = str(settings.get("detection", {}).get("target_type", "cross"))
+    stage_two, second_statistics = detect_stage(image_paths, second_predictions, radius_override=float(settings.get("stage2_radius_px", 25)), target_type=primary, settings=settings, existing=existing)
     for key, value in second_statistics.items():
         statistics[key] = statistics.get(key, 0) + value
+    secondary = str(settings.get("detection", {}).get("secondary_target_type", "none"))
+    if secondary in {"cross", "circle"} and secondary != primary:
+        # Second marker type only in the small corrected stage-two windows, where a false blob is unlikely.
+        missing = {name: items for name, items in second_predictions.items() if not stage_two.get(name)}
+        extra, extra_statistics = detect_stage(image_paths, missing, radius_override=float(settings.get("stage2_radius_px", 25)), target_type=secondary, settings=settings, existing=existing)
+        for name, observations in extra.items():
+            if observations:
+                stage_two[name] = observations
+        for key, value in extra_statistics.items():
+            statistics[f"secondary_{key}"] = statistics.get(f"secondary_{key}", 0) + value
     results: dict[str, dict[str, Any]] = {}
     for name, reference in references_model.items():
         old = existing.get(name, {})
@@ -247,6 +296,9 @@ def automatic_detection(
                     observation["reprojection_px"] = float(error)
                 else:
                     observation.pop("reprojection_px", None)
+                if observation.get("source") == "auto" and not error <= 3.0:
+                    # Not consistent with the triangulated target (false blob, badly registered image).
+                    observation["enabled"] = False
             tolerance = max(float(settings.get("merge_tolerance_m", 0.5)), 1.0) if roles.get(name) == "control" else float(settings.get("merge_tolerance_m", 0.5))
             status = "accepted" if np.linalg.norm(xyz - corrected[name]) <= tolerance else "needs_review"
         except ValueError:
@@ -264,6 +316,29 @@ def automatic_detection(
             results[name]["status"] = "not_found"
             results[name]["reason"] = "kein Target erkannt – bitte manuell setzen"
     return results, statistics
+
+
+def _central_large_windows(
+    reconstruction: Any, predictions: list[PredictedObservation], *, large_px: float = 200.0, keep: int = 10,
+) -> list[PredictedObservation]:
+    """Limit wide stage-one windows (standard GPS) to the most central views.
+
+    Stage one only feeds the prediction correction; stage two then searches every image with small windows.
+    Wide windows on large images take seconds each, so searching all of them would take hours.
+    """
+    if not predictions or max(item.radius_px for item in predictions) <= large_px:
+        return predictions
+    sizes = {}
+    for image_id in reconstruction.reg_image_ids():
+        image = reconstruction.image(image_id)
+        camera = reconstruction.camera(image.camera_id)
+        sizes[image.name] = (float(camera.width), float(camera.height))
+
+    def offset(item: PredictedObservation) -> float:
+        width, height = sizes.get(item.image, (0.0, 0.0))
+        return float(np.hypot(item.u - width / 2, item.v - height / 2))
+
+    return sorted(predictions, key=offset)[:keep]
 
 
 def populate_undistorted_coordinates(

@@ -387,3 +387,168 @@ def test_totals_ignore_disabled_points_and_use_none() -> None:
     assert totals["control"]["mean_reprojection_px"] is None
 
 
+
+
+def _triangulated(scene, detections):
+    from samcloud.control_points.auto_detect import triangulate_observations
+    reconstruction = pycolmap.Reconstruction(scene.model_dir)
+    for entry in detections.values():
+        entry["triangulated_model_xyz"] = triangulate_observations(reconstruction, entry["observations"])[0].tolist()
+    return detections
+
+
+@pytest.mark.parametrize("rtk", [True, False])
+@pytest.mark.parametrize("bias", [0.3, 2.0, 30.0])
+def test_constant_survey_height_bias_is_detected_and_corrected(tmp_path: Path, bias: float, rtk: bool) -> None:
+    from samcloud.engine.pipeline import _height_datum
+
+    scene = make_scene(tmp_path)
+    # Survey heights entered in another height system: every surveyed target is `bias` metres higher.
+    survey = {name: xyz + [0.0, 0.0, bias] for name, xyz in scene.references.items()}
+    detections = _triangulated(scene, clone_detections(scene.detections))
+    datum = _height_datum(detections, survey, np.eye(3), rtk=rtk)
+    assert datum["height_offset_m"] == pytest.approx(-bias, abs=0.01)
+    assert not datum["outliers"] and "konstant" in datum["message"] and f"{bias:+.2f} m" in datum["message"]
+
+    model = pycolmap.Reconstruction(scene.model_dir)
+    stddev = 0.05 if rtk else 5.0
+    priors = [
+        pycolmap.PosePrior(
+            corr_data_id=image.data_id, coordinate_system=pycolmap.PosePriorCoordinateSystem.CARTESIAN,
+            position=image.projection_center() + np.array([0.0, 0.0, -datum["height_offset_m"]]),
+            position_covariance=np.eye(3) * stddev ** 2,
+        )
+        for image in model.images.values()
+    ]
+    initial_translation = -np.asarray(datum["offset_enu_m"])
+    _adjust(scene, tmp_path / "adjusted", detections=detections, references=survey,
+            pose_priors=priors, prior_stddev=stddev, initial_translation=initial_translation)
+    gate = quality_gate(pycolmap.Reconstruction(tmp_path / "adjusted"), detections, survey, SETTINGS)
+    assert gate[0], gate[1]
+    assert all(abs(float(gate[2][name]["error_z_m"])) < 0.02 for name in ("P1", "P2", "P3", "P4"))
+
+
+@pytest.mark.parametrize("rtk, blunder", [(True, 0.5), (False, 4.0)])
+def test_single_wrong_survey_point_is_an_outlier_not_a_failed_run(tmp_path: Path, rtk: bool, blunder: float) -> None:
+    from samcloud.engine.pipeline import _height_datum
+
+    scene = make_scene(tmp_path)
+    survey = {name: xyz + [0.0, 0.0, 2.0] for name, xyz in scene.references.items()}
+    survey["P3"] = survey["P3"] + [0.0, 0.0, blunder]  # typo in one height
+    detections = _triangulated(scene, clone_detections(scene.detections))
+    datum = _height_datum(detections, survey, np.eye(3), rtk=rtk)
+    assert list(datum["outliers"]) == ["P3"] and datum["height_offset_m"] == pytest.approx(-2.0, abs=0.01)
+    assert not detections["P3"]["enabled"] and "Ausreisser" in detections["P3"]["reason"]
+
+    _adjust(scene, tmp_path / "adjusted", detections=detections, references=survey, initial_translation=np.array([0.0, 0.0, 2.0]))
+    passed, reasons, _ = quality_gate(pycolmap.Reconstruction(tmp_path / "adjusted"), detections, survey, SETTINGS)
+    assert passed, reasons
+    assert not detections["P3"]["enabled"] and detections["P3"]["status"] == "needs_review"
+
+
+def test_missing_round_sticker_does_not_fail_the_gate(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    detections = clone_detections(scene.detections)
+    detections["P4"]["observations"] = []  # round sticker: the cross detector finds nothing
+    passed, reasons, _ = quality_gate(pycolmap.Reconstruction(scene.model_dir), detections, scene.references, SETTINGS)
+    report = build_control_point_report(detections, (passed, reasons, _), {}, {})
+    sticker = next(point for point in report["points"] if point["name"] == "P4")
+    assert passed, reasons
+    assert sticker["status"] == "not_found" and not sticker["enabled"]
+
+
+@pytest.mark.parametrize("secondary", ["none", "circle"])
+def test_secondary_target_type_is_searched_only_where_crosses_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secondary: str,
+) -> None:
+    from samcloud.control_points import auto_detect
+
+    scene = make_scene(tmp_path)
+    calls = []
+
+    def detect_stage(_paths, predictions, *, radius_override, target_type, settings, existing=None):
+        calls.append((target_type, radius_override, sorted(predictions)))
+        found = {name: [dict(item) for item in scene.detections[name]["observations"]]
+                 if (target_type == "cross") == (name != "P4") else [] for name in predictions}
+        return found, {"windows_searched": len(predictions)}
+
+    monkeypatch.setattr(auto_detect, "detect_stage", detect_stage)
+    settings = {"detection": {"target_type": "cross", "secondary_target_type": secondary}, "stage2_radius_px": 25}
+    roles = {name: entry["role"] for name, entry in scene.detections.items()}
+    results, statistics = auto_detect.automatic_detection(
+        pycolmap.Reconstruction(scene.model_dir), scene.references, roles, {}, settings, 0.03, 0.05,
+    )
+    names = sorted(scene.references)
+    if secondary == "none":
+        assert calls == [("cross", None, names), ("cross", 25.0, names)]
+        assert results["P4"]["status"] == "not_found"
+    else:
+        assert calls == [("cross", None, names), ("cross", 25.0, names), ("circle", 25.0, ["P4"])]
+        assert results["P4"]["status"] == "accepted" and statistics["secondary_windows_searched"] == 1
+
+
+def test_wide_stage_one_windows_are_limited_to_the_most_central_views(tmp_path: Path) -> None:
+    from samcloud.control_points.auto_detect import PredictedObservation, _central_large_windows
+
+    scene = make_scene(tmp_path)
+    reconstruction = pycolmap.Reconstruction(scene.model_dir)
+    names = [reconstruction.image(image_id).name for image_id in reconstruction.reg_image_ids()]
+    wide = [PredictedObservation(name, 1000.0 + 50 * index, 750.0, 300.0) for index, name in enumerate(names)]
+    kept = _central_large_windows(reconstruction, wide)
+    assert [item.image for item in kept] == names[:10]
+    narrow = [PredictedObservation(item.image, item.u, item.v, 40.0) for item in wide]
+    assert _central_large_windows(reconstruction, narrow) == narrow
+
+
+def test_detections_inconsistent_with_the_triangulated_target_are_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.control_points import auto_detect
+
+    scene = make_scene(tmp_path)
+
+    def detect_stage(_paths, predictions, *, radius_override, target_type, settings, existing=None):
+        found = {name: [dict(item) for item in scene.detections[name]["observations"]] for name in predictions}
+        found["P1"][0]["u"] += 40.0  # false blob in one image
+        return found, {}
+
+    monkeypatch.setattr(auto_detect, "detect_stage", detect_stage)
+    roles = {name: entry["role"] for name, entry in scene.detections.items()}
+    results, _ = auto_detect.automatic_detection(
+        pycolmap.Reconstruction(scene.model_dir), scene.references, roles, {}, {}, 0.03, 0.05,
+    )
+    flags = [item["enabled"] for item in results["P1"]["observations"]]
+    assert flags[0] is False and all(flags[1:])
+
+
+def test_reviewer_marked_point_overrides_the_automatic_outlier_mark(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    detections = clone_detections(scene.detections)
+    detections["P2"]["outlier_reason"] = "Ausreisser: test"
+    quality_gate(pycolmap.Reconstruction(scene.model_dir), detections, scene.references, SETTINGS)
+    assert not detections["P2"]["enabled"] and detections["P2"]["reason"] == "Ausreisser: test"
+
+    detections["P2"]["observations"][0]["source"] = "manual"  # reviewer corrected the point in the review UI
+    passed, reasons, _ = quality_gate(pycolmap.Reconstruction(scene.model_dir), detections, scene.references, SETTINGS)
+    assert passed, reasons
+    assert detections["P2"]["enabled"] and "outlier_reason" not in detections["P2"]
+
+
+@pytest.mark.parametrize("centre", [(150.0, 120.0), (14.0, 120.0)])  # inside, and cut by the left image edge
+def test_local_bowtie_masks_match_full_window_masks(monkeypatch: pytest.MonkeyPatch, centre) -> None:
+    import cv2
+    from samcloud.control_points import targets
+
+    image = np.full((240, 300), 70, np.uint8)
+    cx, cy = centre
+    for sign in (1, -1):
+        triangle = np.array([[cx, cy], [cx + sign * 14, cy - 9], [cx + sign * 14, cy + 9]], dtype=np.float32)
+        cv2.fillPoly(image, [np.round(triangle * 16).astype(np.int32)], 230, cv2.LINE_AA, shift=4)
+    image = cv2.GaussianBlur(image, (0, 0), 0.7)
+    settings = targets.DetectionSettings(min_contrast=40, min_score=0.5)
+
+    def run():
+        return [(item.u, item.v, item.score) for item in targets._detect_window(image, centre, 60, "cross", max_results=20, settings=settings)]
+
+    local = run()
+    monkeypatch.setattr(targets, "_MASK_PAD", 10 ** 6)  # box = whole window: the former full-size masks
+    assert local and local == run()
+    assert np.hypot(local[0][0] - cx - 0.5, local[0][1] - cy - 0.5) < 1.5 or centre[0] < 20

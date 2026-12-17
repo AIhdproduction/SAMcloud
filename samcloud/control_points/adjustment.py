@@ -264,6 +264,21 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
             entry["status"] = "disabled"
             entry["reason"] = "disabled by reviewer"
             continue
+        if entry.get("outlier_reason") and any(item.get("source") == "manual" for item in entry.get("observations", [])):
+            entry.pop("outlier_reason")  # reviewer corrected the point by hand: the automatic mark no longer applies
+        if entry.get("outlier_reason"):
+            # Set before the adjustment from the rigid pre-GCP model (post-adjustment residuals spread a blunder
+            # over all points); kept until the next automatic run, shown as needs_review with the reason.
+            entry["enabled"] = False
+            entry["status"] = "needs_review"
+            entry["reason"] = entry["outlier_reason"]
+            continue
+        if entry.get("role") == "pass" and not active:
+            # Missing markers (e.g. round stickers the cross detector ignores) only count against min_points.
+            entry["enabled"] = False
+            entry["status"] = "not_found"
+            entry["reason"] = "Target nicht erkannt – Punkt wird nicht verwendet"
+            continue
         if entry.get("role") == "control" and len(active) < 2:
             entry["enabled"] = False
             entry["status"] = "not_found"

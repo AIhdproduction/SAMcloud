@@ -140,7 +140,8 @@ def test_gps_height_offset_reaches_both_prediction_paths(tmp_path, monkeypatch, 
     monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_: {
         "scale": 1, "rotation": np.eye(3), "translation": origin,
     })
-    expected = references if rtk else ground
+    # A constant 50 m datum offset moves the predictions for RTK and standard GPS alike.
+    expected = ground
 
     def evaluate(_model, surveyed, _paths, *, to_model, from_model, **_kwargs):
         np.testing.assert_allclose(list(surveyed.values()), survey)
@@ -155,11 +156,8 @@ def test_gps_height_offset_reaches_both_prediction_paths(tmp_path, monkeypatch, 
 
     def finish(_model, _directory, _crs, _settings, _report, _detections, stats, fixed, *args, **kwargs):
         np.testing.assert_allclose(list(fixed.values()), references)
-        if rtk:
-            assert "gps_height_offset_m" not in stats and kwargs["initial_translation"] is None
-        else:
-            assert stats["gps_height_offset_m"] == pytest.approx(-50.0)
-            np.testing.assert_allclose(kwargs["initial_translation"], [50, 0, 0], atol=0.001)
+        assert stats["gps_height_offset_m"] == pytest.approx(-50.0)
+        np.testing.assert_allclose(kwargs["initial_translation"], [50, 0, 0], atol=0.001)
 
     monkeypatch.setattr(checkpoints, "evaluate_checkpoints_model", evaluate)
     monkeypatch.setattr(pipeline, "automatic_detection", detect)
@@ -168,11 +166,8 @@ def test_gps_height_offset_reaches_both_prediction_paths(tmp_path, monkeypatch, 
         tmp_path, tmp_path, tmp_path, tmp_path, "EPSG:4978", gps_ref, {}, tmp_path / "report.json", rtk=rtk,
     )
     baseline = json.loads((tmp_path / "checkpoints_pre_gcp.json").read_text(encoding="utf-8"))
-    if rtk:
-        assert "gps_height_offset_m" not in baseline
-    else:
-        assert baseline["gps_height_offset_m"] == pytest.approx(-50.0)
-        assert "-50.000 m" in (tmp_path / "checkpoints_pre_gcp.md").read_text(encoding="utf-8")
+    assert baseline["gps_height_offset_m"] == pytest.approx(-50.0)
+    assert "-50.000 m" in (tmp_path / "checkpoints_pre_gcp.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rtk, heights, expected_offset", [
@@ -315,6 +310,7 @@ def test_height_shift_is_only_applied_after_a_failed_gate(
     }
     references = {name: np.asarray(entry["triangulated_model_xyz"]) for name, entry in detections.items()}
     ecef = {name: value.copy() for name, value in references.items()}
+    detections["P9"] = {"enabled": False, "status": "not_found", "triangulated_model_xyz": None}
     report_path = tmp_path / "reports" / "control_points_report.json"
 
     result = pipeline._finish_control_point_adjustment(
@@ -327,3 +323,109 @@ def test_height_shift_is_only_applied_after_a_failed_gate(
     assert applied == [0.04] * expected_calls
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["quick_correction"]["applied"] is (not gate_passed)
+    assert report["not_found"]["message"] == "1 von 4 Passpunkten nicht gefunden: P9"
+
+
+@pytest.mark.parametrize("bias", [0.3, 2.0, 30.0])
+@pytest.mark.parametrize("rtk, camera_residual, expected_rtk", [(True, 0.02, True), (False, 3.0, False), (True, 7.7, False)])
+def test_detected_datum_offset_starts_the_adjustment(
+    tmp_path, monkeypatch, bias, rtk, camera_residual, expected_rtk,
+):
+    from samcloud.drone import checkpoints
+
+    origin = np.array([6378137.0, 0.0, 0.0])
+    survey = origin + np.array([[50, 0, 0], [55, 10, 0], [60, 0, 10], [52, -8, 5], [58, 6, -7]])
+    points = pd.DataFrame(survey, columns=["x", "y", "z"]).assign(name=["A", "B", "C", "D", "E"], role="pass")
+    write_control_points(points, tmp_path / "control_points.csv")
+    gps_ref = tmp_path / "gps_ref.txt"
+    gps_ref.touch()
+    references = survey - origin
+    monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _: SimpleNamespace(points3D={})))
+    monkeypatch.setattr(pipeline, "ensure_text_model", lambda *_: None)
+    monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_: {
+        "scale": 1, "rotation": np.eye(3), "translation": origin, "residual_m": {"mean": camera_residual},
+    })
+    monkeypatch.setattr(checkpoints, "evaluate_checkpoints_model", lambda *_a, **_k: {
+        "target_type": "cross", "convention": "", "points": [], "totals": {"n_ok": 0, "n_points": 5}})
+    # ECEF X is local up at this origin: the detected targets lie `bias` metres below the survey.
+    up = np.array([bias, 0.0, 0.0])
+    detected = {name: {"role": "pass", "enabled": True, "triangulated_model_xyz": (xyz - up).tolist(), "observations": []}
+                for name, xyz in zip("ABCDE", references, strict=True)}
+    detected["D"]["triangulated_model_xyz"] = (references[3] - up + [0.0, 0.0, 6.0]).tolist()  # one wrong point
+    monkeypatch.setattr(pipeline, "automatic_detection", lambda *_a, **_k: (detected, {}))
+    received = {}
+    monkeypatch.setattr(pipeline, "_finish_control_point_adjustment", lambda *args, **kwargs: received.update(kwargs))
+    summary = RunSummary(tmp_path, {"classified_output": str(tmp_path / "c.ply"), "classification_summary": str(tmp_path / "s.json")})
+
+    pipeline._automatic_control_points(
+        tmp_path, tmp_path, tmp_path, tmp_path, "EPSG:4978", gps_ref, {}, tmp_path / "report.json", rtk=rtk, summary=summary,
+    )
+
+    datum = received["height_datum"]
+    assert received["rtk"] is expected_rtk and datum["rtk_ignored"] is (rtk and not expected_rtk)
+    np.testing.assert_allclose(received["initial_translation"], up, atol=1e-5)
+    assert datum["height_offset_m"] == pytest.approx(-bias)
+    assert list(datum["outliers"]) == ["D"] and not detected["D"]["enabled"]
+    assert f"um {bias:+.2f} m ab" in datum["message"]
+    assert "Control-point height datum: Eingegebene" in summary.write(status="x").read_text(encoding="utf-8")
+
+
+def _datum_detections(deltas: list[list[float]]) -> tuple[dict, dict]:
+    references = {f"P{index}": np.array([10.0 * index, 3.0 * index, 0.0]) for index in range(len(deltas))}
+    detections = {name: {"role": "pass", "enabled": True, "observations": [],
+                         "triangulated_model_xyz": (references[name] + delta).tolist()}
+                  for name, delta in zip(references, deltas, strict=True)}
+    return detections, references
+
+
+@pytest.mark.parametrize("deltas", [
+    [[0, 0, -2.0], [0, 0, -2.01], [0, 0, -1.99]],  # consistent, but only three targets
+    [[0, 0, -1.0], [0, 0, 0.2], [0, 0, 1.5]],      # three inconsistent targets
+])
+def test_datum_offset_from_three_points_is_reported_but_not_a_start_value(deltas):
+    detections, references = _datum_detections(deltas)
+    datum = pipeline._height_datum(detections, references, np.eye(3), rtk=False)
+    assert datum["start_enu_m"] is None and "nicht als Startwert" in datum["message"]
+    assert "Ausreisser-Schwelle 2.0 m (Standard-GPS)" in datum["message"]
+
+
+def test_datum_start_uses_height_only_without_horizontal_consensus():
+    deltas = [[1.5, -1.0, -30.0], [-1.2, 0.8, -30.02], [0.4, 1.1, -29.98], [-0.9, -1.3, -30.01], [0.3, 0.2, -30.0]]
+    detections, references = _datum_detections(deltas)
+    datum = pipeline._height_datum(detections, references, np.eye(3), rtk=False)
+    assert datum["start_enu_m"] == [0.0, 0.0, pytest.approx(-30.0, abs=0.02)]
+    consistent = [[0.8, -0.4, -30.0 + 0.01 * index] for index in range(5)]
+    detections, references = _datum_detections(consistent)
+    datum = pipeline._height_datum(detections, references, np.eye(3), rtk=True)
+    assert datum["start_enu_m"][:2] == [pytest.approx(0.8), pytest.approx(-0.4)]
+    assert "Ausreisser-Schwelle 0.3 m (RTK)" in datum["message"]
+
+
+def test_manually_marked_point_is_not_dropped_as_outlier():
+    deltas = [[0, 0, -2.0]] * 4 + [[0, 0, 3.0]]
+    detections, references = _datum_detections(deltas)
+    detections["P4"]["observations"] = [{"image": "a.jpg", "u": 1.0, "v": 2.0, "source": "manual"}]
+    datum = pipeline._height_datum(detections, references, np.eye(3), rtk=True)
+    assert not datum["outliers"] and detections["P4"]["enabled"] and "outlier_reason" not in detections["P4"]
+
+
+def test_unusable_camera_fit_ignores_requested_rtk(tmp_path, monkeypatch):
+    origin = np.array([6378137.0, 0.0, 0.0])
+    survey = origin + np.array([[50, 0, 0], [55, 10, 0], [60, 0, 10]])
+    write_control_points(pd.DataFrame(survey, columns=["x", "y", "z"]).assign(name=["A", "B", "C"], role="pass"),
+                         tmp_path / "control_points.csv")
+    (tmp_path / "gps_ref.txt").touch()
+    monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _: SimpleNamespace(points3D={})))
+    monkeypatch.setattr(pipeline, "ensure_text_model", lambda *_: None)
+    monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_: {
+        "scale": 1, "rotation": np.eye(3), "translation": origin, "residual_m": {"mean": float("nan")},
+    })
+    monkeypatch.setattr(pipeline, "_evaluate_pre_gcp_checkpoints", lambda *_a, **_k: None)
+    monkeypatch.setattr(pipeline, "automatic_detection", lambda *_a, **_k: ({}, {}))
+    received = {}
+    monkeypatch.setattr(pipeline, "_finish_control_point_adjustment", lambda *args, **kwargs: received.update(kwargs))
+    pipeline._automatic_control_points(
+        tmp_path, tmp_path, tmp_path, tmp_path, "EPSG:4978", tmp_path / "gps_ref.txt", {}, tmp_path / "r.json", rtk=True,
+    )
+    assert received["rtk"] is False and received["height_datum"]["rtk_ignored"] is True
+    assert received["height_datum"]["camera_residual_m"] is None

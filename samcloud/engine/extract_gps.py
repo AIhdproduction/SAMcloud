@@ -70,18 +70,47 @@ def dji_position_stddevs(
     return float(standard_xy_m), float(standard_xy_m), float(standard_z_m)
 
 
-def is_dji_rtk_project(image_paths: list[Path]) -> bool:
-    """Return true when at least 90 percent of the selected images are RTK fixed."""
-    if not image_paths:
-        return False
-    fixed = 0
+def dji_rtk_fix_counts(image_paths: list[Path]) -> tuple[int, int]:
+    """Return (images with DJI metadata, images with a fixed RTK solution).
+
+    DJI images without ``RtkFlag`` (drones without RTK) count as DJI images without a fix; images of other
+    makers carry no RTK information and count in neither number.
+    """
+    dji = fixed = 0
     for image_path in image_paths:
         try:
-            metadata = read_dji_rtk_xmp(image_path)
+            with image_path.open("rb") as image_file:
+                data = image_file.read(300_000)
         except OSError:
-            metadata = None
+            continue
+        metadata = parse_dji_rtk_xmp(data)
         fixed += metadata is not None and metadata.flag == 50
-    return fixed / len(image_paths) >= 0.90
+        dji += metadata is not None or b"drone-dji" in data
+    return dji, fixed
+
+
+def is_dji_rtk_project(image_paths: list[Path]) -> bool:
+    """Return true when at least 90 percent of the selected images are RTK fixed."""
+    return bool(image_paths) and dji_rtk_fix_counts(image_paths)[1] / len(image_paths) >= 0.90
+
+
+def rtk_request_check(requested: bool, image_count: int, dji_count: int, fixed_count: int) -> tuple[bool, str | None]:
+    """Effective RTK mode and a report message; a request without RTK-fixed images falls back to standard GPS.
+
+    Mixed projects (below 90 percent fixed) use standard-GPS settings; the per-image pose-prior covariances
+    still keep the fixed images precise in the mapper.  RTK is only switched on from metadata (>= 90 % fixed).
+    """
+    auto = image_count > 0 and fixed_count / image_count >= 0.90
+    if auto and not requested:
+        return True, "DJI RTK fixed metadata in at least 90 percent of images; using RTK settings."
+    if requested and not auto and dji_count:
+        if fixed_count == 0:
+            return False, "RTK angefordert, aber Bilder ohne RTK-Fix – mit Standard-GPS gerechnet."
+        return False, (
+            f"RTK angefordert, aber nur {fixed_count} von {image_count} Bildern mit RTK-Fix – "
+            "mit Standard-GPS gerechnet (RTK-Genauigkeit nur pro Bild in den Kamera-Priors)."
+        )
+    return requested or auto, None
 
 
 def _xmp_float(value: str | None) -> float | None:

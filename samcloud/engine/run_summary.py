@@ -192,8 +192,14 @@ class RunSummary:
             f"Geometric refinement: {settings.get('geometry_refinement', 'Not recorded')}",
             f"GPS georeference residual: {_residual_summary(settings.get('georeference_residual_m'))}",
         ])
+        if settings.get("rtk_check"):
+            lines.append(f"RTK check: {settings['rtk_check']}")
         if "prior_height_offset_m" in settings:
             lines.append(f"RTK prior height correction: {settings['prior_height_offset_m']:+.4f} m")
+        if isinstance(settings.get("height_datum"), dict) and settings["height_datum"].get("message"):
+            lines.append(f"Control-point height datum: {settings['height_datum']['message']}")
+        if settings.get("control_points_not_found"):
+            lines.append(f"Control points: {settings['control_points_not_found']}")
         lines.extend([
             "",
             "Stage durations",

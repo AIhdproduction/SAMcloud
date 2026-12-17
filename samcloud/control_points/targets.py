@@ -15,6 +15,7 @@ import numpy as np
 
 
 CLOSINGS = (5,)  # kernel sizes of the second, closed-mask bow-tie pass
+_MASK_PAD = 6  # >= half of the 9 px ring dilation kernel, so local masks give the full-window results
 _EXTRA_LEVELS = 4  # additional bow-tie thresholds between the window median and its 1st percentile
 
 
@@ -179,10 +180,15 @@ def _bowtie_from_contour(contour: np.ndarray, shape: tuple[int, int]) -> dict[st
     if waist > 0.45 * scale:
         return None
     junction = (first + second) / 2.0
-    mask = np.zeros(shape, np.uint8)
-    cv2.drawContours(mask, [contour], -1, 255, -1)
+    # Mask only the contour's padded bounding box: a full-window mask per candidate made large search
+    # windows quadratic (minutes per 800 px window on 45 MP images). The pad covers the 9 px ring dilation.
+    x, y, width, height = cv2.boundingRect(contour)
+    x0, y0 = max(0, x - _MASK_PAD), max(0, y - _MASK_PAD)
+    x1, y1 = min(shape[1], x + width + _MASK_PAD), min(shape[0], y + height + _MASK_PAD)
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.drawContours(mask, [contour], -1, 255, -1, offset=(-x0, -y0))
     ys, xs = np.nonzero(mask)
-    points = np.column_stack((xs, ys)).astype(float)
+    points = np.column_stack((xs + x0, ys + y0)).astype(float)
     normal = np.array([-(second - first)[1], (second - first)[0]])
     normal /= np.linalg.norm(normal) + 1e-9
     side = (points - junction) @ normal
@@ -210,7 +216,7 @@ def _bowtie_from_contour(contour: np.ndarray, shape: tuple[int, int]) -> dict[st
     hull_area = cv2.contourArea(cv2.convexHull(contour))
     return {
         "junction": junction, "apex_junction": (apexes[0] + apexes[1]) / 2.0, "scale": scale, "ratio": ratio,
-        "waist": waist, "depth": min(depths) / scale, "mask": mask, "fill": area / hull_area if hull_area else 0.0,
+        "waist": waist, "depth": min(depths) / scale, "mask": mask, "box": (slice(y0, y1), slice(x0, x1)), "fill": area / hull_area if hull_area else 0.0,
         "triangle_fit": min(1.0, min(triangle_fits)),
     }
 
@@ -250,14 +256,14 @@ def _detect_bowties(
                 bowtie = _bowtie_from_contour(contour, gray.shape)
                 if bowtie is None:
                     continue
-                inner = bowtie["mask"]
+                inner, box = bowtie["mask"], bowtie["box"]
                 ring = cv2.dilate(inner, np.ones((9, 9), np.uint8)) & ~cv2.dilate(inner, np.ones((3, 3), np.uint8))
                 if not ring.any():
                     continue
-                contrast = abs(float(image[inner > 0].mean()) - float(image[ring > 0].mean()))
+                contrast = abs(float(image[box][inner > 0].mean()) - float(image[box][ring > 0].mean()))
                 if contrast < settings.min_contrast:
                     continue
-                if saturation is not None and polarity == "bright" and float(saturation[inner > 0].mean()) > settings.max_saturation:
+                if saturation is not None and polarity == "bright" and float(saturation[box][inner > 0].mean()) > settings.max_saturation:
                     continue
                 window = int(np.clip(round(0.10 * bowtie["scale"]), 3, 9))
                 point = np.array([[bowtie["apex_junction"]]], dtype=np.float32)
