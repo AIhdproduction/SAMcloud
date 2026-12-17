@@ -27,6 +27,8 @@ from shapely.geometry import Polygon
 DEFAULT_GROUND_UNDER: dict[str, object] = {
     "enabled": True,
     "cut_buildings": True,        # scene step: terrain triangles inside the wall-foot footprints are cut away
+    "cut_site_walls": True,       # scene step: ... and inside the site-wall footprints (terrain meets the wall foot / top)
+    "site_wall_band_m": 1.5,      # terrain within this of a site wall is re-levelled to its foot / the ground behind it
     "building_band_m": 0.6,       # band around the building footprints where wall-foot spikes are removed
     "building_inner_m": 1.2,      # the terrain is filled this far inside the footprint (walls may move inward: facade inset)
     "building_raise_tol_m": 0.25, # a footprint cell more than this above the surrounding ground is no ground
@@ -41,7 +43,7 @@ def ground_under_settings(value: Mapping[str, object] | None) -> dict[str, objec
     result = dict(DEFAULT_GROUND_UNDER)
     for key, item in (value or {}).items():
         if key in result:
-            result[key] = bool(item) if key in ("enabled", "cut_buildings") else (int(item) if key == "shrub_min_points" else float(item))
+            result[key] = bool(item) if key in ("enabled", "cut_buildings", "cut_site_walls") else (int(item) if key == "shrub_min_points" else float(item))
     return result
 
 

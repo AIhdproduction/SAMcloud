@@ -79,6 +79,7 @@
     "path": "Path",
     "fence": "Fence",
     "site_wall": "Wall",
+    "site_wall_view": "Wall (view face)",
     "curb": "Curb",
     "base_cabinet": "Base cabinet",
     "worktop": "Worktop",

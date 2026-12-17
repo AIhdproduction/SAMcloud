@@ -100,7 +100,7 @@ SPEC: dict[str, TypeSpec] = {
     "SiteWallElement": TypeSpec("retaining_wall", {
         "footprint": (GEOM, "Grundflaeche_m2"), "axis": ("Laenge_m",), "thickness": ("Dicke_m",), "base_z": ("Unterkante_min_LN02",),
         "top_z": ("Oberkante_max_LN02",), "top_z_axis": ("Hoehe_max_m",), "base_z_axis": ("Unterkante_min_LN02",)},
-        {"footprint": (GEOM,), "top_z": ("Hoehe_mittel_m", LABEL), "thickness": ("Dicke_m",)}),
+        {"footprint": (GEOM,), "top_z": ("Hoehe_mittel_m", LABEL), "thickness": ("Dicke_m", "Dicke_gemessen")}),
     "ManholeElement": TypeSpec("manhole", {"center": ("LV95_E",), "diameter": ("Durchmesser_m",), "type": ("Typ",), "thickness": ("Deckeldicke_m",)},
                                {"center": (GEOM, "Z_DECKEL"), "diameter": (GEOM, "Durchmesser_m"), "type": ("TYP",)}),
     "PavementElement": TypeSpec("pavement", {"vertices": (GEOM, "Flaeche_m2"), "triangles": (GEOM, "Dreiecke", "Flaeche_m2"), "kind": ("Art",),
@@ -200,6 +200,9 @@ def dxf_attributes(element: Any, scene: Any = None) -> dict[str, Any]:
             out = {"Hoehe_mittel_m": _r(float(np.mean(np.maximum(axis[:, 2], bottom) - bottom))), "Dicke_m": _r(p.thickness)}
         elif kind == "SiteWallElement":
             out = {"Hoehe_mittel_m": _r(float(p.top_z) - float(p.base_z or 0.0)), "Dicke_m": _r(p.thickness) if p.thickness else None}
+            source = (element.evidence or {}).get("thickness_source")
+            if source:  # A view face (one side seen) carries a thin body, not a measured thickness (as the IFC pset)
+                out["Dicke_gemessen"] = source != "view_face"
         elif kind == "ManholeElement":
             out = {"Durchmesser_m": _r(p.diameter), "Typ": p.type}
         elif kind == "PavementElement":

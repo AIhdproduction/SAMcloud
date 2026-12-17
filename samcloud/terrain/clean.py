@@ -398,6 +398,90 @@ def lawn_ground_dtm(
     return z, mask, report
 
 
+RAISED_GROUND_DEFAULTS = {
+    "enabled": True,
+    "min_raise_m": 0.25,       # measured ground at least this far above the DTM ...
+    "max_raise_m": 2.5,        # ... and at most this far (higher flat "ground" is an undetected roof / wall top)
+    "min_area_m2": 2.0,        # a raised area smaller than this stays generalised
+    "min_width_cells": 3,      # narrower strips (wall crowns, curbs) are no terrace
+    "density_share": 0.3,      # a cell needs this share of the project's median ground-point count per cell
+    "max_cell_spread_m": 0.15, # p90 - p10 of the points in one cell (flat ground, no object)
+    "max_slope": 0.35,         # terraces and ramps (rise / run); steeper raised ground is an object
+}
+
+
+def restore_raised_ground(
+    dtm: np.ndarray,
+    bounds,
+    resolution: float,
+    ground_xyz: np.ndarray,
+    *,
+    exclude: np.ndarray | None = None,
+    config: Mapping | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Terraces and ramps the ground filter / bump clean-up smoothed away come back into the DTM.
+
+    A raster cell is raised ground when its ground-class points (``ground_xyz``) are dense (``density_share`` of the
+    project's median count per cell, so the rule scales with the capture), flat inside the cell
+    (``max_cell_spread_m``) and lie ``min_raise_m``..``max_raise_m`` above the DTM.  Connected regions of such cells
+    that are at least ``min_width_cells`` wide, ``min_area_m2`` large and not steeper than ``max_slope`` take the
+    measured height (per-cell median, 3x3 median smoothed).  ``exclude`` (building footprints, shrubs) never changes.
+    ``terrain.raised_ground`` settings; returns ``(dtm, changed mask, report)``."""
+    cfg = {**RAISED_GROUND_DEFAULTS, **_cfg(config, "terrain", "raised_ground")}
+    z = np.asarray(dtm, dtype=np.float64).copy()
+    shape = z.shape
+    changed = np.zeros(shape, dtype=bool)
+    report: dict = {"enabled": bool(cfg["enabled"]), "regions": 0, "cells": 0, "area_m2": 0.0, "mean_raise_m": 0.0}
+    pts = np.asarray(ground_xyz, dtype=float).reshape(-1, 3)
+    if not report["enabled"] or len(pts) < 10 or not np.isfinite(z).any():
+        return z, changed, report
+    from samcloud.terrain.rasters import _cell_percentile
+
+    flat, inside = _cell_flat(pts, bounds, float(resolution), shape)
+    flat, values = flat[inside], pts[inside, 2]
+    counts = np.bincount(flat, minlength=z.size).reshape(shape)
+    measured = counts > 0
+    if not measured.any():
+        return z, changed, report
+    median_count = float(np.median(counts[measured]))
+    level = np.full(z.size, np.nan)
+    spread = np.full(z.size, np.inf)
+    cells, mid = _cell_percentile(flat, values, 50.0)
+    level[cells] = mid
+    _, low = _cell_percentile(flat, values, 10.0)
+    _, high = _cell_percentile(flat, values, 90.0)
+    spread[cells] = high - low
+    level, spread = level.reshape(shape), spread.reshape(shape)
+    raise_m = level - z
+    candidate = (counts >= max(3.0, float(cfg["density_share"]) * median_count)) & (spread <= float(cfg["max_cell_spread_m"]))
+    candidate &= np.isfinite(raise_m) & (raise_m >= float(cfg["min_raise_m"])) & (raise_m <= float(cfg["max_raise_m"]))
+    keep_out = np.asarray(exclude, dtype=bool) if exclude is not None and np.shape(exclude) == shape else np.zeros(shape, dtype=bool)
+    width = max(1, int(cfg["min_width_cells"]))
+    candidate = ndimage.binary_closing(candidate & ~keep_out, structure=np.ones((3, 3), dtype=bool)) & ~keep_out & np.isfinite(z)  # sparse cells inside, never outside the DTM
+    core = ndimage.binary_opening(candidate, structure=np.ones((width, width), dtype=bool)) if width > 1 else candidate
+    labels, count = ndimage.label(core, structure=np.ones((3, 3), dtype=bool))
+    if not count:
+        return z, changed, report
+    sizes = np.bincount(labels.ravel(), minlength=count + 1) * float(resolution) ** 2
+    smooth = ndimage.median_filter(_fill_nearest(level, np.isfinite(level)), size=3)
+    gy, gx = np.gradient(smooth, float(resolution))
+    slope = np.hypot(gx, gy)
+    raised = []
+    for index in range(1, count + 1):
+        region = labels == index
+        inner = ndimage.binary_erosion(region)
+        steepness = float(np.median(slope[inner])) if inner.any() else float(np.median(slope[region]))
+        if sizes[index] < float(cfg["min_area_m2"]) or steepness > float(cfg["max_slope"]):
+            continue
+        changed |= region
+        raised.append(float(np.nanmedian(raise_m[region])))
+    if changed.any():
+        z[changed] = np.where(np.isfinite(smooth[changed]), smooth[changed], level[changed])
+        report.update(regions=len(raised), cells=int(changed.sum()), area_m2=round(float(changed.sum()) * float(resolution) ** 2, 2),
+                      mean_raise_m=round(float(np.mean(raised)), 3))
+    return z, changed, report
+
+
 # ---------------------------------------------------------------------------------- deviation
 
 

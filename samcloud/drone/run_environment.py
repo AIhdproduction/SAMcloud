@@ -272,6 +272,16 @@ def _step_terrain(project, out, cfg, cache):
         support = ps.xyz[np.isin(ps.classes, (c.GROUND, c.LOW_VEGETATION)) & ~green_roof_points & ~raised_low]
         lawn_dtm, lawn_mask, lawn_report = lawn_ground_dtm(dtm_clean, terrain["bounds"], float(terrain["resolution"]), low_vegetation, support, protect=protect | no_wall, config=cfg)
         terrain.update(dtm_clean=lawn_dtm, dtm=lawn_dtm.copy(), lawn_mask=lawn_mask, lawn_report=lawn_report)
+    # terraces / ramps: dense, flat ground-class points clearly above the filtered DTM are ground (not a bump)
+    from samcloud.terrain.clean import restore_raised_ground
+    from samcloud.terrain.footprints import polygon_mask
+    in_buildings = polygon_mask(footprints, terrain["bounds"], float(terrain["resolution"]), dtm_raw.shape)
+    raised_dtm, raised_mask, raised_report = restore_raised_ground(
+        terrain["dtm_clean"], terrain["bounds"], float(terrain["resolution"]), ps.xyz[ps.classes == c.GROUND],
+        exclude=in_buildings | not_ground, config=cfg)
+    if raised_mask.any():
+        terrain.update(dtm_clean=raised_dtm, dtm=raised_dtm.copy(), raised_mask=raised_mask)
+    clean_report["raised_ground"] = raised_report
     if ground is not None:
         if not_ground.any():  # green-roof / wall-foot / shrub points are not judged as ground
             ground = ground[~points_in_mask(ground, not_ground, terrain["bounds"], float(terrain["resolution"]))]
@@ -999,7 +1009,9 @@ def build_scene_outputs(project, cfg, cache, *, edited_scene=None, frame=None):
     )
     cut = terrain_builder.wall_footprints(bld["elements"]) if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_buildings", True) else []
     terrain_elements, terrain_qa = terrain_builder.build_terrain_elements(tin, dtm=terrain_data["dtm"], validity=terrain_data["validity"], resolution=terrain_data["resolution"], config=cfg,
-                                                                          footprints=cut)  # The terrain ends at the walls
+                                                                          measured_ground=terrain_data.get("raised_mask"), bounds=terrain_data["bounds"],
+                                                                          footprints=cut,  # The terrain ends at the walls
+                                                                          site_walls=site["elements"] if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_site_walls", True) else ())
     if tin is not None: veg.elements = vegetation.rebase_trees_on_tin(veg.elements, tin)  # trunk base flush with the final TIN
     groups=[veg.elements, pavement_elements, terrain_elements, bld["elements"], site["elements"]]
     scene=assemble_scene(*groups, frame=frame)

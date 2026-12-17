@@ -210,3 +210,40 @@ def test_chimney_and_dormer_are_generalised_into_two_planes_and_reported():
     assert model.heights["rmse_lod2"] <= 0.05
     assert model.heights["rmse_all"] > model.heights["rmse_lod2"]
     assert trimesh.Trimesh(model.vertices, model.faces, process=False).is_watertight
+
+
+def test_roof_terrace_cut_into_a_noisy_gable_keeps_its_height_and_the_ridge():
+    """A 5 m2 roof terrace cut 1-2 m into one gable side (below the slope, smaller than ``min_feature_area_m2``) is a roof
+    part of its own, not a superstructure: it was absorbed into the slope and the roof ran up to 2 m above it.  The
+    ridge stays at the intersection of both gable planes (8.0 m) despite noise and a chimney on the other side."""
+    footprint = Polygon([(0, 0), (12, 0), (12, 8), (0, 8)])
+    rng = np.random.default_rng(41)
+    raster = _raster(footprint, _gable, rng, noise=0.04)
+    terrace = (raster[:, 0] > 2.0) & (raster[:, 0] < 4.5) & (raster[:, 1] > 3.0) & (raster[:, 1] < 5.0)
+    raster[terrace, 2] = 5.0 + rng.normal(0, 0.04, int(terrace.sum()))
+    chimney = (np.abs(raster[:, 0] - 9.0) < 0.5) & (np.abs(raster[:, 1] - 4.0) < 0.5)
+    raster[chimney, 2] += 1.5
+    cloud = _walls(footprint, float(raster[:, 2].max()), rng)
+    model = reconstruct_building(cloud, 1, dtm_sampler=_sampler, config=load_drone_config(), dsm_roof_points=raster, dsm_cell_area_m2=RESOLUTION**2)
+    assert model.status == "ok", model.reason
+    mesh, roof = _roof_faces(model)
+    assert mesh.is_watertight
+    vertices = np.asarray(model.vertices)
+    ridge = vertices[(np.abs(vertices[:, 0] - 6.0) < 0.05) & (vertices[:, 2] > 7.0)]
+    assert len(ridge) >= 2 and float(np.abs(ridge[:, 2] - 8.0).max()) < 0.05
+    # the terrace floor is modelled at its measured height (core cells, 0.3 m inside its edges)
+    core = terrace & (raster[:, 0] > 2.3) & (raster[:, 0] < 4.2) & (raster[:, 1] > 3.3) & (raster[:, 1] < 4.7)
+    tri = vertices[np.asarray(model.faces)[np.asarray(model.face_roles) == 2]]
+    p = raster[core, :2][:, None, :]
+    a, b, c = tri[None, :, 0], tri[None, :, 1], tri[None, :, 2]
+    den = (b[..., 1] - c[..., 1]) * (a[..., 0] - c[..., 0]) + (c[..., 0] - b[..., 0]) * (a[..., 1] - c[..., 1])
+    den = np.where(np.abs(den) > 1e-12, den, np.nan)
+    w0 = ((b[..., 1] - c[..., 1]) * (p[..., 0] - c[..., 0]) + (c[..., 0] - b[..., 0]) * (p[..., 1] - c[..., 1])) / den
+    w1 = ((c[..., 1] - a[..., 1]) * (p[..., 0] - c[..., 0]) + (a[..., 0] - c[..., 0]) * (p[..., 1] - c[..., 1])) / den
+    w2 = 1.0 - w0 - w1
+    inside = (w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9)
+    z = np.where(inside, w0 * a[..., 2] + w1 * b[..., 2] + w2 * c[..., 2], np.nan)
+    hits = np.abs(np.nanmax(z, axis=1) - 5.0)  # the top roof face over each terrace point (no roof above it)
+    assert np.isfinite(hits).mean() > 0.9
+    assert float(np.nanpercentile(hits, 90)) < 0.15, "the roof must not run over the terrace"
+    assert any(abs(c["center"][0] - 9.0) < 0.3 for c in model.heights["chimneys"])  # the chimney stays its own element

@@ -527,6 +527,16 @@ GOLDEN_LABELS = Path(__file__).parent / "fixtures" / "outdoor_scene_golden_label
 # road markings and kerbs (config/dxf_layers.yaml): S-MARK is now a yellow polygon layer (colour 7 -> 2, geometry skeleton ->
 # polygon) and S-CURB-OK / S-CURB-UK (kerb top / bottom edges) are registered.  Checked before renewing: with the layer table of
 # main the styling hash is exactly the old one; scene, entities, DXF document and IFC hashes and all counts are unchanged.
+# Merge of r7-roofshape into r7-final: the hashes were regenerated after both changes below were merged, together with the roof
+# shapes / raised_ground of r7-roofshape (result: styling as in round 7, every other hash and count as in r7-roofshape).
+# Renewed on purpose (2026-12-17): both snapshots only because the terrain is now also cut at the site-wall footprint and
+# re-levelled beside it (samcloud.outdoor_model.terrain.build_terrain_elements / settle_terrain_at_site_walls).  DXF:
+# S-TOPO-TIN 520 -> 560 faces, so 539 -> 579 / 545 -> 585 entities.  IFC 1020 -> 1021 / 1040 -> 1041 lines: the terrain
+# mesh, area and triangle values change in place and its SAMcloud_Herkunft set gets ONE new property line
+# ``Evidence_site_wall_settle``.  It is not ``Dicke_gemessen`` (bim/core/ifc/outdoor_props.py): the synthetic wall has no
+# ``thickness_source`` evidence, so that property is not written (0 occurrences with and without the cut).  Checked
+# before renewing: with ``terrain.ground_under_objects.cut_site_walls: false`` counts, scene, DXF and IFC hashes are
+# exactly the old ones, and the line-by-line IFC diff (ids ignored) on vs. off is only the terrain product above.
 _DIGEST_KEYS = (
     "scene_sha256",
     "dxf_entities_sha256",
@@ -567,9 +577,9 @@ def test_without_edits_the_output_matches_the_golden_snapshot_of_the_original_co
     project, digest = _scene_digest(tmp_path, labels=False)
     assert digest["counts"] == golden["counts"]
     assert (
-        digest["counts"]["dxf_entities"] == 539
-        and digest["counts"]["ifc_lines"] == 1020
-    )  # trunk circle per tree, complete psets
+        digest["counts"]["dxf_entities"] == 579
+        and digest["counts"]["ifc_lines"] == 1021
+    )  # trunk circle per tree, complete psets, terrain cut at the site wall
     # the written DXF and IFC and the scene are exactly the original ones; the neutral entity list differs only by the
     # trunk tag of an unmeasured tree leaving ``visible_tags`` (kept as invisible data) and the style table by the
     # five registered (unused) label layers, so those two hashes belong to the labelled snapshot only

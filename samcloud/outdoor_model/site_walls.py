@@ -4,14 +4,19 @@
   separate and corners are kept). Per station along the axis the BOTTOM edge is the terrain height and
   the TOP edge a robust upper percentile of the fence points; both are median-smoothed and thinned with
   Douglas-Peucker. The IFC body is an upright ribbon between the two edges, the DXF line the top edge.
-* Site walls follow their traced axis: the footprint is the mitred buffer of the whole axis with the
-  measured thickness, used identically for IFC and DXF.
+* Site walls follow their traced axis: the footprint is the mitred buffer of the whole axis, used identically for IFC
+  and DXF. The thickness is measured only where the cloud shows where the wall ends at the back (two faces, or a crown
+  standing free above the ground on both sides); the axis then lies in the middle. A wall seen from one side only (a
+  retaining wall: the ground behind reaches its top) is modelled as its view face: a thin body
+  (``view_thickness_m``) behind the measured face, ``thickness_source = "view_face"``. The base is the ground on the
+  low side (wall foot), not the terrain on the axis.
 
 Thresholds live in ``site.fence.*`` / ``site.wall.*`` / ``dxf.fence_bottom_line`` of the drone config.
 """
 from __future__ import annotations
 
 import logging
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -47,6 +52,7 @@ class SiteWallFeature:
     reason: str = ""
     top_z_axis: np.ndarray | None = None  # (M,) top height per axis vertex
     base_z_axis: np.ndarray | None = None  # (M,) base (terrain) height per axis vertex
+    thickness_source: str = "measured"    # "measured" (back of the wall seen) | "view_face" (one side only)
 
 
 @dataclass
@@ -272,15 +278,156 @@ def _disc_median(sampler: DtmSampler, xy: np.ndarray, radius: float, quantile: f
     return out
 
 
-def site_wall_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: dict | None = None) -> list[SiteWallFeature]:
-    """Trace class-72 points into wall axes (polylines, corners kept) with measured thickness, base and top per vertex.
+#: Defaults of the newer ``site.wall`` keys (the yaml may lack them).
+WALL_DEFAULTS: dict = {
+    "view_thickness_m": 0.05,     # body behind a view face (one side seen): a face, not an invented thickness
+    "crown_band_m": 0.10,         # crown = station points within max(this, crown_share * height) of the top
+    "crown_share": 0.2,
+    "face_min_share": 0.2,        # two faces: each side of the station holds at least this share of the face points ...
+    "face_separation": 0.6,       # ... and the spread of each side stays below this share of the face distance
+    "back_probe_m": [0.3, 0.6, 1.0],  # terrain probed this far beyond the outermost wall points on both sides
+    "buried_slack_m": 0.15,       # ground within max(this, min(0.25 * height, 0.5 m)) of the top: the back is buried
+    "min_classify_height_m": 0.3, # lower walls keep the plain cross-spread thickness
+    "foot_cell_m": 0.3,           # flat wall-class cells (z spread < 0.1 m) that are the lowest around and lie at least ...
+    "foot_rise_m": 0.5,           # ... this far below the wall rising next to them (within 3 cells) are ground at the foot
+    "foot_share": 0.25,           # face points start this share of the height above the base (not the flat strip at the foot)
+    "ground_classes": [c.GROUND, c.LOW_VEGETATION, c.ROAD, c.SEALED_TERRAIN, c.SIDEWALK, c.PATH],  # measured ground beside a wall
+}
 
-    The base follows the (smooth, disc-median) terrain per station, the top is an upper percentile of the station
-    points; both are median-smoothed. ``base_z`` / ``top_z`` stay scalar summaries (median base, p95 top).
+
+def _foot_strip(xyz: np.ndarray, cell: float, rise: float) -> np.ndarray:
+    """Mask of wall-class points that are flat ground at a wall foot: their ``cell`` (XY grid) is flat (z spread below
+    0.1 m, at least 3 points), lies within 0.1 m of the lowest wall point of the cells around it (3 cells each way) and a
+    wall rises at least ``rise`` above it there; flat neighbour cells at the same level join such a strip (wide strips).
+    A crown is flat too but has its face below it; a low wall has no rise."""
+    out = np.zeros(len(xyz), dtype=bool)
+    if len(xyz) < 3 or cell <= 0:
+        return out
+    keys = np.floor(xyz[:, :2] / cell).astype(np.int64)
+    uniq, inverse = np.unique(keys, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    zmin = np.full(len(uniq), np.inf); zmax = np.full(len(uniq), -np.inf)
+    np.minimum.at(zmin, inverse, xyz[:, 2]); np.maximum.at(zmax, inverse, xyz[:, 2])
+    count = np.bincount(inverse, minlength=len(uniq))
+    flat = (zmax - zmin < 0.1) & (count >= 3)
+    if not flat.any():
+        return out
+    tree = cKDTree(uniq.astype(float))
+    strip_cells = np.zeros(len(uniq), dtype=bool)
+    for k in np.flatnonzero(flat):
+        near = tree.query_ball_point(uniq[k].astype(float), 3.0 * np.sqrt(2.0) + 1e-6)
+        strip_cells[k] = zmin[near].min() >= zmin[k] - 0.1 and zmax[near].max() >= zmin[k] + rise
+    queue = list(np.flatnonzero(strip_cells))  # a wide strip: flat neighbour cells at the same level belong to it
+    while queue:
+        k = queue.pop()
+        for j in tree.query_ball_point(uniq[k].astype(float), 1.5):
+            if flat[j] and not strip_cells[j] and abs(zmin[j] - zmin[k]) < 0.1:
+                strip_cells[j] = True
+                queue.append(j)
+    return strip_cells[inverse]
+
+
+def _wall_settings(config: dict | None) -> dict:
+    out = dict(WALL_DEFAULTS)
+    out.update({k: v for k, v in _cfg(config, "wall").items() if v is not None})
+    return out
+
+
+def _station_normals(xy: np.ndarray) -> np.ndarray:
+    tangent = np.gradient(np.asarray(xy, float), axis=0) if len(xy) >= 2 else np.array([[1.0, 0.0]])
+    tangent /= np.maximum(np.hypot(tangent[:, 0], tangent[:, 1]), 1e-12)[:, None]
+    return np.column_stack([-tangent[:, 1], tangent[:, 0]])
+
+
+def _classify_station(cross: np.ndarray, z: np.ndarray, top: float, base: float, side_z: tuple[float, float],
+                      cfg: dict) -> tuple[str, float, float, float, int]:
+    """``(kind, thickness, centre offset, face offset, back side)`` of one wall station (offsets along the normal).
+
+    kind ``measured``: two faces (thickness = face distance); ``crown``: free above the ground on both sides
+    (thickness = crown width, else the cross spread); ``view``: one face, the ground on one side reaches the top (back = that side, +1 / -1);
+    ``unknown``: too low / too few points (the plain cross spread is used)."""
+    spread_lo, spread_hi = np.percentile(cross, [1.0, 99.0])
+    plain = (float(spread_hi - spread_lo), float(0.5 * (spread_lo + spread_hi)))
+    height = top - base
+    lo_z, hi_z = side_z  # terrain on the - / + side (highest of the probes)
+    back = 0
+    if np.isfinite(lo_z) and np.isfinite(hi_z) and abs(hi_z - lo_z) > 0.05:
+        back = 1 if hi_z > lo_z else -1
+    if height < float(cfg["min_classify_height_m"]) or len(cross) < 6:
+        return "unknown", *plain, plain[1], back
+    band = max(float(cfg["crown_band_m"]), float(cfg["crown_share"]) * height)
+    # face points between the crown band and the foot strip (flat ground at the foot is often labelled wall too)
+    crown, face = cross[z >= top - band], cross[(z < top - band) & (z > base + float(cfg["foot_share"]) * height)]
+    if len(face) >= 6:  # two faces: the face points split into two tight groups
+        mid = 0.5 * float(np.percentile(face, 10) + np.percentile(face, 90))
+        left, right = face[face < mid], face[face >= mid]
+        if min(len(left), len(right)) >= float(cfg["face_min_share"]) * len(face):
+            sep = float(np.median(right) - np.median(left))
+            spread = max(float(np.ptp(np.percentile(left, [10, 90]))), float(np.ptp(np.percentile(right, [10, 90]))))
+            if sep > 0.05 and spread < float(cfg["face_separation"]) * sep:
+                centre = 0.5 * float(np.median(left) + np.median(right))
+                if len(crown) >= 5:  # face medians sit inside a rough face: the crown edges give the full width
+                    c_lo, c_hi = np.percentile(crown, [1.0, 99.0])
+                    if c_hi - c_lo > sep:
+                        sep, centre = float(c_hi - c_lo), float(0.5 * (c_lo + c_hi))
+                return "measured", sep, centre, float(np.median(face)), back
+    slack = max(float(cfg["buried_slack_m"]), min(0.25 * height, 0.5))
+    buried = [np.isfinite(v) and v >= top - slack for v in (lo_z, hi_z)]
+    if not any(buried):  # free above the ground on both sides: the crown edges are visible edges
+        if len(crown) >= 5:
+            c_lo, c_hi = np.percentile(crown, [1.0, 99.0])
+            centre = 0.5 * float(np.sum(np.percentile(crown, [5.0, 95.0])))  # steadier than the outermost points
+            return "crown", float(c_hi - c_lo), centre, float(np.median(face)) if len(face) else plain[1], back
+        return "crown", *plain, plain[1], back
+    if buried[0] and buried[1]:
+        return "unknown", *plain, plain[1], back
+    back = 1 if buried[1] else -1
+    face_offset = float(np.median(face)) if len(face) >= 3 else float(spread_lo if back > 0 else spread_hi)
+    return "view", *plain, face_offset, back
+
+
+def site_wall_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: dict | None = None) -> list[SiteWallFeature]:
+    """Trace class-72 points into wall axes (polylines, corners kept) with thickness, base and top per vertex.
+
+    Per station the cloud decides (:func:`_classify_station`): thickness measured where the back of the wall is seen,
+    otherwise only the view face is modelled (thin body behind the face, ``thickness_source="view_face"``). The wall
+    is one or the other by majority of its stations. The base is the lowest of the terrain on the axis, the terrain
+    just beyond the wall on both sides (the low side is the wall foot) and the low station points; the top an upper
+    percentile of the station points; both median-smoothed. ``base_z`` / ``top_z`` stay scalar summaries (median base,
+    p95 top). Without a terrain sampler the plain cross spread gives the thickness (no side is known).
     """
-    cfg = _cfg(config, "wall")
+    cfg = _wall_settings(config)
     xyz = np.asarray(ps.xyz, float)[np.asarray(ps.classes) == c.SITE_WALL]
+    ground_pts = np.asarray(ps.xyz, float)[np.isin(np.asarray(ps.classes), np.asarray(cfg["ground_classes"], dtype=np.asarray(ps.classes).dtype))] if len(xyz) else np.zeros((0, 3))
+    strip = _foot_strip(xyz, float(cfg["foot_cell_m"]), float(cfg["foot_rise_m"]))
+    if strip.any():  # ground at the wall foot labelled as wall: no wall (it widens the trace), but ground beside it
+        ground_pts = np.vstack([ground_pts, xyz[strip]])
+        xyz = xyz[~strip]
+    ground_tree = cKDTree(ground_pts[:, :2]) if len(ground_pts) else None
+
+    def side_ground(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """``(measured, model)`` ground beside the wall: median of the ground points within 0.3 m (NaN where fewer than
+        3) and the terrain sampler. A terrain model may smooth a terrace / the ground behind a retaining wall away and
+        runs as a ramp across the wall; the points do not."""
+        measured = np.full(len(xy), np.nan)
+        if ground_tree is not None:
+            for k, near in enumerate(ground_tree.query_ball_point(xy, 0.3)):
+                if len(near) >= 3:
+                    measured[k] = float(np.median(ground_pts[near, 2]))
+        return measured, _disc_median(dtm_sampler, xy, 0.0)
+
+    def side_level(samples: list[tuple[np.ndarray, np.ndarray]], highest: bool) -> np.ndarray:
+        """Per station the highest (lowest) measured ground of the probes; the terrain model only where none is measured."""
+        measured = np.stack([m for m, _ in samples], axis=1)
+        model = np.stack([t for _, t in samples], axis=1)
+        pick = np.nanmax if highest else np.nanmin
+        with warnings.catch_warnings():  # all-NaN rows (nothing measured) take the model below
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.where(np.isfinite(measured).any(axis=1), pick(measured, axis=1), pick(model, axis=1) if highest else model[:, 0])
+
     window = int(cfg.get("smooth_window", 5))
+    min_thickness = float(cfg.get("min_thickness_m", 0.1))
+    probes = np.asarray(cfg["back_probe_m"], float)
     output: list[SiteWallFeature] = []
     for trace in _trace(xyz, eps=float(cfg.get("eps_m", 0.75)), step=float(cfg.get("step_m", 0.4)),
                         branch_offset=float(cfg.get("branch_offset_m", 0.8)), min_points=int(cfg.get("min_points", 4)),
@@ -290,30 +437,78 @@ def site_wall_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config
         top_st = _smooth(np.array([np.percentile(xyz[m, 2], float(cfg.get("top_percentile", 95.0))) for m in trace.members]), window)
         low_st = np.array([np.percentile(xyz[m, 2], 5.0) for m in trace.members])
         base_st = low_st
+        normals = _station_normals(trace.xy)
+        cross_st = [(xyz[m, :2] - trace.xy[k]) @ normals[k] for k, m in enumerate(trace.members)]
+        kinds: list[str] = []
+        side_lo = side_hi = np.full(len(trace.xy), np.nan)
         if dtm_sampler is not None:
             terrain = _disc_median(dtm_sampler, trace.xy, float(cfg.get("terrain_radius_m", 0.5)))
+            lo_edge = np.array([np.percentile(cr, 1.0) for cr in cross_st])
+            hi_edge = np.array([np.percentile(cr, 99.0) for cr in cross_st])
+            probe_lo = [side_ground(trace.xy + normals * (lo_edge - d)[:, None]) for d in probes]
+            probe_hi = [side_ground(trace.xy + normals * (hi_edge + d)[:, None]) for d in probes]
+            side_lo, side_hi = side_level(probe_lo, True), side_level(probe_hi, True)
+            foot = np.fmin(side_level(probe_lo, False), side_level(probe_hi, False))
             base_st = np.where(np.isfinite(terrain), terrain, low_st)
+            base_st = np.fmin(np.fmin(base_st, foot), low_st)  # the wall reaches down to the ground on its low side
+            stations = [_classify_station(cross_st[k], xyz[m, 2], float(top_st[k]), float(base_st[k]), (side_lo[k], side_hi[k]), cfg)
+                        for k, m in enumerate(trace.members)]
+            kinds = [s[0] for s in stations]
         base_st = np.minimum(_smooth(base_st, window), top_st - 0.01)
+        n_view, n_measured = kinds.count("view"), kinds.count("measured") + kinds.count("crown")
+        source = "view_face" if n_view > 0 and n_view >= n_measured else "measured"
+        if kinds and source == "view_face":
+            back = 1 if sum(s[4] for s in stations if s[0] == "view") >= 0 else -1
+            view_t = float(cfg["view_thickness_m"])
+            offset = np.array([s[3] for s in stations]) + back * view_t / 2.0
+            thickness = view_t
+        elif kinds and n_measured:
+            offset = np.array([s[2] for s in stations])
+            faces = [s[1] for s in stations if s[0] == "measured"]
+            if len(faces) * 2 >= n_measured:
+                thickness = float(np.median(faces))
+            else:  # crown widths pooled over the stations (one station holds too few points for its outer percentiles)
+                band = lambda k: max(float(cfg["crown_band_m"]), float(cfg["crown_share"]) * float(top_st[k] - base_st[k]))
+                dev = np.concatenate([cross_st[k][xyz[m, 2] >= top_st[k] - band(k)] - stations[k][2]
+                                      for k, m in enumerate(trace.members) if stations[k][0] == "crown"])
+                thickness = float(np.percentile(dev, 99.0) - np.percentile(dev, 1.0)) if len(dev) >= 10 else \
+                    float(np.median([s[1] for s in stations if s[0] == "crown"]))
+            thickness = max(min_thickness, thickness)
+            if float(np.median(np.abs(offset))) < max(0.03, 0.1 * thickness):
+                offset = np.zeros(len(offset))  # the station means already lie in the middle (points on both sides)
+        else:
+            offset = np.zeros(len(trace.xy))
+            thickness = None
+        if len(offset) >= 3:  # the face / centre offset varies slowly along a wall; single stations are noisy
+            offset = ndimage.uniform_filter1d(_smooth(offset, 2 * window + 1), size=min(window, len(offset)), mode="nearest")
+        station_xy = trace.xy + normals * offset[:, None]
         tol = float(cfg.get("dp_m", 0.02))
-        keep = np.union1d(_dp_indices(np.column_stack([trace.xy, np.zeros(len(trace.xy))]), tol),
-                          np.union1d(_dp_indices(np.column_stack([trace.xy, top_st]), 0.05),
-                                     _dp_indices(np.column_stack([trace.xy, base_st]), 0.05)))
-        axis, keep = _snap_corners(trace.xy, keep)
-        line = LineString(axis)
-        loc = shapely.line_locate_point(line, shapely.points(pts[:, :2]))
-        on = shapely.get_coordinates(shapely.line_interpolate_point(line, loc))
-        dirs = _tangents(line, loc)
-        cross = np.einsum("ij,ij->i", pts[:, :2] - on, np.column_stack([-dirs[:, 1], dirs[:, 0]]))
-        thickness = max(float(cfg.get("min_thickness_m", 0.1)), float(np.percentile(cross, 99) - np.percentile(cross, 1)))
+        keep = np.union1d(_dp_indices(np.column_stack([station_xy, np.zeros(len(station_xy))]), tol),
+                          np.union1d(_dp_indices(np.column_stack([station_xy, top_st]), 0.05),
+                                     _dp_indices(np.column_stack([station_xy, base_st]), 0.05)))
+        axis, keep = _snap_corners(station_xy, keep)
+        if thickness is None:  # no terrain: the plain cross spread about the traced axis (unchanged behaviour)
+            line = LineString(axis)
+            loc = shapely.line_locate_point(line, shapely.points(pts[:, :2]))
+            on = shapely.get_coordinates(shapely.line_interpolate_point(line, loc))
+            dirs = _tangents(line, loc)
+            cross = np.einsum("ij,ij->i", pts[:, :2] - on, np.column_stack([-dirs[:, 1], dirs[:, 0]]))
+            thickness = max(min_thickness, float(np.percentile(cross, 99) - np.percentile(cross, 1)))
         base = float(np.median(base_st))
         top = float(np.percentile(pts[:, 2], float(cfg.get("top_percentile", 95.0))))
         cum_axis = np.r_[0.0, np.cumsum(np.hypot(*np.diff(axis, axis=0).T))]
         top_axis, base_axis = top_st[keep], base_st[keep]
+        ground_sides = {}  # measured ground beside the wall per axis vertex: left / right of the axis direction
+        if np.isfinite(side_lo).any() or np.isfinite(side_hi).any():
+            ground_sides = {"ground_left_z": [round(float(v), 3) if np.isfinite(v) else None for v in side_hi[keep]],
+                            "ground_right_z": [round(float(v), 3) if np.isfinite(v) else None for v in side_lo[keep]]}
         status, reason = ("ok", "") if top > base + 0.05 else ("rejected", "top is not above terrain")
         evidence = c.Evidence(points=len(pts), notes={"top_variation_m": round(float(np.ptp(top_st)), 3),
                                                       "base_variation_m": round(float(np.ptp(base_st)), 3),
-                                                      "length_m": round(float(cum_axis[-1]), 3)})
-        output.append(SiteWallFeature(len(output), axis, thickness, base, top, evidence, status, reason, top_axis, base_axis))
+                                                      "length_m": round(float(cum_axis[-1]), 3),
+                                                      "stations": {k: kinds.count(k) for k in ("measured", "crown", "view", "unknown")},
+                                                      **ground_sides})
+        output.append(SiteWallFeature(len(output), axis, thickness, base, top, evidence, status, reason, top_axis, base_axis, source))
     return output
 
 
@@ -363,12 +558,15 @@ def _run_height(part: _FenceTrace, percentile: float = 75.0) -> float:
 
 
 def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, height_diff_m: float,
-                  gap_ok: Callable[[np.ndarray, np.ndarray, float], bool] | None = None, max_gap_m: float | None = None,
-                  short_m: float = 0.0, stats: dict | None = None) -> list[_FenceTrace]:
+                  gap_ok: Callable[..., bool] | None = None, max_gap_m: float | None = None,
+                  short_m: float = 0.0, stats: dict | None = None, ground: DtmSampler | None = None) -> list[_FenceTrace]:
     """Join collinear fence fragments: end gap < ``gap_m``, directions within ``angle_deg``, similar height.
 
-    ``gap_ok(end_a, end_b, gap)`` (optional) decides about every candidate gap up to ``max_gap_m`` (default ``gap_m``):
-    it keeps real gates / passages open and bridges stretches hidden behind vehicles or vegetation. Fragments shorter
+    ``gap_ok(end_a, end_b, gap, aligned)`` (optional) decides about every candidate gap up to ``max_gap_m`` (default
+    ``gap_m``): it keeps real gates / passages open and bridges stretches hidden behind vehicles or vegetation;
+    ``aligned`` tells that both ends point straight at each other (within ``angle_deg``). With ``ground`` (terrain
+    sampler) a bridged gap gets a vertex about every metre: bottom on the terrain, top at the height above ground of
+    the two ends (the fence goes on at the same height). Fragments shorter
     than ``short_m`` skip the height test (their few stations do not give a reliable height). ``stats`` counts
     ``joined`` and ``bridged`` (joins across a gap of at least ``gap_m``).
     """
@@ -392,11 +590,20 @@ def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, h
                         if gap_ok is None and gap >= gap_m:
                             continue
                         di, dj = _end_direction(parts[i].axis, ei), _end_direction(parts[j].axis, ej)
-                        if _angle(di, -dj) >= angle_deg:
+                        # run directions over the last metres: a hooked end (noise at the last station) does not decide
+                        ri = _end_direction(parts[i].axis, ei, reach=min(3.0, _length(parts[i])))
+                        rj = _end_direction(parts[j].axis, ej, reach=min(3.0, _length(parts[j])))
+                        if _angle(di, -dj) >= angle_deg and _angle(ri, -rj) >= angle_deg:
                             continue
-                        if gap > 0.1 and _angle(di, (pj - pi) / gap) >= 2 * angle_deg:
+                        if gap > 0.1 and _angle(di, (pj - pi) / gap) >= 2 * angle_deg and _angle(ri, (pj - pi) / gap) >= 2 * angle_deg:
                             continue
-                        if gap_ok is not None and gap > 0.05 and not gap_ok(pi, pj, gap):
+                        aligned = False
+                        if gap > 0.1:  # one straight line through both ends, judged on the runs long enough to give a direction
+                            ends = [(ri, pi, pj, parts[i]), (rj, pj, pi, parts[j])]  # (outward run direction, end, other end)
+                            ends = [e for e in ends if _length(e[3]) >= short_m] or ends
+                            aligned = all(_angle(r, (other - end) / gap) < angle_deg and abs(float(r[0] * (other - end)[1] - r[1] * (other - end)[0])) <= max(0.3, 0.1 * gap)
+                                          for r, end, other, _part in ends)
+                        if gap_ok is not None and gap > 0.05 and not gap_ok(pi, pj, gap, aligned):
                             continue
                         if best is None or gap < best[0]:
                             best = (gap, i, j, ei, ej)
@@ -410,6 +617,17 @@ def _merge_fences(parts: list[_FenceTrace], *, gap_m: float, angle_deg: float, h
         a, b = parts[i], parts[j]
         a_axis, a_bot = (a.axis, a.bottom) if ei else (a.axis[::-1], a.bottom[::-1])
         b_axis, b_bot = (b.axis, b.bottom) if not ej else (b.axis[::-1], b.bottom[::-1])
+        if ground is not None and _gap >= gap_m:  # the bridged stretch follows the terrain at the height of its ends
+            n = max(int(np.ceil(_gap / 1.0)), 2)
+            u = (np.arange(1, n) / n)[:, None]
+            xy = a_axis[-1, :2] * (1 - u) + b_axis[0, :2] * u
+            bottom = np.asarray(ground(xy), float).reshape(-1)
+            ends = np.array([a_axis[-1, 2] - a_bot[-1], b_axis[0, 2] - b_bot[0]])
+            rise = ends[0] * (1 - u[:, 0]) + ends[1] * u[:, 0]
+            line_bottom = a_bot[-1] * (1 - u[:, 0]) + b_bot[0] * u[:, 0]
+            bottom = np.where(np.isfinite(bottom), bottom, line_bottom)
+            a_axis = np.vstack([a_axis, np.column_stack([xy, bottom + rise])])
+            a_bot = np.concatenate([a_bot, bottom])
         merged = _FenceTrace(np.vstack([a_axis, b_axis]), np.concatenate([a_bot, b_bot]), a.points + b.points, a.stations + b.stations)
         parts = [p for k, p in enumerate(parts) if k not in (i, j)] + [merged]
 
@@ -447,6 +665,10 @@ FENCE_DEFAULTS: dict = {
     "height_tolerance_m": 0.25,    # stations within this of the run height take it
     "min_step_length_m": 2.0,      # a higher stretch at least this long is a real height step and stays
     "bridge_occluded_m": 6.0,      # longer gaps are bridged when vehicles / vegetation / material hide the fence there
+    "bridge_collinear_m": 10.0,    # gaps up to this are bridged when both ends point straight at each other at a similar
+                                   # height and nothing (building, wall) stands in the gap: the fence goes on, only the
+                                   # cloud misses it (thin wire / mesh); gates on pavement stay open
+    "obstacle_classes": [c.BUILDING, c.SITE_WALL, c.DOOR, c.WINDOW, c.ROOF_INCLINED, c.ROOF_FLAT],
     "bridge_min_cover": 0.5,       # share of the gap stations with occluder points (at least 0.5 m above the terrain) ...
     "occluder_radius_m": 1.2,      # ... within this distance (a van parked in front hides the fence from oblique views)
     "occluder_classes": [91, 151, 180, c.LOW_VEGETATION, c.MEDIUM_VEGETATION, c.TREE, c.SHRUB],
@@ -509,7 +731,9 @@ def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: di
     edge); there the lower envelope of the station points (p3 of z, smoothed) stays. So a fence whose lower part is
     hidden behind parked vans or grass gets no hole at the bottom. Top: upper percentile per station, smoothed; with
     ``uniform_height`` every run keeps one height (sparse stations no longer dip). Collinear fragments are merged up to
-    ``merge_gap_m``, and up to ``bridge_occluded_m`` where vehicles / vegetation / material hide the gap; a gap on
+    ``merge_gap_m``, up to ``bridge_occluded_m`` where vehicles / vegetation / material hide the gap, and up to
+    ``bridge_collinear_m`` where both ends point straight at each other and nothing stands in the gap (the bridged
+    stretch follows the terrain at the height of the ends); a gap on
     pavement whose ends are not on pavement is a gate / passage and stays open. ``report`` receives ``traced``,
     ``merged``, ``bridged``, ``passages``, ``bottom_on_terrain_share`` and ``height_unified_vertices``.
     """
@@ -558,12 +782,14 @@ def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: di
         parts.append(_FenceTrace(np.column_stack([axis_xy, top[keep]]), bottom[keep],
                                  int(sum(len(m) for m in trace.members)), int(len(top))))
     traced = len(parts)
-    counters = {"joined": 0, "bridged": 0, "passages": 0}
+    counters = {"joined": 0, "bridged": 0, "passages": 0, "collinear": 0}
     gap_ok = _gap_rule(xyz_all, classes, dtm_sampler, cfg, counters) if dtm_sampler is not None else None
     merge_args = dict(gap_m=float(cfg.get("merge_gap_m", 2.0)), angle_deg=float(cfg.get("merge_angle_deg", 15.0)),
                       height_diff_m=float(cfg.get("merge_height_diff_m", 0.5)), gap_ok=gap_ok,
-                      max_gap_m=float(cfg.get("bridge_occluded_m", 0.0) or 0.0),
-                      short_m=float(cfg.get("short_fragment_m", 0.0) or 0.0), stats=counters)
+                      max_gap_m=max(float(cfg.get("bridge_occluded_m", 0.0) or 0.0), float(cfg.get("bridge_collinear_m", 0.0) or 0.0)),
+                      short_m=float(cfg.get("short_fragment_m", 0.0) or 0.0), stats=counters,
+                      ground=(lambda xy: _disc_median(dtm_sampler, xy, float(cfg.get("terrain_radius_m", 0.5)), float(cfg.get("terrain_quantile", 50.0)),
+                                                       float(cfg.get("terrain_step_m", 0.0)))) if dtm_sampler is not None else None)
     parts = _merge_fences(parts, **merge_args)
     duplicates = 0
     if float(cfg.get("duplicate_offset_m", 0.0) or 0.0) > 0:   # parallel traces of one fence: the longer one stays
@@ -593,6 +819,7 @@ def fence_features(ps: c.PointSet, dtm_sampler: DtmSampler | None, *, config: di
         output.append(FenceFeature(len(output), axis, height, c.Evidence(points=part.points, notes={"stations": part.stations}), status, reason, bottom))
     if report is not None:
         report.update(traced=traced, merged=len(parts), joined=counters["joined"], bridged=counters["bridged"], passages=counters["passages"], duplicates=duplicates,
+                      collinear_gaps_ok=counters["collinear"],
                       bottom_on_terrain_share=round(stations_ground / stations_total, 3) if stations_total else None,
                       height_unified_vertices=unified)
     return output
@@ -632,6 +859,19 @@ def _gap_rule(xyz: np.ndarray, classes: np.ndarray, sampler: DtmSampler, cfg: di
     paved = np.isin(classes[ground_like], np.asarray(cfg["passage_classes"], dtype=classes.dtype))
     merge_gap = float(cfg.get("merge_gap_m", 2.0))
     bridge = float(cfg.get("bridge_occluded_m", 0.0) or 0.0)
+    collinear = float(cfg.get("bridge_collinear_m", 0.0) or 0.0)
+    obstacles = xyz[np.isin(classes, np.asarray(cfg.get("obstacle_classes", ()), dtype=classes.dtype))]
+    obstacle_tree = cKDTree(obstacles[:, :2]) if len(obstacles) else None
+
+    def blocked(inner: np.ndarray) -> bool:
+        """A building / wall standing in the gap (points at least 0.5 m above the terrain within 0.3 m of the line)."""
+        if obstacle_tree is None:
+            return False
+        terrain = np.asarray(sampler(inner), float).reshape(-1)
+        for k, neighbours in enumerate(obstacle_tree.query_ball_point(inner, 0.3)):
+            if len(neighbours) >= 3 and int((obstacles[neighbours, 2] > (terrain[k] if np.isfinite(terrain[k]) else -np.inf) + 0.5).sum()) >= 3:
+                return True
+        return False
 
     def paved_share(points_xy: np.ndarray) -> float:
         if ground_tree is None or not len(points_xy):
@@ -650,28 +890,32 @@ def _gap_rule(xyz: np.ndarray, classes: np.ndarray, sampler: DtmSampler, cfg: di
 
     memo: dict = {}
 
-    def gap_ok(a: np.ndarray, b: np.ndarray, gap: float) -> bool:
-        key = tuple(sorted((tuple(np.round(np.asarray(a, float), 3)), tuple(np.round(np.asarray(b, float), 3)))))
+    def gap_ok(a: np.ndarray, b: np.ndarray, gap: float, aligned: bool = False) -> bool:
+        key = (tuple(sorted((tuple(np.round(np.asarray(a, float), 3)), tuple(np.round(np.asarray(b, float), 3))))), bool(aligned))
         if key not in memo:
-            memo[key] = decide(np.asarray(a, float), np.asarray(b, float), gap)
+            memo[key] = decide(np.asarray(a, float), np.asarray(b, float), gap, bool(aligned))
         return memo[key]
 
-    def decide(a: np.ndarray, b: np.ndarray, gap: float) -> bool:
+    def decide(a: np.ndarray, b: np.ndarray, gap: float, aligned: bool) -> bool:
         u = (b - a) / max(gap, 1e-9)
         inner = a + np.outer(np.linspace(0.15, 0.85, max(int(gap / 0.25), 3)), b - a)
         ends = np.vstack([a - u * s for s in (0.3, 0.6, 0.9)] + [b + u * s for s in (0.3, 0.6, 0.9)])
-        if paved_share(inner) >= float(cfg["passage_share"]) and paved_share(ends) < float(cfg["passage_share"]):
+        paved_gap = paved_share(inner) >= float(cfg["passage_share"])
+        if paved_gap and paved_share(ends) < float(cfg["passage_share"]):
             counters["passages"] = counters.get("passages", 0) + 1
             return False
         if gap < merge_gap:
             return True
-        if gap >= bridge or occ_tree is None:
-            return False
-        terrain = np.asarray(sampler(inner), float).reshape(-1)
-        radius = float(cfg.get("occluder_radius_m", 1.2))
-        covered = np.array([int((occluders[n, 2] > (t if np.isfinite(t) else -np.inf) + 0.5).sum()) >= 3 if n else False
-                            for n, t in zip(occ_tree.query_ball_point(inner, radius), terrain)])
-        if covered.mean() >= float(cfg["bridge_min_cover"]):
+        if gap < bridge and occ_tree is not None:
+            terrain = np.asarray(sampler(inner), float).reshape(-1)
+            radius = float(cfg.get("occluder_radius_m", 1.2))
+            covered = np.array([int((occluders[n, 2] > (t if np.isfinite(t) else -np.inf) + 0.5).sum()) >= 3 if n else False
+                                for n, t in zip(occ_tree.query_ball_point(inner, radius), terrain)])
+            if covered.mean() >= float(cfg["bridge_min_cover"]):
+                return True
+        # A paved gap (driveway, path, road) is never closed on alignment alone, even when the fence ends stand on pavement too.
+        if aligned and gap < collinear and not paved_gap and not blocked(inner):
+            counters["collinear"] = counters.get("collinear", 0) + 1
             return True
         return False
 
@@ -719,10 +963,14 @@ def build_site_elements(
             id=ident, tag=str(wall.wall_id), name="Mauer",
             params=SiteWallParams(axis=[tuple(map(float, p[:2])) for p in axis], footprint=[tuple(map(float, p)) for p in ring],
                                   thickness=wall.thickness, base_z=wall.base_z, top_z=wall.top_z, top_z_axis=top_axis, base_z_axis=base_axis),
-            param_origin={"axis": ParamOrigin.FITTED, "footprint": ParamOrigin.FITTED, "thickness": ParamOrigin.FITTED,
+            param_origin={"axis": ParamOrigin.FITTED, "footprint": ParamOrigin.FITTED,
+                          "thickness": ParamOrigin.FITTED if wall.thickness_source == "measured" else ParamOrigin.ASSUMED,
                           "base_z": ParamOrigin.MEASURED, "top_z": ParamOrigin.FITTED},
             evidence={"points": wall.evidence.points, "thickness_m": round(wall.thickness, 3), "vertices": int(len(axis)),
-                      "top_varies": top_axis is not None}, status=_state(wall.status)))
+                      "top_varies": top_axis is not None, "thickness_source": wall.thickness_source,
+                      "stations": (wall.evidence.notes or {}).get("stations"),
+                      **{k: v for k, v in (wall.evidence.notes or {}).items() if k in ("ground_left_z", "ground_right_z")}},
+            status=_state(wall.status)))
     for fence in fences:
         ident = f"fence-{fence.fence_id}"
         if fence.status not in ("ok", "warning"):

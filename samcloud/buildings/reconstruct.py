@@ -1499,6 +1499,7 @@ def _reconstruct_building(
             min_plane_area_m2=float(roof_cfg["min_plane_area_m2"]),
             inlier_tolerance_m=float(roof_cfg["inlier_tolerance_m"]),
             cell_area_m2=float(dsm_cell_area_m2),
+            max_planes=int(roof_cfg.get("max_planes", 40)),
             merge_normal_deg=float(roof_cfg.get("merge_normal_deg", 4.0)),
             merge_offset_m=float(roof_cfg.get("merge_offset_m", 0.15)),
         ) if len(raster_xyz) else []

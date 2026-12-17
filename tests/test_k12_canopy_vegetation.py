@@ -176,6 +176,28 @@ def test_convert_open_buildings_attaches_the_open_roof_to_its_host() -> None:
     assert canopies[0]["top_z"] == 3.0
 
 
+def test_free_standing_open_building_keeps_its_measured_roof_shape() -> None:
+    """Without a host the open building becomes a slab from its measured underside, but its roof keeps the modelled
+    shape (levels / slopes): only the walls end at the underside (it was a flat box at the mean roof height)."""
+    import trimesh
+
+    poly = Polygon([(0, 0), (10, 0), (10, 6), (0, 6)])
+    model = _model(poly, 3.0, 7)
+    roof_vertices = np.unique(model.faces[model.face_roles == 2])
+    model.vertices[roof_vertices, 2] += 0.05 * model.vertices[roof_vertices, 0]  # roof rising 3.0 -> 3.5 m
+    xyz, classes = _roof_and_ground(poly, 3.0, step=0.2)
+    faces_before = model.faces.copy()
+    kept, report = convert_open_buildings([model], SimpleNamespace(xyz=xyz, classes=classes), GROUND_SAMPLER,
+                                          {"buildings": {"canopies": {"enabled": True}}})
+    assert kept == [model] and len(report["slabs"]) == 1
+    underside = report["slabs"][0]["underside_z"]
+    roof_z = model.vertices[np.unique(model.faces[model.face_roles == 2])][:, 2]
+    assert abs(float(roof_z.max()) - 3.5) < 1e-6 and abs(float(roof_z.min()) - 3.0) < 1e-6
+    assert abs(float(model.vertices[:, 2].min()) - underside) < 1e-6 and underside > 2.0
+    assert np.array_equal(model.faces, faces_before)
+    assert trimesh.Trimesh(model.vertices, model.faces, process=False).is_watertight
+
+
 # ------------------------------------------------------------------------ C. shrub_body_fill / shrubs_beside_trees
 
 

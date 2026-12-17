@@ -48,7 +48,8 @@ ROOF_RIDGE_TEXT = "First {ridge}  Traufe {eave}"
 ROOF_FLAT_TEXT = "Dach {height}"
 HEIGHT_TEXT = "{name} h={height}"
 SHORT_HEIGHT_TEXT = "h={height}"  # Short pieces / crowded places (the layer names the kind)
-NAMES: dict[str, str] = {"site_wall": "Mauer", "fence": "Zaun", "curb": "Randstein"}
+NAMES: dict[str, str] = {"site_wall": "Mauer", "fence": "Zaun", "curb": "Randstein",
+                         "site_wall_view": "Mauer (Ansicht)"}  # one side seen: the thickness is not measured
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -347,6 +348,7 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
         try:
             if isinstance(el, SiteWallElement):
                 kind = "site_wall"
+                name = NAMES["site_wall_view" if (el.evidence or {}).get("thickness_source") == "view_face" else kind]
                 axis = np.asarray(el.params.axis, dtype=float) if el.params.axis else None
                 if axis is None or len(axis) < 2:
                     ring = np.asarray(el.params.footprint, dtype=float)
@@ -365,6 +367,7 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 min_len = float(cfg["min_line_length_m"])
             elif isinstance(el, FenceElement):
                 kind = "fence"
+                name = NAMES[kind]
                 axis = np.asarray(el.params.axis, dtype=float)
                 pset, _q = fence_props(el, offset)
                 value = pset.get("Hoehe_mittel_m")
@@ -374,6 +377,7 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 min_len = float(cfg["min_line_length_m"])
             elif isinstance(el, CurbElement):
                 kind = "curb"
+                name = NAMES[kind]
                 axis = np.asarray(el.params.axis, dtype=float)
                 origin = getattr(el.param_origin.get("foot_z"), "value", el.param_origin.get("foot_z"))
                 if el.params.foot_z is None or origin != "measured" or bool(el.evidence.get("flush", False)):
@@ -392,8 +396,8 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 count(kind, False)
                 continue
             xy = axis[:, :2]
-            text = HEIGHT_TEXT.format(name=NAMES[kind], height=_fmt(value)) if value is not None else NAMES[kind]
-            short = SHORT_HEIGHT_TEXT.format(height=_fmt(value)) if value is not None else NAMES[kind]
+            text = HEIGHT_TEXT.format(name=name, height=_fmt(value)) if value is not None else name
+            short = SHORT_HEIGHT_TEXT.format(height=_fmt(value)) if value is not None else name
             if reuse > 0.0 and kind != "curb":
                 axis_line = LineString(xy)
                 if any(t == text and axis_line.distance(p) <= reuse for t, p in placed_lines):

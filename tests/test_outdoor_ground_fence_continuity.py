@@ -180,10 +180,10 @@ def test_fence_on_a_wall_keeps_its_bottom():
 
 def test_long_gap_is_bridged_only_behind_an_occluder():
     parts = [_fence_points(0, 8), _fence_points(12, 20)]
-    elements, _ = _run(parts)
-    assert len(elements) == 2                               # 4 m without reason: stays open
+    elements, _ = _run(parts, bridge_collinear_m=0.0)
+    assert len(elements) == 2                               # 4 m without reason: stays open (collinear bridging off)
     van = np.column_stack([RNG.uniform(8.0, 12.0, 4000), RNG.uniform(5.6, 7.4, 4000), RNG.uniform(0.3, 2.0, 4000)])
-    elements, report = _run(parts, extra=(van,), extra_classes=(np.full(len(van), 91),))
+    elements, report = _run(parts, extra=(van,), extra_classes=(np.full(len(van), 91),), bridge_collinear_m=0.0)
     assert len(elements) == 1 and report["bridged"] == 1
 
 

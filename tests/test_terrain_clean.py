@@ -111,6 +111,43 @@ def test_protected_cells_and_large_hills_are_left_alone() -> None:
     assert float(np.abs(out2 - hill).max()) < 0.2 and float(out2.max()) > 0.8
 
 
+def test_raised_terrace_of_dense_flat_ground_points_stays_and_objects_do_not() -> None:
+    """A 1 m terrace (4 x 3 m) the bump clean-up smoothed away comes back from its ground points; a sparse pile, a
+    narrow wall crown and the terrace inside a building footprint stay out."""
+    from samcloud.terrain.clean import restore_raised_ground
+
+    rng = np.random.default_rng(5)
+    res = 0.25
+    bounds = (0.0, 0.0, 20.0, 20.0)
+    shape = (80, 80)
+    dtm = np.zeros(shape)  # the filtered DTM: flat at 0 everywhere
+    pts = []
+
+    def patch(x0, x1, y0, y1, z, per_m2=64):
+        n = int((x1 - x0) * (y1 - y0) * per_m2)
+        pts.append(np.column_stack([rng.uniform(x0, x1, n), rng.uniform(y0, y1, n), z + rng.normal(0, 0.01, n)]))
+
+    patch(0, 20, 0, 20, 0.0)                     # ground everywhere ...
+    pts[0] = pts[0][~((pts[0][:, 0] > 3) & (pts[0][:, 0] < 7) & (pts[0][:, 1] > 3) & (pts[0][:, 1] < 6))]
+    patch(3, 7, 3, 6, 1.0)                       # ... the terrace 1 m higher
+    patch(12, 14, 12, 14, 0.8, per_m2=4)         # sparse pile (few points)
+    patch(10, 18, 3, 3.3, 1.2)                   # 0.3 m wall crown
+    patch(14, 18, 15, 18, 1.0)                   # flat roof-like top inside a building footprint
+    ground = np.vstack(pts)
+    building = np.zeros(shape, dtype=bool)
+    building[8:20, 56:72] = True                 # rows from the north edge: y 15..18, x 14..18
+    out, changed, report = restore_raised_ground(dtm, bounds, res, ground, exclude=building, config=CFG)
+    rows, cols = np.mgrid[0:80, 0:80]
+    x, y = (cols + 0.5) * res, 20.0 - (rows + 0.5) * res
+    terrace = (x > 3.3) & (x < 6.7) & (y > 3.3) & (y < 5.7)
+    assert float(np.abs(out[terrace] - 1.0).max()) < 0.05, "the terrace keeps its measured height"
+    assert report["regions"] == 1 and 9.0 < report["area_m2"] <= 12.5 and abs(report["mean_raise_m"] - 1.0) < 0.05
+    assert not changed[building].any() and not changed[(x > 12) & (x < 14) & (y > 12) & (y < 14)].any()
+    assert not changed[(x > 10) & (x < 18) & (y > 2.9) & (y < 3.4)].any(), "a narrow wall crown is no terrace"
+    off, none, _ = restore_raised_ground(dtm, bounds, res, ground, exclude=building, config={"terrain": {"raised_ground": {"enabled": False}}})
+    assert not none.any() and np.allclose(off, dtm)
+
+
 # ---------------------------------------------------------------------------------- 3. smooth road
 
 

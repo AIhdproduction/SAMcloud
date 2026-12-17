@@ -182,8 +182,11 @@ def test_collinear_fragments_merge_but_real_openings_stay_gaps():
     assert len(merged) == 1 and report["traced"] == 2 and report["merged"] == 1
     assert merged[0].axis[:, 0].max() - merged[0].axis[:, 0].min() > 9.5
     report = {}
-    # a gap above site.fence.merge_gap_m (2.0 m) without anything hiding the fence is a real opening
-    gate = fence_features(_pointset([(_fence_with_gap(rng, 2.6), c.FENCE)]), _terrain, report=report)
+    # a gap above site.fence.merge_gap_m (2.0 m) without anything hiding the fence is a real opening when the
+    # collinear bridging (site.fence.bridge_collinear_m) is off; with it, see test_collinear_gap_is_bridged_on_the_terrain
+    no_collinear = c.load_drone_config()
+    no_collinear["site"]["fence"]["bridge_collinear_m"] = 0.0
+    gate = fence_features(_pointset([(_fence_with_gap(rng, 2.6), c.FENCE)]), _terrain, report=report, config=no_collinear)
     assert len(gate) == 2 and report["traced"] == 2 and report["merged"] == 2
     # different heights or directions are never merged
     low = _fence_points(rng, [(0, 0), (4, 0)], 1.2)
