@@ -48,6 +48,18 @@ click("rgb"); check(false);
     subprocess.run([node, "-"], input=script, text=True, check=True, timeout=15)
 
 
+def test_dense_navigation_uses_ifc_or_previous_pivot_when_cloud_is_hidden() -> None:
+    from samcloud.app import potree_viewer
+
+    config = potree_viewer._viewer_config("dense", "Dense", [], ifc_overlay={"opacity": 0.6})
+    script = potree_viewer._script(config)
+    assert "installHiddenCloudNavigation(viewer, THREE, () => cloudMode === null" in script
+    assert "getIfcGroup = () => ifcModel?.group" in script
+    assert "group.traverseVisible" in script and "raycaster.intersectObjects(meshes, false)" in script
+    assert "earth.pivot = pivot" in script and "if (!lastPivot)" in script
+    assert "earth.wheelDelta && cloudHidden()" in script
+
+
 def test_script_embeds_config_and_markers() -> None:
     from samcloud.app import potree_viewer
 

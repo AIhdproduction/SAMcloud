@@ -15,6 +15,9 @@ from nicegui import ui
 from samcloud.app.i18n import current_language, t, translate_or
 
 _LIB = "/assets-static/potree"
+_HIDDEN_CLOUD_NAVIGATION = (
+    Path(__file__).resolve().parents[1] / "share/viewer_template/js/hidden_cloud_navigation.js"
+).read_text(encoding="utf-8")
 LOGGER = logging.getLogger(__name__)
 
 _HEAD = f"""
@@ -761,6 +764,7 @@ def _script(config: dict) -> str:
 <script type="module">
 import * as THREE from "/assets-static/potree/libs/three.js/build/three.module.js";
 const config = __CONFIG__;
+__HIDDEN_CLOUD_NAVIGATION__
 const viewerText = __STRINGS__;
 const tr = (key, params) => String(viewerText[key] ?? key).replace(/\\{(\\w+)\\}/g, (match, name) => (params && params[name] !== undefined && params[name] !== null ? String(params[name]) : match));
 const numberLocale = viewerText.number_locale || "en-US";
@@ -799,6 +803,7 @@ const start = () => {
     earth._listeners[type] = (earth._listeners[type] || []).map(swapButtons);
   }
   viewer.setControls(earth);
+  let getIfcGroup = () => null;
   const scheme = {};
   config.class_colors.forEach((colour, index) => {
     scheme[index] = { visible: true, name: (config.class_display_labels || [])[index] || config.class_labels[index] || tr("class_fallback", { index }), color: [colour[0] / 255, colour[1] / 255, colour[2] / 255, 1.0] };
@@ -1448,7 +1453,10 @@ const start = () => {
     } catch (error) { console.warn("Kamerapositionen konnten nicht geladen werden", error); }
   };
 __IFC_OVERLAY__
+  if (config.kind === "dense") {
+    installHiddenCloudNavigation(viewer, THREE, () => cloudMode === null, getIfcGroup);
+  }
 };
 start();
 </script>
-""".replace("__IFC_OVERLAY__", _ifc_overlay_js(config)).replace("__STRINGS__", json.dumps(_viewer_strings()).replace("</", "<\\/")).replace("__CONFIG__", json.dumps(config))
+""".replace("__HIDDEN_CLOUD_NAVIGATION__", _HIDDEN_CLOUD_NAVIGATION).replace("__IFC_OVERLAY__", _ifc_overlay_js(config)).replace("__STRINGS__", json.dumps(_viewer_strings()).replace("</", "<\\/")).replace("__CONFIG__", json.dumps(config))

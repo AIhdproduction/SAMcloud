@@ -438,6 +438,9 @@
     const ifcButton = byId("ifc-button");
     const ifcPanel = byId("ifc-panel");
     let toggleIfcOverlay = null;
+    let getIfcGroup = () => null;
+    const allClassesHidden = () => legendBox.querySelector("input[data-code]")
+      && !legendBox.querySelector("input[data-code]:checked");
 
     function installIfcOverlay() {
       if (!ifcButton || !ifcPanel) return;
@@ -447,6 +450,7 @@
       sunlight.position.set(0.45, -0.7, 1.0);
       ifcScene.add(sunlight);
       const state = { config: null, model: null, visible: false, loading: false, opacity: 0.6, hidden: new Set(), loader: null };
+      getIfcGroup = () => state.model?.group;
       const text = key => String((state.config && state.config.texts && state.config.texts[key]) || key);
       const setStatus = value => { statusBox.textContent = value; };
       const applyVisibility = () => {
@@ -649,6 +653,7 @@
       });
     }
     installIfcOverlay();
+    installHiddenCloudNavigation(viewer, THREE, allClassesHidden, getIfcGroup);
 
     let touched = false;  // after the first user touch no automatic fit may overwrite the view
     /* The camera must start ABOVE the data looking down at 45 degrees: set that orientation, then fit. The first
