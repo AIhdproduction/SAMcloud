@@ -1670,6 +1670,9 @@ def _settings_for_review(settings: Any, model: str, photos: bool) -> Any:
 
 def _storey_facts(domain: Any, base: Any, kind: str) -> dict[str, Any]:
     if kind != "indoor":
+        crs = getattr(getattr(base, "settings", None), "crs", None)
+        if crs is not None and crs.name == "LOCAL":
+            return {"coordinates": "LOCAL", "scale": base.derived["samcloud_frame"]["ScaleSource"]}
         return {}
     try:
         upm = float(base.units_per_metre or 1.0)

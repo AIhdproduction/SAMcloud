@@ -229,6 +229,9 @@ def export_attribute_coverage(scene: Any, ifc_path: Any, dxf_path: Any) -> dict[
     from samcloud.outdoor_model.attributes import GEOM, LABEL, SPEC, ifc_names, model_attributes
     from samcloud.outdoor_model.element_ids import ifc_guid
 
+    from samcloud.bim.core.ifc.outdoor_props import local_property_name
+
+    local = getattr(scene.settings.crs, "name", None) == "LOCAL"
     ifc = ifcopenshell.open(str(ifc_path))
     by_guid, by_tag = _ifc_products(ifc)
     dxf = _dxf_index(Path(dxf_path))
@@ -271,6 +274,8 @@ def export_attribute_coverage(scene: Any, ifc_path: Any, dxf_path: Any) -> dict[
             if attribute in internal:
                 continue
             wanted = ifc_names(type_name, attribute)
+            if wanted and local:
+                wanted = tuple(local_property_name(name) for name in wanted)
             row["ifc_total"] += 1
             if wanted is None:
                 row["unmapped"][attribute] += 1

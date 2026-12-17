@@ -397,6 +397,9 @@ class FacadePhotoDetector:
             if not self._views:
                 self.report["reason"] = "no registered photos"
                 return False
+            if self._transform is None and getattr(self.frame, "epsg", 2056) is None:
+                self._transform = lambda p: np.asarray(p, dtype=float) * self.frame.units_per_metre
+                self.report["camera_frame"] = "local reconstruction"
             if self._transform is None:
                 from samcloud.tools.class_audit.cameras import frame_transform
 

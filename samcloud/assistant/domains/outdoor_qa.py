@@ -39,6 +39,10 @@ def frame_of(scene: Any) -> Any:
     from samcloud.drone.contracts import LocalFrame
 
     crs = scene.settings.crs
+    if crs is not None and crs.name == "LOCAL":
+        source = scene.derived["samcloud_frame"]
+        return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL",
+                          units_per_metre=source["UnitsPerMetre"], scale_source=source["ScaleSource"])
     epsg = int(crs.epsg) if crs is not None and crs.epsg else 2056
     datum = (crs.vertical_datum if crs is not None and crs.vertical_datum else "LN02")
     return LocalFrame(tuple(float(v) for v in scene.settings.origin_offset), epsg, datum)
@@ -142,7 +146,8 @@ def cad_qa(project: Path | str, scene: Any, out_dir: Path, *, config: dict[str, 
                     return cached, ifc_path, dxf_path
         except (OSError, ValueError) as error:
             LOGGER.info("assistant: QA content cache not read (%s)", type(error).__name__)
-    results = check_dxf(dxf_path, cfg) + check_ifc(ifc_path, cfg) + count_consistency(counts, dxf_path, ifc_path)
+    local_options = {"local": True} if frame.epsg is None else {}
+    results = check_dxf(dxf_path, cfg, **local_options) + check_ifc(ifc_path, cfg, **local_options) + count_consistency(counts, dxf_path, ifc_path)
     results = adjust_manual_qa(results, dxf_path, ifc_path)
     if stored is not None:
         try:

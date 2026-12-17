@@ -64,7 +64,7 @@ PRINCIPLES = {
 REFERENCE = """Objects of the site (id or short label): buildings G# (envelope mesh: facades + roof; ground, eave and ridge
 height) with their facade walls, fences Z# (axis, height above the terrain, thickness), garden / site walls M#, curbs R#
 (axis, reveal, width, gutter), trees B# (trunk, crown, height), manholes S#, pavements P# (road / sidewalk / path),
-shrubs, terrain. Coordinates: LV95 e / n in metres, heights LN02 in metres; heights of trees, fences and walls are
+shrubs, terrain. Use the coordinate frame specified for this project. Heights of trees, fences and walls are
 metres above the terrain. Tools accept the id or the label as target / element_id.
 
 Measure and look (read tools):
@@ -126,7 +126,8 @@ def context(language: str) -> str:
 
 
 def frame_facts(storey: dict[str, Any] | None) -> str:
-    del storey
+    if storey and storey.get("coordinates") == "LOCAL":
+        return f"Frame: local metres, e = X, n = Y, Z up, no georeference. {storey.get('scale', '')}".strip()
     return "Frame: LV95 e / n metres, heights LN02 metres."
 
 

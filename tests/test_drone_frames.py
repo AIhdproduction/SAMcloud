@@ -83,6 +83,9 @@ def test_enu_east_is_rotated_in_lv95_and_loader_matches_pyproj(tmp_path):
     enu = dio.load_classified_pointset(products, classes_json=cj).xyz
     assert np.abs(frame.to_lv95(ps.xyz) - _reference(enu)).max() < 1e-3
     assert abs(np.abs(ps.xyz[:, :2]).max()) < 500 and frame.origin_lv95[0] % 100 == 0
+    auto_points, auto_frame = dio.load_environment_pointset(products, classes_json=cj)
+    assert auto_frame == frame and auto_frame.epsg == 2056
+    np.testing.assert_array_equal(auto_points.xyz, ps.xyz)
     single = dio.load_classified_pointset(products, classes_json=cj, frame="lv95_local")
     assert np.allclose(single.xyz, ps.xyz)
 
@@ -120,6 +123,15 @@ def test_old_loader_unchanged(tmp_path):
     assert np.allclose(ps.normals, [0.0, 0.0, 1.0])
     with pytest.raises(ValueError):
         dio.load_classified_pointset(products, classes_json=cj, frame="bogus")
+
+
+def test_environment_gps_reference_without_model_is_an_error(tmp_path):
+    products = tmp_path / "products"
+    (products / "classified").mkdir(parents=True)
+    _write_ply(products / "classified" / "classified.ply", np.zeros((2, 3)), [1, 1])
+    (products / "gps_ref.txt").write_text("image.jpg 47 8 450", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="GPS reference present"):
+        dio.load_environment_pointset(products, classes_json=_classes_json(tmp_path / "classes.json"))
 
 
 def test_chunking_identical():

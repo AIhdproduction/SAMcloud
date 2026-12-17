@@ -240,6 +240,8 @@ def choose_resolution(xyz: np.ndarray, target_dsm: float = 0.10, target_dtm: flo
 def _crs_for(frame: LocalFrame):
     from rasterio.crs import CRS
 
+    if frame.epsg is None:
+        return None, "local"
     if frame.epsg == 2056 and frame.vertical_datum.upper() == "LN02":
         try:
             from pyproj import CRS as ProjCRS
@@ -291,7 +293,9 @@ def write_geotiff(
         profile.update(tiled=True, blockxsize=16, blockysize=16)
     with rasterio.open(out, "w", **profile) as dst:
         dst.write(data, 1)
-        dst.update_tags(VERTICAL_DATUM=frame.vertical_datum, HORIZONTAL_EPSG=str(frame.epsg), CRS_KIND=crs_kind)
+        if frame.epsg is not None:
+            dst.update_tags(VERTICAL_DATUM=frame.vertical_datum, HORIZONTAL_EPSG=str(frame.epsg))
+        dst.update_tags(CRS_KIND=crs_kind)
     return out
 
 

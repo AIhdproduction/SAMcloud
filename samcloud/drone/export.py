@@ -13,7 +13,7 @@ import laspy
 import numpy as np
 from pyproj import CRS
 
-from samcloud.drone.contracts import LocalFrame, PointSet
+from samcloud.drone.contracts import LocalFrame, PointSet, frame_metadata
 from samcloud.pointcloud.georeference import enu_to_target, load_georeference
 
 logger = logging.getLogger(__name__)
@@ -62,7 +62,8 @@ def export_point_cloud(ps: PointSet, path: Path | str, frame_or_georef: Any, *,
     header.scales = np.array([LAS_SCALE] * 3)
     header.offsets = np.floor(lv95.min(axis=0))
     try:
-        header.add_crs(CRS.from_user_input(LV95_CRS))
+        if not isinstance(frame_or_georef, LocalFrame) or frame_or_georef.epsg is not None:
+            header.add_crs(CRS.from_user_input(LV95_CRS))
     except Exception as error:  # pragma: no cover - depends on pyproj/laspy versions
         logger.warning("could not write CRS VLR: %s", error)
 
@@ -137,8 +138,8 @@ def export_mesh(vertices: np.ndarray, faces: np.ndarray, path: Path | str, frame
     name = node_name or path.stem
     if fmt == "obj":
         lv = frame.to_lv95(v)
-        lines = [f"# CRS: EPSG:{frame.epsg} + {frame.vertical_datum} (E N H, metres)",
-                 f"o {name}"]
+        crs = "LOCAL (X Y Z, metres)" if frame.epsg is None else f"EPSG:{frame.epsg} + {frame.vertical_datum} (E N H, metres)"
+        lines = [f"# CRS: {crs}", f"o {name}"]
         lines += [f"v {x:.3f} {y:.3f} {z:.3f}" for x, y, z in lv]
         lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in f]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -168,9 +169,7 @@ def _write_glb(nodes: dict[str, tuple[np.ndarray, np.ndarray]], path: Path, fram
     for name, (v, f) in nodes.items():
         scene.add_geometry(trimesh.Trimesh(vertices=v, faces=f, process=False),
                            node_name=name, geom_name=name)
-    scene.metadata["origin_lv95"] = [float(c) for c in frame.origin_lv95]
-    scene.metadata["epsg"] = int(frame.epsg)
-    scene.metadata["vertical_datum"] = frame.vertical_datum
+    scene.metadata.update(frame_metadata(frame))
     path.write_bytes(scene.export(file_type="glb"))
 
 
@@ -178,7 +177,7 @@ def _write_glb(nodes: dict[str, tuple[np.ndarray, np.ndarray]], path: Path, fram
 # validation
 # ----------------------------------------------------------------------------------------
 
-def validate_exports(paths: dict[str, Path | str]) -> dict[str, dict]:
+def validate_exports(paths: dict[str, Path | str], *, local: bool = False) -> dict[str, dict]:
     """Re-read every file and report ``{"ok": bool, "reason": str, ...details}`` per key."""
     handlers = {".las": _check_las, ".laz": _check_las, ".tif": _check_tif, ".tiff": _check_tif,
                 ".obj": _check_mesh_file, ".glb": _check_mesh_file, ".ifc": _check_ifc,
@@ -197,13 +196,13 @@ def validate_exports(paths: dict[str, Path | str]) -> dict[str, dict]:
             report[key] = {"ok": False, "reason": f"unsupported extension {path.suffix}"}
             continue
         try:
-            report[key] = handler(path)
+            report[key] = handler(path, local=local) if handler in (_check_las, _check_tif, _check_ifc) else handler(path)
         except Exception as error:  # a broken file must be reported, not raised
             report[key] = {"ok": False, "reason": f"unreadable: {type(error).__name__}: {error}"}
     return report
 
 
-def _check_las(path: Path) -> dict:
+def _check_las(path: Path, *, local: bool = False) -> dict:
     las = laspy.read(str(path))
     count = int(len(las.points))
     dims = list(las.point_format.extra_dimension_names)
@@ -211,13 +210,17 @@ def _check_las(path: Path) -> dict:
         return {"ok": False, "reason": "no points", "points": 0, "extra_dims": dims}
     x, y = np.asarray(las.x), np.asarray(las.y)
     bbox = [float(x.min()), float(y.min()), float(x.max()), float(y.max())]
+    if local:
+        referenced = las.header.parse_crs() is not None
+        return {"ok": not referenced, "reason": "unexpected CRS" if referenced else "LV95 bounds skipped in LOCAL mode",
+                "points": count, "extra_dims": dims, "bbox": bbox}
     inside = (LV95_E_RANGE[0] <= bbox[0] and bbox[2] <= LV95_E_RANGE[1]
               and LV95_N_RANGE[0] <= bbox[1] and bbox[3] <= LV95_N_RANGE[1])
     return {"ok": bool(inside), "reason": "ok" if inside else "bbox outside LV95 range",
             "points": count, "extra_dims": dims, "bbox": bbox}
 
 
-def _check_tif(path: Path) -> dict:
+def _check_tif(path: Path, *, local: bool = False) -> dict:
     import rasterio
 
     with rasterio.open(path) as src:
@@ -225,7 +228,9 @@ def _check_tif(path: Path) -> dict:
         data = src.read(masked=True)
         finite = bool(data.count() > 0 and np.all(np.isfinite(data.compressed())))
         info = {"epsg": epsg, "shape": list(data.shape), "valid_pixels": int(data.count())}
-        if epsg != 2056:
+        if local and src.crs is not None:
+            return {"ok": False, "reason": "unexpected CRS on local raster", **info}
+        if not local and epsg != 2056:
             return {"ok": False, "reason": f"CRS is {epsg}, expected 2056", **info}
         if not finite:
             return {"ok": False, "reason": "no finite pixel values", **info}
@@ -249,7 +254,7 @@ def _check_mesh_file(path: Path) -> dict:
     return {"ok": True, "reason": "ok", **info}
 
 
-def _check_ifc(path: Path) -> dict:
+def _check_ifc(path: Path, *, local: bool = False) -> dict:
     import ifcopenshell
 
     model = ifcopenshell.open(str(path))
@@ -258,6 +263,9 @@ def _check_ifc(path: Path) -> dict:
     info = {"schema": schema, "map_conversions": len(conversions)}
     if schema != "IFC4":
         return {"ok": False, "reason": f"schema is {schema}, expected IFC4", **info}
+    if local:
+        referenced = bool(conversions or model.by_type("IfcProjectedCRS"))
+        return {"ok": not referenced, "reason": "unexpected map reference" if referenced else "local IFC", **info}
     if not conversions:
         return {"ok": False, "reason": "IfcMapConversion missing", **info}
     return {"ok": True, "reason": "ok", **info}

@@ -385,7 +385,11 @@ def lines_to_local(lines: Lines3D, frame: Any) -> tuple[Lines3D | None, str]:
     """Lines in the scene's local metres, decided ONLY by ``frame_kind`` of ``lines3d.json``: "lv95" or the scene's CRS key
     (``EPSG:<epsg>``) -> ``frame.from_lv95``.  Anything else (missing, "cloud_file", other CRS) -> (None, reason): no guessing."""
     kind = (lines.frame_kind or "").strip()
-    epsg = int(getattr(frame, "epsg", 2056) or 2056)
+    if getattr(frame, "epsg", 2056) is None:
+        if kind.lower() in {"local", "cloud_file"}:
+            return lines.transformed(lambda xyz: xyz / frame.units_per_metre), f"{kind} -> local metres"
+        return None, f"Local scenes need lines in the cloud frame, got {kind!r}"
+    epsg = int(getattr(frame, "epsg", 2056))
     accepted = {"lv95", f"epsg:{epsg}", str(epsg)} if epsg == 2056 else {f"epsg:{epsg}", str(epsg)}
     if not kind:
         return None, "frame_kind missing in lines3d.json"

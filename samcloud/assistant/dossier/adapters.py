@@ -987,14 +987,15 @@ class OutdoorAdapter(Adapter):
         raw = load_lines3d(self.project / "lines3d" / "lines3d.npz")
         if raw is None or not len(raw):
             return None
-        if (raw.frame_kind or "").strip().lower() not in ("lv95", "epsg:2056"):
-            LOGGER.info(
-                "dossier: outdoor 3D lines in frame %r not used", raw.frame_kind
-            )
-            return None
+        from samcloud.assistant.domains.outdoor_qa import frame_of
+        from samcloud.cad_snap.outdoor import lines_to_local
+
         coded, _reason = with_class_codes(raw, self.project)
-        source = coded if coded is not None else raw
-        local = source.endpoints - self.offset[None, None, :]
+        source, reason = lines_to_local(coded if coded is not None else raw, frame_of(self.model))
+        if source is None:
+            LOGGER.info("dossier: %s", reason)
+            return None
+        local = source.endpoints
         return {
             "endpoints": local,
             "n_views": np.asarray(source.n_views),

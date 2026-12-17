@@ -55,11 +55,13 @@ Status = Literal["ok", "warning", "failed", "rejected"]
 
 @dataclass(frozen=True)
 class LocalFrame:
-    """Local metric frame -> LV95 (translation only)."""
+    """Local model in metres, with a translation to LV95 when referenced."""
 
     origin_lv95: tuple[float, float, float]  # E, N, H(LN02) of local (0,0,0)
-    epsg: int = 2056
+    epsg: int | None = 2056
     vertical_datum: str = "LN02"
+    units_per_metre: float = 1.0
+    scale_source: str = ""
 
     def to_lv95(self, xyz: np.ndarray) -> np.ndarray:
         """Local (...,3) -> LV95 E, N, H."""
@@ -72,6 +74,13 @@ class LocalFrame:
         return np.asarray(enh, dtype=np.float64) - np.asarray(
             self.origin_lv95, dtype=np.float64
         )
+
+
+def frame_metadata(frame: LocalFrame) -> dict:
+    """Coordinate metadata for exports and the environment report."""
+    if frame.epsg is None:
+        return {"coordinates": "LOCAL", "units_per_metre": frame.units_per_metre, "scale_source": frame.scale_source}
+    return {"origin_lv95": list(frame.origin_lv95), "epsg": int(frame.epsg), "vertical_datum": frame.vertical_datum}
 
 
 @dataclass

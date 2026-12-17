@@ -142,6 +142,8 @@ def processing_boundary(project_dir, frame: LocalFrame, config: dict) -> tuple[P
         raise ValueError(f"unknown boundary mode {mode!r}")
     if mode == "none":
         return None, info
+    if frame.epsg is None:
+        return None, {**info, "status": "skipped", "reason": "The GPS hull and map perimeter require a georeference."}
     hull = per = None
     if mode in ("camera_hull", "intersection"):
         hull = camera_hull_boundary(project_dir, frame, float(bcfg.get("buffer_m", 10.0)))
