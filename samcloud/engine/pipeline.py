@@ -46,7 +46,7 @@ from samcloud.core.storage import compact_project, ensure_available, ensure_text
 from samcloud.engine.run_summary import RunSummary
 from samcloud.engine.fine_terms import LABELS_NAME, SOURCE_NAME, attach_fine_terms, snapshot_fine_terms
 from samcloud.engine.instances import SOURCE_NAME as INSTANCES_SOURCE_NAME, attach_instances, snapshot_instances
-from samcloud.engine.extract_gps import is_dji_rtk_project
+from samcloud.engine.extract_gps import dji_rtk_fix_counts, rtk_request_check
 from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotation_at_ecef, gcp_georeference_from_ecef, georeference_from_control_points, save_control_point_report
 from samcloud.control_points.model_transform import transform_text_model
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, load_detections, load_observations, read_apriltag_coordinates, read_control_points, save_detections, save_observations
@@ -55,7 +55,7 @@ from samcloud.control_points.apriltags import (
     load_tag_detections, save_tag_detections, save_tag_report, tag_detection_entries, tag_edge_lengths, tag_scale,
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
 )
-from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, triangulate_observations
+from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, survey_datum_offset, triangulate_observations
 from samcloud.control_points.adjustment import build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
 from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
@@ -1578,6 +1578,10 @@ def _apply_quick_height_correction(project_dir: Path, correction: dict | None) -
         return False
 
 
+# Mean GPS camera residual above which an RTK request is treated as standard GPS (RTK fits stay in centimetres).
+RTK_MAX_CAMERA_RESIDUAL_M = 0.5
+
+
 def _automatic_control_points(
     model_path: Path, model_txt: Path, images_dir: Path, control_points_dir: Path, control_points_crs: str,
     gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None,
@@ -1609,15 +1613,25 @@ def _automatic_control_points(
         for index, (_, row) in enumerate(points.set_index("name").iterrows())
     }
     roles = dict(zip(points["name"].astype(str), points["role"].astype(str), strict=True))
+    camera_residual_m = float((georef.get("residual_m") or {}).get("mean", 0.0))
+    # A NaN residual means the GPS camera fit is unusable, which is no evidence of RTK accuracy either.
+    rtk_ignored = rtk and not camera_residual_m <= RTK_MAX_CAMERA_RESIDUAL_M
+    if rtk_ignored:
+        reason = (
+            "the GPS camera fit is unusable" if not np.isfinite(camera_residual_m)
+            else f"the GPS camera positions deviate {camera_residual_m:.2f} m on average from the model"
+        )
+        print(f"WARNING: RTK was requested, but {reason}; control points use standard-GPS accuracy.")
+        rtk = False
     reconstruction = pycolmap.Reconstruction(model_path)
     prediction_references = references
     gps_height_offset_m = prediction_shift = None
-    if not rtk:
-        model_to_enu = scale * enu_rotation_at_ecef(ecef.mean(axis=0)) @ rotation
-        gps_height_offset_m = estimate_gps_height_offset(reconstruction, references, model_to_enu)
-        if gps_height_offset_m is not None:
-            prediction_shift = np.linalg.solve(model_to_enu, [0.0, 0.0, gps_height_offset_m])
-            prediction_references = {name: xyz + prediction_shift for name, xyz in references.items()}
+    model_to_enu = scale * enu_rotation_at_ecef(ecef.mean(axis=0)) @ rotation
+    # RTK search windows are a few decimetres, so smaller constant offsets must move the predictions too.
+    gps_height_offset_m = estimate_gps_height_offset(reconstruction, references, model_to_enu, min_offset_m=0.5 if rtk else 5.0)
+    if gps_height_offset_m is not None:
+        prediction_shift = np.linalg.solve(model_to_enu, [0.0, 0.0, gps_height_offset_m])
+        prediction_references = {name: xyz + prediction_shift for name, xyz in references.items()}
     checkpoint_result = _evaluate_pre_gcp_checkpoints(
         reconstruction, images_dir, points, control_points_crs, georef, settings, report_path.parent,
         prediction_shift=prediction_shift, gps_height_offset_m=gps_height_offset_m,
@@ -1634,15 +1648,84 @@ def _automatic_control_points(
     del reconstruction
     if gps_height_offset_m is not None:
         detection_statistics["gps_height_offset_m"] = gps_height_offset_m
+    initial_translation = None if prediction_shift is None else -prediction_shift
+    height_datum = _height_datum(detections, references, model_to_enu, rtk=rtk)
+    height_datum.update(
+        rtk_requested=rtk or rtk_ignored, rtk_ignored=rtk_ignored,
+        camera_residual_m=camera_residual_m if np.isfinite(camera_residual_m) else None,
+    )
+    start_enu = height_datum.get("start_enu_m")
+    # Start the adjustment at a confirmed datum offset unless it is within RTK accuracy (RTK quick corrections
+    # from checkpoints still take precedence in the shared adjustment).
+    if start_enu is not None and np.linalg.norm(start_enu) > 0.05:
+        initial_translation = -np.linalg.solve(model_to_enu, start_enu)
+    if summary is not None:
+        summary.settings["height_datum"] = height_datum
     return _finish_control_point_adjustment(
         model_path, control_points_dir, control_points_crs, settings, report_path,
         detections, detection_statistics, references,
         {str(name): ecef[index] for index, name in enumerate(points["name"].astype(str))},
         [str(name) for name in points.loc[points["role"] == "pass", "name"]],
         rtk=rtk, use_pose_priors=True, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
-        initial_translation=None if prediction_shift is None else -prediction_shift,
+        initial_translation=initial_translation, height_datum=height_datum,
         summary=summary,
     )
+
+
+def _height_datum(
+    detections: dict[str, dict], references: dict[str, np.ndarray], model_to_enu: np.ndarray, *, rtk: bool,
+) -> dict:
+    """Constant survey/GPS offset of the first detections; single deviating pass points become outliers.
+
+    The offset becomes the adjustment start value only when at least four targets agree and it clearly exceeds
+    their spread; the horizontal part only when the targets also agree horizontally.
+    """
+    floor = 0.3 if rtk else 2.0
+    threshold_text = f"Ausreisser-Schwelle {floor:.1f} m ({'RTK' if rtk else 'Standard-GPS'})"
+    datum = survey_datum_offset(detections, references, model_to_enu, min_outlier_m=floor)
+    if datum is None:
+        return {
+            "outlier_floor_m": floor,
+            "message": "Kein gemeinsamer Versatz zwischen Passpunkten und GPS bestimmbar (zu wenige Detektionen).",
+        }
+    datum["outlier_floor_m"] = floor
+    for name, deviation in list(datum["outliers"].items()):
+        entry = detections[name]
+        if any(item.get("source") == "manual" for item in entry.get("observations", [])):
+            # Reviewer override: a point the reviewer marked by hand is never dropped automatically.
+            datum["outliers"].pop(name)
+            continue
+        entry["outlier_reason"] = (
+            f"Ausreisser: weicht {deviation:.2f} m vom gemeinsamen Versatz der übrigen Passpunkte ab "
+            "– Koordinate oder Erkennung prüfen"
+        )
+        entry["enabled"], entry["status"], entry["reason"] = False, "needs_review", entry["outlier_reason"]
+    offset = datum["height_offset_m"]
+    vertical = abs(offset) > max(0.05, 3.0 * datum["height_spread_m"])
+    horizontal = float(np.hypot(*datum["offset_enu_m"][:2]))
+    if datum["inlier_count"] < 4 or not vertical:
+        datum["start_enu_m"] = None
+        datum["start_reason"] = (
+            f"nur {datum['inlier_count']} übereinstimmende Passpunkte (mind. 4)" if datum["inlier_count"] < 4
+            else "Versatz nicht deutlich grösser als die Streuung"
+        ) + " – nur im Bericht, nicht als Startwert verwendet"
+    else:
+        horizontal_ok = horizontal > max(0.05, 3.0 * datum["horizontal_spread_m"])
+        datum["start_enu_m"] = [*(datum["offset_enu_m"][:2] if horizontal_ok else [0.0, 0.0]), offset]
+        datum["start_reason"] = "Höhe und Lage als Startwert" if horizontal_ok else "nur die Höhe als Startwert (Lage uneinheitlich)"
+    if vertical:
+        datum["message"] = (
+            f"Eingegebene Passpunkt-Höhen und GPS-Höhen der Bilder weichen konstant um {-offset:+.2f} m ab "
+            "(Passpunkte minus GPS; z. B. anderes Höhensystem oder Drohne ohne RTK) – korrigiert, "
+            "Modell auf die Passpunkte eingepasst."
+        )
+    else:
+        datum["message"] = f"Kein konstanter Höhenversatz erkannt ({offset:+.2f} m)."
+    if datum["outliers"]:
+        datum["message"] += " Ausreisser: " + ", ".join(sorted(datum["outliers"])) + "."
+    datum["message"] += f" {threshold_text}; {datum['start_reason']}."
+    print(f"Height datum: {datum['message']}")
+    return datum
 
 
 def _finish_control_point_adjustment(
@@ -1650,7 +1733,7 @@ def _finish_control_point_adjustment(
     detections: dict[str, dict], detection_statistics: dict, references: dict[str, np.ndarray],
     ecef_by_name: dict[str, np.ndarray], pass_names: list[str], *, rtk: bool, use_pose_priors: bool,
     local_frame: bool = False, quick_correction: dict | None = None, ecef_to_model_linear: np.ndarray | None = None,
-    initial_translation: np.ndarray | None = None,
+    initial_translation: np.ndarray | None = None, height_datum: dict | None = None,
     summary: RunSummary | None = None,
 ) -> Path | None:
     """Shared GCP adjustment: BA loop, gate, GCP-local ENU transform, leave-one-out, reports, georeference."""
@@ -1669,7 +1752,7 @@ def _finish_control_point_adjustment(
             with pycolmap.Database.open(database_path) as database:
                 pose_priors = database.read_all_pose_priors()
     frame_options = {}
-    prior_report = {}
+    prior_report = {} if height_datum is None else {"height_datum": height_datum}
     offset_m = quick_correction["height_offset_m"] if quick_correction else 0.0
     if rtk and pose_priors and offset_m and ecef_to_model_linear is not None:
         up_ecef = enu_rotation_at_ecef(np.mean(list(ecef_by_name.values()), axis=0))[2]
@@ -1706,6 +1789,13 @@ def _finish_control_point_adjustment(
     adjusted = pycolmap.Reconstruction(raw_adjusted)
     populate_review_projections(adjusted, detections, references)
     save_detections(control_points_dir / "detections.json", detections)
+    missing = sorted(name for name, entry in detections.items() if entry.get("status") == "not_found")
+    prior_report["not_found"] = {
+        "count": len(missing), "total": len(detections), "names": missing,
+        "message": f"{len(missing)} von {len(detections)} Passpunkten nicht gefunden" + (f": {', '.join(missing)}" if missing else ""),
+    }
+    if summary is not None:
+        summary.settings["control_points_not_found"] = prior_report["not_found"]["message"]
     if not gate[0]:
         report = build_control_point_report(detections, gate, before, adjustment["intrinsics"])
         report.update(prior_report)
@@ -3469,10 +3559,12 @@ def main():
         global _ACTIVE_PROGRESS
         _ACTIVE_PROGRESS = progress
     image_paths = [images_dir / name for name in image_list_path.read_text(encoding="utf-8").splitlines()]
-    auto_rtk = args.capture_type == "drone_gps" and is_dji_rtk_project(image_paths)
-    effective_rtk = args.rtk or auto_rtk
-    if auto_rtk and not args.rtk:
-        print("Detected DJI RTK fixed metadata in at least 90 percent of images; using RTK settings.")
+    dji_count, fixed_count = dji_rtk_fix_counts(image_paths) if args.capture_type == "drone_gps" else (0, 0)
+    effective_rtk, rtk_message = rtk_request_check(bool(args.rtk), len(image_paths), dji_count, fixed_count)
+    auto_rtk = effective_rtk and not args.rtk
+    if rtk_message:
+        print(rtk_message)
+        summary.settings["rtk_check"] = rtk_message
     if args.gps_max_error is None:
         gps_alignment_max_error = 0.1 if effective_rtk else 3.0
     summary.settings["gps_mode"] = "RTK" if effective_rtk else "Standard GPS" if args.capture_type == "drone_gps" else "Not used"

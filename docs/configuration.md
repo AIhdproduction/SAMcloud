@@ -56,7 +56,7 @@ dialog change values afterwards.
 | `control_points.max_reprojection_px` | Maximum RMS reprojection error accepted while triangulating a marked GCP. |
 | `control_points.min_triangulation_angle_deg` | Minimum view angle accepted for a triangulated GCP. |
 | `control_points.max_residual_warning_m` | Residual threshold shown as a warning in the GCP report. |
-| `control_points.detection.*` | Automatic target detection (`samcloud/control_points/targets.py`): `target_type` (`cross` or `circle`), `polarity` (`bright`, `dark`, or `auto` for both), `min_contrast`, `min_score`, `max_saturation` (HSV limit for white targets), `ambiguity_ratio` (runner-up must score below this share of the best). |
+| `control_points.detection.*` | Automatic target detection (`samcloud/control_points/targets.py`): `target_type` (`cross` or `circle`), `secondary_target_type` (`none`, `cross` or `circle`: searched only in the small second-pass windows of points the primary type did not find), `polarity` (`bright`, `dark`, or `auto` for both), `min_contrast`, `min_score`, `max_saturation` (HSV limit for white targets), `ambiguity_ratio` (runner-up must score below this share of the best). |
 | `control_points.min_projections` | Images a `pass` point needs in the automatic quality gate (`control` points need two). |
 | `control_points.max_marker_reprojection_px` | Marker error limit of the automatic gate (error to the estimated marker position, as in Agisoft). |
 | `control_points.merge_tolerance_m` | A target counts as `accepted` when its triangulated position lies within this distance (m) of the corrected prediction (at least 1 m for `control` points); otherwise it needs review. |
@@ -80,7 +80,7 @@ dialog change values afterwards.
 The copy of `application.language` in a project file is not used; the UI
 language is not a project setting. The keys `project.keep_intermediate_files`,
 `workflow.alignment_mode`, `workflow.georeferencing_mode`,
-`workflow.export_format`, `control_points.detection.secondary_target_type`, and
+`workflow.export_format`, and
 `control_points.continue_automatically` are stored with each project, but no
 code reads them at the moment. A `storage` block (what to keep after a run) and
 the `refinement` block (depth usage, model, gap fill and surface fusion) are added
