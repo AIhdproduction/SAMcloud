@@ -44,6 +44,7 @@ from .images import camera_key, select_images, usable_cameras
 from .model import OpeningsResult, load_openings_3d, openings_3d_path, openings_3d_sha256, save_openings_3d
 from .points import collect_point_evidence
 from .pointsonly import detect_point_openings, points_only_detection
+from .strongpoints import promote_strong_windows
 from .scoring import Scorer, Sam3Scorer, score_images, scores_directory
 from .voting import LineVotes, merge_faces, vote_faces
 from .walls import WallLine, opening_placement, plan_frame, wall_faces, wall_lines, walls_fingerprint, walls_match
@@ -404,6 +405,9 @@ def _compute_full(
     line_by_id = {line.id: line for line in lines}
     evidence = {line_id: build_line_evidence(line_by_id[line_id], evidence_points.grids[line_id], merge_faces(parts), config) for line_id, parts in by_line.items()}
     detection = _detect_full(evidence, plan, config, root, lines)
+    promoted = promote_strong_windows(evidence, detection, plan, config)
+    if promoted:
+        _LOGGER.info("openings3d: %d window(s) kept on strong point evidence without a photograph vote", promoted)
     unconfirmed = _unconfirmed(plan, evidence, detection, config)
     door_summary = _classify_doors(detection, lines, evidence_points, plan, config)
     # Only deterministic numbers go into openings_3d.json (its hash tells whether the openings changed); timings are logged.

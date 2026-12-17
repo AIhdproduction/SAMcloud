@@ -295,6 +295,16 @@ points_only:                      # fallback without photographs: hole rectangle
   confidence: 0.4
 
 
+# Full mode: a window the point cloud shows strongly stays although no photograph voted on it ("unknown" is no counter-evidence).
+# Door-class dominance and a visible wall (wall-class points outweigh the glass) still drop it.
+strong_points:
+  enabled: true
+  min_points: 1000                # window-class points in the hole (with a 2-cell margin)
+  min_density: 5.0                # ... at least this many per grid cell of the glazing
+  door_dominance: 3.0             # door-class points times this must not exceed the window-class points
+  max_wall_ratio: 3.0             # wall-class points may not exceed this multiple of the window-class points
+  min_width_m: 0.4
+
 freshness:
   wall_tolerance_m: 0.15          # wall-line end points may move this far between plan passes without re-refining
 

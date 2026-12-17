@@ -181,8 +181,15 @@ result is the `plane_shell` block of `plan_model.json`. Details in
   fixtures, lamps, plants) or `footprint` (too little evidence, the footprint
   body stays). A part that is not measured is marked `symmetry` or `prior`.
   Chairs, tables and kitchen inserts that the plan lost can be added from
-  their scan instance. The environment variable `SAMCLOUD_FURNITURE_RECON=0`
-  switches the reconstruction off.
+  their scan instance. Shape rules: a table top is a rectangle or, when the
+  measured corners agree with it, a circle / ellipse (a missing corner behind a
+  laptop or chair never turns a table round); a rectangular top turns parallel
+  to a wall within 4 degrees; top heights 0.30 to 1.20 m and thicknesses are
+  clamped; a chair has a seat of 0.25 to 0.90 m, a back that rests on the seat
+  edge and four legs (prior legs when they are not measured). With registered
+  photos, `fit.photo_check` records whether the top rim projects onto image
+  edges (information only, never changes the shape). The environment variable
+  `SAMCLOUD_FURNITURE_RECON=0` switches the reconstruction off.
 - **Room objects** (`samcloud/bim/room_objects/`, `config/room_objects.yaml`):
   wall-hung and resting objects keep their measured bottom, screens need both
   a screen label and a flat upright surface, and ceiling objects must reach

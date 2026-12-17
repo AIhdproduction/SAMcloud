@@ -1905,6 +1905,7 @@ def _reconstruct_furniture(
     level: Any,
     upm: float,
     instances_path: Path | str | None,
+    wall_lines: list[LineString] | None = None,
 ) -> dict[str, Any] | None:
     """3D furniture shapes from the classified cloud beside ``instances.json`` (samcloud.bim.furniture_recon); never fails the plan."""
     try:
@@ -1917,6 +1918,7 @@ def _reconstruct_furniture(
             ceiling_z=None if level.ceiling_z is None else float(level.ceiling_z),
             units_per_metre=upm,
             instances_path=instances_path,
+            wall_lines=wall_lines,
         )
     except Exception as error:  # noqa: BLE001 - optional detail; the footprint bodies stay
         import logging
@@ -2210,7 +2212,7 @@ def build_plan_model(
             _window_lines(openings),
             objects_report,
         )
-    recon_report = _reconstruct_furniture(furniture, frame, level, upm, instances_path)
+    recon_report = _reconstruct_furniture(furniture, frame, level, upm, instances_path, wall_lines)
     _seat_bar_tops(furniture, upm)
     from samcloud.ortho.vector.plan_furniture_tidy import (
         _configured_settings,
