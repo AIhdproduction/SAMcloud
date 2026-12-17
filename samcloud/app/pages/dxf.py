@@ -213,7 +213,7 @@ _STYLE = """
 .sam-dxfp.is-dragging { cursor:grabbing; }
 .sam-dxfp-stage { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:0 0; }
 .sam-dxfp-svgbox { position:absolute; inset:0; }
-.sam-dxfp-svgbox svg { width:100%; height:100%; display:block; user-select:none; }
+.sam-dxfp-svgbox canvas { width:100%; height:100%; display:block; user-select:none; }
 .sam-dxfp-stage img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; user-select:none; }
 .sam-dxf-log { max-height:220px; overflow:auto; white-space:pre-wrap; font-family:monospace; font-size:11px; color:#c9d8e4; background:#050b12; border:1px solid #20394b; border-radius:6px; padding:8px; }
 </style>
@@ -227,7 +227,7 @@ _PREVIEW_SCRIPT = (
     )
     + "</script>"
 )
-"""Zoom/pan/layer script of the DXF preview (vector mode via viewBox, raster fallback via CSS transform)."""
+"""Zoom, pan and layers for the DXF canvas and the PNG fallback."""
 
 PREVIEW_ROUTE = "/api/dxf-preview"
 _PREVIEW_RENDERING: set[Path] = set()
@@ -2612,7 +2612,7 @@ class DxfPage:
                 self.fill_dxf_preview(target)
 
     def fill_dxf_preview_svg(self, svg: Path) -> None:
-        """Vector viewer: the SVG is fetched into an inline element; layers are <g data-layer> groups."""
+        """The viewer builds canvas paths from the cached SVG's layer groups."""
         meta = dxf_preview.load_svg_meta(svg) or {}
         layers = list(meta.get("layers", []))
         version = svg.stat().st_mtime_ns
@@ -2678,6 +2678,12 @@ class DxfPage:
                     )
                     if vector:
                         viewport.classes("sam-dxfp-svg")
+                        viewport.props["aria-label"] = t("dxf.dxf_preview.title")
+                        viewport.on(
+                            "samdxferror",
+                            self.on_dxfp_load_failed,
+                            args=["detail"],
+                        )
                         if self.dxfp_view is not None and origin is not None:
                             viewport.props["data-sam-pick"] = "1"
                             viewport.props["data-sam-origin"] = json.dumps(
@@ -2754,6 +2760,21 @@ class DxfPage:
                                 ),
                             ).mark(f"dxf-preview-layer-{name}")
                             ui.label(str(item["count"])).classes("sam-muted text-xs")
+
+    def on_dxfp_load_failed(self, event: Any) -> None:
+        """The browser could not load or read the vector drawing: tell the user instead of showing an empty frame."""
+        args = event.args if isinstance(event.args, dict) else {}
+        detail = args.get("detail", args)
+        message = str(detail.get("message", "")) if isinstance(detail, dict) else ""
+        logging.getLogger(__name__).warning("DXF preview failed to load: %s", message)
+        body = self.dxfp_body
+        if body is None or body.is_deleted:
+            return
+        body.clear()
+        with body:
+            _banner(t("dxf.dxf_preview.failed", error=message), "error").mark(
+                "dxf-preview-failed"
+            )
 
     def on_dxfp_pick(
         self, args: Any, origin: tuple[float, float] | None = None
