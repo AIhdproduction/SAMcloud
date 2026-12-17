@@ -2130,6 +2130,29 @@ def _surface_fusion_settings(args) -> dict | None:
     return settings if bool(settings.get("enabled", False)) else None
 
 
+def _layer_cleanup_settings(args) -> dict | None:
+    """Ghost-layer cleanup of step 6 for outdoor class sets (drone, 360 outdoor); indoor stays unchanged."""
+    if getattr(args, "class_set", None) == "indoor":
+        return None
+    settings = _dense_settings(args)["layer_cleanup"]
+    return settings if bool(settings.get("enabled", False)) else None
+
+
+def _outdoor_units_per_metre(dense_dir: Path) -> float | None:
+    """Cloud units per metre of an outdoor run: 1.0 when georeferenced, else the measured scale; None when unknown."""
+    outdir = dense_dir.parent
+    if _is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file():
+        return 1.0
+    from samcloud.core.metric_scale import metric_scale_decision
+
+    decision = metric_scale_decision(outdir.parent, use_evidence=True)
+    if decision.known_scale:
+        return 1.0 if decision.units_per_metre is None else float(decision.units_per_metre)
+    # shortcut: an unscaled cloud returns None (cleanup skipped); upgrade by returning an estimated scale
+    # (samcloud/core/scale_estimate.py, ESTIMATED flag) here once that module is merged
+    return None
+
+
 def _superpoint_vote_settings(args) -> dict | None:
     """Final geometry-aware semantic vote, enabled only for indoor SAM3 clouds."""
     if getattr(args, "class_set", None) != "indoor":
@@ -2324,7 +2347,8 @@ def _refine_after_classification(
     3. all capture types: remove points that any camera proves to float in free
        space (after the fill, so it also checks every filled point against all
        cameras, not only the fill's neighbouring views),
-    4. optional plane grid fill (off by default).
+    4. optional plane grid fill (off by default),
+    5. outdoor: remove weak ghost layers stacked parallel to a surface (layer_cleanup.py).
     Afterwards the depth caches, SAM label rasters and priors are released.
     """
     from samcloud.colmap.depth_prior import availability, compute_depth_priors, prior_cache_matches, prior_reader
@@ -2494,6 +2518,29 @@ def _refine_after_classification(
             summary.record_stage("Plane filling", time.perf_counter() - started_at)
             print(f"Plane filling added {report.get('added_points', 0):,} points (SAM + plane + free space).")
         summary.settings["plane_fill"] = report
+    layers = _layer_cleanup_settings(args)
+    if layers is not None and Path(classified_raw).is_file():
+        from samcloud.colmap.layer_cleanup import clean_layers_classified_cloud
+
+        started_at = time.perf_counter()
+        try:
+            unit = _outdoor_units_per_metre(dense_dir)
+            if unit is None:  # metric gaps (0.12-1 m) mean nothing in an unscaled cloud
+                report = {"enabled": True, "removed_points": 0, "skipped": "scale unknown (no georeference, GPS or metric scale)"}
+                (dense_dir / "layer_cleanup.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            else:
+                class_names = json.loads(Path(args.classes_json).read_text(encoding="utf-8"))[args.class_set]
+                report = clean_layers_classified_cloud(
+                    classified_raw, {**layers, "units_per_metre": unit},
+                    scores_path=scores, class_names=class_names, report_path=dense_dir / "layer_cleanup.json",
+                )
+        except Exception as error:  # noqa: BLE001 - the uncleaned cloud stays valid
+            print(f"WARNING: Ghost-layer cleanup was skipped: {error}")
+            report = {"enabled": True, "removed_points": 0, "error": str(error)}
+        else:
+            summary.record_stage("Ghost-layer cleanup", time.perf_counter() - started_at)
+            print(f"Ghost-layer cleanup removed {report.get('removed_points', 0):,} points of weak stacked layers.")
+        summary.settings["layer_cleanup"] = report
     superpoint = _superpoint_vote_settings(args)
     profile_units = _profile_units_per_metre(fusion, fill_settings)
     _class_profiles_stage(args, "before_superpoint", classified_raw, scores_path, summary, report_dir,
@@ -3013,7 +3060,8 @@ def _stage_reclassify_cache(cache_dense: Path) -> Path:
     # Step 6 writes reports beside the read-only dense inputs. Do not stage
     # report files as hard links: replacing or truncating one must never alter
     # the cache inode.
-    mutable_files = {"surface_fusion.json", "depth_prior.json", "depth_fill.json", "point_cleaning.json", "plane_fill.json"}
+    mutable_files = {"surface_fusion.json", "depth_prior.json", "depth_fill.json", "point_cleaning.json", "plane_fill.json",
+                     "layer_cleanup.json"}
     unlinked: list[tuple[Path, Path]] = []
     for source in cache_dense.rglob("*"):
         relative = source.relative_to(cache_dense)
