@@ -357,6 +357,7 @@ OVERLAY_JS = r"""
     ifcScene.add(sun);
     let ifcModel = null;   /* {group, payload, byCategory: Map(category -> [objects]), materials: Map(category -> {face, edge})} */
     let ifcVisible = false;
+    getIfcGroup = () => ifcModel?.group;
     let ifcLoading = false;
     let ifcOpacity = Number(ifcConfig.opacity || 0.6);
     const ifcHidden = new Set();
