@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import random
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -89,7 +90,7 @@ def fake_chain(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from samcloud.drone import qa_cad, run_environment
 
     state: dict[str, Any] = {"checks": 0}
-    monkeypatch.setattr(outdoor_qa, "frame_of", lambda scene: None)
+    monkeypatch.setattr(outdoor_qa, "frame_of", lambda scene: SimpleNamespace(epsg=2056))
     monkeypatch.setattr(outdoor_qa, "scene_counts", lambda built: dict(built["counts"]))
     monkeypatch.setattr(outdoor_scene, "cache_dir", lambda project: Path(project))
     monkeypatch.setattr(run_environment, "build_scene_outputs",
