@@ -191,6 +191,10 @@ class RunSummary:
             f"SAM tile overlap: {settings.get('sam_tile_min_overlap', 'Not recorded')}",
             f"Geometric refinement: {settings.get('geometry_refinement', 'Not recorded')}",
             f"GPS georeference residual: {_residual_summary(settings.get('georeference_residual_m'))}",
+        ])
+        if "prior_height_offset_m" in settings:
+            lines.append(f"RTK prior height correction: {settings['prior_height_offset_m']:+.4f} m")
+        lines.extend([
             "",
             "Stage durations",
             "-" * 15,

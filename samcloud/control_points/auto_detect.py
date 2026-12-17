@@ -26,13 +26,44 @@ class PredictedObservation:
     radius_px: float
 
 
+def estimate_gps_height_offset(
+    reconstruction: Any, references: dict[str, np.ndarray], model_to_enu_linear: np.ndarray,
+) -> float | None:
+    """Estimate local ground minus survey height in metres for non-RTK predictions."""
+    from scipy.spatial import cKDTree
+
+    if len(references) < 3 or not len(reconstruction.points3D):
+        return None
+    # Both sets share the same origin. Only rotation and scale affect local distances.
+    sparse = np.asarray([point.xyz for point in reconstruction.points3D.values()]) @ model_to_enu_linear.T
+    sparse = sparse[np.isfinite(sparse).all(axis=1)]
+    tree = cKDTree(sparse[:, :2])
+    offsets = []
+    for reference in references.values():
+        east, north, height = model_to_enu_linear @ reference
+        nearby = tree.query_ball_point([east, north], r=2.0)
+        if len(nearby) >= 3:
+            offsets.append(np.median(sparse[nearby, 2]) - height)
+    if len(offsets) < 3:
+        return None
+    offset = float(np.median(offsets))
+    deviations = np.abs(np.asarray(offsets) - offset)
+    # Ignore differences within ordinary GPS height uncertainty. Require a tight
+    # majority even when several targets lie on vegetation or lack ground ties.
+    if abs(offset) < 5.0 or np.median(deviations) > min(2.0, abs(offset) / 5):
+        return None
+    if np.count_nonzero(deviations <= 3.0) < max(3, 2 * len(offsets) / 3):
+        return None
+    return offset
+
+
 def project_point(image: Any, camera: Any, xyz: np.ndarray, *, margin_px: float = 20.0) -> tuple[float, float] | None:
     """Project one model point through a distorted pycolmap camera."""
     camera_point = np.asarray(image.cam_from_world() * np.asarray(xyz, dtype=float), dtype=float)
-    if camera_point.shape != (3,) or camera_point[2] <= 0:
+    if camera_point.shape != (3,) or not np.isfinite(camera_point).all() or camera_point[2] <= 0:
         return None
     projected = camera.img_from_cam(camera_point)
-    if projected is None:
+    if projected is None or not np.isfinite(projected).all():
         return None
     u, v = map(float, projected)
     if not (-margin_px <= u <= float(camera.width) + margin_px and -margin_px <= v <= float(camera.height) + margin_px):
@@ -167,6 +198,8 @@ def triangulate_observations(reconstruction: Any, observations: list[dict[str, A
     if len(inliers) < 2:
         raise ValueError("no triangulation pair has sufficient inliers")
     best = _refine_least_squares(best, inliers)
+    if not np.isfinite(best).all():
+        raise ValueError("triangulation produced a non-finite position")
     errors = [_reprojection_error(image, camera, best, normalized) for image, camera, normalized in usable]
     return best, errors
 
@@ -210,7 +243,10 @@ def automatic_detection(
         try:
             xyz, errors = triangulate_observations(reconstruction, observations)
             for observation, error in zip(observations, errors, strict=False):
-                observation["reprojection_px"] = float(error)
+                if np.isfinite(error):
+                    observation["reprojection_px"] = float(error)
+                else:
+                    observation.pop("reprojection_px", None)
             tolerance = max(float(settings.get("merge_tolerance_m", 0.5)), 1.0) if roles.get(name) == "control" else float(settings.get("merge_tolerance_m", 0.5))
             status = "accepted" if np.linalg.norm(xyz - corrected[name]) <= tolerance else "needs_review"
         except ValueError:

@@ -8,7 +8,8 @@ import numpy as np
 import pycolmap
 import pytest
 
-from samcloud.control_points.adjustment import _totals, build_control_point_report, leave_one_out_errors, point_metrics, quality_gate, run_gcp_bundle_adjustment
+from samcloud.control_points.adjustment import _totals, build_control_point_report, leave_one_out_errors, point_metrics, populate_review_projections, quality_gate, run_gcp_bundle_adjustment
+from samcloud.control_points.repository import load_detections, save_detections
 from synthetic_scene import clone_detections, make_scene
 
 
@@ -92,6 +93,32 @@ def test_undetected_pass_point_still_counts_against_minimum(tmp_path: Path) -> N
     assert any("fewer than 4 good pass points" in reason for reason in reasons)
 
 
+def test_disabled_control_point_without_triangulation_can_be_saved(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    reconstruction = pycolmap.Reconstruction(scene.model_dir)
+    control = scene.detections["CP1"]
+    control.update(enabled=False, disabled_by_reviewer=True, triangulated_model_xyz=[np.nan] * 3)
+    observations = control["observations"][:2]
+    observations[1]["image"] = "unregistered.jpg"
+    control["observations"] = observations
+    for item in observations:
+        item.update(reprojected_u=10.0, reprojected_v=20.0, reprojection_px=0.5)
+
+    quality_gate(reconstruction, scene.detections, scene.references, SETTINGS)
+    populate_review_projections(reconstruction, scene.detections, scene.references)
+    path = tmp_path / "detections.json"
+    save_detections(path, scene.detections)
+    saved = load_detections(path)["CP1"]
+    assert saved["disabled_by_reviewer"] and saved["status"] == "disabled"
+    assert saved["triangulated_model_xyz"] is None and saved["predictions"]
+    assert len(saved["observations"]) == 2
+    for item in saved["observations"]:
+        assert {"reprojection_px", "reprojected_u", "reprojected_v"}.isdisjoint(item)
+    observations[0]["reprojection_px"] = np.nan
+    with pytest.raises(ValueError, match="reprojection_px must be a finite number"):
+        save_detections(path, scene.detections)
+
+
 def test_report_errors_and_rms_totals_are_real(tmp_path: Path) -> None:
     scene = make_scene(tmp_path); references = {name: value.copy() for name, value in scene.references.items()}; references["P3"] += [0.03, -0.04, 0.0]
     detections = clone_detections(scene.detections); gate = quality_gate(pycolmap.Reconstruction(scene.model_dir), detections, references, SETTINGS)
@@ -166,6 +193,25 @@ def test_leave_one_out_errors(tmp_path: Path) -> None:
     normal = point_metrics(pycolmap.Reconstruction(tmp_path / "full"), detections, references)["P4"]["error_3d_m"]
     errors = leave_one_out_errors(scene.model_dir, tmp_path / "loo", detections, references)
     assert errors["P4"] is not None and float(errors["P4"]) > float(normal) + 0.10
+
+
+def test_gcp_height_translation_keeps_fixed_points_in_the_survey_frame(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    model = pycolmap.Reconstruction(scene.model_dir)
+    shift = np.array([0.12, 0.0, -0.27])
+    references = {name: xyz + shift for name, xyz in scene.references.items()}
+    priors = [
+        pycolmap.PosePrior(
+            corr_data_id=image.data_id, coordinate_system=pycolmap.PosePriorCoordinateSystem.CARTESIAN,
+            position=image.projection_center() + shift, position_covariance=np.eye(3) * 0.05 ** 2,
+        )
+        for image in model.images.values()
+    ]
+    adjusted = tmp_path / "adjusted"
+    _adjust(scene, adjusted, references=references, pose_priors=priors, prior_stddev=0.05, initial_translation=shift)
+    gate = quality_gate(pycolmap.Reconstruction(adjusted), scene.detections, references, SETTINGS)
+    assert gate[0], gate[1]
+    assert all(point["error_3d_m"] < 0.05 for point in gate[2].values())
 
 
 def _assert_close(first, second) -> None:

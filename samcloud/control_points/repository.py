@@ -260,7 +260,9 @@ def validate_detections(data: object) -> dict[str, dict[str, object]]:
             source = observation.get("source", "auto")
             if source not in {"auto", "manual", "apriltag"}:
                 raise ValueError("Detection source must be auto, manual or apriltag")
-            item: dict[str, object] = {"image": image, "u": _finite_number(observation["u"], "u"), "v": _finite_number(observation["v"], "v"), "u_undist": _finite_number(observation.get("u_undist", observation["u"]), "u_undist"), "v_undist": _finite_number(observation.get("v_undist", observation["v"]), "v_undist"), "score": _finite_number(observation.get("score", 1.0), "score"), "source": source, "enabled": bool(observation.get("enabled", True)), "reprojection_px": _finite_number(observation.get("reprojection_px", 0.0), "reprojection_px")}
+            item: dict[str, object] = {"image": image, "u": _finite_number(observation["u"], "u"), "v": _finite_number(observation["v"], "v"), "u_undist": _finite_number(observation.get("u_undist", observation["u"]), "u_undist"), "v_undist": _finite_number(observation.get("v_undist", observation["v"]), "v_undist"), "score": _finite_number(observation.get("score", 1.0), "score"), "source": source, "enabled": bool(observation.get("enabled", True))}
+            if "reprojection_px" in observation:
+                item["reprojection_px"] = _finite_number(observation["reprojection_px"], "reprojection_px")
             if "reprojected_u" in observation:
                 item["reprojected_u"] = _finite_number(observation["reprojected_u"], "reprojected_u")
             if "reprojected_v" in observation:

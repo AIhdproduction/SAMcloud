@@ -220,6 +220,8 @@ def render_markdown(result: dict[str, Any], title: str) -> str:
         else:
             lines.append(f"| {p['name']} | {p['status']} ({p['reason']}) | - | - | - | - | - | {views} | - |")
     t = result["totals"]
+    if "gps_height_offset_m" in result:
+        lines += ["", f"GPS height offset for prediction (model ground minus survey): {result['gps_height_offset_m']:+.3f} m."]
     lines += ["", f"Auswertbare Punkte: {t['n_ok']} von {t['n_points']}."]
     if t["n_ok"]:
         lines += ["", "| Summe | E | N | H | 2D | 3D |", "|---|---|---|---|---|---|",
