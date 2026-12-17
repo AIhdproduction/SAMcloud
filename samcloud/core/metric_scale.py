@@ -48,10 +48,13 @@ class MetricScaleDecision:
     detail: str = "no metric reference found (unscaled cloud)"
     evidence: tuple[str, ...] = field(default_factory=tuple)
     units_per_metre: float | None = None  # explicit known scale (project setting ``settings.scale.units_per_metre``)
+    estimated: bool = False                # ``units_per_metre`` is an ESTIMATE (samcloud.core.scale_estimate), no evidence
+    relative_uncertainty: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"metric": bool(self.metric), "source": self.source, "detail": self.detail, "evidence": list(self.evidence),
-                **({"units_per_metre": float(self.units_per_metre)} if self.units_per_metre is not None else {})}
+                **({"units_per_metre": float(self.units_per_metre)} if self.units_per_metre is not None else {}),
+                **({"estimated": True, "relative_uncertainty": self.relative_uncertainty} if self.estimated else {})}
 
     def fingerprint_key(self) -> str:
         return f"{int(self.metric)}:{self.source}" + (f":{self.units_per_metre:.9g}" if self.units_per_metre is not None else "")
@@ -178,11 +181,15 @@ def auto_metric_enabled() -> bool:
     return bool(value)
 
 
-def metric_scale_decision(project_dir: Path | str | None, *, use_evidence: bool | None = None) -> MetricScaleDecision:
+def metric_scale_decision(project_dir: Path | str | None, *, use_evidence: bool | None = None,
+                          with_estimate: bool = False) -> MetricScaleDecision:
     """Return whether ``project_dir``'s cloud is metric (never raises; missing files simply give no evidence).
 
     ``use_evidence`` (None = config switch :func:`auto_metric_enabled`) decides whether auto-detected evidence makes
-    the cloud metric; explicit project settings always apply.
+    the cloud metric; explicit project settings always apply.  With ``with_estimate=True`` and without any evidence the
+    cached scale ESTIMATE (``reports/scale_estimate.json``, ``samcloud.core.scale_estimate``) is returned as ``estimated``
+    with its units per metre. Off by default: only the outdoor local-frame consumers (environment frame, 10 m cut, step 6
+    refinements) and the report writers that label it opt in; indoor plans and every other caller never see an estimate.
     """
     if project_dir is None:
         return MetricScaleDecision(False)
@@ -213,6 +220,15 @@ def metric_scale_decision(project_dir: Path | str | None, *, use_evidence: bool 
         if use_evidence:
             return MetricScaleDecision(True, evidence[0], details[evidence[0]], evidence)
         return MetricScaleDecision(False, "none", f"metric evidence found ({details[evidence[0]]}) but clean_plan.metric_scale is off", evidence)
+    if with_estimate:
+        from samcloud.core.scale_estimate import load_estimate
+
+        estimate = load_estimate(project)
+        if estimate and estimate.get("status") == "estimated":
+            uncertainty = float(estimate.get("relative_uncertainty", 0.15))
+            return MetricScaleDecision(False, "estimated", f"{estimate.get('scale_source', 'estimated')}, +-{uncertainty:.0%} "
+                                       f"({', '.join(estimate.get('used', []))})", ("estimated",),
+                                       float(estimate["units_per_metre"]), True, uncertainty)
     return MetricScaleDecision(False)
 
 

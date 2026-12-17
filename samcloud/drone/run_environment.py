@@ -144,6 +144,8 @@ def _working_pointset(cache: Path) -> PointSet:
 
 def _step_load(project: Path, out: Path, cfg: dict, cache: Path):
     from samcloud.drone.io import load_environment_pointset
+    from samcloud.core.scale_estimate import ensure_estimate
+    ensure_estimate(project)  # unreferenced project without scale evidence: estimate (cached) so the frame below carries it
     ps, frame = load_environment_pointset(project / "products", project_dir=project)
     info = {"points": len(ps)}
     if frame.epsg is None:
@@ -1139,7 +1141,13 @@ def write_cad_exports(scene, dxf_result, frame, cfg, ifc_path, dxf_path):
     dxf_language = current_dxf_language()  # DXF texts in the app language, like the DXF page export
     doc=build_dxf_document(localize_result(dxf_result, dxf_language), coordinates="local", local_origin=bool(cfg.get("dxf", {}).get("local_origin", False)), origin_offset=frame.origin_lv95)
     if dxf_language: translate_document_notes(doc, dxf_language)
-    ensure_outdoor_layers(doc, tin_frozen=bool(cfg.get("dxf", {}).get("tin_layer_frozen", True))); doc.saveas(dxf_path)
+    ensure_outdoor_layers(doc, tin_frozen=bool(cfg.get("dxf", {}).get("tin_layer_frozen", True)))
+    if getattr(frame, "scale_estimated", False):  # lengths are metres by an ESTIMATED scale: say so on the drawing
+        note = next((t for t in doc.modelspace().query("TEXT") if t.dxf.layer == "X-NOTE"), None)
+        at = (note.dxf.insert[0], note.dxf.insert[1] - 0.3) if note is not None else (0.0, -0.3)
+        doc.modelspace().add_text(f"SCALE ESTIMATED (+-{float(frame.scale_uncertainty or 0.15):.0%}, no measurement): {frame.scale_source}",
+                                  dxfattribs={"height": 0.12, "layer": "X-NOTE"}).set_placement(at)
+    doc.saveas(dxf_path)
     if dxf_language and Path(dxf_path).is_file(): record_dxf_language(dxf_path, dxf_language)  # outdoor.dxf.lang.json, copied on publish
 
 
@@ -1262,8 +1270,11 @@ def _step_report(project, out, cfg, cache, state):
     load_info = data["steps"].get("load", {}).get("outputs") or {}
     note = []
     if load_info.get("coordinates") == "LOCAL":
-        data["coordinate_system"] = {key: load_info[key] for key in ("coordinates", "note", "units_per_metre", "scale_source")}
+        data["coordinate_system"] = {key: load_info[key] for key in ("coordinates", "note", "units_per_metre", "scale_source",
+                                                                    "scale_estimated", "scale_uncertainty") if key in load_info}
         note = ["", load_info["note"], load_info["scale_source"]]
+        if load_info.get("scale_estimated"):
+            note.append("**ESTIMATED SCALE**: lengths are metres only to +-%.0f %% (camera height / object sizes), not measured." % (100 * float(load_info.get("scale_uncertainty") or 0.15)))
     _json(out / "environment_report.json", data)
     lines=["# Environment report", *note, "", "## Steps", *[f"- {n}: {v.get('status')} ({v.get('seconds', 0):.2f}s)" for n,v in data["steps"].items()]]
     (out / "environment_report.md").write_text("\n".join(lines)+"\n", encoding="utf-8"); return {"report": str(out / "environment_report.json")}

@@ -229,9 +229,9 @@ class ProcessingManager:
         if georeference is not None:
             command.extend(["--georeference", str(georeference)])
         # outdoor/drone projects with a processing boundary: the LAS product is clipped to it (classified.ply stays raw)
-        from samcloud.drone.perimeter import BOUNDARY_GEOJSON, clip_polygon_lv95
+        from samcloud.drone.perimeter import BOUNDARY_GEOJSON, clip_polygon_lv95, clip_polygon_local
 
-        if clip_polygon_lv95(project_directory) is not None:
+        if clip_polygon_lv95(project_directory) is not None or clip_polygon_local(project_directory) is not None:
             command.extend(["--clip-geojson", str(project_directory / BOUNDARY_GEOJSON)])
 
         project.setdefault("workflow", {})["export"] = "running"

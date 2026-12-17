@@ -13,7 +13,7 @@ the LAS export (`pipeline._class_refine_stage`).
 - Points that were never classified (id 255) are never touched.
 - A failing rule is recorded in the report and skipped; the rest of the stage still runs.
 - A failing stage leaves the product as it was.
-- Outdoor runs only for georeferenced (z-up, metre) clouds. Indoor coordinates are divided by `units_per_metre` first.
+- Outdoor runs for georeferenced clouds and for panorama models levelled to gravity (`reports/gravity_alignment.json`, z is up). An unreferenced cloud with a known scale (`settings.scale`, AprilTag, DXF scale) or an **estimated** one ([scale_estimate.md](scale_estimate.md)) is converted to metres first; with an unknown scale the stage is skipped (`class_refine: {skipped: scale unknown}`), because every threshold is in metres. The geometric refinement (`geometry.yml`) of such a model gets the same units (`--units-per-metre`) and is skipped for an unknown scale (`pipeline._geometry_refinement_possible`). Indoor coordinates are divided by `units_per_metre` first.
 
 The rules are adapted from the **Metashape AI Classifier** (same author, own code; no third-party code and no model
 weights were taken over). They are extended with data that only SAMcloud has:
@@ -72,6 +72,16 @@ Summary key: `class_refine`.
   - tree points below 0.5 m that are not trunk become low vegetation (undergrowth);
   - trunk = thin (≤ 4 cells of 0.5 m), vertical (normal_z ≤ 0.4), non-green column 0.3–3 m high with at least 1 m vertical extent → `tree trunk`.
 - Origin: Metashape "vegetation split by height above DTM" (low below 0.45 m, tree from 0.55 m, per point).
+
+- The height of an object is that of its raised part (points ≥ `low_max_hag`, at least `min_raised_points`): a lawn linked to a tree
+  no longer pulls the 98th percentile of the whole component under 2 m (on an unreferenced 360 test project all 211k tree points
+  became low vegetation before; now 89k stay tree, the 36k trunk points stay trunk, and only the grass skirt below 0.5 m goes to low vegetation).
+
+**R2b `tree_whole`** (default on, `rules_trees.py`): a whole tree is tree.
+- Low-vegetation points that stand ≥ 0.5 m above the support, lie in a 0.5 m column under a crown (tree point ≥ 2 m, crown columns grown by one cell)
+  at most `gap_m` (1.0 m) under the crown base of that column, and are connected to the crown through vegetation points (0.3 m voxels) become tree. The trunk class stays.
+- The grass skirt (< 0.5 m) and undergrowth separated from the crown by a larger gap stay low vegetation.
+- Measured on a drone test project (already refined product, low vegetation under crowns: share of the vegetation points 0.5 m up in the crown columns): 12.97 % → 3.81 %.
 
 **R3 `vegetation_on_terrain`** (default **on**): a mowed lawn / meadow is ground
 - Low vegetation at terrain level (|height above terrain| ≤ 0.3 m; green roofs stay low vegetation) that lies at most 0.3 m above the lowest surface point (2 % quantile of ground, road, sidewalk and low vegetation) of its 0.5 m cell → ground.
@@ -141,6 +151,24 @@ Summary key: `class_refine`.
   above `foreign_max_hag` and keep their class.
 - Measured on a drone test project (pavement salt-and-pepper, before → after this rule): σ 30 / smoothness 0.8 / 1 m² 2.44 %;
   σ 50 / 1.5 / 2 m² 2.02 %; σ 50 / 1.5 / 3 m² (default) 1.95 %.
+
+**R9c `surface_islands`** (default on, `rules_surface.py`): speckles inside a larger surface take the surrounding class.
+- Terrain-level surface points vote per 0.1 m cell (labels + 0.5 × SAM multi-view class); an 8-connected region of one class smaller than 1.5 m² is an island candidate.
+- It joins the surrounding class when ≥ 60 % of its border lies in that one class, **no geometry change supports it** (mean height within 4 cm of the surroundings, no curb) and **the images do not** (< 50 % of its points with multi-view SAM evidence for its own class, mean colour within 45 RGB units of the surroundings). A gravel patch in a lawn, a raised bed or a patch the images agree with keeps its class.
+- Two passes. Relabel only: no point layer is created.
+
+**R9e `surface_fine`** (default on, `rules_surface.py`): the surface classes are decided per point on a neighbour graph, with point colour as evidence.
+- R9 decides on 0.25 m cells, and its Potts MRF on a grid pulls edges onto cell / axis directions (measured `edge_blockiness` 0.28 → 0.57 on an unreferenced 360 project). R9e re-decides the terrain-level surface points afterwards.
+- One representative per 3 cm cell carries the votes (labels + 0.5 × SAM multi-view class plus the neighbours' votes), mean height and mean colour. Colour and height are averaged over the neighbours (2 passes).
+- Per class a **colour model** (mean and spread of the averaged colour of its pure representatives) gives a colour cost: grass green, gravel grey, soil brown (`colour_weight` 0.6). It is the per-point colour evidence next to the votes.
+- Potts MRF over the 32 nearest neighbours within 0.5 m (iterated conditional modes, random halves): the pairwise weight falls across colour (σ 40 RGB) and height (σ 4 cm) edges and is zero at curbs. Plus a pull towards the class that holds the surroundings (0.6 m, `region_weight` 1.0). The graph is isotropic, so edges follow colour and height edges, not raster cells.
+- Measured on an unreferenced 360 test project after R9: `edge_blockiness` 0.57 → 0.33, SAM agreement 0.932 → 0.945, salt-and-pepper 9.7 → 10.2 % (pavement 20.9 → 19.3 %). The salt-and-pepper share does not reach 5 %: even a perfect 0.5 m majority of the R9 result has 8.1 % (the mixed grass / gravel strip has no edge of its own), and a wider smoothing only removes real small areas.
+
+- `surface_fine` and `surface_islands` are on for every project, **drone projects included** (deliberate): on drohne_v3_land `surface_fine` changes 8,724 and `surface_islands` 963 of 4.6 M points, the surface metrics stay as they were.
+
+**R9d `surface_mixed`** (default **off**, `rules_surface.py`): a speckled area is one area, on a grid.
+- Inside an area whose class has the plurality (≥ 50 % of the votes in the 3 × 3 neighbourhood of 0.25 m cells) the points of the other surface classes take that class unless the heights of the neighbourhood span more than 8 cm or a curb is near. Boundary cells without a plurality keep their votes.
+- Measured on an unreferenced 360 test project (after R9): salt-and-pepper 12.4 % → 11.2 %, SAM agreement −0.6 pp (window 1, plurality 0.5); plurality 0.7 only 0.16 pp. Wider windows (2 cells) helped less (−0.3 pp).
 
 **R6 `spikes`** (default on)
 - Points more than 1.5 m below the terrain → unknown. Structures are excluded: building, wall, stairs, window and similar.

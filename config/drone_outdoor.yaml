@@ -401,6 +401,13 @@ vegetation:
     max_diameter_m: 2.0
     band_m: [0.5, 1.6]       # height band above the terrain used for the circle fit
     search_radius_m: 1.0     # tree points below the crown must lie this close to the trunk position
+    multi_band:              # circle fit per height slice, diameter = median of the agreeing slices (trunk seen from below)
+      enabled: true
+      band_m: [0.3, 2.5]     # height band above the terrain, cut into slices
+      slice_m: 0.3
+      min_slice_points: 12   # per slice
+      min_slices: 3          # accepted slices needed (else the single band fit above decides)
+      max_spread: 0.25       # slices off the median diameter by more than this fraction are dropped
 pavement:
   min_thickness_m: 0.10      # min pavement layer thickness
   snap_tolerance_m: 0.01     # vertex snapping tolerance

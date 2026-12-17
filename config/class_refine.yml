@@ -56,9 +56,14 @@ outdoor:
     # R2 vegetation split by height (shrub / tree crown / trunk), per vegetation component.
     vegetation_split: {enabled: true, classes: [low vegetation, tree, tree trunk], link_voxel_m: 0.3,
                        low_class: low vegetation, tree_class: tree, trunk_class: tree trunk,
-                       shrub_max_height_m: 2.0, crown_min_hag: 2.0, low_max_hag: 0.5,
+                       shrub_max_height_m: 2.0, crown_min_hag: 2.0, low_max_hag: 0.5, min_raised_points: 30,
                        trunk: {enabled: true, min_hag: 0.3, max_hag: 3.0, max_normal_z: 0.4, max_excess_green: 0.05,
                                cell_m: 0.5, max_footprint_cells: 4}}
+    # R2b whole tree: low-vegetation points under / inside a tree crown that belong to it (connected through vegetation,
+    # at least min_hag above the support, at most gap_m under the crown base of their cell_m column) become tree; the
+    # grass skirt (< min_hag) and undergrowth separated from the crown by a larger gap stay low vegetation.
+    tree_whole: {enabled: true, low_class: low vegetation, tree_class: tree, trunk_class: tree trunk, crown_min_hag: 2.0,
+                 min_hag: 0.5, gap_m: 1.0, cell_m: 0.5, margin_cells: 1, link_voxel_m: 0.3, min_crown_points: 50}
     # R3 lawn / meadow is ground (maintainer decision 2026-12-08): low vegetation at terrain level (|HAG| <= max_hag, green
     # roofs stay) at most max_height_m above the lowest surface point (lowest_quantile) of its cell_m cell -> ground,
     # unless a raised vegetation volume (>= min_raised_points vegetation points max_height_m..raised_max_m above that
@@ -141,6 +146,30 @@ outdoor:
                                      colour_weight: 1.0, height_weight: 0.5, label_weight: 0.3, evidence_weight: 0.3,
                                      cell_weight: 0.3, cap: 4.0, smoothness: 2.0, neighbours: 9, radius_m: 0.2,
                                      iterations: 8, block_points: 500000}}   # unary / kNN in blocks of points
+    # R9c surface islands: a region of one surface class (8-neighbour cells of cell_m, majority of labels + evidence_weight x
+    # SAM multi-view class) smaller than max_island_m2 joins the surrounding class when >= min_enclosure of its border
+    # lies in that class, no geometry change supports it (mean height within max_step_m of the surroundings, no curb) and
+    # the images do not (< keep_evidence_share of its points with multi-view SAM evidence for its class, mean colour within
+    # colour_tol of the surroundings). Relabel only; passes = repeats (a joined island can make its neighbour one).
+    surface_islands: {enabled: true, classes: [ground, road, sidewalk, low vegetation], max_hag: 0.3, cell_m: 0.1,
+                      max_cells: 20000000, evidence_weight: 0.5, max_island_m2: 1.5, min_enclosure: 0.6, max_step_m: 0.04,
+                      keep_evidence_share: 0.5, colour_tol: 45.0, barrier_classes: [curb], passes: 2}
+    # R9d surface mixed: inside an area dominated (plurality >= min_dominance of the votes in the window_cells neighbourhood of
+    # cell_m cells, labels + evidence_weight x SAM multi-view class) by one surface class, the points of the other
+    # surface classes take that class (grass / gravel / path speckle at a few cm is one area) unless a geometry change
+    # supports them (cell heights of the neighbourhood span > max_step_m, curb nearby). Boundary cells are not touched.
+    surface_mixed: {enabled: false, classes: [ground, road, sidewalk, low vegetation], max_hag: 0.3, cell_m: 0.25,
+                    max_cells: 20000000, window_cells: 1, min_dominance: 0.5, min_points: 8, max_step_m: 0.08,
+                    evidence_weight: 0.5, barrier_classes: [curb]}
+    # R9e surface fine: per-point decision on a kNN graph (rules_surface.py). One representative per cell_m cell carries votes (labels
+    # + evidence_weight x SAM class), colour and height; colour / height are averaged over the neighbours (blur_passes); a colour
+    # model per class (pure representatives, >= pure_share) gives the colour cost; Potts MRF over neighbours within radius_m, pairwise
+    # weight smoothness falls across colour (colour_sigma, RGB) and height (height_sigma_m) edges, zero at curbs.
+    surface_fine: {enabled: true, classes: [ground, road, sidewalk, low vegetation], max_hag: 0.3, cell_m: 0.03,
+                   max_representatives: 1500000, evidence_weight: 0.5, vote_weight: 1.0, neighbour_vote: 1.0, colour_weight: 0.6,
+                   blur_passes: 2, pure_share: 0.85, min_pure_votes: 4.0, min_sd: 12.0, colour_cap: 4.0, min_model_cells: 200, neighbours: 32,
+                   radius_m: 0.5, region_weight: 1.0, region_radius_m: 0.6, region_neighbours: 48, smoothness: 3.0, colour_sigma: 40.0, height_sigma_m: 0.04, iterations: 20,
+                   barrier_classes: [curb]}
     # R6 spikes: points far below the terrain are artefacts (label unknown); isolated single points too.
     # Structures may reach below the terrain model (basement entrances, retaining walls, sunken yards): excluded.
     spikes: {enabled: true, below_ground_m: 1.5, isolated_voxel_m: 0.25, isolated_max_points: 1,

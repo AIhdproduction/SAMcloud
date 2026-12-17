@@ -395,7 +395,11 @@ def rule_vegetation_split(ctx: RefineContext, p: dict, report: dict) -> None:
     if len(idx) == 0:
         return
     ncomp = int(comp.max()) + 1
-    height = _group_quantile(comp, hag[idx], ncomp, 0.98)
+    # the height of an object is that of its raised part: a lawn linked to a tree must not pull the 98th percentile of the
+    # whole component under the shrub limit (the tree turned into low vegetation); few raised points (noise) = no tree
+    raised = hag[idx] >= float(p.get("low_max_hag", 0.5))
+    raised &= np.bincount(comp[raised], minlength=ncomp)[comp] >= int(p.get("min_raised_points", 30))
+    height = np.nan_to_num(_group_quantile(comp[raised], hag[idx][raised], ncomp, 0.98), nan=0.0)
     shrub = height[comp] < float(p.get("shrub_max_height_m", 2.0))
     labels = ctx.labels[idx]
     report["shrub_components"] = int(np.count_nonzero(height < float(p.get("shrub_max_height_m", 2.0))))
@@ -1270,15 +1274,22 @@ def rule_orientation(ctx: RefineContext, p: dict, report: dict) -> None:
     report["floor_to_wall"] = ctx.assign("orientation", idx[support == wall_id], wall_id, report)
 
 
+from samcloud.engine.class_refine.rules_surface import rule_surface_fine, rule_surface_islands, rule_surface_mixed  # noqa: E402 - need the helpers above
+from samcloud.engine.class_refine.rules_trees import rule_tree_whole  # noqa: E402
+
 OUTDOOR_RULES: dict[str, Callable[[RefineContext, dict, dict], None]] = {
     "ground_lift": rule_ground_lift,
     "raised_vegetation": rule_raised_vegetation,
     "vegetation_split": rule_vegetation_split,
+    "tree_whole": rule_tree_whole,
     "vegetation_on_terrain": rule_vegetation_on_terrain,
     "roof": rule_roof,
     "facade": rule_facade,
     "stairs": rule_stairs,
     "surface_regions": rule_surface_regions,
+    "surface_fine": rule_surface_fine,
+    "surface_islands": rule_surface_islands,
+    "surface_mixed": rule_surface_mixed,
     "spikes": rule_spikes,
     "islands": rule_islands,
 }

@@ -181,12 +181,12 @@ def _clip_to_boundary(project_dir: Path, points: PointSet) -> PointSet:
     the full PLY by length, are kept.
     """
     try:
-        from samcloud.drone import frames, perimeter
+        from samcloud.drone import perimeter
 
-        polygon = perimeter.clip_polygon_lv95(project_dir)
-        if polygon is None:
+        keep = perimeter.cloud_clip_filter(project_dir)
+        if keep is None:
             return points
-        mask = perimeter.inside_mask_enu(points.xyz, frames.project_georeference(project_dir), polygon)
+        mask = keep(points.xyz)
     except Exception as error:
         logging.getLogger(__name__).warning("share: boundary clip skipped: %s", error)
         return points

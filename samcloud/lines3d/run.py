@@ -289,11 +289,12 @@ def resolve_units(
     try:
         from samcloud.core.metric_scale import metric_scale_decision
 
-        decision = metric_scale_decision(project_dir)
+        decision = metric_scale_decision(project_dir, with_estimate=True)
         if decision.units_per_metre is not None:
             return float(decision.units_per_metre), {
                 "units_per_metre": float(decision.units_per_metre),
                 "source": decision.source,
+                **({"scale_estimated": True, "scale_uncertainty": decision.relative_uncertainty} if decision.estimated else {}),
             }
         if decision.metric:
             return 1.0, {"units_per_metre": 1.0, "source": decision.source}

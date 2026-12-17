@@ -602,6 +602,8 @@ def main() -> None:
     parser.add_argument("--progress-file", type=Path)
     parser.add_argument("--scores", type=Path,
                         help="optional SegEarth-OV3 confidence NPZ written by classify.py")
+    parser.add_argument("--units-per-metre", type=float, default=1.0,
+                        help="cloud units per metre of an unreferenced model (thresholds are metres; default 1)")
     parser.add_argument("--class-profiles", type=Path,
                         help="class_profiles.yml (default config/class_profiles.yml; off unless enabled there)")
     args = parser.parse_args()
@@ -628,14 +630,16 @@ def main() -> None:
             print(f"WARNING: Profile scores unavailable: {exc}")
             profile_scores = None
     _write_progress(args.progress_file, "Estimating terrain and local geometry")
+    units = float(args.units_per_metre) if args.units_per_metre and args.units_per_metre > 0 else 1.0
     refined, summary = refine_classification(
-        xyz, class_ids, config, id_to_name, name_to_id, scores, rgb=rgb, class_profiles=class_profiles,
+        xyz / units if units != 1.0 else xyz, class_ids, config, id_to_name, name_to_id, scores, rgb=rgb, class_profiles=class_profiles,
         profile_scores=profile_scores, instances_source=args.input.with_name("instances_source.npz"),
     )
     summary["confidence_percentiles_per_class"] = (
         confidence_percentiles(class_ids, scores["top1_conf"], id_to_name) if scores is not None else {}
     )
     summary["effective_config"] = config
+    summary["units_per_metre"] = units
     args.output.parent.mkdir(parents=True, exist_ok=True)
     write_classified_ply(args.output, xyz, rgb, refined)
     args.summary_file.parent.mkdir(parents=True, exist_ok=True)

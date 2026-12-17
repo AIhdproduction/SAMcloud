@@ -22,7 +22,8 @@ def assemble_scene(*element_lists: Iterable[object], frame: LocalFrame) -> Scene
     scene = Scene(settings=settings, sites={site.id: site})
     if frame.epsg is None:
         scene.derived["samcloud_frame"] = {"UnitsPerMetre": frame.units_per_metre, "ScaleSource": frame.scale_source,
-                                          "Origin": list(frame.origin_lv95), "Rotation": np.eye(3).tolist(), "ScaleFactor": 1.0}
+                                          "Origin": list(frame.origin_lv95), "Rotation": np.eye(3).tolist(), "ScaleFactor": 1.0,
+                                          **({"ScaleEstimated": "yes", "ScaleUncertainty": frame.scale_uncertainty} if frame.scale_estimated else {})}
     element_lists = _without_site_elements_on_buildings(element_lists)
     for group in element_lists:
         for element in group or ():
