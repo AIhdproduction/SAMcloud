@@ -74,11 +74,11 @@ DEFAULT_MARKINGS: dict[str, Any] = {
     "yellow_min_b": 18.0,        # ... at least this yellow ...
     "yellow_hue_deg": [55.0, 105.0],  # ... with a yellow hue (Lab hue angle)
     "max_height_m": 0.08,        # paint lies flat: at most this far from the ground / local pavement height (objects on the road are not)
-    "close_m": 0.06,             # gaps in the paint up to this wide are closed
+    "close_m": 0.03,             # gaps in the paint up to this wide are closed
     "surround_m": 0.2,           # paint stands out from its whole surrounding (this wide ring) ...
     "surround_contrast": 8.0,    # ... by this much (L*, yellow b*) over its upper quartile (no lit strip along a shadow edge)
-    "fill_hole_m2": 0.01,        # TerraMark vector_min_notch_area_m2: smaller holes in the paint are filled
-    "merge_gap_m": 0.10,         # TerraMark arrow_merge_max_gap_m: paint pieces this close are one marking (arrow head + shaft)
+    "fill_hole_m2": 0.15,        # TerraMark vector_min_notch_area_m2: smaller holes in the paint are filled
+    "merge_gap_m": 0.25,         # TerraMark arrow_merge_max_gap_m: paint pieces this close are one marking (arrow head + shaft)
     "object_margin_m": 0.0,      # paint within this of an object footprint (vehicle, machine, material, manhole, control point target) is no marking ...
     "object_max_share": 0.5,     # ... and a part lying this much on that zone is dropped completely (white car roof)
     "control_point_radius_m": 0.6,  # a control point target (white target on the road) is an object of this radius
@@ -226,7 +226,7 @@ def _ground_raster(height: Callable[[np.ndarray], np.ndarray], xmin: float, ymax
 
 def paint_mask(rgb: np.ndarray, valid: np.ndarray, pavement: np.ndarray, cell: float, settings: Mapping[str, Any] | None = None, *,
                height: np.ndarray | None = None, ground: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """(paint mask, colour code 1 white / 2 yellow) of a top-down colour raster limited to ``pavement & valid``; with
+    """(paint mask, colour code 1 white / 2 yellow / 3 blue / 4 red) of a top-down colour raster limited to ``pavement & valid``; with
     ``height`` (the surface height per cell) only cells within ``max_height_m`` of the ground count: paint is flat,
     white objects standing on the road (panels, bins, vehicles) are not.  The ground is ``ground`` (per cell, e.g. the
     final TIN, shifted by the median height offset of the pavement) where finite, else the local pavement height."""
@@ -246,7 +246,13 @@ def paint_mask(rgb: np.ndarray, valid: np.ndarray, pavement: np.ndarray, cell: f
     lo, hi = (float(v) for v in cfg["yellow_hue_deg"])
     yellow = ((b_star - _local_median(b_star, area, cell, window) > float(cfg["yellow_contrast"])) & (b_star >= float(cfg["yellow_min_b"]))
               & (hue >= lo) & (hue <= hi))
-    mask = (white | yellow) & area
+    from samcloud.environment.road_paint import paint_tones
+
+    tones = paint_tones(rgb)
+    white &= tones == 1
+    yellow &= tones == 2
+    vivid = (tones >= 3) & (chroma - _local_median(chroma, area, cell, window) >= 18)
+    mask = (white | yellow | vivid) & area
     if height is not None:
         z = np.asarray(height, dtype=np.float32)
         flat_area = area & np.isfinite(z)
@@ -265,10 +271,9 @@ def paint_mask(rgb: np.ndarray, valid: np.ndarray, pavement: np.ndarray, cell: f
     close_px = max(1, int(round(float(cfg["close_m"]) / cell)) | 1)
     if close_px > 1:
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((close_px, close_px), np.uint8)).astype(bool) & area
-    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
-    mask = _stands_out(mask, yellow, lightness, b_star, area, cell, cfg)
-    colour[mask & yellow] = 2
-    colour[mask & ~yellow] = 1
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool) & area
+    mask = _stands_out(mask, yellow | vivid, lightness, np.where(vivid, chroma, b_star), area, cell, cfg)
+    colour[mask] = np.maximum(tones[mask], 1)
     return mask, colour
 
 
@@ -721,14 +726,20 @@ def _classify(sub: np.ndarray, region: tuple[slice, slice], colour: np.ndarray, 
     if length < float(cfg["min_length_m"]):
         return []
     mid = centre + major * 0.5 * float(t.max() + t.min()) + axes[1] * 0.5 * float(s.max() + s.min())
-    tone = "yellow" if float((colour[region][sub] == 2).mean()) > 0.5 else "white"
+    votes = np.bincount(colour[region][sub], minlength=5)
+    tone = ("white", "yellow", "blue", "red")[int(votes[1:5].argmax())]
+    if tone in ("red", "blue"):
+        image = None  # already tested against the local chroma, independent of brightness
     stroke = area / max(length, 1e-9)
     fill = area / max(length * breadth, 1e-9)
     part = {"xy": xy, "area": area, "length": length, "breadth": breadth, "stroke": stroke, "centre": mid, "axis": major,
             "colour": tone, "angle": math.atan2(major[1], major[0]) % math.pi,
             "reference": _road_direction(mid, edges, float(cfg["road_edge_search_m"]))}
-    if float(cfg["line_min_width_m"]) <= stroke <= float(cfg["band_max_width_m"]) and length >= float(cfg["band_min_aspect"]) * stroke \
-            and fill >= float(cfg["band_min_fill"]):
+    contours, hierarchy = cv2.findContours(sub.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return []
+    if (len(contours) == 1 and float(cfg["line_min_width_m"]) <= stroke <= float(cfg["band_max_width_m"])
+            and length >= float(cfg["band_min_aspect"]) * stroke and fill >= float(cfg["band_min_fill"])):
         short = length < float(cfg["paint_gate_below_m"])  # a short blob-like band also passes the paint colour gate
         if short and image is not None and not _paint_colour(sub, region, image, cell, cfg):
             return []
@@ -737,20 +748,26 @@ def _classify(sub: np.ndarray, region: tuple[slice, slice], colour: np.ndarray, 
         and breadth <= 2.5 * float(cfg["line_max_width_m"])
     if breadth > float(cfg["max_width_m"]) or area > float(cfg["max_fill_area_m2"]):
         return []
-    contours, _ = cv2.findContours(sub.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not contours:
-        return []
     contour = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(float)
     if len(contour) < 3:
         return []
     # the pixel outline (the contour runs through the outer cell centres: grown by half a cell to the cell edges)
     ring = np.column_stack((xmin + (contour[:, 0] + region[1].start + 0.5) * cell, ymax - (contour[:, 1] + region[0].start + 0.5) * cell))
-    polygon = Polygon(ring).buffer(0.5 * cell, join_style=2)
+    outer = max(range(len(contours)), key=lambda i: cv2.contourArea(contours[i]))
+    holes = []
+    for child, links in zip(contours, hierarchy[0]):
+        if links[3] == outer and cv2.contourArea(child) * cell**2 >= 0.01:
+            uv = child.reshape(-1, 2)
+            holes.append(np.column_stack((xmin + (uv[:, 0] + region[1].start + 0.5) * cell,
+                                          ymax - (uv[:, 1] + region[0].start + 0.5) * cell)))
+    polygon = Polygon(ring, holes).buffer(0.5 * cell, join_style=2)
     if polygon.is_empty or polygon.geom_type != "Polygon":
         return []
     part["polygon"] = polygon
     if image is not None and not _paint_colour(sub, region, image, cell, cfg):  # no paint colour / textured shadow: only a line may stay
         return [{**part, "class": "Straight", "shape": "curve"}] if curve and length >= float(cfg["paint_gate_below_m"]) else []
+    if polygon.interiors:
+        return [{**part, "class": "Rest"}]
     if area <= float(cfg["triangle_max_area_m2"]):
         tri, iou = _triangle(np.asarray(polygon.exterior.coords, float)[:-1], polygon)
         if tri is not None and iou >= float(cfg["triangle_min_iou"]):
@@ -1041,7 +1058,7 @@ def vectorise(mask: np.ndarray, colour: np.ndarray, xmin: float, ymax: float, ce
         geom = _geometry(part, cfg, cell)
         if geom is None or len(geom["xy"]) < (3 if geom["kind"] == "polygon" else 2):
             continue
-        out.append({**geom, "width": round(float(geom["width"]), 3), "length": round(float(geom["length"]), 3), "colour": part["colour"],
+        out.append({**geom, "footprint": part.get("polygon"), "width": round(float(geom["width"]), 3), "length": round(float(geom["length"]), 3), "colour": part["colour"],
                     "type": part["type"], "class": part["class"], "area_m2": round(part["area"], 3)})
     return out
 
@@ -1115,7 +1132,8 @@ def ortho_marking_features(ortho, pavement_polygons: list, settings: Mapping[str
                                              "area_m2": item["area_m2"], "length_m": item["length"], "type": item["type"],
                                              "terramark_class": item["class"]})
         features.append(MarkingFeature(10000 + number, item["kind"], np.column_stack((xy, z)), item["kind"] == "polygon",
-                                       width=float(item["width"]) if item["kind"] == "line" else None, evidence=evidence))
+                                       width=float(item["width"]) if item["kind"] == "line" else None, evidence=evidence,
+                                       footprint=item.get("footprint")))
     types: dict[str, dict[str, float]] = {}
     for f in features:
         row = types.setdefault(str(f.evidence.notes["type"]), {"count": 0, "length_m": 0.0, "area_m2": 0.0})

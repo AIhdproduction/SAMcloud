@@ -146,6 +146,9 @@ outdoor:
     spikes: {enabled: true, below_ground_m: 1.5, isolated_voxel_m: 0.25, isolated_max_points: 1,
              exclude_classes: [power line, utility pole, traffic sign, building, outdoor wall, stairs, window,
                                steel structure, column, beam, fence]}
+    road_markings: {enabled: true, source_classes: [ground, road, sidewalk, path, parking, sealed terrain],
+                    cell_m: 0.04, min_area_m2: 0.05, max_height_m: 0.08, neutral_chroma: 24,
+                    white_k: 2.5, white_floor: 18, max_texture: 18, max_halo_texture: 22, min_blob_solidity: 0.85, cell_points: 4}
     # R7 small islands: same-class components below min_points join the surrounding majority.
     islands: {enabled: true, link_voxel_m: 0.2, min_points: 30, neighbour_voxel_m: 0.5,
               protected_classes: [utility pole, traffic sign, power line, fence, curb, manhole, tree trunk, window],

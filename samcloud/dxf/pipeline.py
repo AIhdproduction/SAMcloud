@@ -479,6 +479,13 @@ def _layer_entities(layer: LayerDefinition, points: np.ndarray, codes: np.ndarra
         return tree_entities(points, codes)
     if layer.geometry == "point":
         return points_from_cluster(points, eps=0.5)
+    if layer.name == "S-MARK" and layer.geometry == "polygon":
+        from samcloud.drone.contracts import LocalFrame, PointSet
+        from samcloud.outdoor_model.civil import build_civil_elements, marking_features, to_dxf_entities
+
+        features = marking_features(PointSet(points, codes), resolution=cell_size, min_area=layer.min_area, min_points=3)
+        elements, _ = build_civil_elements([], features, config={})
+        return to_dxf_entities(elements, LocalFrame((0, 0, 0)), config={}).get(layer.name, [])
     if layer.geometry == "skeleton":
         return skeleton_lines(points, cell_size, simplify_tolerance=layer.simplify_tolerance, min_length=config.geometry.skeleton_min_length)
     if layer.geometry == "line":

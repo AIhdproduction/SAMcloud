@@ -23,9 +23,9 @@ GLOBAL_CLASSES = CONFIG_DIRECTORY / "classes.json"
 OUTDOOR_NAMES = [
     "ground", "road", "sidewalk", "curb", "low vegetation", "tree", "building", "vehicle", "construction machinery",
     "utility pole", "traffic sign", "fence", "outdoor wall", "power line", "construction material", "water", "window",
-    "stairs", "column", "beam", "steel structure", "manhole", "tree trunk",
+    "stairs", "column", "beam", "steel structure", "manhole", "tree trunk", "road marking",
 ]
-OUTDOOR_CODES = [1, 2, 11, 73, 74, 3, 5, 6, 91, 151, 84, 81, 77, 72, 14, 180, 9, 104, 105, 108, 109, 110, 75, 95]
+OUTDOOR_CODES = [1, 2, 11, 73, 74, 3, 5, 6, 91, 151, 84, 81, 77, 72, 14, 180, 9, 104, 105, 108, 109, 110, 75, 95, 82]
 INDOOR_CODES = [1, 180, 100, 101, 102, 103, 104, 105, 107, 108, 109, 110, 111, 112, 113, 114, 116, 117, 120, 121]
 
 

@@ -1270,6 +1270,28 @@ def rule_orientation(ctx: RefineContext, p: dict, report: dict) -> None:
     report["floor_to_wall"] = ctx.assign("orientation", idx[support == wall_id], wall_id, report)
 
 
+def rule_road_markings(ctx: RefineContext, p: dict, report: dict) -> None:
+    """Recover flat paint on outdoor hard surfaces after the island cleanup."""
+    from samcloud.environment.road_paint import paint_indices
+
+    target = ctx.cid("road marking")
+    if target is None or ctx.rgb is None:
+        raise SkipRule("road marking class or point colours missing")
+    eligible = ctx.mask(p.get("source_classes", ["ground", "road", "sidewalk", "path", "parking"]))
+    xyz = ctx.xyz
+    if p.get("local_frame"):
+        sample = np.flatnonzero(eligible & np.isfinite(xyz).all(axis=1))
+        if len(sample) < 25:
+            raise SkipRule("Insufficient local ground support")
+        ground = xyz[sample[::max(1, len(sample) // 50000)]]
+        values, axes = np.linalg.eigh(np.cov(ground.T))
+        if values[1] <= 0 or values[0] > 0.15 * values[1]:
+            raise SkipRule("No stable local ground plane")
+        xyz = (xyz - ground.mean(axis=0)) @ axes[:, ::-1]
+    indices = paint_indices(xyz, ctx.rgb, eligible, p)
+    ctx.assign("road_markings", indices, target, report)
+
+
 OUTDOOR_RULES: dict[str, Callable[[RefineContext, dict, dict], None]] = {
     "ground_lift": rule_ground_lift,
     "raised_vegetation": rule_raised_vegetation,
@@ -1281,6 +1303,7 @@ OUTDOOR_RULES: dict[str, Callable[[RefineContext, dict, dict], None]] = {
     "surface_regions": rule_surface_regions,
     "spikes": rule_spikes,
     "islands": rule_islands,
+    "road_markings": rule_road_markings,
 }
 INDOOR_RULES: dict[str, Callable[[RefineContext, dict, dict], None]] = {
     "floor_objects": rule_floor_objects,

@@ -527,7 +527,8 @@ def marking_props(element: MarkingElement, offset: Offset) -> Props:
         pset["Typ"] = label
     quantities = {"Laenge_m": pset["Laenge_m"]}
     if element.params.closed:
-        pset["Flaeche_m2"] = quantities["Flaeche_m2"] = _r3(_ring_area(points[:, :2]))
+        pset["Flaeche_m2"] = quantities["Flaeche_m2"] = _r3(_ring_area(points[:, :2]) - sum(
+            _ring_area(np.asarray(ring)[:, :2]) for ring in getattr(element.params, "holes", ())))
     return pset, quantities
 
 

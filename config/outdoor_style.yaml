@@ -29,7 +29,7 @@ categories:
   tree:           {label: Baum,           layer: S-TREE,       rgb: [47, 143, 78],   aci: 105, transparency: 0.0}
   shrub:          {label: Busch,          layer: S-SHRUB,      rgb: [143, 207, 122], aci: 81,  transparency: 0.0}
   manhole:        {label: Schacht,        layer: S-MANH,       rgb: [59, 130, 196],  aci: 153, transparency: 0.0}
-  marking:        {label: Markierung,     layer: S-MARK,       rgb: [255, 255, 255], aci: 7,   transparency: 0.0}
+  marking:        {label: Markierung,     layer: S-MARK,       rgb: [255, 255, 0],   aci: 2,   transparency: 0.0}
   stair:          {label: Treppe,         layer: S-STAIR,      rgb: [201, 122, 58],  aci: 30,  transparency: 0.0}
   contour_major:  {label: Höhenlinie Haupt, layer: S-TOPO-MAJR, rgb: [150, 60, 40],  aci: 34,  transparency: 0.0, ifc: false}
   contour_minor:  {label: Höhenlinie Neben, layer: S-TOPO-MINR, rgb: [190, 140, 100], aci: 43, transparency: 0.0, ifc: false}

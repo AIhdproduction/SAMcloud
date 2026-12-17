@@ -368,6 +368,62 @@ def _gutter_mesh(curb: CurbElement) -> tuple[list[Vec3], list[tuple[int, int, in
     return _ribbon_mesh(xy, max(inner, outer), min(inner, outer), foot, foot - p.gutter_thickness)
 
 
+def _paint_surface(elements):
+    """Index the final ground faces once. Pavement meshes contain their top faces only."""
+    faces = [np.asarray(e.params.vertices)[np.asarray(e.params.triangles, dtype=int)]
+             for e in elements if isinstance(e, (TerrainElement, PavementElement)) and e.params.triangles]
+    if not faces:
+        return None
+    triangles = np.concatenate(faces)
+    return shapely.STRtree(shapely.polygons(triangles[:, :, :2])), triangles
+
+
+def _marking_mesh(points, holes, surface):
+    """Clip the paint to each TIN face so even a long stripe follows every change of grade."""
+    from samcloud.outdoor_model.civil import MARKING_LIFT_M
+
+    polygon = Polygon([p[:2] for p in points], [[p[:2] for p in ring] for ring in holes])
+    if not polygon.is_valid or polygon.area <= 0:
+        raise ValueError("Invalid road marking outline")
+    vertices, faces = [], []
+    index = {}
+
+    def triangulate(piece, elevation):
+        for triangle in shapely.constrained_delaunay_triangles(piece).geoms:
+            if triangle.area < 1e-12:
+                continue
+            ids = []
+            for x, y in list(triangle.exterior.coords)[:3]:
+                vertex = (x, y, float(elevation(x, y)))
+                if vertex not in index:
+                    index[vertex] = len(vertices)
+                    vertices.append(vertex)
+                ids.append(index[vertex])
+            faces.append(tuple(ids if triangle.exterior.is_ccw else ids[::-1]))
+
+    pieces = []
+    if surface is not None:
+        tree, triangles = surface
+        for i in tree.query(polygon, predicate="intersects"):
+            piece = polygon.intersection(tree.geometries[i])
+            if piece.area < 1e-12:
+                continue
+            a, b, c = triangles[i]
+            nx, ny, nz = np.cross(b - a, c - a)
+            if abs(nz) < 1e-12:
+                continue
+            triangulate(piece, lambda x, y: a[2] - (nx * (x - a[0]) + ny * (y - a[1])) / nz + MARKING_LIFT_M)
+            pieces.append(piece)
+    rest = polygon.difference(shapely.union_all(pieces)) if pieces else polygon
+    if rest.area > 1e-9:
+        # Missing TIN coverage or a standalone marking: use the measured ring elevations.
+        xyz = np.asarray([p for ring in [points, *holes] for p in ring])
+        triangulate(rest, lambda x, y: xyz[np.argmin(np.sum((xyz[:, :2] - [x, y])**2, axis=1)), 2])
+    if not faces:
+        raise ValueError("Road marking has no triangulable area")
+    return vertices, faces
+
+
 def _pavement_mesh(element: PavementElement) -> tuple[list[Vec3], list[tuple[int, int, int]]]:
     top = list(element.params.vertices)
     count = len(top)
@@ -584,6 +640,8 @@ def _write_roof_fills(ctx: ExportContext, element: BuildingElement, roof: Entity
 def write_outdoor(ctx: ExportContext) -> None:
     """Write site-contained outdoor survey products and LoD2 building envelopes."""
     lawn_meshes, terrain_meshes = _split_lawn_surfaces(ctx)
+    elements = ctx.scene.elements.values()
+    paint_surface = _paint_surface(elements) if any(isinstance(e, MarkingElement) and e.params.closed for e in elements) else None
     offset = tuple(float(v) for v in ctx.scene.settings.origin_offset)  # local -> LV95 / LN02 for the Pset values
     for element in ctx.scene.elements.values():
         if isinstance(element, BuildingElement):
@@ -725,9 +783,15 @@ def write_outdoor(ctx: ExportContext) -> None:
             label = marking_type_label(element.evidence.get("marking_type"))  # The marking type (Leitlinie, Pfeil, ...)
             product.ObjectType = f"Markierung {label}" if label else "Markierung"
             points = [tuple(point) if len(point) == 3 else (point[0], point[1], 0.0) for point in element.params.points]
-            curve = ctx.file.createIfcPolyline([ctx.file.createIfcCartesianPoint(point) for point in points + ([points[0]] if element.params.closed else [])])
-            representation = ctx.file.createIfcShapeRepresentation(ctx.body, "Body", "GeometricCurveSet", [ctx.file.createIfcGeometricCurveSet([curve])])
-            shapes.assign_representations(ctx, product, [representation])
+            if element.params.closed:
+                vertices, faces = _marking_mesh(points, getattr(element.params, "holes", ()), paint_surface)
+                item = shapes.triangulated_face_set(ctx.file, vertices, faces)
+                item.Closed = False
+                shapes.assign_representations(ctx, product, [shapes.tessellation_representation(ctx, item)])
+            else:  # Legacy scene files can still contain an open annotation without a measured width.
+                curve = ctx.file.createIfcPolyline([ctx.file.createIfcCartesianPoint(point) for point in points])
+                representation = ctx.file.createIfcShapeRepresentation(ctx.body, "Body", "GeometricCurveSet", [ctx.file.createIfcGeometricCurveSet([curve])])
+                shapes.assign_representations(ctx, product, [representation])
             mark_pset, mark_qto = outdoor_props.marking_props(element, offset)
             _pset(ctx, product, "Marking", element, mark_pset, mark_qto)
         elif isinstance(element, ManholeElement):

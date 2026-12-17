@@ -2765,30 +2765,36 @@ def _class_refine_stage(args, classified_scores: Path, classified_output: Path, 
                         report_dir: Path | None, georeferenced: bool = True) -> None:
     """Optional class refinement rules (config/class_refine.yml; samcloud/engine/class_refine): relabel-only rules
     for vegetation, ground, roofs, facades, spikes and islands (outdoor) or floor objects, orientation and islands
-    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor needs a georeferenced
-    (z-up) cloud."""
+    (indoor). Runs last on the final product. Only road paint can run outdoors without a known vertical."""
     class_set = getattr(args, "class_set", None)
     if class_set not in ("outdoor", "indoor") or not Path(classified_output).is_file():
         return
-    if class_set == "outdoor" and not georeferenced:
-        print("Class refinement skipped: the outdoor reconstruction is not georeferenced (no reliable vertical).")
-        summary.settings["class_refine"] = {"skipped": "not georeferenced"}
-        return
+    local_outdoor = class_set == "outdoor" and not georeferenced
     started_at = time.perf_counter()
     report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
     try:
-        from samcloud.engine.class_refine import run_stage
+        from samcloud.engine.class_refine import load_settings, run_stage
 
-        units = summary.settings.get("units_per_metre") if class_set == "indoor" else 1.0
+        settings = _overlay_config_file("class_refine.yml", report_dir)
+        if local_outdoor:
+            # Height rules need a known vertical. Only the paint rule can estimate its own ground plane.
+            settings = load_settings(settings)
+            outdoor = settings["outdoor"]
+            paint = outdoor["rules"].get("road_markings", {})
+            outdoor["rules"] = {"road_markings": {**paint, "local_frame": True}}
+        units = summary.settings.get("units_per_metre") if class_set == "indoor" or local_outdoor else 1.0
         units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
         report = run_stage(classified_output, Path(classified_scores), class_set,
-                           _overlay_config_file("class_refine.yml", report_dir), report_dir, units_per_metre=units,
+                           settings, report_dir, units_per_metre=units,
                            classes_json=getattr(args, "classes_json", None), engine=_classification_engine(args))
     except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
         print(f"WARNING: Class refinement was skipped: {error}")
         summary.settings["class_refine"] = {"enabled": True, "error": str(error)}
         return
     if report is None:
+        return
+    if local_outdoor and not (report.get("changed_points") or report.get("would_change_points")):
+        summary.settings["class_refine"] = {"skipped": "not georeferenced", "rules": report["rules"]}
         return
     summary.record_stage("Class refinement", time.perf_counter() - started_at)
     summary.settings["class_refine"] = {

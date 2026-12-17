@@ -99,6 +99,7 @@ outdoor:
     steel structure: {enabled: false, checks: [], on_fail: []}
     manhole: {enabled: false, checks: [], on_fail: []}
     tree trunk: {enabled: false, checks: [], on_fail: []}
+    road marking: {enabled: false, checks: [], on_fail: []}
 
 # Indoor classification cleanup chain (samcloud/engine/indoor_cleanup), stage after_instances at the end of
 # step 6 (pipeline._finish_classification, after the instance ids are attached). ON by default since 2026-11-28

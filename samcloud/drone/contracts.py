@@ -966,7 +966,7 @@ _DEFAULT_CONFIG: dict = {
     "markings": {
         "ortho": {
             "enabled": True,
-            "kinds": ["road"],
+            "kinds": ["road", "sidewalk", "path", "parking"],
             "edge_margin_m": 0.15,
             "white_contrast": 15.0,
             "yellow_contrast": 14.0,

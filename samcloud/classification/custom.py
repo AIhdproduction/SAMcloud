@@ -83,6 +83,19 @@ def _apply_class_upgrade(config: dict, reference: dict, class_set: str, change: 
     entries, prompts = config[class_set], config["prompts"][class_set]
     names = [class_name(entry) for entry in entries]
     standard = {class_name(entry) for entry in reference[class_set]}
+    for name in change.get("append", []):
+        if name in names or len(entries) >= CUSTOM_CLASS_LIMIT - 1:
+            continue
+        index = next(i for i, entry in enumerate(reference[class_set]) if class_name(entry) == name)
+        for key in ("las_codes", "colors", "labels_de"):
+            values = config.get(key, {}).get(class_set)
+            source = reference[key][class_set]
+            offset = len(source) - len(reference[class_set])
+            if values is not None and len(values) == len(entries) + offset:
+                values.append(source[index + offset])
+        entries.append(reference[class_set][index])
+        prompts.append(deepcopy(reference["prompts"][class_set][index]))
+        names.append(name)
     # A prompt that an own class already queries stays with that class.
     owned = {str(item).strip().lower() for name, group in zip(names, prompts) if name not in standard
              for item in ([group] if isinstance(group, str) else group)}

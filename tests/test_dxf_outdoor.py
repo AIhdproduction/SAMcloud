@@ -32,6 +32,8 @@ NEW_LAYERS = (
     "S-ELEV",
     "S-ANNO-GRENZE",
     "S-GUTR",
+    "S-CURB-OK",
+    "S-CURB-UK",
     "S-BLDG-TEXT",
     "S-PAVE-TEXT",
     "S-WALL-TEXT",

@@ -967,6 +967,12 @@ def _count_dxf(msp, category: str) -> int | None:
     if layer is None:
         return None
     entities = msp.query(f'*[layer=="{layer}"]')
+    if category == "curb":
+        from samcloud.dxf.writer import ELEMENT_APP_ID
+
+        # Partial matches and their fallback sections belong to one survey object.
+        return len({e.get_xdata(ELEMENT_APP_ID)[0].value if e.has_xdata(ELEMENT_APP_ID) else e.dxf.handle
+                    for e in [*entities, *msp.query('*[layer=="S-CURB-OK"]')]})
     if category == "shrub":
         return sum(1 for e in entities if e.dxftype() == "INSERT" and e.dxf.name == "SHRUB")
     if category == "stair":  # one stair = outline (closed polyline) + tread lines + walking line + arrow + label: count the outlines
@@ -975,7 +981,7 @@ def _count_dxf(msp, category: str) -> int | None:
         return sum(1 for e in entities if e.dxftype() != "ARC")
     if category == "tree":  # TREE_STEM inserts (trunk circle) are no trees
         return sum(1 for e in entities if not (e.dxftype() == "INSERT" and e.dxf.name in EXTRA_BLOCKS["S-TREE"]))
-    if layer in AREA_LAYERS:
+    if layer in AREA_LAYERS or category == "marking":
         rings = [e for e in entities if _is_closed(e)]
         others = 0 if category == "vegetation_area" else len(entities) - len(rings)
         return _count_exterior_rings(rings) + others

@@ -536,11 +536,11 @@ site:
     top_variation_m: 0.10    # top or base varying more than this along the wall makes a triangulated solid
     terrain_radius_m: 0.5    # disc radius of the terrain median (wall base)
 markings:                    # road markings (samcloud/outdoor_model/civil.py): class 82 points plus ...
-  ortho:                     # ... white / yellow paint on the colour ortho of the pavement (samcloud/environment/ortho_markings.py)
+  ortho:                     # ... white, yellow, blue and red paint on the colour ortho of the pavement (samcloud/environment/ortho_markings.py)
     enabled: true            # also in captures where class 82 is empty; DXF S-MARK + IFC annotation 7 mm above the TIN
                              # Typed + vectorised with the TerraMark rules (line, dash, zebra, parking, transverse, triangle,
                              # arrow, rest; attribute "Typ"); never on vehicles, manholes, control point targets; all keys: DEFAULT_MARKINGS
-    kinds: [road]            # pavement kinds searched
+    kinds: [road, sidewalk, path, parking]  # paved surfaces
     edge_margin_m: 0.15      # this far inside the pavement edge (no kerb stones)
     white_contrast: 15.0     # white paint: L* above the local pavement median
     yellow_contrast: 14.0    # yellow paint: b* above the local pavement median

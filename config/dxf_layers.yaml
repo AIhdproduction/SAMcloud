@@ -16,7 +16,7 @@ layers:
   - {mode: outdoor, codes: [11, 71], name: S-PAVE, color: 8, linetype: CONTINUOUS, geometry: polygon, min_area: 0.25, simplify_tolerance: 0.05, hatch: false}
   - {mode: outdoor, codes: [73], name: S-WALK, color: 9, linetype: CONTINUOUS, geometry: polygon, min_area: 0.25, simplify_tolerance: 0.05, hatch: false}
   - {mode: outdoor, codes: [74], name: S-CURB, color: 137, linetype: CONTINUOUS, lineweight: 35, geometry: line, min_area: 0.0, simplify_tolerance: 0.05, hatch: false}
-  - {mode: outdoor, codes: [82], name: S-MARK, color: 7, linetype: CONTINUOUS, geometry: skeleton, min_area: 0.0, simplify_tolerance: 0.03, hatch: false}
+  - {mode: outdoor, codes: [82], name: S-MARK, color: 2, linetype: CONTINUOUS, geometry: polygon, min_area: 0.05, simplify_tolerance: 0.03, hatch: false}
   - {mode: outdoor, codes: [75], name: S-MANH, color: 153, linetype: CONTINUOUS, geometry: circle, min_area: 0.0, simplify_tolerance: 0.02, hatch: false}
   - {mode: outdoor, codes: [6], name: S-BLDG, color: 41, linetype: CONTINUOUS, lineweight: 50, geometry: polygon, min_area: 0.25, simplify_tolerance: 0.05, hatch: false}
   - {mode: outdoor, codes: [3], name: S-VEG, color: 73, linetype: CONTINUOUS, lineweight: 25, geometry: polygon, min_area: 0.25, simplify_tolerance: 0.05, hatch: false}
@@ -50,6 +50,8 @@ outdoor_extra_layers:
   - {name: S-BLDG-SKYL, color: 5, linetype: CONTINUOUS, lineweight: 25}   # Roof windows (samcloud/buildings/skylights.py)
   - {name: S-SHRUB, color: 81, linetype: CONTINUOUS, lineweight: 18}
   - {name: S-PATH, color: 252, linetype: CONTINUOUS}
+  - {name: S-CURB-OK, color: 137, linetype: CONTINUOUS, lineweight: 35}
+  - {name: S-CURB-UK, color: 137, linetype: CONTINUOUS, lineweight: 25}
   - {name: S-GUTR, color: 251, linetype: CONTINUOUS, lineweight: 25}
   - {name: S-STAIR, color: 30, true_color: [201, 122, 58], linetype: CONTINUOUS, lineweight: 25}
   - {name: S-TOPO-TIN, color: 53, linetype: CONTINUOUS, frozen: true}
