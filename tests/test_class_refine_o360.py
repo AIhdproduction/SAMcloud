@@ -273,3 +273,43 @@ def test_surface_fine_is_off_in_the_stage_when_nothing_to_decide():
     xyz, rgb, labels = scene.arrays()
     final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", surface_fine=True))
     assert np.array_equal(final, labels) or reports["surface_fine"].get("skipped")
+
+
+# ------------------------------------------------------------------ vegetation_split: tree = share of tall points, not one outlier tail
+def _column(rng, z, label, scene):
+    """A thin vertical column of vegetation points at the given heights (connected through 0.3 m voxels)."""
+    xy = 10 + rng.uniform(-0.2, 0.2, (len(z), 2))
+    return scene.add(np.column_stack((xy, z)), label, GREEN)
+
+
+def test_few_tall_edge_points_of_a_flat_green_area_stay_low_vegetation():
+    """Green-roof rim: 348 raised points, 12 of them (3.4 %) above 2 m because the support surface blends into the terrain."""
+    scene = Scene(11)
+    ground_scene(scene)
+    z = np.r_[np.linspace(0.5, 1.9, 336), np.linspace(2.0, 2.6, 12)]
+    veg = _column(scene.rng, z, oid("low vegetation"), scene)
+    xyz, rgb, labels = scene.arrays()
+    final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", vegetation_split=True))
+    assert np.all(final[veg] == oid("low vegetation"))
+    assert reports["vegetation_split"]["tree_components"] == 0
+
+
+def test_thin_sparse_tree_with_25_tall_points_of_120_is_still_a_tree():
+    scene = Scene(12)
+    ground_scene(scene)
+    z = np.r_[np.linspace(0.6, 1.95, 95), np.linspace(2.05, 3.2, 25)]
+    tree = _column(scene.rng, z, oid("tree"), scene)
+    xyz, rgb, labels = scene.arrays()
+    final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", vegetation_split=True))
+    assert np.all(final[tree] == oid("tree"))
+    assert reports["vegetation_split"]["tree_components"] == 1
+
+
+def test_dense_big_tree_stays_a_tree():
+    scene = Scene(13)
+    ground_scene(scene)
+    crown = scene.add(blob(scene.rng, (10, 10, 5.0), (2.5, 2.5, 2.5), 20000), oid("tree"), GREEN)
+    xyz, rgb, labels = scene.arrays()
+    final, reports, _ = refine(xyz, rgb, labels, OUT, "outdoor", section("outdoor", vegetation_split=True))
+    assert np.mean(final[crown] == oid("tree")) > 0.98
+    assert reports["vegetation_split"]["tree_components"] == 1

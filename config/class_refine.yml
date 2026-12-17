@@ -54,9 +54,14 @@ outdoor:
                                 min_mean_excess_green: 0.02, min_seen_share: 0.2, min_gap_m: 0.3,
                                 min_see_through_share: 0.3, gap_cell_m: 0.25, vegetation_classes: [low vegetation, tree]}}
     # R2 vegetation split by height (shrub / tree crown / trunk), per vegetation component.
+    # A component is a tree when >= min_tree_points of its raised points (>= low_max_hag) are >= shrub_max_height_m AND they are
+    # >= min_tree_share of its raised points. The share (not only a count) keeps the rim of a green roof low vegetation: there the
+    # support surface blends into the terrain and 12 of 348 raised points (3.4 %) pass 2 m, while a thin sparse tree has 25 of 120
+    # (21 %) and a crown-dominated tree far more; 10 % sits between. min_tree_points 8 drops single noise points on small objects.
     vegetation_split: {enabled: true, classes: [low vegetation, tree, tree trunk], link_voxel_m: 0.3,
                        low_class: low vegetation, tree_class: tree, trunk_class: tree trunk,
                        shrub_max_height_m: 2.0, crown_min_hag: 2.0, low_max_hag: 0.5, min_raised_points: 30,
+                       min_tree_share: 0.10, min_tree_points: 8,
                        trunk: {enabled: true, min_hag: 0.3, max_hag: 3.0, max_normal_z: 0.4, max_excess_green: 0.05,
                                cell_m: 0.5, max_footprint_cells: 4}}
     # R2b whole tree: low-vegetation points under / inside a tree crown that belong to it (connected through vegetation,
