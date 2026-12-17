@@ -215,6 +215,47 @@ def test_svg_includes_frozen_layer_when_requested(tmp_path: Path) -> None:
     assert "S-TIN" in _groups(svg)
 
 
+@pytest.mark.parametrize("span", [15.0, 600.0])
+def test_canvas_bounds_and_overview_follow_drawing_scale(tmp_path: Path, span: float) -> None:
+    doc = ezdxf.new()
+    doc.layers.add("Road").rgb = GREEN
+    points = [(LV95_X + i * span / 20, LV95_Y + (i % 2) * 0.05) for i in range(21)]
+    doc.modelspace().add_lwpolyline(points, dxfattribs={"layer": "Road"})
+    dxf = tmp_path / "road.dxf"
+    doc.saveas(dxf)
+    drawing, meta = dxf_preview.build_dxf_svg(dxf)
+    root = ET.fromstring(drawing)
+    group = root.find(f"{SVG_NS}g")
+    assert group.get("data-layer") == "Road" and group.get("stroke") == "#00ff00"
+    path = group.find(f"{SVG_NS}path")
+    assert tuple(map(float, path.get("data-bounds").split())) == (0, 0.95, span, 1)
+    assert meta["origin"] == [LV95_X, LV95_Y + 1]
+    assert path.get("d").count("L") == 20
+    assert float(root.get("data-tolerance")) == pytest.approx(span / 3072)
+    if span == 600:
+        assert path.get("data-overview") == "M0 1L600 1"
+    else:
+        assert path.get("data-overview") is None
+
+
+def test_canvas_overview_keeps_closed_block_paths_and_explicit_colours(tmp_path: Path) -> None:
+    doc = ezdxf.new()
+    block = doc.blocks.new("Marker")
+    block.add_lwpolyline([(0, 0), (1, .04), (2, 0), (3, .04), (4, 0), (4, 4), (2, 4.04), (0, 4)],
+                         close=True, dxfattribs={"color": 1})
+    doc.modelspace().add_blockref("Marker", (10, 10))
+    doc.modelspace().add_line((0, 0), (600, 20))
+    dxf = tmp_path / "blocks.dxf"
+    doc.saveas(dxf)
+    root = ET.fromstring(dxf_preview.build_dxf_svg(dxf)[0])
+    ring, line = root.iter(f"{SVG_NS}path")
+    assert ring.get("stroke") == "#ff0000"
+    assert ring.get("d").endswith("Z")
+    assert ring.get("data-overview") == "M10 10L14 10L14 6L10 6Z"
+    assert ring.get("data-bounds") == "10 5.96 14 10"
+    assert line.get("data-bounds") == "0 0 600 20"
+
+
 def test_svg_uses_local_origin_for_lv95_coordinates(tmp_path: Path) -> None:
     dxf = _write_entity_dxf(tmp_path / "plan.dxf", origin=(LV95_X, LV95_Y))
     svg = dxf_preview.render_dxf_svg(dxf, tmp_path / "preview.svg")

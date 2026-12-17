@@ -270,7 +270,7 @@ def _write_meta(out_path: Path, dxf_path: Path, extent: tuple[float, float, floa
 
 SVG_NAME = "preview.svg"
 SVG_META_NAME = "preview_svg.json"
-SVG_META_VERSION = 1
+SVG_META_VERSION = 2  # local path bounds and optional overview geometry
 SVG_SIMPLIFY_M = 0.01  # polylines are simplified to 1 cm
 SVG_FLATTEN_M = 0.01
 SVG_TEXT_EM = 0.72  # DXF text height is the cap height, SVG font-size the em size
@@ -361,12 +361,12 @@ def _entity_polylines(entity: Any) -> list[tuple[list[tuple[float, float]], bool
     return result
 
 
-def _simplify(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+def _simplify(points: list[tuple[float, float]], tolerance: float = SVG_SIMPLIFY_M) -> list[tuple[float, float]]:
     if len(points) < 4:
         return points
     from shapely.geometry import LineString
 
-    simplified = list(LineString(points).simplify(SVG_SIMPLIFY_M, preserve_topology=False).coords)
+    simplified = list(LineString(points).simplify(tolerance, preserve_topology=False).coords)
     return [(p[0], p[1]) for p in simplified] if len(simplified) >= 2 else points
 
 
@@ -436,7 +436,7 @@ def _attrib_hidden(attrib: Any) -> bool:
 
 
 def _entity_svg(entity: Any, origin: tuple[float, float], layer_rgb: tuple[int, int, int], dark: bool,
-                depth: int = 0) -> list[str]:
+                overview: float, depth: int = 0) -> list[str]:
     """SVG elements of one entity; INSERTs are exploded (block children take the INSERT's colour when BYBLOCK /
     layer 0) and only visible attributes are written."""
     kind = entity.dxftype()
@@ -452,7 +452,7 @@ def _entity_svg(entity: Any, origin: tuple[float, float], layer_rgb: tuple[int, 
             children = []
         for child in children:
             if child.dxftype() not in ("ATTDEF", "ATTRIB"):
-                out.extend(_entity_svg(child, origin, rgb, dark, depth + 1))
+                out.extend(_entity_svg(child, origin, rgb, dark, overview, depth + 1))
         for attrib in entity.attribs:
             if _attrib_hidden(attrib):
                 continue
@@ -472,9 +472,20 @@ def _entity_svg(entity: Any, origin: tuple[float, float], layer_rgb: tuple[int, 
         except Exception:
             return out
         for points, closed in polylines:
-            data = _path_data(_simplify(points), closed, origin)
-            if data:
-                out.append(f'<path d="{data}"{stroke}/>')
+            points = _simplify(points)
+            data = _path_data(points, closed, origin)
+            if not data:
+                continue
+            xs, ys = zip(*points)
+            bounds = (min(xs) - origin[0], origin[1] - max(ys), max(xs) - origin[0], origin[1] - min(ys))
+            attrs = f' data-bounds="{" ".join(map(_num, bounds))}"'
+            if overview > SVG_SIMPLIFY_M and len(points) >= 8:
+                coarse = _simplify(points, overview)
+                if len(coarse) < len(points) and (not closed or len(set(coarse)) >= 3):
+                    reduced = _path_data(coarse, closed, origin)
+                    if reduced:
+                        attrs += f' data-overview="{reduced}"'
+            out.append(f'<path d="{data}"{stroke}{attrs}/>')
     return out
 
 
@@ -488,6 +499,16 @@ def render_dxf_svg(dxf_path: Path | str, out_path: Path | str, *, frozen_layers_
     dxf_path, out_path = Path(dxf_path), Path(out_path)
     if not force and svg_is_fresh(dxf_path, out_path) and load_svg_meta(out_path) is not None:
         return out_path
+    svg, meta = build_dxf_svg(dxf_path, frozen_layers_hidden=frozen_layers_hidden, background=background)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(svg, encoding="utf-8")
+    out_path.with_name(SVG_META_NAME).write_text(json.dumps(meta), encoding="utf-8")
+    return out_path
+
+
+def build_dxf_svg(dxf_path: Path, *, frozen_layers_hidden: bool = True,
+                  background: str = DEFAULT_BACKGROUND) -> tuple[str, dict[str, Any]]:
+    """Build the local vector drawing and legend in memory without modifying the project."""
     doc = ezdxf.readfile(str(dxf_path))
     dark = _is_dark(_background_rgb(background))
     _lighten_black_in_doc(doc, dark)
@@ -495,28 +516,27 @@ def render_dxf_svg(dxf_path: Path | str, out_path: Path | str, *, frozen_layers_
     if not frozen_layers_hidden:
         legend = _legend_with_frozen(doc, legend, dark)
     names = {item["name"] for item in legend}
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     extent = _extent(doc, names) or (0.0, 0.0, 1.0, 1.0)
     origin = (float(math.floor(extent[0])), float(math.ceil(extent[3])))
+    # Half a pixel at a 1536 px overview. The viewer switches back to the original path above that scale.
+    overview = max(extent[2] - extent[0], extent[3] - extent[1]) / 3072
     layer_color = {item["name"]: _hex_to_rgb(item["color"]) for item in legend}
     groups: dict[str, list[str]] = {name: [] for name in names}
     for entity in doc.modelspace():
         name = entity.dxf.layer
         if name in groups:
-            groups[name].extend(_entity_svg(entity, origin, layer_color[name], dark))
+            groups[name].extend(_entity_svg(entity, origin, layer_color[name], dark, overview))
     pad = 0.02 * max(extent[2] - extent[0], extent[3] - extent[1], 1e-6)
     viewbox = [extent[0] - origin[0] - pad, origin[1] - extent[3] - pad,
                extent[2] - extent[0] + 2 * pad, extent[3] - extent[1] + 2 * pad]
     body = "".join(
         f'<g data-layer="{_esc(item["name"])}" stroke="{item["color"]}" fill="none">' + "".join(groups[item["name"]]) + "</g>"
         for item in legend)
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" class="samdxfp-svg" '
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" class="samdxfp-svg" data-tolerance="{overview}" '
            f'viewBox="{" ".join(_num(v) for v in viewbox)}" preserveAspectRatio="xMidYMid meet" width="100%" height="100%">'
            f"<style>{_SVG_STYLE}</style>{body}</svg>")
-    out_path.write_text(svg, encoding="utf-8")
     for item in legend:
         item["file"] = SVG_NAME
     meta = {"version": SVG_META_VERSION, "dxf": dxf_path.name, "origin": list(origin),
             "viewbox": viewbox, "background": background, "layers": legend}
-    out_path.with_name(SVG_META_NAME).write_text(json.dumps(meta), encoding="utf-8")
-    return out_path
+    return svg, meta

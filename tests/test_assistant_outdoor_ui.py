@@ -402,6 +402,24 @@ async def test_assistant_off_leaves_the_drone_page_unchanged(
     assert not (project / "products" / "assistant").exists()
 
 
+@pytest.mark.anyio
+async def test_vector_preview_load_failure_is_shown(
+    project: Path, monkeypatch: pytest.MonkeyPatch, envjobs: EnvJobs, js: list[str]
+) -> None:
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="dxf-preview-svg", retries=100)
+        assert _viewport(user).props["aria-label"]
+        with user:
+            _emit(
+                _viewport(user),
+                "samdxferror",
+                {"detail": {"message": "HTTP 404"}},
+            )
+        await user.should_see(marker="dxf-preview-failed")
+        assert "HTTP 404" in _element(user, "dxf-preview-failed").text
+        assert not _has(user, "dxf-preview-view")
+
+
 # ------------------------------------------------------------------------------------------------------ selection
 
 
