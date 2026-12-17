@@ -179,6 +179,8 @@ def element_height(element: Any) -> float | None:
     if kind == "fence":
         return float(p.height)
     if kind == "site_wall":
+        if p.top_z_axis is not None and p.base_z_axis is not None and len(p.top_z_axis) == len(p.base_z_axis) > 0:
+            return float(np.median(np.asarray(p.top_z_axis) - np.asarray(p.base_z_axis)))
         return float(p.top_z) - float(p.base_z)
     if kind == "curb":
         axis = np.asarray(p.axis, dtype=np.float64)
@@ -1058,9 +1060,7 @@ def _with_axis(ctx: _Ctx, kind: str, element: Any, xy: np.ndarray) -> Any:
 def _op_set_site_wall(ctx: _Ctx, op: EditOp) -> list[Change]:
     wall = ctx.get(op.target, "site_wall")
     p, params = wall.params, op.params
-    current_height = float(p.top_z) - float(p.base_z)
-    if p.top_z_axis is not None and p.base_z_axis is not None and len(p.top_z_axis) == len(p.base_z_axis):
-        current_height = float(np.median(np.asarray(p.top_z_axis) - np.asarray(p.base_z_axis)))
+    current_height = element_height(wall)
     height = _value(params, "height", current_height, *WALL_HEIGHT_RANGE_M)
     thickness = _value(params, "thickness", float(p.thickness or 0.2), *WALL_THICKNESS_RANGE_M)
     if height is None and thickness is None:
@@ -1500,7 +1500,8 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
           {"index": {"type": "integer"}, "dx_m": _n("Shift east in metres."), "dy_m": _n("Shift north in metres.")}, ("index",)),
     _spec("delete_site_wall", "site_wall", TIER_ELEMENTS, _op_delete("site_wall"), "Delete a garden / site wall. Needs the user's confirmation."),
     _spec("set_site_wall", "site_wall", TIER_ELEMENTS, _op_set_site_wall,
-          "Change a garden / site wall: height 0.2-4 m above its base, thickness 0.05-1.5 m (or *_delta).",
+          "Change a site wall. height_delta applies to the median height in element_details. "
+          "Final height 0.2-4 m above base, thickness 0.05-1.5 m (or *_delta).",
           _with_delta({"height": _n("Height above the base in metres."), "thickness": _n("Thickness in metres.")})),
     _spec("offset_site_wall", "site_wall", TIER_ELEMENTS, _op_offset_line("site_wall"),
           "Move a site wall parallel by distance_m (positive = to the left looking from its first to its last vertex; max 5 m).",

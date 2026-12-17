@@ -51,6 +51,7 @@ NO_EVIDENCE_KEY = "assistant.edit.no_evidence"
 REASON_REQUIRED_KEY = "assistant.review.reason_required"
 REASON_MIN_CHARS = 5
 CLOUD_EDIT_OPS = (
+    "extend_wall",
     "add_furniture",
     "add_room",
     "set_room_heights",
@@ -252,7 +253,8 @@ _EDIT_NOTES: dict[str, str] = {
     "along its host wall (sign = wall direction). The opening must stay inside its wall.",
     "delete_opening": "Deletes a door, window or passage. Needs the user's confirmation before it is accepted.",
     "add_furniture": "box in plan metres around the object. SAMcloud measures the object from the point cloud (size, "
-    "height, IFC class, DXF layer); without evidence the call fails with no_evidence: then ask the user. "
+    "height, IFC class, DXF layer). Include the full height, not just the top. Check class counts with points_in_box. "
+    "For thin coverage use photo_evidence with the specific kind and box, then fit_furniture_from_photos. "
     "manual=true is only allowed after the user explicitly said to place it anyway.",
     "move_furniture": "dx_m / dy_m in plan metres.",
     "rotate_furniture": "angle_deg counter-clockwise (positive) about the footprint centroid.",
@@ -525,6 +527,67 @@ def short_args(arguments: Any, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def object_argument(value: Any, field: str) -> dict[str, Any]:
+    """Some providers encode a nested JSON object as a string. Never evaluate expressions."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError(f"Send {field} as a JSON object with literal values, without arithmetic.") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be a JSON object.")
+    return value
+
+
+def detail_id(arguments: dict[str, Any]) -> str:
+    values = {str(arguments[key]).strip() for key in ("id", "element_id", "target") if arguments.get(key)}
+    if len(values) != 1 or "" in values:
+        raise ValueError("Give one id from list_elements, for example {\"id\":\"W001\"}.")
+    return values.pop()
+
+
+def recovery_hint(result: ToolResult, tool: Any) -> None:
+    """Keep specific corrections and supply a schema-based fallback for every failed tool."""
+    try:
+        payload = json.loads(result.content)
+    except (TypeError, ValueError):
+        payload = {"error": result.content}
+    if not isinstance(payload, dict) or payload.get("hint"):
+        return
+    name = tool.name
+    hints = {
+        "rebuild_building": "Inspect element_details for ground_ln02. Start a draft first. Use eave_height_m >= 2 "
+                            "above ground or absolute eave_z. Finish with status or commit in separate calls.",
+        "close_fence_gap": "Check the bottom against terrain_height along the axis. For a railing use set_fence_base.",
+        "set_site_wall": "Read height from element_details. Give an absolute height in metres or height_delta, never both.",
+        "fill_pavement_under": "Check occluded_edge at the vehicle centre. Only fill uncovered ground. "
+                               "If another pavement already covers it, keep the surface and report the conflict.",
+        "profile": "Give nearby [east, north] pairs in metres. Split long lines into shorter profiles.",
+        "photo_evidence": "Use a specific furniture kind such as chair with box, or a door or window with wall.",
+    }
+    if name == "points_in_box":
+        axes = tool.parameters.get("properties", {}).get("box", {}).get("properties", {})
+        ranges = "e:[east_min,east_max], n:[north_min,north_max], at most 100 m per axis" if "e" in axes else "x:[min,max], y:[min,max]"
+        hint = f"Send box as an object in metres with {ranges}. Use two numbers per axis, no expressions."
+    elif name in hints:
+        hint = hints[name]
+    elif result.error_key in {"assistant.edit.opening_outside_wall", "assistant.edit.blocks_opening"}:
+        hint = "Read the host wall and opening with element_details. Keep the whole opening clear and inside its host."
+    elif result.error_key == "assistant.edit.not_found":
+        hint = "Refresh list_elements after edits and use a current id of the requested kind."
+    else:
+        schema = tool.parameters or {}
+        fields = ", ".join(f"{key} ({spec.get('type', 'value')})" for key, spec in schema.get("properties", {}).items()
+                           if isinstance(spec, dict))
+        required = ", ".join(schema.get("required", []))
+        hint = f"Check {name} against these fields: {fields[:420]}." if fields else f"Check the {name} arguments."
+        if required:
+            hint += f" Required: {required}."
+        hint += " Correct the input before retrying. If the evidence is insufficient, leave it unchanged."
+    payload["hint"] = hint
+    result.content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def _box_arg(
     arguments: dict[str, Any], name: str = "box", *, required: bool = True
 ) -> dict[str, Any] | None:
@@ -533,6 +596,7 @@ def _box_arg(
     box = arguments.get(name)
     if box is None and not required:
         return None
+    box = object_argument(box, name)
     parse_box(box)  # raises ValueError with a readable reason
     return box
 
@@ -566,16 +630,16 @@ def _list_elements(ctx: ToolContext, arguments: dict[str, Any]) -> ToolResult:
 def _element_details(ctx: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     from samcloud.assistant.selection import element_details
 
-    element_id = str(arguments.get("id") or "").strip()
-    if not element_id:
-        raise ValueError("id is missing")
+    element_id = detail_id(arguments)
     details = element_details(ctx.proposal.plan, element_id)
+    if not details.get("found") and element_id.upper() != element_id:
+        details = element_details(ctx.proposal.plan, element_id.upper())
     if not details.get("found"):
         return _error(
             f"No element {element_id!r} in the plan.",
             "assistant.edit.not_found",
             {"id": element_id},
-            "Use list_elements to see the ids.",
+            "Refresh list_elements for the current proposal. A merged or removed id is no longer available.",
         )
     return ToolResult(to_json(details))
 
@@ -974,7 +1038,17 @@ def dispatch(ctx: ToolContext, call: ToolCall) -> ToolResult:
             )
     except EditError as error:
         hint = None
-        if error.key == NO_EVIDENCE_KEY:
+        if error.key == NO_EVIDENCE_KEY and ctx.require_reason:
+            if name == "add_furniture":
+                from samcloud.assistant.evidence import EVIDENCE_MIN_HEIGHT_SPREAD_M, EVIDENCE_MIN_PLAUSIBLE_SHARE, EVIDENCE_MIN_POINTS
+
+                hint = (f"Check points_in_box for at least {EVIDENCE_MIN_POINTS} matching points "
+                        f"({EVIDENCE_MIN_PLAUSIBLE_SHARE:.0%} of the selection) spanning {EVIDENCE_MIN_HEIGHT_SPREAD_M:g} m "
+                        "in height. Include the full object. In a thin cloud use photo_evidence with the specific kind "
+                        "and box, then fit_furniture_from_photos with its evidence_id. Never retry with manual=true.")
+            elif name == "add_opening":
+                hint = "Measure photo_evidence with the opening kind and host wall. Use its evidence_id only if confirmed."
+        elif error.key == NO_EVIDENCE_KEY:
             hint = (
                 "There is no evidence in the point cloud. Tell the user and ask whether to place it anyway "
                 "(manual); do not invent it."
@@ -1002,6 +1076,8 @@ def dispatch(ctx: ToolContext, call: ToolCall) -> ToolResult:
         )
     ctx.stats["calls"] = ctx.stats.get("calls", 0) + 1
     if result.error:
+        if tool is not None:
+            recovery_hint(result, tool)
         ctx.stats["errors"] = ctx.stats.get("errors", 0) + 1
         ctx.last_error_key = result.error_key
         if is_edit:

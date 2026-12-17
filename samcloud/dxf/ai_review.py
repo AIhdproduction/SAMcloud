@@ -848,8 +848,7 @@ def undo_review_edits(
 ) -> dict[str, Any]:
     """Undo every earlier edit of the automatic review of ``scope`` through the History (fresh review).
 
-    Only records with ``source`` ``"ai_review"`` (written by ``samcloud.assistant.review``) or ``"auto_tool"`` (the
-    auto stage) that are still active or stale are undone, newest first; chat / user edits (no ``source``) are never touched. ``undo`` only marks a record
+    Only records from the automatic review, script tournament or auto stage that are still active or stale are undone, newest first; chat / user edits (no ``source``) are never touched. ``undo`` only marks a record
     "undone" and rebuilds the plan / scene model from the base snapshot plus the remaining edits, so every undo can be
     reverted in the UI and no file is deleted. Returns ``{"undone": n, "failed": n, "kept_user_edits": n}``; never
     raises."""
@@ -865,17 +864,20 @@ def undo_review_edits(
         history = History.load(project, str(scope), backend)
         if not history.exists():
             return result
+        from samcloud.assistant.scripts.tournament import SOURCE as tournament_source
+
+        automatic = (REPORT_SOURCE, AUTO_TOOL_SOURCE, tournament_source)
         records = history.edits()
         targets = [
             str(record.get("id"))
             for record in records
-            if record.get("source") in (REPORT_SOURCE, AUTO_TOOL_SOURCE)
+            if record.get("source") in automatic
             and record.get("status") in ("active", "stale")
         ]
         result["kept_user_edits"] = sum(
             1
             for record in records
-            if record.get("source") not in (REPORT_SOURCE, AUTO_TOOL_SOURCE)
+            if record.get("source") not in automatic
             and record.get("status") in ("active", "stale")
         )
         for edit_id in reversed(targets):

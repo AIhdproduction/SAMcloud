@@ -4,7 +4,7 @@
   instance list of the classified cloud, else a circle / a given polygon) that no pavement covers, plus the pavement hole
   it stands in, is triangulated and appended to the surrounding pavement (heights interpolated from its vertices);
 * ``close_fence_gap``: a fence continues like a real one: with ``other`` two pieces are joined across a gap (up to
-  8 m, roughly in line); always the axis is densified and the bottom edge follows the terrain, so there is no hole
+  8 m or 16 m with point support, roughly in line); always the axis is densified and the bottom edge follows the terrain, so there is no hole
   below a fence whose top continues;
 * ``add_window``: a window in a building facade (start / end on a facade line, sill and head); added as the scene
   elements of a detected facade window (host wall on the facade line + IfcOpeningElement + IfcWindow, see
@@ -32,6 +32,7 @@ FILL_MARGIN_M = 0.4
 FILL_MAX_AREA_M2 = 250.0
 FILL_SEARCH_M = 3.0
 GAP_MAX_M = 8.0
+MEASURED_GAP_MAX_M = 16.0
 GAP_MAX_TURN_DEG = 35.0
 FENCE_STEP_M = 1.0
 WINDOW_FACADE_M = 0.8
@@ -125,7 +126,8 @@ def _op_fill_pavement_under(ctx: Any, op: EditOp) -> list[Change]:
             fill = fill.difference(unary_union(blockers))
         fill = fill.buffer(0)
     if fill.is_empty or fill.area < 0.05:
-        raise EditError("The ground under this point is already paved.", key=oe.NO_MATCH_KEY, params={"kind": "pavement"})
+        raise EditError("Less than 0.05 m2 remains after excluding existing pavement and buildings. "
+                        "Do not add a second surface here.", key=oe.NO_MATCH_KEY, params={"kind": "pavement"})
     if fill.area > FILL_MAX_AREA_M2:
         raise EditError(f"The area to fill is {fill.area:.0f} m2 (max {FILL_MAX_AREA_M2:.0f}).", key=oe.INVALID_KEY,
                         params={"name": "area", "value": round(fill.area, 1), "min": 0, "max": FILL_MAX_AREA_M2})
@@ -203,6 +205,26 @@ def _on_structure(ctx: Any, axis: np.ndarray) -> bool:
     return float(line.intersection(unary_union(shapes).buffer(0.3)).length) >= 0.5 * float(line.length)
 
 
+def _fence_span_measured(cloud: Any, start: np.ndarray, end: np.ndarray) -> bool:
+    """Require fence returns along the whole bridge, close to its proposed top edge."""
+    from samcloud.assistant.domains.outdoor_cloud import Region
+    from samcloud.assistant.review_tools_outdoor import LINE_CODES
+
+    length = float(np.linalg.norm(end[:2] - start[:2]))
+    if cloud is None or not GAP_MAX_M < length <= MEASURED_GAP_MAX_M:
+        return False
+    lo, hi = np.minimum(start, end) - 0.2, np.maximum(start, end) + 0.2
+    xyz, _ = cloud.select(Region(box=(lo[0], hi[0], lo[1], hi[1])), codes=(LINE_CODES["fence"],))
+    direction = (end[:2] - start[:2]) / length
+    offset = xyz[:, :2] - start[:2]
+    along = offset @ direction
+    across = offset @ np.array([-direction[1], direction[0]])
+    top = start[2] + (end[2] - start[2]) * along / length
+    keep = (along >= 0) & (along < length) & (np.abs(across) <= 0.15) & (np.abs(xyz[:, 2] - top) <= 0.25)
+    counts, _ = np.histogram(along[keep], bins=math.ceil(length / 0.5), range=(0, length))
+    return bool(np.all(counts >= 3))
+
+
 def _op_close_fence_gap(ctx: Any, op: EditOp) -> list[Change]:
     oe = _oe()
     fence = ctx.get(op.target, "fence")
@@ -220,9 +242,13 @@ def _op_close_fence_gap(ctx: Any, op: EditOp) -> list[Change]:
         b = np.asarray(other.params.axis, dtype=np.float64)
         pairs = [(np.hypot(*(top[i, :2] - b[j, :2])), i, j) for i in (0, -1) for j in (0, -1)]
         gap, i, j = min(pairs)
-        if gap > GAP_MAX_M:
-            raise EditError(f"The pieces are {gap:.1f} m apart (max {GAP_MAX_M} m).", key="assistant.edit.not_adjacent",
+        span = [top[i].tolist(), b[j].tolist()]
+        replay = ctx.replay and ctx.cloud is None and op.params.get("_measured_span") == span
+        if gap > GAP_MAX_M and not replay and not _fence_span_measured(ctx.cloud, top[i], b[j]):
+            raise EditError(f"The pieces are {gap:.1f} m apart. Beyond {GAP_MAX_M} m, continuous fence points are required (max {MEASURED_GAP_MAX_M} m).", key="assistant.edit.not_adjacent",
                             params={"id": fence.id, "other": other.id})
+        if gap > GAP_MAX_M:
+            ctx.resolved["_measured_span"] = span
         first = top if i == -1 else top[::-1]
         second = b if j == 0 else b[::-1]
         out_dir = first[-1, :2] - first[-2, :2]
@@ -251,7 +277,8 @@ def _op_close_fence_gap(ctx: Any, op: EditOp) -> list[Change]:
     bottom = np.where(np.isfinite(ground), ground, fallback)
     old_ground = lower_ground(np.asarray(p.axis, dtype=np.float64)[:, :2])
     hole = float(np.nanmax(old_bottom - old_ground)) if np.isfinite(old_ground).any() else 0.0
-    if not other_id and hole < 0.03:
+    buried = float(np.nanmax(old_ground - old_bottom)) if np.isfinite(old_ground).any() else 0.0
+    if not other_id and max(hole, buried) < 0.03:
         raise EditError(f"{fence.id} already stands on the terrain without a gap.", key=oe.NO_MATCH_KEY, params={"kind": "fence"})
     if hole > 0.5 and _on_structure(ctx, top):
         raise EditError(f"{fence.id} stands {hole:.1f} m above the terrain on a wall / building: it is a railing, use "
@@ -266,6 +293,8 @@ def _op_close_fence_gap(ctx: Any, op: EditOp) -> list[Change]:
                         params={"name": "height", "value": round(float(heights.max()), 2), "min": 0, "max": oe.FENCE_HEIGHT_RANGE_M[1]})
     if hole >= 0.03:
         note.append(f"bottom down to the terrain (gap up to {hole:.2f} m closed)")
+    if buried >= 0.03:
+        note.append(f"bottom raised to the terrain (up to {buried:.2f} m buried)")
     changed = oe._replaced(fence, {"axis": [tuple(map(float, v)) for v in dense], "bottom_z": [float(v) for v in bottom],
                                    "height": float(np.median(heights))}, "axis")
     before = oe.snapshot(ctx.scene, fence)
@@ -445,7 +474,7 @@ def dossier_specs() -> list[Any]:
                   "pavement": {"type": "string", "description": "Pavement to extend (default: the one bordering most)."},
                   "polygon": polygon, "radius_m": oe._n("Circle radius when no vehicle footprint is known (default 2.5 m).")}),
         oe._spec("close_fence_gap", "fence", oe.TIER_FULL, _op_close_fence_gap,
-                 "Make a fence continuous: join it with another piece across a gap (other, up to 8 m, in line) and let "
+                 "Make a fence continuous: join it with another piece across a gap (other, in line, up to 8 m or 16 m with continuous measured fence points) and let "
                  "its bottom follow the terrain everywhere (no hole below while the top continues).",
                  {"other": {"type": "string", "description": "Optional second piece to join (it is removed)."},
                   "step_m": oe._n("Vertex spacing along the fence for the terrain-following bottom (default 1 m).")}),

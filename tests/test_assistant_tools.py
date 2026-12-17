@@ -140,3 +140,53 @@ def test_compact_helpers() -> None:
     value = compact({"a": 1.23456, "b": list(range(50)), "c": float("nan")})
     assert value["a"] == 1.235 and value["b"][-1] == "... 10 more" and value["c"] is None
     assert len(short_args({"text": "x" * 500})) <= 160
+
+
+# ------------------------------------------------------------------------- tool errors with a correction hint
+
+def test_nested_objects_sent_as_json_text_are_accepted_and_expressions_get_a_clear_hint(project: Path) -> None:
+    ctx = ctx_for(project)
+    as_text = run(ctx, "points_in_box", box=json.dumps(CHAIR))
+    assert not as_text.error and json.loads(as_text.content)["count"] > 100
+    expression = run(ctx, "points_in_box", box='{"x": [1, 5 - 0], "y": [1, 2]}')
+    payload = json.loads(expression.content)
+    assert expression.error and expression.error_key == "assistant.agent.bad_arguments"
+    assert "without arithmetic" in payload["error"] and "two numbers per axis" in payload["hint"]
+
+
+def test_element_details_takes_the_id_aliases_and_lower_case_ids(project: Path) -> None:
+    ctx = ctx_for(project)
+    for arguments in ({"id": "W001"}, {"element_id": "W001"}, {"target": "W001"}, {"id": "w001"}, {"id": "W001", "target": "W001"}):
+        reply = run(ctx, "element_details", **arguments)
+        assert not reply.error and json.loads(reply.content)["id"] == "W001", arguments
+    conflict = run(ctx, "element_details", id="W001", element_id="W002")
+    assert conflict.error and "Give one id" in json.loads(conflict.content)["error"]
+    missing = json.loads(run(ctx, "element_details", id="W999").content)
+    assert "Refresh list_elements" in missing["hint"]
+
+
+def test_every_failed_tool_call_gets_a_hint_from_its_schema(project: Path) -> None:
+    ctx = ctx_for(project)
+    reply = run(ctx, "move_wall", target="W005", offset_m="far")
+    payload = json.loads(reply.content)
+    assert reply.error and "move_wall" in payload["hint"] and "offset_m" in payload["hint"]
+    assert "Correct the input before retrying" in payload["hint"]
+
+
+def test_add_furniture_without_evidence_in_a_review_points_to_the_measuring_tools(project: Path) -> None:
+    ctx = ctx_for(project)
+    ctx.require_reason = True
+    reply = run(ctx, "add_furniture", box=EMPTY_BOX, kind="chair", reason="a chair stands here in the photo")
+    hint = json.loads(reply.content)["hint"]
+    assert reply.error_key == "assistant.edit.no_evidence"
+    assert "points_in_box" in hint and "photo_evidence" in hint and "manual=true" in hint
+    assert "ask whether" not in hint
+
+
+def test_a_long_wall_extension_reaches_the_point_cloud_through_the_tool_dispatch(project: Path) -> None:
+    from samcloud.assistant.domains.indoor import IndoorDomain
+
+    domain = IndoorDomain(project, LEVEL_ID)
+    ctx = domain.tool_context(domain.load_base(), tier="full")
+    reply = run(ctx, "extend_wall", target="W001", end_m=10.0, reason="wall points continue to the corner")
+    assert reply.error and reply.error_key == "assistant.edit.no_evidence"  # the cloud was measured, not missing

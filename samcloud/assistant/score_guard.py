@@ -6,7 +6,8 @@ key) and for indoor plans and outdoor sites:
 
 1. **After every turn that stored an edit** the quality scorecard of the current model is computed again (the whole
    scorecard: 0.2-4 s indoors, 3-8 s outdoors) and compared check by check with the state before that turn.
-2. **A check that got worse** (by more than :data:`MIN_DROP`) is handled at once:
+2. **A check that got worse** (by more than :data:`MIN_DROP`) is handled at once. Small soft losses can stay
+   with a measured net gain on unchanged evidence (:func:`net_gain`). Otherwise:
 
    a. when the elements the check now blames were changed by this turn, the ops of the turn that touched them are taken
       back (the turn's history edit is undone and its other ops are stored again; when they no longer apply on their
@@ -78,6 +79,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -305,6 +307,48 @@ def regressions(before: Any, after: Any, *, turn: int = 0, label: str = "") -> l
             found.append(Regression(check_id, str(getattr(check, "title_en", "") or check_id), a, b, turn, label,
                                     str(getattr(check, "details", "") or ""), fresh or blamed))
     return found
+
+
+def _structure(model: Any) -> set[tuple[str, str]]:
+    """An average fit can improve simply because a poorly fitting wall or opening disappeared."""
+    if hasattr(model, "elements"):
+        from samcloud.assistant.domains.outdoor_edits import kind_of
+
+        return {(kind_of(item), str(item.id)) for item in model.elements.values()
+                if kind_of(item) in {"building", "site_wall", "wall", "opening", "door", "window"}}
+    return {("wall", str(wall.id)) for wall in getattr(model, "walls", ())} | {
+        (str(opening.kind), str(opening.id)) for opening in getattr(model, "openings", ())
+        if opening.width_m > 0 and opening.head_m > opening.sill_m}
+
+
+def net_gain(before: Any, after: Any, found: list[Regression], *,
+             before_model: Any = None, after_model: Any = None) -> bool:
+    """Trade small soft losses only for measurable improvement on the same evidence."""
+    protected = GATE_HARD | PHOTO_CHECKS | {"outdoor.no_phantoms", "outdoor.coplanar_duplicates"}
+    if not found or any(item.check_id in protected or item.before - item.after > ADDED_SOFT_DROP + 1e-9
+                        for item in found):
+        return False
+    old, new = _checks(before), _checks(after)
+    if old.keys() - new.keys() or not gate_ok(before, after):
+        return False
+    if _structure(before_model) - _structure(after_model):
+        return False
+    if any(not math.isfinite(check.score) or not math.isfinite(check.weight)
+           for check in (*old.values(), *new.values())):
+        return False
+    # Do not let an unverified photo increase inflate either weighted mean, even alongside a point gain.
+    for key in PHOTO_CHECKS.intersection(old):
+        if _score_of(new[key]) > _score_of(old[key]):
+            digest = getattr(old[key], "metrics", {}).get("sharp_views_digest")
+            if not digest or digest != getattr(new[key], "metrics", {}).get("sharp_views_digest"):
+                return False
+    # Formal improvements and extra checks cannot stand in for newly measured support.
+    if not any((key in PHOTO_CHECKS or key.endswith(("_fit", "_fit_strict", ".cloud_coverage")))
+               and _score_of(new[key]) > _score_of(old[key]) for key in old):
+        return False
+    total = paired_scores(before, after)
+    realism = paired_scores(before, after, "realism")
+    return all(pair is not None and pair[1] - pair[0] >= 0.05 for pair in (total, realism))
 
 
 def _ids_of_changes(changes: Any) -> set[str]:
@@ -914,7 +958,8 @@ class ScoreGuard:
                 self._model = None
             self.current = card
             return
-        found, notes = self._filter(regressions(before, card, turn=self.turn, label=label), touched)
+        losses = regressions(before, card, turn=self.turn, label=label)
+        found, notes = self._filter(losses, touched)
         for note in notes:
             self._say(note)
         found.extend(self._consistency_regressions(touched, label))  # DXF = IFC = plan (a hard check)
@@ -923,6 +968,11 @@ class ScoreGuard:
             found.append(Regression("photo.hard_limit", "Hard geometry limit", 1.0, 0.0, self.turn, label,
                                     "; ".join(f"{row['element']}: {row['why']}" for row in vetoed),
                                     [row["element"] for row in vetoed]))
+        if (found and not self._turn_has_veto() and all(item.check_id not in GATE_HARD for item in found)
+                and net_gain(before, card, losses, before_model=self._model, after_model=self._load())):
+            self._say(f"{label}: measured net gain, {paired_text(before, card)}. Small losses: "
+                      + ", ".join(item.text() for item in found))
+            found = []
         if found:
             # Attribution per regression (before: one regression blaming another element made every regression of
             # the turn an open task, and the end rules then undid the whole turn)
@@ -1080,6 +1130,9 @@ class ScoreGuard:
             for key, group in list(groups.items())[:self.rescue_trials]:
                 tried += 1
                 group_ids = set().union(*(ids for _op, ids in group))
+                if any(item.check_id in ("export.dxf_ifc", "photo.hard_limit")
+                       and group_ids.intersection(item.element_ids) for item in found):
+                    continue  # A scorecard alone cannot clear an export or depth veto.
                 try:
                     done = self._store_trial([op for op, _ids in group], prompt + " [score guard: rescued part]",
                                              culprits - group_ids, before, cloud,
@@ -1130,7 +1183,7 @@ class ScoreGuard:
         try:
             trial = self._rescore() if self.active else None
             ok = (trial is not None and before is not None
-                  and not self._trial_regressions(before, trial, own)) if self.active else True
+                  and not self._trial_regressions(before, trial, own, proposal.plan)) if self.active else True
             if ok and realism_ids is not None and self.realism is not None:
                 ok = not self._realism_drops(dict(self.realism.scores(self._load()) or {}), realism_ids)
         finally:
@@ -1143,11 +1196,17 @@ class ScoreGuard:
         summary = proposal.summary() if callable(getattr(proposal, "summary", None)) else ops
         return accepted.edit_id, trial, len(summary)
 
-    def _trial_regressions(self, before: Any, trial: Any, culprits: set[str]) -> list[Regression]:
+    def _turn_has_veto(self) -> bool:
+        return any(row["turn"] == self.turn and row["result"] == "vetoed" for row in self.photo_rows)
+
+    def _trial_regressions(self, before: Any, trial: Any, culprits: set[str], model: Any = None) -> list[Regression]:
         """Regressions of the kept part of a turn: after the acceptance by the photos / the new-element tolerance, and
         without the regressions of this turn that are already open tasks (not worse than when they were noted) - they
         would have stayed with the whole turn too, so they do not cost the kept ops."""
-        found = self._filter(regressions(before, trial), self._turn_touched - culprits)[0]
+        losses = regressions(before, trial)
+        if not self._turn_has_veto() and net_gain(before, trial, losses, before_model=self._model, after_model=model):
+            return []
+        found = self._filter(losses, self._turn_touched - culprits)[0]
         open_now = {item.check_id: item.after for item in self.pending if item.turn == self.turn}
         return [item for item in found
                 if not (item.check_id in open_now and item.after >= open_now[item.check_id] - MIN_DROP)]

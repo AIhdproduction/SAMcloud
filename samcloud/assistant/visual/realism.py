@@ -129,6 +129,8 @@ class ViewRaster:
     depth: np.ndarray  # float32, 0 = invalid, camera units
     labels: np.ndarray  # int16, -1 = no label map, 0 = no class
     has_labels: bool
+    sharpness: float | None = None
+    source_key: str = ""
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -137,12 +139,19 @@ class ViewRaster:
     @classmethod
     def from_working(cls, raster: Any) -> "ViewRaster":
         labels = np.asarray(raster.labels).astype(np.int16, copy=False)
+        sharpness = None
+        if getattr(raster, "gray", None) is not None:
+            import cv2
+
+            # The working raster is already downsampled. Measure before privacy masking.
+            sharpness = float(cv2.Laplacian(raster.gray, cv2.CV_64F).var())
         return cls(
             edge_mask=np.asarray(raster.edge_mask, dtype=bool),
             orientation=np.asarray(raster.edge_orientation, dtype=np.float32),
             depth=np.asarray(raster.depth, dtype=np.float32),
             labels=labels,
             has_labels=bool(np.any(labels >= 0)),
+            sharpness=sharpness, source_key=str(getattr(raster, "key", "")),
         )
 
 
@@ -276,6 +285,7 @@ class RealismResult:
     geometry_digest: str = ""
     metres_per_unit: float = 1.0
     notes: list[str] = field(default_factory=list)
+    sharp_views_digest: str = ""
 
     @property
     def score(self) -> float | None:
@@ -303,6 +313,7 @@ class RealismResult:
             "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "geometry_digest": self.geometry_digest, "metres_per_unit": round(self.metres_per_unit, 6),
             "views": self.views, "labelled_views": self.labelled_views,
+            "sharp_views_digest": self.sharp_views_digest,
             "summary": {"realism_photo": r(self.score), "depth": r(self.depth_score), "edges": r(self.edge_score),
                         "silhouette": r(self.silhouette_score),
                         "silhouette_iou": {key: r(value) for key, value in self.silhouette_iou.items()},
@@ -806,6 +817,7 @@ class RealismState:
         self._dirty: set[int] = set()
         self._element_cache: dict[int, ElementResult] = {}
         provider = raster_provider
+        sharpness = []
         for view in views:
             name = str(getattr(view, "name", ""))
             raw = rasters.get(name) if rasters is not None else None
@@ -818,6 +830,8 @@ class RealismState:
             if raw is None:
                 continue
             raster = raw if isinstance(raw, ViewRaster) else ViewRaster.from_working(raw)
+            sharpness.append({"file": name, "flight": str(Path(name).parent), "sharpness": raster.sharpness,
+                              "key": raster.source_key})
             cam = _Cam.of(view)
             height, width = raster.shape
             step = max(1, int(self.settings.render_step))
@@ -828,6 +842,18 @@ class RealismState:
                                 depth=bdepth, labels=blabels, has_labels=raster.has_labels)
             self.views.append(_View(cam, raster, width / float(cam.width), height / float(cam.height), bdepth, blabels,
                                     bdepth.shape[1] / float(cam.width), bdepth.shape[0] / float(cam.height)))
+        self.sharp_views_digest = ""
+        if sharpness:
+            from samcloud.drone.dataset_report import find_blurry
+
+            blurred = {row["file"] for row in find_blurry(sharpness)}
+            if blurred:
+                self.views = [view for view in self.views if view.name not in blurred]
+                self.notes.append(f"Excluded {len(blurred)} blurry photos from realism measurements.")
+            usable = [row for row in sharpness if row["file"] not in blurred]
+            if usable and all(row["sharpness"] is not None and math.isfinite(row["sharpness"]) for row in usable):
+                sources = sorted((row["file"], row["key"]) for row in usable)
+                self.sharp_views_digest = hashlib.sha256(json.dumps(sources).encode()).hexdigest()
         self.view_by_name = {view.name: view for view in self.views}
 
     # ---------------------------------------------------------------------------------------------------- helpers
@@ -1389,7 +1415,7 @@ class RealismState:
             kind=self.kind, views=len(self.views), labelled_views=labelled, elements=elements, silhouette_iou=iou,
             depth_score=depth_score, edge_score=edge_score, silhouette_score=silhouette_score, seen_empty=seen_empty,
             hotspots=hotspots[: settings.hotspots], seconds=seconds, geometry_digest=self.digest,
-            metres_per_unit=self.mpu, notes=list(self.notes),
+            metres_per_unit=self.mpu, notes=list(self.notes), sharp_views_digest=self.sharp_views_digest,
         )
 
     def _element_result(self, slot: int, rows: list[tuple[str, _ViewStats]]) -> ElementResult:
@@ -1773,6 +1799,7 @@ def result_from_dict(data: dict[str, Any]) -> RealismResult:
         seen_empty=list(summary.get("seen_empty") or []), hotspots=list(data.get("hotspots") or []),
         seconds=float(data.get("seconds") or 0.0), geometry_digest=str(data.get("geometry_digest") or ""),
         metres_per_unit=float(data.get("metres_per_unit") or 1.0), notes=list(data.get("notes") or []),
+        sharp_views_digest=str(data.get("sharp_views_digest") or ""),
     )
 
 

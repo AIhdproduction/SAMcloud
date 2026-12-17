@@ -328,7 +328,8 @@ def vehicle_holes(adapter: Adapter) -> list[dict[str, Any]]:
 
             parts = [polygon] if polygon.geom_type == "Polygon" else list(getattr(polygon, "geoms", []))
             filled = unary_union([Polygon(p.exterior) for p in parts if p.geom_type == "Polygon"])
-            hole = max(hole, float(footprint.intersection(filled.difference(polygon)).area / max(footprint.area, 1e-9)))
+            uncovered = footprint.intersection(filled).difference(ctx.pavement_union)
+            hole = max(hole, float(uncovered.area / max(footprint.area, 1e-9)))
         if coverage >= 0.95 and hole <= 0.3:
             continue
         centre = np.asarray(footprint.centroid.coords[0])

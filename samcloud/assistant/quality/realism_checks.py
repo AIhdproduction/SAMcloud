@@ -122,7 +122,7 @@ def check_photo_depth(ctx: Any) -> Check:
                + (" -- move faces onto the measured surfaces (several photos agree)" if rows else ""))
     return result(check_id, measured.depth_score, not rows and measured.depth_score >= 0.85, details, ids,
                   metrics={"depth": measured.depth_score, "views": measured.views, "elements": len(rows),
-                           "seconds": measured.seconds})
+                           "seconds": measured.seconds, "sharp_views_digest": getattr(measured, "sharp_views_digest", "")})
 
 
 def check_photo_edges(ctx: Any) -> Check:
@@ -140,7 +140,8 @@ def check_photo_edges(ctx: Any) -> Check:
     details = (f"{measured.edge_score * 100:.0f} % of the visible model edges lie on a parallel photo edge"
                + (f"; several photos agree on an offset: {text}" if text else ""))
     return result(check_id, measured.edge_score, not rows and measured.edge_score >= 0.6, details, ids,
-                  metrics={"edges": measured.edge_score, "offset_elements": len(rows)})
+                  metrics={"edges": measured.edge_score, "offset_elements": len(rows),
+                           "sharp_views_digest": getattr(measured, "sharp_views_digest", "")})
 
 
 def check_photo_silhouette(ctx: Any) -> Check:
@@ -156,7 +157,8 @@ def check_photo_silhouette(ctx: Any) -> Check:
     details = (f"silhouette IoU against the photo labels ({measured.labelled_views} labelled photos): {iou}"
                + (f"; elements the photos label differently: {text}" if text else ""))
     return result(check_id, measured.silhouette_score, not rows and measured.silhouette_score >= 0.7, details, ids,
-                  metrics={"iou": dict(measured.silhouette_iou), "labelled_views": measured.labelled_views})
+                  metrics={"iou": dict(measured.silhouette_iou), "labelled_views": measured.labelled_views,
+                           "sharp_views_digest": getattr(measured, "sharp_views_digest", "")})
 
 
 def _countable(element: Any) -> bool:
@@ -186,7 +188,8 @@ def _seen_empty_check(ctx: Any, check_id: str, extra: list[tuple[str, str]], ext
                "; ".join(text for _id, text in rows[:6]) + " -- an element the cameras see through is wrong or too big: "
                "delete it, shrink it or move it where the points are")
     return result(check_id, score, not rows, details, [row[0] for row in rows],
-                  metrics={"seen_empty": len(rows), "elements": total})
+                  metrics={"seen_empty": len(rows), "elements": total,
+                           "sharp_views_digest": getattr(measured, "sharp_views_digest", "")})
 
 
 def check_indoor_seen_empty(ctx: Any) -> Check:
@@ -391,6 +394,7 @@ def check_opening_fit(ctx: Any) -> Check:
     structure = points.subset(np.isin(points.cls, (DOOR_CLASS, WINDOW_CLASS, WALL_CLASS)))
     findings: list[dict[str, Any]] = []
     values: list[float] = []
+    windows_measured = 0
     for opening in openings:
         wall = ctx.wall_by_id[opening.host_wall_id]
         origin, axis, normal, length, thickness = _wall_frame_m(ctx, wall)
@@ -449,6 +453,7 @@ def check_opening_fit(ctx: Any) -> Check:
             if abs(measured["width"] - width) > 0.12:
                 problems.append(f"width {width:.2f} m, points {measured['width']:.2f} m")
             if "sill" in measured and str(opening.kind) == "window":
+                windows_measured += 1
                 parts.append(_ramp(measured["sill"] - sill, 0.10, 0.45))
                 parts.append(_ramp(measured["head"] - head, 0.10, 0.45))
                 if abs(measured["sill"] - sill) > 0.15:
@@ -466,7 +471,9 @@ def check_opening_fit(ctx: Any) -> Check:
     details = ("doors and windows sit where their points / wall holes are" if not findings else
                "; ".join(f["text"] for f in findings[:6]) + " -- move / resize the openings to their points")
     return result("indoor.opening_fit", score, not findings, details, ids,
-                  metrics={"openings": len(values), "bad": len(findings), "findings": findings[:20]})
+                  metrics={"openings": len(values), "bad": len(findings), "findings": findings[:20],
+                           "windows": sum(str(o.kind) == "window" for o in ctx.plan.openings),
+                           "windows_measured": windows_measured})
 
 
 # ---------------------------------------------------------------------------------------------- outdoor point fit

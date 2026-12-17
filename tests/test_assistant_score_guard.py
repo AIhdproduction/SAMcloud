@@ -198,6 +198,116 @@ def _plan(project: Path) -> Any:
     return IndoorDomain(project, LEVEL_ID).load_base()
 
 
+def _trade_cards(gain="indoor.wall_face_fit", metrics=None):
+    cards = []
+    for fit, other in ((0.6, 1.0), (0.8, 0.98)):
+        checks = [
+            Check(gain, "fit", "fit", 1.0, fit, False, "measured", metrics=metrics or {}),
+            Check("indoor.furniture_fit", "other", "other", 1.0, other, False, "measured"),
+        ]
+        cards.append(Scorecard("indoor", LEVEL_ID, weighted_score(checks), checks, 0.01))
+    return cards
+
+
+@pytest.mark.parametrize("operation,target", [("delete_wall", "W002"), ("delete_wall", "W005"),
+                                               ("delete_opening", "O001")])
+def test_net_gain_cannot_buy_a_missing_wall_or_door(operation, target):
+    plan = make_plan()
+    edited = _apply(plan, operation, target).plan
+    assert find_element(edited, target) is None
+    before, after = _trade_cards()
+    losses = score_guard.regressions(before, after)
+    for group in (None, "realism"):
+        start, end = score_guard.paired_scores(before, after, group)
+        assert end > start
+    assert score_guard.net_gain(before, after, losses, before_model=plan, after_model=plan)
+    assert not score_guard.net_gain(before, after, losses, before_model=plan, after_model=edited)
+
+
+@pytest.mark.parametrize("gain", ["indoor.photo_silhouette", "indoor.photo_edges", "indoor.photo_depth"])
+def test_net_gain_requires_sharp_photos_on_both_sides(gain):
+    before, after = _trade_cards(gain)
+    losses = score_guard.regressions(before, after)
+    assert not score_guard.net_gain(before, after, losses)
+    for card in (before, after):
+        card.checks[0].metrics["sharp_views_digest"] = "same sharp views"
+    assert score_guard.net_gain(before, after, losses)
+    after.checks[0].metrics["sharp_views_digest"] = ""
+    assert not score_guard.net_gain(before, after, losses)
+
+
+def test_blurry_view_cannot_supply_sam_or_photo_gain():
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    from samcloud.assistant.quality.realism_checks import check_photo_silhouette
+    from samcloud.assistant.visual.realism import RealismState, result_from_dict
+    from test_visual_realism import _ring, _room, _truth_raster
+
+    geometry = _room()
+    views = _ring(3)
+    rasters = {}
+    for index, view in enumerate(views):
+        truth = _truth_raster(geometry, view)
+        gray = truth.edge_mask.astype(np.uint8) * 255
+        rasters[view.name] = SimpleNamespace(gray=cv2.GaussianBlur(gray, (31, 31), 7) if index == 0 else gray,
+                                            edge_mask=truth.edge_mask, edge_orientation=truth.orientation,
+                                            depth=truth.depth, labels=truth.labels)
+    blurry = RealismState(geometry, views[:1], kind="indoor", rasters=rasters).full()
+    assert blurry.views == 0 and not blurry.sharp_views_digest
+    assert blurry.silhouette_score is blurry.edge_score is blurry.depth_score is None
+    mixed = RealismState(geometry, views, kind="indoor", rasters=rasters).full()
+    sharp = RealismState(geometry, views[1:], kind="indoor", rasters=rasters).full()
+    assert mixed.views == mixed.labelled_views == 2
+    assert mixed.check_scores() == sharp.check_scores()
+    restored = result_from_dict(mixed.to_dict())
+    check = check_photo_silhouette(SimpleNamespace(plan=None, _photo_realism=restored))
+    assert check.metrics["sharp_views_digest"] == sharp.sharp_views_digest != ""
+
+
+def test_net_gain_does_not_keep_a_stored_door_deletion(tmp_path, monkeypatch):
+    class DoorQuality(PlanQuality):
+        def compute_scorecard(self, project_dir, scope, *, kind, plan=None):
+            missing = find_element(plan, "O001") is None
+            card = _trade_cards()[int(missing)]
+            if missing:
+                card.checks[1].element_ids = ["O001"]
+            return card
+
+    project = make_project(tmp_path, with_cloud=True)
+    _use(monkeypatch, FakeProvider([call("delete_opening", target="O001", reason="suspected duplicate door"),
+                                   verdict("O001"), verdict(), verdict(), verdict()]), DoorQuality())
+    logs = []
+    _run(project, logs)
+    assert any("took back" in line and "indoor.furniture_fit" in line for line in logs)
+    assert find_element(_plan(project), "O001") is not None
+    assert not _active_ops(project)
+
+
+def test_net_gain_keeps_both_stored_ops_after_the_final_gate(tmp_path, monkeypatch):
+    class FitQuality(PlanQuality):
+        def compute_scorecard(self, project_dir, scope, *, kind, plan=None):
+            changed = _thickness(plan, "W005") < 0.18
+            checks = [
+                Check("indoor.wall_face_fit", "wall", "wall", 1.0,
+                      0.8 if _thickness(plan, "W001") < 0.28 else 0.6, False, "wall points"),
+                Check("indoor.furniture_fit", "fit", "fit", 1.0, 0.98 if changed else 1.0,
+                      not changed, "footprint", element_ids=["W005"] if changed else []),
+            ]
+            return Scorecard(kind=kind, scope=scope, score=weighted_score(checks), checks=checks, seconds=0.01)
+
+    project = make_project(tmp_path, with_cloud=True)
+    _use(monkeypatch, FakeProvider([TWO_WALLS, verdict("W005", "W001"), verdict(), verdict(), verdict()]), FitQuality())
+    logs = []
+    report = _run(project, logs)
+    assert report.applied_ops == 2
+    assert any("measured net gain" in line for line in logs)
+    assert _active_ops(project) == [[("set_wall_thickness", "W005"), ("set_wall_thickness", "W001")]]
+    _end_not_below_start(logs)
+
+
 def _end_not_below_start(logs: list[str]) -> None:
     import re
 

@@ -32,6 +32,29 @@ CLOUD_CONTEXT = {"claude_code": 200_000, "anthropic": 200_000, "openai": 128_000
 DEFAULT_CONTEXT = 32_768
 
 
+# Only the automatic budgets grow. Explicit non-default limits, including zero, stay in force.
+AUTO_TIME_CAP_S = 8 * 3600
+ADAPTIVE_POOLS = (
+    "review_edit_reserve_calls", "review_photo_reserve_calls", "review_attempts_total",
+    "review_photo_phase_max_furniture", "review_photo_phase_max_walls", "review_photo_phase_max_outdoor",
+    "review_gate_trials", "review_gate_repair_calls",
+)
+
+
+def adaptive_limits(settings: Any, elements: int, defects: int) -> dict[str, int]:
+    """Add up to four quarters for large inventories and failing checks, at most twice each default."""
+    from samcloud.assistant.settings import AssistantSettings
+
+    defaults = AssistantSettings()
+    quarters = min(4, max(0, elements) // 100 + (max(0, defects) + 4) // 5)
+    limits = {}
+    for name in ADAPTIVE_POOLS:
+        base = getattr(defaults, name)
+        value = getattr(settings, name, base)
+        limits[name] = base + base * quarters // 4 if value == base else value
+    return limits
+
+
 def reported_window(*values: Any) -> int:
     """First positive integer token count in endpoint metadata, or zero if unknown."""
     for value in values:

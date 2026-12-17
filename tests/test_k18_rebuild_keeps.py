@@ -209,3 +209,20 @@ def test_a_carried_opening_stays_below_the_local_roof_of_its_wall():
     host, opening = made[0], made[1]
     assert dropped == 0
     assert float(host.params.base_offset) + float(opening.params.sill_height) + float(opening.params.height) == pytest.approx(5.4, abs=1e-6)
+
+
+def _rebuild_steps(roof):
+    return {"op": "rebuild_building", "target": "building-1", "params": {"steps": [
+        {"step": "start"}, {"step": "footprint", "polygon": _lv([(0, 0), (20, 0), (20, 10), (0, 10)])}, roof, {"step": "commit"}]}}
+
+
+def test_a_multi_level_flat_roof_needs_no_eave_and_takes_level_heights_sent_as_text():
+    from samcloud.assistant.edits import EditError
+
+    old = _prism([(0, 0), (20, 0), (20, 10), (0, 10)], 8.0)
+    levels = [{"z": f"{ORIGIN[2] + 8.0}"}, {"z": ORIGIN[2] + 9.5, "polygon": _lv([(0, 0), (10, 0), (10, 10), (0, 10)])}]
+    proposal = _proposal(old)
+    changes = proposal.apply(_rebuild_steps({"step": "roof", "type": "flat_multi", "levels": levels}))
+    assert changes and "levels" in changes[0].note
+    with pytest.raises(EditError, match="at least 2 m above the ground"):
+        _proposal(old).apply(_rebuild_steps({"step": "roof", "type": "flat", "eave_height_m": 1.0}))

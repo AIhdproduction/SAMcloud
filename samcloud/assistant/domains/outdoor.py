@@ -108,9 +108,10 @@ _READ_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         "(text in id or name).",
         {"type": "object", "properties": {"category": {"type": "string"}, "label": {"type": "string"}}, "additionalProperties": False}),
     "element_details": (
-        "Everything about one element: LV95 axis / position, LN02 heights, dimensions, origin of each value, evidence.",
+        "Read one current element id or display label. A vehicle id from a surface finding gives its measured footprint.",
         {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}),
     "points_in_box": (
+        "Use box={e:[east_min,east_max], n:[north_min,north_max]} with numbers in metres, max 100 m per side. "
         "Measure the classified point cloud in an LV95 box: point count, classes (tree canopy, tree trunk, manhole cover, "
         "fence, garden wall, curb, road, ...) with count, height range and bounding box, a height histogram (LN02, 0.5 m "
         "bins) and the terrain height. Use it before adding anything: no points = no evidence.",
@@ -166,20 +167,30 @@ def _region_of_box(scene: Any, box: Any) -> Any:
     from samcloud.assistant.domains.outdoor_cloud import Region
     from samcloud.assistant.domains.outdoor_scene import to_local_z
 
-    if not isinstance(box, dict):
-        raise ValueError("box must be an object {e, n}")
+    from samcloud.assistant.tools import object_argument
+
+    box = object_argument(box, "box")
+    for axis in ("e", "n", "z"):
+        if axis == "z" and box.get(axis) is None:
+            continue
+        pair = box.get(axis)
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or any(isinstance(v, bool) for v in pair):
+            raise ValueError(f"box.{axis} needs two numbers in metres.")
     e0, e1 = sorted(float(v) for v in box["e"])
     n0, n1 = sorted(float(v) for v in box["n"])
     if not all(math.isfinite(v) for v in (e0, e1, n0, n1)) or e1 - e0 <= 0 or n1 - n0 <= 0:
         raise ValueError("box must have a positive finite size")
     if e1 - e0 > 100 or n1 - n0 > 100:
-        raise ValueError("box must be at most 100 m wide")
+        raise ValueError(f"Box spans {e1-e0:g} m east and {n1-n0:g} m north. Check for swapped axes "
+                         "or split it into boxes of at most 100 m per side.")
     x0, y0 = _local(scene, e0, n0)
     x1, y1 = _local(scene, e1, n1)
     z = box.get("z")
     z_range = None
     if z is not None:
         z0, z1 = sorted(float(v) for v in z)
+        if not math.isfinite(z0) or not math.isfinite(z1) or z0 >= z1:
+            raise ValueError("box.z needs two different finite heights.")
         z_range = (to_local_z(scene, z0), to_local_z(scene, z1))
     return Region(box=(x0, x1, y0, y1), z=z_range)
 
@@ -206,15 +217,33 @@ def _read_list(ctx: Any, arguments: dict[str, Any]) -> Any:
 
 def _read_details(ctx: Any, arguments: dict[str, Any]) -> Any:
     from samcloud.assistant.domains.outdoor_selection import element_details
-    from samcloud.assistant.tools import _error
+    from samcloud.assistant.tools import _error, detail_id
 
-    element_id = str(arguments.get("id") or "").strip()
-    if not element_id:
-        raise ValueError("id is missing")
-    details = element_details(_scene(ctx), element_id)
+    element_id = detail_id(arguments)
+    scene = _scene(ctx)
+    details = element_details(scene, element_id)
+    if not details.get("found"):
+        matches = [key for key in scene.elements if key.casefold() == element_id.casefold()]
+        if len(matches) == 1:
+            details = element_details(scene, matches[0])
+    if not details.get("found") and element_id.lower().startswith("vehicle-"):
+        from samcloud.assistant.domains.outdoor_selection import _en
+        from samcloud.assistant.quality.common import Skip
+        from samcloud.assistant.quality.outdoor import OutdoorContext, vehicle_footprints
+
+        try:
+            vehicles = vehicle_footprints(OutdoorContext(scene, project=ctx.project))
+        except Skip:
+            vehicles = []
+        for name, footprint in vehicles:
+            if name.casefold() == element_id.casefold():
+                return _to_json({"id": name, "found": True, "type": "vehicle", "editable": False,
+                                 "center": _en(scene, *footprint.centroid.coords[0]),
+                                 "outline": [_en(scene, *p) for p in footprint.exterior.coords[:-1]],
+                                 "note": "Cloud instance only. Check occluded_edge at the centre before filling."})
     if not details.get("found"):
         return _error(f"No element {element_id!r} in the site model.", "assistant.edit.not_found", {"id": element_id},
-                      "Use list_elements to see the ids.")
+                      "Refresh list_elements after edits. Use a current id or display label, not an old merged id.")
     return _to_json(details)
 
 
@@ -328,11 +357,11 @@ def outdoor_read_tools() -> list[ToolDef]:
 _ADD_OPS = ("add_tree", "add_manhole")
 
 
-_MEASURING_OPS = ("rebuild_building",)
+_MEASURING_OPS = ("rebuild_building", "close_fence_gap")
 
 
 def _edit(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
-    from samcloud.assistant.edits import EditOp
+    from samcloud.assistant.edits import EditError, EditOp
     from samcloud.assistant.tools import MANUAL_NOT_ALLOWED_KEY, _error, _summary_entry, to_json, ToolResult
 
     internal = [key for key in arguments if str(key).startswith("_")]
@@ -349,7 +378,14 @@ def _edit(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
     elif call.name in _MEASURING_OPS:
         cloud = ctx.cloud_or_none()  # The rebuild measures against the roof points (it loads the cloud itself as fallback)
     op = EditOp.from_tool_call(call.name, arguments)
-    changes = ctx.proposal.apply(op, cloud=cloud)
+    try:
+        changes = ctx.proposal.apply(op, cloud=cloud)
+    except EditError as error:
+        if (call.name == "rebuild_building" and error.key == "assistant.outdoor.rebuild_no_draft"
+                and op.params.get("step") == "status"):
+            return _to_json({"ok": True, "draft": None, "changes": [],
+                             "note": "There is no draft. Use step 'start' before changing this building."})
+        raise
     applied = {change.element_id for change in changes}
     entries = [_summary_entry(entry) for entry in ctx.proposal.summary() if entry["element_id"] in applied]
     payload: dict[str, Any] = {"ok": True, "op": call.name, "changes": entries[:40], "changed_elements": len(entries),

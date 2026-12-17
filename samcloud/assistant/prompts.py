@@ -426,6 +426,16 @@ def _review_json(text: str) -> Any:
     return None
 
 
+def parse_review_checklist(text: str) -> dict[str, str]:
+    """Read bounded, plain text claims. Only the final measurements can close a topic."""
+    data = _review_json(text)
+    claims = data.get("checklist") if isinstance(data, dict) else None
+    if not isinstance(claims, dict):
+        return {}
+    return {key: value.strip()[:240] for key, value in claims.items()
+            if isinstance(value, str) and value.strip() and len(key) <= 32}
+
+
 def parse_review_line(text: str) -> list[dict[str, Any]]:
     """The per-element verdicts of the final ``REVIEW {...}`` line (empty when missing or unreadable)."""
     data = _review_json(text)

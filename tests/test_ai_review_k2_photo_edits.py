@@ -171,7 +171,7 @@ def test_a_turn_whose_exploration_hit_the_limit_still_applies_its_edit(tmp_path:
     provider = FakeProvider(script)
     monkeypatch.setattr("samcloud.assistant.providers.base.get_provider", lambda name, settings, creds: provider)
     monkeypatch.setattr(review_learning, "_quality", lambda: None)
-    monkeypatch.setattr(review, "tool_call_limit", lambda objects: 2)
+    monkeypatch.setattr(review, "tool_call_limit", lambda objects, *, defects=0: 2)
 
     report = review.run_review(project, LEVEL_ID, kind="indoor", settings=_settings(), creds=dict(CREDS),
                                logger=lambda _m: None)

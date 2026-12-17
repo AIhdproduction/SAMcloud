@@ -84,6 +84,32 @@ class Target:
         return max(0, self.limit - len(self.variants))
 
 
+def variant_ops(value: Any) -> list[dict[str, Any]]:
+    """Decode a complete variant or reject it before measuring or applying any part of it."""
+    from samcloud.assistant.tools import object_argument
+
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError("Send ops as a JSON array of {op, target, params} objects.") from None
+    if not isinstance(value, list) or len(value) > MAX_OPS:
+        raise ValueError(f"Send at most {MAX_OPS} ops in one JSON array.")
+    result = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict) or not isinstance(item.get("op"), str) or not item["op"].strip():
+            raise ValueError(f"ops[{index}] needs an op name and a params object.")
+        params = dict(object_argument(item.get("params", {}), f"ops[{index}].params"))
+        nested = params.pop("target", None)
+        if nested and item.get("target") and nested != item["target"]:
+            raise ValueError(f"Conflicting targets in ops[{index}]. Give target once, alongside op.")
+        row = {**item, "params": params}
+        if nested:
+            row["target"] = nested
+        result.append(row)
+    return result
+
+
 class Attempts:
     """The variants of one review (see the module doc).  ``domain`` gives ``new_proposal(plan)``; ``guard`` (optional)
     the realism, the quality score and the hard vetoes; ``depth`` (optional) a DepthJudge."""
@@ -110,7 +136,8 @@ class Attempts:
                                 f"{self.per_room} variants) WITHOUT applying it: SAMcloud measures it on a copy "
                                 "(photos, depth maps, points, hard limits, score) and answers with the numbers. Try "
                                 "again with a better variant, then finish=true applies the best one (also applied "
-                                "when the attempts are used up). Add self_check with your own verdict and numbers."),
+                                "when the attempts are used up or the turn ends). A decided target cannot be retried. "
+                                "Add self_check with your own verdict and numbers."),
                 "parameters": {"type": "object", "properties": {
                     "target": {"type": "string", "description": "Element or room id (or a name for a new element)."},
                     "scope": {"type": "string", "enum": ["element", "room"]},
@@ -186,21 +213,25 @@ class Attempts:
         key = str(arguments.get("target") or "").strip()
         if not key:
             return {"ok": False, "error": "target is missing"}
+        try:
+            ops = variant_ops(arguments.get("ops", []))
+        except ValueError as error:
+            return {"ok": False, "error": str(error), "hint": "Correct all ops. No attempt was used."}
         target = self._target(key, str(arguments.get("scope") or "element"))
-        ops = arguments.get("ops") if isinstance(arguments.get("ops"), list) else []
         if not ops:  # finish without a new variant: apply the best one
             if target.variants:
                 return self.apply_best(ctx, target)
             return {"ok": False, "error": "give the ops of a variant"}
         if target.status != "open":
-            return {"ok": False, "error": f"{target.key} is decided ({target.status}); start another target"}
+            return {"ok": False, "error": f"{target.key} is decided ({target.status}).",
+                    "hint": "Inspect the current element with element_details. Use check_edit for a new correction."}
         if target.left() <= 0 or self.used >= self.total:
             result = self.apply_best(ctx, target)
             result["note"] = ("no attempts left for this target" if target.left() <= 0 else
                               "the attempt pool of this review is used up") + "; " + str(result.get("note") or "")
             return result
         self.used += 1
-        variant = Variant(len(target.variants) + 1, [copy.deepcopy(op) for op in ops[:MAX_OPS] if isinstance(op, dict)])
+        variant = Variant(len(target.variants) + 1, copy.deepcopy(ops))
         self.measure(ctx, variant)
         self._last = variant if not variant.veto.startswith("op ") else None
         check = arguments.get("self_check") if isinstance(arguments.get("self_check"), dict) else {}

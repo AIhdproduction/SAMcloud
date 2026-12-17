@@ -190,15 +190,15 @@ class AssistantSettings:
     # user's explicit choice, which a provider change never overwrites (see effective_full_control)
     full_control: bool | None = None
     # re-cut room outlines after wall moves / turns / extensions; off preserves the established edit behaviour
-    recut_rooms_after_wall_edit: bool = False
+    recut_rooms_after_wall_edit: bool = True
     # automatic AI review while DXF / IFC are generated (samcloud.assistant.review); it always applies directly after QA
     auto_review: bool = True
     # whether the review applies its edits directly: "yes" / "no" / "auto" ("" = legacy tier behaviour)
     apply_mode: str = ""
     review_max_turns: int = 4  # kept for old settings files; the review covers every element in batches (no turn cap)
-    review_timeout_s: float = 0.0  # optional hard total time limit (seconds); 0 = computed from the objects (default)
+    review_timeout_s: float = 0.0  # optional hard total time limit (seconds); 0 = automatic with an eight-hour cap
     review_seconds_per_object: float = (
-        0.0  # time budget per object; 0 = shared default of 60 seconds
+        0.0  # time budget per object; 0 = shared default of 180 seconds
     )
     review_final_turn_s: float = 1800.0  # time budget of the open final turn
     review_stall_s: float = 600.0  # hang protection: no answer / tool call this long -> that batch is skipped
@@ -258,6 +258,7 @@ class AssistantSettings:
     )
     review_photo_phase_max_furniture: int = 8
     review_photo_phase_max_walls: int = 4
+    review_photo_phase_max_outdoor: int = 6
     review_photo_phase_wall_realism: float = (
         0.6  # a wall whose photo realism is below this is a candidate too
     )

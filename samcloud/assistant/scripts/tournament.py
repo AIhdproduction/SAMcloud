@@ -1,6 +1,6 @@
 """The expert-script tournament (P3): every run tests all versions per task slot and keeps the best result.
 
-Flow of one review (``samcloud/assistant/review.py``, switch ``scripts_tournament``, default off):
+Flow of one review (``samcloud/assistant/review.py``, switch ``scripts_tournament``, default on):
 
 1. :class:`OpsScorer` scores the current plan / scene (v0 = the built-in pipeline, unchanged).
 2. :func:`samcloud.assistant.scripts.slot_evidence.build_slot_evidence` builds the evidence package of every ``ops``
@@ -180,9 +180,12 @@ def score_deltas(before: Any, after: Any) -> dict[str, float | None]:
 
 def better_than(before: Any, after: Any, min_gain: float) -> bool:
     """The guard of the tournament: no drop of the total, realism or hygiene, and a total gain of >= ``min_gain``."""
-    from samcloud.assistant.score_guard import gate_ok
+    from samcloud.assistant.score_guard import gate_ok, net_gain, paired_summary, regressions
 
     if before is None or after is None or not gate_ok(before, after):
+        return False
+    losses = regressions(before, after)
+    if paired_summary(before, after)["dropped"] or (losses and not net_gain(before, after, losses)):
         return False
     delta = score_deltas(before, after).get("total")
     return delta is not None and delta >= float(min_gain) - EPS
@@ -261,7 +264,12 @@ class OpsScorer:
 
             with tempfile.TemporaryDirectory(prefix="samcloud_tournament_qa_", ignore_cleanup_errors=True) as work:
                 qa = _domain_qa(self.domain, proposal, self.base, Path(work))
-            qa_ok = bool(getattr(qa, "ok", True))
+            qa_ok = bool(getattr(qa, "ok", False))
+            if qa_ok:
+                from samcloud.assistant.export_consistency import mismatch_keys, model_consistency, outdoor_model_consistency
+
+                consistency = model_consistency if self.kind == "indoor" else outdoor_model_consistency
+                qa_ok = not (mismatch_keys(consistency(proposal.plan)) - mismatch_keys(consistency(self.base)))
         except Exception as error:  # noqa: BLE001 - a QA that cannot run refuses the result
             LOGGER.info("tournament: QA failed (%s)", type(error).__name__)
             qa_ok = False
@@ -380,6 +388,7 @@ class TournamentResult:
     card: Any = None
     ops: list[dict[str, Any]] = field(default_factory=list)
     edit_id: str | None = None
+    applied_changes: int = 0
     retired: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     promoted: dict[str, list[str]] = field(default_factory=dict)
     seconds: float = 0.0
@@ -450,7 +459,7 @@ def run_tournament(project: Path, scope: str, kind: str, domain: Any, base: Any,
                 card = outcome.card
         result.ops, result.card = cumulative, card
         if apply and cumulative:
-            result.edit_id = _store(project, scope, domain, base, cumulative, log)
+            result.edit_id, result.applied_changes = _store(project, scope, domain, base, cumulative, log)
         for outcome in result.slots:
             library.append_ledger(outcome.slot, ledger_rows(outcome, run_id=result.run_id, project_hash=phash, kind=kind,
                                                             applied=bool(result.edit_id) or not apply))
@@ -469,7 +478,7 @@ def run_tournament(project: Path, scope: str, kind: str, domain: Any, base: Any,
     return result
 
 
-def _store(project: Path, scope: str, domain: Any, base: Any, ops: list[dict[str, Any]], log: Callable[[str], None]) -> str | None:
+def _store(project: Path, scope: str, domain: Any, base: Any, ops: list[dict[str, Any]], log: Callable[[str], None]) -> tuple[str | None, int]:
     """Store the winning ops as one undoable history edit (QA passed in the tournament already)."""
     from samcloud.assistant.history import History
 
@@ -486,10 +495,10 @@ def _store(project: Path, scope: str, domain: Any, base: Any, ops: list[dict[str
         accepted = History.load(project, scope, domain.history_backend()).accept_with_report(
             proposal, prompt="scripts tournament: " + ", ".join(sorted({str(op["op"]) for op in ops}))[:1900],
             provider="scripts", model="tournament", source=SOURCE)
-        return str(accepted.edit_id)
+        return str(accepted.edit_id), len(proposal.summary())
     except Exception as error:  # noqa: BLE001
         log(f"scripts tournament: the winning ops were not stored ({type(error).__name__}: {error})")
-        return None
+        return None, 0
 
 
 def report_path(project: Path, scope: str) -> Path:

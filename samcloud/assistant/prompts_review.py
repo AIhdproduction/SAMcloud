@@ -198,7 +198,7 @@ a clean IFC model.
 - Everything is labelled right: every room has a fitting German and English name; doors, windows and furniture carry
   their real type.
 SAMcloud measures this with a quality score (0-100, weighted checks) before and after your review. The score after your
-review is what counts: fix what the failing checks name, and never make a passing check fail.""",
+review is what counts. Fix failing checks. Small soft losses need a measured gain in both score and realism. Protect hard checks and hygiene.""",
         "de": """DAS ZIEL dieser Prüfung (für jedes Modell gleich): Wenn du fertig bist, ist das Geschoss ein sauberer
 Grundrissplan und ein sauberes IFC-Modell.
 - Alle Wände stimmen: gerade, am gemessenen Ort und in der gemessenen Dicke, an den Ecken geschlossen, vom Boden bis zur
@@ -221,7 +221,7 @@ correctly built.
 - It is built correctly: heights from the measurements; fences, railings and walls on the right base; the road, the
   pavement and the terrain continue under cars and other movable objects (no hole below a vehicle).
 SAMcloud measures this with a quality score (0-100, weighted checks) before and after your review. The score after your
-review is what counts: fix what the failing checks name, and never make a passing check fail.""",
+review is what counts. Fix failing checks. Small soft losses need a measured gain in both score and realism. Protect hard checks and hygiene.""",
         "de": """DAS ZIEL dieser Prüfung (für jedes Modell gleich): Wenn du fertig bist, ist das Arealmodell sauber und
 richtig gebaut.
 - Alles, was angeschrieben sein muss, ist angeschrieben und hat seinen echten Typ: Gebäude, Bäume, Schächte, Zäune,
@@ -655,6 +655,18 @@ def review_final_prompt(summary: dict[str, Any], *, kind: str = "indoor", contex
     request for the ``lessons`` field; both go in front of the closing line."""
     context = context or {}
     text = domain_module(kind).final_prompt(summary, context=context)
+    items = [f"{key}: {task}" for key, part, task, _ in domain_module(kind).CHECKLIST
+             if not context.get("part") or context["part"] == part]
+    if items:
+        if context.get("qa_retries"):
+            items.append("Revisit rejected changes with a smaller measured variant if the defect remains. "
+                         + " ".join(context["qa_retries"])[:320])
+        head, _, last = text.rpartition("\n")
+        text = "\n".join([head, "Completion checklist. You own the final model. Measure and fix each defect, then "
+                         "recheck against points, photos and available depth. Try variants, sandboxed analysis or reusable "
+                         "object rules where supported. Never invent missing geometry. Add a checklist object to REVIEW. "
+                         'For each key give "ok: <measurement with unit and source>", "fixed: <new measurement and source>" '
+                         'or "open: <blocker>". Unverified claims stay open.', *items, last])
     visual = visual_final_lines(context)
     if visual:
         head, _, last = text.rpartition("\n")

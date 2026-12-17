@@ -397,3 +397,64 @@ def test_quality_findings_reach_the_dossier(tmp_path: Path) -> None:
     _project, _plan, adapter = _indoor(tmp_path)
     dossier = DossierBuilder(adapter, photos=False, quality=found).build(adapter.item("W001"))
     assert dossier["quality"] and dossier["problems"][0].startswith("quality check indoor.facade_alignment")
+
+
+def test_measured_fence_bridge_replays_only_with_matching_endpoints(outdoor):
+    from assistant_outdoor_synthetic import terrain_z
+    from samcloud.assistant.domains.outdoor_cloud import OutdoorCloud
+
+    domain, scene = outdoor
+    original = _first(scene, "fence")
+    for name, ends in ((original.id, (9, 13)), ("fence-extra", (23, 27))):
+        bottom = [float(terrain_z(38, y)) for y in ends]
+        axis = [(38.0, float(y), z + 1.2) for y, z in zip(ends, bottom)]
+        params = original.params.model_copy(update={"bottom_z": bottom, "axis": axis})
+        scene.elements[name] = original.model_copy(update={"id": name, "params": params})
+    y = np.arange(13.01, 23.0, 0.04)
+    xyz = np.column_stack((y * 0 + 38, y, terrain_z(38, y) + 1.2))
+    proposal = domain.new_proposal(scene)
+    op = {"op": "close_fence_gap", "target": original.id, "params": {"other": "fence-extra"}}
+    with pytest.raises(EditError):
+        proposal.apply(op)
+    proposal.apply(op, cloud=OutdoorCloud(xyz, np.full(len(xyz), 77)))
+    assert "fence-extra" not in proposal.plan.elements
+    stored = proposal.ops[0]
+    with pytest.raises(EditError):
+        domain.new_proposal(scene).apply(stored)
+    domain.new_proposal(scene).apply(stored, replay=True)
+    stored.params["_measured_span"][0][1] += 1
+    with pytest.raises(EditError):
+        domain.new_proposal(scene).apply(stored, replay=True)
+
+
+def test_site_wall_height_delta_is_relative_to_the_median_height_of_the_details(outdoor: Any) -> None:
+    from samcloud.assistant.domains.outdoor_edits import element_height
+
+    domain, scene = outdoor
+    wall = _first(scene, "site_wall")
+    top = [float(base) + height for base, height in zip(wall.params.base_z_axis, (1.0, 1.0, 2.0))]
+    wall = wall.model_copy(update={"params": wall.params.model_copy(update={"top_z_axis": top})})
+    scene.elements[wall.id] = wall
+    assert element_height(wall) == pytest.approx(1.0)  # the median, not top_z - base_z
+    proposal = domain.new_proposal(scene)
+    proposal.apply({"op": "set_site_wall", "target": wall.id, "params": {"height_delta": 0.5}})
+    assert element_height(proposal.plan.elements[wall.id]) == pytest.approx(1.5)
+
+
+def test_close_fence_gap_raises_a_buried_bottom_and_fill_pavement_explains_a_refusal(outdoor: Any) -> None:
+    from samcloud.assistant.domains.outdoor_scene import origin_offset
+    from assistant_outdoor_synthetic import lv95, terrain_z
+
+    domain, scene = outdoor
+    fence = _first(scene, "fence")
+    proposal = domain.new_proposal(scene)
+    base = float(np.median(np.asarray(fence.params.axis)[:, 2]) - fence.params.height + origin_offset(scene)[2] - 0.3)
+    proposal.apply({"op": "set_fence_base", "target": fence.id, "params": {"base_z": base}})
+    buried = proposal.plan.elements[fence.id]
+    assert np.all(np.asarray(buried.params.bottom_z) < terrain_z(*np.asarray(buried.params.axis)[:, :2].T) - 0.2)
+    proposal.apply({"op": "close_fence_gap", "target": fence.id, "params": {"step_m": 1.0}})
+    axis = np.asarray(proposal.plan.elements[fence.id].params.axis)
+    assert np.allclose(np.asarray(proposal.plan.elements[fence.id].params.bottom_z), terrain_z(axis[:, 0], axis[:, 1]), atol=0.08)
+    with pytest.raises(EditError, match="Do not add a second surface"):
+        domain.new_proposal(scene).apply({"op": "fill_pavement_under", "target": None,
+                                          "params": {"point": dict(zip(("e", "n"), lv95(20.31, 2.07))), "radius_m": 1.0}})

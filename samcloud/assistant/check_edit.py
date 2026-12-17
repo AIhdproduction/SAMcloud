@@ -22,10 +22,11 @@ import json
 import logging
 from typing import Any
 
+from samcloud.assistant.attempts import MAX_OPS, variant_ops
+
 LOGGER = logging.getLogger(__name__)
 
 TOOL = "check_edit"
-MAX_OPS = 12
 MAX_QA_RUNS = 12  # QA gate runs of check_edit per review (an outdoor QA exports the IFC: tens of seconds each)
 
 
@@ -50,7 +51,7 @@ class CheckEditTool:
             description = "Dry run of edit ops on a copy: pass / fail + reasons."
         return {"name": TOOL, "description": description,
                 "parameters": {"type": "object", "properties": {
-                    "ops": {"type": "array", "items": op, "maxItems": MAX_OPS},
+                    "ops": {"type": "array", "items": op, "minItems": 1, "maxItems": MAX_OPS},
                     "evidence": {"type": "string", "enum": ["photo", "points", "mixed"]},
                     "qa": {"type": "boolean", "description": "run the QA gate too (default true; slower)"}},
                     "required": ["ops"]}}
@@ -67,7 +68,10 @@ class CheckEditTool:
     def check(self, ctx: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """The verdict of the ops in ``arguments`` on a copy of the turn's model (see the module doc)."""
         self.calls += 1
-        ops = [dict(op) for op in (arguments.get("ops") or []) if isinstance(op, dict) and op.get("op")][:MAX_OPS]
+        try:
+            ops = variant_ops(arguments.get("ops", []))
+        except ValueError as error:
+            return {"error": str(error), "hint": "Send the complete array with target alongside op and params."}
         if not ops:
             return {"error": "check_edit needs ops: [{op, target, params}]"}
         domain = getattr(ctx, "domain", None)

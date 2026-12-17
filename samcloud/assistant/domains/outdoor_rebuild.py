@@ -694,7 +694,7 @@ def _apply_step(ctx: Any, building: Any, draft: dict | None, step: str, params: 
             roof["eave"] = float(oe._number(params, "eave_z")) - float(ctx.offset[2])
         elif oe._number(params, "eave_height_m") is not None:
             roof["eave"] = float(draft["ground"]) + float(oe._number(params, "eave_height_m"))
-        if roof["eave"] < float(draft["ground"]) + 2.0:
+        if kind != "flat_multi" and roof["eave"] < float(draft["ground"]) + 2.0:
             raise EditError(f"The eave must lie at least 2 m above the ground ({float(draft['ground']) + float(ctx.offset[2]):.2f} LN02).",
                             key=oe.INVALID_KEY, params={"name": "eave_z", "value": round(roof["eave"] + float(ctx.offset[2]), 2), "min": None, "max": None})
         for key in ("slope_deg", "ridge_direction_deg"):
@@ -735,7 +735,8 @@ def _levels_arg(ctx: Any, draft: dict, value: Any) -> list[dict]:
             if not isinstance(item, dict) or item.get("z") is None:
                 raise _bad("Each level of a 'flat_multi' roof needs 'polygon' (LV95 [[e, n], ...]) and 'z' (LN02).", "levels")
             polygon = oe._polygon_arg(ctx, item.get("polygon")) if item.get("polygon") is not None else footprint
-            levels.append({"polygon": np.asarray(polygon.exterior.coords)[:-1, :2].round(4).tolist(), "z": float(item["z"]) - float(ctx.offset[2])})
+            levels.append({"polygon": np.asarray(polygon.exterior.coords)[:-1, :2].round(4).tolist(),
+                           "z": oe._number(item, "z") - float(ctx.offset[2])})
         if not levels:
             raise _bad("'levels' must be a list of {polygon, z}.", "levels")
     else:
@@ -1232,7 +1233,9 @@ def rebuild_spec() -> Any:
     return oe._spec(
         "rebuild_building", "building", oe.TIER_FULL, _op_rebuild_building,
         "Rebuild a grossly wrong building (cut in two, wrong outline, wrong roof type) instead of many patches. Best in ONE call "
-        "with 'steps' (start, footprint, roof, parapet, openings, commit), or step by step with 'step': 'start' (merge = further "
+        "with 'steps' (start, footprint, roof, parapet, openings, commit). status, cancel or commit must be last. "
+        "Use absolute heights at least 2 m above ground_ln02 or eave_height_m >= 2. "
+        "Or work step by step with 'step': 'start' (merge = further "
         "building ids to join), 'footprint' (polygon LV95), 'roof' (type flat|gable|hip|shed, eave_z LN02 or eave_height_m, "
         "slope_deg or ridge_z, ridge_direction_deg), 'parapet' (height_m, width_m, edges), 'openings' (mode keep|none), 'status' "
         "(the draft and its measurement against the existing building), 'undo', 'cancel', 'commit'. A roof of several flat levels / "

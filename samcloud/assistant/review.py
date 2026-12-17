@@ -16,8 +16,7 @@ and a batch the QA rejects is salvaged edit by edit (:func:`samcloud.assistant.a
 (:func:`samcloud.assistant.agent.run_turn`); every proposal passes the domain QA and is stored through
 :meth:`samcloud.assistant.history.History.accept_with_report` with ``source="ai_review"``: it lands in ``edits.json``,
 is undoable in the UI and is re-applied after recomputes.  The total time limit grows with the project: it is computed
-from the objects, generously (:func:`time_limit`: ``elements x review_seconds_per_object + review_final_turn_s``; the
-per-object default is 120 s for local Ollama and 60 s for cloud models, many times the measured mean), and logged before
+from the objects and failing checks, capped at eight hours (:func:`time_limit`), and logged before
 the start; ``review_timeout_s`` > 0 is an optional hard override.  When it is hit, the remaining objects count as
 unchecked, the edits made so far stay and the status is ``ok`` with a reason.  Hang protection: the provider's
 per-request timeout and a stall guard (``review_stall_s``, default 600 s without any answer / tool call -> the hung
@@ -182,7 +181,7 @@ FINAL_PARTS: dict[str, tuple[tuple[str, tuple[str, ...], str], ...]] = {
         ),
         (
             "site",
-            ("site_wall", "fence", "curb", "pavement"),
+            ("site_wall", "fence", "curb", "pavement", "marking"),
             "site walls, fences, curbs and pavement: closed surfaces (the road continues under vehicles), correct kinds, "
             "labelled",
         ),
@@ -358,6 +357,7 @@ class ReviewReport:
     scope: str = ""
     turns: int = 0
     applied_edits: int = 0  # element changes written to edits.json and applied
+    history_rejected_edits: int = 0
     rejected_edits: int = (
         0  # element changes dropped by the QA (or refused by the history)
     )
@@ -387,6 +387,8 @@ class ReviewReport:
         default_factory=list
     )  # what the AI would change but no tool can do
     edit_ids: list[str] = field(default_factory=list)
+    adaptive_limits: dict[str, int] = field(default_factory=dict)
+    checklist: list[dict[str, Any]] = field(default_factory=list)
     batches: int = 0
     time_limit_s: float = (
         0.0  # total time limit of this run (computed from the objects, or the override)
@@ -1227,10 +1229,12 @@ def seconds_per_object(settings: Any, provider: str | None = None) -> float:
 
 
 def time_limit(
-    settings: Any, elements: int, provider: str | None = None
+    settings: Any, elements: int, provider: str | None = None, *, defects: int = 0
 ) -> tuple[float, str]:
     """(total seconds, log text) of a review: ``review_timeout_s`` when set (> 0), else
-    ``elements x review_seconds_per_object + review_final_turn_s`` (per-object 0 = the provider default)."""
+    the capped object budget plus time for measured defects and the final turn."""
+    from samcloud.assistant.review_budget import AUTO_TIME_CAP_S
+
     override = float(getattr(settings, "review_timeout_s", 0) or 0)
     if override > 0:
         limit = max(MIN_REVIEW_TIMEOUT_S, override)
@@ -1238,10 +1242,13 @@ def time_limit(
     per = seconds_per_object(settings, provider)
     final = float(getattr(settings, "review_final_turn_s", FINAL_TURN_S) or 0)
     final = FINAL_TURN_S if final <= 0 else final
-    limit = max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + final)
-    return limit, _text(
-        "limit", count=int(elements), per=per, final=final, text=duration_text(limit)
-    )
+    automatic = float(getattr(settings, "review_seconds_per_object", 0) or 0) <= 0
+    extra = min(max(0, defects), 20) * per if automatic else 0
+    limit = min(AUTO_TIME_CAP_S, max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + extra + final))
+    text = _text("limit", count=int(elements), per=per, final=final + extra, text=duration_text(limit))
+    if extra or limit == AUTO_TIME_CAP_S:
+        text += f" (includes {extra:g} s for {defects} failing checks, capped at 8 h)"
+    return limit, text
 
 
 def _run_watched(
@@ -1440,12 +1447,12 @@ def _entry_type(entry: dict[str, Any]) -> str:
     ]
 
 
-def tool_call_limit(objects: int) -> int:
+def tool_call_limit(objects: int, *, defects: int = 0) -> int:
     """Tool calls one batch of ``objects`` may make (measure, several photos and the edits of every object)."""
     return int(
         min(
             MAX_TOOL_CALLS,
-            TOOL_CALLS_BASE + TOOL_CALLS_PER_OBJECT * max(1, int(objects)),
+            TOOL_CALLS_BASE + TOOL_CALLS_PER_OBJECT * max(1, int(objects)) + 4 * min(8, max(0, defects)),
         )
     )
 
@@ -1937,6 +1944,12 @@ def run_review(
         learning is not None
     ):  # score after, records, lessons, script outcomes (also after a failed / stopped review)
         try:
+            if holder.get("tournament_before") is not None:
+                # The guard starts on the winning model, the public comparison starts before the tournament.
+                learning.before = holder["tournament_before"]
+                from samcloud.assistant.review_learning import check_rows
+
+                learning.failing = check_rows(learning.before)
             learning.finish(report)
         except Exception as error:  # noqa: BLE001 - learning never changes the outcome of a review
             LOGGER.warning(
@@ -1948,6 +1961,10 @@ def run_review(
     if holder.get("photo_phase") is not None:  # The guard rows of the candidates after its end rules
         link_photo_phase(holder["photo_phase"], getattr(learning, "guard", None))
         report.photo_phase = holder["photo_phase"].report()
+    from samcloud.assistant.review_checklist import completion_rows
+
+    report.checklist = completion_rows(report, getattr(learning, "after", None), holder.get("claims", {}),
+                                       getattr(learning, "_domain", None))
     _edit_stats(project, str(scope), str(kind), report)
     _k8_after(learning, project, str(scope), report, log)
     report.seconds = time.monotonic() - started
@@ -2357,13 +2374,17 @@ def _review(
         lap_at["t"] = now
 
     lap("setup")
-    # expert-script tournament (P3, switch scripts_tournament, default off): every active slot version on a copy, the
+    # expert-script tournament (P3, switch scripts_tournament, default on): every active slot version on a copy, the
     # best result stored as one undoable edit BEFORE the object batches; off = nothing happens here
     from samcloud.assistant.scripts.tournament import attach_to_review, review_hook
 
     tournament = review_hook(project, scope, kind, domain, base, log=log, report=report)
     if tournament is not None and tournament[0].edit_id:
         base = domain.load_base()
+        report.edit_ids.append(tournament[0].edit_id)
+        report.applied_edits += tournament[0].applied_changes
+        if holder is not None:
+            holder["tournament_before"] = tournament[0].v0_card
     lap("tournament")
     # P1e: the photo realism state of this review (created once, cached; None without measurable photos)
     from samcloud.assistant import review_visual
@@ -2388,7 +2409,18 @@ def _review(
     lean = 0 < budget["context_tokens"] < LEAN_REVIEW_WINDOW
     learning = ReviewLearning(project, scope, kind, settings, log)
     try:
-        learning.start(domain, base, rows, budget["context_tokens"], _lang(), lean=lean)
+        # An unchanged tournament already scored this exact model. Reload and measure any stored win.
+        baseline = tournament[0].v0_card if tournament is not None and not tournament[0].edit_id else None
+        learning.start(domain, base, rows, budget["context_tokens"], _lang(), lean=lean, baseline=baseline)
+        from samcloud.assistant.review_budget import adaptive_limits
+
+        settings = copy.copy(settings)
+        report.adaptive_limits = adaptive_limits(settings, len(rows), len(getattr(learning, "failing", []) or []))
+        for name, value in report.adaptive_limits.items():
+            setattr(settings, name, value)
+            setattr(turn_settings, name, value)
+        if getattr(learning, "guard", None) is not None:
+            learning.guard.gate_trials = settings.review_gate_trials
         if bool(getattr(settings, "review_attempts", True)):  # Variants per target (every provider)
             from samcloud.assistant.attempts import Attempts
 
@@ -2403,7 +2435,8 @@ def _review(
             type(error).__name__,
         )
         learning.goal, extra_tools = "", []
-    extra_tools = attach_to_review(tournament, learning, extra_tools)  # tournament result + improve_slot_script tool
+    if not lean:  # Keep the photo and measurement budget in small windows. The tournament itself still runs.
+        extra_tools = attach_to_review(tournament, learning, extra_tools)
     try:  # The comparison sheets of this run (products/assistant/<scope>/sheets/, at most review_sheets_max)
         from samcloud.assistant.review_sheets import start_run
 
@@ -2563,7 +2596,7 @@ def _review(
             priority = None
     # loop guard by the number of objects and of batches (every type has its own batches) + retries + the final turn
     max_turns = max(math.ceil(len(rows) / batch_size), len(batches)) * 2 + 2
-    timeout, limit_text = time_limit(settings, len(rows), report.provider)
+    timeout, limit_text = time_limit(settings, len(rows), report.provider, defects=len(getattr(learning, "failing", []) or []))
     deadline = started + timeout
     report.time_limit_s = round(timeout, 1)
     log(limit_text)
@@ -2722,6 +2755,7 @@ def _review(
                         )
             except HistoryError as error:
                 report.rejected_edits += len(result.summary)
+                report.history_rejected_edits += len(result.summary)
                 report.notes.append(f"history: {error.key}")
         learning.note_turn(
             result, stored
@@ -2887,6 +2921,12 @@ def _review(
             previous = value
         return True, previous  # pragma: no cover - the loop always returns
 
+    def batch_calls(live: list[dict[str, Any]]) -> int:
+        count = min(len(live), batch_size) if lean_plan.lean else len(live)
+        defects = sum(priority.tier_of(str(row["id"])) <= 1 for row in live) if priority else 0
+        calls = tool_call_limit(count, defects=defects)
+        return min(calls, batch_tool_cap) if batch_tool_cap else calls
+
     def batch_prompt(live: list[dict[str, Any]], current: Any, index: int) -> str:
         fits = _fits(domain, current, [str(row["id"]) for row in live], cloud, kind)
         payload = _batch_payload(live, fits)
@@ -2903,11 +2943,8 @@ def _review(
         batch_context = _batch_context(
             payload, _room_index(current, kind) if rooms else []
         )
-        batch_tool_calls = tool_call_limit(len(live))
-        if lean_plan.lean:  # a lean batch takes about the time of a normal one
-            batch_tool_calls = min(batch_tool_calls, tool_call_limit(batch_size))
+        batch_tool_calls = batch_calls(live)
         if batch_tool_cap:
-            batch_tool_calls = min(batch_tool_calls, batch_tool_cap)
             batch_context["local_tool_calls_per_object"] = max(
                 1, batch_tool_calls // len(live)
             )
@@ -3050,11 +3087,7 @@ def _review(
             {"type": "element", "id": str(row["id"]), "kind": _type_key(row)}
             for row in live
         ]
-        batch_tool_calls = tool_call_limit(len(live))
-        if lean_plan.lean:
-            batch_tool_calls = min(batch_tool_calls, tool_call_limit(batch_size))
-        if batch_tool_cap:
-            batch_tool_calls = min(batch_tool_calls, batch_tool_cap)
+        batch_tool_calls = batch_calls(live)
         finished, result = ask(prompt_text, selection, batch_tool_calls, label=label)
         return finished, result, prompt_text, live
 
@@ -3364,6 +3397,12 @@ def _review(
                     )
                 except Exception as error:  # noqa: BLE001 - the final turn runs without them
                     LOGGER.info("assistant review: building candidates unavailable (%s)", type(error).__name__)
+            if report.rejection_log:
+                final_context["qa_retries"] = list(dict.fromkeys(
+                    hint for entry in reversed(report.rejection_log) for hint in entry["what_would_pass"]
+                ))[:2]
+            if part:
+                final_context["part"] = part[0]
             final_prompt = prompts.review_final_prompt(
                 summary, kind=kind, context=final_context
             )
@@ -3396,6 +3435,8 @@ def _review(
                     final_session.tools = sorted(set(final_session.tools) | set(result.tool_names))
             if finished:
                 record_result(result, [], final_prompt)
+                if result.error is None and holder is not None:
+                    holder.setdefault("claims", {}).update(prompts.parse_review_checklist(result.reply))
                 if result.error is not None:
                     log(
                         f"final turn {number}/{len(parts)}: {result.error_kind}: {str(result.error)[:200]}"

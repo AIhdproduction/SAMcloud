@@ -402,10 +402,11 @@ def test_undo_review_edits_keeps_user_edits(tmp_path: Path) -> None:
     review_move = accept(EditOp("move_wall", "W005", {"offset_m": 0.3}), "ai_review")
     user_rename = accept(EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}), None)
     review_rename = accept(EditOp("rename_room", "R001", {"name": "Küche"}), "ai_review")
+    script = accept(EditOp("set_wall_thickness", "W005", {"thickness_m": 0.15}), "scripts_tournament")
     result = ai_review.undo_review_edits(project, LEVEL_ID, "indoor")
-    assert result == {"undone": 2, "failed": 0, "kept_user_edits": 1}
+    assert result == {"undone": 3, "failed": 0, "kept_user_edits": 1}
     statuses = {record["id"]: record["status"] for record in History.load(project, LEVEL_ID).edits()}
-    assert statuses == {review_move: "undone", user_rename: "active", review_rename: "undone"}
+    assert statuses == {review_move: "undone", user_rename: "active", review_rename: "undone", script: "undone"}
     plan = load_plan_model(plan_model_path(project, LEVEL_ID))
     assert [room.name for room in plan.rooms] == ["Wohnen", "Gast"]
     wall = next(item for item in plan.walls if item.id == "W005")

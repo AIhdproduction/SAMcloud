@@ -140,7 +140,7 @@ def test_site_wall_ops(proposal: OutdoorProposal, base: Any) -> None:
     _apply(proposal, "set_site_wall", "site-wall-0", height=1.4)
     p = _el(proposal, "site-wall-0").params
     assert np.asarray(p.top_z_axis) - np.asarray(p.base_z_axis) == pytest.approx(np.full(3, 1.4))
-    assert element_height(_el(proposal, "site-wall-0")) == pytest.approx(p.top_z - p.base_z)
+    assert element_height(_el(proposal, "site-wall-0")) == pytest.approx(1.4)  # the median along the axis, as set_site_wall reads it
     area_before = Polygon(p.footprint).area
     _apply(proposal, "set_site_wall", "site-wall-0", thickness=0.45)
     p = _el(proposal, "site-wall-0").params

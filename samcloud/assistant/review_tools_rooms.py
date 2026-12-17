@@ -34,7 +34,7 @@ OPEN_EDGE_REACH_M = 0.15  # a room edge with no wall band / opening this close i
 OPEN_EDGE_MIN_M = 0.30
 WALL_LOW_TOLERANCE_M = 0.10
 CONTINUATION_REACH_M = 3.0
-CONTINUATION_MAX_REACH_M = 8.0
+CONTINUATION_MAX_REACH_M = 16.0
 CONTINUATION_BIN_M = 0.20
 CONTINUATION_SIDE_M = 0.12
 HIGH_BAND_FROM_M = 1.9
@@ -404,16 +404,21 @@ def _coords(geometry: Any) -> list[tuple[float, float]]:
 
 def wall_continuation(ctx: Any, wall_id: str, reach_m: float = CONTINUATION_REACH_M) -> dict[str, Any]:
     """The ``wall_continuation`` result of one wall (see the module doc)."""
-    from shapely.geometry import Polygon
-
-    from samcloud.assistant.edits import _wall_axis, find_element
+    from samcloud.assistant.edits import find_element
 
     plan = ctx.proposal.plan
     found = find_element(plan, str(wall_id))
     if found is None or found[0] != "wall":
         return {"id": wall_id, "found": False}
-    wall = found[1]
-    cloud = ctx.get_cloud()
+    return measure_continuation(plan, found[1], ctx.get_cloud(), reach_m)
+
+
+def measure_continuation(plan: Any, wall: Any, cloud: Any, reach_m: float) -> dict[str, Any]:
+    """Measure the same continuation for the read tool and the edit gate."""
+    from shapely.geometry import Polygon
+
+    from samcloud.assistant.edits import _wall_axis
+
     upm = _upm(plan)
     reach = float(min(max(float(reach_m or CONTINUATION_REACH_M), 0.4), CONTINUATION_MAX_REACH_M))
     p0, p1, u, length = _wall_axis(wall)

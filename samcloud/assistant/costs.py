@@ -189,8 +189,8 @@ def check_limits(
     """Translated reason why the next request must not be sent, or ``None`` when it is allowed.
 
     Call before every provider request with the :func:`estimate_request_cost` result. Ollama and the Claude subscription
-    are never limited; a limit of 0 means no limit. A model without a known price (``None``) is never blocked; its cost
-    is recorded as unknown, while known-price request / day limits apply exactly as usual.
+    are never limited. A limit of 0 means no limit. Unknown prices cannot predict a crossing, but an exhausted
+    daily allowance already rules out another API request.
     """
     provider = provider or settings.provider
     if provider in UNLIMITED_PROVIDERS:
@@ -199,9 +199,7 @@ def check_limits(
     day_limit = max(0.0, float(settings.cost_limit_project_day_usd or 0))
     if request_limit <= 0 and day_limit <= 0:
         return None
-    if estimated_usd is None:
-        return None
-    if request_limit > 0 and estimated_usd > request_limit:
+    if estimated_usd is not None and request_limit > 0 and estimated_usd > request_limit:
         return t(
             "assistant.settings.cost.request_limit",
             cost=_money(estimated_usd),
@@ -209,11 +207,11 @@ def check_limits(
         )
     if day_limit > 0 and ledger is not None:
         spent = ledger.spent_today()
-        if spent + estimated_usd > day_limit:
+        if spent >= day_limit or (estimated_usd is not None and spent + estimated_usd > day_limit):
             return t(
                 "assistant.settings.cost.day_limit",
                 spent=_money(spent),
-                cost=_money(estimated_usd),
+                cost=_money(estimated_usd) if estimated_usd is not None else "?",
                 limit=_money(day_limit),
             )
     return None

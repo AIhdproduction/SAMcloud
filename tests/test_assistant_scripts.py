@@ -509,3 +509,30 @@ def test_runner_never_imports_samcloud() -> None:
     text = Path(sandbox.RUNNER_PATH).read_text(encoding="utf-8")
     assert "samcloud" not in text.replace("SAMcloud", "").replace("samcloud_script", "")
     assert sys.executable  # the sandbox uses the running interpreter (venv)
+
+
+# ------------------------------------------------------------------------- run_script errors with a correction hint
+
+def test_run_script_accepts_a_fenced_code_block_and_params_sent_as_json_text() -> None:
+    fenced = "```python\n" + GOOD_SCRIPT.strip() + "\n```"
+    reply = api.handle_script_call("run_script", {"name": "fenced", "purpose": "Fenced code.", "code": fenced,
+                                                  "params": '{"min_thickness": 0.1}'}, _ctx())
+    assert reply["ok"], reply["error"]
+    assert [edit["target"] for edit in reply["edits"]] == ["W001"]
+
+
+def test_run_script_tells_the_agent_how_to_fix_arguments_and_static_errors() -> None:
+    bad_params = api.handle_script_call("run_script", {"name": "x", "purpose": "Params.", "code": GOOD_SCRIPT,
+                                                       "params": "radius = 2 * 3"}, _ctx())
+    assert not bad_params["ok"] and bad_params["error_kind"] == "arguments" and "params as an object" in bad_params["hint"]
+    static = api.handle_script_call("run_script", {"name": "y", "purpose": "Builtin id.",
+                                                   "code": "def run(data, params):\n    return {'result': id(data)}"}, _ctx())
+    assert not static["ok"] and static["error_kind"] == "static"
+    assert "item_id" in static["hint"] and "Define run(data, params)" in static["hint"]
+    assert store.all_metas() == []
+
+
+def test_run_script_description_names_the_snapshot_shape_and_the_forbidden_builtins() -> None:
+    text = api.script_tool_specs("outdoor")[0]["description"]
+    assert "data['elements'] is a list" in text and "row.get('points', [])" in text
+    assert "no id/type/dir builtins" in text and "source characters" in text

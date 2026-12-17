@@ -297,14 +297,14 @@ class ReviewLearning:
             return ""
 
     def start(self, domain: Any, base: Any, rows: list[dict[str, Any]], window_tokens: int, lang: str | None = None,
-              *, lean: bool = False) -> None:
+              *, lean: bool = False, baseline: Any = None) -> None:
         """Score before, lessons and the goal block for a model with ``window_tokens`` of context."""
         from samcloud.assistant import prompts_review
         from samcloud.assistant.knowledge import relevant_lessons
 
         self._domain = domain
         self.window = int(window_tokens or 0)
-        self.before = self._scorecard(base)
+        self.before = baseline if baseline is not None else self._scorecard(base)
         mark_known_export_notes(self.before)
         self.failing = check_rows(self.before)
         self._start_guard(domain, base)
@@ -613,9 +613,14 @@ class ReviewLearning:
         if script_id and outcome.get("ok") and outcome.get("result") not in (None, {}, [], ""):
             self._turn_results.add(script_id)
         payload: dict[str, Any] = {"ok": bool(outcome.get("ok")), "result": outcome.get("result")}
-        for key in ("error", "log", "warnings", "status"):
+        for key in ("error", "error_kind", "hint", "log", "warnings", "status"):
             if outcome.get(key):
                 payload[key] = outcome[key]
+        if not payload["ok"] and not payload.get("hint"):
+            fields = ", ".join(sorted(script_ctx.data))
+            payload["hint"] = (f"Snapshot fields: {fields}. Iterate data['elements'] as a list. "
+                               "Skip missing or empty row.get('points') and row.get('outline') before indexing. "
+                               "Reduce the sample and return only a compact JSON summary.")
         if applied or refused:
             payload["edits_applied"] = applied
             payload["edits_refused"] = refused
