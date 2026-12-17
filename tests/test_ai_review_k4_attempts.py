@@ -203,3 +203,26 @@ def test_the_guard_takes_back_an_edit_that_makes_the_export_deviate(tmp_path: Pa
     block = report.dxf_ifc_consistency
     assert block["model"]["taken_back"][0]["element"] == "W005"
     assert block["model"]["taken_back"][0]["what"].startswith("axis end")
+
+
+def test_variant_ops_decode_json_text_and_move_a_nested_target_alongside_the_op() -> None:
+    from samcloud.assistant.attempts import MAX_OPS, variant_ops
+
+    text = json.dumps([{"op": "move_furniture", "params": {"target": "F001", "dx_m": "0.1"}}])
+    assert variant_ops(text) == [{"op": "move_furniture", "params": {"dx_m": "0.1"}, "target": "F001"}]
+    nested = json.dumps([{"op": "move_furniture", "target": "F001", "params": json.dumps({"dx_m": 0.1})}])
+    assert variant_ops(nested)[0]["params"] == {"dx_m": 0.1}
+    for bad in ("{broken", [{"op": ""}], ["move"], [{"op": "move_furniture", "target": "F001", "params": {"target": "F002"}}],
+                [{"op": "x", "params": {}}] * (MAX_OPS + 1), [{"op": "x", "params": "1 + 1"}]):
+        with pytest.raises(ValueError):
+            variant_ops(bad)
+
+
+def test_a_malformed_variant_costs_no_attempt_and_a_decided_target_gets_a_hint(tmp_path: Path) -> None:
+    attempts, ctx, _domain = _setup(tmp_path)
+    broken = _call(attempts, ctx, ops=[{"params": {"dx_m": 0.1}}])
+    assert broken["ok"] is False and "No attempt was used" in broken["hint"] and attempts.used == 0
+    _call(attempts, ctx, ops=_move(0.3))
+    assert _call(attempts, ctx, finish=True)["ok"]
+    again = _call(attempts, ctx, ops=_move(0.1))
+    assert again["ok"] is False and "decided" in again["error"] and "check_edit" in again["hint"]

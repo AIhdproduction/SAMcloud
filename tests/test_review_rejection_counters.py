@@ -11,6 +11,12 @@ from test_assistant_agent import FakeProvider, call
 from test_assistant_review import CREDS, _settings, _use, verdict
 
 
+def test_history_refusals_do_not_inflate_the_qa_gate():
+    result = rejections.analyze(report={"rejected_edits": 5, "history_rejected_edits": 3})
+    assert {row["category"]: row["count"] for row in result["rows"]} == {"qa_check": 2, "history": 3}
+    assert result["total_rejected"] == 5
+
+
 def test_tool_errors_and_unchecked_photos_are_separate_from_rejections():
     result = rejections.analyze(report={"rejected_edits": 2, "tool_errors": 5,
                                         "photo_not_checked": [{"element": "wall", "ops": ["move_wall"]}]})

@@ -386,3 +386,14 @@ def test_qa_cad_flags_failed_rule(tmp_path):
 def test_qa_cad_skips_without_report(tmp_path):
     with pytest.raises(Skip):
         O.check_qa_cad(ctx_of(make_scene(), tmp_path))
+
+
+def test_surface_under_vehicles_accepts_a_hole_filled_by_a_neighbouring_pavement(cars):
+    hole = CARS[0][1].buffer(0.07)
+    patch_v, patch_f = mesh(hole.buffer(0.2), terrain_z)
+    patch = PavementElement(id="pavement-road-2", params=PavementParams(vertices=patch_v, triangles=patch_f, kind="road"))
+    terrain = SITE.difference(ROAD).difference(HOUSE).difference(straight_footprint()).union(hole)
+    scene = make_scene(road=ROAD.difference(hole), terrain=terrain, extra=[patch])
+    assert O.check_surface_under_vehicles(ctx_of(scene)).passed
+    unfilled = make_scene(road=ROAD.difference(hole), terrain=terrain)
+    assert O.check_surface_under_vehicles(ctx_of(unfilled)).metrics["pavement_hole"] == 1

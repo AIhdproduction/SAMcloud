@@ -315,7 +315,8 @@ class ProbeTool:
             description = "Which face of an element is off and by how many m (before an edit)."
         return {"name": TOOL, "description": description,
                 "parameters": {"type": "object", "properties": {
-                    "element_id": {"type": "string"}, "check_id": {"type": "string"},
+                    "element_id": {"type": "string"}, "check_id": {"type": "string",
+                        "description": "Exact failing quality id, not a numbered CAD QA rule. Otherwise use element_id."},
                     "hotspot": {"type": "integer"}}}}
 
     def handler(self, ctx: Any, call: Any) -> Any:
@@ -332,7 +333,16 @@ class ProbeTool:
             holder = None
         ids, source = _ids_of(ctx, arguments, self.failing, holder)
         if not ids:
-            return ToolResult(json.dumps({"error": source}), [], True, "assistant.agent.tool_failed")
+            check = str(arguments.get("check_id") or "").strip()
+            row = next((item for item in self.failing if item.get("id") == check), None)
+            if row is not None:
+                return ToolResult(json.dumps({"source": source, "probes": [], "details": row.get("details", ""),
+                                              "next": "No individual elements were reported. Give element_id to probe one."}))
+            available = [item["id"] for item in self.failing if item.get("element_ids") and item.get("id")]
+            return ToolResult(json.dumps({"error": source, "available_checks": available[:12],
+                                          "hint": "Use an available quality check or an element_id from list_elements. "
+                                                  "Numbered CAD QA rules are not quality check ids."}),
+                              [], True, "assistant.agent.tool_failed")
         depth = self.depth() if callable(self.depth) else self.depth
         probes = [probe_element(ctx, element_id, depth=depth, holder=holder) for element_id in ids[:MAX_ELEMENTS]]
         payload = {"source": source, "probes": probes}

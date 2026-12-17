@@ -61,6 +61,7 @@ from samcloud.assistant.tools import (
     ToolResult,
     compact,
     dispatch,
+    recovery_hint,
     short_args,
     tool_defs,
     tool_specs,
@@ -1306,6 +1307,7 @@ def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolRes
         )
     ctx.stats["calls"] = ctx.stats.get("calls", 0) + 1
     if result.error:
+        recovery_hint(result, tool.spec)
         ctx.stats["errors"] = ctx.stats.get("errors", 0) + 1
         ctx.last_error_key = result.error_key
     return result

@@ -630,3 +630,33 @@ def test_a8_repo_entries_load_by_scope_and_an_error_retires_them(tmp_path: Path,
     assert meta["state"] == "retired" and "error" in meta["reason"]
     again = auto_stage.run_auto_stage(project, LEVEL_ID, "indoor", settings, scorer=lambda model: failing)
     assert again["tools"] == 0  # a retired entry is not applied automatically
+
+
+def test_probe_mismatch_explains_a_numbered_qa_rule_and_a_check_without_elements() -> None:
+    from samcloud.assistant.probe_mismatch import ProbeTool
+
+    ctx = SimpleNamespace(domain=None, proposal=SimpleNamespace(plan=None), project=None, level_id="site",
+                          cloud_or_none=lambda: None)
+    failing = [{"id": "outdoor.facade_straight", "element_ids": ["building-1"]},
+               {"id": "outdoor.labels", "element_ids": [], "details": "6 unlabelled objects"}]
+    tool = ProbeTool(failing)
+    numbered = tool.handler(ctx, ToolCall("p", "probe_mismatch", {"check_id": "10_terrain_no_pavement_overlap_no_degenerate"}))
+    payload = json.loads(numbered.content)
+    assert numbered.error and payload["available_checks"] == ["outdoor.facade_straight"]
+    assert "Numbered CAD QA rules are not quality check ids" in payload["hint"]
+    without_elements = tool.handler(ctx, ToolCall("p", "probe_mismatch", {"check_id": "outdoor.labels"}))
+    answer = json.loads(without_elements.content)
+    assert not without_elements.error and answer["probes"] == [] and answer["details"] == "6 unlabelled objects"
+    assert "element_id" in answer["next"]
+
+
+def test_check_edit_rejects_a_malformed_variant_before_measuring_anything() -> None:
+    from samcloud.assistant.check_edit import CheckEditTool
+
+    tool = CheckEditTool(SimpleNamespace())
+    ctx = SimpleNamespace()
+    for ops in ("not json", [{"params": {}}], [{"op": "move_furniture", "params": "1 + 1"}],
+                [{"op": "move_furniture", "target": "F001", "params": {"target": "F002"}}], list(range(30))):
+        reply = tool.check(ctx, {"ops": ops})
+        assert "error" in reply and "hint" in reply, ops
+    assert tool.calls == 5

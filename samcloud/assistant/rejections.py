@@ -31,10 +31,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
-CATEGORIES = ("qa_check", "photo_veto", "depth_veto", "score_guard")
+CATEGORIES = ("qa_check", "photo_veto", "depth_veto", "score_guard", "history")
 DIAGNOSTICS = ("schema_error", "not_checked")
 TITLES = {
     "qa_check": "QA gate (CAD / BIM rules)",
+    "history": "edit history refused the change",
     "photo_veto": "photo veto (image check not better)",
     "depth_veto": "depth veto (depth maps contradict the edit)",
     "score_guard": "score guard (a quality check fell)",
@@ -172,7 +173,9 @@ def analyze(log_text: str = "", report: dict[str, Any] | None = None) -> dict[st
                 op = ",".join(str(item) for item in row.get("ops") or [])
                 note(_category_of_veto(str(row.get("why") or ""), str(row.get("check") or "")), 1,
                      f"{row.get('element')} ({op}): {row.get('check')}", _op_family(op))
-            qa = max(0, int(report.get("rejected_edits") or 0))
+            refused = max(0, int(report.get("history_rejected_edits") or 0))
+            note("history", refused, "Edit history refused the proposal")
+            qa = max(0, int(report.get("rejected_edits") or 0) - refused)
             logged = [item for item in report.get("rejection_log") or [] if isinstance(item, dict)]
             first = "rejected_edits of the report (QA gate)"
             if logged:

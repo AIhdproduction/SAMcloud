@@ -216,6 +216,13 @@ def batch_prompt(batch: list[dict[str, Any]], *, index: int, total: int, context
     return "\n".join(lines)
 
 
+CHECKLIST = (
+    ("windows", "walls", "Measure window centres, sills and heads from the cloud. Check exterior hosts.", ("opening_fit", "windows_exterior", "openings_in_walls")),
+    ("furniture", "furniture", "Match furniture shape and footprint to points and photos.", ("furniture_fit", "shape_fidelity", "furniture_overlap")),
+    ("storeys", "rooms", "Verify storey boundaries, floors, ceilings and wall heights.", ("extent", "floor_closed", "ceiling_closed", "walls_to_ceiling", "rooms_enclosed")),
+)
+
+
 def final_prompt(summary: dict[str, Any], *, context: dict[str, Any] | None = None) -> str:
     """The open final turn over the whole storey: room check data, what the pass did, the doubtful objects."""
     lines = [_FINAL]

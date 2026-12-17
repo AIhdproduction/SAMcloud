@@ -97,6 +97,25 @@ def test_batches_cover_every_element_once_in_review_order() -> None:
 # ------------------------------------------------------------------------------------------------------- the run
 
 
+@pytest.mark.parametrize("price", [(1.0, 2.0), None, (0.0, 0.0)])
+def test_exhausted_daily_limit_stops_even_a_doubled_review_budget(tmp_path, monkeypatch, price):
+    from samcloud.assistant.costs import CostLedger
+    from samcloud.assistant.domains.indoor import IndoorDomain
+
+    project = make_project(tmp_path, with_cloud=False)
+    settings = _settings(cost_limit_project_day_usd=5.0)
+    ledger = CostLedger(project)
+    ledger.add(5.0)
+    provider = _use(monkeypatch, FakeProvider([verdict()], price=price))
+    rows = [{"id": f"W{i:03d}", "type": "wall"} for i in range(1, 401)]
+    monkeypatch.setattr(IndoorDomain, "element_list", lambda *args, **kwargs: rows)
+    report = review.run_review(project, LEVEL_ID, kind="indoor", settings=settings, creds=CREDS,
+                               logger=_quiet().append)
+    assert report.adaptive_limits["review_edit_reserve_calls"] == 2 * settings.review_edit_reserve_calls
+    assert report.stop_error_kind == "cost_limit"
+    assert provider.requests == [] and ledger.spent_today() == 5.0
+
+
 def test_review_applies_edits_through_qa_and_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -583,7 +602,8 @@ def test_computed_limit_by_default_and_turn_cap_by_objects(
     assert any(
         "objects ×" in line and "max." in line for line in logs
     )  # the computed limit is logged first
-    assert report.time_limit_s == report.elements_total * 180 + 1800
+    assert len(report.failing_before) == 1
+    assert report.time_limit_s == (report.elements_total + 1) * 180 + 1800
     assert (
         report.batches
         == len(

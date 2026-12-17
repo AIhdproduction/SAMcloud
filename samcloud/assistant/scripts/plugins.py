@@ -8,7 +8,7 @@ active version in the sandbox, judge each with the slot's point-based evaluator
 plausible replacements), and write the best one directly into the step result (no ``edits.json``).  Every run is a
 ledger line.  Undo = rerun the step with v0: ``SAMCLOUD_SLOT_PLUGINS=0`` (or ``scripts_tournament: false``).
 
-Without the switch (default) :func:`run_step_plugins` returns the step data unchanged and touches nothing.  Nothing here
+With the switch off :func:`run_step_plugins` returns the step data unchanged and touches nothing.  Nothing here
 raises into the reconstruction.
 """
 
@@ -257,7 +257,7 @@ def run_step_plugins(step: str, data: Any, *, project: Any = None, ps: Any = Non
     """Run the plugin slots of one reconstruction step on its data and return ``(data, report)``.
 
     ``step="pavement"``: ``data`` = the list of :class:`PavementPolygon` (``extra["curbs"]`` optional);
-    ``step="buildings"``: ``data`` = the building instances.  Off (default) -> ``(data, {})`` unchanged.  Never
+    ``step="buildings"``: ``data`` = the building instances.  Off -> ``(data, {})`` unchanged.  Never
     raises: any failure returns the step's own data."""
     settings = settings or load_script_settings()
     log = log or (lambda _text: None)

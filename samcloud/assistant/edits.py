@@ -636,7 +636,7 @@ def _update_rooms(ctx: _Context, wall: PlanWall, p0: np.ndarray, u: np.ndarray, 
 
 
 def _recut_rooms_after_wall_edit_enabled() -> bool:
-    """Whether the opt-in room recut is enabled in the effective assistant configuration."""
+    """Whether the room recut is enabled in the effective assistant configuration."""
     try:
         from samcloud.assistant.settings import load_settings
 
@@ -737,8 +737,8 @@ def _recut_rooms_after_wall_edit(ctx: _Context, before: BuildingPlan, changes: l
         if not polygon.is_valid:
             polygon = polygon.buffer(0)
         if polygon.geom_type == "MultiPolygon":
-            polygon = max(polygon.geoms, key=lambda geometry: geometry.area)
-            ctx.notes.append(f"room {room.id}: polygon split by wall re-cut, largest part kept")
+            raise EditError(f"The wall re-cut would split room {room.id}. Split the room explicitly first.",
+                            key="assistant.edit.geometry", params={"id": room.id})
         if not isinstance(polygon, Polygon) or polygon.is_empty or polygon.area <= 1e-9:
             raise EditError(f"The wall re-cut would collapse room {room.id}.", key="assistant.edit.geometry", params={"id": room.id})
         polygon = polygon.simplify(1e-6 * ctx.upm, preserve_topology=True)
@@ -1528,8 +1528,12 @@ class Proposal:
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
         changes = spec.handler(ctx, op)
-        if op.op in {"move_wall", "extend_wall", "align_walls_to_line"} and _recut_rooms_after_wall_edit_enabled():
-            _recut_rooms_after_wall_edit(ctx, self.plan, changes)
+        if op.op in {"move_wall", "extend_wall", "align_walls_to_line"}:
+            # Keep legacy edits and explicit opt-outs reproducible when the default changes.
+            recut = op.params.get("_recut_rooms", False) if replay else _recut_rooms_after_wall_edit_enabled()
+            if recut:
+                _recut_rooms_after_wall_edit(ctx, self.plan, changes)
+                ctx.resolved["_recut_rooms"] = True
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]

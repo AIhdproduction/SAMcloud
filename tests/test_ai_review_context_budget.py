@@ -340,7 +340,7 @@ def test_the_tool_limit_asks_for_the_answer_and_keeps_the_edits(answer: str, tmp
               final]
     provider = FakeProvider(script)
     monkeypatch.setattr("samcloud.assistant.providers.base.get_provider", lambda name, settings, creds: provider)
-    monkeypatch.setattr(review, "tool_call_limit", lambda objects: 3)
+    monkeypatch.setattr(review, "tool_call_limit", lambda objects, *, defects=0: 3)
     report = review.run_review(project, LEVEL_ID, kind="indoor", settings=_settings(), creds=dict(CREDS), logger=lambda _m: None)
     assert report.applied_edits >= 1 and report.geometry_fixed >= 1  # the edit before the limit was kept
     assert any(message.content == agent_module.LIMIT_HINT for request in provider.requests for message in request)

@@ -164,6 +164,13 @@ class OutdoorContext:
         return result_
 
     @cached_property
+    def pavement_union(self) -> Any:
+        """A hole in one mesh may already be filled by a neighbouring pavement."""
+        from shapely.ops import unary_union
+
+        return unary_union(list(self.pavement_polygons.values()))
+
+    @cached_property
     def terrain_polygons(self) -> dict[str, Any]:
         result_: dict[str, Any] = {}
         for terrain in self.of("terrain"):
@@ -328,7 +335,7 @@ def check_surface_under_vehicles(ctx: OutdoorContext) -> Check:
                 if polygon is None or not polygon.buffer(1.0).intersects(footprint):
                     continue
                 filled = unary_union([Polygon(part.exterior) for part in _polygons(polygon)])
-                hole = float(footprint.intersection(filled.difference(polygon)).area / area)
+                hole = float(footprint.intersection(filled).difference(ctx.pavement_union).area / area)
                 if hole > 0.3:
                     kind = str(getattr(element.params, "kind", "road"))
                     element_id = element.id

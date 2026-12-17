@@ -106,8 +106,24 @@ def _op_extend_wall(ctx: _Context, op: EditOp) -> list[Change]:
     if abs(start) < 1e-4 and abs(end) < 1e-4:
         raise EditError("extend_wall needs start_m and / or end_m (metres, + longer, - shorter).",
                         key="assistant.edit.bad_params", params={"param": "start_m"})
+    from samcloud.assistant.review_tools_rooms import CONTINUATION_MAX_REACH_M, measure_continuation
+
     for name, value in (("start", start), ("end", end)):
-        _in_range(name, abs(value), 0.0, MAX_WALL_EXTEND_M)
+        _in_range(name, value, -MAX_WALL_EXTEND_M, CONTINUATION_MAX_REACH_M)
+        if value <= MAX_WALL_EXTEND_M:
+            continue
+        proof = [wall.centreline, upm, float(wall.thickness_m), value]
+        key = f"_measured_{name}"
+        if ctx.cloud is None and op.params.get(key) == proof:
+            continue  # History replay on the same wall. New edits cannot supply internal parameters.
+        if ctx.cloud is None:
+            raise EditError("Long extensions need classified wall points.", key="assistant.edit.cloud_required")
+        evidence = measure_continuation(plan, wall, ctx.cloud, value)[name]
+        obstacle = evidence.get("next_wall", {}).get("gap_m", value)
+        if min(evidence["continues_m"], evidence["continues_above_furniture_m"], obstacle) + 0.005 < value:
+            raise EditError("Wall points must continue above furniture up to the proposed end without crossing a wall.",
+                            key="assistant.edit.no_evidence", params={"kind": "wall"})
+        ctx.resolved[key] = proof
     side = _face_a_side(wall)
     p0, p1, u, length = _wall_axis(wall)
     if length / upm + start + end < MIN_WALL_LENGTH_M:
@@ -125,7 +141,7 @@ def _op_extend_wall(ctx: _Context, op: EditOp) -> list[Change]:
         if opening.host_wall_id == wall.id:
             _check_in_host(plan, opening, overhang_before.get(opening.id, 0.0))
     _update_bodies(ctx, old_band, wall_band(wall, upm), wall.id)
-    ctx.notes.append(f"wall {wall.id}: start {start:+.2f} m, end {end:+.2f} m (rooms are not re-cut automatically)")
+    ctx.notes.append(f"wall {wall.id}: start {start:+.2f} m, end {end:+.2f} m")
     return [Change(wall.id, "wall", "modified", before, snapshot(plan, "wall", wall),
                    f"extended start {start:+.2f} m, end {end:+.2f} m")]
 
@@ -474,7 +490,7 @@ REVIEW_OPS: dict[str, OpSpec] = {
 REVIEW_NOTES: dict[str, str] = {
     "set_wall_height": "Use to_ceiling=true for walls that reach the ceiling in the point cloud.",
     "extend_wall": "start / end follow the wall's centreline direction (see element_details). Hosted openings must stay "
-                   "inside the wall. Rooms are not re-cut.",
+                   "inside the wall. Beyond 8 m (up to 16 m), wall_continuation must confirm the full span above furniture.",
     "convert_wall_to_furniture": "Only when the points show furniture (e.g. a front with doors, a top below the ceiling, "
                                  "SAM classes furniture / cabinet) instead of a wall. The wall's openings are removed.",
     "resize_furniture": "Measure first (points_in_box / element_fit); keep the item where the points are.",

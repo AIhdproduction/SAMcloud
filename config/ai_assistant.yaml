@@ -44,7 +44,7 @@ ollama_num_ctx_min: 16384     # floor of that adaptive context (if not even this
 ollama_vram_reserve_gb: 1.0   # GPU memory (GB) kept free beyond the estimate (desktop growth, other CUDA programs)
 context_history_turns: 3      # previous question/answer pairs sent with each request
 full_control: null            # full control (changes applied after a passed QA): null = on for cloud providers, off for Ollama
-recut_rooms_after_wall_edit: false  # re-cut adjacent room (and therefore floor / ceiling) outlines after a wall move, turn or extension
+recut_rooms_after_wall_edit: true  # re-cut adjacent room (and therefore floor / ceiling) outlines after a wall move, turn or extension
 # Automatic AI review while DXF / IFC are generated: the AI checks the fresh plan / site scene against the point cloud,
 # completes, extends and beautifies it. Every change passes the SAMcloud QA, lands in the edit history (undo in the UI)
 # and is re-applied after recomputes. Off, unreachable or failing AI = DXF / IFC exactly as without it.
@@ -55,7 +55,7 @@ review_batch_size_max: 10     # batch size with a large context window (Claude, 
 local_max_tool_calls_per_batch: 0  # all review batches (legacy setting name): 0 = off; otherwise stop after this many tool calls and finalise edits
 review_seconds_per_object: 0  # time budget per object (seconds); 0 = shared default of 180
 review_final_turn_s: 1800     # time budget of the open final turn (seconds)
-review_timeout_s: 0           # optional hard total limit (seconds); 0 = objects x seconds per object + final turn
+review_timeout_s: 0           # optional hard total limit (seconds); 0 = adaptive by size and defects, at most 8 hours
 review_stall_s: 600           # hang protection: no answer / tool call for this long -> that batch is skipped (unchecked)
 review_token_budget: 0        # total tokens (input + output) of one review; 0 = no limit
 # Indoor shape probes: before the review the worst unclean furniture (deviation QA: P90, size, wall, floating) is
@@ -101,7 +101,7 @@ claude_cli_path: ""           # optional path of claude.exe for the Claude subsc
 knowledge_enabled: true       # false = no learning: only the lessons shipped with SAMcloud are used, nothing is stored
 knowledge_max_lessons: 20     # lessons put into a review prompt at most (fewer with a small context window)
 score_guard: true             # the review may not lower the quality score: after every turn the scorecard is measured again;
-                              # a turn that lowers a check is taken back or must be fixed first, the end score stays >= start
+                              # small soft losses need a measured net gain. Hard checks and both headline gates stay in force.
 # Agent scripts (samcloud/assistant/scripts): the review AI may write small Python analysis scripts. They run in a
 # sandbox (static check, separate process, no files / network, time and memory limit) on a snapshot of the plan and only
 # return measurements or edit proposals, which pass the normal QA gate. Each script is stored as a candidate in
@@ -125,8 +125,8 @@ scripts_max_new_per_run: 8    # new candidates one review may store
 # slot on a copy, applies the best one (QA gate + score guard on realism AND hygiene, undoable) and lets the AI improve
 # the best version into a new one; after scripts_retire_min_runs runs a version without wins or with a consistently
 # negative delta moves to <slot>/retired/. Outdoor plugin slots (facade_plane, roof_faces, pavement_boundary) run inside
-# the drone reconstruction steps (SAMCLOUD_SLOT_PLUGINS=0 = built-in v0 only). OFF until the owner has reviewed it.
-scripts_tournament: false
+# the drone reconstruction steps (SAMCLOUD_SLOT_PLUGINS=0 = built-in v0 only).
+scripts_tournament: true
 scripts_tournament_timeout_s: 20     # wall clock per version run (seconds)
 scripts_tournament_min_gain: 0.05    # quality score points a version must beat v0 by (and no realism / hygiene drop)
 scripts_tournament_max_merge: 4      # extra versions merged per slot for elements the winner did not touch

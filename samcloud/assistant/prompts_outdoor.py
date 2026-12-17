@@ -178,6 +178,17 @@ def batch_prompt(batch: list[dict[str, Any]], *, index: int, total: int, context
     return "\n".join(lines)
 
 
+# Topic, split final turn, instruction, required scorecard checks or classified line evidence.
+CHECKLIST = (
+    ("roofs", "buildings", "Fit roofs, gables and eaves to the cloud. Close holes.", ("roof_fit_strict", "roof_holes", "facade_fit")),
+    ("terrain", "site", "Check the terrain for holes and duplicate faces.", ("surface_no_holes", "coplanar_duplicates")),
+    ("walls", "site", "Measure site wall axes and tops.", ("line:site_wall",)),
+    ("fences", "site", "Trace fence continuity and ground contact.", ("fence_continuity",)),
+    ("markings", "site", "Match road markings to classified points and photos.", ("line:marking",)),
+    ("curbs", "site", "Check curb alignment and pavement edges.", ("line:curb", "pavement_boundary_fit")),
+)
+
+
 def final_prompt(summary: dict[str, Any], *, context: dict[str, Any] | None = None) -> str:
     """The open final turn over the whole site: what the pass did and the doubtful objects."""
     lines = [_FINAL]

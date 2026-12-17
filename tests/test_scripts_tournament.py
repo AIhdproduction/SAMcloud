@@ -250,7 +250,7 @@ PAVEMENT_FIX = ("def run(evidence):\n    item = evidence['items'][0]\n"
                 "    return {'replace': [{'id': item['id'], 'ring': [[0, 0], [12, 0], [12, 10], [0, 10]]}], 'notes': 'grown'}\n")
 
 
-def test_plugin_slots_write_the_step_result_directly_and_are_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_plugin_slots_write_the_step_result_directly_and_respect_opt_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     polygons, ps = _pavement()
     off, report = plugins.run_step_plugins("pavement", polygons, ps=ps, settings=_settings(scripts_tournament=False))
     assert off is polygons and report == {}
@@ -310,7 +310,7 @@ def test_ops_slots_go_through_qa_and_the_history(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(review_learning, "_quality", lambda: PlanQuality())
     domain = review._domain(project, LEVEL_ID, "indoor")
     result = tournament.run_tournament(project, LEVEL_ID, "indoor", domain, domain.load_base(), settings=_settings())
-    assert not result.error and result.edit_id
+    assert not result.error and result.edit_id and result.applied_changes > 0
     assert [outcome.slot for outcome in result.slots] == ["wall_behind_occluder", "desk_under_monitor", "ceiling"]
     ceiling = next(outcome for outcome in result.slots if outcome.slot == "ceiling")
     assert ceiling.winner == "v1" and ceiling.summary()["deltas"]["realism"] > 0
@@ -343,8 +343,10 @@ def test_the_review_keeps_the_old_path_with_the_switch_off_and_runs_the_tourname
     from samcloud.bench.optimize_loop import FakeReviewProvider, provider_patch
 
     project = make_project(tmp_path, with_cloud=True)
-    monkeypatch.setattr(review_learning, "_quality", lambda: PlanQuality())
+    quality = PlanQuality()  # Keep one reference model for the tournament and the final measurement.
+    monkeypatch.setattr(review_learning, "_quality", lambda: quality)
     monkeypatch.setattr("samcloud.assistant.agent.run_qa", lambda plan, *, baseline, work_dir: _qa_ok())
+    (tmp_path / "user.yaml").write_text("scripts_tournament: false\n", encoding="utf-8")
     fake = FakeReviewProvider()
     seen: list[list[str]] = []
     original = fake.chat
@@ -371,6 +373,8 @@ def test_the_review_keeps_the_old_path_with_the_switch_off_and_runs_the_tourname
     assert any("improve_slot_script" in names for names in seen)
     summary = tournament.last_report(project, LEVEL_ID)
     assert summary is not None and summary["edit_id"] and any("scripts tournament" in note for note in report.notes)
+    assert summary["edit_id"] in report.edit_ids and report.applied_ops > 0
+    assert report.score_after > report.score_before
     assert [call["tool"] for call in fake.calls if call["run"] == 1][:1] == ["improve_slot_script"]
     added = [meta for meta in library.all_versions("ceiling") if meta["id"] != "v1"]
     assert added and added[0]["parent"] == "v1" and added[0]["source"] == "ai"  # lineage: the best version it improved
@@ -421,3 +425,16 @@ def test_harvest_counts_recurring_corrections() -> None:
     assert data["by_op"] == {"move_wall": 2, "rename_room": 1}
     assert data["recurring"] == [{"slot": "wall_behind_occluder", "op": "move_wall", "runs": [1, 2]}]
     assert data["systematically_wrong"] == [{"slot": "wall_behind_occluder", "corrections": 2}]
+
+
+def test_tournament_blocks_a_new_export_mismatch_even_with_a_quality_gain(tmp_path, monkeypatch):
+    project = make_project(tmp_path, with_cloud=True)
+    domain = review._domain(project, LEVEL_ID, "indoor")
+    base = domain.load_base()
+    scorer = tournament.OpsScorer(project, LEVEL_ID, "indoor", domain, base, quality=PlanQuality())
+    scorer.baseline()
+    op = {"op": "set_wall_thickness", "target": "W005", "params": {"thickness_m": 0.15}}
+    monkeypatch.setattr("samcloud.assistant.export_consistency.model_consistency",
+                        lambda model: {} if model is base else {"keys": [["W005", "thickness"]]})
+    outcome = scorer.score([op])
+    assert outcome.applied and not outcome.qa_ok and outcome.card is None

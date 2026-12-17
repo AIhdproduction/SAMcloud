@@ -404,3 +404,15 @@ def test_dxf_card_shows_the_score_before_after_and_what_was_learned(language: st
     assert review_score({"score_before": None})["line"] == ""
     assert kind_label("indoor") == ("Innen" if language == "de" else "Indoor")
     assert kind_label("outdoor") == ("Aussen" if language == "de" else "Outdoor")
+
+
+def test_a_crashing_script_reply_names_the_snapshot_fields_and_how_to_fix_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = make_project(tmp_path, with_cloud=True)
+    crashing = "def run(data, params):\n    return {'result': data['elements'][0]['no_such_field']}\n"
+    bad = call("run_script", name="Point Reader", purpose="Read the first point of an element.", code=crashing, params={})
+    provider = _use(monkeypatch, FakeProvider(_script([bad, verdict()])), FakeQuality([60.0]))
+
+    _run(project)
+
+    reply = _tool_reply(provider)
+    assert reply["ok"] is False and "elements" in reply["hint"] and "row.get('points')" in reply["hint"]

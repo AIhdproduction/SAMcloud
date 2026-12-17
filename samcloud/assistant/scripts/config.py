@@ -27,8 +27,8 @@ class ScriptSettings:
     scripts_max_input_mb: int = 16  # snapshot handed to the script
     scripts_max_edits: int = 50  # edit proposals accepted from one call
     scripts_max_new_per_run: int = 8  # new candidates one review may create (more run, but are not stored)
-    # expert-script tournament (P3, samcloud/assistant/scripts/tournament.py); OFF until the owner reviews it
-    scripts_tournament: bool = False  # run the slot tournament before the review batches + the improve tool
+    # expert-script tournament (P3, samcloud/assistant/scripts/tournament.py)
+    scripts_tournament: bool = True  # run the slot tournament before the review batches + the improve tool
     scripts_tournament_timeout_s: float = 20.0  # wall clock per version run
     scripts_tournament_min_gain: float = 0.05  # total score points a version must beat v0 by (guard ok on both headlines)
     scripts_tournament_max_merge: int = 4  # extra versions merged per slot for elements the winner did not touch

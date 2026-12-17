@@ -26,7 +26,7 @@ LOGGER = logging.getLogger(__name__)
 
 BUILDING_CODES = (6, 103, 104, 144, 145)
 VEGETATION_CODES = (3, 4, 5, 94, 95)
-LINE_CODES = {"fence": 77, "site_wall": 72, "curb": 74}
+LINE_CODES = {"fence": 77, "site_wall": 72, "curb": 74, "marking": 82}
 OTHER_LINE = {"fence": "site_wall", "site_wall": "fence"}
 TREE_CODES = (5, 95)
 MANHOLE_CODE = 75
@@ -298,6 +298,8 @@ def _axis_xy(kind: str, p: Any) -> np.ndarray | None:
         return np.asarray(
             [[float(q[0]), float(q[1])] for q in p.axis], dtype=np.float64
         )
+    if kind == "marking" and not p.closed:
+        return np.asarray(p.points, dtype=float)[:, :2]
     if kind == "site_wall" and getattr(p, "footprint", None):
         from shapely.geometry import Polygon
 
@@ -329,6 +331,7 @@ def _line_fit(cloud: Any, scene: Any, element: Any, kind: str) -> dict[str, Any]
     width = {
         "fence": float(getattr(p, "thickness", 0.04) or 0.04),
         "curb": float(getattr(p, "width", 0.12) or 0.12),
+        "marking": 0.0,
     }.get(kind, float(getattr(p, "thickness", None) or 0.25))
     half = width / 2.0
     reach = half + LINE_BAND_M

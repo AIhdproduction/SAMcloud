@@ -1,4 +1,4 @@
-"""Opt-in room re-cutting after AI wall edits."""
+"""Automatic room re-cutting after AI wall edits."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 from assistant_synthetic import make_plan
 from samcloud.assistant import settings as ai_settings
-from samcloud.assistant.edits import EditOp, Proposal, opening_overhang_m
+from samcloud.assistant.edits import EditError, EditOp, Proposal, opening_overhang_m
 
 
 def _set_recut(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
@@ -74,5 +74,35 @@ def test_room_recut_switch_off_preserves_previous_wall_turn_behaviour(monkeypatc
     }))
 
     assert [room.polygon for room in proposal.plan.rooms] == before
-    assert ai_settings.AssistantSettings().recut_rooms_after_wall_edit is False
+    assert ai_settings.AssistantSettings().recut_rooms_after_wall_edit is True
     assert ai_settings.load_settings().recut_rooms_after_wall_edit is False
+
+
+def test_recut_replay_uses_the_stored_decision_even_when_the_default_changes(monkeypatch):
+    plan = make_plan()
+    op = EditOp("move_wall", "W005", {"offset_m": 0.2})
+    _set_recut(monkeypatch, True)
+    current = Proposal(plan)
+    current.apply(op)
+    assert current.ops[0].params["_recut_rooms"]
+    legacy = Proposal(plan)
+    legacy.apply(op, replay=True)
+    _set_recut(monkeypatch, False)
+    replay = Proposal(plan)
+    replay.apply(current.ops[0], replay=True)
+    assert replay.plan.rooms == current.plan.rooms
+    disabled = Proposal(plan)
+    disabled.apply(op)
+    assert legacy.plan.rooms == disabled.plan.rooms
+
+
+def test_split_recut_rejects_the_whole_move_instead_of_losing_room_area(monkeypatch):
+    _set_recut(monkeypatch, True)
+    plan = make_plan()
+    proposal = Proposal(plan)
+    # Two squares touching at one vertex become two separate polygons during repair.
+    ring = [[0, 0], [2, 0], [2, 2], [4, 2], [4, 4], [2, 4], [2, 2], [0, 2]]
+    monkeypatch.setattr("samcloud.assistant.edits._recut_ring_to_wall", lambda *args: (ring, True))
+    with pytest.raises(EditError, match="split room"):
+        proposal.apply(EditOp("move_wall", "W005", {"offset_m": 0.2}))
+    assert proposal.plan == plan and not proposal.ops

@@ -124,12 +124,14 @@ def _run_script_description(kind: str, settings: ScriptSettings, compact: bool) 
         "Write and run your own small Python analysis script on the plan snapshot when no existing tool measures "
         "what you need (e.g. collinear wall groups, gaps between rooms, objects that overlap, roads that stop at a "
         "vehicle). The code must define def run(data, params) -> dict returning {'result': <JSON>, 'edits': [<op "
-        "dicts>]}. data = a read-only copy of this review's snapshot (elements with type, geometry and small point "
-        "samples, rooms; indoor also 'plan' = walls / openings / furniture / rooms in plan metres, 'photos' = cameras "
+        "dicts>]}. data['elements'] is a list of rows with id and type. Use row.get('outline', []) for [x,y] "
+        "vertices and row.get('points', []) for sparse [x,y,z] samples. Both are optional. Read data['frame'] "
+        "for units and coordinates. Indoor only: 'plan' = walls / openings / furniture / rooms in plan metres, 'photos' = cameras "
         "with P (3x4, plan metres -> mask pixels) and SAM mask contours per view and class, 'cloud_quality' = the thin "
         "elements); params = your parameters. "
         f"Imports allowed: {modules}. No files, network, os/sys, open/exec/eval, no names or attributes starting "
-        f"with '_', no classes; time limit {settings.scripts_timeout_s:g} s, output limit "
+        f"with '_' (even loop variables), no id/type/dir builtins or classes. Use item_id and isinstance. "
+        f"Limit {settings.scripts_max_code_chars} source characters, {settings.scripts_timeout_s:g} s, output limit "
         f"{settings.scripts_max_output_kb} KB. "
         "An edit is {'op': <name>, 'target': <element id>, 'params': {...}, 'reason': <evidence>} with the same "
         "ops and parameters as the edit tools; edits are NOT applied directly: they pass the same QA gate as your "
@@ -282,10 +284,21 @@ def _run_new_script(args: dict[str, Any], ctx: ScriptContext, settings: ScriptSe
     purpose = store.sanitize_purpose(args.get("purpose"))
     if not purpose:
         return _fail("give a short generic 'purpose' for the script")
-    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    from samcloud.assistant.tools import object_argument
+
+    try:
+        params = object_argument(args.get("params", {}), "params")
+    except ValueError as error:
+        return _fail(str(error), error_kind="arguments", hint="Pass params as an object, for example {\"radius_m\": 2}.")
+    if isinstance(code, str):
+        lines = code.strip().splitlines()
+        if len(lines) >= 3 and lines[0].lower() in ("```python", "```py", "```") and lines[-1] == "```":
+            code = "\n".join(lines[1:-1])
     check = check_code(code if isinstance(code, str) else "", max_chars=settings.scripts_max_code_chars)
     if not check.ok:
-        return _fail(check.message(), error_kind="static")
+        return _fail(check.message(), error_kind="static",
+                     hint="Define run(data, params). Use item_id instead of id and named loop variables instead of _. "
+                          "Use only listed imports and return a small JSON result.")
     allow_new = ctx.new_candidates < settings.scripts_max_new_per_run
     meta, state = store.register_candidate(ctx.kind, name, purpose, code, args.get("params_schema"),
                                            allow_new=allow_new)
