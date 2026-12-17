@@ -246,6 +246,7 @@ def build_terrain_elements(
     resolution: float | None = None,
     config: dict | None = None,
     footprints: Sequence = (),
+    site_walls: Sequence = (),
 ) -> tuple[list[TerrainElement], list[c.QAEntry]]:
     """``TerrainElement`` from the TIN without road/sidewalk/path triangles (lawn stays).
 
@@ -253,15 +254,25 @@ def build_terrain_elements(
     dropped and reported as ``QAEntry``; more than 5 % dropped sets the status to WARNING. When a
     DTM raster (north-up, ``validity`` 1 = measured) is given the contour interval choice is stored
     in the element evidence (``contour_minor_m``, ``dtm_noise_rms_m``, ``dtm_median_slope``).
+    ``site_walls`` (``SiteWallElement``): the terrain is cut away under their footprints too and meets each wall
+    at its foot on the low side and at the ground level on the high side (:func:`settle_terrain_at_site_walls`).
     """
     cfg = config if config is not None else c.load_drone_config()
     qa: list[c.QAEntry] = []
     terrain = tin.without(*PAVEMENT_LABELS)
-    cut_report = None
-    if len(footprints):  # No terrain inside the buildings; it ends exactly at the wall foot
+    cut_report = wall_report = None
+    from samcloud.bim.core.model import SiteWallElement
+
+    walls = [w for w in site_walls if isinstance(w, SiteWallElement) and w.params.footprint]  # curbs etc. are not walls
+    wall_polygons = site_wall_footprints(walls)
+    if len(footprints) or wall_polygons:  # No terrain inside the buildings / site walls; it ends exactly at the wall foot
         from samcloud.terrain.footprints import cut_footprints
 
-        cut_v, cut_t, cut_l, cut_report = cut_footprints(terrain.vertices, terrain.triangles, footprints, labels=np.asarray(terrain.labels))
+        cut_v, cut_t, cut_l, cut_report = cut_footprints(terrain.vertices, terrain.triangles, [*footprints, *wall_polygons],
+                                                         labels=np.asarray(terrain.labels))
+        if walls:
+            cut_v, wall_report = settle_terrain_at_site_walls(cut_v, cut_t, walls, band_m=float(
+                ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)))
         terrain = c.LabeledTin(vertices=cut_v, triangles=cut_t, labels=cut_l)
     vertices = np.asarray(terrain.vertices, dtype=np.float64)
     triangles = np.asarray(terrain.triangles, dtype=np.int64)
@@ -293,6 +304,8 @@ def build_terrain_elements(
     }
     if cut_report is not None:
         evidence["building_cut"] = cut_report
+    if wall_report is not None:
+        evidence["site_wall_settle"] = wall_report
     if dtm is not None and validity is not None and resolution is not None:
         interval, info = choose_minor_interval(dtm, validity, resolution, config=cfg)
         evidence["contour_minor_m"] = interval
@@ -431,6 +444,117 @@ def building_footprints(elements: Iterable) -> list:
         if polygons:
             out.append(unary_union(polygons))
     return out
+
+
+SITE_WALL_BAND_M = 1.5  # terrain within this of a site wall is re-levelled to the wall foot / the ground behind the wall
+
+
+def site_wall_footprints(elements: Iterable) -> list:
+    """Footprint polygons (local frame) of every ``SiteWallElement`` with a footprint."""
+    from shapely.geometry import Polygon
+
+    from samcloud.bim.core.model import SiteWallElement
+
+    out = []
+    for element in elements:
+        if isinstance(element, SiteWallElement) and element.params.footprint and len(element.params.footprint) >= 3:
+            poly = Polygon(element.params.footprint)
+            poly = poly if poly.is_valid else shapely.make_valid(poly).buffer(0)
+            if not poly.is_empty and poly.area > 1e-6:
+                out.append(poly)
+    return out
+
+
+def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, walls: Sequence, *, band_m: float = SITE_WALL_BAND_M
+                                 ) -> tuple[np.ndarray, dict]:
+    """Terrain vertices beside site walls (cut mesh: nothing under the walls) re-levelled: ``(vertices, report)``.
+
+    A TIN built over the whole site runs as a ramp from the ground in front of a retaining wall up to the ground
+    behind it. Per vertex within ``band_m`` of a wall footprint (beside the wall, not beyond its ends) the ground
+    ``band_m`` away on the same side decides the side: below the middle of the wall it is the low side, the terrain
+    there runs linearly from the wall foot (``base_z``) at the wall to that ground and is only lowered; otherwise the
+    high side, the terrain keeps the level of that ground (at most the wall top) up to the wall and is only raised.
+    Where the site step measured the ground beside the wall (``evidence["ground_left_z"]`` / ``["ground_right_z"]`` per
+    axis vertex, from the ground points), the terrain meets the wall at that height (clipped to foot..top) instead.
+    So the terrain ends at the wall foot, the wall rises, and the ground continues on top."""
+    from shapely.geometry import LineString, Polygon
+
+    v = np.asarray(vertices, dtype=float).copy()
+    report = {"walls": 0, "lowered": 0, "raised": 0, "max_change_m": 0.0}
+    if not len(v) or not len(triangles) or band_m <= 0:
+        return v, report
+    sampler = TinSampler(np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64))
+    used = np.zeros(len(v), dtype=bool)
+    used[np.unique(np.asarray(triangles, dtype=np.int64))] = True
+    points = shapely.points(v[:, 0], v[:, 1])
+    tree = shapely.STRtree(points)
+    best = np.full(len(v), np.inf)
+    target = np.full(len(v), np.nan)
+    for wall in walls:
+        p = wall.params
+        axis = np.asarray(p.axis or [], dtype=float)
+        if len(axis) < 2 or not p.footprint:
+            continue
+        line = LineString(axis[:, :2])
+        if line.length <= 1e-6:
+            continue
+        footprint = Polygon(p.footprint)
+        footprint = footprint if footprint.is_valid else shapely.make_valid(footprint).buffer(0)
+        idx = tree.query(footprint, predicate="dwithin", distance=band_m)
+        idx = idx[used[idx]]
+        if not len(idx):
+            continue
+        report["walls"] += 1
+        cum = np.r_[0.0, np.cumsum(np.hypot(*np.diff(axis[:, :2], axis=0).T))]
+        base_axis = np.asarray(p.base_z_axis if p.base_z_axis is not None else np.full(len(axis), p.base_z), dtype=float)
+        top_axis = np.asarray(p.top_z_axis if p.top_z_axis is not None else np.full(len(axis), p.top_z), dtype=float)
+        s = shapely.line_locate_point(line, points[idx])
+        inside = (s > 0.05) & (s < line.length - 0.05)  # beside the wall, not around its ends
+        idx, s = idx[inside], s[inside]
+        if not len(idx):
+            continue
+        on = shapely.get_coordinates(shapely.line_interpolate_point(line, s))
+        rel = v[idx, :2] - on
+        across = np.hypot(rel[:, 0], rel[:, 1])
+        out = rel / np.maximum(across, 1e-9)[:, None]
+        dist = shapely.distance(points[idx], footprint)
+        probe = v[idx, :2] + out * np.maximum(band_m - dist, 0.0)[:, None]
+        z_far = sampler.sample(probe)
+        base, top = np.interp(s, cum, base_axis), np.interp(s, cum, top_axis)
+        ahead = shapely.get_coordinates(shapely.line_interpolate_point(line, np.minimum(s + 0.05, line.length)))
+        back = shapely.get_coordinates(shapely.line_interpolate_point(line, np.maximum(s - 0.05, 0.0)))
+        tangent = ahead - back
+        left = tangent[:, 0] * rel[:, 1] - tangent[:, 1] * rel[:, 0] > 0.0
+        side = np.where(left, _axis_values(wall.evidence, "ground_left_z", s, cum), _axis_values(wall.evidence, "ground_right_z", s, cum))
+        z_side = np.where(np.isfinite(side), side, z_far)  # the ground measured beside the wall (site step) decides the side
+        ok = np.isfinite(z_far) & np.isfinite(z_side) & (across > 1e-6) & (dist < best[idx])
+        frac = np.clip(dist / band_m, 0.0, 1.0)
+        high = z_side >= 0.5 * (base + top)
+        low_z = base + (z_far - base) * frac
+        edge = np.minimum(z_side, top)
+        high_z = edge + (z_far - edge) * frac
+        new = np.where(high, np.maximum(v[idx, 2], high_z), np.minimum(v[idx, 2], low_z))
+        anchored = np.clip(side, base, top)  # ground measured beside the wall: the terrain meets the wall at that height
+        measured_z = anchored + (z_far - anchored) * frac
+        new = np.where(np.isfinite(side), measured_z, new)
+        best[idx[ok]] = dist[ok]
+        target[idx[ok]] = new[ok]
+    change = np.isfinite(target) & (np.abs(target - v[:, 2]) > 1e-6)
+    if change.any():
+        delta = target[change] - v[change, 2]
+        report.update(lowered=int((delta < 0).sum()), raised=int((delta > 0).sum()), max_change_m=round(float(np.abs(delta).max()), 3))
+        v[change, 2] = target[change]
+    return v, report
+
+
+def _axis_values(evidence: dict | None, key: str, s: np.ndarray, cum: np.ndarray) -> np.ndarray:
+    """Per-axis-vertex values ``evidence[key]`` (None = not measured) interpolated at the axis positions ``s``."""
+    values = (evidence or {}).get(key)
+    if not values or len(values) != len(cum):
+        return np.full(len(s), np.nan)
+    v = np.asarray([np.nan if x is None else float(x) for x in values])
+    ok = np.isfinite(v)
+    return np.interp(s, cum[ok], v[ok]) if ok.sum() >= 1 else np.full(len(s), np.nan)
 
 
 def wall_footprints(elements: Iterable) -> list:

@@ -503,6 +503,11 @@ def site_wall_props(element: SiteWallElement, offset: Offset) -> Props:
         pset["Laenge_m"] = quantities["Laenge_m"] = _r3(length)
     if thickness is not None:
         pset["Dicke_m"] = quantities["Dicke_m"] = _r3(thickness)
+    if (element.evidence or {}).get("thickness_source") == "view_face":  # one side seen: the body is the view face, not the wall
+        pset["Dicke_gemessen"] = False
+        pset["Modell"] = "Ansichtsflaeche (Rueckseite nicht sichtbar)"
+    elif (element.evidence or {}).get("thickness_source") == "measured":
+        pset["Dicke_gemessen"] = True
     if area is not None:
         pset["Grundflaeche_m2"] = quantities["Grundflaeche_m2"] = _r3(area)
         pset["Volumen_m3"] = quantities["Volumen_m3"] = _r3(area * float(height.mean()))

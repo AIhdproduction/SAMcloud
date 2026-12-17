@@ -12,6 +12,10 @@ semantics:
   plane_k: 24                # maximum neighbours for local planar metrics
   plane_chunk_size: 500000   # points processed per local-PCA batch
 terrain:
+  ground_under_objects:      # only the site-wall keys are listed; every other key keeps DEFAULT_GROUND_UNDER (samcloud/terrain/footprints.py)
+    cut_site_walls: true     # scene step: terrain triangles inside the site-wall footprints are cut away and the terrain
+                             # beside a wall is re-levelled (ends at the wall foot, continues on top; false = as before)
+    site_wall_band_m: 1.5    # terrain within this of a site wall follows the measured ground beside it / the wall foot
   wall_foot_settle:          # TIN vertices in the 0.5 m band at a building footprint that stand > spike_m above even the
     enabled: true            # p90 of the ground 0.5-3 m away are lowered to its median before the walls take their bottoms
     band_m: 0.5              # from the TIN (wall-foot / plinth cells; a terrace or slope reaches into the ring and stays)
@@ -202,6 +206,7 @@ buildings:
   roof:
     min_plane_area_m2: 4.0   # minimum measured DSM support for one roof plane
     inlier_tolerance_m: 0.08 # DSM plane inlier distance
+    max_planes: 40           # roof planes searched per building (the search stops earlier when the rest is below min_plane_area_m2); 12 left gables of large roofs as clutter
     min_roof_height_m: 1.5   # DSM cells lower than this above the DTM are not roof
     region_simplify_m: 0.35  # boundary tolerance between sloped planes (ridges/valleys are re-cut exactly)
     step_simplify_m: 0.12    # boundary tolerance at height steps (errors scale with the step)
@@ -519,8 +524,11 @@ site:
     min_step_length_m: 2.0   # a higher stretch at least this long is a real height step
     bridge_occluded_m: 6.0   # gaps up to this are bridged when vehicles / vegetation / material hide the fence
     bridge_min_cover: 0.5
+    bridge_collinear_m: 10.0 # gaps up to this are bridged when both ends point straight at each other, at a similar height, and no building / wall stands in the gap
     occluder_radius_m: 1.2
     occluder_classes: [91, 151, 180, 3, 4, 5, 94]
+    obstacle_classes: [6, 72, 103, 104, 144, 145]  # building / site wall / door / window / roofs: >= 3 points 0.5 m above the terrain
+                             # within 0.3 m of the gap line block the collinear bridge (a paved gap is never bridged by it)
     passage_classes: [11, 71, 73, 82, 83]
     passage_share: 0.5
   wall:
@@ -535,6 +543,19 @@ site:
     min_thickness_m: 0.1
     top_variation_m: 0.10    # top or base varying more than this along the wall makes a triangulated solid
     terrain_radius_m: 0.5    # disc radius of the terrain median (wall base)
+    view_thickness_m: 0.05   # a wall seen from one side only (ground behind reaches its top): thin body behind the measured face, no invented thickness
+                             # (IFC Dicke_gemessen = false; DXF label "Mauer (Ansicht)" and XDATA Dicke_gemessen on layer S-WALL); measured walls: thickness from both faces / the crown
+    crown_band_m: 0.10       # crown = station points within max(crown_band_m, crown_share * height) of the wall top
+    crown_share: 0.2
+    face_min_share: 0.2      # two faces: each side of a station holds at least this share of the face points ...
+    face_separation: 0.6     # ... and the spread of each side stays below this share of the face distance
+    back_probe_m: [0.3, 0.6, 1.0]  # ground probed this far beyond the outermost wall points on both sides
+    buried_slack_m: 0.15     # ground within max(this, min(0.25 * height, 0.5 m)) of the top: the back is buried (view face)
+    min_classify_height_m: 0.3  # lower walls keep the plain cross-spread thickness
+    foot_cell_m: 0.3         # flat wall-class cells that are the lowest around and lie at least foot_rise_m below the
+    foot_rise_m: 0.5         # wall rising next to them (within 3 cells) are ground at the wall foot, not wall
+    foot_share: 0.25         # face points start this share of the height above the base
+    ground_classes: [2, 3, 11, 71, 73, 83]  # measured ground beside a wall (ground, low vegetation, road, sealed, sidewalk, path)
 markings:                    # road markings (samcloud/outdoor_model/civil.py): class 82 points plus ...
   ortho:                     # ... white / yellow paint on the colour ortho of the pavement (samcloud/environment/ortho_markings.py)
     enabled: true            # also in captures where class 82 is empty; DXF S-MARK + IFC annotation 7 mm above the TIN

@@ -79,6 +79,7 @@
     "path": "Weg",
     "fence": "Zaun",
     "site_wall": "Mauer",
+    "site_wall_view": "Mauer (Ansicht)",
     "curb": "Randstein",
     "base_cabinet": "Unterschrank",
     "worktop": "Arbeitsplatte",

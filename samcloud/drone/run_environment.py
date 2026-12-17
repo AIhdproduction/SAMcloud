@@ -988,7 +988,8 @@ def build_scene_outputs(project, cfg, cache, *, edited_scene=None, frame=None):
     )
     cut = terrain_builder.wall_footprints(bld["elements"]) if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_buildings", True) else []
     terrain_elements, terrain_qa = terrain_builder.build_terrain_elements(tin, dtm=terrain_data["dtm"], validity=terrain_data["validity"], resolution=terrain_data["resolution"], config=cfg,
-                                                                          footprints=cut)  # The terrain ends at the walls
+                                                                          footprints=cut,  # The terrain ends at the walls
+                                                                          site_walls=site["elements"] if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_site_walls", True) else ())
     if tin is not None: veg.elements = vegetation.rebase_trees_on_tin(veg.elements, tin)  # trunk base flush with the final TIN
     groups=[veg.elements, pavement_elements, terrain_elements, bld["elements"], site["elements"]]
     scene=assemble_scene(*groups, frame=frame)
