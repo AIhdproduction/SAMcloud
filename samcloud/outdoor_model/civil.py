@@ -60,6 +60,7 @@ class MarkingFeature:
     evidence: c.Evidence = field(default_factory=c.Evidence)
     status: c.Status = "ok"
     reason: str = ""
+    footprint: Polygon | None = None  # measured paint, including any holes
 
 
 @dataclass
@@ -164,10 +165,33 @@ def manhole_detections(
     return out
 
 
-def _disk(radius_cells: int) -> np.ndarray:
-    r = max(int(radius_cells), 1)
-    yy, xx = np.mgrid[-r: r + 1, -r: r + 1]
-    return (xx * xx + yy * yy) <= r * r
+def _fit_paint(poly: Polygon) -> Polygon:
+    """Prefer a simple outline only if it preserves both coverage and the measured edges."""
+    from samcloud.environment.ortho_markings import _clean_ring, _triangle
+
+    def fits(candidate):
+        if not candidate.is_valid or candidate.area <= 0 or len(candidate.interiors) != len(poly.interiors):
+            return False
+        overlap = candidate.intersection(poly).area
+        return (overlap >= 0.95 * max(candidate.area, poly.area)
+                and shapely.hausdorff_distance(candidate.boundary, poly.boundary, densify=0.25) <= 0.030001)
+
+    if not poly.interiors:
+        rect = poly.minimum_rotated_rectangle
+        widths = np.linalg.norm(np.diff(np.asarray(rect.exterior.coords), axis=0), axis=1)
+        if widths.min() <= 0.60 and widths.max() >= 1.5 * widths.min() and fits(rect):
+            return rect
+        if poly.area <= 3.0 and poly.area < 0.7 * rect.area:
+            tri, _ = _triangle(np.asarray(poly.exterior.coords)[:-1], poly)
+            if tri is not None and fits(Polygon(tri)):
+                return Polygon(tri)
+    simple = poly.simplify(0.03, preserve_topology=True)
+    ring = _clean_ring(np.asarray(simple.exterior.coords)[:-1], 0.10, 15)
+    if len(ring) >= 3:
+        cleaned = Polygon(ring, simple.interiors)
+        if fits(cleaned):
+            return cleaned
+    return simple if fits(simple) else poly
 
 
 def _line_centerline(pts: np.ndarray, major: np.ndarray, minor: np.ndarray, step: float, dp_tol: float) -> np.ndarray | None:
@@ -189,78 +213,83 @@ def marking_features(
     ps: c.PointSet,
     *,
     resolution: float = 0.04,
-    close_radius: float = 0.08,
+    close_radius: float = 0.03,
     min_points: int = 20,
-    min_area: float = 0.02,
+    min_area: float = 0.05,
     line_max_width: float = 0.30,
     step: float = 0.10,
     dp_tolerance: float = 0.01,
 ) -> list[MarkingFeature]:
-    """Road markings from ROAD_MARKING (82) points.
+    """Vectorise class 82 in local rasters. A strip keeps its axis for typing and its footprint for CAD."""
+    import cv2
+    from samcloud.environment.ortho_markings import _fill_small_holes
 
-    The points are rasterised (``resolution``), closed (``close_radius``) and split into connected
-    components. A component whose PCA width is <= ``line_max_width`` and that is at least three times as
-    long as wide is a *line*: centre line sampled every ``step`` m along the major axis, thinned with
-    ``dp_tolerance`` (straight or gently curved marks; Z = cluster median per bin). Every other component
-    is a *polygon*: vectorised mask outline simplified to ``dp_tolerance`` (Z of the nearest cluster
-    point). Components below ``min_points`` points or ``min_area`` m2 are returned as ``rejected``.
-    """
-    sel = ps.classes == c.ROAD_MARKING
-    xyz = np.asarray(ps.xyz, dtype=np.float64)[sel]
-    if len(xyz) == 0:
+    xyz = np.asarray(ps.xyz[ps.classes == c.ROAD_MARKING], dtype=float)
+    xyz = xyz[np.isfinite(xyz).all(axis=1)]
+    if not len(xyz):
         return []
-    x0 = math.floor(xyz[:, 0].min() / resolution) * resolution - 2 * close_radius
-    y0 = math.floor(xyz[:, 1].min() / resolution) * resolution - 2 * close_radius
-    nx = int(math.floor((xyz[:, 0].max() - x0) / resolution)) + 1 + int(2 * close_radius / resolution)
-    ny = int(math.floor((xyz[:, 1].max() - y0) / resolution)) + 1 + int(2 * close_radius / resolution)
-    col = np.floor((xyz[:, 0] - x0) / resolution).astype(np.int64)
-    row = np.floor((xyz[:, 1] - y0) / resolution).astype(np.int64)
-    mask = np.zeros((ny, nx), dtype=bool)
-    mask[row, col] = True
-    rc = max(int(round(close_radius / resolution)), 1)
-    closed = ndimage.binary_closing(np.pad(mask, rc + 1), structure=_disk(rc))[rc + 1: -(rc + 1), rc + 1: -(rc + 1)]
-    labels, count = ndimage.label(closed, structure=np.ones((3, 3), dtype=int))
-    point_label = labels[row, col]
-    transform = Affine(resolution, 0.0, x0, 0.0, resolution, y0)
-    out: list[MarkingFeature] = []
-    for k in range(1, count + 1):
-        pts = xyz[point_label == k]
-        n = len(pts)
-        if n < min_points:
-            if n >= 3:
-                out.append(MarkingFeature(len(out), "polygon", np.zeros((0, 3)), True,
-                                          evidence=c.Evidence(points=n), status="rejected",
-                                          reason=f"only {n} points (< {min_points})"))
+    if resolution <= 0 or close_radius < 0 or min_area <= 0 or min_points < 1:
+        raise ValueError("Invalid road marking raster settings")
+    # Group occupied half-metre cells first, so a distant outlier cannot inflate the raster.
+    cells, inverse = np.unique(np.floor(xyz[:, :2] / 0.5), axis=0, return_inverse=True)
+    groups = _components(cells, 1.5)
+    group_id = np.empty(len(cells), int)
+    for i, group in enumerate(groups):
+        group_id[group] = i
+    ids = group_id[inverse.ravel()]
+    order = np.argsort(ids)
+    out = []
+    for chunk in np.split(order, np.cumsum(np.bincount(ids))[:-1]):
+        if len(chunk) < 3:
             continue
-        major, minor = _pca_axes(pts[:, :2])
-        length = float(np.ptp(pts[:, :2] @ major))
-        width = float(np.ptp(pts[:, :2] @ minor))
-        evidence = c.Evidence(points=n)
-        if width <= line_max_width and length >= 3.0 * max(width, 1e-6):
-            line = _line_centerline(pts, major, minor, step, dp_tolerance)
-            if line is None:
-                out.append(MarkingFeature(len(out), "line", np.zeros((0, 3)), False, evidence=evidence,
-                                          status="rejected", reason="centre line has fewer than two bins"))
-            else:
-                out.append(MarkingFeature(len(out), "line", line, False, width=width, evidence=evidence))
-            continue
-        polys = [shape(g) for g, val in features.shapes((labels == k).astype(np.uint8), mask=labels == k, transform=transform) if val]
-        poly = make_valid(max(polys, key=lambda p: p.area)) if polys else None
-        if poly is not None and poly.geom_type != "Polygon":
-            parts = [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]
-            poly = max(parts, key=lambda p: p.area) if parts else None
-        if poly is not None:
-            poly = Polygon(poly.exterior).buffer(-resolution / 2.0, join_style="mitre", mitre_limit=2.0)
-            if poly.geom_type != "Polygon" and hasattr(poly, "geoms") and len(poly.geoms):
-                poly = max(poly.geoms, key=lambda p: p.area)
-        if poly is None or poly.is_empty or poly.area < min_area:
-            out.append(MarkingFeature(len(out), "polygon", np.zeros((0, 3)), True, evidence=evidence,
-                                      status="rejected", reason=f"area below {min_area} m2"))
-            continue
-        poly = poly.simplify(dp_tolerance, preserve_topology=True)
-        ring = np.asarray(poly.exterior.coords, dtype=np.float64)[:-1]
-        _, nearest = cKDTree(pts[:, :2]).query(ring)
-        out.append(MarkingFeature(len(out), "polygon", np.column_stack([ring, pts[nearest, 2]]), True, evidence=evidence))
+        pts = xyz[chunk]
+        grid = np.floor(pts[:, :2] / resolution).astype(int)
+        radius = max(1, round(close_radius / resolution))
+        origin = grid.min(axis=0) - radius - 1
+        col, row = (grid - origin).T
+        mask = np.zeros((row.max() + radius + 2, col.max() + radius + 2), np.uint8)
+        mask[row, col] = 1
+        kernel = np.ones((2 * radius + 1,) * 2, np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        # Bridge short longitudinal breaks without fusing adjacent parallel stripes.
+        gap = int(0.25 / resolution) | 1
+        if gap > 1:
+            for kernel in (np.ones((1, gap), np.uint8), np.ones((gap, 1), np.uint8)):
+                bridge = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, borderValue=0)
+                labels, count = ndimage.label(mask)
+                if count > 1:
+                    for sl in ndimage.find_objects(ndimage.label(bridge & ~mask)[0]):
+                        if sl is None:
+                            continue
+                        y, x = sl
+                        box = np.s_[max(0, y.start-1):y.stop+1, max(0, x.start-1):x.stop+1]
+                        if len(np.unique(labels[box])) >= 3 and max(y.stop-y.start, x.stop-x.start) <= gap:
+                            mask[sl] |= bridge[sl]
+        mask = _fill_small_holes(mask.astype(bool), int(0.15 / resolution**2))
+        transform = Affine(resolution, 0, origin[0] * resolution, 0, resolution, origin[1] * resolution)
+        labels, _ = ndimage.label(mask)
+        point_labels = labels[row, col]
+        for geometry, label in features.shapes(labels.astype(np.int32), mask=mask, transform=transform):
+            part = pts[point_labels == int(label)]
+            if len(part) < 3:
+                continue
+            evidence = c.Evidence(points=len(part))
+            poly = shape(geometry).buffer(0)
+            if len(part) < min_points or poly.area < min_area or poly.geom_type != "Polygon":
+                out.append(MarkingFeature(len(out), "polygon", np.empty((0, 3)), True, evidence=evidence,
+                                          status="rejected", reason="Insufficient paint area or point support"))
+                continue
+            major, minor = _pca_axes(part[:, :2])
+            width = float(np.ptp(part[:, :2] @ minor))
+            if width <= line_max_width and np.ptp(part[:, :2] @ major) >= 3 * width and not poly.interiors:
+                axis = _line_centerline(part, major, minor, step, dp_tolerance)
+                if axis is not None:
+                    out.append(MarkingFeature(len(out), "line", axis, False, width, evidence, footprint=poly))
+                    continue
+            ring = np.asarray(poly.exterior.coords)[:-1]
+            nearest = cKDTree(part[:, :2]).query(ring)[1]
+            out.append(MarkingFeature(len(out), "polygon", np.column_stack([ring, part[nearest, 2]]), True,
+                                      evidence=evidence, footprint=poly))
     return out
 
 
@@ -298,6 +327,10 @@ def clean_marking_points(points: np.ndarray, closed: bool, surface: Callable[[np
             pts = np.column_stack([xy, pts[z, 2]])
     elif len(pts) >= 3:
         pts = douglas_peucker_3d(pts, MARKING_SIMPLIFY_M / 2.0)
+    return _lift_marking(pts, surface)
+
+
+def _lift_marking(pts, surface):
     base = pts[:, 2].copy()
     if surface is not None and len(pts):
         try:
@@ -412,13 +445,30 @@ def build_civil_elements(
         if mk.status == "rejected" or len(mk.points) < (3 if mk.closed else 2):
             qa.append(c.QAEntry("marking", eid, f"rejected: {mk.reason or 'too few points'}", {"points": mk.evidence.points}))
             continue
-        points = clean_marking_points(np.asarray(mk.points, dtype=float), bool(mk.closed), surface)
+        footprint = mk.footprint
+        if footprint is None and mk.closed:
+            footprint = Polygon(mk.points[:, :2]).buffer(0)
+        elif footprint is None and mk.width and mk.width > 0:
+            footprint = LineString(mk.points[:, :2]).buffer(mk.width / 2, cap_style="flat", join_style="mitre")
+        if footprint is None or footprint.geom_type != "Polygon" or footprint.is_empty or not footprint.is_valid:
+            qa.append(c.QAEntry("marking", eid, "No valid paint footprint"))
+            continue
+        footprint = _fit_paint(footprint)
+        tree = cKDTree(mk.points[:, :2])
+
+        def drape(ring):
+            xy = np.asarray(ring.coords, float)[:-1, :2]
+            z = mk.points[tree.query(xy)[1], 2]
+            return _lift_marking(np.column_stack((xy, z)), surface).tolist()
+
+        points = drape(footprint.exterior)
+        holes = [drape(ring) for ring in footprint.interiors]
         el = MarkingElement(
             id=eid, tag=str(mk.marking_id),
-            params=MarkingParams(points=[tuple(map(float, p)) for p in points], closed=bool(mk.closed)),
+            params=MarkingParams(points=points, holes=holes, closed=True),
             param_origin={"points": ParamOrigin.FITTED, "closed": ParamOrigin.MEASURED},
             source_instance_ids=[str(mk.marking_id)],
-            evidence={"kind": mk.kind, **({"width_m": round(mk.width, 3)} if mk.width is not None else {}),
+            evidence={"kind": "polygon", **({"width_m": round(mk.width, 3)} if mk.width is not None else {}),
                       **({"marking_type": str(mk.evidence.notes["type"])} if (mk.evidence.notes or {}).get("type") else {})},  # TerraMark type
             status=_status(mk.status), notes=[mk.reason] if mk.reason else [],
         )
@@ -774,8 +824,10 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
                 out.setdefault(GUTTER_LAYER, []).append(tag({"type": "polyline3d", "points": frame.to_lv95(edge).tolist(), "closed": False},
                                                             f"{e.id}-gutter", "IfcCivilElement"))
         elif isinstance(e, MarkingElement):
-            pts = np.asarray([p if len(p) == 3 else (p[0], p[1], 0.0) for p in e.params.points], dtype=np.float64)
-            out.setdefault(MARK_LAYER, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": bool(e.params.closed)}, e))
+            for ring in [e.params.points, *getattr(e.params, "holes", ())]:
+                pts = np.asarray([p if len(p) == 3 else (*p, 0.0) for p in ring], dtype=float)
+                out.setdefault(MARK_LAYER, []).append(tag_element(
+                    {"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": bool(e.params.closed)}, e))
         elif isinstance(e, ManholeElement):
             xyz = frame.to_lv95(np.asarray(e.params.center, dtype=np.float64))
             ins = outdoor_symbol_insert("manhole", xyz.tolist(), {"Z_DECKEL": float(xyz[2]), "TYP": e.params.type or MANHOLE_TYPE},

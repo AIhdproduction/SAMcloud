@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "source": "D:\\Nomivox\\presets\\default.json (Default Outdoor and Indoor, imported 2026-11-07)",
-  "classes_revision": 2,
+  "classes_revision": 3,
   "class_upgrades": [
     {
       "revision": 2,
@@ -15,6 +15,10 @@
         },
         "instance_classes": ["ceiling equipment"]
       }
+    },
+    {
+      "revision": 3,
+      "outdoor": {"append": ["road marking"], "prompts": {"road": {}, "sidewalk": {}}}
     }
   ],
   "unknown_class_id": 0,
@@ -471,7 +475,8 @@
         "tree bark",
         "tree bole",
         "main tree stem"
-      ]
+      ],
+      ["road marking", "painted lane marking"]
     ]
   },
   "las_codes": {
@@ -521,7 +526,8 @@
       109,
       110,
       75,
-      95
+      95,
+      82
     ]
   },
   "colors": {
@@ -571,7 +577,8 @@
       "#966464",
       "#455A64",
       "#A000E6",
-      "#795548"
+      "#795548",
+      "#FFEC00"
     ]
   },
   "labels_de": {
@@ -621,7 +628,8 @@
       "Balken / Träger",
       "Stahlkonstruktion und Gerüste",
       "Schachtdeckel",
-      "Baumstamm"
+      "Baumstamm",
+      "Strassenmarkierung"
     ]
   },
   "suppress": {
@@ -874,6 +882,7 @@
     "beam, beam, girder, joist, support beam, structural beam",
     "steel structure, steel structure, steel frame, steel truss, scaffolding, construction scaffold, metal framework, scaffold structure",
     "manhole, manhole cover, sewer cover, inspection cover, utility access cover, drain cover, sewer manhole lid, access hatch cover",
-    "tree trunk, tree trunk, tree stem, tree bark, tree bole, main tree stem"
+    "tree trunk, tree trunk, tree stem, tree bark, tree bole, main tree stem",
+    "road marking, road marking, painted lane marking"
   ]
 }

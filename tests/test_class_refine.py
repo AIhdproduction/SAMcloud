@@ -399,7 +399,8 @@ def test_pipeline_stage_skips_non_georeferenced_outdoor_and_runs_indoor(tmp_path
     vertex["scalar_class"] = labels
     write_cloud(missing, vertex)
     pipeline._class_refine_stage(args, tmp_path / "scores.npz", missing, summary, tmp_path, georeferenced=False)
-    assert summary.settings["class_refine"] == {"skipped": "not georeferenced"}
+    assert summary.settings["class_refine"]["skipped"] == "not georeferenced"
+    assert [r["rule"] for r in summary.settings["class_refine"]["rules"] if r["enabled"]] == ["road_markings"]
     args.class_set = "indoor"
     summary.settings = {"units_per_metre": {"units_per_metre": 1.0}}
     pipeline._class_refine_stage(args, tmp_path / "scores.npz", missing, summary, tmp_path)

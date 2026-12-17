@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from samcloud.classification.custom import project_classes_path
+from samcloud.classification.custom import project_classes_path, upgrade_classes_config
 from samcloud.drone.contracts import LocalFrame, PointSet
 
 LOGGER = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ def _load_class_config(classes_json: Path | str | None, products_dir: Path | str
         path = Path(classes_json)
     else:
         path = project_classes_path(Path(products_dir).parent if products_dir is not None else None)
-    return json.loads(path.read_text(encoding="utf-8"))
+    return upgrade_classes_config(json.loads(path.read_text(encoding="utf-8")))
 
 
 def internal_to_las(internal: np.ndarray, *, classes_json: Path | str | None = None,

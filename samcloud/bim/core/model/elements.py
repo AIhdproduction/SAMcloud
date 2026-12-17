@@ -612,6 +612,7 @@ class CurbParams(ParamsBase):
 
 
 class MarkingParams(ParamsBase):
+    holes: list[list[Point3]] = Field(default_factory=list)
     points: list[Point2 | Point3]
     closed: bool = False
 
@@ -619,6 +620,8 @@ class MarkingParams(ParamsBase):
     def _validate(self) -> MarkingParams:
         if len(self.points) < (3 if self.closed else 2):
             raise ValueError("marking has too few points")
+        if self.holes and (not self.closed or any(len(ring) < 3 for ring in self.holes)):
+            raise ValueError("Marking holes require closed rings with at least three points")
         return self
 
 

@@ -30,7 +30,9 @@ from samcloud.classification.profiles import NEVER_CLASSIFIED_ID, flurseg_profil
 
 def class_name_mapping(classes_json: Path, class_set: str, engine: str = "sam3") -> tuple[dict[int, str], dict[str, int]]:
     """Map configured class IDs by their stable first-token names."""
-    data = json.loads(classes_json.read_text(encoding="utf-8"))
+    from samcloud.classification.custom import upgrade_classes_config
+
+    data = upgrade_classes_config(json.loads(classes_json.read_text(encoding="utf-8")))
     if class_set not in data:
         raise ValueError(f"Class set not found in {classes_json}: {class_set}")
     if engine != "flurseg":

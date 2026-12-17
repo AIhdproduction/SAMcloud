@@ -160,11 +160,13 @@ def test_pipeline_runs_outdoor_refinement_for_a_levelled_local_model_only_with_a
 
     write_cloud(ply, vertex)
     pipeline._class_refine_stage(args, tmp_path / "scores.npz", ply, summary, reports, georeferenced=False)
-    assert summary.settings["class_refine"] == {"skipped": "not georeferenced"}       # no gravity report: z is not known to be up
+    assert summary.settings["class_refine"]["skipped"] == "not georeferenced"         # no gravity report: only the paint rule ran, nothing changed
+    assert [r["rule"] for r in summary.settings["class_refine"]["rules"] if r["enabled"]] == ["road_markings"]
     (reports / "gravity_alignment.json").write_text("{}", encoding="utf-8")
     summary.settings = {}
     pipeline._class_refine_stage(args, tmp_path / "scores.npz", ply, summary, reports, georeferenced=False)
-    assert summary.settings["class_refine"] == {"skipped": "scale unknown"}           # levelled, but its thresholds are metres
+    assert summary.settings["class_refine"]["skipped"] == "scale unknown"             # levelled, but its thresholds are metres: only paint
+    assert [r["rule"] for r in summary.settings["class_refine"]["rules"] if r["enabled"]] == ["road_markings"]
     (tmp_path / "project.samcloud.yml").write_text("settings:\n  scale:\n    cloud_units: metric\n", encoding="utf-8")
     summary.settings = {}
     pipeline._class_refine_stage(args, tmp_path / "scores.npz", ply, summary, reports, georeferenced=False)
@@ -201,7 +203,8 @@ def test_outdoor_class_refinement_converts_a_known_local_scale_to_metres(tmp_pat
     from samcloud.engine import class_refine, pipeline
 
     seen = []
-    monkeypatch.setattr(class_refine, "run_stage", lambda *a, **k: seen.append(k["units_per_metre"]))
+    sections = []
+    monkeypatch.setattr(class_refine, "run_stage", lambda *a, **k: (seen.append(k["units_per_metre"]), sections.append(a[3]), None)[-1])
     args = SimpleNamespace(class_set="outdoor", classes_json=None, classification_engine="sam3")
     summary = SimpleNamespace(settings={}, record_stage=lambda *a: None)
     for case, scale, expected in (("a", "units_per_metre: 0.3", 0.3), ("c", "cloud_units: metric", 1.0)):
@@ -215,7 +218,7 @@ def test_outdoor_class_refinement_converts_a_known_local_scale_to_metres(tmp_pat
     ply.write_bytes(b"x")
     count = len(seen)
     pipeline._class_refine_stage(args, reports / "scores.npz", ply, summary, reports, georeferenced=False)
-    assert len(seen) == count and summary.settings["class_refine"] == {"skipped": "scale unknown"}
+    assert len(seen) == count + 1 and list(sections[-1]["outdoor"]["rules"]) == ["road_markings"]   # unknown scale: only the paint rule
     seen.clear()
     pipeline._class_refine_stage(args, reports / "scores.npz", ply, summary, reports, georeferenced=True)
     assert seen == [1.0]                                                                        # georeferenced: metres already

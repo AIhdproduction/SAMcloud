@@ -131,7 +131,9 @@ def test_t7c_l_shaped_marking_tracks_both_legs(tmp_path: Path) -> None:
     vertices = np.asarray([vertex[:2] for entity in lines for vertex in entity["points"]])
     deviations = np.minimum(np.abs(vertices[:, 1]), np.abs(vertices[:, 0] - 4.0))
     assert deviations.max() <= 0.1
-    assert sum(np.linalg.norm(np.diff(np.asarray(entity["points"]), axis=0), axis=1).sum() for entity in lines) == pytest.approx(7.0, abs=0.3)
+    assert all(entity["closed"] and entity["type"] == "polyline3d" for entity in lines)
+    perimeter = sum(np.linalg.norm(np.diff(np.asarray([*e["points"], e["points"][0]]), axis=0), axis=1).sum() for e in lines)
+    assert perimeter == pytest.approx(14.0, abs=0.5)
 
 
 def test_t7d_two_signs_and_trees_create_separate_instances(tmp_path: Path) -> None:

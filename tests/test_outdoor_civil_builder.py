@@ -165,7 +165,7 @@ def test_dxf_passes_qa_rules_1_5_6_and_marking_layer(built, tmp_path) -> None:
     doc = ezdxf.readfile(str(path))
     marks = doc.modelspace().query("*[layer=='S-MARK']")
     assert len(marks) == 2 and {m.dxftype() for m in marks} == {"POLYLINE"}
-    assert sorted(m.is_closed for m in marks) == [False, True]
+    assert all(m.is_closed for m in marks)
     assert len(doc.modelspace().query("*[layer=='S-CURB']")) == 2
 
 

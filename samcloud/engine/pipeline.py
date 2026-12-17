@@ -2890,36 +2890,45 @@ def _class_refine_stage(args, classified_scores: Path, classified_output: Path, 
                         report_dir: Path | None, georeferenced: bool = True) -> None:
     """Optional class refinement rules (config/class_refine.yml; samcloud/engine/class_refine): relabel-only rules
     for vegetation, ground, roofs, facades, spikes and islands (outdoor) or floor objects, orientation and islands
-    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor needs a z-up cloud
-    (georeferenced or gravity-levelled panorama)."""
+    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor runs all rules with a z-up
+    cloud of known or estimated scale (georeferenced or gravity-levelled panorama); an unreferenced model without a known
+    vertical or scale runs only the road paint rule (it fits its own ground plane)."""
     class_set = getattr(args, "class_set", None)
     if class_set not in ("outdoor", "indoor") or not Path(classified_output).is_file():
         return
     report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    local_outdoor = class_set == "outdoor" and not georeferenced
     # z is up when georeferenced or when the panorama model was levelled to gravity (reports/gravity_alignment.json)
-    levelled, local_units = _levelled_local_scale(report_dir, classified_output) if class_set == "outdoor" and not georeferenced else (False, None)
-    if class_set == "outdoor" and not georeferenced and not levelled:
-        print("Class refinement skipped: the outdoor reconstruction is not georeferenced (no reliable vertical).")
-        summary.settings["class_refine"] = {"skipped": "not georeferenced"}
-        return
-    if class_set == "outdoor" and not georeferenced and local_units is None:
-        print("Class refinement skipped: the scale of the unreferenced outdoor model is unknown (its thresholds are metres).")
-        summary.settings["class_refine"] = {"skipped": "scale unknown"}
-        return
+    levelled, local_units = _levelled_local_scale(report_dir, classified_output) if local_outdoor else (False, None)
+    paint_only = local_outdoor and local_units is None
     started_at = time.perf_counter()
     try:
-        from samcloud.engine.class_refine import run_stage
+        from samcloud.engine.class_refine import load_settings, run_stage
 
-        units = summary.settings.get("units_per_metre") if class_set == "indoor" else (None if georeferenced else local_units)
+        settings = _overlay_config_file("class_refine.yml", report_dir)
+        if paint_only:
+            # Height rules need a known vertical and metres. Only the paint rule can estimate its own ground plane.
+            settings = load_settings(settings)
+            outdoor = settings["outdoor"]
+            paint = outdoor["rules"].get("road_markings", {})
+            outdoor["rules"] = {"road_markings": {**paint, "local_frame": True}}
+        if class_set == "indoor" or paint_only:
+            units = summary.settings.get("units_per_metre")
+        else:
+            units = None if georeferenced else local_units
         units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
         report = run_stage(classified_output, Path(classified_scores), class_set,
-                           _overlay_config_file("class_refine.yml", report_dir), report_dir, units_per_metre=units,
+                           settings, report_dir, units_per_metre=units,
                            classes_json=getattr(args, "classes_json", None), engine=_classification_engine(args))
     except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
         print(f"WARNING: Class refinement was skipped: {error}")
         summary.settings["class_refine"] = {"enabled": True, "error": str(error)}
         return
     if report is None:
+        return
+    if paint_only and not (report.get("changed_points") or report.get("would_change_points")):
+        summary.settings["class_refine"] = {"skipped": "scale unknown" if levelled else "not georeferenced",
+                                            "rules": report["rules"]}
         return
     summary.record_stage("Class refinement", time.perf_counter() - started_at)
     summary.settings["class_refine"] = {

@@ -794,6 +794,15 @@ def _marking_obstacles(project, frame, pave, manholes, marking_cfg) -> list:
     return out
 
 
+def _marking_source(ps: PointSet, cache: Path) -> PointSet:
+    """Cloud to trace road paint in. A working voxel can be wider than a painted stripe, so the full-resolution cloud is
+    used, but only when the working cloud holds paint points at all (it is not read for the others: RAM and time)."""
+    if not (np.asarray(ps.classes) == c.ROAD_MARKING).any():
+        return ps
+    full = _load(cache / "load_full.pkl")
+    return full[0] if full is not None else ps
+
+
 def _step_site(project, out, cfg, cache):
     from samcloud.outdoor_model.site_walls import build_site_elements, fence_features, site_wall_features
     from samcloud.outdoor_model.civil import build_civil_elements, manhole_detections, marking_features
@@ -814,7 +823,7 @@ def _step_site(project, out, cfg, cache):
     paved = [p.polygon for p in pave.get("polygons", ()) if getattr(p, "kind", "") in ("road", "sidewalk")]
     outline = unary_union([p.polygon.boundary for p in pave.get("polygons", ())]) if pave.get("polygons") else None  # where terrain.step puts curb steps
     site, qa = build_site_elements(site_wall_features(ps, ground, config=site_cfg), fence_features(ps, ground, config=site_cfg), config=site_cfg)
-    markings = list(marking_features(ps))
+    markings = marking_features(_marking_source(ps, cache))
     manholes = manhole_detections(ps)
     marking_report: dict = {"from_points": sum(1 for m in markings if m.status != "rejected")}
     ortho_cfg = (cfg.get("markings") or {}).get("ortho") or {}
@@ -1012,6 +1021,11 @@ def build_scene_outputs(project, cfg, cache, *, edited_scene=None, frame=None):
         fitted_dxf = pavement.curb_dxf_entities(fitted_curbs, frame, config=cfg, exclude_ids=skip)
         element_dxf = civil.to_dxf_entities(clipped, frame, config=cfg).get("S-CURB", [])
         if fitted_dxf or element_dxf: entities["civil"] = {**entities["civil"], "S-CURB": fitted_dxf.get("S-CURB", []) + element_dxf}
+    if entities["civil"].get("S-CURB"):
+        from samcloud.buildings.openings import load_local_lines
+        from samcloud.environment.curb_edges import replace_curb_axes
+
+        replace_curb_axes(entities["civil"], site_elements, frame, load_local_lines(project, frame), tin, cfg, points=_working_pointset(cache))
     boundary_dxf = _boundary_dxf_entities(_load(cache / "boundary.pkl"), frame)
     if boundary_dxf: entities["boundary"] = boundary_dxf
     try:  # survey-plan labels (buildings, pavement areas, walls, fences, curbs); the same text goes to the IFC property "Beschriftung"
@@ -1128,7 +1142,11 @@ def _transfer_classes_nearest(full: PointSet, working: PointSet, *, chunk_size: 
     for start in range(0, len(result), chunk_size):
         stop = min(start + chunk_size, len(result))
         indices = tree.query(result.xyz[start:stop], workers=-1)[1]
-        result.classes[start:stop] = working.classes[indices]
+        transferred = working.classes[indices]
+        original = full.classes[start:stop]
+        # Thinning must neither erase a narrow stripe nor spread its colour into neighbouring asphalt.
+        keep = (original == c.ROAD_MARKING) | (transferred == c.ROAD_MARKING)
+        result.classes[start:stop] = np.where(keep, original, transferred)
     return result
 
 
@@ -1353,6 +1371,19 @@ def _clip_elements(elements, poly, counts):
         attr = next((a for a in ("outline", "footprint", "points") if getattr(p, a, None)), None)
         ring = getattr(p, attr) if attr else None
         if not ring or len(ring) < 3: out.append(el); continue
+        if kind == "marking" and p.closed:
+            import shapely
+            original = Polygon(ring, getattr(p, "holes", ()))
+            if poly.covers(original):
+                out.append(el)
+                continue
+            parts = [part for part in shapely.get_parts(original.intersection(poly))
+                     if part.geom_type == "Polygon" and part.area > 1e-6]
+            counts["markings_clipped" if parts else "markings_dropped"] += 1
+            for k, part in enumerate(parts):
+                data = {"points": list(part.exterior.coords)[:-1], "holes": [list(h.coords)[:-1] for h in part.interiors]}
+                out.append(el.model_copy(update={"id": f"{el.id}-p{k}" if k else el.id, "params": p.model_copy(update=data)}))
+            continue
         geom = Polygon([tuple(q[:2]) for q in ring])
         if not geom.is_valid: geom = geom.buffer(0)
         clipped = geom.intersection(poly)

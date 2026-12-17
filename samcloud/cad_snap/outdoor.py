@@ -220,6 +220,8 @@ def _move_element(element: Any, field: DisplacementField) -> Any:
             value = getattr(params, key, None)
             if value is not None and len(value) and np.asarray(value).ndim == 2:
                 update[key] = _apply_points(field, value)
+        if name == "MarkingElement" and getattr(params, "holes", None):
+            update["holes"] = [_apply_points(field, ring) for ring in params.holes]
         for key in ("center", "trunk_xy"):
             value = getattr(params, key, None)
             if value is not None and name in ("ManholeElement",):
