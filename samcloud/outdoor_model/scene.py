@@ -13,12 +13,16 @@ from samcloud.dxf.result import BackgroundImage, DxfPlanResult, LayerStatus
 
 
 def assemble_scene(*element_lists: Iterable[object], frame: LocalFrame) -> Scene:
-    """Create an outdoor-only LV95 scene with one site and one spatial building per envelope."""
+    """Create an outdoor scene with one site and one spatial building per envelope."""
     site = Site(id="site-0", name="Survey site")
     settings = ProjectSettings(data_source=DataSource.PHOTOGRAMMETRY, scope=Scope.OUTDOOR_ONLY,
         origin_offset=tuple(float(v) for v in frame.origin_lv95),
-        crs=CrsInfo(epsg=frame.epsg, name=f"EPSG:{frame.epsg}", vertical_datum=frame.vertical_datum, source="input"))
+        crs=CrsInfo(name="LOCAL") if frame.epsg is None else
+            CrsInfo(epsg=frame.epsg, name=f"EPSG:{frame.epsg}", vertical_datum=frame.vertical_datum, source="input"))
     scene = Scene(settings=settings, sites={site.id: site})
+    if frame.epsg is None:
+        scene.derived["samcloud_frame"] = {"UnitsPerMetre": frame.units_per_metre, "ScaleSource": frame.scale_source,
+                                          "Origin": list(frame.origin_lv95), "Rotation": np.eye(3).tolist(), "ScaleFactor": 1.0}
     element_lists = _without_site_elements_on_buildings(element_lists)
     for group in element_lists:
         for element in group or ():

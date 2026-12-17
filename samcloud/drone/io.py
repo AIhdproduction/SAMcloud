@@ -100,6 +100,23 @@ def load_classified_pointset(products_dir: Path | str, *, classes_json: Path | s
     return _to_lv95_local(result, Path(project_dir) if project_dir else Path(products_dir).parent)[0]
 
 
+def load_environment_pointset(products_dir: Path | str, *, project_dir: Path | str | None = None,
+                              **kwargs) -> tuple[PointSet, LocalFrame]:
+    """Load the working cloud in metres, preserving the reconstruction axes for LOCAL projects."""
+    from samcloud.drone.frames import has_project_reference, unreferenced_frame
+
+    products = Path(products_dir)
+    project = Path(project_dir) if project_dir else products.parent
+    if has_project_reference(project):
+        return load_classified_pointset_lv95(products, project_dir=project, **kwargs)
+
+    frame = unreferenced_frame(project)
+    points = _load_enu(products, **kwargs)
+    if frame.units_per_metre != 1.0:
+        points.xyz /= frame.units_per_metre
+    return points, frame
+
+
 def load_classified_pointset_lv95(products_dir: Path | str, *, project_dir: Path | str | None = None,
                                   **kwargs) -> tuple[PointSet, LocalFrame]:
     """Like ``load_classified_pointset`` but in the LV95-aligned local frame, plus its ``LocalFrame``."""

@@ -4044,6 +4044,9 @@ def _record_environment_stage(project_dir: Path, progress_file, result: dict | N
         pass
 
     lines = ["", "Umgebungsmodell", "-" * 16, f"Status: {status}", f"Bericht: {report_path}"]
+    load_info = (steps.get("load") or {}).get("outputs") or {}
+    if load_info.get("coordinates") == "LOCAL":
+        lines.extend([load_info["note"], load_info["scale_source"]])
     lines.extend(f"{name}: {value}" for name, value in statuses.items())
     if failures:
         lines.append(f"WARNING [Umgebungsmodell] {'; '.join(failures)}")

@@ -42,7 +42,7 @@ def write_georeferencing(ctx: ExportContext) -> None:
     label = crs_label(ctx)
     if crs is None or label is None:
         ctx.referenced = False
-        if crs is not None:
+        if crs is not None and crs.name != "LOCAL":
             ctx.warn("crs is set but has neither an EPSG code nor WKT: exported as unreferenced")
         return
     f = ctx.file

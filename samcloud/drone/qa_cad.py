@@ -324,14 +324,17 @@ def _rule_coordinates(doc, msp, cfg: Mapping[str, Any]) -> dict[str, Any]:
     return _result("6_coordinates_plausible", not offenders, n, f"LV95 E{LV95_E} N{LV95_N}", offenders)
 
 
-def check_dxf(path, config: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+def check_dxf(path, config: Mapping[str, Any] | None = None, *, local: bool = False) -> list[dict[str, Any]]:
     """Check a DXF file against rules 1-6 (blocks, area layers, TIN, contours, curbs, coordinates)."""
     cfg = _cfg(config)
     doc = ezdxf.readfile(str(path))
     msp = doc.modelspace()
     results = [_rule_block_inserts(msp), _rule_area_layers(msp), _rule_tin(doc, msp, cfg), _rule_contours(msp, cfg)]
     results.extend(_rules_curb(msp, cfg))
-    results.append(_rule_coordinates(doc, msp, cfg))
+    if local:
+        results.append(_result("6_coordinates_plausible", True, {"skipped": "LOCAL coordinates have no LV95 bounds"}, "not applicable"))
+    else:
+        results.append(_rule_coordinates(doc, msp, cfg))
     results.append(_rule_contour_labels(msp, cfg))
     return results
 
@@ -710,17 +713,17 @@ def _rule_flush(ifc, cfg: Mapping[str, Any], spacing: float = 1.0, nudge: float 
                    "joints under step faces and site-wall bodies are not evaluated", offenders)
 
 
-def _rule_georef(ifc) -> dict[str, Any]:
+def _rule_georef(ifc, local: bool = False) -> dict[str, Any]:
     import ifcopenshell.util.placement as placement
     import ifcopenshell.util.unit as unit
     problems: list[str] = []
     conv = ifc.by_type("IfcMapConversion") if "IFC4" in ifc.schema else []
-    if not conv:
+    if not local and not conv:
         problems.append("IfcMapConversion missing")
     crs_ok = False
     for crs in ifc.by_type("IfcProjectedCRS") if "IFC4" in ifc.schema else []:
         crs_ok = crs_ok or "2056" in str(crs.Name or "")
-    if not crs_ok:
+    if not local and not crs_ok:
         problems.append("IfcProjectedCRS name does not contain 2056")
     scale = unit.calculate_unit_scale(ifc)
     far = 0
@@ -734,6 +737,12 @@ def _rule_georef(ifc) -> dict[str, Any]:
         if dist > MAX_PLACEMENT_DISTANCE_M:
             far += 1
             problems.append(f"{_label_ifc(product)} placed {dist:.0f} m from origin")
+    if local:
+        if conv or ("IFC4" in ifc.schema and ifc.by_type("IfcProjectedCRS")):
+            problems.append("unexpected map reference on local IFC")
+        return _result("11_georeferencing", not problems,
+                       {"skipped": "LOCAL coordinates have no LV95 reference", "max_placement_m": round(max_dist, 1)},
+                       "local IFC with placements < 10 km", problems)
     return _result("11_georeferencing", not problems, {"map_conversion": bool(conv), "crs_2056": crs_ok, "max_placement_m": round(max_dist, 1)},
                    "IfcMapConversion, EPSG 2056, placements < 10 km", problems)
 
@@ -905,7 +914,7 @@ def _rule_ids(ifc, ids_path: Path = IDS_PATH) -> dict[str, Any]:
     return _result("13_ids", failed == 0, {"pass": passed, "fail": failed}, "0 failures", offenders)
 
 
-def check_ifc(path, config: Mapping[str, Any] | None = None, *, pavement_footprints=None) -> list[dict[str, Any]]:
+def check_ifc(path, config: Mapping[str, Any] | None = None, *, pavement_footprints=None, local: bool = False) -> list[dict[str, Any]]:
     """Check an IFC file against rules 7-13; ``pavement_footprints`` (shapely polygons) override the footprints derived from pavements."""
     import ifcopenshell
     cfg = _cfg(config)
@@ -913,7 +922,7 @@ def check_ifc(path, config: Mapping[str, Any] | None = None, *, pavement_footpri
     with shared_geometry():
         return [
             _rule_trees(ifc, cfg), _rule_curbs(ifc), _rule_pavement_thickness(ifc, cfg),
-            _rule_terrain(ifc, pavement_footprints), _rule_georef(ifc), _rule_openings(ifc, cfg), _rule_ids(ifc),
+            _rule_terrain(ifc, pavement_footprints), _rule_georef(ifc, local), _rule_openings(ifc, cfg), _rule_ids(ifc),
             _rule_flush(ifc, cfg),
         ]
 
@@ -1323,6 +1332,9 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
     compared = {"manhole": 0, "tree": 0}
     offenders: list[str] = []
     worst = 0.0
+    from samcloud.bim.core.ifc.outdoor_props import local_property_name
+
+    local = "IFC4" in ifc.schema and not ifc.by_type("IfcMapConversion")
     tree_keys = (("Kronenmitte_LV95_E", "Kronenmitte_LV95_N"), ("Stamm_LV95_E", "Stamm_LV95_N"))
     for category, layer, block, tags, keys, prop in (
         ("manhole", "S-MANH", "MANHOLE", ("Z_DECKEL",), (("LV95_E", "LV95_N"),), "Deckelhoehe_LN02"),
@@ -1333,6 +1345,9 @@ def _rule_ifc_attributes_vs_dxf(msp, ifc) -> dict[str, Any] | None:
         ("tree", "S-TREE", "TREE", ("TRUNK_H",), tree_keys, "Stammhoehe_m"),
         ("tree", "S-TREE", "TREE", ("CROWN_H",), tree_keys, "Kronenhoehe_m"),
     ):
+        if local:
+            prop = local_property_name(prop)
+            keys = [(local_property_name(east), local_property_name(north)) for east, north in keys]
         xy, values = dxf_values(layer, block, *tags)
         tree = cKDTree(xy) if len(xy) else None
         pset_name = f"SAMcloud_{ATTRIBUTE_SET_SUFFIX[category]}"

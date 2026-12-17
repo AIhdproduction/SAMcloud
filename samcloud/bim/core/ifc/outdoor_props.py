@@ -690,6 +690,11 @@ def provenance_props(element: Any) -> dict[str, Any]:
 # ----------------------------------------------------------------------------- IFC typing / writing
 
 
+def local_property_name(name: str) -> str:
+    """Name for the same IFC measurement in an unreferenced site model."""
+    return name.replace("LV95_E", "Local_X_m").replace("LV95_N", "Local_Y_m").replace("_LN02", "_local_m")
+
+
 def typed_value(file: Any, name: str, value: Any) -> Any:
     """Wrap a property value in its IFC type (IfcBoolean/IfcLabel/IfcInteger/IfcAreaMeasure/...; else the plain value)."""
     if isinstance(value, bool):

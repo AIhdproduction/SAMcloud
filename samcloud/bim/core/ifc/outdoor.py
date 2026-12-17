@@ -157,6 +157,8 @@ def _pset(
     ``quantities`` become the element quantity set ``Qto_SAMcloud_<category>``.
     """
     main = dict(values)
+    if getattr(ctx.scene.settings.crs, "name", None) == "LOCAL":
+        main = {outdoor_props.local_property_name(key): value for key, value in main.items()}
     carried = {key: main.pop(key) for key in outdoor_props.PROVENANCE_KEYS if key in main}
     typed = lambda items: {name: outdoor_props.typed_value(ctx.file, name, value) for name, value in items.items()}  # noqa: E731
     pset = ifcopenshell.api.pset.add_pset(ctx.file, product=product, name=f"SAMcloud_{category}")

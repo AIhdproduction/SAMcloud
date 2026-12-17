@@ -157,7 +157,7 @@ class FacadeOrtho:
             "coverage": round(float(self.valid[self.inside].mean()) if self.inside.any() else 0.0, 4),
             "privacy": self.privacy,
         }
-        if frame is not None and getattr(frame, "origin_lv95", None) is not None:
+        if getattr(frame, "origin_lv95", None) is not None and getattr(frame, "epsg", 2056) is not None:
             record["local_to_lv95_offset"] = [float(v) for v in frame.origin_lv95]
             record["epsg"] = int(getattr(frame, "epsg", 2056) or 2056)
         return record

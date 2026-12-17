@@ -263,15 +263,17 @@ def vehicle_footprints(ctx: OutdoorContext) -> list[tuple[str, Any]]:
     from shapely.geometry import MultiPoint
 
     georeference_path = ctx.project / "products" / "georeference.json"
-    if not georeference_path.is_file():
-        raise Skip("no georeference: vehicle positions cannot be placed")
-    georeference = load_georeference(georeference_path)
     corners = []
     for item in movable:
         lo, hi = np.asarray(item["bbox_min"], float), np.asarray(item["bbox_max"], float)
         corners.append([[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]]])
-    lv95 = enu_to_target(np.asarray(corners, float).reshape(-1, 3), georeference, "EPSG:2056")
-    local = lv95.reshape(-1, 4, 3)[:, :, :2] - ctx.origin[:2]
+    if getattr(ctx.scene.settings.crs, "name", None) == "LOCAL":
+        local = np.asarray(corners)[:, :, :2] / ctx.scene.derived["samcloud_frame"]["UnitsPerMetre"]
+    else:
+        if not georeference_path.is_file():
+            raise Skip("no georeference: vehicle positions cannot be placed")
+        lv95 = enu_to_target(np.asarray(corners, float).reshape(-1, 3), load_georeference(georeference_path), "EPSG:2056")
+        local = lv95.reshape(-1, 4, 3)[:, :, :2] - ctx.origin[:2]
     footprints = []
     for item, quad in zip(movable, local):
         hull = MultiPoint([tuple(p) for p in quad]).convex_hull

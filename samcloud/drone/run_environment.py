@@ -143,9 +143,12 @@ def _working_pointset(cache: Path) -> PointSet:
 
 
 def _step_load(project: Path, out: Path, cfg: dict, cache: Path):
-    from samcloud.drone.io import load_classified_pointset_lv95
-    ps, frame = load_classified_pointset_lv95(project / "products", project_dir=project)
+    from samcloud.drone.io import load_environment_pointset
+    ps, frame = load_environment_pointset(project / "products", project_dir=project)
     info = {"points": len(ps)}
+    if frame.epsg is None:
+        info.update(c.frame_metadata(frame), note="lokales Koordinatensystem, keine Georeferenz",
+                    export_grids={"status": "skipped", "reason": "LOCAL coordinates need no LV95 height grids."})
     from samcloud.drone import perimeter as per
     poly, binfo = per.processing_boundary(project, frame, cfg)
     (cache / "boundary.pkl").parent.mkdir(parents=True, exist_ok=True)
@@ -163,6 +166,8 @@ def _step_load(project: Path, out: Path, cfg: dict, cache: Path):
     _dump(cache / "load.pkl", (working, frame))
     if voxel is not None:
         _dump(cache / "load_full.pkl", (full, frame))
+    elif (cache / "load_full.pkl").is_file():
+        _dump(cache / "load_full.pkl", None)
     info.update({"points": len(working), "points_full": len(full), "points_working": len(working),
                  "working_voxel_m": voxel})
     return info
@@ -775,7 +780,7 @@ def _marking_obstacles(project, frame, pave, manholes, marking_cfg) -> list:
     out = list(pave.get("movable_footprints", ()) or ())
     out += [Point(float(m.center[0]), float(m.center[1])).buffer(0.5 * float(m.diameter) + 0.1) for m in manholes if m.status != "rejected"]
     table = Path(project) / "control_points" / "control_points.csv"
-    if table.is_file():
+    if frame.epsg is not None and table.is_file():
         try:
             from samcloud.control_points.repository import read_control_points
             points = read_control_points(table)
@@ -1104,9 +1109,8 @@ def _write_environment_glb(nodes, path: Path, frame) -> None:
     for name, (vertices, faces, category) in nodes.items():
         scene.add_geometry(trimesh.Trimesh(vertices=vertices, faces=faces, process=False), node_name=name, geom_name=name)
 
-    origin = [float(value) for value in frame.origin_lv95]
     def decorate(document):
-        document.setdefault("asset", {}).setdefault("extras", {}).update({"origin_lv95": origin, "epsg": int(frame.epsg), "vertical_datum": frame.vertical_datum})
+        document.setdefault("asset", {}).setdefault("extras", {}).update(c.frame_metadata(frame))
         for node in document.get("nodes", []):
             if "mesh" in node:
                 node.setdefault("extras", {})["category"] = nodes[str(node.get("name"))][2]
@@ -1168,7 +1172,7 @@ def _step_export_cad_only(project, out, cfg, cache):
     write_cad_exports(data["scene"], data["dxf"], frame, cfg, ifc_path, dxf_path)
     exports = {"ifc": ifc_path, "dxf": dxf_path}
     if glb_path.is_file(): exports["glb"] = glb_path  # fallback viewer model only when the IFC gives none
-    published, publish_error = _publish_exports(project, exports)
+    published, publish_error = _publish_exports(project, {**exports, "coordinates": "LOCAL" if frame.epsg is None else "LV95"})
     result = {"ifc": str(ifc_path), "dxf": str(dxf_path), "cad_only": True, "published": published}
     if publish_error is not None:
         result["publish_error"] = publish_error
@@ -1211,7 +1215,8 @@ def _step_export(project, out, cfg, cache, cad_only=False):
         nodes["dsm-surface"] = (*dsm, "dsm")
     if nodes: _write_environment_glb(nodes, glb_path, frame)
     else: glb_path.write_bytes(b"glTF")
-    published, publish_error = _publish_exports(project, {"ifc": ifc_path, "dxf": dxf_path, "glb": glb_path, "laz": laz_path})
+    published, publish_error = _publish_exports(project, {"ifc": ifc_path, "dxf": dxf_path, "glb": glb_path, "laz": laz_path,
+                                                           "coordinates": "LOCAL" if frame.epsg is None else "LV95"})
     result = {"ifc": str(ifc_path), "dxf": str(dxf_path), "laz": str(laz_path), "glb": str(glb_path),
               "nodes": len(nodes), "point_source": source, "published": published}
     if clip_info is not None:
@@ -1230,7 +1235,9 @@ def _step_qa(project, out, cfg, cache):
     counts = {}
     for getter in (buildings.category_counts, civil.category_counts, pavement.category_counts, vegetation.category_counts, stairs.category_counts):
         counts.update(getter(elements))
-    results=check_dxf(out / "outdoor.dxf", cfg)+check_ifc(out / "outdoor.ifc", cfg)+count_consistency(counts, out / "outdoor.dxf", out / "outdoor.ifc")
+    crs = data["scene"].settings.crs
+    local_options = {"local": True} if crs is not None and crs.name == "LOCAL" else {}
+    results=check_dxf(out / "outdoor.dxf", cfg, **local_options)+check_ifc(out / "outdoor.ifc", cfg, **local_options)+count_consistency(counts, out / "outdoor.dxf", out / "outdoor.ifc")
     if (Path(project) / "products" / "assistant" / "site" / "edits.json").is_file():  # AI-assistant elements on <layer>-MANUAL count with their category
         try:
             from samcloud.assistant.domains.outdoor_pipeline import adjust_manual_qa
@@ -1245,15 +1252,20 @@ def _step_qa(project, out, cfg, cache):
     except Exception as exc:  # noqa: BLE001 - the QA report stands without the row
         LOGGER.warning("DXF = IFC check skipped: %s", exc)
         results.append({"rule": "22_dxf_ifc_consistency", "ok": False, "value": {"error": str(exc)[:200]}, "threshold": "check ran", "offenders": [f"check failed: {exc}"[:200]]})
-    validation = validate_exports({"ifc": out / "outdoor.ifc", "dxf": out / "outdoor.dxf", "laz": out / "classified.laz", "glb": out / "environment.glb"})
+    validation = validate_exports({"ifc": out / "outdoor.ifc", "dxf": out / "outdoor.dxf", "laz": out / "classified.laz", "glb": out / "environment.glb"}, **local_options)
     results += [{"rule": "exports", "ok": all(item.get("ok", False) for item in validation.values()), "value": validation, "threshold": "all exports valid", "offenders": []}]
     write_qa_report(results, out); _dump(cache / "qa.pkl", results); return {"results": len(results)}
 
 
 def _step_report(project, out, cfg, cache, state):
     data={"steps": state.get("steps", {}), "qa": _load(cache / "qa.pkl", []), "rejected": [q.__dict__ for q in _load(cache / "scene.pkl", {}).get("qa", [])] if (cache / "scene.pkl").exists() else []}
+    load_info = data["steps"].get("load", {}).get("outputs") or {}
+    note = []
+    if load_info.get("coordinates") == "LOCAL":
+        data["coordinate_system"] = {key: load_info[key] for key in ("coordinates", "note", "units_per_metre", "scale_source")}
+        note = ["", load_info["note"], load_info["scale_source"]]
     _json(out / "environment_report.json", data)
-    lines=["# Environment report", "", "## Steps", *[f"- {n}: {v.get('status')} ({v.get('seconds', 0):.2f}s)" for n,v in data["steps"].items()]]
+    lines=["# Environment report", *note, "", "## Steps", *[f"- {n}: {v.get('status')} ({v.get('seconds', 0):.2f}s)" for n,v in data["steps"].items()]]
     (out / "environment_report.md").write_text("\n".join(lines)+"\n", encoding="utf-8"); return {"report": str(out / "environment_report.json")}
 
 
@@ -1429,6 +1441,18 @@ def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resum
     else:
         cfg = config
     state_path=out / "state.json"; state=json.loads(state_path.read_text(encoding="utf-8")) if resume and state_path.exists() else {"steps": {}}
+    previous_load = state["steps"].get("load", {})
+    if not steps and previous_load and (project / "products" / "classified" / "classified.ply").is_file():
+        from samcloud.drone.frames import has_project_reference, unreferenced_frame
+
+        cached = previous_load.get("outputs") or {}
+        if has_project_reference(project):
+            frame_changed = cached.get("coordinates") == "LOCAL"
+        else:
+            expected = c.frame_metadata(unreferenced_frame(project))
+            frame_changed = any(cached.get(key) != value for key, value in expected.items())
+        if frame_changed:
+            state = {"steps": {}}  # every dependent checkpoint uses the load frame
     requested=set(STEPS if not steps else ([x.strip() for x in steps.split(",")] if isinstance(steps,str) else steps)); active=set()
     for wanted in requested:
         if wanted not in STEPS: raise ValueError(f"unknown step {wanted!r}")

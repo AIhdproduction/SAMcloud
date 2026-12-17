@@ -101,7 +101,7 @@ class OrthoRGB:
         data = np.concatenate([np.moveaxis(self.rgb, 2, 0), (self.valid.astype(np.uint8) * 255)[None]], axis=0)
         profile = dict(driver="GTiff", height=h, width=w, count=4, dtype="uint8", compress="lzw",
                        transform=from_origin(float(east), float(north), self.cell, self.cell))
-        if frame is not None:
+        if frame is not None and getattr(frame, "epsg", 2056) is not None:
             try:
                 profile["crs"] = f"EPSG:{int(frame.epsg)}"
             except Exception:  # noqa: BLE001 - georeferencing is optional

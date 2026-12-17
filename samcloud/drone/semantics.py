@@ -467,9 +467,9 @@ def run_semantics(
     """Run semantic refinement and persist ``buildings/instances.json`` under ``out_dir``."""
     cfg = config or load_drone_config()
     if pointset is None:
-        from samcloud.drone.io import load_classified_pointset_lv95
+        from samcloud.drone.io import load_environment_pointset
 
-        pointset, frame = load_classified_pointset_lv95(products_dir)
+        pointset, frame = load_environment_pointset(products_dir)
     sampler = dtm_sampler or _dtm_sampler_from_pointset(pointset, cfg)
     split, split_report = split_roof_facade(pointset, sampler)
     provisional = segment_buildings(split, sampler)

@@ -25,10 +25,30 @@ LOGGER = logging.getLogger(__name__)
 TARGET_CRS = "EPSG:2056"  # export_crs.yml key -> "EPSG:2056+5728" (LV95 + LN02)
 
 
+def has_project_reference(project: Path) -> bool:
+    return any((project / "products" / name).is_file() for name in ("georeference.json", "gps_ref.txt"))
+
+
+def unreferenced_frame(project: Path | str | None) -> LocalFrame:
+    """Preserve the reconstruction axes and use a measured scale when one is available."""
+    from samcloud.core.metric_scale import metric_scale_decision
+
+    scale = metric_scale_decision(project, use_evidence=True)
+    units = scale.units_per_metre or 1.0
+    if scale.source == "dxf_scale":
+        from samcloud.dxf.state import load_state
+
+        units = 1.0 / float(load_state(project).scale["factor"])
+    source = scale.detail if scale.known_scale else "Unverified scale: one cloud unit is assumed to be one metre."
+    return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL", units_per_metre=units, scale_source=source)
+
+
 def project_georeference(project_dir: Path | str) -> dict:
     """Load (creating from the GPS reference if needed) the project's ENU->ECEF georeference."""
     path = ensure_project_georeference(Path(project_dir))
     if path is None:
+        if (Path(project_dir) / "products" / "gps_ref.txt").is_file():
+            raise FileNotFoundError("GPS reference present but the dense sparse model needed for georeferencing is missing")
         raise FileNotFoundError(f"no georeference.json and no GPS reference under {project_dir}/products")
     require_export_grids(TARGET_CRS)
     return load_georeference(path)

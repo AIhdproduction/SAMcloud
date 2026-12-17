@@ -493,16 +493,20 @@ def site_element_photos(
     min_angle_deg: float = 0.0,
     prefer_oblique: bool = False,
 ) -> dict[str, Any]:
-    """Photos of one outdoor (drone site) element: its outline in LV95 e/n and its height range in LN02, the frame of
-    the classified cloud; mapped to the drone cameras with the project's georeference (LV95 -> ECEF -> COLMAP).  Views
-    are not limited by distance (drone images are taken from far away).  ``prefer_oblique``: rank facade views above
-    straight-down views (buildings)."""
+    """Project an outdoor outline and height range into the COLMAP cameras.
+
+    Referenced sites supply LV95/LN02 coordinates. LOCAL sites supply scene metres on the
+    reconstruction axes, which the camera poses express in the original cloud units.
+    """
     project = Path(project)
     model = _model(project)
     if model is None:
         return {"views": [], "images": [], "reason": NO_MODEL}
     world = sample_points(rings_lv95, z_range_ln02[0], z_range_ln02[1])
-    points = _world_to_camera(model, project, world, "lv95")
+    from samcloud.drone.frames import has_project_reference, unreferenced_frame
+
+    points = (_world_to_camera(model, project, world, "lv95") if has_project_reference(project)
+              else world * unreferenced_frame(project).units_per_metre)
     extra: dict[str, Any] = {}
     if min_angle_deg > 0:
         extra["min_angle_deg"] = min_angle_deg

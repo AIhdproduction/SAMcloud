@@ -107,6 +107,11 @@ def test_review_precomputes_outdoor_fits() -> None:
 def test_site_photos_use_lv95_points_and_the_georeference(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from samcloud.assistant import photos
 
+    products = tmp_path / "products"
+    products.mkdir()
+    (products / "georeference.json").write_text(
+        '{"scale": 1, "rotation": [[1,0,0],[0,1,0],[0,0,1]], "translation": [0,0,0]}', encoding="utf-8"
+    )
     seen: dict[str, Any] = {}
 
     class Model:
@@ -121,3 +126,34 @@ def test_site_photos_use_lv95_points_and_the_georeference(monkeypatch: pytest.Mo
                                (500.0, 510.0))
     assert seen["key"] == "lv95" and seen["max_distance"] is None
     assert seen["world"][:, 0].min() > 2.6e6 and seen["world"][:, 2].min() == 500.0 and seen["world"][:, 2].max() == 510.0
+
+
+def test_site_photos_convert_local_metres_to_camera_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    from samcloud.assistant import photos
+
+    (tmp_path / "project.samcloud.yml").write_text("settings: {scale: {units_per_metre: 4}}", encoding="utf-8")
+    capture = Mock()
+    monkeypatch.setattr(photos, "_model", lambda project: object())
+    monkeypatch.setattr(photos, "_world_to_camera", lambda *args: pytest.fail("Unexpected LV95 conversion"))
+    monkeypatch.setattr(photos, "_photos", capture)
+    photos.site_element_photos(tmp_path, [[1, -2], [3, -2], [2, 1]], (0.5, 2.5))
+    points = capture.call_args.args[1]
+    np.testing.assert_array_equal(points[:3], [[4, -8, 2], [12, -8, 2], [8, 4, 2]])
+    np.testing.assert_array_equal(points[6:9, 2], [10, 10, 10])
+
+
+def test_dossier_georeferenced_lines_subtract_the_scene_origin(ctx: Any, tmp_path: Path) -> None:
+    from assistant_outdoor_synthetic import FAKE_ORIGIN
+    from samcloud.assistant.dossier.adapters import OutdoorAdapter
+
+    folder = tmp_path / "lines3d"
+    folder.mkdir()
+    endpoints = np.array([[[2600004.125, 1199995.25, 498.5], [2599997.75, 1200002.5, 505.0]]])
+    np.savez(folder / "lines3d.npz", endpoints=endpoints)
+    (folder / "lines3d.json").write_text('{"frame_kind":"lv95","class_id_space":"las_code"}', encoding="utf-8")
+
+    lines = OutdoorAdapter(tmp_path, "site", ctx.proposal.plan).lines()
+    assert lines is not None
+    np.testing.assert_array_equal(lines["endpoints"], endpoints - FAKE_ORIGIN)

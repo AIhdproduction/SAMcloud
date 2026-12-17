@@ -112,6 +112,29 @@ def _fast_config() -> dict:
     return config
 
 
+def test_run_environment_load_uses_lv95_for_georeferenced_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from samcloud.drone import io, run_environment as pipeline
+
+    products = tmp_path / "products"
+    classified = products / "classified"
+    classified.mkdir(parents=True)
+    (products / "georeference.json").write_text(json.dumps(_georef()), encoding="utf-8")
+    xyz = np.array([[1, 2, 3], [4, 5, 6]], dtype=float)
+    _write_ply(classified / "classified.ply", xyz, np.ones(2), np.tile([0, 0, 1], (2, 1)))
+    loader = Mock(wraps=io.load_classified_pointset_lv95)
+    monkeypatch.setattr(io, "load_classified_pointset_lv95", loader)
+    monkeypatch.setattr(pipeline, "STEPS", ("load",))
+
+    result = run_environment(tmp_path, config=_fast_config())
+    loader.assert_called_once_with(products, project_dir=tmp_path)
+    assert result["steps"]["load"]["status"] == "done"
+    with (Path(result["out_dir"]) / "cache" / "load.pkl").open("rb") as stream:
+        _, frame = pickle.load(stream)
+    assert frame.epsg == 2056 and frame.vertical_datum == "LN02"
+
+
 def test_run_environment_end_to_end_resume_glb_and_cli(tmp_path: Path) -> None:
     project = _synthetic_project(tmp_path)
     started = time.perf_counter()
@@ -158,6 +181,71 @@ def test_run_environment_end_to_end_resume_glb_and_cli(tmp_path: Path) -> None:
     assert "site" not in rerun
     command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(project), "--steps", "report"]
     assert subprocess.run(command, cwd=Path.cwd(), env={**os.environ, "SAMCLOUD_TEST_WORKDIR": str(tmp_path)}, check=False).returncode == 0
+
+
+def test_environment_local_exports_and_qa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import ezdxf
+    import ifcopenshell
+    import rasterio
+    from samcloud.drone import frames
+
+    def unexpected_grid_check(*args):
+        pytest.fail("LOCAL load requested LV95 export grids")
+
+    monkeypatch.setattr(frames, "require_export_grids", unexpected_grid_check)
+    project = tmp_path / "local"
+    classified = project / "products" / "classified"
+    classified.mkdir(parents=True)
+    (project / "project.samcloud.yml").write_text("settings: {scale: {units_per_metre: 2}}", encoding="utf-8")
+    x, y = np.meshgrid(np.arange(0, 8, .1), np.arange(0, 6, .1))
+    xyz = np.column_stack((x.ravel(), y.ravel(), .05 * x.ravel()))
+    _write_ply(classified / "classified.ply", xyz * 2, np.ones(len(xyz)), np.tile([0, 0, 1], (len(xyz), 1)))
+    out = project / "products" / "environment"
+    out.mkdir()
+    (out / "state.json").write_text(json.dumps({"steps": {"load": {"status": "failed"}, "report": {"status": "done"}}}))
+    from samcloud.assistant.prompts_review import review_system
+    from samcloud.assistant.review import _storey_facts
+
+    def review(project_dir, scope, kind, **options):
+        assert scope == "site" and kind == "outdoor" and options["ai_review"]
+        with (out / "cache" / "scene.pkl").open("rb") as handle:
+            scene = pickle.load(handle)["scene"]
+        facts = _storey_facts(None, scene, kind)
+        assert "local metres" in review_system(kind, storey=facts)
+        return {"status": "ok", "applied_edits": 0}
+
+    monkeypatch.setattr("samcloud.dxf.ai_review.run_review_step", review)
+    result = run_environment(project, config=_fast_config(), ai_review=True)
+    steps = result["steps"]
+    assert steps["ai_review"]["outputs"]["status"] == "ok"
+    assert all(step["status"] == "done" for step in steps.values()), steps
+    info = steps["load"]["outputs"]
+    assert info["coordinates"] == "LOCAL" and info["units_per_metre"] == 2
+    assert info["boundary"]["status"] == "skipped" and "georeference" in info["boundary"]["reason"]
+    out = Path(result["out_dir"])
+    with (out / "cache" / "load.pkl").open("rb") as handle:
+        points, frame = pickle.load(handle)
+    assert frame.epsg is None and frame.origin_lv95 == (0, 0, 0)
+    np.testing.assert_allclose(points.xyz, xyz, atol=1e-6)
+    np.testing.assert_array_equal(points.normals, np.tile([0, 0, 1], (len(xyz), 1)))
+    with rasterio.open(out / "dtm.tif") as raster:
+        assert raster.crs is None
+    assert laspy.read(out / "classified.laz").header.parse_crs() is None
+    assert read_glb_document(out / "environment.glb")["asset"]["extras"]["coordinates"] == "LOCAL"
+    site = project / "products" / "bim" / "site"
+    model = ifcopenshell.open(str(site / "local_site.ifc"))
+    assert not model.by_type("IfcProjectedCRS") and not model.by_type("IfcMapConversion")
+    from samcloud.app.ifc_overlay import read_ifc_frame
+    assert read_ifc_frame(site / "local_site.ifc")["samcloud_frame"]["units_per_metre"] == 2
+    names = {prop.Name for prop in model.by_type("IfcPropertySingleValue")}
+    assert "Local_X_m" in names and "LV95_E" not in names and not any("LN02" in key for key in names)
+    export = project / "products" / "dxf" / "export"
+    assert ezdxf.readfile(export / "local_Site_clean.dxf").header["$INSUNITS"] == 6
+    assert json.loads((export / "last_export.json").read_text())["coordinates"] == "LOCAL"
+    rules = {row["rule"]: row for row in json.loads((out / "qa_cad_report.json").read_text(encoding="utf-8"))}
+    assert rules["exports"]["ok"]
+    assert "LOCAL" in rules["6_coordinates_plausible"]["value"]["skipped"]
+    assert "lokales Koordinatensystem, keine Georeferenz" in (out / "environment_report.md").read_text(encoding="utf-8")
 
 
 def test_run_environment_isolates_a_building_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

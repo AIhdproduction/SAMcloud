@@ -590,7 +590,8 @@ class OutdoorDomain(AssistantDomain):
                 item["e"], item["n"] = _r(float(sel.get("x", 0.0)) + offset[0]), _r(float(sel.get("y", 0.0)) + offset[1])
             details.append(item)
         payload: dict[str, Any] = {"project_type": self.vocabulary(str(lang or "en")).get("project_type"),
-                                   "coordinates": "LV95 e/n (m), heights LN02 (m)",
+                                   "coordinates": ("LOCAL x/y/z (m), Z up" if getattr(scene.settings.crs, "name", None) == "LOCAL"
+                                                   else "LV95 e/n (m), heights LN02 (m)"),
                                    "refs": "ref = short element label (e.g. B9 tree, S3 manhole, Z2 fence, M1 garden wall, R4 curb); "
                                            "use it when talking to the user, tools accept ref or id as target",
                                    "selection": details, "elements": rows[:cap]}

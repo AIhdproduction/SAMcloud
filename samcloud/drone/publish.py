@@ -206,6 +206,7 @@ def publish_environment_exports(project_dir: str | Path, exports: Mapping[str, A
     """Copy the outdoor exports into the app layout for level key "site"; returns the published paths.
 
     ``exports`` keys: ``ifc``, ``dxf``, ``glb``, ``laz`` (paths); missing or nonexistent entries are skipped.
+    Optional ``coordinates`` identifies the export frame ("LOCAL" or "LV95").
     Published keys: ``dxf``, ``ifc``, ``glb``, ``props``, ``bim_manifest``, ``dxf_manifest`` (only those that apply).
     """
     root = Path(project_dir)
@@ -271,9 +272,17 @@ def publish_environment_exports(project_dir: str | Path, exports: Mapping[str, A
         files = [published["dxf"]]
         if "ifc" in published:
             files.append(published["ifc"])
+        coordinates = exports.get("coordinates")
+        if coordinates is None:
+            state_path = root / "products" / "environment" / "state.json"
+            try:
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                coordinates = state["steps"]["load"]["outputs"].get("coordinates")
+            except (OSError, ValueError, KeyError, TypeError):
+                coordinates = None
         last = {
             "finished": datetime.now(timezone.utc).isoformat(),
-            "coordinates": COORDINATES,
+            "coordinates": coordinates or COORDINATES,
             "files": [str(path.resolve()) for path in files],
             "audit": "passed",
             "audit_detail": "Outdoor exports were published from products/environment/ by samcloud.drone.publish.",

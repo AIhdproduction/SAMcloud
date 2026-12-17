@@ -91,7 +91,7 @@ def test_vectorised_near_building_matches_covers_away_from_boundaries() -> None:
 def test_run_semantics_uses_supplied_cloud_without_reload(tmp_path, monkeypatch) -> None:
     import samcloud.drone.io as drone_io
 
-    monkeypatch.setattr(drone_io, "load_classified_pointset_lv95", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("reload")))
+    monkeypatch.setattr(drone_io, "load_environment_pointset", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("reload")))
     rng = np.random.default_rng(67)
     ground = np.column_stack((rng.uniform(0.01, .99, (100, 2)), rng.normal(0, .001, 100)))
     ps = PointSet(np.vstack((ground, [[.5, .5, 3.0]])), np.full(101, 2, dtype=np.uint16))
@@ -107,7 +107,7 @@ def test_step_load_writes_working_and_full_cloud(tmp_path, monkeypatch) -> None:
     rng = np.random.default_rng(79)
     ps = _pointset(rng.uniform(0.001, 9.999, (5_000, 3)))
     frame = LocalFrame((2_600_000.0, 1_200_000.0, 400.0))
-    monkeypatch.setattr(drone_io, "load_classified_pointset_lv95", lambda *_args, **_kwargs: (ps, frame))
+    monkeypatch.setattr(drone_io, "load_environment_pointset", lambda *_args, **_kwargs: (ps, frame))
     monkeypatch.setattr(perimeter, "processing_boundary", lambda *_args, **_kwargs: (None, {"mode": "none"}))
     cache = tmp_path / "cache"
     info = _step_load(tmp_path / "project", tmp_path / "out", {"environment": {"working_voxel_m": "auto", "max_working_points": 100, "min_working_voxel_m": .03}}, cache)
