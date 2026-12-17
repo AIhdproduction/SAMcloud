@@ -112,15 +112,13 @@ def top_outline(xy: np.ndarray, footprint: Polygon) -> tuple[str, Any]:
     hx, hy = (x1 - x0) / 2.0, (y1 - y0) / 2.0
     angles = np.linspace(0.0, 2.0 * math.pi, 32, endpoint=False)
     ellipse = Polygon(np.column_stack((cx + hx * np.cos(angles), cy + hy * np.sin(angles))))
-    scores = {"box": _iou(rect, occupied), "ellipse": _iou(ellipse, occupied)}
-    hull = occupied.convex_hull
-    scores["hull"] = _iou(hull, occupied) if isinstance(hull, Polygon) else 0.0
-    if scores["ellipse"] > scores["box"] + 0.03:
+    # A missing corner is often a laptop or a chair. Only choose a curved
+    # outline when the occupied area and the measured corners both agree.
+    outside = ((xy[:, 0] - cx) / hx) ** 2 + ((xy[:, 1] - cy) / hy) ** 2 > 1.15
+    if outside.mean() < 0.08 and _iou(ellipse, occupied) > _iou(rect, occupied) + 0.03:
         if max(hx, hy) / max(min(hx, hy), 1e-6) <= 1.12:
             return "cylinder", (cx, cy, (hx + hy) / 2.0)
         return "extrusion", ellipse
-    if scores["hull"] > max(scores["box"], scores["ellipse"]) + 0.08 and isinstance(hull, Polygon):
-        return "extrusion", hull.simplify(0.01)
     return "box", (x0, x1, y0, y1)
 
 
@@ -230,12 +228,14 @@ def complete_legs(supports: list[Solid], top: tuple[float, float, float, float],
 
 def prior_legs(kind: str, spec: Any, z_high: float, settings: ReconSettings) -> list[Solid]:
     """Class prior supports for an elevated top without any support evidence (``prior``)."""
+    if kind == "extrusion":
+        # The corners of the bounding box lie outside an elliptical top.
+        x0, y0, x1, y1 = spec.bounds
+        spec = ((x0 + x1) / 2, (y0 + y1) / 2, min(x1 - x0, y1 - y0) / 2)
+        kind = "cylinder"
     if kind == "cylinder":
         return [cylinder("pedestal", spec[0], spec[1], max(0.04, 0.15 * spec[2]), 0.0, z_high, source="prior")]
-    if kind == "extrusion":
-        x0, y0, x1, y1 = spec.bounds
-    else:
-        x0, x1, y0, y1 = spec
+    x0, x1, y0, y1 = spec
     size, inset = settings.leg_prior_size_m, settings.leg_prior_inset_m
     legs = []
     for x in (x0 + inset, x1 - inset - size):
@@ -314,8 +314,10 @@ def _real_surface(points: np.ndarray, level: Level | None, footprint: Polygon, s
 
 
 def fit_table(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float]) -> list[Solid] | None:
-    level = surface_level(points, max(0.25, window[0]), window[1])
-    if level is None or level.top < 0.25 or not _real_surface(points, level, footprint):
+    # Coffee tables through standing desks. Prefer the broadest plane over
+    # smaller raised surfaces such as objects lying on a desk.
+    level = surface_level(points, max(0.30, window[0]), min(1.20, window[1]), share=0.85)
+    if level is None or not _real_surface(points, level, footprint, share=0.22):
         return None
     thickness = _clamp(level.top - level.band_low, 0.02, settings.table_top_max_thickness_m)
     top_points = points[(points[:, 2] >= level.top - max(thickness, 0.03) - 0.01) & (points[:, 2] <= level.top + 0.03)]
@@ -324,20 +326,23 @@ def fit_table(points: np.ndarray, footprint: Polygon, settings: ReconSettings, w
     kind, spec = top_outline(top_points[:, :2], footprint)
     z_under = level.top - thickness
     top = _top_solid(kind, spec, z_under, level.top, "top")
+    x0, y0, x1, y1 = top.outline().bounds
+    if min(x1 - x0, y1 - y0) < 0.25:
+        return None
     supports = find_supports(points, 0.03, z_under - 0.02, top.outline())
     for solid in supports:
         solid.z1 = z_under
     if kind == "box":
         supports = complete_legs(supports, spec, z_under)
-    if not supports:
+    if not supports or (len(supports) == 1 and supports[0].role == "leg"):
         supports = prior_legs(kind, spec, z_under, settings)
     return [top, *supports]
 
 
 def fit_chair(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float]) -> list[Solid] | None:
-    level = surface_level(points, 0.28, min(0.70, window[1]))
+    level = surface_level(points, max(0.34, window[0]), min(0.56, window[1]), share=0.8)
     fx0, fy0, fx1, fy1 = footprint.bounds
-    if _real_surface(points, level, footprint):
+    if _real_surface(points, level, footprint, share=0.22):
         seat_top = level.top
         thickness = _clamp(seat_top - level.band_low, 0.03, 0.10)
         seat_points = points[(points[:, 2] >= seat_top - thickness - 0.015) & (points[:, 2] <= seat_top + 0.02)]
@@ -355,7 +360,7 @@ def fit_chair(points: np.ndarray, footprint: Polygon, settings: ReconSettings, w
         seat_top, thickness = settings.chair_seat_prior_m, 0.05
         x0, x1, y0, y1 = fx0 + 0.02, fx1 - 0.02, fy0 + 0.02, fy1 - 0.02
         seat_source = "prior"
-    if x1 - x0 < 0.15 or y1 - y0 < 0.15:
+    if min(x1 - x0, y1 - y0) < 0.25 or max(x1 - x0, y1 - y0) > 0.90:
         return None
     seat_low = seat_top - thickness
     solids = [box("seat", x0, x1, y0, y1, seat_low, seat_top, source=seat_source)]
@@ -369,15 +374,18 @@ def fit_chair(points: np.ndarray, footprint: Polygon, settings: ReconSettings, w
         perpendicular = high[:, axis]
         along = high[:, 1 - axis]
         p5, p95 = (float(v) for v in np.percentile(perpendicular, [5, 95]))
-        t = _clamp(p95 - p5, 0.02, 0.15)
+        t = _clamp(p95 - p5, 0.025, 0.10)
         centre = float(np.median(perpendicular))
         a0, a1 = (float(v) for v in np.percentile(along, [3, 97]))
         limits = (y0, y1) if axis == 0 else (x0, x1)
         a0, a1 = max(a0, limits[0] - 0.03), min(a1, limits[1] + 0.03)
-        top = float(np.percentile(high[:, 2], 98))
+        top = min(float(np.percentile(high[:, 2], 98)), seat_top + 0.75)
         # a back stands at the seat edge (not in the middle of the seat) and is clearly above it
         edge_distance = (hu if axis == 0 else hv) - abs(centre - (cu if axis == 0 else cv))
-        if top - seat_top >= 0.12 and a1 - a0 >= 0.15 and edge_distance <= 0.12 + (0.10 if seat_source == "prior" else 0.0):
+        if top - seat_top >= 0.18 and a1 - a0 >= 0.2 and -0.12 <= edge_distance <= 0.12 + (0.10 if seat_source == "prior" else 0.0):
+            # A tilted back may extend beyond the seat. Its vertical proxy
+            # must still rest on the seat edge.
+            centre = (cu if axis == 0 else cv) + sign * ((hu if axis == 0 else hv) - t / 4)
             if axis == 0:
                 solids.append(box("back", centre - t / 2, centre + t / 2, a0, a1, seat_top, top))
             else:
@@ -400,7 +408,7 @@ def fit_chair(points: np.ndarray, footprint: Polygon, settings: ReconSettings, w
     for solid in supports:
         solid.z1 = seat_low
     supports = complete_legs(supports, (x0, x1, y0, y1), seat_low)
-    if not supports and seat_low >= 0.25:
+    if len(supports) != 4 or any(s.role != "leg" or max(s.sx, s.sy) > 0.08 for s in supports):
         supports = prior_legs("box", (x0, x1, y0, y1), seat_low, settings)
     return [*solids, *supports]
 

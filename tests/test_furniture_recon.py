@@ -106,6 +106,72 @@ def test_table_with_two_occluded_legs_completes_them_by_symmetry() -> None:
     assert sum(s.source == "symmetry" for s in legs) == 2
 
 
+def test_noisy_rectangle_with_objects_on_it_gives_a_clean_straight_rectangle() -> None:
+    rng = np.random.default_rng(206)
+    top = box_points(rng, -0.6, 0.6, -0.4, 0.4, 0.71, 0.74, density=9000)
+    top += rng.normal(0.0, 0.006, top.shape)  # a rougher scan than NOISE
+    clutter = box_points(rng, -0.2, 0.1, -0.15, 0.1, 0.74, 0.95, density=6000)  # laptop / box standing on the table
+    stray = np.column_stack((rng.uniform(-0.8, 0.8, 60), rng.uniform(-0.6, 0.6, 60), rng.uniform(0.76, 0.9, 60)))
+    solids = fit_table(scan(rng, top, clutter, stray), FOOTPRINT_TABLE, SETTINGS, (0, 1.3))
+    assert solids
+    plate = solids[0]
+    assert plate.kind == "box" and plate.role == "top"
+    assert plate.sx == pytest.approx(1.2, abs=0.05) and plate.sy == pytest.approx(0.8, abs=0.05)
+    assert plate.z1 == pytest.approx(0.74, abs=0.02) and 0.02 <= plate.z1 - plate.z0 <= SETTINGS.table_top_max_thickness_m
+    ring = np.array(plate.outline().exterior.coords)
+    assert len(ring) == 5 and set(np.round(np.abs(np.diff(ring[:, 0]) * np.diff(ring[:, 1])), 6)) == {0.0}  # axis-parallel edges
+
+
+def test_noisy_oval_has_a_regular_rim_and_support_inside_the_top() -> None:
+    rng = np.random.default_rng(201)
+    cap = cylinder_points(rng, 0, 0, 0.4, 0.71, 0.74, density=9000)
+    cap[:, 0] *= 1.5
+    solids = fit_table(scan(rng, cap), FOOTPRINT_TABLE, SETTINGS, (0, 1.3))
+    assert solids
+    top = solids[0]
+    assert top.kind == "extrusion"
+    xy = np.array(top.ring)
+    assert np.linalg.norm(xy / [0.6, 0.4], axis=1) == pytest.approx(np.ones(len(xy)), abs=0.04)
+    assert 0.019 <= top.height <= 0.08
+    assert all(top.outline().contains(s.outline()) and s.z1 == top.z0 for s in solids[1:])
+
+
+def test_table_with_a_missing_corner_follows_the_nearby_wall() -> None:
+    from shapely.affinity import rotate
+    from shapely.geometry import LineString
+
+    points = table_with_legs(np.random.default_rng(202))
+    points = points[(points[:, 0] < 0.2) | (points[:, 1] < 0.15)]
+    item = _item("F001", "table", "table", rotate(FOOTPRINT_TABLE, 3))
+    reconstruct_items([item], _cloud((points, "table")), units_per_metre=1, floor_z=0, ceiling_z=2.7,
+                      wall_lines=[LineString([(-2, 1), (2, 1)])])
+    top = item.solids[0]
+    assert top["type"] == "box" and top["role"] == "top"
+    assert top["rotation_deg"] == pytest.approx(0)
+    assert top["z_max"] == pytest.approx(0.74, abs=0.02)
+
+
+def test_table_keeps_its_own_angle_when_the_wall_is_clearly_not_parallel() -> None:
+    from shapely.affinity import rotate
+    from shapely.geometry import LineString
+
+    item = _item("F001", "table", "table", rotate(FOOTPRINT_TABLE, 20))
+    points = table_with_legs(np.random.default_rng(204))
+    c, s = math.cos(math.radians(20)), math.sin(math.radians(20))
+    points[:, :2] = points[:, :2] @ np.array([[c, s], [-s, c]])
+    reconstruct_items([item], _cloud((points, "table")), units_per_metre=1, floor_z=0, ceiling_z=2.7,
+                      wall_lines=[LineString([(-2, 1), (2, 1)])])
+    assert item.solids[0]["rotation_deg"] == pytest.approx(20, abs=3)
+
+
+def test_surfaces_outside_the_table_or_chair_height_range_are_no_furniture() -> None:
+    rng = np.random.default_rng(205)
+    shelf = scan(rng, box_points(rng, -0.6, 0.6, -0.4, 0.4, 1.57, 1.60))
+    assert fit_table(shelf, FOOTPRINT_TABLE, SETTINGS, (0, 2.0)) is None
+    sofa_width = scan(rng, box_points(rng, -0.7, 0.7, -0.6, 0.6, 0.40, 0.44))
+    assert fit_chair(sofa_width, shapely_box(-0.7, -0.6, 0.7, 0.6), SETTINGS, (0, 1.4)) is None
+
+
 def test_table_without_any_leg_evidence_gets_prior_legs_flagged() -> None:
     rng = np.random.default_rng(3)
     points = scan(rng, box_points(rng, -0.6, 0.6, -0.4, 0.4, 0.71, 0.74))
@@ -169,6 +235,30 @@ def test_chair_whose_seat_is_hidden_gets_prior_seat_and_measured_back() -> None:
     assert seat.source == "prior"
     assert next(s for s in solids if s.role == "back").source == "measured"
     assert all(s.source == "prior" for s in solids if s.role == "leg")
+
+
+def test_chair_with_one_visible_leg_and_a_reclined_back_stays_connected() -> None:
+    points = chair_points(np.random.default_rng(203))
+    points = points[(points[:, 2] > 0.42) | ((points[:, 0] < 0) & (points[:, 1] < 0))]
+    points[:, 1] += np.maximum(0, points[:, 2] - 0.46) * 0.23
+    solids = fit_chair(points, shapely_box(-0.23, -0.23, 0.23, 0.33), SETTINGS, (0, 1.4))
+    seat, back = (next(s for s in solids if s.role == role) for role in ("seat", "back"))
+    assert 0.4 < seat.z1 < 0.5
+    assert seat.outline().intersects(back.outline()) and back.z0 == seat.z1
+    legs = [s for s in solids if s.role == "leg"]
+    assert len(legs) == 4 and all(s.z1 == seat.z0 and s.z0 == 0 for s in legs)
+
+
+def test_photo_edge_check_distinguishes_the_measured_rim_from_offsets() -> None:
+    from samcloud.bim.furniture_recon.photo_check import _edge_support
+
+    image = np.zeros((100, 100, 3), np.uint8)
+    image[50:] = 255
+    uv = np.array([[(x, y) for x in range(10, 90)] for y in (50, 40, 60)])
+    valid = np.ones(image.shape[:2], bool)
+    assert _edge_support(image, valid, uv) == pytest.approx([1, 0, 0])
+    valid[:, :60] = False
+    assert _edge_support(image, valid, uv) is None
 
 
 def test_sofa_with_back_and_arms() -> None:

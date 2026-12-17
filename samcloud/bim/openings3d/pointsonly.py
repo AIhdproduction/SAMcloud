@@ -285,6 +285,22 @@ def _window_confidence(item: dict[str, Any], config: Settings) -> float:
     return round(config.points_only.confidence + 0.1 * min(1.0, (item["ev"]["win"] + item["ev"]["door"]) / 200.0), 3)
 
 
+def point_opening_record(ev: LineEvidence, item: dict[str, Any], plan: BuildingPlan, config: Settings, note: str = "points only (no photographs); hole bounded by wall points") -> RefinedOpening:
+    """One ``detect_point_openings`` item as a refined opening (heights from the points, low confidence)."""
+    centre, host, angle, thickness = opening_placement(ev.line, (item["u0"] + item["u1"]) / 2, plan)
+    width = item["u1"] - item["u0"]
+    is_window = item["kind"] == "window"
+    mirrored = float(np.dot(np.array([np.cos(angle), np.sin(angle)]), ev.line.d)) < 0.0
+    mullions = sorted(round(width - (float(p) - item["u0"]), 3) if mirrored else round(float(p) - item["u0"], 3) for p in item["mullions"])
+    return RefinedOpening(
+        id="", kind=item["kind"], center=centre, width_m=round(width, 3), axis_angle=round(angle, 4), wall_thickness_m=round(thickness, 3), host_wall_id=host,
+        sill_m=round(item["v0"], 3) if is_window else 0.0, head_m=round(item["v1"], 3) if (is_window or item["v1"] <= config.doors.head_range_m[1]) else config.doors.default_head_m,
+        height_source="points", mullion_count=len(mullions), mullion_u=mullions, glazed=False,
+        evidence=f"{note}; evidence {item['ev']}", confidence=_window_confidence(item, config),
+        line=ev.line.id, u0=round(item["u0"], 3), u1=round(item["u1"], 3),
+    )
+
+
 def points_only_detection(evidence: dict[str, LineEvidence], seeds: list[SeedLike], plan: BuildingPlan, config: Settings) -> Detection:
     """Fallback detection without photographs: heights from the points or defaults, low confidence."""
     from .detect import _deduplicate, _number
@@ -293,18 +309,7 @@ def points_only_detection(evidence: dict[str, LineEvidence], seeds: list[SeedLik
     records: list[RefinedOpening] = []
     for ev in evidence.values():
         for item in detect_point_openings(ev, config):
-            centre, host, angle, thickness = opening_placement(ev.line, (item["u0"] + item["u1"]) / 2, plan)
-            width = item["u1"] - item["u0"]
-            is_window = item["kind"] == "window"
-            mirrored = float(np.dot(np.array([np.cos(angle), np.sin(angle)]), ev.line.d)) < 0.0
-            mullions = sorted(round(width - (float(p) - item["u0"]), 3) if mirrored else round(float(p) - item["u0"], 3) for p in item["mullions"])
-            records.append(RefinedOpening(
-                id="", kind=item["kind"], center=centre, width_m=round(width, 3), axis_angle=round(angle, 4), wall_thickness_m=round(thickness, 3), host_wall_id=host,
-                sill_m=round(item["v0"], 3) if is_window else 0.0, head_m=round(item["v1"], 3) if (is_window or item["v1"] <= config.doors.head_range_m[1]) else config.doors.default_head_m,
-                height_source="points", mullion_count=len(mullions), mullion_u=mullions, glazed=False,
-                evidence=f"points only (no photographs); hole bounded by wall points; evidence {item['ev']}", confidence=_window_confidence(item, config),
-                line=ev.line.id, u0=round(item["u0"], 3), u1=round(item["u1"], 3),
-            ))
+            records.append(point_opening_record(ev, item, plan, config))
     kept = _number(_deduplicate(records, plan, config, rejected))
     upm = plan.units_per_metre
     for seed in seeds:

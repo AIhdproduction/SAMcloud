@@ -93,7 +93,18 @@ stored as `source.scale_source` in `plan_model.json`.
   floor and ceiling heights from the points (`structure/`); stairs and
   heights go to `plan_model.json` and the IFC;
 - openings: doors and windows detected from wall gaps, door and window classes,
-  and sills and lintels, drawn as door and window blocks;
+  and sills and lintels, drawn as door and window blocks; glazing that only
+  returns a sill and upright frames (class "window" points along a wall face,
+  `ortho/vector/facade_windows.py`) becomes a window with its mullions when the
+  points span at least 0.4 m, a plausible height (sill up to 2.2 m, at least
+  0.4 m tall), at least 0.4 m² of glazing (a screen or small mirror is smaller),
+  a floor on the room side and nothing inside the building on the other side
+  (the building envelope is the floor closed over wall-thick (0.7 m) gaps with enclosed voids
+  up to 25 m² filled: a glass wall to a stair well or light shaft is no exterior
+  window, a courtyard or the outside is) and no door evidence; existing
+  openings are kept and never overlapped. The wall face stays behind such a
+  window, so the wall hosts it; a glass facade without any measured wall gets a
+  thin host wall along the window, otherwise the IFC could not hold the window;
 - room boundaries from the ceiling (`A-AREA`) and **semantic room names** such
   as Bad, Küche, Schlafen, Wohnen from the fixtures inside (`room_names.py`);
 - **catalogue blocks** for toilet (`WC_WALL`), washbasin, bathtub, shower, cooktop,

@@ -54,6 +54,7 @@ from samcloud.ortho.vector.indoor import (
     snap_insert_to_wall,
     stair_entities,
 )
+from samcloud.ortho.vector.facade_windows import facade_windows, host_walls, is_facade_window
 from samcloud.ortho.vector.symbols import CATALOGUE, catalogue_entry_for_block
 from samcloud.ortho.vector.buildings import RoofSettings, roof_height_entities, roof_heights
 from samcloud.ortho.vector.spots import SpotSettings, ground_grid_points, points_along, select_spots, spot_entities
@@ -928,8 +929,10 @@ def _generate_indoor_clean_plan(
     units_per_metre = _indoor_detector_units(level, plan_settings, metric_units_per_metre)
     # Optional compact depth evidence (COLMAP-supported voxels for faces, free space for occupancy); None = point cloud only.
     plan_depth = open_plan_depth(project, frame, level.floor_z, units_per_metre)
+    opening_points: list[np.ndarray] = []
     wall_evidence, section, low, high, wall_points, vertical = _section_occupancy(
         project, ortho.stats, point_source, frame, grid, level, cancel, bands, units_per_metre, plan_settings.indoor_vertical, plan_depth,
+        opening_points=opening_points,
     )
     structural_codes = _indoor_structural_codes(indoor_layers)
     if not wall_evidence.any():
@@ -1048,6 +1051,11 @@ def _generate_indoor_clean_plan(
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
+    if opening_points:
+        recovered = facade_windows(np.vstack(opening_points), faces, openings, free_space, grid, units_per_metre)
+        opening_points.clear()
+        openings.extend(recovered)
+        openings_3d_info["class_windows_added"] = len(recovered)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
@@ -1066,7 +1074,9 @@ def _generate_indoor_clean_plan(
         enriched.append(replace(opening, leaf_detected=leaf is not None) if leaf is None else replace(opening, leaf_detected=True, leaf_angle_deg=leaf.angle_deg, leaf_direction_deg=leaf.direction_angle_deg, leaf_mode=leaf.mode, hinge_side=leaf.hinge_side, swing_side=leaf.swing_side))
     openings = enriched
     door_leaf_lines = _door_leaf_lines(openings)
-    faces = break_faces_at_openings(faces, openings, 0.15 * units_per_metre)
+    # A recovered facade window keeps its wall face: the wall runs on behind the glazing and hosts the window.
+    cutting_openings = [opening for opening in openings if not is_facade_window(opening)]
+    faces = break_faces_at_openings(faces, cutting_openings, 0.15 * units_per_metre)
     output_layers["A-WALL"].extend(face_entities(faces))
     # Room outlines and names are written after fixtures and furniture are known
     # (semantic names such as Bad / Küche need them).
@@ -1484,7 +1494,7 @@ def _generate_indoor_clean_plan(
         # A candidate the refinement classified as no opening still shapes the wall faces like the opening of the first pass did
         # (measured faces are trimmed around it); the wall stage then closes its span (``close_spans``).
         ghosts = [Opening("DOOR", tuple(span["center"]), float(span["width"]), float(span["axis_angle"]), float(span.get("thickness", 0.25 * units_per_metre))) for span in openings_3d_info.get("closed") or ()]
-        output_layers["A-WALL"], wall_tidy_stats = tidy_wall_entities(output_layers["A-WALL"], [*openings, *ghosts], units_per_metre)
+        output_layers["A-WALL"], wall_tidy_stats = tidy_wall_entities(output_layers["A-WALL"], [*cutting_openings, *ghosts], units_per_metre)
         footprint_metrics.update(wall_tidy_stats)
         wall_evidence_rasters = WallEvidence(
             wall_bits=vertical.wall_bits, all_bits=vertical.bitmask, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height,
@@ -1502,6 +1512,9 @@ def _generate_indoor_clean_plan(
         )
         tall_units = list(double.tall_units)
         plan_wall_pieces, plan_wall_bodies = list(double.pieces), list(double.closed_polygons)
+        glass_pieces, glass_bodies = host_walls(double.openings, double.opening_hosted, units_per_metre)
+        plan_wall_pieces.extend(glass_pieces)
+        plan_wall_bodies.extend(glass_bodies)
         output_layers["A-WALL"] = double.entities
         output_layers["A-WALL-PATT"] = double.hatches
         footprint_metrics.update(double.stats)
@@ -1991,7 +2004,8 @@ def _openings_in_metres(openings: list[Opening], detector_units: float, metric_u
         return openings
     factor = float(detector_units) / max(float(metric_units), 1e-12)
     return [
-        replace(item, sill_m=None if item.sill_m is None else float(item.sill_m) * factor, head_m=None if item.head_m is None else float(item.head_m) * factor)
+        replace(item, sill_m=None if item.sill_m is None else float(item.sill_m) * factor, head_m=None if item.head_m is None else float(item.head_m) * factor,
+                mullion_u=tuple(position * factor for position in item.mullion_u))
         for item in openings
     ]
 
@@ -2062,7 +2076,7 @@ def _indoor_scale_and_bands(level: Level, settings: CleanPlanSettings, metric: A
     }
 
 
-def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path | None, frame: Frame, grid: RasterGrid, level: Level, cancel: CancelToken | None, bands: dict[str, tuple[float, float]], units_per_metre: float, vertical_settings: VerticalSettings = VerticalSettings(), depth: PlanDepth | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, VerticalEvidence]:
+def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path | None, frame: Frame, grid: RasterGrid, level: Level, cancel: CancelToken | None, bands: dict[str, tuple[float, float]], units_per_metre: float, vertical_settings: VerticalSettings = VerticalSettings(), depth: PlanDepth | None = None, *, opening_points: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, VerticalEvidence]:
     """Rasterise section and vertical occupancy in a single point-cloud stream.
 
     ``depth`` is accepted for API symmetry; the depth product does not enter the section rasters (it refines faces and thickness later,
@@ -2101,6 +2115,10 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
         rows_all = np.floor((grid.max_y - local_all[:, 1]) / grid.pixel_size).astype(np.int64)
         cols_all = np.floor((local_all[:, 0] - grid.min_x) / grid.pixel_size).astype(np.int64)
         inside_all = (rows_all >= 0) & (rows_all < grid.height) & (cols_all >= 0) & (cols_all < grid.width)
+        if opening_points is not None:
+            selected = inside_all & ((classes == 104) | (classes == 103)) & (z_all >= 0) & (z_all <= height)
+            if selected.any():
+                opening_points.append(np.column_stack((local_all[selected, :2], z_all[selected], classes[selected])))
         vertical_range = inside_all & (z_all >= vertical_settings.floor_fraction * units_per_metre) & (z_all <= vertical_settings.ceiling_fraction * height)
         if vertical_range.any():
             bins = np.clip((z_all[vertical_range] / max(height, 1e-9) * vertical_settings.bins).astype(np.int32), 0, vertical_settings.bins - 1)

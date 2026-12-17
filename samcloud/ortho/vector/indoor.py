@@ -359,7 +359,7 @@ def opening_entities(
             entities.append({"type": "insert", "name": "WINDOW", "point": origin.tolist(), "rotation": math.degrees(opening.axis_angle), "xscale": opening.width, "yscale": exterior_sign * opening.wall_thickness, "attributes": _window_attributes(opening, width_scale, height_scale), "_opening_center": list(opening.center), "_opening_kind": opening.kind, "_opening_evidence": opening.evidence})
             # Mullion bars (3D refinement): a line across the wall thickness at every measured position, drawn in the window layer.
             for position in opening.mullion_u:
-                start = origin + axis * float(position)
+                start = origin + axis * float(position) * height_scale / width_scale
                 entities.append({"type": "line", "start": start.tolist(), "end": (start + normal * exterior_sign * opening.wall_thickness).tolist(), "_mullion": True, "_opening_center": list(opening.center), "_opening_kind": opening.kind})
     return entities
 

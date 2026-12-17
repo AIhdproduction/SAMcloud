@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 
 from samcloud.bim.furniture_recon import parametric
 from samcloud.bim.furniture_recon.cloud import (
@@ -284,6 +284,7 @@ def _choose_growth(plain: tuple, grown: tuple, own_points: np.ndarray, settings:
 def reconstruct_items(
     items: list[Any], cloud: SceneCloud | None, *, units_per_metre: float, floor_z: float, ceiling_z: float | None,
     settings: ReconSettings | None = None, fallback_height_m: float = 0.8,
+    wall_lines: list[LineString] | None = None,
 ) -> dict[str, Any]:
     """Reconstruct ``items`` (PlanFurniture, modified in place) from ``cloud``; return a summary report."""
     settings = settings or load_recon_settings()
@@ -304,7 +305,16 @@ def reconstruct_items(
             hanging = mounting != "standing"
         else:
             hanging = may_hang(item.label, item.semantic_label, item.catalogue_kind, item.layer) and item.floor_contact is not True
-        works.append(_Work(item, polygon, family, frame_for_footprint(polygon, upm, float(floor_z)), hanging, _footprint_key(item)))
+        frame = frame_for_footprint(polygon, upm, float(floor_z))
+        if family == "table" and wall_lines:
+            nearby = (line for line in wall_lines if line.length >= upm)
+            wall = min(nearby, key=polygon.distance, default=None)
+            if wall is not None and polygon.distance(wall) <= 3 * upm:
+                dx, dy = np.subtract(wall.coords[-1], wall.coords[0])
+                turn = (math.atan2(dy, dx) - frame.angle + math.pi / 4) % (math.pi / 2) - math.pi / 4
+                if abs(turn) <= math.radians(4):
+                    frame = replace(frame, angle=frame.angle + turn)
+        works.append(_Work(item, polygon, family, frame, hanging, _footprint_key(item)))
     descriptors = [ItemDescriptor(w.item.id, w.polygon, w.family, w.item.instance_id) for w in works]
     fine_family = cloud.fine_families()
     margin = settings.footprint_margin_m * upm
@@ -473,6 +483,7 @@ def _kitchen_solids(work: _Work, footprint_item: Polygon, tops: dict[tuple, floa
 def reconstruct_from_project_files(
     items: list[Any], *, frame: Any, floor_z: float, ceiling_z: float | None, units_per_metre: float,
     instances_path: Path | str | None, settings: ReconSettings | None = None,
+    wall_lines: list[LineString] | None = None,
 ) -> dict[str, Any] | None:
     """Plan hook: load ``classified.ply`` next to ``instances.json`` and reconstruct the items; None without a cloud."""
     settings = settings or load_recon_settings()
@@ -496,7 +507,11 @@ def reconstruct_from_project_files(
         added = discover_missing_items(
             items, cloud, load_instance_labels(instances_path), units_per_metre=units_per_metre, floor_z=floor_z, item_factory=PlanFurniture,
         )
-    report = reconstruct_items(items, cloud, units_per_metre=units_per_metre, floor_z=floor_z, ceiling_z=ceiling_z, settings=settings)
+    report = reconstruct_items(items, cloud, units_per_metre=units_per_metre, floor_z=floor_z, ceiling_z=ceiling_z, settings=settings, wall_lines=wall_lines)
+    if ply.parent.parent.name == "products":
+        from .photo_check import check_furniture
+
+        check_furniture(items, ply.parent.parent.parent, frame, units_per_metre)
     for item in added:  # keep the discovery provenance next to the fit metrics
         item.fit = {**(item.fit or {}), "added": "instance"}
     report["added_from_instances"] = [{"id": item.id, "label": item.semantic_label, "instance_id": item.instance_id} for item in added]
