@@ -248,9 +248,13 @@ def export_las(
 
 
 def _clip_keep_mask(raw_xyz, transformed, georeference, source_crs: str, target_crs: str, polygon) -> np.ndarray | None:
-    """Mask of chunk points inside the LV95 ``polygon``; ``None`` when no LV95 position can be derived."""
+    """Mask of chunk points inside the LV95 ``polygon``; ``None`` when no LV95 position can be derived.
+
+    A ``_LocalClip`` (camera hull of an unreferenced project, cloud units) is applied to the raw PLY coordinates."""
     from shapely import contains_xy
 
+    if isinstance(polygon, _LocalClip):
+        return np.asarray(contains_xy(polygon.geometry, raw_xyz[:, 0].astype(np.float64), raw_xyz[:, 1].astype(np.float64)), bool)
     if target_crs.upper().startswith("EPSG:2056"):
         xy = transformed[:, :2]
     elif source_crs.upper().startswith("EPSG:2056") and georeference is None:
@@ -443,14 +447,30 @@ def _las_scales(target_crs: str) -> np.ndarray:
     return np.array([0.001, 0.001, 0.001])
 
 
+class _LocalClip:
+    """Clip polygon in the cloud units of an unreferenced (LOCAL) PLY (not an LV95 geometry)."""
+
+    def __init__(self, geometry) -> None:
+        self.geometry = geometry
+
+
 def _load_clip_geojson(path: Path | None):
-    """Union of all geometries of a GeoJSON file, or ``None`` without a path."""
+    """Union of all geometries of a GeoJSON file, or ``None`` without a path.
+
+    A file marked ``LOCAL`` (``units_per_metre`` property) holds metres of an unreferenced model: returned as ``_LocalClip``
+    scaled to cloud units."""
     if path is None:
         return None
+    from shapely.affinity import scale as scale_geometry
     from shapely.geometry import shape
     from shapely.ops import unary_union
 
     document = json.loads(Path(path).read_text(encoding="utf-8"))
+    if ((document.get("crs") or {}).get("properties") or {}).get("name") == "LOCAL":
+        features = [f for f in document.get("features", []) if f.get("geometry")]
+        units = float((features[0].get("properties") or {}).get("units_per_metre", 1.0)) if features else 1.0
+        union = unary_union([shape(f["geometry"]) for f in features])
+        return _LocalClip(scale_geometry(union, xfact=units, yfact=units, origin=(0.0, 0.0)))
     return unary_union([shape(feature["geometry"]) for feature in document.get("features", []) if feature.get("geometry")])
 
 

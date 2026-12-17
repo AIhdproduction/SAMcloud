@@ -90,12 +90,14 @@ def find_project_perimeter(project_dir, override=None) -> Path | None:
 
 
 def write_perimeter_geojson(poly_local, frame: LocalFrame, path) -> None:
-    """Store the exact perimeter in LV95 as GeoJSON."""
+    """Store the exact perimeter as GeoJSON: LV95 for referenced frames, local metres (crs ``LOCAL``) otherwise."""
     from shapely.affinity import translate
 
     lv95 = translate(poly_local, float(frame.origin_lv95[0]), float(frame.origin_lv95[1]))
-    doc = {"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:2056"}},
-           "features": [{"type": "Feature", "properties": {"name": "perimeter", "area_m2": float(lv95.area)},
+    crs = "EPSG:2056" if frame.epsg is not None else "LOCAL"
+    doc = {"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": crs}},
+           "features": [{"type": "Feature", "properties": {"name": "perimeter", "area_m2": float(lv95.area),
+                                                         **({} if frame.epsg is not None else {"units_per_metre": float(frame.units_per_metre)})},
                          "geometry": mapping(lv95)}]}
     Path(path).write_text(json.dumps(doc), encoding="utf-8")
 
@@ -122,14 +124,44 @@ def camera_positions_lv95(project_dir) -> np.ndarray:
     return np.column_stack([e, n])
 
 
+def camera_positions_local(project_dir, frame: LocalFrame) -> np.ndarray:
+    """Registered camera centres (N, 2) in metres of an unreferenced (LOCAL) model: the final sparse model lives in the
+    same axes as the cloud, so only the unit scale of the frame applies. Empty without a readable sparse model."""
+    from samcloud.core.sparse_model import resolve_sparse_model
+
+    model = resolve_sparse_model(Path(project_dir) / "products" / "sparse")
+    if model is None:
+        return np.zeros((0, 2))
+    try:
+        import pycolmap
+
+        rec = pycolmap.Reconstruction(model)
+        centres = [np.asarray(rec.image(i).projection_center(), float)[:2] for i in rec.reg_image_ids()]
+    except Exception as error:  # noqa: BLE001 - unreadable model: no hull, the cloud stays unclipped
+        logger.warning("camera centres of %s unreadable: %s", model, error)
+        return np.zeros((0, 2))
+    if not centres:
+        return np.zeros((0, 2))
+    return np.asarray(centres, float) / (float(frame.units_per_metre) or 1.0)
+
+
+def _camera_positions_plan(project_dir, frame: LocalFrame) -> np.ndarray:
+    """Camera positions (N, 2) in the local plan frame: GPS reference (referenced) or sparse-model centres (LOCAL)."""
+    if frame.epsg is None:
+        return camera_positions_local(project_dir, frame)
+    cams = camera_positions_lv95(project_dir)
+    return cams - np.asarray(frame.origin_lv95[:2], float)
+
+
 def camera_hull_boundary(project_dir, frame: LocalFrame, buffer_m: float = 10.0) -> Polygon | None:
-    """Convex hull of the camera positions in the local plan frame, buffered outward by ``buffer_m``."""
+    """Convex hull of the camera positions in the local plan frame, buffered outward by ``buffer_m``.
+
+    Referenced frames take the GPS reference (``products/gps_ref.txt``), LOCAL frames the sparse-model camera centres."""
     from shapely.geometry import MultiPoint
 
-    cams = camera_positions_lv95(project_dir)
-    if len(cams) == 0:
+    local = _camera_positions_plan(project_dir, frame)
+    if len(local) == 0:
         return None
-    local = cams - np.asarray(frame.origin_lv95[:2], float)
     return MultiPoint(local).convex_hull.buffer(float(buffer_m))
 
 
@@ -142,13 +174,34 @@ def processing_boundary(project_dir, frame: LocalFrame, config: dict) -> tuple[P
         raise ValueError(f"unknown boundary mode {mode!r}")
     if mode == "none":
         return None, info
-    if frame.epsg is None:
-        return None, {**info, "status": "skipped", "reason": "The GPS hull and map perimeter require a georeference."}
+    local = frame.epsg is None  # unreferenced model: only the camera hull works (the map perimeter needs a georeference)
+    if local and mode == "perimeter":
+        return None, {**info, "status": "skipped", "reason": "The map perimeter requires a georeference."}
+    if local and mode in ("camera_hull", "intersection"):
+        # a metre buffer in a cloud of unknown unit would cut at an arbitrary distance: only with a known scale
+        from samcloud.core.metric_scale import metric_scale_decision
+
+        scale = metric_scale_decision(project_dir, use_evidence=True, with_estimate=True)
+        if not scale.known_scale:
+            return None, {**info, "status": "skipped", "scale": "unknown",
+                          "reason": f"Unknown cloud scale ({scale.detail}): a metre buffer around the cameras would be arbitrary. "
+                                    "Set settings.scale in the project, or scale the model (AprilTag, DXF scale); the map perimeter "
+                                    "needs a georeference."}
+        info["scale_source"] = scale.source
+        if scale.estimated:
+            info.update(scale_estimated=True, scale_uncertainty=scale.relative_uncertainty)
     hull = per = None
     if mode in ("camera_hull", "intersection"):
-        hull = camera_hull_boundary(project_dir, frame, float(bcfg.get("buffer_m", 10.0)))
-        info["cameras"] = int(len(camera_positions_lv95(project_dir)))
-    if mode in ("perimeter", "intersection"):
+        cams = _camera_positions_plan(project_dir, frame)
+        info["cameras"] = int(len(cams))
+        if len(cams):
+            from shapely.geometry import MultiPoint
+
+            hull = MultiPoint(cams).convex_hull.buffer(float(bcfg.get("buffer_m", 10.0)))
+        elif local:
+            return None, {**info, "status": "skipped",
+                          "reason": "No registered camera positions for the camera hull (the map perimeter needs a georeference)."}
+    if mode in ("perimeter", "intersection") and not local:
         kml = find_project_perimeter(project_dir, bcfg.get("perimeter_path"))
         if kml is not None:
             per = perimeter_to_local(load_perimeter_kml(kml), frame)
@@ -224,6 +277,8 @@ def load_boundary_lv95(project_dir):
         return None
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
+        if ((doc.get("crs") or {}).get("properties") or {}).get("name", "EPSG:2056") != "EPSG:2056":
+            return None  # a LOCAL boundary (unreferenced model) has no LV95 position
         geoms = [shape(f["geometry"]) for f in doc.get("features", []) if f.get("geometry")]
     except (OSError, ValueError, KeyError):
         logger.warning("boundary %s is unreadable; point cloud stays unclipped", path)
@@ -239,6 +294,56 @@ def clip_polygon_lv95(project_dir, config: dict | None = None):
     if not project_is_outdoor(project_dir) or not clip_point_cloud_enabled(config):
         return None
     return load_boundary_lv95(project_dir)
+
+
+def load_boundary_local(project_dir):
+    """Boundary of an unreferenced (LOCAL) project in CLOUD units (the metre polygon times ``units_per_metre``) or ``None``."""
+    from shapely.affinity import scale as scale_geometry
+    from shapely.geometry import shape
+
+    path = Path(project_dir) / BOUNDARY_GEOJSON
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if ((doc.get("crs") or {}).get("properties") or {}).get("name") != "LOCAL":
+            return None
+        feats = [f for f in doc.get("features", []) if f.get("geometry")]
+        geoms = [shape(f["geometry"]) for f in feats]
+        units = float((feats[0].get("properties") or {}).get("units_per_metre", 1.0)) if feats else 1.0
+    except (OSError, ValueError, KeyError):
+        logger.warning("boundary %s is unreadable; point cloud stays unclipped", path)
+        return None
+    geoms = [g for g in geoms if not g.is_empty]
+    if not geoms or not units > 0:
+        return None
+    return scale_geometry(unary_union(geoms), xfact=units, yfact=units, origin=(0.0, 0.0))
+
+
+def clip_polygon_local(project_dir, config: dict | None = None):
+    """Camera hull of an unreferenced (LOCAL) outdoor project in cloud units for the user-facing products, or ``None``."""
+    if not project_is_outdoor(project_dir) or not clip_point_cloud_enabled(config):
+        return None
+    return load_boundary_local(project_dir)
+
+
+def cloud_clip_filter(project_dir, config: dict | None = None):
+    """``keep(xyz_cloud) -> bool mask`` clipping a classified cloud (raw cloud axes) to the processing boundary, or ``None``.
+
+    Georeferenced projects use the LV95 boundary through the ENU georeference; unreferenced (LOCAL) projects the camera hull
+    in cloud units. ``None`` for indoor projects, with ``environment.clip_point_cloud`` off or without a boundary."""
+    if not project_is_outdoor(project_dir) or not clip_point_cloud_enabled(config):
+        return None
+    polygon = load_boundary_lv95(project_dir)
+    if polygon is not None:
+        from samcloud.drone import frames
+
+        georef = frames.project_georeference(project_dir)
+        return lambda xyz: inside_mask_enu(xyz, georef, polygon)
+    local = load_boundary_local(project_dir)
+    if local is None:
+        return None
+    return lambda xyz: np.asarray(contains_xy(local, np.asarray(xyz, np.float64)[:, 0], np.asarray(xyz, np.float64)[:, 1]), bool)
 
 
 def inside_mask_lv95(xy_lv95: np.ndarray, poly_lv95) -> np.ndarray:

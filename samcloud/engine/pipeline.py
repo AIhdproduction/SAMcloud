@@ -2761,25 +2761,66 @@ def _window_filter_stage(args, classified_scores: Path, classified_output: Path,
     print(f"Window filter ({report.get('mode')}): {removed:,} points seen through windows removed{extra}.")
 
 
+def _levelled_local_scale(report_dir: Path | None, classified: Path | None = None) -> tuple[bool, float | None]:
+    """(z is up, units per metre or None when the cloud scale is unknown) of an unreferenced model.
+
+    z is up when the panorama model was levelled to gravity (``reports/gravity_alignment.json``). The scale is known with an
+    explicit project setting, metric evidence (``samcloud.core.metric_scale``; AprilTag, DXF scale) or, last, an ESTIMATE
+    from camera height and object sizes (``samcloud.core.scale_estimate``, written to ``reports/scale_estimate.json``)."""
+    if report_dir is None or not (Path(report_dir) / "gravity_alignment.json").is_file():
+        return False, None
+    from samcloud.core.metric_scale import metric_scale_decision
+    from samcloud.core.scale_estimate import ensure_estimate
+
+    project = Path(report_dir).parent
+    ensure_estimate(project, classified=classified)
+    decision = metric_scale_decision(project, use_evidence=True, with_estimate=True)
+    if not decision.known_scale:
+        return True, None
+    return True, 1.0 if decision.units_per_metre is None else float(decision.units_per_metre)
+
+
+def _geometry_refinement_possible(report_dir: Path | None, georeferenced: bool, classified: Path | None = None,
+                                  class_set: str | None = "outdoor") -> float | None:
+    """Units per metre for the geometric refinement (``geometry.yml``, thresholds in metres; the refinement converts with
+    ``--units-per-metre``): 1.0 when georeferenced, the known / estimated scale of a gravity-levelled model, else ``None``
+    (no refinement: the thresholds would be applied to an unknown unit). An unreferenced model is refined for the
+    ``outdoor`` class set only; indoor projects keep skipping it (no new behaviour)."""
+    if georeferenced:
+        return 1.0
+    if class_set != "outdoor":
+        return None
+    if classified is not None:
+        _ensure_if_compressed(classified)  # the refinement needs it anyway; the scale estimate reads its labels
+    levelled, units = _levelled_local_scale(report_dir, classified)
+    return units if levelled else None
+
+
 def _class_refine_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
                         report_dir: Path | None, georeferenced: bool = True) -> None:
     """Optional class refinement rules (config/class_refine.yml; samcloud/engine/class_refine): relabel-only rules
     for vegetation, ground, roofs, facades, spikes and islands (outdoor) or floor objects, orientation and islands
-    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor needs a georeferenced
-    (z-up) cloud."""
+    (indoor). Runs last on the final product; a failure keeps the product as it is. Outdoor needs a z-up cloud
+    (georeferenced or gravity-levelled panorama)."""
     class_set = getattr(args, "class_set", None)
     if class_set not in ("outdoor", "indoor") or not Path(classified_output).is_file():
         return
-    if class_set == "outdoor" and not georeferenced:
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    # z is up when georeferenced or when the panorama model was levelled to gravity (reports/gravity_alignment.json)
+    levelled, local_units = _levelled_local_scale(report_dir, classified_output) if class_set == "outdoor" and not georeferenced else (False, None)
+    if class_set == "outdoor" and not georeferenced and not levelled:
         print("Class refinement skipped: the outdoor reconstruction is not georeferenced (no reliable vertical).")
         summary.settings["class_refine"] = {"skipped": "not georeferenced"}
         return
+    if class_set == "outdoor" and not georeferenced and local_units is None:
+        print("Class refinement skipped: the scale of the unreferenced outdoor model is unknown (its thresholds are metres).")
+        summary.settings["class_refine"] = {"skipped": "scale unknown"}
+        return
     started_at = time.perf_counter()
-    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
     try:
         from samcloud.engine.class_refine import run_stage
 
-        units = summary.settings.get("units_per_metre") if class_set == "indoor" else 1.0
+        units = summary.settings.get("units_per_metre") if class_set == "indoor" else (None if georeferenced else local_units)
         units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
         report = run_stage(classified_output, Path(classified_scores), class_set,
                            _overlay_config_file("class_refine.yml", report_dir), report_dir, units_per_metre=units,
@@ -3094,7 +3135,8 @@ def _finish_classification(
 ) -> None:
     """Geometric refinement (end of step 6), optional LAS export, compaction and summary."""
     geometry_enabled = args.geometry_refinement == "1"
-    if geometry_enabled and georeferenced:
+    geometry_units = _geometry_refinement_possible(report_dir, georeferenced, classified_raw, getattr(args, "class_set", None)) if geometry_enabled else None
+    if geometry_enabled and geometry_units is not None:
         refine_script = Path(__file__).resolve().parent / "geometry" / "refine.py"
         _ensure_if_compressed(classified_raw)
         with_scores = _writes_scores(args) and (
@@ -3106,6 +3148,7 @@ def _finish_classification(
         run([sys.executable, str(refine_script), "--input", str(classified_raw), "--output", str(classified_output),
             "--classes-json", str(args.classes_json), "--class-set", args.class_set, "--engine", _classification_engine(args),
             *_geometry_config_args(report_dir), "--summary-file", str(report_dir / "geometry_summary.json"),
+            *(["--units-per-metre", str(geometry_units)] if geometry_units != 1.0 else []),
             *(["--scores", str(classified_scores)] if with_scores else [])], summary=summary, stage="Geometric refinement")
     elif geometry_enabled:
         if progress and progress.estimator is not None:
@@ -3910,7 +3953,8 @@ def main():
 
     if geometry_enabled:
         geometry_summary = report_dir / "geometry_summary.json"
-        if georeferenced:
+        geometry_units = _geometry_refinement_possible(report_dir, georeferenced, classified_raw, getattr(args, "class_set", None))
+        if geometry_units is not None:
             refine_script = Path(__file__).resolve().parent / "geometry" / "refine.py"
             _ensure_if_compressed(classified_raw)
             if _writes_scores(args):
@@ -3927,12 +3971,13 @@ def main():
                 "--engine", _classification_engine(args),
                 *_geometry_config_args(report_dir),
                 "--summary-file", str(geometry_summary),
+                *(["--units-per-metre", str(geometry_units)] if geometry_units != 1.0 else []),
                 *(["--scores", str(classified_scores)]
                   if _writes_scores(args) else []),
                 *(["--progress-file", str(Path(args.progress_file).with_name("geometry_progress.json"))] if args.progress_file else []),
             ], summary=summary, stage="Geometric refinement")
         else:
-            print("Geometric refinement skipped: reconstruction is not georeferenced.")
+            print("Geometric refinement skipped: reconstruction is not georeferenced and its scale is not known to be metric.")
             if progress and progress.estimator is not None:
                 progress.estimator.skip_stage("geometry_refinement")
             shutil.copy2(classified_raw, classified_output)

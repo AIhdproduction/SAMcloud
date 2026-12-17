@@ -173,6 +173,33 @@ def is_metric(project_dir: Path) -> bool:
         return False
 
 
+def estimated_scale(project_dir: Path) -> tuple[float, float | None] | None:
+    """(units per metre, relative uncertainty) when the project's scale is only an ESTIMATE (no evidence), else ``None``."""
+    try:
+        from samcloud.core.metric_scale import metric_scale_decision
+
+        decision = metric_scale_decision(project_dir, with_estimate=True)
+        if decision.estimated and decision.units_per_metre:
+            return float(decision.units_per_metre), decision.relative_uncertainty
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def project_density(source: Any, project_dir: Path, cell_m: float) -> dict[str, Any]:
+    """``metrics.dense_density`` of a cloud with the project's scale; an estimated scale is used but flagged
+    (``scale_estimated`` / ``scale_uncertainty`` in the result), never reported as measured."""
+    estimate = None if is_metric(project_dir) else estimated_scale(project_dir)
+    if estimate is None:
+        return metrics.dense_density(source, is_metric(project_dir), cell_m)
+    units, uncertainty = estimate
+    result = metrics.dense_density(source, True, cell_m * units)
+    area = result["area_m2"] / (units * units) if result.get("area_m2") is not None else None
+    result.update(area_m2=area, cell_m=cell_m, scale_estimated=True, scale_uncertainty=uncertainty,
+                  density_pts_m2=(result["points"] / area) if area else None)
+    return result
+
+
 def classification_class_names(class_set: str | None) -> list[str]:
     """Short class names of a class set; class id = index + 1."""
     from samcloud.core.paths import CONFIG_DIRECTORY
@@ -260,8 +287,10 @@ def build_processing_metrics(project_dir: Path, run_id: str, run_metrics: dict[s
         block: dict[str, Any] = {"points": points, "points_source": source if points is not None else None}
         cloud = cloud_for_density(project_dir, run_metrics)
         if cloud is not None:
-            density = metrics.dense_density(cloud, is_metric(project_dir), float(config["density"]["cell_m"]))
+            density = project_density(cloud, project_dir, float(config["density"]["cell_m"]))
             block.update(area_m2=density["area_m2"], density_reason=density["reason"], density_cloud=cloud.name)
+            if density.get("scale_estimated"):  # the area / density rest on an ESTIMATED scale: say so, with its uncertainty
+                block.update(scale_estimated=True, scale_uncertainty=density["scale_uncertainty"])
             block["density_pts_m2"] = (points / density["area_m2"]) if (
                 points and density["area_m2"]) else density["density_pts_m2"]
         return block

@@ -33,14 +33,17 @@ def unreferenced_frame(project: Path | str | None) -> LocalFrame:
     """Preserve the reconstruction axes and use a measured scale when one is available."""
     from samcloud.core.metric_scale import metric_scale_decision
 
-    scale = metric_scale_decision(project, use_evidence=True)
+    scale = metric_scale_decision(project, use_evidence=True, with_estimate=True)
     units = scale.units_per_metre or 1.0
     if scale.source == "dxf_scale":
         from samcloud.dxf.state import load_state
 
         units = 1.0 / float(load_state(project).scale["factor"])
     source = scale.detail if scale.known_scale else "Unverified scale: one cloud unit is assumed to be one metre."
-    return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL", units_per_metre=units, scale_source=source)
+    if scale.estimated:
+        source = f"ESTIMATED scale, not measured: {scale.detail}"
+    return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL", units_per_metre=units, scale_source=source,
+                      scale_estimated=bool(scale.estimated), scale_uncertainty=scale.relative_uncertainty)
 
 
 def project_georeference(project_dir: Path | str) -> dict:

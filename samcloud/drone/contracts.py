@@ -62,6 +62,8 @@ class LocalFrame:
     vertical_datum: str = "LN02"
     units_per_metre: float = 1.0
     scale_source: str = ""
+    scale_estimated: bool = False             # units_per_metre is an estimate (no evidence), see scale_source
+    scale_uncertainty: float | None = None    # relative, for an estimate
 
     def to_lv95(self, xyz: np.ndarray) -> np.ndarray:
         """Local (...,3) -> LV95 E, N, H."""
@@ -79,7 +81,8 @@ class LocalFrame:
 def frame_metadata(frame: LocalFrame) -> dict:
     """Coordinate metadata for exports and the environment report."""
     if frame.epsg is None:
-        return {"coordinates": "LOCAL", "units_per_metre": frame.units_per_metre, "scale_source": frame.scale_source}
+        return {"coordinates": "LOCAL", "units_per_metre": frame.units_per_metre, "scale_source": frame.scale_source,
+                **({"scale_estimated": True, "scale_uncertainty": frame.scale_uncertainty} if frame.scale_estimated else {})}
     return {"origin_lv95": list(frame.origin_lv95), "epsg": int(frame.epsg), "vertical_datum": frame.vertical_datum}
 
 

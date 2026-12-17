@@ -315,23 +315,22 @@ def ensure_clipped_classified_ply(project_dir: Path | str, config: dict | None =
     """Boundary-clipped copy ``products/classified/classified_clipped.ply`` for outdoor/drone projects.
 
     ``classified.ply`` (COLMAP ENU frame) is the raw pipeline output and is only read. The copy keeps all vertex
-    properties; the boundary (LV95, ``products/environment/boundary.geojson``) is applied through the project
-    georeference, so the ENU/LV95 rotation is honoured. Rebuilt when the source, the boundary or the georeference
+    properties; the boundary (``products/environment/boundary.geojson``) is applied through the project georeference
+    (LV95, the ENU/LV95 rotation is honoured) or, for unreferenced (LOCAL) projects, as the camera hull in cloud units. Rebuilt when the source, the boundary or the georeference
     changes. Returns ``None`` when no clipping applies (indoor, switch off, no boundary/georeference, errors).
     """
     import hashlib
 
-    from samcloud.drone import frames, perimeter
+    from samcloud.drone import perimeter
     from samcloud.engine.export_las import clip_ply
 
     project = Path(project_dir)
-    polygon = perimeter.clip_polygon_lv95(project, config)
     source = project / "products" / "classified" / "classified.ply"
-    if polygon is None or not source.is_file() or source.stat().st_size == 0:
+    boundary_file = project / perimeter.BOUNDARY_GEOJSON
+    if not boundary_file.is_file() or not source.is_file() or source.stat().st_size == 0:
         return None
     target = source.with_name(CLIPPED_PLY_NAME)
     sidecar = target.with_suffix(".json")
-    boundary_file = project / perimeter.BOUNDARY_GEOJSON
     georef_file = project / "products" / "georeference.json"
     signature = {
         "source_size": source.stat().st_size, "source_mtime_ns": source.stat().st_mtime_ns,
@@ -339,10 +338,12 @@ def ensure_clipped_classified_ply(project_dir: Path | str, config: dict | None =
         "georeference": hashlib.sha1(georef_file.read_bytes()).hexdigest() if georef_file.is_file() else None,
     }
     try:
+        keep = perimeter.cloud_clip_filter(project, config)  # LV95 boundary via the georeference, or the LOCAL camera hull
+        if keep is None:
+            return None
         if target.is_file() and sidecar.is_file() and json.loads(sidecar.read_text(encoding="utf-8")).get("signature") == signature:
             return target
-        georef = frames.project_georeference(project)
-        before, after = clip_ply(source, target, lambda xyz: perimeter.inside_mask_enu(xyz, georef, polygon))
+        before, after = clip_ply(source, target, keep)
     except Exception as error:  # the viewer then shows the unclipped cloud rather than failing
         logger.warning("could not clip %s to the processing boundary: %s", source, error)
         return None

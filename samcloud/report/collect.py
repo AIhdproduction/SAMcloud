@@ -539,8 +539,9 @@ def _densify(b: _Builder) -> Section:
             try:
                 from samcloud.report.config import load_protocol_config
 
-                result = metrics.dense_density(source, writer.is_metric(b.project_dir),
-                                               float(load_protocol_config()["density"]["cell_m"]))
+                result = writer.project_density(source, b.project_dir, float(load_protocol_config()["density"]["cell_m"]))
+                if result.get("scale_estimated"):
+                    b.warnings.append(f"density rests on an ESTIMATED scale (+-{float(result['scale_uncertainty'] or 0.15):.0%})")
                 area, reason, cloud = result["area_m2"], result["reason"], source.name
                 density = (points / area) if points and area else result["density_pts_m2"]
                 b.derived = True

@@ -37,6 +37,7 @@ from samcloud.drone.contracts import (
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.ortho.vector.trees import (
     TrunkSettings,
+    _kasa_fit,
     detect_crowns,
     fit_trunk_diameter,
 )
@@ -107,11 +108,17 @@ def _fill_chm(chm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return filled.astype(np.float32), mask
 
 
+# Multi-band trunk fit (``vegetation.trunk.multi_band``): the trunk (seen from below by a 360 camera) is fitted slice by slice
+_MULTI_BAND = {"enabled": True, "band_m": [0.3, 2.5], "slice_m": 0.3, "min_slice_points": 12, "min_slices": 3,
+               "max_spread": 0.25}
+
+
 def _trunk_config(cfg: dict) -> dict:
     """Trunk gates with the documented defaults (``vegetation.trunk.*``)."""
     base = {"max_rms_m": _TRUNK_FIT_MAX_RMS_M, "min_points": _MIN_TRUNK_POINTS, "min_diameter_m": 0.05,
             "max_diameter_m": 2.0, "band_m": list(_TRUNK_BAND_M), "search_radius_m": 1.0}
     base.update(cfg.get("trunk", {}) or {})
+    base["multi_band"] = {**_MULTI_BAND, **(base.get("multi_band") or {})}
     return base
 
 
@@ -142,6 +149,57 @@ def _trunk_diameter(
     if not float(tc["min_diameter_m"]) <= diameter <= float(tc["max_diameter_m"]):
         return None, rms
     return float(diameter), rms
+
+
+def trunk_diameter_bands(
+    trunk_xyz: np.ndarray, trunk_xy: tuple[float, float], base_z: float, trunk_cfg: dict | None = None,
+) -> tuple[float, float, dict] | None:
+    """Robust trunk diameter from circle fits on several height slices: ``(diameter, rms, info)`` or None.
+
+    Every ``slice_m`` slice of the band ``band_m`` above the terrain with at least ``min_slice_points`` points within
+    ``search_radius_m`` of the trunk gets its own RANSAC circle fit (``fit_trunk_diameter``: inlier share and angular
+    coverage gates).  The diameter is the median of the accepted slices; slices off the median by more than
+    ``max_spread`` are dropped and at least ``min_slices`` must remain, so one branch stub, a bench leaning on the
+    trunk or one noisy slice cannot decide.  ``rms`` is the pooled radial residual of the kept slices around their own
+    fitted circles; ``info`` has the slice count, the relative spread and the per-slice diameters."""
+    tc = _trunk_config({"trunk": trunk_cfg or {}})
+    mb = tc["multi_band"]
+    if not mb.get("enabled", True):
+        return None
+    pts = np.asarray(trunk_xyz, dtype=np.float64).reshape(-1, 3)
+    z = pts[:, 2] - float(base_z)
+    near = np.hypot(pts[:, 0] - trunk_xy[0], pts[:, 1] - trunk_xy[1]) <= float(tc["search_radius_m"])
+    lo, hi, step = float(mb["band_m"][0]), float(mb["band_m"][1]), float(mb["slice_m"])
+    need = int(mb["min_slice_points"])
+    settings = replace(TrunkSettings(), min_points=need, min_inliers=max(int(0.6 * need), 6),
+                       min_diameter_m=float(tc["min_diameter_m"]), max_diameter_m=float(tc["max_diameter_m"]),
+                       search_radius_m=float(tc["search_radius_m"]))
+    fits: list[tuple[float, float]] = []                  # (diameter, slice rms)
+    for z0 in np.arange(lo, hi - 1e-9, step):
+        sl = pts[near & (z >= z0) & (z < z0 + step)][:, :2]
+        if len(sl) < need:
+            continue
+        diameter = fit_trunk_diameter(sl, trunk_xy, settings)
+        circle = _kasa_fit(sl) if diameter is not None else None
+        if diameter is None or circle is None:
+            continue
+        resid = np.hypot(sl[:, 0] - circle[0], sl[:, 1] - circle[1]) - circle[2]
+        fits.append((float(diameter), float(np.sqrt(np.mean(resid ** 2)))))
+    if len(fits) < int(mb["min_slices"]):
+        return None
+    d = np.array([f[0] for f in fits])
+    median = float(np.median(d))
+    keep = np.abs(d - median) <= float(mb["max_spread"]) * median
+    if int(keep.sum()) < int(mb["min_slices"]):
+        return None
+    d_kept = d[keep]
+    diameter = float(np.median(d_kept))
+    if not float(tc["min_diameter_m"]) <= diameter <= float(tc["max_diameter_m"]):
+        return None
+    rms = float(np.sqrt(np.mean(np.array([f[1] for f, k in zip(fits, keep) if k]) ** 2)))
+    return diameter, rms, {"bands": int(keep.sum()), "bands_tried": len(fits),
+                           "spread": round(float((d_kept.max() - d_kept.min()) / diameter), 3),
+                           "band_diameters_m": [round(float(v), 3) for v in d_kept]}
 
 
 _ESTIMATE_BAND_M = (0.3, 2.5)
@@ -419,7 +477,14 @@ def detect_trees(
                 candidates = np.vstack([candidates, below[near]])
         trunk_d, rms = (None, None)
         if len(candidates) >= min_trunk:
-            trunk_d, rms = _trunk_diameter(candidates, trunk_xy, float(base), tc)
+            banded = trunk_diameter_bands(candidates, trunk_xy, float(base), tc)
+            if banded is not None and banded[0] < crown_d:        # several slices agree: more robust than the single band
+                trunk_d, rms = banded[0], banded[1]
+                notes["trunk_fit"] = "bands"
+                notes["trunk_bands"] = banded[2]["bands"]
+                notes["trunk_band_spread"] = banded[2]["spread"]
+            else:
+                trunk_d, rms = _trunk_diameter(candidates, trunk_xy, float(base), tc)
         estimate = None
         if trunk_d is None and len(candidates):
             estimate = trunk_diameter_estimate(candidates, trunk_xy, float(base), tc)
