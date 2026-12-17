@@ -1,11 +1,16 @@
 """R1 floor height veto: floor points that stand clearly above the local floor (or are vertical above the
-floor level) take the class of their non-floor neighbours, else their top2 class, else unknown."""
+floor level) take the class of their non-floor neighbours, else their top2 class, else unknown.
+
+Heights are measured from the point's own storey: the highest real floor level (main level plus
+:func:`secondary_floor_levels`, e.g. the next storey of a stairwell) at or below the point."""
 
 from __future__ import annotations
 
 import numpy as np
 
-from samcloud.engine.indoor_cleanup.common import Context, StepResult, ball_counts, first_argmax, lookup
+from samcloud.engine.indoor_cleanup.common import (
+    Context, StepResult, ball_counts, first_argmax, lookup, secondary_floor_levels,
+)
 
 
 def grouped_percentile(keys: np.ndarray, values: np.ndarray, q: float, min_count: int) -> tuple[np.ndarray, np.ndarray]:
@@ -23,21 +28,33 @@ def grouped_percentile(keys: np.ndarray, values: np.ndarray, q: float, min_count
     return unique, result
 
 
+def storey_floor(ctx: Context, p: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(index, z) of the storey floor level of every point: the highest real floor level (main + secondary) at most
+    ``floor_band_m`` above the point, else the lowest level. With one level this is the main floor everywhere."""
+    extra = secondary_floor_levels(ctx.levels, float(p["floor_secondary_min_share"]), float(p["level_band_m"]))
+    levels = np.sort(np.asarray([ctx.floor_z, *extra], dtype=np.float64))
+    index = np.searchsorted(levels, ctx.xyz[:, 2].astype(np.float64) + float(p["floor_band_m"]), side="right") - 1
+    index = np.clip(index, 0, len(levels) - 1)
+    return index, levels[index]
+
+
 def local_floor_height(ctx: Context, cls: np.ndarray, p: dict) -> np.ndarray:
-    """z above the local floor: ``percentile`` of floor points (within floor_band_m of the level) per cell_m cell;
-    cells with too few floor points use the fitted floor level."""
-    xyz, h = ctx.xyz, ctx.h
+    """z above the local floor: ``percentile`` of floor points (within floor_band_m of the point's storey level) per
+    cell_m cell and storey; cells with too few floor points use the fitted storey level."""
+    xyz = ctx.xyz
+    storey, base = storey_floor(ctx, p)
+    h = xyz[:, 2] - base
     floor = (cls == ctx.cid("floor")) & (np.abs(h) < float(p["floor_band_m"]))
     cell = float(p["cell_m"])
     key2 = np.floor(xyz[:, :2] / cell).astype(np.int64)
-    keys = (key2[:, 0] + 100000) * 200000 + (key2[:, 1] + 100000)
-    reference = np.full(ctx.N, ctx.floor_z)
+    keys = ((key2[:, 0] + 100000) * 200000 + (key2[:, 1] + 100000)) * 64 + storey
+    reference = base
     if floor.any():
         unique, level = grouped_percentile(keys[floor], xyz[floor, 2], float(p["percentile"]), int(p["min_floor_points"]))
         position = lookup(unique, keys)
         hit = position >= 0
         value = np.where(hit, level[np.maximum(position, 0)], np.nan)
-        reference = np.where(np.isfinite(value), value, ctx.floor_z)
+        reference = np.where(np.isfinite(value), value, base)
     return (xyz[:, 2] - reference).astype(np.float32)
 
 
@@ -46,12 +63,13 @@ def run_floor_veto(ctx: Context, p: dict) -> StepResult:
 
     xyz, cls = ctx.xyz, ctx.labels
     floor, unknown = ctx.cid("floor"), ctx.cid("unknown")
-    height = ctx.h if p["reference"] == "global" else local_floor_height(ctx, cls, p)
+    own = (ctx.xyz[:, 2] - storey_floor(ctx, p)[1]).astype(np.float32)  # height above the point's storey floor
+    height = own if p["reference"] == "global" else local_floor_height(ctx, cls, p)
     is_floor = cls == floor
     raised = height > float(p["raised_m"])
     if p["defer_to_levels"]:  # horizontal points inside the level band belong to the level step (L1), not to R1
-        raised &= ~((ctx.nz > float(p["level_normal_z"])) & (np.abs(ctx.h) <= float(p["level_band_m"])))
-    cand = is_floor & (raised | (ctx.vert & (ctx.h > float(p["vertical_height_m"]))))
+        raised &= ~((ctx.nz > float(p["level_normal_z"])) & (np.abs(own) <= float(p["level_band_m"])))
+    cand = is_floor & (raised | (ctx.vert & (own > float(p["vertical_height_m"]))))
     labels = cls.copy()
     stats = {"candidates": int(cand.sum()), "to_neighbour": 0, "to_top2": 0, "to_unknown": 0}
     if not cand.any():

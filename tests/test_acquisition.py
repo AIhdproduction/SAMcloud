@@ -74,7 +74,7 @@ def test_prepare_panorama_combines_photo_and_video_frame(tmp_path: Path, monkeyp
     video_path = tmp_path / "tour.mp4"
     video_path.write_bytes(b"placeholder")
 
-    def fake_extract(_: Path, output_directory: Path, __: float) -> list[Path]:
+    def fake_extract(_: Path, output_directory: Path, __: float, **_kwargs: object) -> list[Path]:
         output_directory.mkdir(parents=True, exist_ok=True)
         frame_path = output_directory / "frame_000000.jpg"
         _write_panorama(frame_path)

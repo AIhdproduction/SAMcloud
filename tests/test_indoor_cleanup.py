@@ -574,6 +574,32 @@ def test_second_real_floor_level_is_used_only_with_enough_support():
     assert _share(part, s, "platform_as_wall", labels, WALL) == 1.0
 
 
+def test_floor_veto_keeps_the_floor_of_the_next_storey():
+    """Stairwell: the next storey's floor (0.3 m slab above the ceiling, upper half of the cloud) is a real floor level;
+    R1 measured it from the ground floor and sent it to unknown, so the DXF found one storey only."""
+    s = Scene()
+    _room(s)
+    x, y = _grid(0, SIZE, 0, 3.0)
+    s.add("upper_floor", np.column_stack([x, y, np.full_like(x, HEIGHT + 0.3)]), FLOOR)
+    s.add("table_top", np.column_stack([x[:200] * 0.1 + 1.0, y[:200] * 0.1 + 1.0, np.full(200, HEIGHT + 1.05)]), FLOOR)
+    planes = {**PLANES, "floor": {"levels": [0.0, HEIGHT + 0.3], "level_points": {"0.000": 40000, "2.800": 20000}},
+              "ceiling": {"levels": [HEIGHT], "level_points": {"2.500": 40000}}}
+
+    def veto(levels_planes):
+        xyz, labels, iid, scores, part = s.arrays(0)
+        ctx = Context(xyz, labels, NAMES, scores=scores, instance_id=iid, instances=[], levels=levels_from_planes(levels_planes))
+        out, _, _ = run_chain(ctx, parse_cleanup(None), steps=["floor_veto"])
+        return part, out
+
+    part, labels = veto(planes)
+    assert _share(part, s, "upper_floor", labels, FLOOR) > 0.99
+    assert _share(part, s, "floor", labels, FLOOR) > 0.99
+    assert _share(part, s, "table_top", labels, FLOOR) == 0.0  # 1.05 m above the upper storey: still vetoed
+    weak = {**planes, "floor": {"levels": [0.0, HEIGHT + 0.3], "level_points": {"0.000": 40000, "2.800": 2000}}}
+    part, labels = veto(weak)  # without enough support the upper patch is no storey: old behaviour
+    assert _share(part, s, "upper_floor", labels, FLOOR) < 0.01
+
+
 # --------------------------------------------------------------------------- ceiling-attached installation (C4)
 
 

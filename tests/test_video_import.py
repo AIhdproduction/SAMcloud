@@ -109,6 +109,92 @@ def test_extract_sharpest_pick_takes_the_sharp_frame_of_every_window(tmp_path: P
     assert [frame.path.name for frame in frames] == [f"frame_{index:06d}.jpg" for index in range(3)]
 
 
+class _PanCapture:
+    """Fake 10 fps 2:1 panorama video: a random texture that pans ``speeds[i]`` px (of 512) at frame i, wrapping."""
+
+    def __init__(self, speeds: list[int]) -> None:
+        rng = np.random.default_rng(3)
+        texture = cv2.GaussianBlur(rng.integers(0, 256, (256, 512), dtype=np.uint8), (5, 5), 0)
+        self.texture = cv2.cvtColor(texture, cv2.COLOR_GRAY2BGR)
+        self.offsets = np.cumsum([0, *speeds])
+        self.index = 0
+
+    def isOpened(self) -> bool:
+        return True
+
+    def get(self, _: int) -> float:
+        return 10.0
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        if self.index >= len(self.offsets):
+            return False, None
+        frame = np.roll(self.texture, int(self.offsets[self.index]), axis=1)
+        self.index += 1
+        return True, frame
+
+    def release(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("speed, expected", [(0, [0, 10, 20, 30]), (1, [0, 10, 20, 30]), (-4, [0, 4, 8, 12]), (4, [0, 4, 8, 12]), (12, [0, 2, 4, 6])])
+def test_motion_pick_adds_frames_only_while_the_camera_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speed: int, expected: list[int],
+) -> None:
+    # 2 % of the width = 10.2 px at 512 px; candidates every interval / 4 (2 frames at 10 fps), motion summed over them
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture([speed] * 34))
+    frames = extract_frames([tmp_path / "pan.mp4"], tmp_path / "frames", 1.0, pick="motion")
+    assert [round(frame.time_seconds * 10) for frame in frames][:4] == expected
+    assert [frame.path.name for frame in frames][:2] == ["frame_000000.jpg", "frame_000001.jpg"]
+
+
+def test_motion_pick_caps_the_frame_count_and_keeps_extras_where_the_motion_is_fastest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speeds = [12] * 100 + [3] * 100  # 10 s fast (an extra frame every 2nd frame), then 10 s slow
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture(speeds))
+    calls: list[tuple[int, int]] = []
+    free = extract_frames([tmp_path / "pan.mp4"], tmp_path / "free", 1.0, pick="motion")
+    capped = extract_frames([tmp_path / "pan.mp4"], tmp_path / "capped", 1.0, pick="motion", max_frames=40,
+                            progress_callback=lambda done, total, _detail: calls.append((done, total)))
+    assert len(free) > 60
+    assert 21 <= len(capped) <= 40  # at least the 21 interval frames, never more than the cap
+    times = [round(frame.time_seconds * 10) for frame in capped]
+    assert sum(t < 100 for t in times) > sum(t > 100 for t in times) + 5  # the extras sit in the fast part
+    assert max(b - a for a, b in zip(times, times[1:])) <= 10  # never more than one interval without a frame
+    assert calls[-1] == (len(capped), len(capped)) and all(total == len(capped) for _, total in calls)  # progress ends at 100 %
+
+
+def test_capped_motion_selection_keeps_interval_frames_when_they_alone_exceed_the_cap() -> None:
+    from samcloud.acquisition.video import capped_motion_selection
+
+    steps = [(index, 0.05) for index in range(0, 101, 2)]  # fast motion over 100 frames, window 10, gap 2
+    assert len(capped_motion_selection([(10, 2, steps)], None)[0]) == 51
+    assert capped_motion_selection([(10, 2, steps)], 5)[0] == list(range(0, 101, 10))  # 11 interval frames > 5
+    both = capped_motion_selection([(10, 2, steps), (10, 2, steps)], 30)  # the cap counts over all videos
+    assert sum(len(kept) for kept in both) <= 30
+    assert all(max(b - a for a, b in zip(kept, kept[1:])) <= 10 for kept in both)
+
+
+def test_panorama_frame_cap_keeps_exhaustive_matching() -> None:
+    from samcloud.colmap.alignment import PANORAMA_EXHAUSTIVE_MAX_IMAGES, select_panorama_matching_strategy
+
+    cap = panorama.max_panorama_frames()
+    assert select_panorama_matching_strategy(cap * len(panorama.CUBEMAP_FACE_NAMES)) == "exhaustive"
+    assert (cap + 1) * len(panorama.CUBEMAP_FACE_NAMES) > PANORAMA_EXHAUSTIVE_MAX_IMAGES
+
+
+def test_motion_shift_measures_the_pan_and_needs_texture() -> None:
+    from samcloud.acquisition.video import motion_reference, motion_shift
+
+    capture = _PanCapture([-3, 9])
+    first, second, third = (capture.read()[1] for _ in range(3))
+    reference = motion_reference(first)
+    assert reference is not None
+    assert motion_shift(reference, second) == pytest.approx(3 / 512, abs=0.002)
+    assert motion_shift(reference, third) == pytest.approx(6 / 512, abs=0.002)
+    assert motion_reference(np.full((64, 128, 3), 90, np.uint8)) is None  # no texture: no motion evidence, interval only
+
+
 def test_extract_reports_progress_over_all_videos_and_survives_a_failing_callback(tmp_path: Path) -> None:
     first = write_video(tmp_path / "v1.mp4", 25)
     second = write_video(tmp_path / "v2.mp4", 25)

@@ -30,8 +30,16 @@ CUBEMAP_LAYOUT_VERSION = 2
 
 
 def expected_video_frame_count(video_path: Path, interval_seconds: float) -> int | None:
-    """Number of frames ``extract_video_frames`` will keep, or None when the video does not tell."""
+    """Frames at the fixed interval, or None when the video does not tell. A lower bound: ``extract_video_frames`` adds
+    frames while the camera moves fast, up to :func:`max_panorama_frames` (the exact count is known after its first pass)."""
     return expected_frame_count([Path(video_path)], interval_seconds)
+
+
+def max_panorama_frames() -> int:
+    """Panoramas whose cube faces still get exhaustive matching (no sequential matcher without loop closure)."""
+    from samcloud.colmap.alignment import PANORAMA_EXHAUSTIVE_MAX_IMAGES
+
+    return PANORAMA_EXHAUSTIVE_MAX_IMAGES // len(CUBEMAP_FACE_NAMES)
 
 
 @dataclass(frozen=True)
@@ -148,16 +156,19 @@ def _require_2to1(frame: np.ndarray) -> None:
 def extract_video_frames(
     video_path: Path, output_directory: Path, interval_seconds: float,
     progress_callback: ProgressCallback | None = None,
+    *,
+    max_frames: int | None = None,
 ) -> list[Path]:
-    """Extract the first equirectangular frame of each requested fixed time interval.
+    """Extract equirectangular frames: one per interval plus extra ones while the camera moves or turns fast
+    (``pick="motion"`` of :func:`extract_frames`; a fixed 1 s spacing left too little overlap on stairs), at most
+    ``max_frames`` (default :func:`max_panorama_frames`) unless the interval frames alone are more.
 
-    ``progress_callback(kept, expected, detail)`` reports every kept frame;
-    ``expected`` is 0 when the video does not report its frame count.
+    ``progress_callback(kept, expected, detail)`` reports every kept frame; ``expected`` is the selected count.
     """
     frames = extract_frames(
         [Path(video_path)], output_directory, interval_seconds,
-        pick="first", frame_check=_require_2to1, progress_callback=progress_callback,
-        label="360 degree video",
+        pick="motion", frame_check=_require_2to1, progress_callback=progress_callback,
+        label="360 degree video", max_frames=max_panorama_frames() if max_frames is None else max_frames,
     )
     return [frame.path for frame in frames]
 
@@ -253,6 +264,7 @@ def prepare_panorama_inputs(
     extracted_frames: list[Path] = []
     if panorama_video_path:
         video_folder = Path(panorama_video_path).is_dir()
+        video_cap = max(0, max_panorama_frames() - photo_count)  # photos and video frames share the matching budget
         video_progress: ProgressCallback | None = None
         if progress_callback is not None:
             def video_progress(kept: int, expected: int, detail: str) -> None:
@@ -263,17 +275,17 @@ def prepare_panorama_inputs(
             extracted_frames = [
                 frame.path for frame in extract_frames(
                     find_videos(panorama_video_path, PANORAMA_VIDEO_EXTENSIONS), frame_directory,
-                    frame_interval_seconds, pick="first", frame_check=_require_2to1,
-                    progress_callback=video_progress, label="360 degree video",
+                    frame_interval_seconds, pick="motion", frame_check=_require_2to1,
+                    progress_callback=video_progress, label="360 degree video", max_frames=video_cap,
                 )
             ]
         elif video_progress is None:
             extracted_frames = extract_video_frames(
-                Path(panorama_video_path), frame_directory, frame_interval_seconds
+                Path(panorama_video_path), frame_directory, frame_interval_seconds, max_frames=video_cap
             )
         else:
             extracted_frames = extract_video_frames(
-                Path(panorama_video_path), frame_directory, frame_interval_seconds, video_progress
+                Path(panorama_video_path), frame_directory, frame_interval_seconds, video_progress, max_frames=video_cap
             )
         image_paths.extend(extracted_frames)
         source_kind.update({path: "video_frame" for path in extracted_frames})

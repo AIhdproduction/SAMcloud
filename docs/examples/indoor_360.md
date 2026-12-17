@@ -48,7 +48,12 @@ faces and estimates about 98 GB during processing (at most 138 GB) and about
 check shows "Storage is tight" because the worst case needs more than is
 free there. The finished project takes 3.0 GB (storage line in section 8). The
 estimate was calibrated on an earlier recording, so other videos can deviate
-more.
+more. The count is a lower bound: besides one frame per interval, extraction
+keeps an extra frame whenever the view moved 2 % of the panorama width since the
+last kept frame (at most four per interval), so a fast walk or a stairwell gives
+more panoramas and better overlap. The extra frames stop at 333 panoramas
+(2,000 cube faces, the limit for matching every image pair); above that only the
+fastest stretches keep them.
 
 ## 2. Sparse cloud and camera alignment
 
