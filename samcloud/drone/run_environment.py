@@ -278,7 +278,7 @@ def _step_terrain(project, out, cfg, cache):
         terrain["dtm_clean"], terrain["bounds"], float(terrain["resolution"]), ps.xyz[ps.classes == c.GROUND],
         exclude=in_buildings | not_ground, config=cfg)
     if raised_mask.any():
-        terrain.update(dtm_clean=raised_dtm, dtm=raised_dtm.copy())
+        terrain.update(dtm_clean=raised_dtm, dtm=raised_dtm.copy(), raised_mask=raised_mask)
     clean_report["raised_ground"] = raised_report
     if ground is not None:
         if not_ground.any():  # green-roof / wall-foot / shrub points are not judged as ground
@@ -998,6 +998,7 @@ def build_scene_outputs(project, cfg, cache, *, edited_scene=None, frame=None):
     )
     cut = terrain_builder.wall_footprints(bld["elements"]) if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_buildings", True) else []
     terrain_elements, terrain_qa = terrain_builder.build_terrain_elements(tin, dtm=terrain_data["dtm"], validity=terrain_data["validity"], resolution=terrain_data["resolution"], config=cfg,
+                                                                          measured_ground=terrain_data.get("raised_mask"), bounds=terrain_data["bounds"],
                                                                           footprints=cut,  # The terrain ends at the walls
                                                                           site_walls=site["elements"] if (cfg.get("terrain", {}).get("ground_under_objects") or {}).get("cut_site_walls", True) else ())
     if tin is not None: veg.elements = vegetation.rebase_trees_on_tin(veg.elements, tin)  # trunk base flush with the final TIN

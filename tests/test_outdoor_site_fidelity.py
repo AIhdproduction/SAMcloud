@@ -242,3 +242,23 @@ def test_flat_strip_at_the_wall_foot_does_not_move_the_view_face():
     assert wall.thickness_source == "view_face" and LineString(wall.axis).length > 9.0
     ring = np.asarray(build_site_elements([wall], [])[0][0].params.footprint)
     assert ring[:, 1].min() > -0.05 and ring[:, 1].max() < 0.1   # on the measured face, not in the middle of the strip
+
+
+def test_thin_view_wall_across_a_measured_terrace_does_not_lower_it():
+    from samcloud.bim.core.model import SiteWallElement, SiteWallParams
+
+    terrace = _grid_tin(lambda xy: np.full(len(np.asarray(xy)), 1.0))      # dense, flat ground 1 m above the wall foot
+    ring = [(1.0, -1.0), (9.0, 0.9), (9.0, 0.95), (1.0, -0.95)]            # 5 cm view face running obliquely across it
+    wall = SiteWallElement(id="site-wall-3", tag="3", name="Mauer",
+                           params=SiteWallParams(axis=[(1.0, -0.975), (9.0, 0.925)], footprint=ring, thickness=0.05, base_z=0.0, top_z=3.0))
+    kwargs = dict(config={}, site_walls=[wall], dtm=np.ones((32, 40)), validity=np.ones((32, 40)), resolution=0.25)
+    # asymmetric mask (north-up: row = floor((ymax - y) / res), col = floor((x - xmin) / res)): only the quadrant x < 5, y > 0
+    mask = np.zeros((32, 40), bool)
+    mask[:16, :20] = True
+    (plain,), _ = build_terrain_elements(terrace, **kwargs)
+    (kept,), _ = build_terrain_elements(terrace, measured_ground=mask, bounds=(0.0, -4.0, 10.0, 4.0), **kwargs)
+    pv, kv = np.asarray(plain.params.vertices), np.asarray(kept.params.vertices)
+    inside = lambda v: (v[:, 0] < 5.0 - 1e-9) & (v[:, 1] > 1e-9)
+    assert pv[inside(pv), 2].min() < 0.5                                   # unprotected: settled down towards the wall foot
+    assert np.abs(kv[inside(kv), 2] - 1.0).max() <= 0.05 + 1e-9            # inside the mask: kept
+    assert kv[~inside(kv), 2].min() < 0.5                                  # outside the mask: still settled (a flipped / mirrored mask fails)

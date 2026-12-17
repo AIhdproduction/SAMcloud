@@ -324,6 +324,8 @@ _DEFAULT_CONFIG: dict = {
         "perimeter_buffer_m": 2.0,
     },
     "terrain": {
+        # site-wall keys only; every other key keeps DEFAULT_GROUND_UNDER (samcloud/terrain/footprints.py)
+        "ground_under_objects": {"cut_site_walls": True, "site_wall_band_m": 1.5},
         # Raised strips up the walls settled in the TIN before the walls take their bottoms (samcloud/outdoor_model/terrain.py)
         "wall_foot_settle": {
             "enabled": True,
@@ -542,6 +544,7 @@ _DEFAULT_CONFIG: dict = {
         "complexity_factor": 0.7,
         "max_seconds_per_building": 60,
         "roof": {
+            "max_planes": 40,
             "min_plane_area_m2": 4.0,
             "inlier_tolerance_m": 0.08,
             "min_roof_height_m": 1.5,
@@ -954,6 +957,8 @@ _DEFAULT_CONFIG: dict = {
             "bridge_occluded_m": 6.0,
             "bridge_min_cover": 0.5,
             "occluder_radius_m": 1.2,
+            "bridge_collinear_m": 10.0,
+            "obstacle_classes": [6, 72, 103, 104, 144, 145],
             "occluder_classes": [91, 151, 180, 3, 4, 5, 94],
             "passage_classes": [11, 71, 73, 82, 83],
             "passage_share": 0.5,
@@ -970,6 +975,18 @@ _DEFAULT_CONFIG: dict = {
             "min_thickness_m": 0.1,
             "top_variation_m": 0.10,
             "terrain_radius_m": 0.5,
+            "view_thickness_m": 0.05,
+            "crown_band_m": 0.10,
+            "crown_share": 0.2,
+            "face_min_share": 0.2,
+            "face_separation": 0.6,
+            "back_probe_m": [0.3, 0.6, 1.0],
+            "buried_slack_m": 0.15,
+            "min_classify_height_m": 0.3,
+            "foot_cell_m": 0.3,
+            "foot_rise_m": 0.5,
+            "foot_share": 0.25,
+            "ground_classes": [2, 3, 11, 71, 73, 83],
         },
     },
     # Road markings from the colour ortho besides the class-82 points (samcloud/environment/ortho_markings.py)
