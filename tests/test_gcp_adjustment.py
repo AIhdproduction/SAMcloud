@@ -631,3 +631,27 @@ def test_helmert_needs_three_agreeing_points() -> None:
     target = {"A": np.zeros(3), "B": np.array([10.0, 0, 0]), "C": np.array([0, 10.0, 0])}
     assert robust_helmert({"A": np.zeros(3), "B": np.array([10.0, 0, 0])}, target) is None
     assert robust_helmert({name: xyz + 100.0 for name, xyz in target.items()}, target)["inliers"] == ["A", "B", "C"]
+
+
+def test_helmert_start_needs_enough_non_collinear_inliers() -> None:
+    from samcloud.control_points.adjustment import helmert_start_usable
+
+    line = np.array([[0.0, 0.0], [40.0, 1.0], [80.0, -1.0], [120.0, 0.5]])
+    spread = np.array([[0.0, 0.0], [40.0, 30.0], [80.0, -10.0], [10.0, 50.0]])
+    four = {"inliers": ["A", "B", "C", "D"]}
+    assert helmert_start_usable(four, 4, spread)[0]
+    assert not helmert_start_usable(four, 4, line)[0]  # collinear: rotation about the line is free
+    assert not helmert_start_usable({"inliers": ["A", "B", "C"]}, 3, spread[:3])[0]  # three inliers only
+    assert not helmert_start_usable(four, 10, spread)[0]  # fewer than half of ten plausible checkpoints
+    assert not helmert_start_usable(None, 2, spread)[0]
+
+
+def test_v6_like_helmert_falls_back_to_the_height_start() -> None:
+    from samcloud.control_points.adjustment import helmert_start_usable
+
+    # Drone v6 (LV95 E/N): 3 of 6 plausible checkpoints were inliers, lying along one street.
+    inliers = np.array([[2685293.431, 1248546.656], [2685070.256, 1248531.648], [2685147.054, 1248546.284]])
+    usable, reason = helmert_start_usable({"inliers": ["PP01", "PP09", "PP12"]}, 6, inliers)
+    assert not usable and "needed" in reason
+    usable, reason = helmert_start_usable({"inliers": ["PP01", "PP09", "PP12", "X"]}, 4, np.vstack([inliers, [2685200.0, 1248540.0]]))
+    assert not usable and "collinear" in reason

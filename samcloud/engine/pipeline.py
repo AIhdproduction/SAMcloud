@@ -56,7 +56,7 @@ from samcloud.control_points.apriltags import (
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
 )
 from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, survey_datum_offset, triangulate_observations
-from samcloud.control_points.adjustment import apply_initial_transform, robust_helmert, build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
+from samcloud.control_points.adjustment import apply_initial_transform, helmert_start_usable, robust_helmert, build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
 from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
     georeference_is_control_point_based, load_georeference, save_georeference,
@@ -1696,6 +1696,12 @@ def _automatic_control_points(
             if point.get("status") == "ok" and point.get("model_xyz") is not None
         }
         helmert = robust_helmert(plausible, references, inlier_m=HELMERT_INLIER_M / scale)
+        inlier_enu = [model_to_enu @ references[name] for name in (helmert or {}).get("inliers", [])]
+        usable, reason = helmert_start_usable(helmert, len(plausible), np.asarray(inlier_enu).reshape(-1, 3)[:, :2])
+        if helmert is not None and not usable:
+            print(f"Helmert start not used ({reason}); keeping the height-only start.")
+            height_datum["helmert_rejected"] = {**{k: v for k, v in helmert.items() if k != "matrix"}, "reason": reason}
+            helmert = None
         if helmert is not None:
             initial_translation = helmert["matrix"]
             print(

@@ -154,6 +154,29 @@ def robust_helmert(
     }
 
 
+def helmert_start_usable(helmert: dict[str, Any] | None, plausible_count: int, horizontal_xy: np.ndarray) -> tuple[bool, str]:
+    """Accept a Helmert start only from enough, clearly non-collinear inliers.
+
+    ``horizontal_xy`` are the inliers' horizontal survey coordinates (E, N). The second-to-first singular value ratio
+    of their centred cloud is the across-to-along width of the layout; below 0.2 the rotation about the long axis
+    rests on a strip under a fifth of its length, so decimetre target errors already tilt the model by degrees.
+    """
+    if helmert is None:
+        return False, "fewer than three agreeing checkpoints"
+    needed = max(4, -(-plausible_count // 2))
+    if len(helmert["inliers"]) < needed:
+        return False, f"{len(helmert['inliers'])} inliers, at least {needed} needed"
+    xy = np.asarray(horizontal_xy, dtype=float)
+    singular = np.linalg.svd(xy - xy.mean(axis=0), compute_uv=False)
+    ratio = float(singular[1] / singular[0]) if singular[0] > 0 else 0.0
+    if ratio <= HELMERT_MIN_SPREAD_RATIO:
+        return False, f"checkpoints nearly collinear (width ratio {ratio:.2f} <= {HELMERT_MIN_SPREAD_RATIO})"
+    return True, f"{len(helmert['inliers'])} inliers, width ratio {ratio:.2f}"
+
+
+HELMERT_MIN_SPREAD_RATIO = 0.2
+
+
 def run_gcp_bundle_adjustment(
     model_dir: Path, output_dir: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
     *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, second_pass: bool = True,

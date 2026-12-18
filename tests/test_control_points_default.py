@@ -465,3 +465,35 @@ def test_standard_gps_starts_the_adjustment_from_a_checkpoint_helmert(tmp_path, 
     else:
         np.testing.assert_allclose(received["initial_translation"], np.column_stack((np.eye(3), -shift)), atol=1e-9)
         assert received["height_datum"]["helmert"]["inliers"] == list("ABCDE")
+
+
+def test_collinear_checkpoints_keep_the_height_only_start(tmp_path, monkeypatch):
+    from samcloud.drone import checkpoints
+
+    origin = np.array([6378137.0, 0.0, 0.0])
+    # ECEF Y is east and Z north here: all four targets on one east-west line.
+    survey = origin + np.array([[50, 0, 0], [51, 40, 1], [52, 80, -1], [50.5, 120, 0.5]])
+    points = pd.DataFrame(survey, columns=["x", "y", "z"]).assign(name=list("ABCD"), role="pass")
+    write_control_points(points, tmp_path / "control_points.csv")
+    gps_ref = tmp_path / "gps_ref.txt"
+    gps_ref.touch()
+    references = survey - origin
+    monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _: SimpleNamespace(points3D={})))
+    monkeypatch.setattr(pipeline, "ensure_text_model", lambda *_: None)
+    monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_: {
+        "scale": 1, "rotation": np.eye(3), "translation": origin, "residual_m": {"mean": 5.0},
+    })
+    monkeypatch.setattr(checkpoints, "evaluate_checkpoints_model", lambda *_a, **_k: {
+        "target_type": "cross", "convention": "", "totals": {"n_ok": 0, "n_points": 4},
+        "points": [{"name": name, "status": "ok", "dH": -2.0, "images_detected": 2, "images_predicted": 2, "reason": "",
+                    "model_xyz": (xyz + [3.0, 1.0, -2.0]).tolist()} for name, xyz in zip("ABCD", references, strict=True)]})
+    monkeypatch.setattr(pipeline, "automatic_detection", lambda *_a, **_k: ({}, {}))
+    received = {}
+    monkeypatch.setattr(pipeline, "_finish_control_point_adjustment", lambda *args, **kwargs: received.update(kwargs))
+
+    pipeline._automatic_control_points(
+        tmp_path, tmp_path, tmp_path, tmp_path, "EPSG:4978", gps_ref, {}, tmp_path / "report.json", rtk=False,
+    )
+
+    assert received["initial_translation"] is None or np.shape(received["initial_translation"]) == (3,)
+    assert "collinear" in received["height_datum"]["helmert_rejected"]["reason"]
