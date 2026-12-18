@@ -552,3 +552,46 @@ def test_local_bowtie_masks_match_full_window_masks(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(targets, "_MASK_PAD", 10 ** 6)  # box = whole window: the former full-size masks
     assert local and local == run()
     assert np.hypot(local[0][0] - cx - 0.5, local[0][1] - cy - 0.5) < 1.5 or centre[0] < 20
+
+
+@pytest.mark.parametrize("seeded", [True, False])
+def test_empty_wide_stage_uses_checkpoint_positions_for_the_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seeded: bool,
+) -> None:
+    from samcloud.control_points import auto_detect
+
+    scene = make_scene(tmp_path)
+    reconstruction = pycolmap.Reconstruction(scene.model_dir)
+    true_uv = {
+        name: {item["image"]: (item["u"], item["v"]) for item in entry["observations"]}
+        for name, entry in scene.detections.items()
+    }
+
+    def detect_stage(_paths, predictions, *, radius_override, target_type, settings, existing=None):
+        if radius_override is None:
+            return {name: [] for name in predictions}, {}  # wide windows find nothing
+        found = {}
+        for name, items in predictions.items():
+            found[name] = [
+                {"image": item.image, "u": true_uv[name][item.image][0], "v": true_uv[name][item.image][1],
+                 "score": 1.0, "source": "auto", "enabled": True}
+                for item in items if item.image in true_uv[name]
+                and np.hypot(item.u - true_uv[name][item.image][0], item.v - true_uv[name][item.image][1]) <= radius_override
+            ]
+        return found, {}
+
+    monkeypatch.setattr(auto_detect, "detect_stage", detect_stage)
+    shifted = {name: xyz + np.array([20.0, -15.0, 10.0]) for name, xyz in scene.references.items()}  # wrong GPS frame
+    seeds = {name: scene.references[name] for name in list(scene.references)[:4]} if seeded else None
+    roles = {name: entry["role"] for name, entry in scene.detections.items()}
+    results, statistics = auto_detect.automatic_detection(
+        reconstruction, shifted, roles, {}, {"stage2_radius_px": 25}, 3.0, 5.0, seed_triangulations=seeds,
+    )
+    found = [name for name, entry in results.items() if entry["triangulated_model_xyz"] is not None]
+    if seeded:
+        assert statistics["seeded_correction_points"] == 4
+        assert sorted(found) == sorted(scene.references)
+        for name in found:
+            assert np.linalg.norm(np.asarray(results[name]["triangulated_model_xyz"]) - scene.references[name]) < 0.05
+    else:
+        assert found == [] and "seeded_correction_points" not in statistics

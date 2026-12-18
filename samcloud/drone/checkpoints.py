@@ -109,6 +109,7 @@ def evaluate_checkpoints_model(
                     rms = float(np.sqrt(np.mean([e ** 2 for _, e in inliers])))
                     entry.update(
                         status="ok", reason="", measured=[float(v) for v in measured],
+                        model_xyz=[float(v) for v in xyz],
                         dE=float(delta[0]), dN=float(delta[1]), dH=float(delta[2]),
                         d2D=float(np.hypot(delta[0], delta[1])), d3D=float(np.linalg.norm(delta)),
                         reproj_rms_px=rms,

@@ -252,8 +252,13 @@ def automatic_detection(
     prior_std_z_m: float,
     *,
     existing: dict[str, dict[str, Any]] | None = None,
+    seed_triangulations: dict[str, np.ndarray] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
-    """Perform the two detection stages and retain all reviewable outcomes."""
+    """Perform the two detection stages and retain all reviewable outcomes.
+
+    ``seed_triangulations`` (model positions of targets found elsewhere, e.g. plausible pre-GCP checkpoints) feed
+    the prediction correction only when the wide first stage triangulates fewer than three targets.
+    """
     existing = existing or {}
     first_predictions = {name: _central_large_windows(reconstruction, predict_observations(reconstruction, xyz, prior_std_xy_m, prior_std_z_m, settings)) for name, xyz in references_model.items()}
     stage_one, statistics = detect_stage(image_paths, first_predictions, radius_override=None, target_type=str(settings.get("detection", {}).get("target_type", "cross")), settings=settings, existing=existing)
@@ -264,6 +269,12 @@ def automatic_detection(
         except ValueError:
             continue
         predicted.append(references_model[name]); triangulated.append(xyz)
+    seeds = {name: xyz for name, xyz in (seed_triangulations or {}).items() if name in references_model}
+    if len(predicted) < 3 and len(seeds) >= 3:
+        # Wide windows can miss every target (cluttered surroundings); the seeds then place the narrow second stage.
+        predicted = [references_model[name] for name in seeds]
+        triangulated = [np.asarray(xyz, dtype=float) for xyz in seeds.values()]
+        statistics["seeded_correction_points"] = len(seeds)
     correction = robust_prediction_correction(np.asarray(predicted), np.asarray(triangulated)) if predicted else (1.0, np.eye(3), np.zeros(3))
     scale, rotation, translation = correction
     corrected = {name: scale * rotation @ xyz + translation for name, xyz in references_model.items()}

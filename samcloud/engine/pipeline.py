@@ -1664,6 +1664,11 @@ def _automatic_control_points(
         reconstruction, prediction_references, roles, paths, settings,
         0.03 if rtk else 3.0, 0.05 if rtk else 5.0,
         existing=load_detections(control_points_dir / "detections.json"),
+        seed_triangulations={
+            point["name"]: np.asarray(point["model_xyz"], dtype=float)
+            for point in (checkpoint_result or {}).get("points", [])
+            if point.get("status") == "ok" and point.get("model_xyz") is not None
+        },
     )
     del reconstruction
     if gps_height_offset_m is not None:
