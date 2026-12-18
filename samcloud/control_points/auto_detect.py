@@ -278,6 +278,9 @@ def automatic_detection(
     correction = robust_prediction_correction(np.asarray(predicted), np.asarray(triangulated)) if predicted else (1.0, np.eye(3), np.zeros(3))
     scale, rotation, translation = correction
     corrected = {name: scale * rotation @ xyz + translation for name, xyz in references_model.items()}
+    if statistics.get("seeded_correction_points"):
+        # A seeded target's own position beats the shared similarity, which cannot follow a tilted GPS model.
+        corrected.update({name: np.asarray(xyz, dtype=float) for name, xyz in seeds.items()})
     second_predictions = {name: predict_observations(reconstruction, xyz, prior_std_xy_m, prior_std_z_m, settings) for name, xyz in corrected.items()}
     primary = str(settings.get("detection", {}).get("target_type", "cross"))
     stage_two, second_statistics = detect_stage(image_paths, second_predictions, radius_override=float(settings.get("stage2_radius_px", 25)), target_type=primary, settings=settings, existing=existing)
