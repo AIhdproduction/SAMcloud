@@ -595,3 +595,39 @@ def test_empty_wide_stage_uses_checkpoint_positions_for_the_correction(
             assert np.linalg.norm(np.asarray(results[name]["triangulated_model_xyz"]) - scene.references[name]) < 0.05
     else:
         assert found == [] and "seeded_correction_points" not in statistics
+
+
+def test_checkpoint_helmert_recovers_a_tilted_gps_model_and_the_adjustment_passes(tmp_path: Path) -> None:
+    from scipy.spatial.transform import Rotation
+
+    from samcloud.control_points.adjustment import robust_helmert
+
+    scene = make_scene(tmp_path)
+    # GPS-only model: survey frame scaled 1.2 %, tilted 1.5 deg, shifted 3/-2/-111 m.
+    scale, rotation = 1.012, Rotation.from_euler("xyz", [1.5, -0.8, 2.0], degrees=True).as_matrix()
+    translation = np.array([3.0, -2.0, -111.0])
+    gps_model = tmp_path / "gps_model"
+    gps_model.mkdir()
+    reconstruction = pycolmap.Reconstruction(scene.model_dir)
+    reconstruction.transform(pycolmap.Sim3d(np.column_stack((scale * rotation, translation))))
+    reconstruction.write(gps_model)
+    seeds = {name: scale * rotation @ xyz + translation for name, xyz in scene.references.items()}
+    seeds["P4"] = seeds["P4"] + [4.0, 0.0, 0.0]  # misdetected checkpoint
+
+    helmert = robust_helmert(seeds, scene.references)
+
+    assert helmert["outliers"] == ["P4"] and len(helmert["inliers"]) == 5 and helmert["rms_m"] < 1e-6
+    assert helmert["scale"] == pytest.approx(1 / scale)
+    np.testing.assert_allclose(helmert["matrix"][:, :3], (rotation / scale).T, atol=1e-9)
+    detections = clone_detections(scene.detections)
+    run_gcp_bundle_adjustment(gps_model, tmp_path / "adjusted", detections, scene.references, initial_translation=helmert["matrix"])
+    passed, reasons, _ = quality_gate(pycolmap.Reconstruction(tmp_path / "adjusted"), detections, scene.references, SETTINGS)
+    assert passed, reasons
+
+
+def test_helmert_needs_three_agreeing_points() -> None:
+    from samcloud.control_points.adjustment import robust_helmert
+
+    target = {"A": np.zeros(3), "B": np.array([10.0, 0, 0]), "C": np.array([0, 10.0, 0])}
+    assert robust_helmert({"A": np.zeros(3), "B": np.array([10.0, 0, 0])}, target) is None
+    assert robust_helmert({name: xyz + 100.0 for name, xyz in target.items()}, target)["inliers"] == ["A", "B", "C"]

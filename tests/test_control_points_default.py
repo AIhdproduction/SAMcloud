@@ -429,3 +429,39 @@ def test_unusable_camera_fit_ignores_requested_rtk(tmp_path, monkeypatch):
     )
     assert received["rtk"] is False and received["height_datum"]["rtk_ignored"] is True
     assert received["height_datum"]["camera_residual_m"] is None
+
+
+@pytest.mark.parametrize("rtk", [False, True])
+def test_standard_gps_starts_the_adjustment_from_a_checkpoint_helmert(tmp_path, monkeypatch, rtk):
+    from samcloud.drone import checkpoints
+
+    origin = np.array([6378137.0, 0.0, 0.0])
+    survey = origin + np.array([[50, 0, 0], [55, 10, 0], [60, 0, 10], [52, -8, 5], [58, 6, -7]])
+    points = pd.DataFrame(survey, columns=["x", "y", "z"]).assign(name=list("ABCDE"), role="pass")
+    write_control_points(points, tmp_path / "control_points.csv")
+    gps_ref = tmp_path / "gps_ref.txt"
+    gps_ref.touch()
+    references = survey - origin
+    monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _: SimpleNamespace(points3D={})))
+    monkeypatch.setattr(pipeline, "ensure_text_model", lambda *_: None)
+    monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_: {
+        "scale": 1, "rotation": np.eye(3), "translation": origin, "residual_m": {"mean": 0.01},
+    })
+    shift = np.array([3.0, 1.0, -2.0])  # model = survey + shift
+    monkeypatch.setattr(checkpoints, "evaluate_checkpoints_model", lambda *_a, **_k: {
+        "target_type": "cross", "convention": "", "totals": {"n_ok": 0, "n_points": 5},
+        "points": [{"name": name, "status": "ok", "dH": -2.0, "images_detected": 2, "images_predicted": 2, "reason": "", "model_xyz": (xyz + shift).tolist()}
+                   for name, xyz in zip("ABCDE", references, strict=True)]})
+    monkeypatch.setattr(pipeline, "automatic_detection", lambda *_a, **_k: ({}, {}))
+    received = {}
+    monkeypatch.setattr(pipeline, "_finish_control_point_adjustment", lambda *args, **kwargs: received.update(kwargs))
+
+    pipeline._automatic_control_points(
+        tmp_path, tmp_path, tmp_path, tmp_path, "EPSG:4978", gps_ref, {}, tmp_path / "report.json", rtk=rtk,
+    )
+
+    if rtk:
+        assert received["initial_translation"] is None and "helmert" not in received["height_datum"]
+    else:
+        np.testing.assert_allclose(received["initial_translation"], np.column_stack((np.eye(3), -shift)), atol=1e-9)
+        assert received["height_datum"]["helmert"]["inliers"] == list("ABCDE")

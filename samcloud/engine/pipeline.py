@@ -56,7 +56,7 @@ from samcloud.control_points.apriltags import (
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
 )
 from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, survey_datum_offset, triangulate_observations
-from samcloud.control_points.adjustment import build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
+from samcloud.control_points.adjustment import apply_initial_transform, robust_helmert, build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
 from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
     georeference_is_control_point_based, load_georeference, save_georeference,
@@ -1600,6 +1600,8 @@ def _apply_quick_height_correction(project_dir: Path, correction: dict | None) -
 RTK_MAX_CAMERA_RESIDUAL_M = 0.5
 # Pre-GCP checkpoint plausibility and common-offset agreement for standard GPS (same as its 5 m height prior).
 STANDARD_GPS_CHECKPOINT_TOLERANCE_M = 5.0
+# Inlier limit of the checkpoint Helmert start for standard GPS (residual deformation of a GPS-only model).
+HELMERT_INLIER_M = 1.0
 
 
 def _automatic_control_points(
@@ -1684,6 +1686,25 @@ def _automatic_control_points(
     # from checkpoints still take precedence in the shared adjustment).
     if start_enu is not None and np.linalg.norm(start_enu) > 0.05:
         initial_translation = -np.linalg.solve(model_to_enu, start_enu)
+    helmert = None
+    if not rtk:
+        # Standard GPS models are shifted, tilted and scaled against the survey; a height-only start leaves the
+        # adjustment metres off. A similarity from the plausible checkpoints replaces it (>= 3 points).
+        plausible = {
+            point["name"]: np.asarray(point["model_xyz"], dtype=float)
+            for point in (checkpoint_result or {}).get("points", [])
+            if point.get("status") == "ok" and point.get("model_xyz") is not None
+        }
+        helmert = robust_helmert(plausible, references, inlier_m=HELMERT_INLIER_M / scale)
+        if helmert is not None:
+            initial_translation = helmert["matrix"]
+            print(
+                f"Helmert start: {len(helmert['inliers'])} checkpoints, scale {helmert['scale']:.5f}, rotation "
+                f"{helmert['rotation_deg']:.3f} deg, residual RMS {helmert['rms_m'] * scale:.3f} m"
+                + (f", outliers {', '.join(helmert['outliers'])}" if helmert["outliers"] else "") + "."
+            )
+            height_datum["helmert"] = {key: value for key, value in helmert.items() if key != "matrix"}
+            height_datum["start_reason"] = "Helmert-Transformation (7 Parameter) aus den plausiblen Checkpoints als Startwert"
     if summary is not None:
         summary.settings["height_datum"] = height_datum
     return _finish_control_point_adjustment(
@@ -1785,16 +1806,30 @@ def _finish_control_point_adjustment(
         prior_report["prior_height_offset_m"] = offset_m
         if summary is not None:
             summary.settings.update(prior_report)
+    prior_stddev = 0.05 if rtk else 5.0
     if initial_translation is not None:
         # Start cameras, ties and GPS priors in the frame of the original survey constraints.
         frame_options["initial_translation"] = initial_translation
         if pose_priors:
-            prior_stddev = 0.05 if rtk else 5.0
             pose_priors = pose_priors_in_model_frame(
                 reconstruction, pose_priors, fallback_std_xy_m=prior_stddev, fallback_std_z_m=prior_stddev,
             )
+            if np.shape(initial_translation) == (3, 4) and not rtk:
+                # The GCPs drive a standard-GPS adjustment: camera priors only as tight as the GPS really is.
+                centres = {image_id: reconstruction.image(image_id).projection_center() for image_id in reconstruction.reg_image_ids()}
+                errors = np.asarray([
+                    np.linalg.norm(np.asarray(prior.position) - centres[int(prior.corr_data_id.id)]) for prior in pose_priors
+                ])
+                kept = errors[errors <= 3.0 * np.median(errors)] if len(errors) else errors
+                scale_factor = float(np.cbrt(np.linalg.det(np.asarray(initial_translation)[:, :3])))
+                camera_rms = float(np.sqrt(np.mean(kept ** 2))) * scale_factor if len(kept) else 0.0
+                prior_stddev = max(5.0, camera_rms)
+                prior_report["gps_prior_sigma_m"] = prior_stddev
+                print(f"GPS camera prior sigma for the GCP adjustment: {prior_stddev:.2f} m (camera residual RMS {camera_rms:.2f} m).")
+                for prior in pose_priors:
+                    prior.position_covariance = prior_stddev ** 2 * np.eye(3)
             for prior in pose_priors:
-                prior.position = prior.position + initial_translation
+                prior.position = apply_initial_transform(prior.position, initial_translation)
     del reconstruction
     raw_adjusted = model_path.parent / "gcp_adjusted_raw"
     adjustment: dict[str, object] = {}
@@ -1803,7 +1838,7 @@ def _finish_control_point_adjustment(
         iteration_model = raw_adjusted if iteration == 0 else model_path.parent / f"gcp_adjusted_raw_{iteration + 1}"
         adjustment = run_gcp_bundle_adjustment(
             model_path, iteration_model, detections, references, pose_priors=pose_priors,
-            prior_stddev=0.05 if rtk else 5.0, **frame_options,
+            prior_stddev=prior_stddev, **frame_options,
         )
         adjusted = pycolmap.Reconstruction(iteration_model)
         gate = quality_gate(adjusted, detections, references, settings)
@@ -1865,7 +1900,7 @@ def _finish_control_point_adjustment(
     populate_review_projections(local_recon, detections, local_references)
     leave_one_out = leave_one_out_errors(
         model_path, model_path.parent / "gcp_leave_one_out", detections, references,
-        pose_priors=pose_priors, prior_stddev=0.05 if rtk else 5.0, **frame_options,
+        pose_priors=pose_priors, prior_stddev=prior_stddev, **frame_options,
     )
     leave_one_out = {name: None if error is None else float(local_scale) * error for name, error in leave_one_out.items()}
     report = build_control_point_report(detections, final_gate, before, adjustment["intrinsics"], leave_one_out=leave_one_out)

@@ -89,6 +89,71 @@ def add_pass_points_to_reconstruction(reconstruction: Any, detections: dict[str,
     return point_ids
 
 
+def initial_sim3d(transform: np.ndarray) -> Any:
+    """pycolmap Sim3d from a translation (3,) or a similarity matrix [sR | t] (3, 4)."""
+    import pycolmap
+
+    transform = np.asarray(transform, dtype=float)
+    return pycolmap.Sim3d(transform) if transform.shape == (3, 4) else pycolmap.Sim3d(translation=transform)
+
+
+def apply_initial_transform(points: np.ndarray, transform: np.ndarray) -> np.ndarray:
+    """Apply a translation (3,) or similarity matrix (3, 4) to one point or (N, 3) points."""
+    transform = np.asarray(transform, dtype=float)
+    points = np.asarray(points, dtype=float)
+    if transform.shape == (3, 4):
+        return points @ transform[:, :3].T + transform[:, 3]
+    return points + transform
+
+
+def robust_helmert(
+    source: dict[str, np.ndarray], target: dict[str, np.ndarray], *, inlier_m: float = 1.0,
+) -> dict[str, Any] | None:
+    """7-parameter similarity source -> target over shared names: RANSAC over point triples, refit on inliers.
+
+    Returns None with fewer than three shared points or fewer than three inliers.
+    """
+    from itertools import combinations
+
+    from samcloud.control_points.auto_detect import _similarity
+
+    names = sorted(set(source) & set(target))
+    if len(names) < 3:
+        return None
+    src = np.asarray([source[name] for name in names], dtype=float)
+    dst = np.asarray([target[name] for name in names], dtype=float)
+
+    def residuals(fit: tuple[float, np.ndarray, np.ndarray]) -> np.ndarray:
+        scale, rotation, translation = fit
+        return np.linalg.norm(src @ (scale * rotation).T + translation - dst, axis=1)
+
+    best = np.zeros(len(names), dtype=bool)
+    for triple in combinations(range(len(names)), 3):
+        inliers = residuals(_similarity(src[list(triple)], dst[list(triple)])) <= inlier_m
+        if inliers.sum() > best.sum():
+            best = inliers
+    if best.sum() < 3:
+        return None
+    for _ in range(3):  # refit until the inlier set is stable
+        fit = _similarity(src[best], dst[best])
+        inliers = residuals(fit) <= inlier_m
+        if inliers.sum() < 3 or np.array_equal(inliers, best):
+            break
+        best = inliers
+    scale, rotation, translation = fit
+    error = residuals(fit)
+    angle = float(np.degrees(np.arccos(np.clip((np.trace(rotation) - 1.0) / 2.0, -1.0, 1.0))))
+    return {
+        "matrix": np.column_stack((scale * rotation, translation)),
+        "scale": float(scale), "rotation_deg": angle, "translation": [float(v) for v in translation],
+        "inlier_m": float(inlier_m),
+        "inliers": [name for name, keep in zip(names, best, strict=True) if keep],
+        "outliers": [name for name, keep in zip(names, best, strict=True) if not keep],
+        "residuals_m": {name: float(value) for name, value in zip(names, error, strict=True)},
+        "rms_m": float(np.sqrt(np.mean(error[best] ** 2))),
+    }
+
+
 def run_gcp_bundle_adjustment(
     model_dir: Path, output_dir: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
     *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, second_pass: bool = True,
@@ -99,8 +164,8 @@ def run_gcp_bundle_adjustment(
 
     reconstruction = pycolmap.Reconstruction(model_dir)
     if initial_translation is not None:
-        # Move cameras and ties together before introducing fixed survey points.
-        reconstruction.transform(pycolmap.Sim3d(translation=initial_translation))
+        # Move cameras and ties together before introducing fixed survey points; a 3x4 [sR | t] is a full similarity.
+        reconstruction.transform(initial_sim3d(initial_translation))
     before = camera_intrinsics(reconstruction)
     priors_in_model_frame = initial_translation is not None
     point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev, priors_in_model_frame)
