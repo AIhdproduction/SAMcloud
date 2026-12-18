@@ -576,7 +576,11 @@ GPS camera fit deviates more than 0.5 m on average, the control points use
 standard-GPS accuracy. Before the alignment, DJI images are checked for an RTK
 fix (`RtkFlag` 50): a RTK request for images without a fix (or with fewer than
 90 % fixed) runs with standard-GPS settings and says so in the run summary;
-images of other makers keep the requested mode.
+images of other makers keep the requested mode. The pre-GCP checkpoint table
+(`reports/checkpoints_pre_gcp.md`) does the same: when at least three points
+share a height offset larger than the plausibility limit (1 m with RTK, 5 m
+with standard GPS), that offset is reported, points are judged on their
+deviation from it, and the quick height correction uses it.
 
 ## LAS export and coordinate systems
 

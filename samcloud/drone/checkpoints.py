@@ -48,6 +48,7 @@ def evaluate_checkpoints_model(
     window_px: float = 150.0,
     refine_px: float = 25.0,
     max_plausible_m: float = 1.0,
+    bias_tolerance_m: float = 0.5,
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Core evaluation on a loaded reconstruction.
@@ -55,7 +56,9 @@ def evaluate_checkpoints_model(
     ``survey`` maps point name -> (E, N, H); ``to_model`` / ``from_model`` convert survey <-> model frame
     (both take and return (N, 3) arrays).  Nothing here modifies the reconstruction.  Points deviating more than
     ``max_plausible_m`` (3D) from the survey get status ``implausible`` (most likely a false detection) and are
-    excluded from the totals.
+    excluded from the totals.  A common vertical offset shared by at least three points (within
+    ``bias_tolerance_m`` of their median dH, e.g. another height system or a drone altitude without RTK) is
+    removed before that check, so only points deviating from the common offset are implausible.
     """
     settings = dict(settings or {})
     names = list(survey)
@@ -111,19 +114,59 @@ def evaluate_checkpoints_model(
                         reproj_rms_px=rms,
                     )
                     accepted_obs[name] = [dict(o, reprojection_px=e) for o, e in inliers]
-                    if entry["d3D"] > max_plausible_m:
-                        entry["status"] = "implausible"
-                        entry["reason"] = (f"3D-Abweichung {entry['d3D']:.2f} m > {max_plausible_m:g} m: "
-                                           "vermutlich Fehldetektion, nicht in Summen")
         points.append(entry)
+
+    bias = common_height_bias(points, max_plausible_m=max_plausible_m, tolerance_m=bias_tolerance_m)
+    for entry in points:
+        if entry["status"] != "ok":
+            continue
+        if bias is None:
+            if entry["d3D"] > max_plausible_m:
+                entry["status"] = "implausible"
+                entry["reason"] = (f"3D-Abweichung {entry['d3D']:.2f} m > {max_plausible_m:g} m: "
+                                   "vermutlich Fehldetektion, nicht in Summen")
+            continue
+        entry["dH_residual"] = entry["dH"] - bias["height_bias_m"]
+        entry["d3D_residual"] = float(np.hypot(entry["d2D"], entry["dH_residual"]))
+        if entry["d3D_residual"] > max_plausible_m:
+            entry["status"] = "implausible"
+            entry["reason"] = (f"3D-Abweichung nach Abzug des gemeinsamen Höhenversatzes {entry['d3D_residual']:.2f} m "
+                               f"> {max_plausible_m:g} m: vermutlich Fehldetektion, nicht in Summen")
 
     result = {
         "target_type": target_type, "convention": "d = gemessen - Soll (Vermessung)",
         "points": points, "totals": _totals(points),
     }
+    if bias is not None:
+        result["height_bias"] = bias
     if out_dir is not None:
         _write_crops(Path(out_dir) / "checkpoint_crops", points, accepted_obs, stage1_pred, image_paths)
     return result
+
+
+def common_height_bias(
+    points: list[dict[str, Any]], *, max_plausible_m: float, tolerance_m: float, min_points: int = 3,
+) -> dict[str, Any] | None:
+    """Robust common dH of triangulated points, or None when it is small or not shared by a majority.
+
+    Offsets within ``max_plausible_m`` are left alone, so projects without a datum offset keep their plain 3D check.
+    """
+    measured = [p for p in points if p["status"] == "ok"]
+    if len(measured) < min_points:
+        return None
+    values = np.asarray([p["dH"] for p in measured], dtype=float)
+    agree = np.abs(values - np.median(values)) <= tolerance_m
+    if np.count_nonzero(agree) < max(min_points, len(values) / 2):
+        return None
+    bias = float(np.median(values[agree]))
+    if abs(bias) <= max_plausible_m:
+        return None
+    return {
+        "height_bias_m": bias,
+        "mad_m": float(1.4826 * np.median(np.abs(values[agree] - bias))),
+        "tolerance_m": float(tolerance_m),
+        "points_used": [p["name"] for p, used in zip(measured, agree, strict=True) if used],
+    }
 
 
 def _detect_stage(
@@ -220,6 +263,11 @@ def render_markdown(result: dict[str, Any], title: str) -> str:
         else:
             lines.append(f"| {p['name']} | {p['status']} ({p['reason']}) | - | - | - | - | - | {views} | - |")
     t = result["totals"]
+    if "height_bias" in result:
+        bias = result["height_bias"]
+        lines += ["", (f"Gemeinsamer Höhenversatz (Median dH aus {len(bias['points_used'])} Punkten: "
+                       f"{', '.join(bias['points_used'])}): {bias['height_bias_m']:+.3f} m, MAD {bias['mad_m']:.3f} m. "
+                       "Plausibilität auf die Restabweichung nach Abzug geprüft; dH/d3D in der Tabelle ohne Abzug.")]
     if "gps_height_offset_m" in result:
         lines += ["", f"GPS height offset for prediction (model ground minus survey): {result['gps_height_offset_m']:+.3f} m."]
     lines += ["", f"Auswertbare Punkte: {t['n_ok']} von {t['n_points']}."]

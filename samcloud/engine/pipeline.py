@@ -1487,8 +1487,13 @@ def _resolve_control_points_mode(mode: str, control_points_dir: Path) -> str:
 def _evaluate_pre_gcp_checkpoints(
     reconstruction, images_dir: Path, points, control_points_crs: str, georef: dict,
     settings: dict, report_dir: Path, *, prediction_shift: np.ndarray | None = None, gps_height_offset_m: float | None = None,
+    rtk: bool = True,
 ) -> dict | None:
-    """Write the unadjusted checkpoint baseline; evaluation errors never stop processing."""
+    """Write the unadjusted checkpoint baseline; evaluation errors never stop processing.
+
+    Standard GPS models are metres off before the adjustment, so plausibility and the common-offset agreement use
+    the standard-GPS height accuracy instead of the RTK limits.
+    """
     try:
         from pyproj import Transformer
 
@@ -1516,7 +1521,15 @@ def _evaluate_pre_gcp_checkpoints(
         result = evaluate_checkpoints_model(
             reconstruction, survey, _image_path_map(images_dir),
             to_model=to_model, from_model=from_model, settings=settings, out_dir=report_dir,
+            max_plausible_m=1.0 if rtk else STANDARD_GPS_CHECKPOINT_TOLERANCE_M,
+            bias_tolerance_m=0.5 if rtk else STANDARD_GPS_CHECKPOINT_TOLERANCE_M,
         )
+        if "height_bias" in result:
+            bias = result["height_bias"]
+            print(
+                f"Checkpoints: common height offset {bias['height_bias_m']:+.3f} m (measured minus survey, median of "
+                f"{len(bias['points_used'])} points, MAD {bias['mad_m']:.3f} m); plausibility judged after removing it."
+            )
         if gps_height_offset_m is not None:
             result["gps_height_offset_m"] = gps_height_offset_m
         report_dir.mkdir(parents=True, exist_ok=True)
@@ -1533,13 +1546,18 @@ def _evaluate_pre_gcp_checkpoints(
 
 
 def _quick_height_correction(checkpoint_report: Path) -> dict | None:
-    """Estimate a safe vertical correction from the pre-GCP checkpoint report."""
+    """Estimate a safe vertical correction from the pre-GCP checkpoint report.
+
+    Without a detected common height offset the spread limit stays 5 cm (RTK accuracy); with one, the points only
+    have to agree within the tolerance that confirmed the offset (residual tilt of a standard-GPS model).
+    """
     try:
         from samcloud.drone.height_correction import estimate_height_shift
 
+        bias = json.loads(checkpoint_report.read_text(encoding="utf-8")).get("height_bias")
         estimate = estimate_height_shift(
             checkpoint_report, exclude=("not_found", "implausible", "few_views"),
-            min_points=3, max_spread_m=0.05,
+            min_points=3, max_spread_m=max(0.05, 2.0 * float(bias["tolerance_m"])) if bias else 0.05,
         )
     except Exception as error:  # the optional correction must never stop the pipeline
         print(f"WARNING: Quick height correction was skipped: {error}")
@@ -1580,6 +1598,8 @@ def _apply_quick_height_correction(project_dir: Path, correction: dict | None) -
 
 # Mean GPS camera residual above which an RTK request is treated as standard GPS (RTK fits stay in centimetres).
 RTK_MAX_CAMERA_RESIDUAL_M = 0.5
+# Pre-GCP checkpoint plausibility and common-offset agreement for standard GPS (same as its 5 m height prior).
+STANDARD_GPS_CHECKPOINT_TOLERANCE_M = 5.0
 
 
 def _automatic_control_points(
@@ -1634,7 +1654,7 @@ def _automatic_control_points(
         prediction_references = {name: xyz + prediction_shift for name, xyz in references.items()}
     checkpoint_result = _evaluate_pre_gcp_checkpoints(
         reconstruction, images_dir, points, control_points_crs, georef, settings, report_path.parent,
-        prediction_shift=prediction_shift, gps_height_offset_m=gps_height_offset_m,
+        prediction_shift=prediction_shift, gps_height_offset_m=gps_height_offset_m, rtk=rtk,
     )
     quick_correction = _quick_height_correction(report_path.parent / "checkpoints_pre_gcp.json") if checkpoint_result else None
     if summary is not None and quick_correction is not None:
