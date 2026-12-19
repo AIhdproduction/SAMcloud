@@ -369,6 +369,14 @@ def _write_prompt_file(text: str) -> str:
     return path
 
 
+def _unlink_quietly(path: str | None) -> None:
+    if path:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:  # a left-over temp file is harmless
+            pass
+
+
 def _image_mime(data: bytes) -> str:
     return "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
 
@@ -779,16 +787,20 @@ class ClaudeCodeProvider(BaseProvider):
             )
             allowed = [f"mcp__{MCP_SERVER}__{spec.name}" for spec in tools]
         prompt_file = _write_prompt_file(system) if len(system) > SYSTEM_PROMPT_FILE_CHARS else None
-        options = self._options(
-            sdk,
-            system={"type": "file", "path": prompt_file} if prompt_file else system,
-            model=model,
-            max_turns=max_turns,
-            servers=servers,
-            allowed=allowed,
-            effort=effort,
-            resume=resume,
-        )
+        try:
+            options = self._options(
+                sdk,
+                system={"type": "file", "path": prompt_file} if prompt_file else system,
+                model=model,
+                max_turns=max_turns,
+                servers=servers,
+                allowed=allowed,
+                effort=effort,
+                resume=resume,
+            )
+        except BaseException:  # the session never starts: the prompt file would stay behind
+            _unlink_quietly(prompt_file)
+            raise
         run = AgentRun()
         run.resumed = bool(resume) and sdk_supports_resume(sdk)
         secrets = self._secrets()
@@ -853,11 +865,7 @@ class ClaudeCodeProvider(BaseProvider):
         try:
             await _wait_excluding_pauses(converse(), max(1.0, float(timeout)), clock)
         finally:
-            if prompt_file:
-                try:
-                    Path(prompt_file).unlink(missing_ok=True)
-                except OSError:  # a left-over temp file is harmless
-                    pass
+            _unlink_quietly(prompt_file)
         run.tool_calls = counter["calls"]
         return run
 

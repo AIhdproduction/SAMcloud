@@ -14,7 +14,7 @@ import pytest
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant import settings as ai_settings
 from samcloud.assistant.providers import claude_code
-from samcloud.assistant.providers.base import AuthError, ProviderTimeout, ToolCall, ToolSpec, Usage, get_provider
+from samcloud.assistant.providers.base import AuthError, ProviderError, ProviderTimeout, ToolCall, ToolSpec, Usage, get_provider
 
 TOKEN = "sk-ant-oat01-FAKE-TOKEN-0123456789"
 
@@ -329,3 +329,26 @@ def test_cli_start_failure_with_an_existing_cli_is_not_reported_as_missing(tmp_p
     missing = claude_code._map_exception(CLINotFoundError("x"), 30.0, (), str(tmp_path / "gone.exe"))
     assert any(text in str(started) for text in claude_code._TEXTS["start_failed"].values())
     assert any(text in str(missing) for text in claude_code._TEXTS["no_cli"].values())
+
+
+def test_prompt_file_is_removed_when_the_session_or_the_options_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_prompt = "x" * (claude_code.SYSTEM_PROMPT_FILE_CHARS + 1)
+    paths: list[str] = []
+    original = claude_code._write_prompt_file
+
+    def spy(text: str) -> str:
+        paths.append(original(text))
+        return paths[-1]
+
+    monkeypatch.setattr(claude_code, "_write_prompt_file", spy)
+    # the session raises while it runs
+    provider, _record = _provider(monkeypatch, [{"raise": RuntimeError("transport down")}])
+    with pytest.raises(ProviderError):
+        provider.run_agent(long_prompt, "q", [], None, model="claude-opus-5-5", timeout=30)
+    # the options cannot be built
+    provider, _record = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code.ClaudeCodeProvider, "_options",
+                        lambda self, sdk, **kwargs: (_ for _ in ()).throw(ValueError("bad options")))
+    with pytest.raises(ProviderError):
+        provider.run_agent(long_prompt, "q", [], None, model="claude-opus-5-5", timeout=30)
+    assert len(paths) == 2 and not any(Path(path).exists() for path in paths)
