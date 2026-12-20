@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Straight roof steps, ridges and outlines instead of the DSM raster staircase (samcloud/buildings/straighten.py)."""
 
 from __future__ import annotations

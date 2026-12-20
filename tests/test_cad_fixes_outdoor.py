@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CAD fixes of the outdoor round 3: partition island merge, QA rule 9 tolerance, site-wall skip of rules 18/19,
 GEOS guard of the image edge refinement."""
 

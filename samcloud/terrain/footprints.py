@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Terrain at buildings and under shrubs.
 
 * :func:`ground_under_objects` (terrain step): DTM cells inside building footprints (plus a band around the walls)

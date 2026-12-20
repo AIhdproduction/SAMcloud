@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """samcloud.cad_snap.indoor on a synthetic room: double walls with a window, snapped to noisy synthetic 3D lines."""
 
 from __future__ import annotations

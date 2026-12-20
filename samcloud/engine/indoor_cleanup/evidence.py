@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-point SAM view evidence for the indoor cleanup steps (read from the score arrays of the context).
 
 Step 6 (``samcloud/engine/classify.py``, ``save_score_summary``) writes, next to ``top1/top2``, one value per point:

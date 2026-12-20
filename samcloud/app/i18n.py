@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Central UI translations (German default, English) for the SAMcloud web interface.
 
 Only text shown in the browser is translated. Internal values (IDs, status codes,

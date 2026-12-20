@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Small helpers that build IFC profiles, extrusions, representations and placements.
 
 All lengths are SI metres (the file declares metre units). Profiles are 2D in the local XY plane

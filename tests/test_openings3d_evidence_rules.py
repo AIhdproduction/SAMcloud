@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opening rules of the 3D refinement that the synthetic bench exposed (2026-11-21).
 
 1. a lintel is recognised from the head's share of the storey height too (scale-independent), with 15 cm of headroom

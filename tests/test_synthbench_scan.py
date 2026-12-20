@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic bench: scan simulation and project writer produce a project in the real input format (no pipeline run)."""
 
 from __future__ import annotations

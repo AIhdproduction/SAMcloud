@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Straight roof and outline edges for raster-derived LoD2 partitions.
 
 The 2.5D roof partition comes from DSM label regions, so the boundaries between two roof

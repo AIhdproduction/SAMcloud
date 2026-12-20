@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic tests of the P1c realism measurement (samcloud.assistant.visual.realism) and the realism / hygiene split.
 
 The "photos" are rendered from a TRUE scene with the module's own rasteriser: measured depth = true z-buffer, the SAM

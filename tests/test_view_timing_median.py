@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """row_nanmedian equals np.nanmedian exactly; the view timing log only prints and never changes results."""
 
 import warnings

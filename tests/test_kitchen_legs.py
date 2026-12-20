@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A kitchen leg the label raster lost, established from its scanned front; what is no leg stays none.
 
 Synthetic scan points only (seeded noise, samples off the cell borders); every case runs at three scales / axes.

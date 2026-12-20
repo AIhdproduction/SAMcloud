@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Survey-derived site walls and fences.
 
 * Fences are traced as polylines (longest path + branches per XY cluster, so neighbouring fences stay

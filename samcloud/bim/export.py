@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC4 export of one level: plan_model.json -> Scene -> IFC -> validation -> qa.json / qa.html.
 
 Output folder: ``<project>/products/bim/<level_key>/``

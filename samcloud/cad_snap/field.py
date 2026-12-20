@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Displacement field: moves every vertex lying on a snapped element, keeping shared vertices shared.
 
 Each element becomes a band (its faces plus a margin, over its length plus a margin).  A vertex inside a moved band

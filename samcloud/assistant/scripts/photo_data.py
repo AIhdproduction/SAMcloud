@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read-only photo / plan / cloud data for the agent scripts (the sandbox snapshot, ``data`` of ``run(data, params)``).
 
 A script runs in a separate process (:mod:`samcloud.assistant.scripts.sandbox`) on a JSON copy of this data: it can read

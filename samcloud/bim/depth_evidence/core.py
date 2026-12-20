@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Build and query the compact depth-evidence product.
 
 COLMAP geometric depths are preferred.  Locally aligned Depth-Anything priors

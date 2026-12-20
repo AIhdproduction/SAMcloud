@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Line tracks: join track candidates, refine each 3D line on all its 2D observations (poses fixed), verify.
 
 * Candidates (one per winning 2D segment, see ``triangulate.agree_hypotheses``) that share a 2D observation and

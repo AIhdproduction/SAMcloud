@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Unit tests of the quality-score core: data model, check runner, goal text (Definition of Done) and score history."""
 
 from __future__ import annotations

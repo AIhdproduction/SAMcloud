@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant edit engine: every op changes the plan correctly and its dependencies follow (synthetic plan)."""
 
 from __future__ import annotations

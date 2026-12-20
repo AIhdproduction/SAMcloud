@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Building geometry: hedge bodies, windows off building corners, hole windows, chimneys (IfcChimney + DXF)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Model lists of the settings card (best first, recommended marked) and the new defaults / back-compat of the settings."""
 
 from __future__ import annotations

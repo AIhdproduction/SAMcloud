@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Spaces, scene-level geometry, determinism and large-coordinate precision."""
 
 from __future__ import annotations

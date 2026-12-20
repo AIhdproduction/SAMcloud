@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read-only views of the knowledge for the UI: lesson counts, script counts, the score trend of the last reviews and
 the list "what you wanted improved".  Everything here tolerates missing files and never raises."""
 

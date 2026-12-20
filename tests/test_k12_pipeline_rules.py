@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pipeline rules not covered elsewhere -- photo vote cache independent of the facade bottom, green-roof fills (roof
 outline grows, facades stay), building parts open underneath (walkway roof), shrub bodies on walls / planters."""
 

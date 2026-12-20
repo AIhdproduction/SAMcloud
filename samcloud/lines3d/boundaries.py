@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class-aware boundary classification of 2D segments (WP2, behind ``boundaries.enabled``, default off).
 
 The per-view SAM label raster (``dense/sam_labels/<view.name>.png``) stores the SAMcloud scalar class id in each

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Raster preview of a published outdoor DXF for the DXF/IFC page.
 
 ``render_dxf_preview`` draws the DXF with ezdxf's drawing add-on (matplotlib Agg backend) once per visible layer

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Straight facades and sharp corners for building outlines (``buildings.outline_clean``).
 
 A drone outline (DSM raster, facade traces, facade inset) often ends up with

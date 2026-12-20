@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 from pathlib import Path
 
 from samcloud.engine.pipeline import _promote_largest_sparse_model

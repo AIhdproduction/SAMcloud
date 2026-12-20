@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Candidate store of agent scripts, the auto-adoption rule, the shipped library and the export to the repository.
 
 Layout (local, per installation; ``knowledge_dir()`` = ``%APPDATA%/SAMcloud/ai_knowledge``, env override

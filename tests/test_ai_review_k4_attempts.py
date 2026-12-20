@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Attempts per target (the model tries variants, SAMcloud measures, the best one is applied) and the DXF = IFC =
 plan consistency of the export (a hard check of the score guard).
 

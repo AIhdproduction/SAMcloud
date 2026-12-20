@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC building walls: one IfcWall per building, exactly the LoD2 wall faces, no duplicate wall mesh."""
 import numpy as np
 import ifcopenshell

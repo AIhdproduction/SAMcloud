@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings of the furniture reconstruction (``config/furniture_recon.yaml``, metric, never project specific)."""
 
 from __future__ import annotations

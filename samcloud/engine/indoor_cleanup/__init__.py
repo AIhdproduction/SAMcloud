@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor classification cleanup chain (stage ``after_instances`` at the end of workflow step 6).
 
 One module per step (``instance_sanity``: I1 + SRV-C, ``profile_gates``: STR-A + SRV-A via the class-profile

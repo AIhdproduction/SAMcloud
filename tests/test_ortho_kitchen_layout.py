@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CAD kitchen layout on the wall-fitted run: leg extension, raised bar, appliances on the counter, tall units,
 upper-cabinet crosses and front/end counter lines (synthetic geometry and heights)."""
 

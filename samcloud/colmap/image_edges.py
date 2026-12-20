@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Image edges, sparse COLMAP anchors and local, edge-aware alignment of the Depth-Anything prior.
 
 Used by ``depth_fill`` (indoor step 6). Everything here works on a small

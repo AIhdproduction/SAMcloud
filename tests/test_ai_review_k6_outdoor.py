@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor fixes from the drone live run: custom elements in the DXF, the outdoor DXF = IFC check, the op parameters
 evidence / reason, custom elements on roofs, the outdoor photo phase / depth check of claimed photo edits and the
 learned-tools library for scripts.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Kitchen run: a clean A-EINB countertop polygon along the walls, with appliance inserts.
 
 Kitchen fine-label evidence (kitchen counter / cabinet, stove, cooktop, oven,

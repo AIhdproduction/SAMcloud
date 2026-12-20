@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Orchestration of the 3D opening refinement for one level, with freshness and safe fallbacks.
 
 ``refine_level_openings`` loads the level's ``plan_model.json`` (first plan pass), measures every window and

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Static check of an agent script (AST whitelist) before it is stored or run.
 
 The check is the first of three layers (static check, restricted builtins + audit hook in the child process, separate

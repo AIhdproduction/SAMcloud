@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """3D line mapping core on a synthetic room: triangulation accuracy, the 3-view rule, refinement and merging."""
 
 from __future__ import annotations

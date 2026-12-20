@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Geoid-aware inverse georeference (class audit) and depth-map lookup regression tests.
 
 The class audit's ``frame_transform`` must invert the export's forward path

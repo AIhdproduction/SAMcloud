@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The knowledge of the self-improving AI review (samcloud.assistant.knowledge): the lesson store, dedupe by similarity,
 relevance, counters, statuses (disable / delete keep the record), scrubbing, the export into the repository baseline, the
 shipped seed lessons and the chat-wish capture.  Temp folders only, no network."""

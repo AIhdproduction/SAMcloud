@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor quality checks on one storey's ``BuildingPlan`` (plan_model.json), its IFC scene and its exports.
 
 Everything is read-only.  Geometry is in local plan units (``units_per_metre`` per metre); every threshold is given in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chat apply mode "Auto", the "better / not better" feedback and the persistent review session the chat continues.
 
 Fake providers and a fake claude-agent-sdk only (no network, no CLI); the Auto measurements are replaced by fixed

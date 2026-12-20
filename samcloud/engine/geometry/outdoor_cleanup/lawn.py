@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Step 1: lawn decision per terrain-level green segment (replaces the cell surface rule while the chain is on).
 
 The repo surface rule decides per 0.5 m cell and leaves salt-and-pepper on mowed lawns. Here terrain-level green

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Good / bad tests of the quality checks v2 (samcloud.assistant.quality.indoor_fit / indoor_layout / outdoor_fit).
 
 Synthetic plans, clouds and scenes only: points carry a few millimetres of noise and no coordinate lies on a grid line,

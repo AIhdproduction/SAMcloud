@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic point clouds for the structure analysis: room floor / ceiling, wall heights, columns, beams, stairs.
 
 Every scene is rotated off the axes, carries measurement noise and partial occlusion.  Positive cases measure the detected

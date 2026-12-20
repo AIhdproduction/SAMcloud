@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The repository part of the learned-tools library: proven entries in ``samcloud/learned/``.
 
 Layout (clear split by scope and category)::

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sub-pixel detection of non-coded ground-control targets.
 
 All public coordinates use COLMAP's image convention: the centre of the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sanitary blocks (WC, washbasin) have their back on the nearest final wall face and face the room."""
 
 from __future__ import annotations

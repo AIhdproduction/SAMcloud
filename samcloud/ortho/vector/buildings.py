@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof ridge / eave heights of regularised building footprints from the DSM."""
 
 from __future__ import annotations

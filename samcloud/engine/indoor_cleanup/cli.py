@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Command line: run the indoor cleanup chain on finished products (hold-outs, new projects).
 
     python -m samcloud.engine.indoor_cleanup --cloud <project>/products/classified/classified.ply \

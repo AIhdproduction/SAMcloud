@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Which reconstruction model a plan furniture item gets (by catalogue kind, semantic label, label)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operations of the indoor AI review for rooms, floors / ceilings and furniture heights.
 
 Every room of the plan gets a floor slab and a ceiling in the IFC / 3D DXF (built per room from its outline and its

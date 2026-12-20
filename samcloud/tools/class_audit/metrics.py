@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-class cloud metrics (counts, components, entropy, salt-and-pepper, SAM evidence) and A/B comparison."""
 
 from __future__ import annotations

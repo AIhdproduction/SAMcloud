@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Short display labels of the outdoor elements ("B9", "S3", "Z12"): one letter code per category, numbered by position.
 
 The real element ids are uuids (trees) or order-dependent ``fence-N`` style ids, both unreadable in a chat.  Every

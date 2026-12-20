@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The self-improving part of one automatic AI review: goal, quality score, lessons and helper scripts.
 
 :class:`ReviewLearning` is created by :func:`samcloud.assistant.review.run_review` for one run and does five things,

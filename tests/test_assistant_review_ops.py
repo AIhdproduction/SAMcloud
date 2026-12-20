@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Review edit ops (wall height / length, wall -> furniture, furniture size), the new furniture kinds, the review read
 tools (element_fit, element_photos) and the REVIEW line parser.  Synthetic plans, no network."""
 

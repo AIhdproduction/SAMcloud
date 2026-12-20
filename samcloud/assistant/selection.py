@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Selections for the AI assistant: hit-testing in the plan, chip labels, IFC GlobalId mapping and the read tools.
 
 Positions are plan metres (local plan coordinates / ``units_per_metre``), like everywhere in ``samcloud.assistant``.

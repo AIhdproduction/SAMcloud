@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Compare ground filters (PMF vs CSF) on one classified cloud.
 
 Metrics per method (see ``compare_ground_filters``):

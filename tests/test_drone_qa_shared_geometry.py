@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``check_ifc`` builds each element's world mesh once per QA run (terrain used to be rebuilt by every rule); the
 results are identical with and without the shared geometry."""
 

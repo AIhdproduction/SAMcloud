@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """2D line segment detectors (pluggable).
 
 ``opencv_lsd``: OpenCV's ``createLineSegmentDetector`` (Apache-2.0, present again since OpenCV 4.5.4); no extra

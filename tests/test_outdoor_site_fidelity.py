@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured site walls (thickness only where the back is seen), terrain meeting the walls, fences over cloud gaps.
 
 Synthetic data only (no project files)."""

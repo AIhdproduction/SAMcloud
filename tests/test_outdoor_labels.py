@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Survey-plan labels of the outdoor DXF (samcloud.outdoor_model.labels): every object type, de/en, no overlaps, IFC."""
 from __future__ import annotations
 

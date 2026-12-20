@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Door / passage / no-opening classification, open-leaf assignment and exterior door scan.
 
 Runs after the gap detection of :mod:`.detect`.  Every door or passage candidate gets its frame, head and

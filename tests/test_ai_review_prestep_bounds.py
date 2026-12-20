@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Bounded pre-steps of the AI review (privacy masks before the first model call).
 
 The first real v3 run hung for 30 min before the first model call: the privacy-mask pre-step built masks for EVERY

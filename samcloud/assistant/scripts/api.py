@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tool interface of the agent scripts: ``run_script`` plus one tool per adopted script.
 
 The review (``samcloud/assistant/review.py``) adds :func:`script_tool_specs` to the model's tools, routes a call of

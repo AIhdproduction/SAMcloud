@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic shape probes for the worst furniture before the AI review.
 
 The deviation QA (:mod:`samcloud.bim.deviation_qa`) ranks the furniture against the scan; items of the probed kinds that

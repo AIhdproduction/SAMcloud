@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vegetation builder: trees, shrubs, lawn areas -> scene elements, DXF entities, IFC, QA."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Configuration of the 3D opening refinement (``config/bim_openings.yaml``).
 
 Every threshold of the detection rules lives in the YAML file; the code only reads it through the

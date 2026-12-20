@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Run-time writer of ``reports/processing_metrics.json`` (the data source of the processing protocol).
 
 Called at the end of a pipeline run (``RunSummary.write``) and wrapped in try/except there: a failing metric only

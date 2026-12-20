@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The lesson store of the self-improving AI review.
 
 A :class:`Lesson` is one generic rule in English ("a wall stub mostly made of furniture points is a cabinet front")

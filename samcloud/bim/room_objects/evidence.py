@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured evidence for room objects: classified cloud, COLMAP-supported depth voxels and the mirrors of the scan.
 
 Everything in :class:`RoomEvidence` is metric: plan x / y in metres, z in metres above the level floor.  Consumers

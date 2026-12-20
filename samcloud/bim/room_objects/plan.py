@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Write detected screens and ceiling objects into the plan model (metres in, local plan units out)."""
 
 from __future__ import annotations

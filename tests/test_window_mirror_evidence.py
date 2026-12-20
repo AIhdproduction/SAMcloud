@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """WP5 window/mirror plane evidence: products, loader, refinement and mirror veto (switch default off)."""
 
 from __future__ import annotations

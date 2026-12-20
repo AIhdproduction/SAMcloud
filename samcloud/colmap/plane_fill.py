@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth-verified hole filling on large planes of a COLMAP dense cloud.
 
 White walls and other weakly textured surfaces often stay almost empty after

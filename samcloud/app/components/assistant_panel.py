@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant panel of the /dxf page: shared selection, chat, coloured proposal preview, accept / discard, change list.
 
 Only built by the page while :meth:`samcloud.assistant.service.AssistantService.is_available` is true; without it the

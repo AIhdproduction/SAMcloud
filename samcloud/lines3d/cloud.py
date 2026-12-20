@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The classified point cloud for the 3D lines: depth prior (z-buffer), per-line scores and the output frame.
 
 The project's ``products/classified/classified.ply`` is stored in the frame of the dense COLMAP workspace (the

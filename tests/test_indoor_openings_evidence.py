@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opening steps of the indoor cleanup with SAM view evidence (G1R window off-plane, D1R mixed openings).
 
 Synthetic 4 x 5 m room with noisy surface samples (jittered grids, 3 mm noise, view counts with noise, so no

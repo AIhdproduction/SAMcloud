@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scale estimate for unreferenced (LOCAL) projects without any metric evidence (no AprilTag, no georeference, no setting).
 
 A photogrammetric cloud without a reference has an arbitrary unit.  The estimate combines independent hints, each giving

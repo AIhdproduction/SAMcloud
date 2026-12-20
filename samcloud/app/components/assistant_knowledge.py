@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """UI of the self-improving AI review: what was learned, the learning switch, the export into the repository and the
 list "Was du verbessert haben wolltest / What you wanted improved".
 

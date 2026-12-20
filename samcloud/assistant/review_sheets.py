@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Comparison sheets of the automatic review: photo | model before | model after | overlay + score delta.
 
 One sheet per (element, view): four tiles of the same photo crop around the element --

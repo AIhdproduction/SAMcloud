@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic tests of the benchmark completeness metrics (no project folder, no GPU)."""
 
 from __future__ import annotations

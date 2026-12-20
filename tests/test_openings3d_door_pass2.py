@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Second clean-plan pass with classified doors: leaf symbol, passage, dropped candidate (closed wall), new hosted door, determinism."""
 
 from __future__ import annotations

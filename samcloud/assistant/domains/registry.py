@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Which assistant domain a project level gets, and which tool tier is active.
 
 Domains register a matcher and a factory (:func:`register_domain`); :func:`domain_for` asks them in priority order

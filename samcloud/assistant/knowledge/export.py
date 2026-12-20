@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Export of what this installation learned into the repository, so everybody who downloads SAMcloud benefits.
 
 :func:`export_to_repo` (the button "In Repo übernehmen / Export to repo" in the settings) writes

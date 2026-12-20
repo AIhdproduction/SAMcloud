@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Holes of the final ground surface (labelled TIN): close the small and the explained ones, mark possible structures.
 
 The terrain TIN drops its long triangles across areas without ground points, so the ground surface gets holes

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Background share job: export, upload and QR code with progress in ``reports/share_progress.json``.
 
 The job runs in a worker thread (like ``ProcessingManager`` jobs) so the NiceGUI event loop never blocks. The

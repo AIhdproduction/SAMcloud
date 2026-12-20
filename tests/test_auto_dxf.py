@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic final pipeline stage "DXF/IFC export" (workflow step 8): flag, hook, level selection, accounting."""
 
 from __future__ import annotations

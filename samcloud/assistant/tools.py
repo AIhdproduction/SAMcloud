@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The fixed tools of the AI assistant: read / measure tools and one edit tool per edit operation.
 
 The tools come from the project's domain (:mod:`samcloud.assistant.domains`) and its tool tier: :func:`tool_specs` lists

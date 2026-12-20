@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A mowed lawn is ground (class_refine R3) and the terrain takes its lowest points; a hedge beside it stays low
 vegetation."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Gate repair of the automatic AI review: the end gate tells the model what it would take back, and why.
 
 Before the gate repair the end rules of :class:`samcloud.assistant.score_guard.ScoreGuard` (open regressions, the end gate on the

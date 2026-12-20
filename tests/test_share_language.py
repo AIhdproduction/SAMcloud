@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Project share: the packaged DXF texts follow the app language (export step redone in-process when needed)."""
 
 from __future__ import annotations

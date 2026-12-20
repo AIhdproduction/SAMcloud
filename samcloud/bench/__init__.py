@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Benchmark harness for candidate code/config states (round 5, P0.9).
 
 Measures a project shadow (``*_bench``) on fixed metric sets and writes one comparable report per label:

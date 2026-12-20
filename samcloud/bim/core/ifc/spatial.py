@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Project, units, representation contexts and the spatial tree (site, building, storeys)."""
 
 from __future__ import annotations

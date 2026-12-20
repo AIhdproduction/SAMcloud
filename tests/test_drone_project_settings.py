@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-project plan options of drone projects (label switch on the DXF/IFC page): storage, chain, page handler."""
 
 from __future__ import annotations

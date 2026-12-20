@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Compare two benchmark reports and judge the candidate.
 
 Every metric carries a direction (``higher`` / ``lower`` better) and a tolerance.  A regression is a guard metric

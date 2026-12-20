@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC overlay in the dense point cloud viewer: model choice, IFC frame -> cloud transform, class list, i18n, page HTML/JS."""
 
 from __future__ import annotations

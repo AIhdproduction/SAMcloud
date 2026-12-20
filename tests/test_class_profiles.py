@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class-profile framework: schema, checks, segments, reassignment, hooks and CLI (synthetic data)."""
 
 from __future__ import annotations

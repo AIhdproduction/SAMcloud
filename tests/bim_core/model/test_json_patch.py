@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """RFC 6902 JSON Patch and RFC 6901 pointers (examples from the RFC appendices)."""
 
 from __future__ import annotations

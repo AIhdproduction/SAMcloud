@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Fence steps: 6d fence corridor (construction material along fence lines -> fence), 6d2 carpet-strip protection."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """samcloud.cad_snap core: line loading / quality gates, matching, the displacement field and the config overlay."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Refine the boundaries between surfaces (road, sidewalk, path, terrain) with the top-down image.
 
 The class raster gives boundaries that are good to a few decimetres.  For every boundary chain

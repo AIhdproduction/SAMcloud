@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof, parapet and corner edits of the outdoor (drone / terrestrial) site model.
 
 * ``close_roof`` -- a hole, notch or slot in a roof (or the gap between two parts of one split roof) joins the

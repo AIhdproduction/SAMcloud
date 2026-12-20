@@ -1318,6 +1318,8 @@ SAMcloud is open source under the [GNU Affero General Public License v3.0
 (AGPL-3.0)](LICENSE). See [NOTICE.md](NOTICE.md) for the copyright notice and
 third-party information.
 
+Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [ATTRIBUTION.md](ATTRIBUTION.md).
+
 - **Use:** anyone may use, study, modify, and share SAMcloud, including schools,
   universities, research institutions, and companies.
 - **Sharing:** anyone who distributes SAMcloud or a modified version must do so

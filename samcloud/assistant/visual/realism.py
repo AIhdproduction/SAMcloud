@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Realism of the CAD model measured against the photos (P1c): depth agreement, direction-matched edge alignment with
 multi-view consensus, silhouette IoU against the SAM labels, seen-empty, per-element scores, hotspots and an
 incremental :class:`RealismState` that re-measures only the views an edit can change.

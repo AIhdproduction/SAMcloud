@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Conservative clean-up for classified road, sidewalk and path outlines.
 
 The classifier remains the source of truth.  This module only removes geometry smaller

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Prompts of the AI assistant (German / English): the fixed SAMcloud rules and the per-turn context message.
 
 All prompt texts live in this module only.  The rules are also enforced in code (``samcloud.assistant.tools`` and

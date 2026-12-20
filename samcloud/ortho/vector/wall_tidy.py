@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pure-geometry tidy-up of the indoor A-WALL polylines.
 
 The measured wall faces of an indoor plan contain collinear duplicates (two

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The "no evidence = nothing" rule: add_furniture needs point-cloud evidence unless the user forces a manual item."""
 
 from __future__ import annotations

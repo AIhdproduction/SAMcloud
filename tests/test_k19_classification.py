@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class refinement: point-level class edges (R9b), raised vegetation (R1b), bare strips (R3), roof surfaces
 (R4b), stair solids (R8) and the edge_blockiness metric. Synthetic scenes only, no project data."""
 

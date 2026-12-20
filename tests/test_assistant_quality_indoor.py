@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Unit tests of the indoor quality checks (samcloud.assistant.quality.indoor) on synthetic plans.
 
 Every check has a good and a bad case.  The plan is an 8 x 5 m flat with two rooms (kitchen | bedroom), a door in the

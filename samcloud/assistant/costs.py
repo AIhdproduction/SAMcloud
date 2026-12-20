@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cost estimation and per-project daily cost limits of the AI assistant.
 
 Prices are USD per million tokens: live from OpenRouter (:class:`ModelInfo` fields) or from the editable table

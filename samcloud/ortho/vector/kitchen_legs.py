@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Kitchen legs that the label raster lost, established from the scanned cabinet front itself.
 
 The raster run needs the labelled counter to be ``min_depth_m`` deep.  Where objects on the worktop or an unlabelled

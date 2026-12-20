@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for clean DXF plan generation from true orthophoto and segmentation (Part A: outdoor)."""
 
 from __future__ import annotations

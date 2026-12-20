@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """After the review edits, no furniture reaches into a wall body.
 
 Same rule as the furniture tidy step (:func:`samcloud.ortho.vector.plan_furniture_tidy.move_furniture_out_of_walls`):

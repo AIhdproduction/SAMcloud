@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic room for the 3D line mapping tests: known 3D edges, pinhole cameras inside the room (convex, so
 every edge in front of a camera is visible), projected 2D segments with noise, fragments and clutter."""
 

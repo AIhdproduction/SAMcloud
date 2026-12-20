@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor domain: the plan model (``plan_model.json``) of one level, edited with the operations of ``edits.OPS``.
 
 A thin wrapper around the existing modules (``edits``, ``selection``, ``qa``, ``pointcloud``, ``history``, ``prompts``):

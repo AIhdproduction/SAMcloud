@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Project lists show the most recently opened project first (recent_projects.json in the user config dir)."""
 
 from __future__ import annotations

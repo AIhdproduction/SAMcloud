@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor walls off the dominant axis pair: extraction, joints, thin walls, rooms (synthetic data only)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read tools of the indoor AI review that look at the storey as a whole (tool tier "full").
 
 * ``room_check(room_id?)``: completeness of one room or of every room -- floor and ceiling point coverage of the room

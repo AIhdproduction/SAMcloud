@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Exact 2D/3D ground-truth derivations of a :class:`SceneSpec` (scene frame, metres)."""
 
 from __future__ import annotations

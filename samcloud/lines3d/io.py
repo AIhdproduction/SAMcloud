@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Output contract of the 3D line mapping.
 
 ``<project>/lines3d/lines3d.npz`` (float64 / int64 arrays, N lines). With an explicit output folder (CLI ``--out``)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scan simulation: 360-degree stations ray-cast against the scene mesh (open3d), noise, dropout, label noise, photos."""
 
 from __future__ import annotations

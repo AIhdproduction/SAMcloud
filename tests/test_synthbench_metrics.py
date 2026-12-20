@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic bench: metric correctness on hand-made ground truth / plan pairs (no pipeline)."""
 
 from __future__ import annotations

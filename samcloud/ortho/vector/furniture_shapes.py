@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture shape recognition: the simplest outline that explains the measured footprint (MDL-style choice).
 
 Every candidate outline is scored against the object's footprint evidence (the traced instance mask) on one

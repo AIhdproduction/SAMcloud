@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operations of the outdoor assistant domain on the environment-chain Scene (local frame, metres).
 
 :class:`OutdoorProposal` applies :class:`~samcloud.assistant.edits.EditOp` operations to a copy-on-write copy of a Scene

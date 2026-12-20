@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review during the DXF/IFC generation (indoor "Compute everything", drone chain, automatic stage).
 
 The review itself lives in :mod:`samcloud.assistant.review` (``run_review``); this module is the pipeline side:

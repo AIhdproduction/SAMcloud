@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """config/bim_furniture.yaml against the IFC4 schema and the resolution rules."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Structure parameters of a fitted shape (TRELLIS mesh or scan points), in the item frame (u = width axis, v = depth).
 
 From a dense surface sample, sliced every :data:`SLICE_M` in height and rasterised every :data:`CELL_M`:

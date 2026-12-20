@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Facade walls on the measured facade, the roof overhang as its own slab.
 
 The LoD2 roof outline comes from the DSM and therefore includes the roof overhang (eaves, verges).  Walls

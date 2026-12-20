@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Metric-scale decision (samcloud.core.metric_scale) and its use by the indoor plan and the pipeline."""
 
 from __future__ import annotations

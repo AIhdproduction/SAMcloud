@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A house with sparse facade points was lost as a "walkway roof" and its stale facades crashed the build.
 
 Cause on the gcp project: ``open_below`` judged a 214 m2 gable house open underneath (strict wall share 0.18 < 0.2) and

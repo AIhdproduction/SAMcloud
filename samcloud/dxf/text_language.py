@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Translate the human-readable texts of a DXF plan result into the UI language (``de`` or ``en``).
 
 The pipeline bakes its labels into the cached :class:`~samcloud.dxf.result.DxfPlanResult` (mostly German,

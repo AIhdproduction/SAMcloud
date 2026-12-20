@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Closed roofs across split building instances (``buildings.roof_closure``).
 
 The semantic instance step sometimes splits one building into two instances along an arbitrary line (a large flat

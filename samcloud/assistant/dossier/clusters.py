@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Unmodelled point clusters: what the point cloud shows and the model does not contain (G9).
 
 Indoor: points of the object classes (loose items, furniture, appliances, sanitary) and of the class wall that no

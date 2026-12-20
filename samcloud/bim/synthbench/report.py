@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Aggregate per-case ``metrics.json`` files into ``report.json`` and ``report.md``."""
 
 from __future__ import annotations

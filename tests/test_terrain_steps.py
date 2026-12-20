@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vertical steps (top + bottom edge, 2.5D) and manholes as TIN constraints."""
 
 from __future__ import annotations

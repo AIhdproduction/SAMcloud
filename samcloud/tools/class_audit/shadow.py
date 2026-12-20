@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Throwaway shadow copies of a project for ``pipeline.py --refine-from-cache`` / ``--reclassify`` A/B runs.
 
 What the pipeline touches (read from samcloud/engine/pipeline.py and processing_cache.py):

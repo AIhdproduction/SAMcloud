@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """3D furniture reconstruction from scan points (samcloud.bim.furniture_recon), IFC solids/mesh export and the 3D DXF.
 
 All point clouds are synthetic: points sampled on the visible surfaces of known furniture (no floor-facing faces), with

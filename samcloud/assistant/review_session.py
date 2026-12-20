@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The persistent session of the automatic AI review that the DXF / IFC chat continues.
 
 The review's open final turn runs in ONE persistent provider session that starts with a compact overall summary of the

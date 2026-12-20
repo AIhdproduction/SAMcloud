@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shared helpers of the quality checks: building a :class:`Check` from the rule table, running checks safely within a
 time budget, small geometry helpers and the knowledge-directory rule."""
 

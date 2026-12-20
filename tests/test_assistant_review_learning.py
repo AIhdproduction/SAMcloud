@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wiring of the self-improving AI review (samcloud.assistant.review_learning in samcloud.assistant.review): the quality
 score before / after in the report, the goal + failing checks in the prompt, lessons read and stored, lesson outcomes,
 script calls routed through the normal QA gate, the prompt budget per provider window, and the chat wish -> lesson path

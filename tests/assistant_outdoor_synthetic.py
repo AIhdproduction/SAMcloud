@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic drone / environment-chain project for the outdoor AI-assistant tests.
 
 A 40 x 30 m site (local metres) on a gently sloping terrain with a road strip along the south edge (y 0-6), a curb on the

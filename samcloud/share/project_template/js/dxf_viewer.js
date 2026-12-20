@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 /* SAMcloud 2D DXF Viewer: pure HTML5 Canvas, zero external libraries.
    Supports Android Chrome & iPhone Safari touch, pinch-zoom, pan, layers, level chooser. */
 (function () {

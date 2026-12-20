@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured tree and shrub instances from classified points and a DTM.
 
 Every value is measured from the points.  A value the data cannot support is

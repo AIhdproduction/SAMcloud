@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Load a project's classified cloud as a ``PointSet`` with LAS class codes.
 
 ``classified.ply`` stores ``scalar_class`` as an internal one-based index into the class set

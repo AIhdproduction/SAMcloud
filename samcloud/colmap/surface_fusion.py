@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Merge all depth maps into one surface: one point layer, like a mesh (indoor, step 6).
 
 Each camera contributes its own depth: COLMAP's geometric depth where it

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for AprilTag triangulation and scale recovery on a synthetic room."""
 
 from __future__ import annotations

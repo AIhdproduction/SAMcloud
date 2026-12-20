@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 import * as THREE from "../lib/three/three.module.js";
 import { OrbitControls } from "../lib/three/OrbitControls.js";
 import { GLTFLoader } from "../lib/three/GLTFLoader.js";

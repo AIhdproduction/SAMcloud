@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rooms go from door to door: the interior floor is split only by walls and by door lines.
 
 ``rooms_from_wall_cells`` finds the rooms that the wall bodies enclose.  The wall bodies of a real flat are never

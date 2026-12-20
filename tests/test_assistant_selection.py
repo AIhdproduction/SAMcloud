@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant selections: hit-testing, chip labels, read tools and the GlobalId mapping against a written IFC."""
 
 from __future__ import annotations

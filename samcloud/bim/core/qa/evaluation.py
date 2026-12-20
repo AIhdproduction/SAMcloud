@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic evaluation: extracted scene against the reference scene (spec 14.1, WP5.4).
 
 ``evaluate_against_reference(extracted, reference)`` matches elements by kind and overlap and

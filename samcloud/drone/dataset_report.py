@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Dataset report for drone image sets: metadata, sharpness, duplicates, overlap, GSD.
 
 Documents the input images before reconstruction. Nothing is removed: blurry

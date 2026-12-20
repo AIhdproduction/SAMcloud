@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Surface rule of the class refinement (outdoor): small islands inside another surface are not real surfaces.
 
 Kept apart from ``rules.py``; helpers of ``rules.py`` are imported inside the function (``rules.py`` imports this module

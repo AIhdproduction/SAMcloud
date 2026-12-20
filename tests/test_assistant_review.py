@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review (samcloud.assistant.review): systematic batches over all elements, direct apply through QA +
 history (source ai_review), QA rejections, provider failure, timeout, token budget, usage incl. cache tokens, report file,
 setup hints and the GPU plan.  Fake providers only, no network."""

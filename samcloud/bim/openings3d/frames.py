@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Door frame, head and headroom measured on the wall-plane grids (door-class points and all points in the wall band).
 
 The door-class points (Cyclone 103) are the usable signal for the casing of a door: the two jamb strips at the

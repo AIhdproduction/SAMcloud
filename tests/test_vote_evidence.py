@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Multi-view vote evidence in the scores file and the optional normal-aware label refinement."""
 
 from __future__ import annotations

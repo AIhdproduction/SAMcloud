@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cloudflare guide text (de/en), best-effort lifecycle rule and the connection test warning."""
 
 from __future__ import annotations

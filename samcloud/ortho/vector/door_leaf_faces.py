@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Open door leaves that the wall-face extraction fitted as walls (rule: a door is never a wall).
 
 An open door leaf is a 4 cm thick, about 2 m high slab of door-class points.  The wall-face extraction streams every structural

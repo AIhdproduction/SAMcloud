@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rooms go from door to door: door lines, passages, furniture, coverage (synthetic, scale-parametrised)."""
 
 from __future__ import annotations

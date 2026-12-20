@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic classified point cloud of one wall with doors, passages, frames and open leaves (LAS, metres * units_per_metre).
 
 The wall runs along +x at y = 0 (plan frame = file frame, identity), 4.4 m long, 2.5 m high, 0.25 m thick.  Every

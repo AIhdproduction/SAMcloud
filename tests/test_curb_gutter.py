@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Curb dedupe, cross-section (top, foot, gutter stone) and flush curbs, plus the manhole body top."""
 from __future__ import annotations
 

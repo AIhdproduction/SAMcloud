@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Clean terrain model: surface polygons, DTM bumps, smooth pavements, deviation report, line/arc edges."""
 from __future__ import annotations
 

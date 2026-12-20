@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chunked access to classified point sources (LAS, or the project's classified PLY) and their coordinate frame.
 
 A classified LAS is read as is. A project's products/classified/classified.ply is read directly with the PLY

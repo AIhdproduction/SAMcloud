@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Parametric elements of the scene model (docs/MASTERPROMPT.md sections 5 and 5.1).
 
 Every element has typed ``params`` plus a ``param_origin`` map. Geometry is never stored;

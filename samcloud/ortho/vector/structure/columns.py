@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Free-standing columns: compact vertical structures with a constant cross-section from the floor to the ceiling.
 
 Candidates are wall- / column-class points in the middle of the storey that lie in a room, clear of every wall body and

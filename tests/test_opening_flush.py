@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The wall above an opening is flush with, and as thick as, the wall it interrupts (plan, 2D symbols, IFC, 3D DXF)."""
 
 from __future__ import annotations

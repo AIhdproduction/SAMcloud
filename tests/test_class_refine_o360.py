@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class refinement additions for 360 / unreferenced outdoor models: whole trees, surface islands, speckled surfaces."""
 from __future__ import annotations
 

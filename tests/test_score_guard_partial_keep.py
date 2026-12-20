@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Score guard rescue: a take-back that blames more elements than the real cause gets the innocent ops back.
 
 Synthetic project, fake scorecard only: no GPU, no LLM, no real project."""

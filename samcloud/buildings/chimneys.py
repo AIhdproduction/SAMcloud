@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chimneys and flue pipes on a roof: compact, tall bodies that stand out of the DSM of one building.
 
 The roof partition otherwise generalises them away (``superstructures``: protrusions without a model) and the roof

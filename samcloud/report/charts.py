@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Charts of the processing protocol (matplotlib Figure API only, no pyplot state: safe in worker threads).
 
 Every public ``*_chart`` function takes section data, an output directory and a translator, returns the PNG path

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The wall band an opening interrupts: one pair of faces for lintel, jambs, frame and cut.
 
 Openings are detected ON a measured wall face and carry their own thickness estimate.  Neither is geometry: an opening

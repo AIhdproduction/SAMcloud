@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Curbs, gutter stones, fences and walls sit flush on the final TIN (synthetic stepped surface)."""
 from __future__ import annotations
 

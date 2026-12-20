@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Quality score ("Pruefsumme") of an indoor storey or an outdoor site, the Definition of Done for the AI review and the
 score history.
 

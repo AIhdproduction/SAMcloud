@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Stair parameters: validation, defaults and the schema (WP5.3)."""
 
 from __future__ import annotations

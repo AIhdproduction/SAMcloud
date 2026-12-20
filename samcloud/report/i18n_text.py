@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Report translations for an explicit language (never touches the app's global language state).
 
 The app's ``samcloud.app.i18n`` translates only for the *current* language, so the report reads

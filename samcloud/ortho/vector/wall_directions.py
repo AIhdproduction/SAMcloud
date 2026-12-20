@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor wall faces off the dominant orthogonal axis pair.
 
 ``extract_axis_wall_faces`` recovers the faces of the two dominant orthogonal

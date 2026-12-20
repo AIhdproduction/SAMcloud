@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The expert-script tournament (P3): every run tests all versions per task slot and keeps the best result.
 
 Flow of one review (``samcloud/assistant/review.py``, switch ``scripts_tournament``, default on):

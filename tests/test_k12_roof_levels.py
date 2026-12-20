@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof-level regression tests (synthetic geometry only).
 
 These tests protect the fixes that keep ring-shaped roof cells / parapet frames from being roofed over

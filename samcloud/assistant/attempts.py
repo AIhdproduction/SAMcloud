@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Attempts per target: the model may try several variants for one wall, object or room; the best one is applied.
 
 The model decides what the best solution is, with few barriers; SAMcloud measures every variant on a COPY of the

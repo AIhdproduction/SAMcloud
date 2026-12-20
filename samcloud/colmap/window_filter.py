@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Remove points seen through windows to the outside (indoor, post-step after classification).
 
 Points of the outside scenery and reflections that the cameras see THROUGH a window float outside the building.

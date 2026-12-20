@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor category style: one source (config/outdoor_style.yaml) for IFC, DXF and the app viewer."""
 
 from __future__ import annotations

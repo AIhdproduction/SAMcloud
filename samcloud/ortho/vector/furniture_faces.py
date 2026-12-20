@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture-high wall faces: tables, shelves and cabinets the classification called wall are no walls in the plan.
 
 A fresh classification can label the front or top of a desk, shelf or cabinet as wall.  The wall-face extraction then

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Built-in fronts: a measured wall line that is really the face of a tall built-in unit.
 
 A floor-to-ceiling wardrobe, shelf or cabinet that stands against a wall hides

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """P09c benchmark runner for the outdoor DRONE environment CAD-only path.
 
 The P09c benchmark needs the drone/outdoor CAD variant, because its variants (``cad_snap``, the

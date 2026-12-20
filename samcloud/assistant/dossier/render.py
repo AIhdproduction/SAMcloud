@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The two pictures of a dossier: top view and section (matplotlib, Agg, PNG).
 
 * ``top.png``: the points around the item from above (coloured by class, only the item's height band), the item outline

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Top-down RGB (and height) raster of the coloured dense cloud, used to refine surface edges.
 
 The raster is north-up in the local metric frame; row 0 is the northern edge at ``ymax``.  For every

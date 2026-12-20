@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Data model of the quality score ("Pruefsumme"): one :class:`Check` per rule, a weighted :class:`Scorecard`.
 
 A check that cannot be evaluated (no data for it, e.g. no IFC export yet) is ``skipped``: it is listed, but it does not

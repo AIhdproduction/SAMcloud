@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """An optional refinement stage of the indoor plan never costs the whole plan (``samcloud.ortho.plan._plan_stage``)."""
 
 from __future__ import annotations

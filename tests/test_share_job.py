@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Share job: phases in order, cancel, errors, stored result, delete and re-create."""
 
 from __future__ import annotations

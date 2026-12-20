@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Clean terrain model: remove residual non-ground bumps, smooth pavements, report the deviation.
 
 * :func:`clean_dtm` removes bumps (vegetation, objects) that survived the ground filter: cells that

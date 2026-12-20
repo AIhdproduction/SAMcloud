@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ceiling objects of the plan model as scene elements (lamps, detectors, grilles, unknown fixtures)."""
 
 from __future__ import annotations

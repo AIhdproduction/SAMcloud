@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Page controller for DXF preview, inspection, configuration and export without GUI dependencies."""
 
 from __future__ import annotations

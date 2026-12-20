@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """SAMcloud's own QA after an answer is progress, not a hung model.
 
 Drone sites take minutes for the outdoor CAD QA (IFC + DXF build and checks).  It runs in the agentic followup of the

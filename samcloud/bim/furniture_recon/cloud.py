@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scan points of one furniture item: footprint selection, ownership between overlapping items, vertical runs, cleaning."""
 
 from __future__ import annotations

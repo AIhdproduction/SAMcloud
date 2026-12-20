@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """PDF of the processing protocol (reportlab Platypus): ``build_protocol_pdf(data, out_path, ...)``.
 
 A4 portrait, title page, table of contents, 12 sections. Each section is rendered in its own try/except: a failing

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Facade checks of the site scene: ``outdoor.facade_window_regularity``.
 
 The windows of every facade (WindowElement -> OpeningElement -> host wall, :func:`samcloud.outdoor_model.buildings.facade_window_records`)

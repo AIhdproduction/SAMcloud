@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photo views, deterministic view selection, model projection and per-view visibility of a project.
 
 This module is the bridge between the dense COLMAP model (:mod:`samcloud.tools.class_audit.cameras`) and the

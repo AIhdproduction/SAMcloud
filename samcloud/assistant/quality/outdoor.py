@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor quality checks on the site Scene of a drone project and its exports.
 
 Read-only and generic.  Coordinates are the Scene's local metres (``LV95 - settings.origin_offset``); the DXF is in

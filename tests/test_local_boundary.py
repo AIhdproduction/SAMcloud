@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Processing boundary of unreferenced (LOCAL) models: 10 m camera hull from the sparse model (360 outdoor)."""
 from __future__ import annotations
 

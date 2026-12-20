@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Hole-free, gap-free stepped solids of one furniture item.
 
 Measured height parts (sofa seat / back / arms, bed base / headboard ...) come from the per-instance height map; the exported

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Degrade a benchmark shadow on purpose (targeted wall loss + stratified subsampling).
 
 The benchmark shadows (``*_bench``) are copies of the reference projects.  A degraded shadow is a

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opt-in kitchen corrections: measured counter fronts and open bar supports."""
 
 from __future__ import annotations

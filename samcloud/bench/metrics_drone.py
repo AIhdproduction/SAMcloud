@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Drone (outdoor site) point-fit metrics of the benchmark harness.
 
 Reuses the production implementations instead of re-deriving the geometry:

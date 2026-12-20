@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sandboxed agent scripts with automatic adoption.
 
 The review agent may write a small Python analysis script (tool ``run_script``).  It is statically checked, runs in a

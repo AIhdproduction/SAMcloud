@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for 3D instance association, spatial splitting, snapshotting, and attachment."""
 
 from __future__ import annotations

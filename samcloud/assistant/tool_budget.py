@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tool-call budget of one automatic review turn: exploration cannot use up the calls the planned edits need.
 
 A review turn used to have ONE limit (``settings.max_tool_calls``).  A model that measured and looked at photos until

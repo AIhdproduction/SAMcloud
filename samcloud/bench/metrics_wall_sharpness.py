@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wall sharpness metrics of the benchmark harness (hard gate for depth providers and photo stages).
 
 A good point cloud shows one sharp point layer per wall.  When a depth fill (Depth Anything, DA3, MoGe-2, ...) is

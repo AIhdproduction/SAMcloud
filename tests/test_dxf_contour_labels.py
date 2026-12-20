@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Contour height labels (S-TOPO-TEXT) and no spot heights (S-ELEV) in the terrain DXF."""
 
 from __future__ import annotations

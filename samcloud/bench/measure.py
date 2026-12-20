@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measure one benchmark shadow and write its comparable report + ledger record.
 
 ``--mode measure`` never regenerates, ``--mode scripts`` runs the no-AI export first,

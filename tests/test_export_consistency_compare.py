@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF = IFC = plan consistency without false findings: walls the exporter merges or splits, ceiling objects, openings
 re-hosted on a merged wall, furniture added through the assistant edit path; real deviations are still found, each
 deviation counts once.  Synthetic plan, no GPU, no real project."""

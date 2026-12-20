@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """
 Reads GPS EXIF (lat/lon/alt) from every image in a folder and writes a
 ref_images.txt in the format colmap model_aligner expects for --ref_is_gps 1:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Configuration of the processing protocol (``config/protocol.yaml``) with safe defaults."""
 
 from __future__ import annotations

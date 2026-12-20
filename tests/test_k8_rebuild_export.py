@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """rebuild_building reaches a commit (replay of a real call sequence with a fake provider), a worse rebuild is refused
 with concrete feedback, the export bugs of the drone review (doors above the ground, ambiguous IFC lookups, unstable
 GUIDs, missing labels, site elements on roofs) and the consistent building footprints of a merged building.

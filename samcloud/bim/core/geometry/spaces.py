@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Space geometry derived from the walls, slabs and ceilings of a storey.
 
 Interior polygons: the union of all wall footprints of a storey is closed against hairline gaps

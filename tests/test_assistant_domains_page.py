@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """/dxf page: one hint line between DXF and IFC when the assistant is on but the project type is not supported (yet)."""
 
 from __future__ import annotations

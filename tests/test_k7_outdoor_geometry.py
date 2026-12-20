@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Clean outdoor geometry for every roof type and capture - closed roofs (B1), consistent parapets (B2), straight
 facades (B3), sharp corners or evidenced arcs (B4), windows in the wall plane (B5), terrain under shrubs (B6) and at
 buildings (B7), the new quality checks and the roof edit ops (close_roof / set_parapet / set_corner, proxy redirect)."""

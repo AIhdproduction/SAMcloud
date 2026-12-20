@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth evidence in the indoor plan: query helpers, wall faces / thickness, furniture, upper cabinets, tight footprints.
 
 All fixtures are synthetic and noisy (no exact ties, voxels not on cell borders, realistic 1.5 cm voxels and 0.05 m free-space cells).

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Assistant pipeline hooks (DXF export, clean plan, refinement, IFC export, share) and the drone DXF language record."""
 
 from __future__ import annotations

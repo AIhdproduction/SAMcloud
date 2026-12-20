@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The rule table of the quality score: id, titles (de/en), weight and the Definition-of-Done line of every check.
 
 The same table feeds :func:`samcloud.assistant.quality.goal_spec` (prompt text) and the scorecard, so the goal the

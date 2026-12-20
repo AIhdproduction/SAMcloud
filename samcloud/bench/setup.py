@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Benchmark shadows: create the two fixed ``*_bench`` projects from the reference projects.
 
 The shadow helper of the class audit (:func:`samcloud.tools.class_audit.shadow.create_shadow`) hard-links the big

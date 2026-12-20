@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Spread the photo views of an element over the directions and distances it was seen from.
 
 The photo tools rank the views of an element by how large and central it appears.  The best ranked views of a drone

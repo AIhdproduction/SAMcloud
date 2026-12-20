@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Paired survey lines along a curb, with the existing axis retained in unsupported gaps."""
 
 from __future__ import annotations

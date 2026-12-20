@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Open door leaf: hinge, opening angle and swing side from door-class points (hinge-ray search).
 
 An open leaf is a thin, door-class, door-high plane that stands on the hinge line of the door (at one of the two

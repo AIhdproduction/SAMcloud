@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """F1: rectified facade orthophotos (samcloud/buildings/facade_ortho.py)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Realistic 3D furniture from the scan: per-item points -> class-specific parametric parts or a compact mesh.
 
 Public entry points:

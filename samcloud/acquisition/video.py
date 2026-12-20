@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Video discovery, frame extraction and DJI telemetry.
 
 One generic extraction routine serves two consumers: 360 degree videos (first frame of each interval

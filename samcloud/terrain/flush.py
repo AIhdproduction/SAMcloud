@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Flush pavement edges: the terrain next to a pavement is cut flush with it, without a lip.
 
 Along every pavement boundary that carries no curb step the shared breakline gets the pavement surface height at the

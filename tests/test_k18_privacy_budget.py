@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The privacy-mask pre-step budget scales with the number of photos (a drone test project: 122 photos, 240 s fixed budget
 held back 29).  Measured: ~22-27 s model start, then 3.5-3.8 s per mask.  The fail-closed rule is unchanged."""
 

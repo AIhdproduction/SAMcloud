@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pass-1 snapshot handling of the clean plan (seed of the opening refinement)."""
 
 from __future__ import annotations

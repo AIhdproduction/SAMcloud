@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Anthropic (Claude) adapter over the Messages API.
 
 Endpoints: ``POST {base}/v1/messages``, ``GET {base}/v1/models`` (paginated), ``GET {base}/v1/models/{id}``.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Upper kitchen cabinets from kitchen-class points (cloud + COLMAP depth), with or without a base run below.
 
 The run-based detector (:mod:`.upper_cabinets`) needs a base-cabinet run and upper-band raster evidence.  A hanging unit

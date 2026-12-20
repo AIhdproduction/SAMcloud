@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Whole-scene read tool of the automatic AI review: the overview pictures of the project (indoor and outdoor).
 
 ``scene_overview {kind, element_id}`` returns the index of :mod:`samcloud.assistant.visual.overview` together with up to

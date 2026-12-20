@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Building footprint, roof-plane, and roof-partition reconstruction tools."""
 
 from .footprint import detect_facade_planes, footprint_from_facades

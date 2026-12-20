@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Image count and storage check panel for the project-creation form.
 
 The panel only informs, it never blocks "create". Probing runs in a worker thread after a debounce; every

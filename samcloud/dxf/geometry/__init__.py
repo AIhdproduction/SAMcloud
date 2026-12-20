@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pure geometry operations used by the GUI-free DXF pipeline."""
 
 from samcloud.dxf.geometry.features import circles_from_clusters, furniture_inserts, points_from_cluster, skeleton_lines, tree_entities

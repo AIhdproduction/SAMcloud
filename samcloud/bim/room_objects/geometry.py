@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Small geometry helpers of the room objects: components, planes, outlines, closed prism meshes, mirror images."""
 
 from __future__ import annotations

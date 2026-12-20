@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Full control (tool tier "full") of the indoor assistant: settings defaults, tool lists, the full-tier edit operations,
 replay after a recompute and the DXF patch of the new operations.  Synthetic data only, no network."""
 

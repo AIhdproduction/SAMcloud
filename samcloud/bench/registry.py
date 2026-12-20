@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Metric registry of the benchmark harness.
 
 The harness measures a fixed base set (scorecard, point fit, element counts, run time).  Later metrics (photo

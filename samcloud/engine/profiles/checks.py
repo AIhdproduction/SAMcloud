@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Registry of generic, parameterised segment checks for class profiles.
 
 A check judges every segment of one :class:`~samcloud.engine.profiles.features.SegmentFeatures`

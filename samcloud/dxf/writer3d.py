@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """3D DXF of the written IFC: every product tessellated (ifcopenshell.geom) and written as one MESH entity.
 
 The 3D DXF always matches the IFC (walls, slabs, openings filled by doors / windows, furniture with its reconstructed

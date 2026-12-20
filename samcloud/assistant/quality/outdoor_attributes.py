@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Checks for complete tree records, clean terrain triangles and complete IFC / DXF attributes.
 
 * ``outdoor.tree_attributes_complete`` -- every tree has trunk position, trunk diameter, trunk height, crown base, crown

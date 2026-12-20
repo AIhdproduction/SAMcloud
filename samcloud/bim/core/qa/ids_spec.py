@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Generate the SAMcloud IDS file (IDS 1.0) from the mandatory attribute list of MASTERPROMPT 10.1.
 
 One specification per element type, driven by the tables below. Only what the IFC writer is

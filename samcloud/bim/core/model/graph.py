@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Dependency graph and deterministic recomputation of derived values (MASTERPROMPT 5.1).
 
 The graph has one node per element id and per storey id. An edge ``(dependency, dependent)``

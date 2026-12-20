@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Orient horizon-levelled panorama reconstructions to gravity.
 
 The numeric helpers in this module deliberately operate on NumPy arrays only.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """German and English names of IFC elements (NameDE / NameEN in Raumlot_User) and their display in the app language.
 
 The IFC names stay as the export writes them (pipeline German labels with English class prefixes such as "Window O001",

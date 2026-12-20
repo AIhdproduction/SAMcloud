@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC 3D viewer: glTF model with per-category visibility, picking and a horizontal section (NiceGUI Vue component)."""
 
 from __future__ import annotations

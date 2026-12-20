@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Combined multi-storey IFC of a project: one IfcBuilding with one IfcBuildingStorey per level.
 
 Built when a project has more than one level with a ``plan_model.json``.  A project with exactly one level IFC (one indoor

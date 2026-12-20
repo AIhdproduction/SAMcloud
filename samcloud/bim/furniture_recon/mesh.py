@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Compact closed meshes of irregular objects (WC, washbasin, bathtub, lamp, plant, cat tree) from stacked slice hulls.
 
 The cleaned points are cut into horizontal slices; every slice gets the convex hull of its points, sampled as a

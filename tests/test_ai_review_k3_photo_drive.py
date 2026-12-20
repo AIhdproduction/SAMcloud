@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The automatic AI review: the photo edits are driven by the system, and nothing gets stricter than before the photo-edit fixes.
 
 * the system-led photo phase builds a ``fit_furniture_from_photos`` candidate for a missing furniture instance and

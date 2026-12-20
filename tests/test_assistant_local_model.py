@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Local Ollama model over several questions: num_ctx options, context budget, fresh-context retry, model choice.
 
 Everything runs against a fake Ollama HTTP server on 127.0.0.1 (no network, no real model).

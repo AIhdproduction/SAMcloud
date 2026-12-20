@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor category styles (layer name, colour) read from ``config/outdoor_style.yaml``.
 
 One source of truth for the outdoor IFC (presentation layers and surface styles), the outdoor DXF

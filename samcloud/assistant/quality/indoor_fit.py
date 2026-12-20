@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor quality checks that compare the model with the classified point cloud and with itself (Pruefsumme v2).
 
 * ``indoor.facade_alignment``  exterior wall pieces on one facade line: no unexplained offset, no skewed connector

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sanitary blocks from point-cloud instances and instances.json in the clean-plan fingerprint."""
 
 from __future__ import annotations

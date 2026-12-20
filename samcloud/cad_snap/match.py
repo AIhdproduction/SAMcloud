@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Match CAD edges to measured 3D lines and estimate one robust perpendicular shift per element.
 
 An element is one straight CAD edge or a set of parallel faces that must move together (both faces of a wall, all

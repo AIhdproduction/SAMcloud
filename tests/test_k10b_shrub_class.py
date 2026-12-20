@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """(maintainer decision 2026-12-07 16:40): there is NO separate point class "shrub" -- shrubs stay *low vegetation*.
 
 Checks that the class file, the LAS codes and the locales have no shrub class (no new class ID, indoor untouched) and

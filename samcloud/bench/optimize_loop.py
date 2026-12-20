@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """P3 optimisation loop: N AI review runs per bench project with the expert-script tournament ON.
 
 Example (real provider; costs the subscription / API budget, so start with ``--runs 3`` and look at the run time of

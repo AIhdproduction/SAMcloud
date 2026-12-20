@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant point-cloud measuring tools on a synthetic classified cloud (plan metres, floor-relative z)."""
 
 from __future__ import annotations

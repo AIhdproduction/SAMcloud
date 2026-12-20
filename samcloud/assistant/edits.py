@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Deterministic edits of a project's ``plan_model`` for the AI assistant (no AI in here).
 
 The assistant (package C) only calls the fixed operations of :data:`OPS`.  A :class:`Proposal` applies them on a deep

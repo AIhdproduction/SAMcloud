@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Canopies (Vordächer): thin roof slabs that project from a facade with free space below.
 
 Found outside the building's roof footprint on the DSM (the facade footprint ends at the wall, a canopy does not):

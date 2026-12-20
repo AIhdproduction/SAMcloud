@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Realism metrics of the benchmark harness (P1c), registered in :mod:`samcloud.bench.registry`.
 
 The scorecard already carries the two headline values (``scorecard_realism`` / ``scorecard_hygiene``, added by

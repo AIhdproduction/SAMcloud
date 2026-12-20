@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """rebuild_building keeps windows / doors, cuts the terrain at the new wall foot, stands the walls on the
 measured facade (roof overhang) and survives the score guard's file checks / new-element tolerance."""
 

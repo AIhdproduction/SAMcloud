@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Neutral structured building model persisted next to the DXF plan result.
 
 The indoor clean plan (``samcloud.ortho.plan``) draws DXF entities and, since WP2,

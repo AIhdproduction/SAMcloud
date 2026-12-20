@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Raised bar top of a free-standing kitchen leg (peninsula), measured in the scan.
 
 A bar top is a board above the worktop level, carried by the body or the back panel of the peninsula and usually

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The stairs terrain source works tiled on sites whose height raster exceeds ``max_cells``."""
 
 from __future__ import annotations

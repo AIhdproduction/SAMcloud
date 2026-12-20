@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Engine gating: DXF/IFC exist only for SAM3 projects; FlurSeg projects deliver point clouds only."""
 
 from __future__ import annotations

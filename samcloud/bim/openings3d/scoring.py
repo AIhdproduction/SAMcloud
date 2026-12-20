@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """SAM3 window / door / wall / furniture score maps per photograph, cached on disk.
 
 The maps are produced by the repo's SAM3 head-fusion labeler (``HeadFusionLabeler._score_tile``, the

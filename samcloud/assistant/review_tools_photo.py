@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read tools of the indoor review for weak point clouds: ``cloud_quality`` and ``photo_evidence``.
 
 * ``cloud_quality {element_ids?, only_thin?}``: the cloud quality map (:mod:`samcloud.assistant.cloud_quality`): per

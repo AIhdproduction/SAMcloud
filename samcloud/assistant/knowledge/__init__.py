@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """What the AI review learns: lessons (generic rules), their outcomes and the export into the repository.
 
 Every review reads the relevant lessons into its prompt, writes new ones at its end and records whether the quality

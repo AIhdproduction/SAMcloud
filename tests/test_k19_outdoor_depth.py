@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth model, depth fill and surface fusion for outdoor projects, plus the COLMAP companion of the
 depth evidence of the AI review. No GPU, no project data."""
 

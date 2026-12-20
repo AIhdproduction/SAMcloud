@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Time spent creating the DXF/IFC of a project, for the overview runtime card (pure, no UI)."""
 
 from __future__ import annotations

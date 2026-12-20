@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Windows the point cloud shows strongly but no photograph voted on (full mode).
 
 A missing / unknown photograph vote is no counter-evidence: window-class points that fill a wall hole densely, with no door

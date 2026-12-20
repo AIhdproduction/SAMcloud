@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operations that rest on photo evidence (indoor plan, tool tier "full").
 
 * ``fit_furniture_from_photos``: a furniture item (new, or ``target`` = an existing item that looks wrong) from the

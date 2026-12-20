@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """What an edit of the automatic review rests on: ``evidence`` = ``photo`` | ``points`` | ``mixed`` per edit op.
 
 Every edit op the review applies gets three fields (:class:`samcloud.assistant.edits.EditOp`), stored with the op in

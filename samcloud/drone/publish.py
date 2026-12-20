@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Publish the outdoor (drone) exports into the layout the SAMcloud app already reads for level key "site".
 
 ``products/environment/`` holds ``outdoor.dxf``, ``outdoor.ifc``, ``environment.glb`` and ``classified.laz``. The DXF page

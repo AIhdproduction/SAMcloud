@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sanity guards for plan outlines (rooms, slabs, ceilings) and for line intersections of corner computations.
 
 A corner that intersects two nearly parallel lines lands kilometres away; one such vertex in a room outline turns the floor

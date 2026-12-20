@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review inside the DXF/IFC generation (samcloud.dxf.ai_review): indoor run_all step, drone chain step,
 automatic stage, CLI flags, project override, token summary line and i18n. The AI itself is always faked."""
 

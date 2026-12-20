@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chain runner and file stage of the indoor cleanup.
 
 The order of the steps is fixed here (decision round 1, section 2). Each step sees the labels and instances

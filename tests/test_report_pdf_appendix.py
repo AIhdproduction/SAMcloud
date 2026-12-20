@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Appendix of the protocol: no empty section without log warnings, camera-list hint, CLI flag."""
 
 from __future__ import annotations

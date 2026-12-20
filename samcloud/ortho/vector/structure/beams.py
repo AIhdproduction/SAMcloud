@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Beams: elongated soffit drops that span between supports.
 
 The overhead surface (ceiling- and beam-class points) is rasterised (median height per cell) and compared with the room's

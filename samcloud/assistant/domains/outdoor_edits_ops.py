@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor review ops of the object dossiers: the ground under vehicles, fence gaps, facade windows, roof parts.
 
 * ``fill_pavement_under``: the road / sidewalk continues under a vehicle: the part of the vehicle footprint (from the

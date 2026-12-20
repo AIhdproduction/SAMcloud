@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chain runner of the outdoor cleanup inside ``refine.refine_classification``.
 
 Stages (positions inside the refinement) and the fixed step order::

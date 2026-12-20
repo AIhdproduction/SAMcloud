@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Perimeter (KML area of interest) loading, projection, clipping and pipeline hook."""
 from __future__ import annotations
 

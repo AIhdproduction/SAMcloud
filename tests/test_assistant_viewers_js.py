@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The 2D review canvas and the IFC viewer JS still parse, and every assistant code path is guarded by its props."""
 
 from __future__ import annotations

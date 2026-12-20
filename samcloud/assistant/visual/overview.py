@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Whole-scene overview pictures of a project for the AI review (no photo overlay yet).
 
 The reviewer otherwise sees only per-object crops and dossier boxes.  This module renders, per project scope, a small set

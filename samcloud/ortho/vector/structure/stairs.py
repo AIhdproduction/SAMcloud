@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Straight stairs from stair-class points: footprint, travel direction, risers, riser height, tread depth, from / to height.
 
 A cluster of stair points is a stair only when its points rise steadily along its long axis (linear fit, slope 20..50 deg,

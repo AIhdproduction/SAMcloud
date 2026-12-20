@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The clean-plan hook: refined openings replace the 2D ones; DXF symbols carry sill/head/mullions; no re-plan loop."""
 
 from __future__ import annotations

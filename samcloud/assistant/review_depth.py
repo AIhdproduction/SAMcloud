@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth evidence of the AI review: the model surfaces measured against metric depth maps of the photos.
 
 The point cloud is photogrammetry only: where it is thin (white walls, dark furniture, glass) the point checks fail

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Lazy per-segment features for class-profile checks.
 
 :class:`FeatureContext` holds the whole cloud (positions, labels, colours, score/evidence columns,

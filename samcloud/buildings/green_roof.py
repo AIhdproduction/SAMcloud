@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Green roofs count as roof.
 
 Low vegetation (LAS 3), medium vegetation (4) and shrub (94) points that lie *on* a building roof - inside the outline or

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Segments of one class: instances, superpoints, sparse-voxel components or single points.
 
 Every builder receives the indices of the points of ONE class and returns a :class:`Segments`

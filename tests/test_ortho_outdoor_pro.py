@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor surveyor / DGM site-plan standard: trunks, crowns, hedges, 3D edges, roofs, spot heights, contour labels.
 
 All tests build real geometry, write a DXF and read it back with ezdxf.

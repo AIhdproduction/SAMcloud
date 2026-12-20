@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cameras of the 3D line mapping: the undistorted (PINHOLE) dense workspace of a project, its images, the
 sparse covisibility for neighbour selection and the optional COLMAP depth maps.
 

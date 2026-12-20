@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CLI: ``python -m samcloud.report <project_dir> [--lang de|en] [--camera-list] [--no-camera-list] [--no-class-details] [--json-only]``."""
 
 from __future__ import annotations

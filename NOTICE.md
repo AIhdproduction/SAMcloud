@@ -8,6 +8,8 @@ the terms of the GNU Affero General Public License as published by the Free
 Software Foundation, version 3 of the License. The full license text is in
 [LICENSE](LICENSE).
 
+Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [ATTRIBUTION.md](ATTRIBUTION.md).
+
 This program is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.

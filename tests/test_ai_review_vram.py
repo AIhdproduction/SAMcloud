@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """GPU memory and Ollama context of the automatic AI review, fresh reruns and console encodings.
 
 Covers: gpu_plan counting the memory this process can release and the memory of models Ollama holds, the GPU-adaptive

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 function installHiddenCloudNavigation(viewer, THREE, cloudHidden, getIfcGroup) {
   const earth = viewer.earthControls;
   const canvas = viewer.renderer.domElement;

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A curved curb body hangs below its axis in every travel direction (QA rule 17), swept or extruded."""
 
 from __future__ import annotations

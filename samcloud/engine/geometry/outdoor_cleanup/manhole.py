@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Manhole steps: 3a raised manhole components, 6b terrain manhole covers (compact disc or shape-aware cover)."""
 
 from __future__ import annotations

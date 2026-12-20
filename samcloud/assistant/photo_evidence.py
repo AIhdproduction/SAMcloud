@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photo evidence: an object, an opening or a wall position confirmed by several camera views (second evidence path).
 
 Where the classified point cloud is thin (:mod:`samcloud.assistant.cloud_quality`), the point evidence of

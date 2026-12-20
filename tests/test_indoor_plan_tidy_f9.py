@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 4 indoor pipeline (F9): facade line behind a curtain, one bar board, kitchen out of the wall, desks under monitors."""
 
 from __future__ import annotations

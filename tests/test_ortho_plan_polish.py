@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Plan polish: rooms from wall cells, regular furniture, wall-hugging kitchen run and clean labels (synthetic)."""
 
 from __future__ import annotations

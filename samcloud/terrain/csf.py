@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cloth simulation ground filter (CSF), after Zhang et al. (2016).
 
 The point cloud is turned upside down, a cloth grid drops onto the inverted

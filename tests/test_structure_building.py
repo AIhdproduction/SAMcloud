@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Combined multi-storey IFC: one storey per level, slab opening where the stair of the level below arrives."""
 
 from __future__ import annotations

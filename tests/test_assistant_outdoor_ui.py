@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor (drone) AI assistant on the /dxf page: one chat card between the DXF preview and the IFC viewer, picks in the
 SVG preview (LV95) and in the IFC viewer, coloured proposal, accept / undo / full control with the fast environment run
 (``scene,export,qa`` with ``cad_only``) and the in-place reload of both viewers.

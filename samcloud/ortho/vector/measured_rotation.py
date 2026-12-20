@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """When does an object keep the rotation it was measured with, and when does it snap to the wall axes?
 
 A rotation is measured only with clear support: the object is elongated, its evidence fills the turned rectangle

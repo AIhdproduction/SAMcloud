@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """P0.7 stall guard: the hung work is really stopped, the stalled batch is retried once at half size and the report
 records what the turn was doing (phase / tool / args) plus the stall count.  Fake providers and one fake child process
 only; no network, no model, no app."""

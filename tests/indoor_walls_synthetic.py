@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic indoor scans with walls at arbitrary angles for the full clean-plan chain.
 
 A scene is a set of room polygons (free floor) separated by wall bodies of a

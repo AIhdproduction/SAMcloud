@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pure-compute true orthophoto production in the DXF coordinate frame."""
 
 from samcloud.ortho.build import OrthoError, OrthoResult, build_orthophoto, load_ortho_result, ortho_fingerprint, ortho_output_dir

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-class review cards: the top-k worst components of a class with render, back-projection and numbers."""
 
 from __future__ import annotations

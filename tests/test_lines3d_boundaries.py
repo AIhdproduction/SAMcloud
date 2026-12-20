@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """WP2 class-aware junction and frame lines: boundary classification of 2D segments from the per-view SAM label
 raster (``samcloud/lines3d/boundaries.py``), kind propagation through the reconstruction contract
 (ImageSegments / Lines / concat_lines / line_kinds), the optional ``kind`` / ``kind_share`` output keys (old npz

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Generated Description texts for exported elements (MASTERPROMPT 10.1 point 2).
 
 Every exported element carries a Description: the scene element's own ``description`` when set,

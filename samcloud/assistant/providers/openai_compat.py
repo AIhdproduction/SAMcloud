@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """OpenAI and OpenRouter adapter (OpenAI-compatible Chat Completions API).
 
 One class for both services, differing by base URL and small flags:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class refinement rules on synthetic scenes.
 
 Covers the new R9 surface regions (ground / sidewalk per area with colour and height edges, foreign flat islands),

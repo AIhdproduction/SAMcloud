@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Checkpoint evaluation on a synthetic scene: 4 cameras over a plane with rendered bow-tie targets."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scene specification of the synthetic indoor bench (ground truth, metres, scene frame).
 
 A scene is described by explicit wall centre lines with thickness; rooms are the closed free regions between the

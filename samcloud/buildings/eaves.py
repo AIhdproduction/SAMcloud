@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Eaves / roof-edge height from the measured wall top (``buildings.eaves``).
 
 The DSM roof planes decide the roof height at the roof outline.  Where a flat or gently sloped roof ends in a

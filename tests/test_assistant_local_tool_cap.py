@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Local review batch tool-call cap: finalise edits early without changing the default behaviour."""
 
 from __future__ import annotations

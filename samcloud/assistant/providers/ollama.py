@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ollama adapter (local or LAN server, no API key, no costs).
 
 Endpoints: ``GET /api/tags`` (models), ``POST /api/show`` (capabilities, context length), ``POST /api/chat``

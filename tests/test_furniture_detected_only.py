@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture appears in the plan only where it was detected: catalogue blocks draw no stock chairs, pillows or blankets.
 
 Synthetic scenes only (no real plan data).  Footprints carry a few millimetres of noise so no corner lies exactly on a

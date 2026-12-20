@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Visual helpers of the AI assistant (privacy blur for every image that leaves the project towards a model)."""
 
 from __future__ import annotations

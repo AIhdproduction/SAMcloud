@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant edit history: accept, undo, re-apply by signature after a recompute, stale edits, no-op without edits."""
 
 from __future__ import annotations

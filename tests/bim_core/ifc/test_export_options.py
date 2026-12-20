@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Georeferencing, determinism, ceiling class switch, tilted ceilings and incomplete exports."""
 
 from __future__ import annotations

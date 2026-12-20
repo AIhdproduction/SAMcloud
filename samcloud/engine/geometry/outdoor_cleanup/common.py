@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shared helpers of the outdoor cleanup chain: sparse voxels, components, grids, colour, step context.
 
 Everything works on per-point arrays (1-D, length N, row aligned with ``xyz``) and is deterministic: no random

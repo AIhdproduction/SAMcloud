@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scale robustness of the indoor chain: decisions follow geometry, not one metric threshold crossing."""
 
 from __future__ import annotations

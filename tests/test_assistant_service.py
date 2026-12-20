@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant service API for the UI: availability, ask / preview / accept / undo, confirmation, chat.json, no key leaks."""
 
 from __future__ import annotations

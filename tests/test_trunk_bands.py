@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Multi-band trunk diameter: circle fits on several height slices, median of the agreeing slices."""
 from __future__ import annotations
 

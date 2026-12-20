@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Before / after comparison of two scorecards: score, realism and hygiene all on the checks evaluated in both runs,
 and per-check changes below the tolerance are not reported as improved / regressed."""
 

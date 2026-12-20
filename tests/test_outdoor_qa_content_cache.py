@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor QA result cache keyed on the CAD *content*: the same IFC + DXF (only write time / per-save GUIDs differ) reuses
 the stored rule results, a changed IFC, DXF, count or config runs the checks again.  The base QA of the next batch reuses
 the results of the accepted proposal of the batch before (same content, other scene hash)."""

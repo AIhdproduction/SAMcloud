@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Slab and ceiling geometry (outline polygons with holes, areas, volumes, elevations).
 
 ``top_elevation`` (slab) and ``elevation`` (ceiling) are absolute z values in the local model

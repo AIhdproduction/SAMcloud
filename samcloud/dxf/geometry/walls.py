@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wall centre-line, estimated wall-width and opening geometry.
 
 Wall thickness is inferred from the perpendicular spread of cut-band points.

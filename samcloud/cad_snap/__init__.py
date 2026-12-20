@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Snap CAD edges (DXF + IFC) to measured 3D line segments.
 
 Flag-guarded (``config/cad_snap.yml``, ``enabled: true`` by default, indoor wall + opening_jamb only).  Pure geometry: ``match`` estimates one robust

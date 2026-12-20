@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Object-centred oblique perspective views of one object, rendered from the source photos (360 cubemap faces).
 
 The six cubemap faces of a 360 frame share one camera centre: a virtual pinhole camera at that centre looking at the

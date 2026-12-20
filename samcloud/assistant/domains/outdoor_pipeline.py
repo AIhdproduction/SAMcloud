@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The outdoor assistant inside the environment chain: history backend, the ``_step_scene`` hook and the manual marking.
 
 * :func:`outdoor_backend` is the :class:`~samcloud.assistant.domains.base.HistoryBackend` of a drone project: model file

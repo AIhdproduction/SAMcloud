@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof forms from a building mesh.
 
 * :func:`building_mesh` - a clean surface mesh of one building's points (CPU): Poisson reconstruction (open3d) on a voxel

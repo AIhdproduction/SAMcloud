@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """End-to-end smoke test of the ported BIM core: Scene -> IFC -> IDS validation."""
 
 from __future__ import annotations

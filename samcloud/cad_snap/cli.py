@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Offline check: re-run only the CAD / IFC export of a project with the 3D-line snap into an output folder.
 
 The project is only read.  Indoor: every level's cached clean plan (``products/dxf/<level>/ortho/result.json`` and

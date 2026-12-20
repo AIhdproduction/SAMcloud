@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor adapter: snap the drone scene inputs (pavement, curbs, edge fit, buildings, site walls, fences) once.
 
 Called from ``samcloud.drone.run_environment.build_scene_outputs`` on in-memory copies of the step checkpoints, before

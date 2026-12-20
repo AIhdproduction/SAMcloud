@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Object masks on a rendered view with SAMcloud's own SAM3 (never TRELLIS' background removal).
 
 One SAM3 pass per render with three prompt groups: the object's label, person / face, screens.  The object mask is

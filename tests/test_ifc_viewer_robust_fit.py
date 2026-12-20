@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The IFC viewers frame robust bounds: one broken element (a kilometre-long slab spike) never decides the camera."""
 
 from __future__ import annotations

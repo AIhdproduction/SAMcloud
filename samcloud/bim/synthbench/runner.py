@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Run bench cases end to end: generate -> real pipeline (``python -m samcloud.engine.auto_dxf``) -> evaluate."""
 
 from __future__ import annotations

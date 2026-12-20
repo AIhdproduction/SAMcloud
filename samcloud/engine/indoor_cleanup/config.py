@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Configuration of the indoor cleanup chain (section ``indoor_cleanup`` of ``config/class_profiles.yml``).
 
 Layout (every key optional; missing keys take the defaults below, unknown keys are rejected)::

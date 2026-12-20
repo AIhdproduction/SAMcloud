@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor point-fit metrics of the benchmark harness.
 
 Ported from the round-5 reference analysis (scratchpad ``p08``; the logic is re-implemented here, nothing is imported

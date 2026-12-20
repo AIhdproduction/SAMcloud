@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """API keys and the Ollama server address of the AI assistant, stored outside the repository.
 
 File: ``<user config dir>/ai_credentials.yaml`` (see :func:`samcloud.core.secretfile.config_dir`), owner-only.

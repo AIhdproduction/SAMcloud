@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Fit a TRELLIS mesh (arbitrary frame and scale) to the object's scan points (plan metres, z above the floor).
 
 Orientation hypotheses (Z-up and Y-up, yaw grid around the mesh's principal axis), start scale from the observed

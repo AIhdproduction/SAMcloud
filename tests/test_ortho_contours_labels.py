@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Unit and behavioral tests for outdoor DTM contours and smart text labels."""
 
 from __future__ import annotations

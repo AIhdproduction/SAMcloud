@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Step 7a: wall strips with real wall evidence keep their label through the neighbourhood majority.
 
 The 3x3x3 majority relabels points whose own class is a minority (< 25 %) in their voxel neighbourhood. A thin

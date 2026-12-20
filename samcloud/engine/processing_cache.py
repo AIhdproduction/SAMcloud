@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Processing cache: keep a run's intermediates so step 6 can be recomputed in minutes.
 
 Enabled per project (storage setting ``keep_processing_cache``). After SAM the

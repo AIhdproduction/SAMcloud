@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Remove ghost layers: weak copies of a surface stacked parallel to it (outdoor step 6).
 
 On repetitive texture (roof tiles, corrugated sheets, paving) PatchMatch finds a

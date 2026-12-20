@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Optional opening steps (on in the shipped config): G1R window off-plane and D1R mixed door/window openings.
 
 Both use the per-point SAM view evidence of the score file when it is there (``evidence: true``, module

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read tools of the systematic AI review for the outdoor (drone site) domain, tool tier "full".
 
 * ``element_fit(element_id)``: how well a site element matches the classified drone cloud --

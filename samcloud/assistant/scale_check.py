@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scale check from known dimensions: is the model metrically right, measured on things whose size is known?
 
 Known dimensions (plausible standard ranges, generic for every capture):

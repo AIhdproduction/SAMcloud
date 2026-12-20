@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tight furniture footprints from an instance's own points (cloud + COLMAP depth voxels).
 
 An instance's ``instances.json`` bounding box is a loose world AABB: rotated into the plan it is a diamond that

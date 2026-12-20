@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """(T6) Green roofs count as roof (samcloud/buildings/green_roof.py).
 
 Synthetic buildings only (no project data, no GPU, no LLM): flat and inclined roofs, half planted with low vegetation (LAS 3).

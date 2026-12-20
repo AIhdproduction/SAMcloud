@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """QA of assistant proposals: valid edits pass against the baseline, the IFC agrees with the plan, new findings fail."""
 
 from __future__ import annotations

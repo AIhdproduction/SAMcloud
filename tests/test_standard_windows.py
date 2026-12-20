@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Standard window sizes in the IFC scene (samcloud.bim.scene_builder).
 
 Synthetic flats with one window in an exterior wall: a measured clear opening is snapped to a nominal window size plus a

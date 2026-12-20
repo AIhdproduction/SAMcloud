@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scene overview pictures of the AI review (P1d): indoor storey / cuts / room cuts / axonometric, outdoor site / roof /
 facades, the index cache, the ``scene_overview`` tool (switch + lean) and the privacy pre-step of ``_prepare_dossiers``.
 

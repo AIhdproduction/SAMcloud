@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Apply mode "Auto" of the DXF / IFC chat: a proposal that passed the QA is applied when it is measurably better.
 
 :func:`decide` measures the proposal on a copy (nothing on disk changes):

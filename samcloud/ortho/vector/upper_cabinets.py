@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Upper kitchen cabinets (A-OBEN) from the 1.80-2.20 m band above a base-cabinet run.
 
 The base run (A-EINB) stays a solid footprint.  Wall units hanging above it are

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Screens and ceiling fixtures reach SAM3 on every start path; reclassify staging stays on the cache's volume."""
 
 from __future__ import annotations

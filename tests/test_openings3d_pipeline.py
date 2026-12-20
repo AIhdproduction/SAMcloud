@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pipeline of the 3D opening refinement: full mode on rendered synthetic photographs, fallbacks, freshness, cache."""
 
 from __future__ import annotations

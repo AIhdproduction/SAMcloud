@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor interior-architecture catalogue: symbols, wall snapping, islands, upper cabinets, room names, layers.
 
 All tests build real geometry / real DXF documents and read the written DXF back with ezdxf.

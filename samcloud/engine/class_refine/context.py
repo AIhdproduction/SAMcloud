@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shared state and helpers of the class refinement rules.
 
 All arrays are per point and row-aligned with ``xyz`` (metres, z up). Expensive derived data (terrain model,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """samcloud.cad_snap.outdoor: straight runs, curb / pavement snap, and the scene step of the synthetic drone project."""
 
 from __future__ import annotations

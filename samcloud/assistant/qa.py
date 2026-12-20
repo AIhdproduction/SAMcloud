@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """QA of an assistant proposal against the automatic baseline plan.
 
 The proposal's plan goes through the real export chain (``build_scene`` -> ``write_ifc`` -> ``validate_ifc``: IDS,

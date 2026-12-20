@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Civil-engineering objects of the outdoor model: curbs, road markings and manholes.
 
 * ``CurbElement`` per ``CurbAxis`` (the IFC writer chooses extrusion vs. sweep from ``ifc.curb_sweep``);

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Workflow panel: live step 1 (image preparation) and the AprilTag status of the control-point step.
 
 All projects, progress files and reports are synthetic. The panel is rendered once; the refresh timer

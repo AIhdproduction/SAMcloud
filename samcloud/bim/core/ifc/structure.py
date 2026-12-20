@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured structure: IfcColumn and IfcBeam with their types, profiles, standard psets and base quantities.
 
 * Column: ``IfcRectangleProfileDef`` (rotated by ``rotation``) or ``IfcCircleProfileDef`` extruded upward from ``base_z``

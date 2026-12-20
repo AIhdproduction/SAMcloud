@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Screens from the mask outlines recorded during the SAM pass: dark screens without points, and what is no screen."""
 
 from __future__ import annotations

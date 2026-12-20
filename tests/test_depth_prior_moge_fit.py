@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """MoGe-2 specific prior alignment (2026-12-05, test_home) and the unchanged Depth-Anything path.
 
 Synthetic depth maps only; no network is loaded.

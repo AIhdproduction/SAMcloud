@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """W: washbasins. The rim is the densest horizontal off-wall level in the basin column; below it a vanity
 cabinet is furniture, a pedestal is sanitary; the rim band is sanitary. W3 uses SAM score evidence for the
 cabinet, W1 completes it geometrically. Construction material (baskets, bottles) is never relabelled; basins

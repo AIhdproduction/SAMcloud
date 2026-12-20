@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-point fine terms: which object a classified point is (sofa, bed, cat tree ...).
 
 SAM3 scores every prompt term as its own query, but the terms are pooled into

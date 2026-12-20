@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-point fine SAM terms: votes, aliases, hand-over through step 6, product PLY and vocabulary."""
 
 from __future__ import annotations

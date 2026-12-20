@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Share viewer robustness on phones: device profile, crash guard, context loss, error details panel."""
 
 from __future__ import annotations

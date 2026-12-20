@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Claude subscription provider (claude-agent-sdk) with a fake SDK: options (no built-in tools, no settings, no
 prompts), token via the subprocess env, API keys blanked, tool calls through our handler, usage / cost, error mapping,
 the token helpers of the credentials and the agentic path of run_turn.  No network, no CLI."""

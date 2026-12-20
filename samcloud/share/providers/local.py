@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Local provider: copies the package into a directory and optionally serves it over HTTP for previews."""
 
 from __future__ import annotations

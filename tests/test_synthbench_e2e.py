@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic bench: one tiny end-to-end run through the real auto_dxf chain (opt-in, ~40-90 s).
 
 Enable with ``set SAMCLOUD_SYNTHBENCH_E2E=1``; skipped otherwise so the default suite stays fast.

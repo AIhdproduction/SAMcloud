@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review: the end gate gives its findings back to the model before it takes turns back.
 
 * the end gate builds its finding list (check, before / after, turn, edits, elements, planned take-back) and asks the

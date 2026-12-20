@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Score history: per project ``reports/ai_quality_<scope>.json`` and the anonymous local ``quality_ledger.jsonl``."""
 
 from __future__ import annotations

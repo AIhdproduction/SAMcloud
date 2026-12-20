@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Visual flow of the automatic AI review (P1e): the photo realism of the model drives the review.
 
 Everything the review needs from :mod:`samcloud.assistant.visual.realism`, in one place:

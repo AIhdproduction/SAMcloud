@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """P1e visual review flow + P5 provider profiles (samcloud.assistant.review_visual, review_tools_visual, review_profiles,
 the check loop of samcloud.assistant.score_guard, the Anthropic thinking round-trip).
 

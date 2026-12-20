@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Self-learned tools: object types the model defines, proves and reuses (plus the sandbox of the script store).
 
 Synthetic projects, a temporary library folder, fake providers: no GPU, no LLM, no real project."""

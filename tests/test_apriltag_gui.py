@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AprilTag GUI: print dialog on the control-points page, scale report table, project-creation switch."""
 
 from __future__ import annotations

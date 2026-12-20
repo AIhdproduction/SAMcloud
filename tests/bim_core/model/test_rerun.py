@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Re-run policy: matching, manual and locked protection, removal, remapping and group undo."""
 
 from __future__ import annotations

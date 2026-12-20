@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """
 Minimal reader for COLMAP's TEXT model output (cameras.txt, images.txt).
 No dependency on pycolmap. Only reads what the classification step needs:

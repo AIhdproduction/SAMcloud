@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cloud quality map of the AI review: where is the classified point cloud dense, noisy or full of gaps?
 
 The review trusts the point cloud where it is dense and the photos where it is thin.  This module measures, per room

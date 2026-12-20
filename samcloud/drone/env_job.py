@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Background job for the outdoor environment chain, controlled purely through files.
 
 The UI never talks to the worker process directly: ``start_environment_job`` launches

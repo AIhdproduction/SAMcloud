@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 4 indoor fixes (F9): deleted upper cabinet leaves no X in the DXF, assistant heights reach the IFC, ceiling switch."""
 
 from __future__ import annotations

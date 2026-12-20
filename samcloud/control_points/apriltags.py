@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AprilTag detection, triangulation and scale estimation for indoor models.
 
 Pixel coordinates follow COLMAP's convention: the centre of the top-left pixel

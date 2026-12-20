@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Remove stray points from the sparse (COLMAP) cloud before it is shown.
 
 The sparse model itself stays untouched: dense reconstruction, georeferencing

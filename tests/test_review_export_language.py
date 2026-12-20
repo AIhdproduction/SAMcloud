@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The AI review's export after its edits writes the DXF in the language of the run's final export, and the label
 check compares with the language asked for the export (not the UI language).  No GPU, no real project."""
 

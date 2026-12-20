@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Stairs: IfcStair with IfcStairType, aggregated IfcStairFlight and landing IfcSlab (LANDING).
 
 Decisions (see docs/IFC_MAPPING.md, "Stairs (WP5.3)"):

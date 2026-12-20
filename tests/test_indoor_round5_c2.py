@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor round 5 (C2): short wall pieces without a wall of their own are peeled from their free end."""
 
 from __future__ import annotations

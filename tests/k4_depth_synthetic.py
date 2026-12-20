@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic depth maps for the depth tests: pinhole cameras looking at a few boxes on a floor, rendered with a small
 z-buffer rasteriser (no GPU, no project data).  World = plan native coordinates (units_per_metre 1)."""
 

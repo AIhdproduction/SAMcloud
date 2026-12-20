@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Where the AI assistant keeps and finds the files of one project level.
 
 The assistant only ever acts on ONE project's result files:

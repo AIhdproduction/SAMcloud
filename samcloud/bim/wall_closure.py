@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Closure of the wall shell of an IFC scene: where do walls fail to meet?
 
 The owner's rule for the indoor model: every wall is closed - walls meet flush at corners and junctions, run from the

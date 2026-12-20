@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Run one statically checked agent script in a separate, restricted Python process.
 
 Layers (see also :mod:`samcloud.assistant.scripts.checker` and ``_runner.py``):

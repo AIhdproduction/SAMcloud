@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Geometry and colour-aware semantic voting inside point-cloud superpoints."""
 
 from __future__ import annotations

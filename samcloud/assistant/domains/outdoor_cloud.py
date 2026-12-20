@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The classified outdoor point cloud of a drone project for the AI assistant (read tools and evidence).
 
 Source: the working cloud of the environment chain, in the local frame of the Scene: the refined classes of
