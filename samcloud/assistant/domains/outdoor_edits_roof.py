@@ -293,8 +293,8 @@ def _corner_chain(ring: np.ndarray, point: np.ndarray) -> dict | None:
     return {"edges": [], "before": (i - 1) % count, "after": i, "turn_deg": float(turn_angles(ring)[i]), "kind": "vertex", "vertex": i}
 
 
-def _move_plan_vertices(building: Any, moves: list[tuple[np.ndarray, np.ndarray]]) -> Any:
-    """Move every mesh vertex at the plan position ``old`` (within 2 mm) to ``new`` (z kept); degenerate faces dropped."""
+def _move_plan_vertices(ctx: Any, building: Any, moves: list[tuple[np.ndarray, np.ndarray]]) -> Any:
+    """Move vertices within 2 mm of each plan position and remap wall and roof faces when triangles collapse."""
     v, t, roles = _arrays(building)
     v = v.copy()
     for old, new in moves:
@@ -305,6 +305,18 @@ def _move_plan_vertices(building: Any, moves: list[tuple[np.ndarray, np.ndarray]
         a, b, c = v[face]
         if float(np.linalg.norm(np.cross(b - a, c - a))) > 1e-9:
             keep.append(index)
+    if len(keep) != len(t):
+        # Both the facade walls and the roof slabs index the building's original triangle list.
+        remap = {old: new for new, old in enumerate(keep)}
+        for wall in _oe().elements_of(ctx.scene, "wall"):
+            if wall.building_id == building.id and wall.evidence.get("face_indices"):
+                faces = [remap[i] for i in wall.evidence["face_indices"] if i in remap]
+                ctx.put(wall.model_copy(update={"evidence": {**wall.evidence, "face_indices": faces}}))
+        slabs = _extra_list(building, "roof_slabs")
+        if slabs:
+            for slab in slabs:
+                slab["faces"] = [remap[i] for i in slab["faces"] if i in remap]
+            building = _with_extra(building, "roof_slabs", [slab for slab in slabs if slab["faces"]])
     t, roles = t[keep], roles[keep]
     params = building.params.model_copy(update={"vertices": [tuple(map(float, p)) for p in v], "triangles": [tuple(map(int, f)) for f in t],
                                                 "face_roles": [int(r) for r in roles]})
@@ -357,7 +369,7 @@ def _op_set_corner(ctx: Any, op: EditOp) -> list[Change]:
                      "start": start.round(4).tolist(), "end": end.round(4).tolist(), "ccw": bool(turn > 0),
                      "evidence": str((op.params.get("evidence") or op.evidence) or "assumed")})
         text = f"corner made a {radius:.2f} m arc"
-    changed = _move_plan_vertices(building, moves)
+    changed = _move_plan_vertices(ctx, building, moves)
     changed = _with_extra(changed, "outline_arcs", arcs)
     ctx.put(changed)
     return [Change(building.id, "building", "modified", oe.snapshot(ctx.scene, building), oe.snapshot(ctx.scene, changed), text)]

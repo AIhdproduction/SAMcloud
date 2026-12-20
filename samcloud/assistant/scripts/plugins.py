@@ -116,9 +116,10 @@ def building_evidence(instances: list[Any], ps: Any, slot: Slot) -> dict[str, An
             points = np.zeros((0, 3))
         for index, plane in enumerate(planes):
             normal = np.asarray(getattr(plane, "normal", [0, 0, 1]), dtype=float)
+            inliers = getattr(plane, "inliers", None)
             item = {"building_id": building, "index": index, "normal": [_r(v, 5) for v in normal],
                     "d": _r(getattr(plane, "d", 0.0), 4), "rmse": _r(getattr(plane, "rmse", 0.0) or 0.0, 4),
-                    "inliers": int(len(getattr(plane, "inliers", []) or []))}
+                    "inliers": len(inliers) if inliers is not None else 0}
             if slot.name == "facade_plane":
                 segment = getattr(plane, "segment", None)
                 if segment is not None and not segment.is_empty:
@@ -301,7 +302,7 @@ def run_step_plugins(step: str, data: Any, *, project: Any = None, ps: Any = Non
                                           "deltas": winner.deltas if winner else {}}
             log(f"slot plugin {slot.name}: winner {outcome.winner}, {replaced} replacements, {len(runs)} versions")
         except Exception as error:  # noqa: BLE001 - the step keeps its own result
-            LOGGER.warning("slot plugin %s failed (%s: %s)", slot.name, type(error).__name__, error)
+            LOGGER.warning("slot plugin %s failed (%s: %s)", slot.name, type(error).__name__, error, exc_info=True)
             report["slots"][slot.name] = {"status": "failed", "error": f"{type(error).__name__}: {error}"[:300]}
     return current, report
 
