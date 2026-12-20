@@ -602,6 +602,15 @@ def refine_instance_ids(xyz, point_class, instance_id, metadata, params=None, ex
     return final, out
 
 
+def compact_instance_indices(values, offset=0):
+    """Check point or view-instance indices before narrowing or adding a view's offset."""
+    values = np.asarray(values)
+    if values.size and (values.min() < 0 or int(values.max()) + offset > np.iinfo(np.int32).max):
+        raise ValueError("Instance association indices must fit in nonnegative int32")
+    indices = values.astype(np.int32, copy=False)
+    return indices + offset if offset else indices
+
+
 def associate_instances(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_prompt, n_points,
                         resolved_class, xyz, params, prompt_texts, generic_prompt_ids=(),
                         vinst_view=None, exclude_mask=None):
@@ -615,27 +624,28 @@ def associate_instances(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_pro
     added = list(params.get("secondary_prompt_ids") or ())
     prompts = np.asarray(vinst_prompt, dtype=np.int32)
     count = len(prompts)
-    if not added or len(vinst_class) != count or len(vinst_conf) != count:
+    point_idx = compact_instance_indices(point_idx)
+    vinst_idx = compact_instance_indices(vinst_idx)
+    is_added = np.isin(prompts, np.asarray(added, dtype=np.int32))
+    if not is_added.any() or len(vinst_class) != count or len(vinst_conf) != count:
         return _associate_layer(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_prompt, n_points, resolved_class,
                                 xyz, params, prompt_texts, generic_prompt_ids, vinst_view, exclude_mask)
-    point_idx, vinst_idx = np.asarray(point_idx, dtype=np.int32), np.asarray(vinst_idx, dtype=np.int32)
-    if len(vinst_idx) and (vinst_idx.min() < 0 or vinst_idx.max() >= count):
+    if len(vinst_idx) and vinst_idx.max() >= count:
         raise ValueError("vinst_idx contains an out-of-range instance")
     views = np.arange(count, dtype=np.int32) if vinst_view is None else np.asarray(vinst_view, dtype=np.int32)
-    is_added = np.isin(prompts, np.asarray(added, dtype=np.int32))
 
     def layer(selected, layer_params, mask):
         number = np.cumsum(selected, dtype=np.int32) - 1  # keeps the order, hence the numbering of the roots
         rows = selected[vinst_idx]
+        points, instances = point_idx[rows], number[vinst_idx[rows]]
+        del rows
         return _associate_layer(
-            point_idx[rows], number[vinst_idx[rows]], np.asarray(vinst_class)[selected],
+            points, instances, np.asarray(vinst_class)[selected],
             np.asarray(vinst_conf)[selected], prompts[selected], n_points, resolved_class, xyz,
             layer_params, prompt_texts, generic_prompt_ids, views[selected], mask,
         )
 
     ids, metadata = layer(~is_added, params, exclude_mask)
-    if not is_added.any():
-        return ids, metadata
     taken = ids > 0
     if exclude_mask is not None:
         taken = taken | np.asarray(exclude_mask, dtype=bool)
@@ -723,18 +733,59 @@ def _add_secondary_layer(xyz, ids, metadata, added_ids, added_metadata, params):
     return out, records
 
 
+_VOTE_BLOCK_ROWS = 1_000_000
+
+
+def _vote_blocks(point_idx, vinst_idx):
+    """Keep all votes for a point together, in their original floating-point summation order."""
+    if len(point_idx) <= _VOTE_BLOCK_ROWS:
+        yield point_idx, vinst_idx
+        return
+    order = np.argsort(point_idx, kind="stable")
+    start = 0
+    while start < len(order):
+        stop = min(start + _VOTE_BLOCK_ROWS, len(order))
+        if stop < len(order):
+            last_point = point_idx[order[stop - 1]]
+            stop = np.searchsorted(point_idx, last_point, side="right", sorter=order)
+        rows = order[start:stop]
+        yield point_idx[rows], vinst_idx[rows]
+        start = stop
+
+
+def _assign_votes(point_idx, vinst_idx, roots, root_class, vinst_conf, vinst_view, n_views,
+                  resolved_class, min_views, assigned_root):
+    """Limit unique keys, inverse indices and winner sorting to one block of complete points."""
+    n_roots = len(root_class)
+    pair_key = point_idx.astype(np.int64) * n_roots
+    pair_key += roots[vinst_idx]
+    unique_key, inverse = np.unique(pair_key, return_inverse=True)
+    weight = np.bincount(inverse, weights=vinst_conf[vinst_idx].astype(np.float64), minlength=len(unique_key))
+    view_key = np.unique(pair_key * n_views + vinst_view[vinst_idx].astype(np.int64))
+    distinct_views = np.bincount(np.searchsorted(unique_key, view_key // n_views), minlength=len(unique_key))
+    key_point = unique_key // n_roots
+    key_root = unique_key % n_roots
+    # Sorting by weight within each point leaves its group boundaries unchanged.
+    is_first = np.r_[True, key_point[1:] != key_point[:-1]]
+    total = np.bincount(np.cumsum(is_first) - 1, weights=weight)
+    # Highest weight wins, with the lowest root breaking ties.
+    order = np.lexsort((key_root, -weight, key_point))
+    win = order[is_first]
+    win_point, win_root = key_point[win], key_root[win]
+    good = (distinct_views[win] >= min_views) & (weight[win] >= 0.5 * total)
+    good &= resolved_class[win_point].astype(np.int64) == root_class[win_root]
+    assigned_root[win_point[good]] = win_root[good]
+
+
 def _associate_layer(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_prompt, n_points,
                      resolved_class, xyz, params, prompt_texts, generic_prompt_ids=(),
                      vinst_view=None, exclude_mask=None):
     """Associate the masks of one layer.
 
     ``point_idx`` and ``vinst_idx`` are one compact membership row per visible
-    point.  All large temporary indices are int32; scipy owns the sparse matrix
-    itself, which avoids a dense view-instance by point allocation.
+    point. The sparse membership matrix uses int32 indices and counts.
     """
     params = dict(params or {})
-    point_idx = np.asarray(point_idx, dtype=np.int32)
-    vinst_idx = np.asarray(vinst_idx, dtype=np.int32)
     xyz = np.asarray(xyz, dtype=np.float64)
     resolved_class = np.asarray(resolved_class)
     vinst_class = np.asarray(vinst_class, dtype=np.int32)
@@ -750,9 +801,9 @@ def _associate_layer(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_prompt
     empty = np.zeros(n_points, dtype=np.uint32)
     if not len(point_idx) or not count:
         return empty, []
-    if point_idx.min(initial=0) < 0 or point_idx.max(initial=-1) >= n_points:
+    if point_idx.max() >= n_points:
         raise ValueError("point_idx contains an out-of-range point")
-    if vinst_idx.min(initial=0) < 0 or vinst_idx.max(initial=-1) >= count:
+    if len(vinst_idx) and vinst_idx.max() >= count:
         raise ValueError("vinst_idx contains an out-of-range instance")
 
     # int32 data: the product accumulates shared-point counts and must not overflow.
@@ -779,27 +830,13 @@ def _associate_layer(point_idx, vinst_idx, vinst_class, vinst_conf, vinst_prompt
     # Conf-weighted point votes, fully vectorised: a point must have multiple
     # distinct source views and a clear (>= 50 %) winner of the right class.
     min_views = int(params.get("min_views", 2))
-    pair_root = roots[vinst_idx]
-    pair_key = point_idx.astype(np.int64) * n_roots + pair_root
-    unique_key, inverse = np.unique(pair_key, return_inverse=True)
-    weight = np.bincount(inverse, weights=vinst_conf[vinst_idx].astype(np.float64), minlength=len(unique_key))
     n_views = int(vinst_view.max(initial=0)) + 1
-    view_key = np.unique(pair_key * n_views + vinst_view[vinst_idx].astype(np.int64))
-    distinct_views = np.bincount(np.searchsorted(unique_key, view_key // n_views), minlength=len(unique_key))
-    key_point = unique_key // n_roots
-    key_root = unique_key % n_roots
-    total = np.bincount(key_point, weights=weight, minlength=n_points)
-    # Winner per point: highest weight (lowest root on ties) -> first row of its point group.
-    order = np.lexsort((key_root, -weight, key_point))
-    is_first = np.r_[True, key_point[order][1:] != key_point[order][:-1]]
-    win = order[is_first]
-    win_point, win_root = key_point[win], key_root[win]
     root_class = np.zeros(n_roots, dtype=np.int64)
     root_class[roots] = vinst_class
-    good = (distinct_views[win] >= min_views) & (weight[win] >= 0.5 * total[win_point])
-    good &= np.asarray(resolved_class)[win_point].astype(np.int64) == root_class[win_root]
     assigned_root = np.full(n_points, -1, dtype=np.int64)
-    assigned_root[win_point[good]] = win_root[good]
+    for points, instances in _vote_blocks(point_idx, vinst_idx):
+        _assign_votes(points, instances, roots, root_class, vinst_conf, vinst_view, n_views,
+                      resolved_class, min_views, assigned_root)
 
     # Split spatially disconnected components before numbering.
     radius = float(params.get("split_radius_m", 0.05))

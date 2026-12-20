@@ -21,7 +21,8 @@ if __package__:
     from .ply_io import read_fused_points, read_vis_file, write_classified_ply
     from .sam_labeler import HeadFusionLabeler, SemanticLabeler
     from .instances import (
-        associate_instances, recorded_prompt_indices, secondary_prompt_indices, tag_point_mask, write_instance_product,
+        associate_instances, compact_instance_indices, recorded_prompt_indices, secondary_prompt_indices,
+        tag_point_mask, write_instance_product,
     )
     from .screen_masks import FILE_NAME as SCREEN_MASKS_NAME, invalidate_screen_masks, view_record, write_screen_masks
 else:
@@ -30,7 +31,8 @@ else:
     from ply_io import read_fused_points, read_vis_file, write_classified_ply
     from sam_labeler import HeadFusionLabeler, SemanticLabeler
     from instances import (
-        associate_instances, recorded_prompt_indices, secondary_prompt_indices, tag_point_mask, write_instance_product,
+        associate_instances, compact_instance_indices, recorded_prompt_indices, secondary_prompt_indices,
+        tag_point_mask, write_instance_product,
     )
     from screen_masks import FILE_NAME as SCREEN_MASKS_NAME, invalidate_screen_masks, view_record, write_screen_masks
 
@@ -949,7 +951,7 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                         mask_error = error
                     if mask_error is not None:
                         mask_views.clear()  # a part of the views would misjudge what the others saw
-                local_ids = np.asarray(instance_out.get("point_local_instance", ()), dtype=np.int32)
+                local_ids = np.asarray(instance_out.get("point_local_instance", ()))
                 local_meta = list(instance_out.get("instances", ()))
                 if len(local_ids) == len(sel_points) and local_meta:
                     base = len(instance_classes_meta)
@@ -962,11 +964,11 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                     for winners in (local_ids, instance_out.get("point_secondary_instance")):
                         if winners is None:
                             continue
-                        winners = np.asarray(winners, dtype=np.int32)
+                        winners = np.asarray(winners)
                         valid_instance = (winners >= 0) & confident
                         if np.any(valid_instance):
-                            instance_point_rows.append(sel_points[valid_instance].astype(np.int32, copy=False))
-                            instance_vinst_rows.append((base + winners[valid_instance]).astype(np.int32, copy=False))
+                            instance_point_rows.append(compact_instance_indices(sel_points[valid_instance]))
+                            instance_vinst_rows.append(compact_instance_indices(winners[valid_instance], base))
             for threshold, (scores, view_counts, seen_counts) in vote_states.items():
                 accumulate_weighted_votes(scores, view_counts, sel_points, point_probs, threshold, seen_counts)
             if evidence:  # same final probabilities the main vote accumulated
@@ -1007,8 +1009,12 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
         write_classified_ply(destination, xyz, rgb, final_class)
         if threshold == args.background_threshold and instances_enabled:
             if instance_point_rows:
+                instance_points = np.concatenate(instance_point_rows)
+                instance_point_rows.clear()
+                instance_masks = np.concatenate(instance_vinst_rows)
+                instance_vinst_rows.clear()
                 instance_id, instance_metadata = associate_instances(
-                    np.concatenate(instance_point_rows), np.concatenate(instance_vinst_rows),
+                    instance_points, instance_masks,
                     np.asarray(instance_classes_meta, dtype=np.int32), np.asarray(instance_conf_meta, dtype=np.float32),
                     np.asarray(instance_prompt_meta, dtype=np.int32), len(xyz), final_class, xyz, instance_params,
                     flat_prompts, generic_prompt_ids, np.asarray(instance_view_meta, dtype=np.int32),
@@ -1016,6 +1022,7 @@ def run_segearth_ov3(args, xyz, rgb, cameras, images, image_items, class_names, 
                     exclude_mask=tag_point_mask(
                         xyz, Path(args.summary_file).parent / "apriltag_report.json" if args.summary_file else None),
                 )
+                del instance_points, instance_masks
             else:
                 instance_id, instance_metadata = np.zeros(len(xyz), dtype=np.uint32), []
             write_instance_product(destination, instance_id, instance_metadata,

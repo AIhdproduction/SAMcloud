@@ -8,11 +8,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from samcloud.engine import instances
 from samcloud.engine.instances import (
     JSON_NAME,
     SOURCE_NAME,
     associate_instances,
     attach_instances,
+    compact_instance_indices,
     snapshot_instances,
     write_instance_product,
 )
@@ -31,6 +33,44 @@ def _generate_noisy_cluster(center: tuple[float, float, float], count: int, radi
     jitter = rng.uniform(-0.003, 0.003, chosen.shape)
     points = chosen + jitter + np.array([cx, cy, cz], dtype=np.float64)
     return points
+
+
+def test_instance_votes_match_original_across_blocks(monkeypatch) -> None:
+    """Point 2 ties across a block boundary. Point 3 has two votes from just one view."""
+    monkeypatch.setattr(instances, "_VOTE_BLOCK_ROWS", 5)
+    xyz = np.zeros((7, 3))
+    xyz[:, 0] = np.arange(7)
+    ids, metadata = associate_instances(
+        point_idx=[4, 2, 0, 3, 2, 0, 4, 2, 3, 2, 6, 6, 1, 1],
+        vinst_idx=[3, 2, 0, 0, 1, 1, 2, 3, 0, 0, 2, 3, 0, 1],
+        vinst_class=[1] * 4, vinst_conf=[0.75] * 4, vinst_prompt=[0, 0, 1, 1],
+        n_points=len(xyz), resolved_class=np.ones(7), xyz=xyz,
+        params={"min_points": 1, "min_shared_points": 2, "min_views": 2, "split_radius_m": 0,
+                "class_names": ["object"]},
+        prompt_texts=["chair", "table"], vinst_view=[0, 1, 0, 1],
+    )
+    # Captured from the original single-pass association.
+    np.testing.assert_array_equal(ids, np.array([1, 1, 1, 0, 2, 0, 2], dtype=np.uint32), strict=True)
+    assert metadata == [
+        {"id": 1, "class_id": 1, "class_name": "object", "label": "chair", "label_index": 1,
+         "point_count": 3, "centroid": [1.0, 0.0, 0.0], "bbox_min": [0.0, 0.0, 0.0],
+         "bbox_max": [2.0, 0.0, 0.0], "view_count": 2, "confidence": 0.75},
+        {"id": 2, "class_id": 1, "class_name": "object", "label": "table", "label_index": 1,
+         "point_count": 2, "centroid": [5.0, 0.0, 0.0], "bbox_min": [4.0, 0.0, 0.0],
+         "bbox_max": [6.0, 0.0, 0.0], "view_count": 2, "confidence": 0.75},
+    ]
+
+
+def test_instance_indices_check_bounds_before_cast_and_offset() -> None:
+    limit = 2 ** 31 - 1
+    points = compact_instance_indices(np.array([0, limit], dtype=np.int64))
+    masks = compact_instance_indices(np.array([0, 1], dtype=np.int32), offset=limit - 1)
+    assert points.dtype == masks.dtype == np.int32
+    assert points.tolist() == [0, limit]
+    assert masks.tolist() == [limit - 1, limit]
+    for values, offset in [([-1], 0), ([limit + 1], 0), ([2 ** 32], 0), ([1], limit)]:
+        with pytest.raises(ValueError, match="int32"):
+            compact_instance_indices(values, offset)
 
 
 def test_associate_four_chairs_multiview() -> None:
