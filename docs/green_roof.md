@@ -16,6 +16,10 @@ Points of the classes 3 (low vegetation), 4 (medium vegetation) and 94 (shrub), 
 
 Implementation: `samcloud/buildings/green_roof.py` (`find_green_roof`). Switch: `buildings.green_roof.enabled`.
 
+Before this step the class refinement already keeps planted roofs as low vegetation: vegetation heights are measured above the
+local support surface (which contains flat roofs), and a roof rim with only a few points over 2 m is no tree
+(`vegetation_split.min_tree_points`, `min_tree_share`, [class_refine.md](class_refine.md), R2).
+
 ## Where it acts
 
 | Place | Effect |

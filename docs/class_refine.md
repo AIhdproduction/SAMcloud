@@ -8,6 +8,9 @@ the LAS export (`pipeline._class_refine_stage`).
   (`config/geometry.yml`, section `outdoor_cleanup`, on by default), the indoor cleanup chain (`config/class_profiles.yml`,
   section `indoor_cleanup`, on by default, includes the `instance_repair` step, see [instances.md](instances.md)), the window
   filter, then this stage, then the 3D line mapping.
+- Earlier in step 6 outdoor clouds (drone, 360 outdoor) lose their weak parallel ghost layers above and below roofs and ground
+  (`layer_cleanup` in `config/colmap.yml`, `samcloud/colmap/layer_cleanup.py`; skipped when the scale is unknown). That stage
+  removes points; this one only relabels.
 - It never adds, moves or deletes points, so it cannot create extra point layers at walls ("no double-thick walls").
 - Surface classes only take points that lie in their local plane.
 - Points that were never classified (id 255) are never touched.
@@ -38,6 +41,11 @@ Summary key: `class_refine`.
 | `green_index_min` | Excess green (2G−R−B)/(R+G+B) above which a point looks green. |
 
 ## Rules (fixed order)
+
+Run order outdoors (`OUTDOOR_RULES` in `rules.py`): `ground_lift`, `raised_vegetation`, `vegetation_split`, `tree_whole`,
+`vegetation_on_terrain`, `roof`, `facade`, `stairs`, `surface_regions`, `surface_fine`, `surface_islands`, `surface_mixed`,
+`spikes`, `islands`, `road_markings`. Indoors: `floor_objects`, `orientation`, `islands`. The R numbers below name the rules; they
+are not the run order.
 
 ### Outdoor
 
@@ -182,6 +190,11 @@ Summary key: `class_refine`.
 - Same-class components (0.2 m link) with fewer than 30 points take the neighbour majority.
 - Thin classes are protected: pole, sign, power line, fence, curb, manhole, trunk and window.
 - Origin: Metashape per-class isolated / unclustered filter.
+
+**R10 `road_markings`** (default on, last outdoor rule, `samcloud/environment/road_paint.py`): paint on hard surfaces becomes `road marking` (class 82).
+- Source classes: ground, road, sidewalk, path, parking, sealed terrain. Needs the class `road marking` and point colours, else the rule is skipped.
+- A colour and surface filter finds white, yellow, blue and red paint on neutral pavement in 4 cm cells (`cell_m`): flat (≤ `max_height_m` 0.08 m), clearly lighter or more vivid than the local pavement (`white_k`, `white_floor`), smooth surroundings (`max_texture`, `max_halo_texture`: paving joints and gravel are no paint), stripe- or blob-shaped (`min_blob_solidity`), at least `min_area_m2` (0.05 m²).
+- It recovers paint after the island cleanup (R7), which would otherwise merge thin paint into the pavement. The DXF layer `S-MARK` draws the class as yellow surfaces.
 
 ### Indoor
 

@@ -10,7 +10,9 @@ Configuration: block `stairs:` of `config/drone_outdoor.yaml` (see [configuratio
 
 ## Detection
 
-Two candidate sources feed the same analysis:
+Two candidate sources feed the same analysis (the class `stairs` itself is improved before by the class refinement rule `stairs`,
+R8 in [class_refine.md](class_refine.md), which runs the same detector on the ground-like points and also labels landings and
+solid riser faces; handrails along a flight become `fence`):
 
 * **points** - clusters of the point class `stairs` (LAS 105, `stairs.stair_class`). The ground-like classes
   (`stairs.context_classes`) around the cluster supply the level at the foot and on top of the flight.
@@ -57,6 +59,7 @@ indoor stairs. Indoor stairs are unchanged. Property set `SAMcloud_Stair`:
 | `Breite_m`, `Lauflaenge_m`, `Hoehe_m` | width, run length, total rise |
 | `Laufrichtung_Grad` | climbing direction, counter-clockwise from east |
 | `Fusshoehe_LN02` | height of the foot |
+| `Nasenueberstand_m`, `Podestdicke_m` | nosing overhang, landing thickness (model values) |
 | `LV95_E`, `LV95_N` | foot of the first riser |
 | `Layer` | `S-STAIR` |
 

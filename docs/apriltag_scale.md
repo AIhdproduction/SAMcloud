@@ -87,6 +87,8 @@ runs after a scale-only result and is skipped after a tag georeference.
 A tag scale or tag georeference also counts as metric evidence for the indoor plan and the IFC
 (`samcloud/core/metric_scale.py`: `apriltag_scale`, `apriltag_georef`, `apriltag_survey`), so the
 plan does not fall back to the storey-height scale estimate (see [ortho_plan.md](ortho_plan.md)).
+For outdoor projects without any scale evidence the pipeline instead estimates the scale from the camera
+height and the size of cars; a tag scale always takes precedence (see [scale_estimate.md](scale_estimate.md)).
 
 ## Surveyed tag coordinates
 

@@ -47,7 +47,7 @@ terms again before you redistribute or use a component commercially.
 | SAM 3 model weights by Meta (`models/sam3.pt`, access via Hugging Face) | semantic segmentation and instance masks | Meta "SAM License" (<https://github.com/facebookresearch/sam3/blob/main/LICENSE>); Hugging Face lists it as "other" and gates the weights behind a login and acceptance of the conditions (<https://huggingface.co/facebook/sam3>). The license (last updated 2025-11-19; text verified 2026-11-15) grants a non-exclusive, worldwide, royalty-free right to use, reproduce, distribute and create derivative works (§1(a)). It contains no commercial-use restriction and no revenue or user threshold (it does not mention commercial use explicitly). Redistribution must include a copy of the license (§1(b)(i)). Excluded uses are trade-control and sanction targets, ITAR, military and warfare, nuclear, espionage and weapons uses (§1(b)(v)). Outputs (segmentations) are not restricted by the license. Meta may terminate on breach (§6) and modify the terms (§8). SAMcloud does not redistribute the weights |
 | FlurSeg weights by AIhdproduction (EoMT with DINOv3-L backbone, trained on SAM 3 pseudo-labels, `models/flurseg_*`) | fast outdoor classification | own training result, fine-tuned from `tue-mps/eomt-dinov3-ade-semantic-large-512` (MIT, <https://huggingface.co/tue-mps/eomt-dinov3-ade-semantic-large-512>) with a DINOv3 backbone. The published weights are under the DINOv3 License (a custom Meta agreement, <https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md>; see <https://huggingface.co/AIhdproduction/Flurseg>). The weights fall under the DINOv3 License (last updated 2025-08-19) because EoMT's DINOv3 checkpoints are deltas to Meta's DINOv3 weights; the MIT label of the EoMT checkpoint covers the EoMT parts, not the DINOv3 weights. The terms match the SAM License: royalty-free use, distribution and derivative works; no commercial-use restriction or threshold; a copy of the license must accompany redistribution; the same excluded uses (§1(b)(v)); outputs unrestricted. SAM 3 was used only as a label teacher; its weights are not part of FlurSeg. The SAM License contains no clause restricting the training of other models on SAM 3 outputs |
 | Depth-Anything-V2 code (`third_party/Depth-Anything-V2`, only `metric_depth/depth_anything_v2` is used) | indoor metric depth prior | Apache-2.0 (license file in the folder) |
-| Depth-Anything-V2 Metric-Hypersim Large weights | default indoor prior for non-commercial use | CC-BY-NC-4.0, non-commercial use only |
+| Depth-Anything-V2 Metric-Hypersim Large weights (`models/depth_anything_v2/depth_anything_v2_metric_hypersim_vitl.pth`, downloaded by the user, not redistributed) | indoor depth prior of step 6; selected by the default setting `depth_prior.usage: non_commercial` in `config/colmap.yml` and on the settings page | CC-BY-NC-4.0, non-commercial use only. Commercial users must switch to `usage: commercial` (MoGe-2 or V2 Small) before processing; outdoor projects never use the prior unless `outdoor_depth` is switched on |
 | Depth-Anything-V2 Metric-Hypersim Small weights | lightweight commercial option | Apache-2.0 |
 | MoGe-2 ViT-L Normal weights (`models/moge2/vitl-normal/model.pt`) | default commercial option for metric depth and optional surface normals | MIT (model card `license: mit`, based on `facebook/dinov2-large`). The optional `moge` package (imported in `samcloud/colmap/depth_prior.py`, not in `requirements.txt`; version 3.0.0 checked in `venv`) is MIT (Copyright Microsoft Corporation) and ships the Apache-2.0 text for the DINOv2 code it contains |
 | TRELLIS.2 shape pipeline and helper libraries (optional, installed by `tools/trellis/setup_trellis.py` into its own WSL2 distro `SAMcloud-TRELLIS`, not into `venv`): `microsoft/TRELLIS.2` code, CuMesh, FlexGEMM; weights `microsoft/TRELLIS.2-4B` and `microsoft/TRELLIS-image-large` (decoder files only) | optional furniture shape probe of the AI review (`review_shape_probes`) | `LICENSE` files read in the installed distro: TRELLIS.2 MIT (Copyright Microsoft Corporation), CuMesh MIT, FlexGEMM MIT (both Copyright 2025 Jianfeng Xiang). The weights are downloaded by the user's installation and are not redistributed; their model-card licences were not checked. `nvdiffrast` and `nvdiffrec` (NVIDIA non-commercial) are deliberately not installed, and the shape path loads neither (`tools/trellis/trellis_shape.py` blocks them) |
@@ -61,9 +61,19 @@ terms again before you redistribute or use a component commercially.
 | DeepLSD weights `deeplsd_md.tar` (downloaded by the user from `cvg-data.inf.ethz.ch`, not redistributed, never downloaded by SAMcloud) | optional 2D line detection | MIT according to the DeepLSD README ("Both models are released under an MIT license", verified 2026-11-27). Trained on a MegaDepth subset (depth maps and SfM models CC BY 4.0; the original photos "come with their own licenses", <https://www.cs.cornell.edu/projects/megadepth/>). The `deeplsd_wireframe.tar` weights are refused by SAMcloud: they are trained on the Wireframe dataset, which states no licence (<https://github.com/huangkuns/wireframe>) |
 | pytlsd (<https://github.com/iago-suarez/pytlsd>, compiled from source; optional) | LSD step inside DeepLSD | the wrapper repository states MIT, but `src/lsd.cpp` and `src/lsd.h` are the original LSD code under AGPL-3.0-or-later (Copyright 2007-2011 Rafael Grompone von Gioi, IPOL 2012); the compiled module is AGPL-3.0-or-later, the same licence as SAMcloud. Commercial use is allowed with the AGPL source-offer duties |
 
-### Viewer components (installed by hand into `assets/potree/` and `tools/`)
+### Viewer components
 
-These folders are excluded from Git. Their own license files stay with them.
+`assets/vendor/three/` is part of the repository: three.js r170 (`three@0.170.0`, MIT, `LICENSE` and `README.md` in the
+folder) with `OrbitControls.js`, `GLTFLoader.js` and `BufferGeometryUtils.js`. Only the import paths were changed. It
+draws the IFC viewer on the DXF page and the IFC model of a project share. A project share copies these files with their
+`LICENSE` into the uploaded package; a point cloud share (`samcloud/share/export.py`) copies the Potree build with its `LICENSE`
+and these files from `assets/potree/libs`: jQuery, jQuery UI, spectrum, `other/BinaryHeap.js`, tween.js, d3, proj4js,
+i18next and three.js (`three.min.js`; the project share adds `three.module.js` and `GLTFLoader.js`). Their own license
+files are not copied with them; whoever publishes a share should check that the file headers carry the required
+notices (d3 and the BSD/MIT terms ask for the copyright notice to be kept).
+
+The following components are installed by hand into `assets/potree/` and `tools/`. These folders are excluded from Git.
+Their own license files stay with them.
 
 | Component | Used for | License |
 |---|---|---|
@@ -108,13 +118,15 @@ These folders are excluded from Git. Their own license files stay with them.
 | segno | 1.6.6 | QR codes for sharing | BSD (BSD License classifier; license file in its dist-info) |
 | ReportLab | 5.1.1 | processing report PDF | BSD license (package metadata, Copyright ReportLab Inc.) |
 | boto3 | 1.44.8 | upload to the user's Cloudflare R2 bucket (S3 API) when sharing | Apache-2.0 |
-| claude-agent-sdk (optional) | 0.2.189 | AI assistant / automatic AI review with the Claude subscription (provider `claude_code`) | MIT (Copyright Anthropic, PBC; LICENSE in its dist-info). The wheel bundles the Claude Code CLI (`_bundled/claude.exe`), which is proprietary Anthropic software used under Anthropic's own terms, not under the MIT License; SAMcloud only starts it as an external program and does not redistribute it. Its dependency mcp (Model Context Protocol SDK) is MIT |
+| claude-agent-sdk (optional) | 0.2.189 | AI assistant / automatic AI review with the Claude subscription (provider `claude_code`) | MIT (Copyright Anthropic, PBC; LICENSE in its dist-info). The wheel bundles the Claude Code CLI (`_bundled/claude.exe`), which is proprietary Anthropic software used under Anthropic's own terms, not under the MIT License; SAMcloud only starts it as an external program and does not redistribute it. Its dependency mcp (Model Context Protocol SDK, 2.3.0 in the verified `venv`) is MIT |
 | pytest | 8.4.2 | tests only | MIT |
 
 Packages that pip installs as dependencies and that SAMcloud also uses
-directly: Pillow 12.3.0 (printable PDFs and images; MIT-CMU),
+directly: Pillow 13.0.0 (printable PDFs and images; MIT-CMU),
+psutil 7.2.2 (memory and process checks; BSD-3-Clause),
 huggingface_hub 1.32.0 (model download with the `hf` CLI; Apache-2.0), and
-safetensors 0.8.0 (Apache-2.0). Ultralytics also pulls in timm 1.0.29 (Apache-2.0, package metadata) and the
+safetensors 0.8.0 (Apache-2.0). The versions are those installed in the
+verified `venv`; pip may resolve other versions because they are not pinned. Ultralytics also pulls in timm 1.0.29 (Apache-2.0, package metadata) and the
 Ultralytics fork of CLIP 1.0 (AGPL-3.0, the LICENSE file in its dist-info;
 source <https://github.com/ultralytics/CLIP>).
 

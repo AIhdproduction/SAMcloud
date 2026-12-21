@@ -127,7 +127,10 @@ settings file with `text_only: true` but without the marker (the previous card w
   review's modelling scripts have a reserve (`review_edit_reserve_calls`, 16) and the photo operations with their checks
   (`photo_evidence`, `fit_furniture_from_photos`, `refit_wall_from_photos`, `rerender_check`, `cloud_quality`) have
   their own (`review_photo_reserve_calls`, 12). Exploration can never use these up, so a planned edit is not lost to
-  "tool limit hit". Every applied edit earns one `rerender_check`; a turn after a turn whose edits raised the score gets
+  "tool limit hit". These pools (and the photo-phase candidate limits, the attempts total, the gate trials and the repair
+  calls) grow with the project when you left them at their default: up to four quarters more, one per 100 elements and
+  one per 5 failing checks, at most twice the default (`adaptive_limits` in `review_budget.py`; the report lists them as
+  `adaptive_limits`). A value you set yourself, including 0, is never changed. Every applied edit earns one `rerender_check`; a turn after a turn whose edits raised the score gets
   `review_budget_bonus_calls` (8) more edit and photo calls. Hard upper bound of one turn: `review_tool_hard_cap`
   (0 = the sum of the pools, never more than 240); the time limit and the turn cap of the review stay.
 - **Evidence per edit.** Every applied edit op stores `evidence` (`photo`, `points` or `mixed`), `evidence_source` and
@@ -169,6 +172,8 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   `review_photo_phase_wall_realism` (0.6) and whose photo edges agree on another position (-> `refit_wall_from_photos`,
   at most `review_photo_phase_max_walls` = 4). Each candidate gets its image check before / after (measured on a copy
   of the model). These are system calls: they never count against a turn's tool budget.
+  Outdoors the same phase proposes shifts of site elements whose photo / depth offset is consistent (at most
+  `review_photo_phase_max_outdoor` = 6).
 - **The model answers.** The candidates stand at the top of the turn, one line each: `P1 yes`, `P1 no: <reason>` or
   `P1 adjust` (then the model makes the edit itself with the evidence id). A candidate without an answer is applied and
   judged by the score guard (`review_photo_phase_auto`, default on); a rejected one, one the model made itself, or a
@@ -182,6 +187,12 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
 - **Every photo edit is reported.** `photo_accepted`, `photo_vetoed` (with the name of the check that vetoed it) and
   `photo_not_checked` (with the reason, e.g. "only declared by the model" or "only 1 consistent photo view");
   `photo_review` lists all of them.
+- **Net quality gain.** The score guard is no longer rigid about small soft losses. A turn whose soft losses are each
+  at most `review_added_soft_drop` (0.05) stays when the measurement shows a real net gain on unchanged evidence: the
+  total and `realism` both rise by at least 0.05, a point or photo fit check improves, no tracked element (wall,
+  opening, building) disappeared, no photo check rises without a new sharp-view digest, and the total, `realism` and
+  `hygiene` gates hold. Hard checks (overlaps, closed walls, DXF = IFC, depth / photo vetoes, phantoms, coplanar
+  duplicates) are never traded. The tournament uses the same rule.
 - **Score guard corrections.** A regression that blames an element of the turn takes back only those ops at once; a
   regression that blames another element is the next turn's task (before, one such regression made every regression
   of the turn an open task and the end rules undid the whole turn). At the end an open regression keeps the
@@ -189,6 +200,9 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   when none did (the turns interact), it tries undoing the others one by one (at most `review_gate_trials` = 8
   scorecards) and keeps an undo only when it raises the score. Only when no trial helps it falls back to the old
   order, so the score still never ends below the start.
+- **Rescue of taken-back edits.** After a take-back, the taken-back ops are tried again one element group at a time on
+  top of the kept state (at most `review_rescue_trials` = 8 scorecards per turn). A group stays when it adds no
+  regression. A group blamed by a DXF = IFC or hard photo / depth veto is never retried.
 - **Known export notes.** The notes "export older than / made from another plan_model.json" of the score before the
   review are marked "known before the review": DXF + IFC are exported again after the review and the export checks are
   judged after that export.
@@ -217,6 +231,8 @@ UI switch: `privacy_blur: false` in a yaml file is ignored with a warning.
   neither sent nor saved unblurred, and only its text stays.
 - **GPU.** With less than `privacy_min_gpu_gb` (default 6) free GPU memory SAM is not loaded and the photos are withheld,
   so the mask step never competes with Ollama.
+- **Photo choice without GPU.** When masks cannot be built right now (too little free GPU memory), the review
+  searches a longer candidate list and prefers photos that already have a valid mask.
 - **Time budget.** `privacy_prestep_s` (default 0 = automatic) is the time of the mask pre-step: 30 s plus 4 s per photo,
   at least 240 s and at most 900 s; a value above 0 is a fixed budget. Photos whose mask is not built in time are masked
   on demand or stay withheld.
@@ -261,7 +277,8 @@ same wording for every provider:
 The size follows the model's context window: a small local model gets fewer lessons, fewer element ids per check and
 shorter lines, but always the whole goal and one line per check (at most about 7 % of its window). The final turn shows
 the score as it is then ("these checks still fail"). With `score_guard: true`, SAMcloud measures the score after every
-editing turn and takes back a regression unless the review fixes it; the final guarded score stays at least the starting score. After the review the
+editing turn and takes back a regression unless the review fixes it or the turn shows a net quality gain (see "Net
+quality gain"); the final guarded score stays at least the starting score. After the review the
 score is computed again. The run log, the
 report file and the AI card of the DXF page show **score before → after** and the checks that still fail. Each run is
 recorded in `<project>/reports/ai_quality_<level>.json`.
@@ -347,8 +364,7 @@ A model with a small context window (below 28 000 tokens) is not offered `run_sc
 
 #### Script tournament
 
-The switch `scripts_tournament: false` turns on an expert-script tournament; it is **off by default** and
-`scripts_enabled` still gates it. When on, the slot tournament runs **before** the review batches: all active
+The switch `scripts_tournament` (default **on**) runs an expert-script tournament; `scripts_enabled` still gates it. When on, the slot tournament runs **before** the review batches: all active
 versions of every task slot run on a copy, and the best is applied through the edit history (undoable) after the QA
 gate and the score guard on **both** realism and hygiene.
 
@@ -356,8 +372,8 @@ gate and the score guard on **both** realism and hygiene.
   `<user config dir>/SAMcloud/ai_knowledge/scripts/<slot>/vN.py` with a `ledger.jsonl`; `v0` is the built-in pipeline
   (no file, never retired). Active versions per slot are capped by `scripts_slot_max_active: 6`; a retired version
   moves to `<slot>/retired/` and is kept, never deleted. Indoor slots return edit operations; the outdoor plugin
-  slots `facade_plane`, `roof_faces` and `pavement_boundary` run inside the drone reconstruction steps and are undone
-  with `SAMCLOUD_SLOT_PLUGINS=0` (built-in `v0` only).
+  slots `facade_plane`, `roof_faces` and `pavement_boundary` run inside the drone reconstruction steps and are on by default like the
+  tournament; `SAMCLOUD_SLOT_PLUGINS=0` or `scripts_tournament: false` switches them off (built-in `v0` only).
 - **Winner rule.** A version wins when the QA passes, there is no regression, its quality score beats `v0` by at
   least `scripts_tournament_min_gain: 0.05` points and neither realism nor hygiene drops. Ties go to fewer
   operations, then more past wins. Each version run has `scripts_tournament_timeout_s: 20`.
@@ -367,6 +383,8 @@ gate and the score guard on **both** realism and hygiene.
 - **Retire rule.** After `scripts_retire_min_runs: 10` runs, a version with 0 wins or a negative mean delta on at
   least `scripts_retire_negative_share: 0.6` of its runs retires; the best version is never retired. While more
   than `scripts_slot_max_active` versions are active, the worst proven one retires.
+
+A version also has to keep the DXF = IFC model consistency of the base plan, and its result must pass the net-gain rule.
 
 The optimisation loop in `samcloud/bench/optimize_loop.py` repeats reviews with the tournament on:
 
@@ -433,10 +451,24 @@ goes to a model for this).
   disagreement is noted in the report. Attempts have their own pool and never use the exploration budget.
 - **DXF = IFC.** After every turn the guard compares the plan with the IFC scene of the exporter (walls, openings,
   rooms, furniture, own elements: 2 cm, 0.5 deg, counts, one storey per level). An edit that makes the export deviate
-  is taken back. After the re-export the DXF and IFC files are compared too (`dxf_ifc_consistency` in the report).
+  is taken back. After the re-export the DXF and IFC files are compared too (`dxf_ifc_consistency` in the report). The check matches
+  walls geometrically (merged collinear walls count once), compares openings by global position, ignores angle / bottom
+  noise of grounded and near-square furniture, reads the DXF furniture block positions and the newest IFC, and counts
+  a deviation once. A deviation that exists before the review is reported, not blamed on an edit. The review export uses
+  the same DXF language as the final export, so the label check does not drop the score there.
 
 Report fields: `depth_evidence`, `photo_review[].depth`, `photo_phase.rows[].depth`, `learned_tools`, `attempts`,
 `dxf_ifc_consistency`.
+
+### Completion checklists
+
+The open final turn (each part of a split final turn too) carries a short completion checklist of the domain.
+Indoor: windows, furniture, storeys. Outdoor: roofs, terrain, site walls, fences, markings, curbs. The model answers
+each key in the `REVIEW` object with `ok: <measurement with unit and source>`, `fixed: <new measurement and source>` or
+`open: <blocker>`, and rejected changes are named so it can retry a smaller variant. After all take-backs SAMcloud
+checks the answers against the final model (`review_checklist.py`). A topic is `verified` only when the answer has a
+measured value, photos were delivered, and the matching scorecard checks pass (outdoors also the line fits of site
+walls, curbs and markings; indoors complete window measurements). Everything else stays `open`.
 
 ### Repair before the end gate
 
@@ -536,15 +568,18 @@ Typical reasons why edits are rejected, and what the review now does about them:
 | Reason | What it is |
 |---|---|
 | QA gate (CAD / BIM rules) | the SAMcloud QA refuses the edits of a turn; the findings are logged and fed back, a large turn is salvaged by bisection |
-| declared photo evidence without measurement | an edit labelled `photo` / `mixed` without a photo tool measurement does not count as photo evidence |
 | depth veto | the depth maps contradict the edit (for example a deleted wall or fence that the depth maps confirm): taken back |
-| schema / tool error | a refused tool call (unknown op / target, wrong parameters) |
 | score guard | a quality check fell: the turn is taken back |
+
+Tool errors (refused calls: unknown op / target, wrong parameters) and edits declared `photo` / `mixed` without a photo
+measurement are **diagnostics**, not rejections: they appear in a separate table (`diagnostics`), and the report has
+`tool_error_details` (per tool and error key: count and up to 3 example arguments). An edit without a photo
+measurement still does not count as photo evidence.
 
 The frequent reasons are rules now (`R-qa-whole-turn`, `R-depth-delete`, `R-photo-evidence`, `G-check-edit` in
 `samcloud/assistant/knowledge_base/rules.jsonl`).
 
-Report fields: `scale_check`, `coverage`, `sheets`, `rejection_log`, `rejections`, `rules_used`, `k8_tools`,
+Report fields: `scale_check`, `coverage`, `sheets`, `rejection_log`, `rejections` (with `diagnostics`), `tool_error_details`, `rules_used`, `k8_tools`,
 `auto_stage` (in the step report of `run_review_step`).
 
 ### Switching learning off
@@ -592,7 +627,7 @@ keys, tokens or images in `products/assistant/<level>/review_session.json` (fiel
 | Provider | What you need | Notes |
 |---|---|---|
 | **Ollama** (default) | [Ollama](https://ollama.com/download) installed and running, then `ollama pull smtek/Qwen3.8-27B:Q3_K_XL` (about 13.4 GB) | Local, free, no data leaves the machine. `smtek/Qwen3.8-27B:Q3_K_XL` sees images and calls tools; on a 24 GB GPU it gets up to 98304 tokens of context next to the desktop. Also listed: `qwen3.5:27b` (vision). The list shows "images: yes / no"; a model without image understanding reviews with geometry and points only (the job log says so). With little GPU memory the same model gets a smaller context and smaller batches; the review never switches to another model, and stops with a clear message when not even the smallest context fits. |
-| **Other** | Enter the base URL, the API kind (`openai` or `anthropic`) and the model ID of a running compatible endpoint (for example a local server). **Test connection** requests the model list. | SAMcloud only connects to the running server. A key is optional for a loopback / local address and required for a remote host. A local endpoint shares the GPU preparation used for Ollama. The context window is detected from the endpoint (or set with `other_context_window`); the review adapts only to this window, with the same shared profile as every provider (`review_provider_profiles.default`). |
+| **Other** (German UI: **Andere**) | Enter the base URL, the API kind (`openai` or `anthropic`) and the model ID of a running compatible endpoint (for example a local server). **Test connection** requests the model list. | SAMcloud only connects to the running server. A key is optional for a loopback / local address and required for a remote host. A local endpoint shares the GPU preparation used for Ollama. The context window is detected from the endpoint (or set with `other_context_window`); the review adapts only to this window, with the same shared profile as every provider (`review_provider_profiles.default`). |
 | **Claude (subscription)** | [Claude Code](https://docs.claude.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code`), then either `claude setup-token` and paste the token into the settings, or start `claude` once and log in | Uses your subscription, not the API. The Python package `claude-agent-sdk` (in `requirements.txt`) includes the CLI. The run never reads your own Claude Code settings, `CLAUDE.md`, skills or plugins: every installation gets the same SAMcloud context. |
 | **Claude (API key)** | An Anthropic API key in the settings | Billed per token: list prices are in `config/ai_assistant.yaml`. |
 | OpenAI / OpenRouter | An API key in the settings | |
@@ -629,11 +664,13 @@ The review may take a while. Its time limit grows with the project:
 `time limit = number of objects × review_seconds_per_object + review_final_turn_s`
 
 The per-object budget defaults to 180 s for every provider; the final turn gets 1800 s. Both are
-generous on purpose. The limit is logged before the start, for example `AI review: 126 objects × 180 s + 1800 s = max. 6 h 48 min`.
+generous on purpose. While `review_seconds_per_object` is 0 (automatic), up to 20 failing checks add one per-object
+budget each, and the automatic limit never exceeds 8 hours. The limit is logged before the start, for example `AI review: 126 objects × 180 s + 1800 s = max. 6 h 48 min`.
 
 If the limit is reached, the changes made so far stay and the remaining objects are reported as unchecked.
-`review_timeout_s` sets a fixed limit instead. A batch with no answer and no tool call for `review_stall_s` (600 s) is
-skipped. `review_token_budget` (0 = off) stops at a token total.
+`review_timeout_s` sets a fixed limit instead (no 8 h cap). A batch with no answer and no tool call for `review_stall_s` (600 s) is
+skipped. `review_token_budget` (0 = off) stops at a token total. The token count is calibrated on the total input tokens of every
+provider, and the prompt shrinks after a "prompt is too long" error.
 
 At the end, the run log and `<project>/reports/ai_review_<level>.json` show:
 
@@ -669,7 +706,7 @@ Each run is appended to the file.
 | `review_batch_size_max` | `10` | batch size with a large context window (more context = bigger batches, more photos) |
 | `review_seconds_per_object` | `0` | time budget per object (0 = 180 s for every provider) |
 | `review_final_turn_s` | `1800` | time budget of the open final turn |
-| `review_timeout_s` | `0` | fixed total limit instead of the computed one (0 = computed) |
+| `review_timeout_s` | `0` | fixed total limit instead of the computed one (0 = computed, at most 8 h) |
 | `review_stall_s` | `600` | hang protection per batch |
 | `review_token_budget` | `0` | token limit of one review (0 = none) |
 | `review_shape_probes` | `6` | indoor: TRELLIS shape probes of the worst unclean furniture with a structure before the review (0 = off) |
@@ -694,8 +731,10 @@ Each run is appended to the file.
 | `review_photo_phase_auto` | `true` | a candidate the model did not answer is applied and judged by the score guard |
 | `review_photo_phase_max_furniture` | `8` | furniture candidates per review |
 | `review_photo_phase_max_walls` | `4` | wall candidates per review |
+| `review_photo_phase_max_outdoor` | `6` | outdoor photo-offset candidates per review |
 | `review_photo_phase_wall_realism` | `0.6` | a wall whose photo realism is below this is a candidate too (besides a thin cloud) |
 | `review_photo_autoverify` | `true` | measure the target of a `photo` / `mixed` edit the model did not measure itself (system call, outside the budget) |
+| `review_rescue_trials` | `8` | scorecards per turn for re-applying taken-back ops one element group at a time (code default, not in the yaml) |
 | `review_gate_trials` | `8` | scorecards the end gate may spend on trial undos when no turn lowered the score on its own |
 | `review_gate_repair` | `true` | before the end gate takes turns back, the model gets the findings in a repair turn (fix / undo / keep) |
 | `review_gate_repair_rounds` | `2` | repair turns at most, then the end gate decides as before |
@@ -720,7 +759,7 @@ Each run is appended to the file.
 | `other_context_window` | `0` | provider `other`: context window in tokens; `0` = detect from the endpoint (`/props`, then `/v1/models`, fallback 32,768) |
 | `review_provider_profiles.default` | (shared) | shared review profile of all providers: `images_per_turn` 24, `images_per_call` 4, `image_long_side` 1568, `parallel_tool_calls` true, `review_effort` high, `max_output_tokens` 32000, `request_timeout_s` 600, `caching` true, `compact` false; per-model overrides under `models` (`claude-opus-5-5`: `xhigh`) |
 | `local_max_tool_calls_per_batch` | `0` | explicit cap of tool calls per review batch for all providers (legacy name); `0` = off, otherwise the model is asked to finalise its edits |
-| `recut_rooms_after_wall_edit` | `false` | re-cut adjacent room outlines (and so their floor and ceiling) to the edited wall faces after a wall move, turn or extension |
+| `recut_rooms_after_wall_edit` | `true` | re-cut adjacent room outlines (and so their floor and ceiling) to the edited wall faces after a wall move, turn or extension |
 | `dossier_canopy_candidates` | `false` | expose unproven outdoor canopy candidates as optional AI dossiers |
 | `privacy_blur` | `true` | always on, cannot be switched off (see "Privacy blur") |
 | `privacy_min_gpu_gb` | `6` | free GPU memory needed to build missing privacy masks |
@@ -734,7 +773,7 @@ Each run is appended to the file.
 | `claude_cli_path` | `""` | path of `claude.exe` / `claude` when it is not found automatically |
 | `knowledge_enabled` | `true` | learning on / off (off: only the shipped lessons, nothing stored) |
 | `knowledge_max_lessons` | `20` | lessons put into one review prompt at most (fewer with a small context window) |
-| `score_guard` | `true` | re-measure the quality score after each editing turn and undo unresolved regressions so the final score does not fall below the start |
+| `score_guard` | `true` | re-measure the quality score after each editing turn and undo unresolved regressions unless the turn shows a net gain; hard checks and the total / realism / hygiene gates stay in force, so the final score does not fall below the start |
 | `scripts_enabled` | `true` | let the AI write and run sandboxed scripts (`SAMCLOUD_AI_SCRIPTS=0` switches them off) |
 | `scripts_auto_adopt` | `true` | adopt a script automatically once it helped on enough projects |
 | `scripts_min_projects` | `3` | distinct projects a script needs before it is adopted |
@@ -745,7 +784,7 @@ Each run is appended to the file.
 | `scripts_timeout_s` | `20` | time limit of one script call |
 | `scripts_memory_mb` | `1024` | memory limit of the script process |
 | `scripts_max_new_per_run` | `8` | new script candidates one review may store |
-| `scripts_tournament` | `false` | expert-script slot tournament before the review batches (off by default; `scripts_enabled` still gates) |
+| `scripts_tournament` | `true` | expert-script slot tournament before the review batches and outdoor plugin slots (`scripts_enabled` still gates) |
 | `scripts_tournament_min_gain` | `0.05` | quality score points a version must beat `v0` by (and no realism / hygiene drop) |
 | `scripts_retire_min_runs` | `10` | runs before a version can be retired |
 | `scripts_slot_max_active` | `6` | active versions per slot |
