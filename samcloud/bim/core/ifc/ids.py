@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Deterministic IFC GlobalIds (same scene gives the same ids on every export)."""
 
 from __future__ import annotations

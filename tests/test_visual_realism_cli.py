@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """End-to-end test of the realism CLI (``python -m samcloud.assistant.visual.realism``).
 
 A tiny synthetic drone project (``project.samcloud.yml`` + ``products/environment/cache/scene.pkl`` holding a

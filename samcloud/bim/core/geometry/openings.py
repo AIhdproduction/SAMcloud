@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opening, window and door geometry on a host wall.
 
 Opening frame (see docs/GEOMETRY.md): the origin is the lower corner with the smallest ``u`` on

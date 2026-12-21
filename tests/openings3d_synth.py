@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic wall-plane evidence (noisy point counts and photograph votes) for the 3D opening tests.
 
 One straight exterior wall of ``length_m`` metres along +x (plan units == metres), grid cell 5 cm.

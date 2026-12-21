@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Debug PNGs of a model projected into the project photos (with privacy fail-closed and an occlusion-aware overlay).
 
 The overlay colours model edges by element type, draws the element ids once per element and keeps scene-occluded edges

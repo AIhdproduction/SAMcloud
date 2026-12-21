@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The Definition of Done of the AI review (English, provider-neutral), one line per quality check."""
 
 from __future__ import annotations

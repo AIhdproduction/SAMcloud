@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Build config/classes.json from a Nomivox class preset (presets/default.json).
 
 Indoor uses the Nomivox classes with scene ``indoor`` or ``both``, outdoor

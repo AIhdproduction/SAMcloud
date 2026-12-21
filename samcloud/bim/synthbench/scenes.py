@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Seeded scene families and the fixed DEV / VALIDATION scene lists of the synthetic indoor bench.
 
 Every family draws all dimensions, positions and options from ``numpy.random.default_rng(seed)``; the same

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photo / SAM evidence for building corners: sharp corner or real arc, seen in the photos.
 
 For a corner chain the outline cleaning hesitates about (:func:`samcloud.buildings.outline_clean.decide_corner`), the

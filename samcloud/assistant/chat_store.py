@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Chat history of the AI assistant for one project level: ``<project>/products/assistant/<level_id>/chat.json``.
 
 Only the conversation text and small metadata are stored (tool names with short arguments, cost, tokens, provider /

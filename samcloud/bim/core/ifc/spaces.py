@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IfcSpace with body and first level IfcRelSpaceBoundary to walls, floors and ceilings.
 
 Space body: the room polygon (with holes) extruded from the floor top to the ceiling underside

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Type objects (IfcWallType, IfcSlabType, IfcCoveringType, IfcWindowType, IfcDoorType).
 
 Types are deduplicated: one per distinct key (scene type, layer set or dimensions, operation), so

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The raised bar top of a peninsula: measured in the scan, drawn at its depth, a carried solid in the model; nothing without evidence.
 
 Synthetic scan points only (seeded noise, edges off the cells), production settings; the layout cases run at three scales / axes.

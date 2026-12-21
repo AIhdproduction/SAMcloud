@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC overlay of the dense point cloud viewer: which IFC model fits the cloud, where it lies and its class list.
 
 The IFC viewer GLB (``products/bim/<key>/model.glb``, written by :mod:`samcloud.bim.viewer_export`) holds the IFC

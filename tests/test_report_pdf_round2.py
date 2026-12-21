@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Protocol PDF round 2: translated names, not-applicable markers, no coordinate dumps, image names, SAM scores."""
 
 from __future__ import annotations

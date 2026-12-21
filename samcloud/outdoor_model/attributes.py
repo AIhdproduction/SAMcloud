@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Which model attribute of an outdoor element lands where in the IFC and the DXF.
 
 The outdoor model (scene elements) carries its attributes in ``params`` (typed parameters), ``evidence`` (measurement

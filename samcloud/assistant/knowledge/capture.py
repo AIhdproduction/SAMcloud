@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Lessons from the DXF / IFC chat: what the user asked for and accepted becomes a rule for the next reviews.
 
 When the user asks the assistant for a change and the edit is accepted (the accept button, or applied directly with

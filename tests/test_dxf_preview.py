@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF preview renderer (outdoor DXF/IFC page): rendering, frozen layers, cache, legend, page helper."""
 
 from __future__ import annotations

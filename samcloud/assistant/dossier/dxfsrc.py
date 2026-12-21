@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The linework of the last DXF export as plain segments (domain metres) for the dossiers.
 
 The DXF is read once per file version with ezdxf (cached): LINE, LWPOLYLINE / POLYLINE (bulges approximated), ARC,

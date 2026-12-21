@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Headless numpy z-buffer splat renderer with fixed virtual cameras (no open3d / GPU context needed)."""
 
 from __future__ import annotations

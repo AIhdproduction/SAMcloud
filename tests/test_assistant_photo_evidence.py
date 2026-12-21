@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant on weak point clouds: text_only auto, cloud quality map, photo evidence (multi-view masks), the photo
 ops (add_opening, fit_furniture_from_photos, refit_wall_from_photos), the read-only script data and privacy.
 

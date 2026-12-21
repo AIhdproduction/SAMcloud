@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Privacy masks and pixelation for every image that is sent to an AI model or stored in an AI dossier.
 
 Owner decision (binding): persons, faces and screens must be pixelated in *every* image that goes to any AI provider

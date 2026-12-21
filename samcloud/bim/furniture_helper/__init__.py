@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture helper of the AI review (optional, NOT a pipeline step): TRELLIS shape probe of one furniture object.
 
 ``probe_object`` (``tool.py``): object-centred oblique perspective renders from the 360 cubemap faces (``views.py``,

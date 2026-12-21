@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Televisions, monitors and laptops: thin panels with measured centre, size, yaw and tilt.
 
 A screen needs semantic evidence (its SAM fine term or a screen instance) AND a flat upright surface of a plausible

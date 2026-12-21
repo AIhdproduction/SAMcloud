@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``check_edit``: a dry run of edits before they are submitted (a read-only tool of every provider).
 
 The model gives the edit ops it plans (the same op objects as ``attempt_variant``: ``{"op", "target", "params"}``).

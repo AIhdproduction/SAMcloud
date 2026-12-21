@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF patch layer: redraw only the plan elements the AI assistant edited.
 
 The 2D DXF is not written from ``plan_model.json`` but from the cached clean-plan ``DxfPlanResult`` (neutral entity

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor geometry checks (closed roofs, consistent parapets, straight facades, sharp corners, windows in the
 wall plane, terrain at buildings and under vegetation, no proxies on roofs, no duplicate faces).
 

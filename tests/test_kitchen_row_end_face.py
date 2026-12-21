@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A tall kitchen row without a scanned wall behind it: as deep as its own scanned end face, and no row without one.
 
 Synthetic noisy points only (seeded, faces with 8 mm noise, nothing on a cell border); production settings.

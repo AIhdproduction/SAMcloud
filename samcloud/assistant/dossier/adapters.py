@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Domain adapters of the object dossiers: one interface over the indoor plan and the outdoor (drone site) scene.
 
 An :class:`Item` is one element (or one unmodelled point cluster) in the domain's metric frame:

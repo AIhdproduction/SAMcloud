@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC export job wiring: freshness, run_all integration, cancel/failure handling, CLI and controller."""
 
 from __future__ import annotations

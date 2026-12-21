@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Recessed built-in niches: an open wardrobe / coat niche set into a wall.
 
 A niche is a recess behind a wall line: the room outline (or a wall piece)

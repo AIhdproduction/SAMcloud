@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Room-level plane shell: one floor height, one ceiling height and the wall faces of every room (WP6).
 
 Per room the shell solves

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor: instance repair, furniture out of walls, deviation QA, furniture structure edit, TRELLIS shape probe helper."""
 
 from __future__ import annotations

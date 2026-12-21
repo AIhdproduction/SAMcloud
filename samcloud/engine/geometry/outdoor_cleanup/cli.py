@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Command line: run the geometric refinement with the outdoor cleanup chain on a finished project.
 
     python -m samcloud.engine.geometry.outdoor_cleanup --project <project> --out-dir <dir> \

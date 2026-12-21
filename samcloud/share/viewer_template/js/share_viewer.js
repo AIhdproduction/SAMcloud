@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 /* SAMcloud share viewer: static Potree page (RGB/class modes, class legend toggles, control point markers). */
 (function () {
   "use strict";

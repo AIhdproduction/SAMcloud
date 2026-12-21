@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Two-view line hypotheses and their multi-view agreement (own implementation, no third-party matcher).
 
 For a 2D segment ``s`` of image ``i`` and a partner image ``j``:

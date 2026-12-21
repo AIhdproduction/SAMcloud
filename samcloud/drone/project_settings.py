@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-project settings of the outdoor environment chain, set in the app (DXF/IFC page of drone projects).
 
 The global defaults live in ``config/drone_outdoor.yaml``; a project may override single keys in

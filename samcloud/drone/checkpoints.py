@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Independent checkpoint accuracy evaluation of an RTK-georeferenced drone project.
 
 No bundle adjustment is run and no surveyed point enters the model: the surveyed points are projected

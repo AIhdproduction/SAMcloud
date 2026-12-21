@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Kitchen run that follows the measured counter edges (straight / L / U / U with peninsula).
 
 Real geometry only: rasterised counter evidence + DSM heights go through ``build_kitchen_run`` /

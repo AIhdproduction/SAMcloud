@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photo evidence for the transient rule of ``instance_repair``: is an instance a person (e.g. the 360 camera operator)?
 
 Per furniture / appliance instance the best source photos are chosen (instance centre in the picture, close, the instance

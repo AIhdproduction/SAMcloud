@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth-aware class votes: a SAM mask only labels points at the depth of its own surface."""
 
 from __future__ import annotations

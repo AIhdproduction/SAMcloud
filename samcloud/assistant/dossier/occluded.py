@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``occluded_edge``: where a wall face really is when the scan cannot see it (curtain, wardrobe, unknown points).
 
 Indoor, for one wall the evidence for each of its two faces is collected in the wall's own frame (offset across the

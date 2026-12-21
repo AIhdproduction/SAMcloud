@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Model access of the outdoor assistant domain: the environment-chain Scene, its files and the support data.
 
 The outdoor model is the :class:`samcloud.bim.core.model.Scene` the drone chain builds in ``_step_scene``

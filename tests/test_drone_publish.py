@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Publishing outdoor (drone) exports into the app layout for level key "site"."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """F3: road markings from the ground ortho (samcloud/environment/ortho_markings.py) -> civil MarkingElement 7 mm above the
 road, DXF S-MARK; F4: the wall-foot settle of the TIN (samcloud/outdoor_model/terrain.py)."""
 

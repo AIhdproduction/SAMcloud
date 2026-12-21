@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Parameter schemas: unit, range and step of every element parameter (section 5.1).
 
 The UI and the AI tools read the same schema through :func:`get_param_schema`.

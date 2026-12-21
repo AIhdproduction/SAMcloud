@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured 3D line segments (``<project>/lines3d/lines3d.npz``) as snap targets.
 
 Contract (written by ``samcloud.lines3d``): ``endpoints`` (N, 2, 3) float64 in the file coordinates of the project's

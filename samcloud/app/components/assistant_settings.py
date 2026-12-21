@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings card of the optional AI assistant: provider, server address / API key, model, cost limits, full control,
 connection test.
 

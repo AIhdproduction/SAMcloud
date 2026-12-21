@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sandboxed agent scripts: static check, sandbox limits, candidates, auto-adoption, retiring, export, tools."""
 
 from __future__ import annotations

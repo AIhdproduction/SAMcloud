@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vertical steps in the 2.5D terrain TIN: curb faces, path edges, retaining walls.
 
 A TIN over (x, y) cannot hold a height jump along a breakline.  A step is therefore modelled as two lines:

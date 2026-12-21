@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wall lines of a BuildingPlan (collinear pieces bridged over their openings) and the per-face grids on them.
 
 A *wall line* merges collinear plan wall pieces whose gaps are openings, so a window or door gap is a

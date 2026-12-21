@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-room floor / ceiling heights (flat or sloped) and per-wall heights from the classified points (metres)."""
 
 from __future__ import annotations

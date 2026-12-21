@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Recessed built-in niche: the wall follows the niche, the back wall comes from measured evidence.
 
 The scenes are real rasters, wall pieces, room outlines and wall points in a room frame in metres

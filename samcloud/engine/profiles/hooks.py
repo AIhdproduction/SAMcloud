@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pipeline hooks for class profiles (indoor step 6 and outdoor geometry refinement).
 
 Both hooks do nothing unless ``config/class_profiles.yml`` switches the section and the stage on.

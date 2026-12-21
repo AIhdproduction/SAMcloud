@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Windows and doors from the facade orthophotos (``facade_ortho.windows``).
 
 Input: the rectified facade images of :mod:`samcloud.buildings.facade_ortho` (2 cm/px, privacy-blurred, one blended

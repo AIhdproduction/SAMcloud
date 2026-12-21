@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Signed point-to-surface deviation, coverage and status (MASTERPROMPT 7).
 
 Every modeled face has a normal that points to the side it is observed from. The signed distance

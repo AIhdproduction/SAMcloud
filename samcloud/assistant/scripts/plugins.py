@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pipeline-plugin slots of the expert-script tournament: they run INSIDE an outdoor reconstruction step.
 
 ``samcloud/drone/run_environment.py`` calls :func:`run_step_plugins` at the end of ``_step_pavement`` (slot

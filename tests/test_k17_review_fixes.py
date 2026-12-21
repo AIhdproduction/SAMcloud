@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The six review findings of the earlier review rounds (synthetic data only).
 
 1. class_refine rasters over the bulk of the cloud (far outliers) and a cell limit; the stairs terrain raster too.

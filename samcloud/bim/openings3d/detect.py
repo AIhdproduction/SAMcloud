@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Detection rules: windows (bands, mullions, glazing), doors (gap snapping), curtains, observation gating.
 
 All inputs are the :class:`LineEvidence` grids of the wall lines; all thresholds come from

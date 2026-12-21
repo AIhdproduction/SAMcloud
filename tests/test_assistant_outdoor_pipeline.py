@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor assistant in the environment chain: the ``_step_scene`` hook, re-apply after a recompute, ``cad_only`` and QA per op."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review while DXF / IFC are generated: a systematic pass over ALL elements of a level / site.
 
 :func:`run_review` (called by the DXF / IFC jobs after the plan / scene is built and before the export) goes through every

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Fence bottoms follow the terrain where nothing carries them; the pavement continues under parked vehicles."""
 from __future__ import annotations
 

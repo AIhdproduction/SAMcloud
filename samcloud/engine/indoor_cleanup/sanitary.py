@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sanitary steps: N1 hull fill (foreign off-plane points inside a fixture's own hull) and S1 stray sanitary
 points far from every sanitary instance."""
 

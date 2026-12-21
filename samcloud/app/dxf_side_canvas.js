@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 // Side view canvas for the SAMcloud DXF page: level bands, draggable floor/ceiling lines, add level, measure.
 export default {
   template: `

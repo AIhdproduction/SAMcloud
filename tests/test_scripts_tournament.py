@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Expert-script tournament (P3): slots, versions, ledger, retire rule, duplicate rejection, hold-out gate, plugin vs
 ops path, the review wiring behind ``scripts_tournament`` and a fake-provider optimisation loop with its harvest report.
 Fake scorers / quality / providers only; temp folders only; no network."""

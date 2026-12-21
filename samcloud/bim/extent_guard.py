@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Export safety net: no element of a storey scene may reach far outside the storey's plan bounds.
 
 Called at the end of :func:`samcloud.bim.scene_builder.build_scene`, i.e. before the IFC (and the viewer GLB made from it)

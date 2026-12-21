@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture shape recognition (rectangle / L / U / round / rotated) and sofa detail from heights (synthetic)."""
 
 from __future__ import annotations

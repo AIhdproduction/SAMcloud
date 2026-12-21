@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Image count and storage check when a project is created (logic, locale parity, form panel)."""
 
 from __future__ import annotations

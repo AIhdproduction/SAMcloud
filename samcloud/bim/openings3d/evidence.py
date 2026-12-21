@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per wall line evidence grids (photograph votes + point counts) in the form the detection rules read."""
 
 from __future__ import annotations

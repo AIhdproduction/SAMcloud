@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Configuration of the outdoor cleanup chain (section ``outdoor_cleanup`` of ``config/geometry.yml``).
 
 Every key is optional; missing keys take the defaults below (the adopted round-3 values), unknown keys are

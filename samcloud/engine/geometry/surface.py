@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Surface roughness/colour rules and neighbourhood smoothing for terrain-level classes."""
 
 from __future__ import annotations

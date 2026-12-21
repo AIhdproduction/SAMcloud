@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """qa_cad rules for fences, site walls, curbs and gutter stones (counts, fence top z, curb body height)."""
 from __future__ import annotations
 

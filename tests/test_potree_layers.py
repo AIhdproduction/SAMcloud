@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Potree viewer layer panel: environment_layers helper, generated HTML/JS and the viewer_export grouping."""
 
 from __future__ import annotations

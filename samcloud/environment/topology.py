@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Topological clean-up of neighbouring surfaces: the curb is the master breakline.
 
 Functions accept shapely polygons or ``PavementPolygon`` objects (snapping keeps the type).

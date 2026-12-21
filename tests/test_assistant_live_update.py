@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant on the /dxf page: after accept / undo the DXF and the IFC update by themselves and visibly.
 
 * the 2D plan shows the accepted / undone edit right away (payload patched with the edits, new version token),

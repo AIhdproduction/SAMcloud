@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF export GUI tests: no automatic runs, staleness, compositing, jobs, culling, profiles, page smoke, end to end."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Fill measurement gaps with Depth-Anything-V2 depth confirmed by several views (indoor).
 
 COLMAP leaves textureless surfaces (white walls, ceilings) empty. The aligned

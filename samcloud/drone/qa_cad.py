@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read-only CAD/BIM rule checker for finished outdoor DXF and IFC files.
 
 Every check returns a list of result dicts ``{rule, ok, value, threshold, offenders}``

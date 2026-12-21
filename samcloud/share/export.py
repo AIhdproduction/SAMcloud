@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Build a static, self-contained Potree viewer package of a project's classified point cloud.
 
 Pipeline (each step takes ``progress(fraction, message)`` and ``check()`` that raises ``ShareCancelled``):

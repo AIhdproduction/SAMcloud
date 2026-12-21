@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CLI: refine a classified PLY into a new file and/or measure the class quality before and after.
 
     python -m samcloud.engine.class_refine --input classified.ply --class-set outdoor \

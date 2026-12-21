@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read tools of the systematic AI review (indoor plan, tool tier "full"): accuracy metrics and photo evidence.
 
 * ``element_fit(element_id)``: how well one element matches the classified point cloud -- for walls the RMS / p90

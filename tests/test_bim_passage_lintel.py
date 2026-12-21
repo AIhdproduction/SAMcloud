@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A passage is open up to the ceiling (no lintel above it); a door keeps its head; the QA reports the door invariants."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tall kitchen rows (fridge, oven tower, tall cabinets) from measured furniture-class points.
 
 A tall row is seen from the room: its front face (and sometimes the top) is scanned, the rest of the body - back to the wall - is

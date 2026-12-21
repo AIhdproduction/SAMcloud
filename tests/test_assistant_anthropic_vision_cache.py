@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Anthropic API-key provider: vision + real context window, prompt caching, and the "no cost limit" defaults.
 
 No network: ``samcloud.assistant.providers.anthropic.http_json`` is monkeypatched with a recorder that answers the

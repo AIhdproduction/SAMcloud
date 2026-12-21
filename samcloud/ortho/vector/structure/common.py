@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shared pieces of the structure analysis: settings, the metric point set of one level, geometry helpers.
 
 Every detector of this package works in *metres* in the plan frame: ``x, y`` = local plan coordinates divided by

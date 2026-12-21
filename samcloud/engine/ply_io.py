@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """
 Reads a COLMAP fused.ply (dense point cloud) and its companion fused.ply.vis
 visibility file, and writes the classified result back out as PLY with an

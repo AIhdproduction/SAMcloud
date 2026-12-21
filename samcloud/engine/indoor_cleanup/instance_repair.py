@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Step ``instance_repair``: make furniture / appliance instances match one real object each.
 
 Five generic rules, applied in this order on every instance of ``classes``:

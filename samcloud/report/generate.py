@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Public entry points of the processing protocol: ``generate_protocol``, ``next_protocol_path``, ``list_protocols``."""
 
 from __future__ import annotations

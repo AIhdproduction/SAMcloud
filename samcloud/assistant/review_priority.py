@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Order of work and time budget of the review batches.
 
 A live drone run (219 elements): the time limit ended the review after 162 elements; 57 were never looked at, and the

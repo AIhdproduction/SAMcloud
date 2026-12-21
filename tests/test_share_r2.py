@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cloudflare R2 provider (no network: fake client and botocore Stubber) and the credentials file."""
 
 from __future__ import annotations

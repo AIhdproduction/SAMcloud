@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """run_all / CLI wiring of the "Refine openings" step: order, freshness, single re-plan, failure and cancel handling."""
 
 from __future__ import annotations

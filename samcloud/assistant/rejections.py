@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Why edits of the automatic review are rejected, grouped by reason, and the feedback / rules made from it.
 
 Sources of one review run (all optional):

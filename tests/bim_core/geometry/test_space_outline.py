@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Spaces with an explicit outline (rooms from a plan model) skip the room derivation."""
 
 from __future__ import annotations

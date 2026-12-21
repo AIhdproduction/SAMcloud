@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wall stage rules: an open door leaf is never a wall, steps are straightened and free ends across a step are joined."""
 
 from __future__ import annotations

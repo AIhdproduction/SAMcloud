@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Description and ObjectType on every exported element (MASTERPROMPT 10.1 point 2)."""
 
 from __future__ import annotations

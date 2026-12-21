@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measurement functions of the processing protocol (samcloud.report.metrics) on synthetic data."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF page: the read-only AI choice line ("KI: <provider> · <model>") and the "KI-Prüfung" card with the last review per
 level, the changed objects and the AI suggestions (NiceGUI user simulation, the AI settings faked)."""
 

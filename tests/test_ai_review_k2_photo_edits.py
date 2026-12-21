@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review: photo edits get through.
 
 * every applied edit op carries ``evidence`` (photo | points | mixed) in edits.json and the report counts them;

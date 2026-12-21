@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF export page: header, preparation, side view (indoor) and DXF review.
 
 Nothing heavy runs automatically: every preview, alignment, level detection, generation and export

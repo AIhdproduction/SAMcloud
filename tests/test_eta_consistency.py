@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Consistent ETAs: workflow phase ETAs vs total ETA, stage labels, skipped refinement, initial plan."""
 
 from __future__ import annotations

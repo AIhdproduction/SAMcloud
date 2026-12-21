@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Element ids on the outdoor DXF entities: the same id, IFC class and GlobalId as the IFC product of the element.
 
 The outdoor DXF builders tag their entity dicts with ``_element_id`` (= the scene element id = IFC ``Tag``),

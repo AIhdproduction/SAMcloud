@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """FlurSeg engine: class mapping, sliding-window inference, labeler interface and engine plumbing."""
 
 from argparse import Namespace

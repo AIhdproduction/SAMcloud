@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Streaming voxel preview generation for classified LAS files or a project's classified PLY."""
 
 from __future__ import annotations

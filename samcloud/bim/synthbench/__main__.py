@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CLI of the synthetic indoor bench.
 
     python -m samcloud.bim.synthbench run --set dev --out <dir> [--jobs 2] [--timeout 1200] [--regenerate]

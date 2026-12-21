@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor buildings, round 4 (F17): beams on the roof, canopies, window edges on 3D lines / mullions, DXF element ids.
 
 Fixtures follow the real data: DSM cells on the LV95 raster (the building turned 17 deg against it), centimetre noise,

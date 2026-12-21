@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Privacy blur for every AI-bound image (P1a): SAM3 mask cache, fail-closed photo withholding, screen reuse and the
 dossier cache key.  Synthetic projects and an injected fake labeler: no SAM and no GPU are touched."""
 

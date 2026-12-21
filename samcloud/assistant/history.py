@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit history of the AI assistant: accept, undo, and re-apply after a pipeline recompute.
 
 Files in ``<project>/products/assistant/<level_id>/`` (:func:`samcloud.assistant.paths.assistant_dir`):

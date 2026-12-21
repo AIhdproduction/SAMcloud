@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Hook for the clean plan: replace the 2D-detected openings by the refined ones.
 
 ``apply_refined_openings`` is the only entry the indoor plan generator calls.  It uses

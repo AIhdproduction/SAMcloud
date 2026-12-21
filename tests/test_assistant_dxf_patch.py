@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF patch layer: only edited elements are redrawn, every other entity stays the very same dict in the same order."""
 
 from __future__ import annotations

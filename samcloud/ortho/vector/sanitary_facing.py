@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Sanitary blocks (WC, washbasin) always stand with their back on a wall and face the room.
 
 The catalogue blocks are drawn with their mounting edge at the origin and +Y pointing into free space.  The

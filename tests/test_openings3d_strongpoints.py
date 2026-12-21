@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Full mode: an unknown photograph vote is no counter-evidence against a strongly evidenced point-cloud window."""
 
 from __future__ import annotations

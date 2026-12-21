@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Walls, wall joins, slabs, ceilings, openings, windows and doors.
 
 All geometry comes from :func:`samcloud.bim.core.geometry.compute_scene_geometry`; this module only maps it

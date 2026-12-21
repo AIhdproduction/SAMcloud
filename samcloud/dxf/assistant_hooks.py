@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pipeline hooks of the AI assistant that can never break the pipeline.
 
 Every hook is a no-op (no file read beyond one ``is_file`` check, nothing from ``samcloud.assistant`` imported) when

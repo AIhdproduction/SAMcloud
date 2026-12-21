@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ground-truth measurement metrics of the benchmark harness.
 
 The benchmark compares the plan model with values measured in reality.  The reality values live in the project's

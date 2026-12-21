@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Level steps: L1 floor/ceiling level membership and U1c (vertical ceiling points on a wall plane)."""
 
 from __future__ import annotations

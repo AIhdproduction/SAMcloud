@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 // DXF review canvas for SAMcloud: background image + DXF vectors in one world transform.
 // Culling: only entities registered in payload grid cells that intersect the viewport are drawn,
 // batched per layer into one Path2D. Opacities use globalAlpha like samcloud.dxf.overlay.composite.

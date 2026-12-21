@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings of the CAD-edge snap (``config/cad_snap.yml``, overlay section ``cad_snap``)."""
 
 from __future__ import annotations

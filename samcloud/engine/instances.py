@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Association and product helpers for SAM3 object instances.
 
 The module deliberately has no model dependency.  It receives the compact

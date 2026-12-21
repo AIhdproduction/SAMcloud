@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pure raster-to-CAD vector geometry public API."""
 
 from .areas import AreaParams, build_partition, clean_label_raster, partition_entities

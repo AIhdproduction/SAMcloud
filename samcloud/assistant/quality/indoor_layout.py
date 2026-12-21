@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor quality checks of the furniture layout and of the exports (Pruefsumme v2).
 
 * ``indoor.furniture_overlap``  objects do not overlap (plan footprint and height band); duplicates are named

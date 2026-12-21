@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Points-only opening detection (no photographs): hole rectangles in the wall-point grid.
 
 Used as the fallback when no CUDA device / no images are available and to list point-cloud windows that no

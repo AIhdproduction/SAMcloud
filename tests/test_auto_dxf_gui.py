@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The "create DXF/IFC automatically" switch on the project-creation page and the settings page."""
 
 from __future__ import annotations

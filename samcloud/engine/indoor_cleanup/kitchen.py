@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """K: the kitchen row is one class (appliances).
 
 K1 builds a zone from checked kitchen anchor instances (padded boxes), grows it by built-in furniture

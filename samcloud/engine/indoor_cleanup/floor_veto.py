@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """R1 floor height veto: floor points that stand clearly above the local floor (or are vertical above the
 floor level) take the class of their non-floor neighbours, else their top2 class, else unknown.
 

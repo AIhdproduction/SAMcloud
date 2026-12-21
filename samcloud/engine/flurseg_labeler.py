@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """FlurSeg engine: own EoMT-DINOv3 semantic segmentation model as an outdoor alternative to SAM3.
 
 The labeler has the same interface as :class:`sam_labeler.HeadFusionLabeler`

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Self-learned tools of the AI review: object types the model defines, proves and reuses (plus the script store).
 
 The models are not limited to SAMcloud's fixed tools.  Scripts already have their store, sandbox and adoption rule

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Which parallel measured faces are the two sides of one wall.
 
 A wall body is the band between two faces that look away from each other: the room ceiling and the floor end at both

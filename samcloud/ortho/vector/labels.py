@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Smart text label placement inside polygons with axis alignment, padding, and overlap prevention."""
 
 from __future__ import annotations

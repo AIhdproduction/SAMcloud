@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Windows and doors from rectified original facade photos (``openings.photo``).
 
 For every LoD2 facade surface of a building the best registered photos (front-facing, sharp enough, not occluded in

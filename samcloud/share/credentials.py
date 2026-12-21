@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cloudflare R2 credentials of the SAMcloud user, stored outside the repository.
 
 File: ``%APPDATA%\\SAMcloud\\share_credentials.yaml`` (Windows) or ``~/.config/samcloud/share_credentials.yaml``.

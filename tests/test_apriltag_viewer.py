@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AprilTag markers in the sparse/dense point-cloud viewers (Paket D)."""
 
 from __future__ import annotations

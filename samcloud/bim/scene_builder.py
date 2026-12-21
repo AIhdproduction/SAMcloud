@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Build a SAMcloud :class:`Scene` from a persisted ``BuildingPlan``.
 
 Everything is in metres in the local plan frame (origin offset 0).  The plan frame (origin,

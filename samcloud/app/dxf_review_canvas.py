@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DXF review canvas: cached background image and DXF vectors in one world transform (NiceGUI Vue component)."""
 
 from __future__ import annotations

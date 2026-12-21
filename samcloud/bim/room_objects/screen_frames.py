@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Screen panels from the mask outlines of the SAM pass (``screen_masks.json.gz``), for screens the cloud does not show.
 
 A dark screen has almost no dense points, but its four corners are sharp in the masks.  A panel is accepted only when

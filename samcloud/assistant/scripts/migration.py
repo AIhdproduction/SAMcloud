@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Migration of the old agent-script candidates (``scripts/candidates/<id>``) to the task slots of the tournament.
 
 The old candidates were written for ``run(data, params)`` on the thin review snapshot; they do not fit the slot

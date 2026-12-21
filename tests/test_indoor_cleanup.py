@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor cleanup chain (samcloud/engine/indoor_cleanup) on a synthetic 6 x 6 m room.
 
 One scene holds every case: real structure (column, beam, stairs, railing) and fakes, ceiling equipment, instance

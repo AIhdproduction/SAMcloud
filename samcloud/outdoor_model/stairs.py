@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor stairs: measured flights of steps as ``StairElement`` records for the outdoor IFC / DXF chain.
 
 A stair is only reported with evidence.  Two candidate sources feed one analysis:

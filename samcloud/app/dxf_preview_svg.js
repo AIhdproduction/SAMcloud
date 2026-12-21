@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 /* Outdoor DXF preview. The SVG is a transport format only. Like the review canvas,
  * we batch Path2D strokes by layer and grid cell, in local drawing coordinates.
  * The existing PNG fallback uses CSS transforms. */

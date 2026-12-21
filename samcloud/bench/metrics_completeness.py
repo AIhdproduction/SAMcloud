@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Completeness metrics of the benchmark harness.
 
 Answers "how much of the room is modelled": the share of classified wall / door / window / furniture / overall

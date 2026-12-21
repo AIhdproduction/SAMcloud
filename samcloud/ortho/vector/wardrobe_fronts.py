@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wardrobe fronts: a tall furniture front standing in front of a measured wall becomes one built-in unit.
 
 A floor-to-ceiling wardrobe hides the wall behind it.  When the wall stage already found that wall (seen from the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Smarter AI review: comparison sheets (A1), root-cause probe (A2), spread photo views (A3), scale check (A4),
 work order / lean batches (A5), rejection table + check_edit + group salvage (A6), general rules (A7) and the auto
 stage without an LLM (A8).

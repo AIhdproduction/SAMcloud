@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """C4: installation attached to the ceiling becomes ceiling (decision round 4, ceiling).
 
 The ceiling and everything mounted on or hanging from it as part of the ceiling installation (ventilation ducts,

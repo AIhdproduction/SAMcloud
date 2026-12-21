@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CAD kitchen: the wall-fitted counter run becomes a drawable kitchen plan.
 
 Runs after ``plan_polish.fit_kitchen_to_walls`` (legs flush on the final walls, one depth).  From the measured

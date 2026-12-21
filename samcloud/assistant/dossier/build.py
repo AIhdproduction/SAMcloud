@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Build, cache and read the object dossiers (G14 / G15).
 
 One dossier per element of the model (indoor plan: walls, openings, furniture, ceiling objects, rooms; outdoor site:

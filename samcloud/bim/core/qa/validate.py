@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Validation chain after every IFC export (MASTERPROMPT 10.2).
 
 1. ``ifcopenshell.validate`` with the EXPRESS rules (all findings are collected),

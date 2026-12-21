@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Unit tests of the outdoor quality checks (samcloud.assistant.quality.outdoor) on synthetic scenes.
 
 Every check has a good and a bad case.  The site is 60 x 40 m (local metres, fake LV95 origin): a road strip along the

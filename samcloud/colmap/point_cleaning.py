@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Remove floating dense points that the depth maps prove to be in free space.
 
 A real surface point blocks the view: a camera looking at it cannot measure

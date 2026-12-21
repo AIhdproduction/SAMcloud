@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings of the optional AI assistant.
 
 Defaults come from ``config/ai_assistant.yaml`` (committed, never written by the app). The user's choices are stored in

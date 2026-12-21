@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Step 10 paving_unify: one class per paved surface (road <-> sidewalk), boundaries on physical edges.
 
 Road and sidewalk points are binned into a 2D cell grid. A binary labelling of the cells minimises

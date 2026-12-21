@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scale estimate of unreferenced projects without evidence: camera height + object sizes, agreement rule, integration."""
 from __future__ import annotations
 

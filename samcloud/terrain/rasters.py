@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """DTM / DSM rasters with validity band, GeoTIFF + hillshade export.
 
 Raster convention: arrays are ``(rows, cols)`` and north-up, i.e. row 0 is the

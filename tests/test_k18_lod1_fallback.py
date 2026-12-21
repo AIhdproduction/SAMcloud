@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The LoD1 fallback of the buildings step stands on the roof points (absolute heights, roof levels)."""
 
 from __future__ import annotations

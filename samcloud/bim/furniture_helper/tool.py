@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``probe_object``: the TRELLIS shape probe of one furniture item for the AI review (see the package doc).
 
 Result (JSON-able dict, cached per item under ``products/bim/furniture_helper/<level>/<item>/result.json``)::

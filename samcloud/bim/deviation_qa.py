@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Deviation QA of an indoor level: how far the exported model is from the scan, per furniture item and per wall.
 
 Per furniture item (scan points = the points of its instance, else the furniture-class points inside its footprint):

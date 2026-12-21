@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Private per-user files outside the repository (credentials, user settings).
 
 All files live in the SAMcloud user config directory: ``%APPDATA%\\SAMcloud`` on Windows (or whenever ``APPDATA`` is set),

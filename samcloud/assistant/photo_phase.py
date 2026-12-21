@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """System-led photo phase of the indoor AI review: SAMcloud proposes the photo edits itself.
 
 The live runs of 2026-12-06 (local 27B model) showed that a model does not pick the photo edit tools on its own

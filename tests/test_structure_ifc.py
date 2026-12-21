@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured structure of a BuildingPlan in the IFC: wall heights, per-room / sloped ceilings, IfcColumn, IfcBeam, IfcStair."""
 
 from __future__ import annotations

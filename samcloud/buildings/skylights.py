@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof windows (skylights) of one building: compact rectangles of window-class points lying in the roof.
 
 The classification labels glass in a roof as window (the same class as facade windows); facade windows stand upright,

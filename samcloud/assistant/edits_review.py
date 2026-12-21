@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operations of the indoor plan the automatic AI review needs on top of the full-control set.
 
 * ``set_wall_height``: a wall's height (or back to the storey / ceiling height);

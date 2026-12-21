@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Custom elements: compositions of primitives where no family / op fits (fireplace, stair block, counter ...).
 
 Synthetic project, synthetic depth maps, fake scorecards / realism: no GPU, no LLM, no real project."""

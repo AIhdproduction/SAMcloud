@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """F2: windows / doors on the facade orthos, regularised (samcloud/buildings/facade_windows.py) and the quality check
 outdoor.facade_window_regularity."""
 

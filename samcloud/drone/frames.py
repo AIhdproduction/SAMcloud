@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """COLMAP ENU -> LV95-aligned local frame for the drone outdoor chain.
 
 The reconstructed cloud lives in the COLMAP ENU frame (rotated against the LV95 grid by the meridian

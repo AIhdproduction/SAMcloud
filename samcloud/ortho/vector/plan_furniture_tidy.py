@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor plan furniture tidy (after the 3D reconstruction): one board per bar, kitchen units out of the walls, desks under monitors.
 
 All rules are generic and measured, nothing project-specific:

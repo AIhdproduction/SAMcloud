@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """RFC 6902 JSON Patch and RFC 6901 JSON Pointer, with inverse operations.
 
 :func:`apply_patch_with_inverse` applies a patch to a copy of a JSON document and also returns

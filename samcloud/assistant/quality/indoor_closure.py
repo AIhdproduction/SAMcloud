@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Hygiene check ``indoor.walls_closed_3d``: the wall shell of the IFC scene is closed.
 
 Builds the IFC scene of the plan exactly like the export (``IndoorContext.scene``) and lists every place where walls fail

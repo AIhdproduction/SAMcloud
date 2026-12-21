@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Terrain steps: 3b relative pavement height for the curb rule, 9 raised-sidewalk terrace fill."""
 
 from __future__ import annotations

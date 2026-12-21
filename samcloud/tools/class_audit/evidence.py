@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-point SAM evidence from the cached per-view label rasters.
 
 ``processing_cache/dense/sam_labels/<view>.png`` holds, per dense view, the winning SAM class after the depth

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opening evidence on arbitrary vertical planes.
 
 The indoor refinement consumes plan-bound photo evidence.  Outdoor facades have no

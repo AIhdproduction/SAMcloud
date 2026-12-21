@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class-specific cleaning of a classified drone point cloud.
 
 Nothing is invented: points are either removed (outliers, reported per class and

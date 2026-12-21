@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Double-line indoor walls: both faces of every wall, with measured or learned thickness.
 
 An indoor scan normally sees one face of a wall from each room.  This module

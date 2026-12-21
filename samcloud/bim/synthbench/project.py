@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Write a synthetic scan as a real SAMcloud indoor project folder (same input path as a processed 360 scan).
 
 Written files (all that ``samcloud.engine.auto_dxf`` / ``samcloud.dxf.jobs.run_all`` read for an indoor level):

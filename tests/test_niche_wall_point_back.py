@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Regression: _wall_point_back must survive points that fill only 1-2 bins."""
 
 from types import SimpleNamespace

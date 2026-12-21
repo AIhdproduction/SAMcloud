@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Licence-safe depth/normal provider selection, cache key and normals cache (round 6, WP1)."""
 
 from __future__ import annotations

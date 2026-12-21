@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """2D DXF: furniture outlines drawn as the plan projection of the 3D reconstruction.
 
 The clean-plan ``result.json`` keeps the fitted furniture outlines; ``plan_model.json`` beside it knows, per reconstructed

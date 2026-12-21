@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Instance steps: I1 instance sanity (fake furniture/appliance boxes on plain walls) and SRV-C instance
 compactness (implausibly large hvac / ceiling equipment / electrical instances)."""
 

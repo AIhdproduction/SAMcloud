@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Cameras for the class audit: dense views, virtual look-at cameras, projection, z-buffers, frame checks."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ceilings end at the inner wall faces (trim_to_walls), derived from the walls."""
 
 from __future__ import annotations

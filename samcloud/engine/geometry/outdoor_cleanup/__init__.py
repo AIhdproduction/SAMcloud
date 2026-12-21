@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor classification cleanup chain inside the geometric refinement (``refine.refine_classification``).
 
 One module per group of steps (``lawn``: 1, ``manhole``: 3a + 6b, ``terrain``: 3b + 9, ``reassign``: 4w + 4w2,

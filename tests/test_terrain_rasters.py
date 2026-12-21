@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for terrain rasters, GeoTIFF export, filter comparison and the orchestrator."""
 from __future__ import annotations
 

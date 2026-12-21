@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Video import: camera video frames, 360 video folders, validation, project data, command line, native dialogs."""
 
 from __future__ import annotations

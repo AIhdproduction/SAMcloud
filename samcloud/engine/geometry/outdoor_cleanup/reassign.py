@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Recipient whitelist of the rule reassignment (4w), its unknown pass and majority guard, and the second unknown
 pass for every rule-made unknown (4w2)."""
 

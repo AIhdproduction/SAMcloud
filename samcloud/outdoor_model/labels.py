@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Plan labels of the outdoor DXF: buildings, pavement areas, site walls, fences and curbs.
 
 The labels follow the usual survey-plan conventions:

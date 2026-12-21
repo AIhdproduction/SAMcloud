@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """3D line mapping: output contract, frame transform, configuration, detector fallback, pipeline hook and an
 end-to-end run on a tiny synthetic project (rendered images, COLMAP text model, classified PLY)."""
 

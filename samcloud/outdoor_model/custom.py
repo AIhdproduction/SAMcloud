@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor DXF entities of the scene elements the other builders do not draw: custom elements of the AI assistant
 (``add_custom_element``: bollards, distribution boxes, canopies, roof parts ...) and any other ``FurnitureElement``.
 

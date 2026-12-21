@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """QA: the wall above and beside an opening is flush with the wall the opening interrupts.
 
 An opening has no thickness of its own: lintel, sill, jambs, frame and cut take both faces of the host wall.  Three things

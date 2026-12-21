@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Child process of the script sandbox: ``python -I _runner.py`` (stdin JSON in, stdout JSON out).
 
 Standalone on purpose: it imports nothing from SAMcloud.  Input ``{"code", "data", "params", "max_output"}``; output

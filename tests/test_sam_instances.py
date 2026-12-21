@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for SAM3 raw-head predictor instance retention and score_points instance sampling."""
 
 from __future__ import annotations

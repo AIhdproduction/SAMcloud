@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Profile-engine steps of the chain: STR-A structure gates, SRV-A service gates and (optionally) the
 generic ``indoor`` class profiles with ``after_instances: true``. They run in memory through
 :func:`samcloud.engine.profiles.engine.apply_profiles` on the current labels and instance ids."""

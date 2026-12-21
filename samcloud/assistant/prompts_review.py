@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Context of the automatic AI review: the small shared core and the selection of the domain context.
 
 The review has TWO separate, self-contained agent contexts, chosen by the review kind:

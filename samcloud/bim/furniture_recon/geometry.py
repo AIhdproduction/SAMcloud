@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shapes of a reconstructed furniture item: vertical prisms (box / cylinder / extrusion) and closed triangle meshes.
 
 Fitting works in a metric *item frame*: origin at the footprint centre, x along the item's long axis, z in metres above

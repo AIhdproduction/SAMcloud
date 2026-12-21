@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Task slots of the expert-script tournament (P3): what a slot works on, what it returns and how it is judged.
 
 A **slot** is one recurring modelling task ("the kitchen run along a wall", "the facade plane of a building").  Every

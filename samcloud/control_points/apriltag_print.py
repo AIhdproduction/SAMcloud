@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Printable A4 AprilTag sheets (tag36h11, black square exactly 150 mm)."""
 
 from __future__ import annotations

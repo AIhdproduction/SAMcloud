@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """SAMcloud additions to the IFC writer: furniture / equipment and the project frame.
 
 Furniture comes from the scene as ``FurnitureElement`` with free parameters (``params`` allows

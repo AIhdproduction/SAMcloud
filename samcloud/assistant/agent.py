@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Agent loop of the AI assistant: one user sentence + selection -> a checked edit proposal.
 
 :func:`run_turn` talks to the configured provider with the tools of the project's domain

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Point-cloud evidence on the wall lines (one streaming pass over the classified cloud).
 
 Per wall line five count grids (wall / window / door / other / any point inside the wall band) are filled at

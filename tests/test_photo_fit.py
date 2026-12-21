@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """samcloud.bim.photo_fit on a synthetic box room: double walls with a window, photographed by pinhole cameras.
 
 The "photos" are rendered from a TRUE plan with the realism rasteriser (depth = true z-buffer plus noise, SAM labels =

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Core services for exporting classified LAS point clouds to DXF."""
 
 from samcloud.dxf.alignment import AlignmentResult, estimate_alignment

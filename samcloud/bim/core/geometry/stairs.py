@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Stair geometry: step solids per flight, landing slabs, rise, run and quantities.
 
 A stair is a chain of straight flights in one direction, optionally separated by landings. The

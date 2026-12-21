@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The DXF local frame keeps the origin its stored alignment and storey heights were measured in.
 
 A re-processed cloud with one stray point a metre below the floor rounds its bounding-box minimum to the next metre;

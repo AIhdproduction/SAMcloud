@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Bounded photo-fit of the indoor plan (analysis-by-synthesis), run once after ``cad_snap`` and before the plan structure.
 
 The shared plan (wall pieces, openings, rooms, DXF layers) is rendered into the oriented photos with the realism

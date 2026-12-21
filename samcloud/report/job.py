@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Background job for the processing protocol; progress in ``reports/protocol_progress.json``.
 
 Modelled on ``samcloud.share.job``: a daemon thread keeps the NiceGUI loop free and the UI polls the file.

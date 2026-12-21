@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor review tools (element_fit / element_photos of the drone site domain) on the synthetic outdoor project and on
 synthetic building points.  No network, no GPU."""
 

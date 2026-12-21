@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The suite must never read or write the real user config dir (%APPDATA%\SAMcloud)."""
 
 from __future__ import annotations

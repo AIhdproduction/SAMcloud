@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor cleanup chain (samcloud/engine/geometry/outdoor_cleanup) on small synthetic scenes.
 
 Every step gets its own scene with the production parameters (``STEP_DEFAULTS``). Points carry noise and lie off

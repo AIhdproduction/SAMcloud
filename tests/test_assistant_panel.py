@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant panel on the /dxf page: gating, shared 2D/3D selection, chat, preview, accept / undo / re-export, errors."""
 
 from __future__ import annotations

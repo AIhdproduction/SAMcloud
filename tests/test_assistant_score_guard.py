@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Score guard + room name policy of the automatic AI review (samcloud.assistant.score_guard, the room name rule of
 samcloud.assistant.edits): an edit without German + English room names is refused with a reason the model can act on;
 a turn that lowers a quality check is taken back (the ops that touched the blamed elements) or becomes the first task of

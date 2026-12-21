@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Door invariants of the indoor model, checked after the opening refinement and in the IFC builder.
 
 Rules (generic, never project specific):

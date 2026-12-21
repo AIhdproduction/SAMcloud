@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Patch log with exact undo and redo (MASTERPROMPT section 5; docs/DATA_MODEL.md, Patches).
 
 Every change to a scene is a :class:`PatchRecord`: RFC 6902 operations over the scene's JSON

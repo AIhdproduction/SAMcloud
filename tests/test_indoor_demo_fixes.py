@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor CAD fixes (2026-11-28): wardrobe fronts, wall piers between windows, wall ends continued to the next wall, half-height
 walls only with the ceiling seen above them, weak doors / open leaves, doorways are no niches, closed storey ceilings."""
 

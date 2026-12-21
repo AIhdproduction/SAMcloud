@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor 2D DXF written from the plan model: DXF = IFC from one source.
 
 The clean plan (``samcloud.ortho``) caches its own vector drawing (``result.json``) and, beside it, ``plan_model.json``

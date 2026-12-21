@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Property sets and quantities: standard Pset/Qto, Raumlot_Quality, Raumlot_Location, Raumlot_User.
 
 Quantities come from :mod:`samcloud.bim.core.geometry` only. Standard property names are checked against the

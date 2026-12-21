@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Join collinear 3D fragments of one edge after refinement.
 
 Fragments are paired through a k-d tree on points sampled along the lines (no all-pairs loop). A pair joins when

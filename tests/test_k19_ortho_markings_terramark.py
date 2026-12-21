@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Road markings from the ground ortho typed and vectorised with the TerraMark rules (samcloud/environment/ortho_markings.py):
 dashed line, zebra crossing (with a worn stripe), arrow, parking row, line corner, triangle row; no marking on vehicles
 or along a shadow edge; the type reaches the DXF attributes and the IFC annotation."""

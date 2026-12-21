@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Point cloud products of outdoor/drone projects are clipped to the processing boundary (raw outputs stay untouched)."""
 
 from __future__ import annotations

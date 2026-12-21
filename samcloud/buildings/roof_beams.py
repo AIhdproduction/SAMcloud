@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Beams on a roof (steel girders, purlins on a flat roof): narrow, long, raised strips of the DSM.
 
 The roof planes and the roof partition must not see them: a 0.5 m wide girder 0.8 m above a flat roof otherwise becomes a

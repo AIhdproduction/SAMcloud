@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings of the agent scripts: the ``scripts_*`` keys of ``config/ai_assistant.yaml`` (defaults, committed),
 overlaid by the same keys in the user's ``ai_settings.yaml``.  Read on every call (cheap, small files)."""
 

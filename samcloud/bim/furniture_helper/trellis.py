@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Run TRELLIS.2 (shape only, licence-clean path) in the dedicated WSL distro; optional, never required.
 
 ``available()`` says whether the distro and its venv exist; ``run_shapes(crops, out_dir)`` runs

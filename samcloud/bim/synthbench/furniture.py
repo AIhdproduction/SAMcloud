@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Parametric furniture made of boxes, cylinders and spheres (item frame: origin on the floor, +y = back)."""
 
 from __future__ import annotations

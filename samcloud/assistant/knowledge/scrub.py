@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scrubbing of lessons and examples: what is stored and, above all, what is exported into the public repository
 carries no project names, paths, user names, addresses or coordinates.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Plan stage: furniture-high faces are no walls (D), the exterior Flucht lies on the point side (E).
 
 Synthetic storeys only (no project, no GPU): structural points as (x, y, height above floor) in the 30-95 % band the

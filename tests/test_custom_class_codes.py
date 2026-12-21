@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """LAS code allocation: 82 Road marking, 83 Path, user classes only at codes >= 200."""
 
 from copy import deepcopy

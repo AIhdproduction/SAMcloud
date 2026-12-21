@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photogrammetry quality metrics to compare reconstruction runs.
 
 Every metric is measured from the files in a project's ``products`` directory;

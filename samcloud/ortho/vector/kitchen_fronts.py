@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured fronts of a kitchen run from the scan points: diagonal corner units, recessed bases, upper-cabinet ends.
 
 The raster run (``kitchen_run``) knows only rectangles along the walls.  This module reads the fronts where a scan

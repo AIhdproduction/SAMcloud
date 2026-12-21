@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Auto stage of the review: proven scripts run first, without an LLM.
 
 The long-term goal: the review runs without AI for the known cases; the AI is only needed for new or unclear ones.

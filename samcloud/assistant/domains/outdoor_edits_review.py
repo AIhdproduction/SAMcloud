@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operations of the outdoor (drone site) model the automatic AI review needs on top of ``outdoor_edits``.
 
 * ``merge_curbs`` / ``merge_fences``: two pieces of one curb / fence line (overlapping, or end to end with a small gap)

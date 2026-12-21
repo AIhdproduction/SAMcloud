@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Provider-neutral chat types, errors and the HTTP helper of the AI assistant adapters.
 
 Every adapter speaks plain HTTP via :mod:`urllib.request` and converts between these neutral types and its wire format:

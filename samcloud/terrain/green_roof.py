@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Green roofs are no ground: planted roof points never feed the DTM, the lawn ground or the TIN.
 
 The terrain step already re-interpolates the DTM inside the building footprints (:mod:`samcloud.terrain.footprints`), which

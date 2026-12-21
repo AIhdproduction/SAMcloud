@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Service API of the AI assistant for the UI (package D only calls this module).
 
 One :class:`AssistantService` per (project, level).  The pending proposal is kept per (project, level) at module

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Glazed partitions: head rail + frame posts + glass at mid height become an interior wall (walls.glazed_partitions)."""
 
 from __future__ import annotations

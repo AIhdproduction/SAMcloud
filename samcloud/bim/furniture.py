@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture mapping for the IFC export: plan labels to IFC4 class, predefined type and style.
 
 The table lives in ``config/bim_furniture.yaml``.  :meth:`FurnitureMapping.resolve` maps one

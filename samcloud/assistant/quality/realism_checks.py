@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Realism checks of the quality score (P1c): the photo measures of :mod:`samcloud.assistant.visual.realism` and the
 point-cloud measures that were missing (furniture / kitchen fit, opening fit, seen-empty, facade fit, strict roof fit,
 point fit of curbs / manholes / trees).

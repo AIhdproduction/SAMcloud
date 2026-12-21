@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rooms separated by a wall with a door stay separate in the door-bounded room stage (synthetic, noisy, scale-parametrised).
 
 Pass 2 of the indoor plan (refined openings) used to fold a hall into the living room and an office into the bedroom:

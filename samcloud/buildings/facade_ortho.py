@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rectified facade orthophotos (``facade_ortho``): an orthographic view onto every LoD2 facade plane.
 
 For each facade surface of a building (:func:`samcloud.buildings.facades.facade_surfaces`) a (u, z) raster of

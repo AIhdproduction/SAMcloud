@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Score guard of the automatic AI review: the review works against the quality score and may not lower it.
 
 :class:`ScoreGuard` is driven by :class:`samcloud.assistant.review_learning.ReviewLearning` (setting ``score_guard``,

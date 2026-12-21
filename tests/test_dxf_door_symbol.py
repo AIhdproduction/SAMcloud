@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Door plan symbol: thin true swing ARC plus a leaf drawn as a closed rectangle of real thickness."""
 
 from __future__ import annotations

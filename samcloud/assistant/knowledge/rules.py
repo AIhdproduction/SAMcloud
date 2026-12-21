@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """General modelling rules of the automatic review: shipped rules with id, text, check and scope.
 
 Lessons (:mod:`.store`) are learned, scored and may be retired.  Rules are the fixed, reviewed part: findings of a user

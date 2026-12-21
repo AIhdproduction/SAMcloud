@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Root-cause probe of a mismatch: which face / edge of which element is off, by how much and where.
 
 ``probe_mismatch`` is a read-only tool of every provider (the same schema for Ollama, the Claude subscription and the

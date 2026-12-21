@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read-only access to the BIM viewer artefacts of a project (IFC, GLB, props.json, qa.json).
 
 Layout: ``<project>/products/bim/<level_key>/`` with ``<project_name>_<level_key>.ifc``, ``model.glb``,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Compact 2D outlines of the screen and ceiling masks of a SAM pass, kept for later 3D fits.
 
 A dark screen leaves almost no dense points, so its instance and fine terms say nothing about its size; its mask in

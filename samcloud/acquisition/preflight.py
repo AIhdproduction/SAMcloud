@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Image count and storage estimate shown while a project is created.
 
 Pure functions without UI. Probing (reading a video header, walking a folder) is separated from the

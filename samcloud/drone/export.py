@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Export of the outdoor drone products (LAZ, OBJ, GLB) in LV95 with re-read validation.
 
 Local metric frame -> LV95 (E, N, H LN02) happens only here, at export time.

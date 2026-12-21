@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor DXF drawn from the plan model (DXF = IFC from one source), element ids as XDATA, bilingual IFC names, share DXF blocks."""
 
 from __future__ import annotations

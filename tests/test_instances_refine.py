@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for the instance refinement stage: aliases, soft furnishings, merging, region growing."""
 
 from __future__ import annotations

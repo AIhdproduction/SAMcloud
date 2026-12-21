@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``rebuild_building``: the AI rebuilds a grossly wrong building in steps (owner's request).
 
 When the pipeline built a building "strangely apart" (cut in two, wrong outline, wrong roof type), many small patches do not

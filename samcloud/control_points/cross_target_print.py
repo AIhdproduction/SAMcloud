@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Printable A4 numbered cross target sheets (two black bow-tie triangles on white paper in a 180 mm square area)."""
 
 from __future__ import annotations

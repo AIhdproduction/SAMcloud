@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """QA of an outdoor assistant proposal: the real CAD checks of the drone chain on IFC + DXF of the edited Scene.
 
 The edited Scene goes through the same builders as the chain (``run_environment.build_scene_outputs`` with the

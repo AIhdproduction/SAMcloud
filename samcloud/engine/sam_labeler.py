@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """
 Wraps SAM3 (via ultralytics) to produce a per-pixel semantic class raster
 for one image, given a list of class names as text prompts.

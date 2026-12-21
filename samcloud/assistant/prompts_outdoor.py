@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The OUTDOOR context of the automatic AI review (the site model of a drone survey): self-contained, outdoor only.
 
 Used by :func:`samcloud.assistant.prompts_review.review_system` for the review kind ``"outdoor"``.  It holds what the

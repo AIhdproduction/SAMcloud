@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Re-run policy (MASTERPROMPT section 5; docs/DATA_MODEL.md, "Re-run policy").
 
 A new extraction run produces script elements for a project that may already hold a reviewed

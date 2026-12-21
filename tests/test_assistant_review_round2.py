@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 2 of the automatic AI review: the two separate agent contexts (indoor / outdoor), the reason every edit needs,
 the storey-level read tools (room_check, wall_continuation, wall_behind), the room / floor / ceiling / furniture-height
 ops, German + English room names through to the DXF label and the IFC space, the outdoor review ops (merge curbs /

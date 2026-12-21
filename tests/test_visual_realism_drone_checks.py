@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Good / bad tests of the outdoor drone point-cloud realism checks
 (:mod:`samcloud.assistant.quality.realism_checks`): ``_curb_fit`` (curb code 74), ``_manhole_fit`` (75),
 ``_tree_fit`` (canopy 5 / trunk 95), their aggregate ``check_object_point_fit``, ``check_facade_fit``

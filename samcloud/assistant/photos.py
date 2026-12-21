@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Photo evidence for the AI review: the source photos in which a plan element is visible, cropped around it.
 
 The dense COLMAP model of the project (``processing_cache/dense`` or ``products/dense``: cameras, undistorted images and,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Former lawn is plain terrain: grass noise removed from the ground, no lawn label / element / DXF entity."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vegetation scene elements (trees, shrubs) and lawn areas for the outdoor DXF/IFC chain.
 
 :func:`build_vegetation` returns lawn areas as :class:`LawnArea` records; the terrain builder labels

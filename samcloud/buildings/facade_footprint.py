@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Building footprints that follow the measured facades.
 
 The footprint is the union of cells of a line arrangement.  The lines are the

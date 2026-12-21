@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Plausibility rules of the 3D opening refinement (synthetic walls, noisy evidence, no exact ties).
 
 1. a plan door whose span runs on beyond the end of its wall line continues the line, so the door is not clipped to a sliver

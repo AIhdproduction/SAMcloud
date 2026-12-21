@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """``align_walls_to_line``: put one or more walls with one face onto a straight line (a facade flush, G10 / I1).
 
 The line is given directly (``line``, two plan points, e.g. from ``occluded_edge``) or as the face of a reference wall

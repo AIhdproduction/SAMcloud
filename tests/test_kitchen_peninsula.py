@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """A peninsula with a raised bar: kept by the label raster, measured in the scan, and the leg it joins ends at its back.
 
 Synthetic rasters and scan points only (seeded noise, edges off the pixel grid, production settings).

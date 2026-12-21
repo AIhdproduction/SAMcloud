@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Kitchen built-ins never stand on a door (span, casing, open leaf) and niches / upper cabinets only exist in the kitchen."""
 
 from __future__ import annotations

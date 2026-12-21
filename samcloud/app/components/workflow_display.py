@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Display helpers of the project workflow panel: the AprilTag status of the control-point step (display only)."""
 
 from __future__ import annotations

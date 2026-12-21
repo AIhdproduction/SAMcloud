@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vertical extent of plan furniture: what the scan shows hanging keeps its measured bottom edge.
 
 Scans rarely see the lowest part of a standing object, so "no points near the floor" alone proves nothing: a wardrobe,

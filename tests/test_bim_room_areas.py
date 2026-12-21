@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """QA: IfcSpace area must match the plan room (per room and in total)."""
 
 from __future__ import annotations

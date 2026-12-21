@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """NiceGUI parts of "Punktwolke per QR-Code teilen": button, share dialog, Cloudflare setup dialog, settings card."""
 
 from __future__ import annotations

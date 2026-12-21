@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The "no evidence = nothing" rule of the AI assistant, enforced in code.
 
 An object may only be added where the project point cloud shows it: enough points of a SAM3 class that is

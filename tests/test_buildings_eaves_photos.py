@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 5 D2 outdoor: eaves at the measured wall top (buildings.eaves) and facade-photo openings (openings.photo).
 
 Synthetic fixtures: centimetre noise, coordinates off round values, nothing on grid / bin borders.

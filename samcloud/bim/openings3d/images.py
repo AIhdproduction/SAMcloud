@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Choose, per wall face, the photographs that look at it (greedy coverage with angle/distance weights)."""
 
 from __future__ import annotations

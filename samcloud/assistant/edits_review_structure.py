@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Edit operation of the indoor AI review: rebuild a furniture item's clean parametric parts from measured parameters.
 
 ``set_furniture_structure`` replaces the solids of one item by clean boxes inside its current footprint (its oriented

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The ground under parked cars and other movable objects continues (road under a car on a road, etc.)."""
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon, box

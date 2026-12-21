@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic tests for the P1b-0 visual groundwork: model geometry, view selection, projection, caches.
 
 No real project, no GPU.  Cameras are pinhole cameras with known intrinsics/pose and the model boxes are placed at

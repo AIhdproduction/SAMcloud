@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Small deterministic projects rendered by a physically consistent analytic ray caster."""
 
 from __future__ import annotations

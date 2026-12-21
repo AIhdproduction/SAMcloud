@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Diagonal kitchen corner fronts with something in front of them, the straight front beside them, and the run shape.
 
 Synthetic scan points only (seeded noise, samples jittered off the cell borders); every case runs at the three scales of

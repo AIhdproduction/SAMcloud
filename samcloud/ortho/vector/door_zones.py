@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Keep-clear zones of doors and the kitchen-only rule for built-ins (A-EINB / A-OBEN).
 
 Door frames and open leaves are door-class points; the built-in detectors (niches, upper cabinets, built-in fronts) can mistake them for

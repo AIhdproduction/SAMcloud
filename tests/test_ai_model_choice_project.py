@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-project AI model choice: settings page, model picker, assistant header, chat service, IFC line and creation.
 
 The project's ``settings.workflow.ai_review`` is the single source of truth; the global AI settings are only the

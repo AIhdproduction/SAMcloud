@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Where the self-improving AI review keeps what it learned.
 
 * :func:`knowledge_dir` is the local store of this installation: ``<user config dir>/ai_knowledge`` (Windows:

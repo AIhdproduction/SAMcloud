@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The local expert-script library of the tournament: versions per task slot, the ledger and the retire rule.
 
 Layout (``scripts_dir()`` = ``<knowledge_dir>/scripts``, env override ``SAMCLOUD_AI_KNOWLEDGE_DIR``)::

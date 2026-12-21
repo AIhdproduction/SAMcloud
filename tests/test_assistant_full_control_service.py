@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Full control in the assistant service: direct apply after a passed QA (history, exports, undo), QA failure and history
 refusal apply nothing, proposal mode unchanged without full control, and the domain-neutral service with a fake
 non-indoor domain (ask / accept / undo / preview without any plan_model).  Fake providers only, no network."""

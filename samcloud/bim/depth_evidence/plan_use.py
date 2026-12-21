@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Depth evidence as an optional input of the indoor plan (walls, furniture, kitchen).
 
 Owner's rule: dimensions, edges and faces come ONLY from COLMAP-supported voxels (``source & 1``,

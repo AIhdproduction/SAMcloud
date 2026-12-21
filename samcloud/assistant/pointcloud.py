@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measuring in the classified project point cloud for the AI assistant (read tools and evidence).
 
 Coordinates of the API ("plan metres"): x / y are the local plan coordinates of ``plan_model.json`` divided by

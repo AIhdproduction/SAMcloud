@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Parametric furniture models fitted to the cleaned item points (item frame, metres, z above the floor).
 
 Scan points lie on surfaces: a horizontal slice through a cabinet holds only its outline, while a slice at a table top,

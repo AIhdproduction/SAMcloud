@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Provider adapters of the AI assistant (Ollama, Anthropic, OpenAI, OpenRouter) over plain HTTP.
 
 Use :func:`get_provider` to build the adapter for the configured provider; all adapters implement

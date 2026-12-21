@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The domain interface of the AI assistant: what a project type (indoor plan, outdoor site, ...) plugs in.
 
 The agent, the tools, the service and the panel never talk to a project model directly: they ask the domain of the

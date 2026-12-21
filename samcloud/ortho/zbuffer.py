@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """GPU-capable reduced camera depth buffers from the full classified cloud."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Element lists, details, 2D picks, outlines and IFC ids of the outdoor assistant domain.
 
 Positions for the model are LV95 (E/N, metres) and LN02 heights; :func:`hit_test`, :func:`outline` and the selection

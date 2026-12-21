@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Every opening of the plan model must reach the IFC: lintel hosts, axis override, join-cut shift, QA check."""
 
 from __future__ import annotations

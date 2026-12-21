@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Detection rules of the 3D opening refinement on synthetic noisy wall-plane evidence."""
 
 from __future__ import annotations

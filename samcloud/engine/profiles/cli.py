@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Command line for class profiles on finished products (hold-out testing, experiments).
 
     python -m samcloud.engine.profiles apply --cloud classified.ply --scores classified_scores.npz[.gz] \\

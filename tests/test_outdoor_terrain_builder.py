@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for samcloud.outdoor_model.terrain (terrain element, TIN/contour/spot DXF, contour interval)."""
 
 from __future__ import annotations

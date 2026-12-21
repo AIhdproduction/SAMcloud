@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Remove depth-supported phantom geometry that can only be seen through solid walls."""
 
 from __future__ import annotations

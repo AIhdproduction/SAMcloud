@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Curved curbs swept along an absolute directrix must land on the axis, not at twice its offset."""
 
 from __future__ import annotations

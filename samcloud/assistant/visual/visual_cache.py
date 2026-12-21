@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Small per-view working rasters for the visual AI packages.
 
 The raster is a cached, compact representation of one ORIGINAL (unblurred)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Built-in fronts: walls move behind tall built-in units, and only behind them.
 
 The scenes are synthetic rooms (rasters plus wall lines) with noise, a few degrees

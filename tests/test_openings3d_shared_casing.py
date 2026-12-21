@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rules for openings that share a wall gap: casings are used once, weak evidence needs a plan door, windows absorb doors.
 
 Classification cases run the real streaming point pass and the real classification on a seeded, noisy synthetic cloud at

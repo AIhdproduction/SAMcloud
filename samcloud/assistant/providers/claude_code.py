@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Claude through the Claude subscription: the claude-agent-sdk drives the installed / bundled ``claude`` CLI.
 
 Authentication: a long-lived token from ``claude setup-token`` (credentials field ``claude_oauth_token``), passed to the

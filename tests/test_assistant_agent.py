@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant agent loop with a scripted fake provider (no network): proposals, evidence rule, QA rounds, limits."""
 
 from __future__ import annotations

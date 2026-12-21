@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Triangle meshes of a scene (scene frame) with per-face element index, class and instance id."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """3D opening refinement: measured windows and doors (width, sill/head, mullions, glazing) from photographs + points.
 
 Entry points: :func:`refine_level_openings` (compute ``openings_3d.json``), :func:`refine_status` (freshness) and

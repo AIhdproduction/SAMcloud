@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic buildings for the outdoor geometry tests (no project data, no GPU, no LLM).
 
 ``synthetic_building(footprint, roof_fn, ...)`` returns the instance points (facade points with outward normals and roof

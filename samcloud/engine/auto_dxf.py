@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic final stage "DXF/IFC export" (workflow step 8) after a successful processing run.
 
 The stage runs the same background jobs the DXF/IFC page starts (``samcloud.dxf.jobs``): indoor projects detect

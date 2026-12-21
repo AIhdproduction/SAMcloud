@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """File helpers for class profiles: PLY with all vertex properties, score NPZ (optionally .gz),
 instance ids and fine terms mapped onto the cloud."""
 

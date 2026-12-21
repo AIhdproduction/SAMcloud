@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """WP5 line-edge refinement: class-aware jamb/head 3D lines refine opening edges (switch default off)."""
 
 from __future__ import annotations

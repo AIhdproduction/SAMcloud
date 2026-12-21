@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """TSDF surface fusion: one point layer from all depth maps, prior only where it agrees with COLMAP."""
 
 from __future__ import annotations

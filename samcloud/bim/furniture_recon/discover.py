@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Furniture the plan lost: scan instances that no plan item represents become plan items.
 
 The 2D plan forms its furniture from the orthophoto; a chair standing close to a table, or a hob inside a kitchen run,

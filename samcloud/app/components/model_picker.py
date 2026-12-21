@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Per-project "AI model" dialog shared by the chat header and the DXF AI-review line.
 
 The project file keeps only the project's choice (provider, model, effort, chat photos, apply mode); API keys and the

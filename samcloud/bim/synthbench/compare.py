@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Generic diff of two plan_model.json files (real-data regression checks).
 
 Both plans are mapped to their source (world) coordinates with their own frame, so a changed alignment or level does

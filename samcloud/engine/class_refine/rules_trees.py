@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tree rule of the class refinement (outdoor): a whole tree is tree.
 
 Kept apart from ``rules.py``; imported by it for the fixed rule order. Helpers of ``rules.py`` are imported inside the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor adapter: snap the clean plan (DXF layers, openings, rooms, wall pieces / bodies) before DXF and IFC are written.
 
 Called from ``samcloud.ortho.plan`` after all plan stages and before the DXF result and ``plan_model.json`` are built,

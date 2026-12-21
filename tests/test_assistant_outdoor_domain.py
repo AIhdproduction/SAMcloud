@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor assistant domain: registry, selection (hit test, IFC ids, chips), read tools, evidence rule and the manual marking."""
 
 from __future__ import annotations

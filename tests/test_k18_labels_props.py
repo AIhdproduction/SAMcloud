@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Visible block labels in the dossier's DXF view (a) and no foreign IFC props for a site wall (b)."""
 
 from __future__ import annotations

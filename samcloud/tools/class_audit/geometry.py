@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vectorised sparse-voxel helpers: same-class components, entropy, salt-and-pepper, PCA normals, heights."""
 
 from __future__ import annotations

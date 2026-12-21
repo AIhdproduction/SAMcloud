@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for samcloud.bim.ui_data: BIM artefact paths, props caching, IFC freshness and category mapping."""
 
 from __future__ import annotations

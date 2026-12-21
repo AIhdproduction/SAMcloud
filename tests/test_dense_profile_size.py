@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Capture-profile override of the dense max image size (``dense_size`` key)."""
 from __future__ import annotations
 

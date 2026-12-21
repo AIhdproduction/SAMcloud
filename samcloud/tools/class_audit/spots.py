@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Problem spots: 3D boxes with their best photos and fixed render cameras (YAML files)."""
 
 from __future__ import annotations

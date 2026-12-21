@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Read tools of the object dossiers for the automatic AI review (tool tier "full", indoor and outdoor).
 
 * ``object_dossier {element_id, max_images}``: the dossier of one element, unmodelled cluster (U001 ..) or enabled canopy candidate: IFC

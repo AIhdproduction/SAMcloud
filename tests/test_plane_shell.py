@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Room-level plane shell (samcloud.bim.plane_shell) on synthetic rooms.
 
 Two rooms (4.0 x 3.0 m | 2.865 x 3.0 m) with 0.30 m exterior walls and an interior wall whose faces measure 0.135 m apart.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class quality metrics for before/after comparisons of the class refinement.
 
 The reference geometry (terrain / floor height, voxel normals) is computed once from the *input* cloud and reused

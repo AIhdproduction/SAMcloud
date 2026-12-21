@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor IFC attributes: SAMcloud_<Category> Pset + Qto_SAMcloud_<Category> per product, LV95/LN02, props.json, QA rules."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Replay on a copy of a real drone project, without an LLM (skipped unless ``SAMCLOUD_K8_REPLAY`` names the copy).
 
 The copy needs ``products/assistant/site/scene.json`` (+ ``scene.base.json``, ``edits.json``), the working cloud

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Behaviour tests for dense-cloud instance metadata and point overlays."""
 
 from __future__ import annotations

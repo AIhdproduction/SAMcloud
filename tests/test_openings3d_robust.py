@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Opening detection must not depend on where a small change of the wall set puts the wall-line ends or the line split."""
 
 from __future__ import annotations

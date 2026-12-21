@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Builders for survey-derived outdoor BIM and CAD elements."""
 
 from .buildings import build_building_elements

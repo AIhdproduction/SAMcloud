@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Full control in the UI: the settings card switch (provider defaults, explicit choice kept across provider changes) and
 the /dxf panel (applied directly: no accept buttons, "Applied -- Undo" line, automatic exports, undo).  NiceGUI user
 simulation, fake providers, no network."""

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Surface faces of outdoor pavement / terrain in :mod:`samcloud.assistant.visual.model_geometry`.
 
 The visual realism package measures pixels per element; before this change pavement and terrain only had CAD

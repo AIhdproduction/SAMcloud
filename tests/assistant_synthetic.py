@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Synthetic project for the AI assistant tests: a 2-room plan, a matching classified point cloud and a DXF result.
 
 8 x 5 m flat (local plan metres, units_per_metre 1): exterior walls 0.30 m, a partition at x = 4 (0.20 m) with a door,

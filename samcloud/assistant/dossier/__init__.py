@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Object dossiers of the automatic AI review: per element and per unmodelled point cluster, the IFC attributes, the DXF
 depiction, the point cloud (top view, section, fit numbers, shape), the 3D lines near it and several photos -- the
 evidence the agent works through "point cloud + photos -> model -> DXF / IFC" (see :mod:`.build`)."""

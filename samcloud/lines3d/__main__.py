@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CLI: ``python -m samcloud.lines3d --project <dir> [--config-overlay FILE] [--images N] [--device cpu|cuda]``."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Viewer export: parse the written GLB back and compare it with the source IFC."""
 
 from __future__ import annotations

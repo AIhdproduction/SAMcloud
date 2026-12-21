@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor stairs (samcloud/outdoor_model/stairs.py): detection with evidence, IFC (IfcStair + flights + Pset), DXF S-STAIR."""
 
 from __future__ import annotations

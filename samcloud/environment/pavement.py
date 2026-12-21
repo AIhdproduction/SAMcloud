@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Pavement (road / sidewalk / path) and lawn polygons from a classified point set.
 
 Each kind is rasterised into an occupancy grid, cleaned with morphological close/open,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Measured kitchen fronts: diagonal corner units at any angle, recessed bases, upper-cabinet ends, kept rotations.
 
 Synthetic scan points only (seeded noise, samples jittered off the cell borders); every case runs at two scales.

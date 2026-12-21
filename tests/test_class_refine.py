@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Class refinement rules (samcloud/engine/class_refine) on synthetic point clouds.
 
 Scenes: shrub on the ground, tree with trunk and crown, roof with noise (and a green roof), facade/wall, indoor

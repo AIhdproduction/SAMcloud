@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Assistant domains: one adapter per project type (indoor plan, outdoor site, ...), chosen per project level.
 
 See :mod:`samcloud.assistant.domains.base` for the interface and :mod:`samcloud.assistant.domains.registry` for the choice.

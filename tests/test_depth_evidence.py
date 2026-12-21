@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Compact depth evidence: streaming voxel aggregation, fusion rules, free space, gap fill."""
 
 from __future__ import annotations

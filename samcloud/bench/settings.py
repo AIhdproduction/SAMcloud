@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Bench settings: the ``config/bench.yml`` switches of the benchmark harness.
 
 The file ships with every switch off so a normal run stays byte-identical.  :func:`load_bench_settings` deep-merges

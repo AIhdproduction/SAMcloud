@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Geometric skeleton of the BIM/plan model for the visual AI packages.
 
 Pure builders turn a :class:`samcloud.bim.plan_model.BuildingPlan` (indoor) or a

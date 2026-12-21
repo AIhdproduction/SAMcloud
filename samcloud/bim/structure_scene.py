@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Scene elements for the measured building structure of a ``BuildingPlan`` (see ``samcloud.ortho.vector.structure``).
 
 * Room ceilings: elevation (and plane for sloped ceilings) from ``PlanRoom.ceiling_z`` / ``ceiling_plane``.

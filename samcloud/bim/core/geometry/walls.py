@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Wall geometry: axis frame, justification faces, join cuts, footprint and quantities.
 
 Conventions (see docs/GEOMETRY.md):

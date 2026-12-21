@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 7 civil package: road paint as class 82 (colour filter), yellow paint surfaces in DXF/IFC, curb OK/UK lines.
 
 All scenes are synthetic: an asphalt plane with painted stripes, a TIN-draped IFC marking, a curb with 3D edge lines."""

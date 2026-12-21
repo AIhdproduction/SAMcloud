@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Shrubs and hedges as smooth closed outlines with a "Gebüsch h=… m" label."""
 
 from __future__ import annotations

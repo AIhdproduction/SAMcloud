@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Crown shape fit, measured trunks, IFC crown meshes and DXF TREE/MANHOLE blocks (synthetic, noisy)."""
 from __future__ import annotations
 

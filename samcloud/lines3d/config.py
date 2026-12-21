@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Settings of the 3D line mapping (``config/lines3d.yml`` plus the optional ``SAMCLOUD_CONFIG_OVERLAY`` section
 ``lines3d``). Missing keys fall back to the built-in defaults below, so an old or partial file still works."""
 

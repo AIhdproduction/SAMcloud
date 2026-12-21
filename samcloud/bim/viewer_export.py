@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC -> binary glTF 2.0 (GLB) plus a properties JSON for the browser IFC viewer.
 
 Contract (consumed by the viewer UI):

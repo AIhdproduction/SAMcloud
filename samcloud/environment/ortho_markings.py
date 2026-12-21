@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Road markings from the ground orthophoto (``markings.ortho``), typed and vectorised with the TerraMark rules.
 
 The point classification gives road markings (class 82) only when the segmentation labelled them; in many captures that

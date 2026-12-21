@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """AI assistant domains: registry choice (indoor / outdoor / none), unchanged indoor tools and prompts, tool-tier plumbing."""
 
 from __future__ import annotations

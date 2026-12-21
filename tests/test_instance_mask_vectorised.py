@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The vectorised instance-mask association in score_points equals the former mask-by-mask loop."""
 
 import numpy as np

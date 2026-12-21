@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Score pipeline outputs (plan_model.json, IFC, DXF, qa.json) of one bench case against its ground truth.
 
 All comparisons happen in the *scene frame* in true metres:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """GPU memory of this process and of the whole GPU, and releasing what this process no longer needs.
 
 The DXF/IFC jobs run the orthophoto, the opening refinement (SAM3 score maps, photo voting) and other torch steps in

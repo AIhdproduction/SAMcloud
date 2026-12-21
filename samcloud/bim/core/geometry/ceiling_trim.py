@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ceiling pieces derived from the walls of a storey (MASTERPROMPT 5.1, 7).
 
 A ceiling stores a point-based *envelope* (its ``outline`` parameter). The effective ceiling ends

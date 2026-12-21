@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """CPU-only Chrome frame benchmark. Run from the repository root with
 PYTHONPATH=. python tests/bench_dxf_preview.py drawing.dxf --baseline <git-revision> --profile <new-directory>
 """

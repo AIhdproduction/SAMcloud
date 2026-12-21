@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Final polish of an indoor clean plan: rooms from wall cells, regular furniture, wall-hugging kitchen, clean labels.
 
 All thresholds are metric and scaled by ``units_per_metre`` at use.  The functions work on the neutral

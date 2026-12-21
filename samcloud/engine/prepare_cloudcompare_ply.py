@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Make an existing classified PLY expose its class IDs as a CloudCompare scalar field."""
 
 import argparse

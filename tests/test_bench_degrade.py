@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests of the degraded benchmark shadow helper (synthetic, no pipeline / GPU)."""
 
 from __future__ import annotations

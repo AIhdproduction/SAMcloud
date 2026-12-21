@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Rule 12 (openings) speed-up: the wall bottom is taken once per wall and, when no opening reaches the wall bottom,
 from the geometry without the (slow) boolean opening subtraction.  The findings must be identical to the original rule
 (kept here verbatim as the reference), on synthetic IFCs with noise: walls off the terrain (ground from the wall),

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Glazed partitions: interior walls of glass between floor and a head rail / bulkhead.
 
 A glass partition returns hardly any points at mid height (the glass is transparent), so no wall face is measured and the

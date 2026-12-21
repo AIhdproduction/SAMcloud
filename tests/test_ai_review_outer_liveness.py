@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The inner stall guard forwards liveness of a working turn to the outer hang guard (``on_alive``), but never for a
 hung turn (heartbeat not advancing)."""
 

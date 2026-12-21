@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tile-based visibility-tested colour sampling and feathered multi-view blending."""
 
 from __future__ import annotations

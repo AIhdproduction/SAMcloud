@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """resolve_label_overlaps: nearest free offset, shrink, room labels leave inserts, doors stay."""
 
 from __future__ import annotations

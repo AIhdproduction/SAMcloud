@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Custom elements: what fits no family or edit op - a fireplace, a stair block, a built-in shelf, a counter, a
 dormer, a canopy - modelled by the AI as a composition of parametric primitives.
 

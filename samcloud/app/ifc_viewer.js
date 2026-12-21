@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 // IFC 3D viewer for SAMcloud: glTF (one node per IFC element, node.name = GlobalId) rendered with three.js.
 // three.js is vendored under /assets-static/vendor/three/ (r170) and loaded lazily with dynamic import().
 // Visibility is per "category" (a key such as walls/slabs...) that Python supplies through classByNode

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """IFC export job logic (export + viewer assets), freshness rules and a thin CLI.
 
 ``python -m samcloud.bim.jobs export --project <dir> --level <key>`` runs the same code path as the

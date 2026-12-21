@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Object steps: 6a ground-level windows, 6c utility pole / column gate with attach, 6e power-line span gate."""
 
 from __future__ import annotations

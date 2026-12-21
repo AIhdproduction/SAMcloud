@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Enumerations of the scene model (docs/MASTERPROMPT.md sections 3.0, 5, 5.1 and 7)."""
 
 from __future__ import annotations

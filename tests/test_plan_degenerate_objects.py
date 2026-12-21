@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Degenerate furniture shapes never crash the clean plan (synthetic-bench crashes, 2026-11-21)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """End-to-end: the indoor clean plan with the 3D-line snap enabled (overlay) gives a snapped DXF result and plan_model.json
 from the same geometry; disabled, the plan and its fingerprint are exactly the same as without the snap."""
 

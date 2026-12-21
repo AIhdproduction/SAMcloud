@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Regression tests: architectural window rules (``facade_windows``), the trusted photo/grid merge
 (``facade_photos.merge_photo_candidates``) and the fail-closed privacy-mask cache (``privacy_masks``).
 

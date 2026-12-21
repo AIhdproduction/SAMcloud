@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Object dossiers of the automatic AI review (G9 / G14 / G15): dossier build + cache, unmodelled clusters,
 shape / overlap / DXF measurements, occluded_edge, align_walls_to_line, the outdoor ops (pavement under vehicles, fence
 gaps, facade windows, roof parts), the read tools and the review integration.  Synthetic data, fake provider, no network."""

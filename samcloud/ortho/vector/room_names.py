@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Semantic room names (Bad, Küche, Schlafen, Wohnen ...) from the fixtures inside a room."""
 
 from __future__ import annotations

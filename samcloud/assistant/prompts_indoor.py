@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The INDOOR context of the automatic AI review (one storey of an indoor scan): self-contained, indoor only.
 
 Used by :func:`samcloud.assistant.prompts_review.review_system` for the review kind ``"indoor"``.  It holds what the

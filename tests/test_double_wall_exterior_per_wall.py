@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Storey-wide exterior thickness is measured per wall (``DoubleWallSettings.exterior_per_wall``).
 
 Case behind it (MoGe-2 depth, test home): two measured exterior walls, a 0.155 m pair over 1.0 m (only 4 samples on the

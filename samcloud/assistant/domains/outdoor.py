@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor domain: the environment-chain Scene of a drone project, edited with the operations of ``outdoor_edits``.
 
 Registered on import (:func:`register`) for drone / environment-chain projects (the registry's

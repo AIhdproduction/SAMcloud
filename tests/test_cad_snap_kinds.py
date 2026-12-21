@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """WP3 kind-matched snap evidence: wall_floor / wall_ceiling / opening_edge types, the _line_kind_ok gate,
 old lines3d files without kind columns, and the per-type report summary (synthetic plan, CPU only)."""
 

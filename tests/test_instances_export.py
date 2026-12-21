@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Tests for PLY instance_id property writing, LAS export extra dimension, and instances.json schema."""
 
 from __future__ import annotations

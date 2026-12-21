@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Roof forms from the building mesh (samcloud/buildings/roof_form.py) and the pipeline rules.
 
 Synthetic buildings (16 x 10 m, eaves 6 m, 2 cm noise): flat with parapet, barrel, gable, hip, mono-pitch with a shed

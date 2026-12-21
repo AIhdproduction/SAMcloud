@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Batch size and prompt budget of the automatic review from the model's context window.
 
 A larger context lets the review look at more objects per turn and at more photos per object. :func:`review_budget`

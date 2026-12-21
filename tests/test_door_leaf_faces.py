@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Open door leaves fitted as wall faces: only the free-standing panel is removed; walls, frames and the wall a leaf is hinged at stay."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Automatic AI review: depth maps as evidence (photos AND depth, local and cloud alike).
 
 Synthetic depth maps rendered from a known "true" scene (tests/k4_depth_synthetic.py), synthetic projects, fake

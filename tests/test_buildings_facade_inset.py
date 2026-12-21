@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Facade walls on the measured facade with the roof overhang as a slab (samcloud/buildings/overhang.py)."""
 
 from __future__ import annotations

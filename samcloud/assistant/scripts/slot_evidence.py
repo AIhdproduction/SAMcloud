@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Evidence packages of the expert-script slots (P3): what one version of an ``ops`` slot gets as ``evidence``.
 
 This replaces the thin review snapshot (``review_learning.build_snapshot``: 40 unclassified points per element) for the

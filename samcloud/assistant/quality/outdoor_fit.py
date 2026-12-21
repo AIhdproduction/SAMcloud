@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outdoor quality checks that compare the site model with the classified working cloud (Pruefsumme v2).
 
 * ``outdoor.roof_fit``               roof faces on the roof points; roof structures / girders and canopies are modelled

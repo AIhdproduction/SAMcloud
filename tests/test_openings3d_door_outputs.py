@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Outputs of the door classification: plan opening fields, DXF door symbol orientation, IFC door operation / passages."""
 
 from __future__ import annotations

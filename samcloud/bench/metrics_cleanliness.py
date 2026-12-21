@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Indoor cleanliness (CAD hygiene) metrics of the benchmark harness.
 
 The plan model is inspected for the defects that make a reconstructed floor plan look "dirty" even when the point fit is

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Objects on the ceiling: lamps, spots, detectors, ventilation grilles and unknown fixtures with evidence.
 
 Seeds are the ceiling-equipment and HVAC points of the classified cloud and of the COLMAP-supported depth voxels, so

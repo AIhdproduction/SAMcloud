@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Re-association and visibility check of refined 3D lines.
 
 Every refined line is projected into its supporting views and their partner views. A view *expects* the line when

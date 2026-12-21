@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Round 5 indoor evidence rules (2026-12-02), each behind a switch.
 
 1. openings3d ``doors.junction_gaps``: a floor gap is split at the body of a wall line crossing at the end of its line; the

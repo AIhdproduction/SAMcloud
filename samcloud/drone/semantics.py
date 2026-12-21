@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Post-classification geometric semantics for outdoor drone point clouds.
 
 Roof classes are exported as ``ROOF_INCLINED`` and ``ROOF_FLAT``.  Facades

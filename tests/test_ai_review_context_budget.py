@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Context budget of the automatic AI review for small local windows (Ollama at 16k / 32k / 64k tokens).
 
 Covers: batch size and photos per batch follow the window and the room the tool loop keeps; the agent never sends a

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Terrain sampling and 3D draping of 2D lines (breaklines) on a DTM raster."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Reconstruct every plan furniture item from its scan points and write the result into the PlanFurniture fields.
 
 Per item: points inside the footprint (furniture classes, ownership between overlapping items) -> cleaning (voxel,

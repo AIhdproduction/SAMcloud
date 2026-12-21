@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Closed wall shell of the IFC scene (samcloud.bim.wall_closure + scene_builder closure / standard sizes).
 
 Synthetic flats with small, deliberate defects: a partition stopping short of the exterior wall, a wall head measured

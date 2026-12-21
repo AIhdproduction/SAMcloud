@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Straight lines and circular arcs for pavement/lawn outlines and curb axes.
 
 Real road, sidewalk and curb edges are straight or circular.  :func:`fit_chain` turns a noisy

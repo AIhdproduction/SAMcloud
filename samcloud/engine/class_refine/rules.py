@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """The class refinement rules (outdoor R1-R9, indoor I1-I3) and the fixed rule order.
 
 Each rule reads ``ctx.labels`` (as left by the previous rule), relabels points through ``ctx.assign`` and returns a

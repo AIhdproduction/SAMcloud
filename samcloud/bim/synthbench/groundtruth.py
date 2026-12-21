@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Ground truth of a scene in the scene frame (metres) as a JSON-friendly dict, plus surface samples per class."""
 
 from __future__ import annotations

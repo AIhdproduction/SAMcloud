@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Building base: wall bottoms follow the terrain; one wall and one roof per house in the IFC."""
 from collections import Counter
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Terrain builder: labelled TIN -> ``TerrainElement`` (without pavement) + DXF TIN, contours, spot heights.
 
 The terrain element is the labelled TIN *without* road / sidewalk / path triangles. Lawn triangles stay in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Structure of one indoor level beyond plain walls: wall / room heights, columns, beams and stairs.
 
 Two hooks of the clean plan (``samcloud.ortho.plan``) use this module:

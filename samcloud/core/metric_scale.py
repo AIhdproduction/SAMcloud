@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Decide whether a project's point cloud is already metric, and why.
 
 Indoor plans and the BIM export convert local cloud units to metres with ``units_per_metre``.  An unscaled 360 scan

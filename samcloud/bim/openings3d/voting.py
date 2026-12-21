@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Vote SAM3 window/door/wall/furniture scores of the photographs onto the wall planes.
 
 Every cell of a wall-face grid is projected into each selected photograph.  A sample counts only when the
