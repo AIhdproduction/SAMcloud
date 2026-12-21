@@ -24,9 +24,11 @@ control points.
   folder (subfolders included). Source images stay at their original location.
 - **RTK or standard GPS.** The project dialog has an RTK switch (on by default
   for drone projects). When at least 90 % of the photos carry DJI RTK
-  fixed metadata, RTK settings are used automatically. The GPS alignment
-  accepts a maximum error of 0.1 m with RTK and 3.0 m with standard GPS
-  (`georeferencing` in `config/colmap.yml`).
+  fixed metadata, RTK settings are used automatically. If RTK is requested
+  but fewer than 90 % of the DJI photos have a fix (or the drone has no RTK),
+  the run uses standard-GPS settings and says so in the run summary. The GPS
+  alignment accepts a maximum error of 0.1 m with RTK and 3.0 m with standard
+  GPS (`georeferencing` in `config/colmap.yml`).
 - **Several flights.** Cameras are grouped per flight by the image sequence
   number (`camera.grouping: sequence_number`).
 - **Control points (optional).** For automatic control points, lay out the
@@ -38,7 +40,7 @@ control points.
 
 Select **Drone GPS/RTK** and **Video (DJI with .SRT)**, then choose an MP4 or
 a folder of flights. Keep each SRT beside its MP4 with the same base name.
-SAMcloud ignores LRF proxies. The default frame interval is one second.
+Only `.mp4` files are read, so LRF proxy files are ignored. The RTK switch does not apply to video. The default frame interval is one second.
 
 For each interval SAMcloud selects the sharpest frame and embeds the GPS fix
 nearest its video timestamp. Frames without a fix or absolute altitude are
@@ -58,13 +60,24 @@ number skipped and each video's altitude range.
   photos are split into SAM3 tiles (`tile_size` 1008 px, overlap at least
   0.2), which takes longer per photo than a cubemap face.
 - **Control points mode** (`workflow.control_points_mode`):
-  - `none` (default): GPS/RTK alone georeferences the model.
+  - `auto` (default in the project dialog, "Automatic when control points
+    with coordinates exist"): becomes `automatic` when the control point list
+    has at least three points with coordinates, otherwise `none`.
+  - `none` (default in `config/defaults.yml`): GPS/RTK alone georeferences the
+    model.
   - `after_alignment`: the run pauses after undistortion so three or more
     ground control points can be marked by hand; GCPs then take precedence
     over GPS.
   - `automatic` (needs a control point list): cross targets are detected, a
     GCP bundle adjustment runs, and the run pauses for review only when the
-    quality gate fails.
+    quality gate fails. Before the adjustment the detected targets are
+    compared with the surveyed coordinates. A constant height offset (other
+    height system, drone without RTK) is reported as `height_datum` in
+    `reports/control_points_report.json` and the adjustment starts at it. A
+    single point that deviates from the shared offset is excluded as an
+    outlier and marked for review. If RTK was requested but the GPS camera fit
+    deviates more than 0.5 m on average, the control points use standard-GPS
+    accuracy.
   See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
 
 ## Which pipeline steps apply

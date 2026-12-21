@@ -416,6 +416,9 @@ After the double-line walls, `samcloud/ortho/vector/plan_polish.py` cleans the p
 Layer names come from `config/dxf_layers.yaml` (for example `A-WALL`, `A-DOOR`,
 `A-WIND`, `A-FURN`, `P-SANI`, `S-BLDG`, `S-VEG`) plus the plan layers of
 `config/ortho_plan.yaml`.
+Outdoors, road markings (class 82) go to `S-MARK` as yellow surfaces (polygons, not centre-lines). Where a kerb is
+measured on both edges, its top edge is drawn on `S-CURB-OK` and its bottom edge on `S-CURB-UK`
+([facade_ortho.md](facade_ortho.md), [ifc_export.md](ifc_export.md#outdoor-element-types)).
 
 ### 4. Export
 

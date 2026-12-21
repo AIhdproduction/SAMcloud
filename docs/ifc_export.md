@@ -87,6 +87,11 @@ measures them again on the wall planes, in the manner of a RoomPlan scan
   as a casing) where no opening exists yet. A found frame becomes a door of the
   measured width hosted on its wall; a flat leaf lying against a wall, a single
   jamb or an empty gap never does (`scan:` in `config/bim_openings.yaml`).
+- **Strong point evidence** (`strong_points` in `config/bim_openings.yaml`, `samcloud/bim/openings3d/strongpoints.py`):
+  a hole that has no photo vote is not counter-evidence. When window-class points fill it densely (at least 1000
+  points, 5 per grid cell, door-class points times 3 not above the window points, wall-class points at most 3 times
+  the window points, at least 0.4 m wide) the window stays. A photo vote against it (door evidence, a visible wall) or
+  weak window points still drop it. Glass of an interior wall still needs the photo vote.
 - A floor gap is split at the body of a crossing wall line, and a gap that ends at such a wall
   is bounded by its face (a door beside a corner), `doors.junction_gaps: true`. A door kept by its
   lintel alone needs floor points under half of its width also where the plan saw a door
@@ -222,6 +227,11 @@ site with absolute heights and the property sets `SAMcloud_Stair` and `Qto_SAMcl
 (`S-STAIR`, see [outdoor_stairs.md](outdoor_stairs.md)). Outdoor values are described in
 [outdoor_attributes.md](outdoor_attributes.md).
 
+Road markings (class `road marking`, code 82, DXF `S-MARK`) are written as `IfcAnnotation` "Markierung" and drawn as
+yellow surfaces. Kerbs keep their axis on `S-CURB`; where a 3D edge pair or a cross section measures them, the top
+edge (Oberkante) goes to `S-CURB-OK` and the bottom edge (Unterkante) to `S-CURB-UK`, the axis stays only in the
+unmeasured gaps (`samcloud/environment/curb_edges.py`). See [facade_ortho.md](facade_ortho.md).
+
 ### 3D DXF and building IFC
 
 The 3D DXF is the written IFC as meshes (`samcloud/dxf/writer3d.py`): metres,
@@ -231,7 +241,9 @@ and does not fail the IFC step.
 
 With more than one level `products/bim/building/<project>.ifc` combines the
 levels into one building with one storey each and cuts the slab where a stair
-arrives. The levels must share plan frame and scale (within 1 %); otherwise
+arrives. In a stairwell the storeys are found even where the upper floors carry no floor-class points: a horizontal
+slab of unclassified or stairs points above a ceiling, with a storey ceiling over it, is a floor (`levels.slab_floor_classes`
+in `config/dxf_export.yaml`, `samcloud/dxf/levels.py`); the stair flights are assigned per storey band. The levels must share plan frame and scale (within 1 %); otherwise
 `building.json` gives the reason and no file is written. This is tested on
 synthetic data only.
 

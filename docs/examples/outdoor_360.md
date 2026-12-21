@@ -34,8 +34,12 @@ courtyard or around a building. SAMcloud treats it as the capture type
   derived inputs exist.
 - **Image GPS is not used.** Only the drone capture type reads GPS EXIF, so a
   360 reconstruction starts in a local frame with an arbitrary scale. Plan
-  control points or AprilTags (below) if the result needs metres or a
-  coordinate system.
+  control points or AprilTags (below) if the result needs a measured scale or
+  a coordinate system. Without them SAMcloud estimates the scale (see below).
+- **Frame selection.** Besides one frame per interval, extraction keeps an
+  extra frame whenever the view moved 2 % of the panorama width since the last
+  kept frame (at most four per interval; the extra frames stop at 333 panoramas,
+  2,000 cube faces).
 
 ## Project settings
 
@@ -58,6 +62,12 @@ courtyard or around a building. SAMcloud treats it as the capture type
     [AprilTag scale and georeferencing](../apriltag_scale.md).
   - *Automatic control points* need image GPS and are therefore only available
     for drone projects.
+  - *Estimated scale* (no control points, no AprilTags, no project scale): the
+    run estimates metres from the camera height above the ground (about
+    1.75 m) and from the size of the largest car, and uses the estimate only
+    when at least two of these agree within 15 %. The estimate is marked
+    "ESTIMATED" in the reports, IFC and DXF. See
+    [Scale estimate](../scale_estimate.md).
   See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
 
 ## Which pipeline steps apply
@@ -68,10 +78,20 @@ courtyard or around a building. SAMcloud treats it as the capture type
 | Dense stereo | 360 profile with `window_step: 2` (about 2x faster PatchMatch) |
 | Classification | SAM3 or FlurSeg, then multi-view voting |
 | Improve & filter (step 6) | Floating-point removal only; Depth-Anything prior, mirror filter, surface fusion and superpoint vote are indoor-only (an optional outdoor depth model, `dense_reconstruction.outdoor_depth` in `config/colmap.yml`, is off by default) |
-| Geometric refinement | Only when the project is georeferenced (control points or surveyed AprilTags); otherwise skipped |
-| LAS export | `LOCAL` always; after a control point georeference also WGS84 and LV95 (with surveyed AprilTags the tag CRS becomes the export CRS) |
+| Geometric refinement | When the project is georeferenced (control points or surveyed AprilTags) or its scale is known or estimated and the model is levelled to gravity; otherwise skipped |
+| LAS export | `LOCAL` always; after a control point georeference also WGS84 and LV95 (with surveyed AprilTags the tag CRS becomes the export CRS). The LAS, the shared cloud and the viewer cloud are clipped to the 10 m capture boundary (below) |
 | DXF export | One site plan; the clean orthophoto variant adds contours and spot heights |
-| Outdoor model (DXF + IFC) | The environment chain (`samcloud/drone/run_environment.py`) reads the classified cloud in LV95 coordinates, so it needs a georeferenced project; see [outdoor buildings](../outdoor_buildings.md) and [outdoor attributes](../outdoor_attributes.md) for what it models |
+| Outdoor model (DXF + IFC) | The environment chain (`samcloud/drone/run_environment.py`) runs on georeferenced projects in LV95 coordinates and on projects without georeference in a local frame (metres, origin 0, no EPSG code; `environment_report.json` `coordinate_system`). With an unknown scale one cloud unit is taken as one metre and the report says so; see [outdoor buildings](../outdoor_buildings.md) and [outdoor attributes](../outdoor_attributes.md) for what it models |
+
+## Capture boundary
+
+The outdoor chain keeps only what lies within 10 m of the camera path: the
+convex hull of the registered camera positions, buffered by 10 m
+(`boundary.mode: camera_hull`, `boundary.buffer_m: 10.0` in
+`config/drone_outdoor.yaml`). Without georeference this needs a known or
+estimated scale; with an unknown scale the cut is skipped and the report says
+why. `environment.clip_point_cloud` (default on) applies the same boundary to
+the point cloud products.
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
 [Capture types, processing modes, and coordinates](../../README.md#capture-types-processing-modes-and-coordinates),

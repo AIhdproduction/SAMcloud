@@ -217,10 +217,13 @@ Outdoor class set:
 | construction machinery | 151 | tree trunk | 95 |
 | utility pole | 84 | traffic sign | 81 |
 | fence | 77 | outdoor wall | 72 |
+| road marking | 82 | | |
 
 Classes that the user adds in the project dialog get a free custom code from 200 upwards (the codes 82 and 83
-are no custom slots any more). The DXF layers are chosen by these codes (`config/dxf_layers.yaml`: for
+are no custom slots any more). Code 82 (`road marking`) is a class of the outdoor set since `classes_revision` 3
+(yellow `#FFEC00`, German label "Strassenmarkierung"); it is set by the class refinement rule `road_markings`
+([class_refine.md](class_refine.md)). The DXF layers are chosen by these codes (`config/dxf_layers.yaml`: for
 example 100 gives `A-WALL`, 103 `A-DOOR`, 104 `A-WIND`, 117 `A-FURN`, 121 `P-SANI` indoors and 2 gives `S-GRND`,
-6 `S-BLDG`, 74 `S-CURB`, 82 `S-MARK` outdoors). Outdoor layers that are not class driven (roof beams `S-BLDG-BEAM`,
+6 `S-BLDG`, 74 `S-CURB`, 82 `S-MARK` outdoors; `S-MARK` is a polygon layer, drawn as yellow surfaces). The kerb edge layers `S-CURB-OK` (top edge) and `S-CURB-UK` (bottom edge) are not class driven. Outdoor layers that are not class driven (roof beams `S-BLDG-BEAM`,
 canopies `S-BLDG-CANP`, chimneys `S-BLDG-CHIM`, roof windows `S-BLDG-SKYL`, parapets, stairs `S-STAIR`, label layers
 such as `S-BLDG-TEXT`) are listed under `outdoor_extra_layers` of the same file.

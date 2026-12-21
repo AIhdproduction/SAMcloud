@@ -71,10 +71,11 @@ score = consistent groups / groups, a facade below 0.9 fails.
 ## Road markings (`markings.ortho`, `samcloud/environment/ortho_markings.py`)
 
 The colour ortho of the outdoor run (`cache/ortho_rgb.pkl`, 3 cm, with a height raster) is searched on the
-pavement of `kinds` (default road), `edge_margin_m` inside its edge:
+pavement of `kinds` (default road, sidewalk, path, parking), `edge_margin_m` inside its edge:
 
 * white paint: L* `white_contrast` above the local pavement median, nearly grey; yellow paint: b* `yellow_contrast`
-  above the median with a yellow hue;
+  above the median with a yellow hue; blue and red paint are found by their saturated colour against the local
+  chroma (`road_paint.paint_tones`, tone codes 1 white, 2 yellow, 3 blue, 4 red);
 * flat: only cells within `max_height_m` of the local pavement height (white objects standing on the road are no
   marking); paint on movable objects (vehicles, machines, material), manholes and control point targets is cut away;
 * every part is typed and vectorised with the TerraMark rules; the type is stored as the attribute `Typ`
@@ -95,6 +96,11 @@ pavement of `kinds` (default road), `edge_margin_m` inside its edge:
   perpendicular are snapped onto it;
 * an ortho marking within `dedupe_m` of a class-82 point marking is dropped (the points win).
 
+The class-82 point markings (`road marking`) come from the class refinement rule `road_markings`
+([class_refine.md](class_refine.md), `samcloud/environment/road_paint.py`). They are traced in the full-resolution
+cloud when the working cloud holds paint points, and written as surfaces: the DXF layer `S-MARK` is a polygon layer
+in yellow (ACI 2, `min_area` 0.05 m²); a marking with holes keeps them.
+
 The markings go through the existing builder (`build_civil_elements`): 7 mm above the final TIN, DXF `S-MARK`, IFC
 annotation. The site step reports `markings.checks`: vertices below the road (must be 0) and markings outside the
 pavement (must be 0). All keys and defaults: `DEFAULT_MARKINGS` in `samcloud/environment/ortho_markings.py`.
@@ -106,6 +112,15 @@ footprint that stand more than `spike_m` (0.3 m) above even the 90th percentile 
 to the median of that ground. A raised strip narrower than the band is no terrain (wall foot, plinth or green-roof
 edge cells in the DTM); a terrace or a slope reaches into the ring and stays. Pavement and step vertices are not
 moved. Walls, terrain, curbs and markings of the run all follow the settled TIN, so no gap opens under a wall.
+
+Site walls (retaining walls, garden walls) get their own rule (`terrain.ground_under_objects`, `cut_site_walls`
+true, `site_wall_band_m` 1.5): the terrain triangles inside the wall footprints are cut away, and the terrain within
+the band ends at the wall foot on the low side and continues at the measured ground level on the high side
+(`settle_terrain_at_site_walls`). Dense measured ground that a thin wall only crosses (a terrace) is lowered by at most
+5 cm. A site wall takes its thickness from both faces or from the crown; a wall seen from one side only gets a thin
+body behind the measured face (`site.wall.view_thickness_m` 0.05, label "Mauer (Ansicht)", `Dicke_gemessen` false).
+Fences bridge clear gaps of up to `site.fence.bridge_collinear_m` (10 m) when both ends point at each other at a similar
+height and no building or wall stands in the gap.
 
 ## GPU
 

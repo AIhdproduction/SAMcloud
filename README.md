@@ -3,8 +3,8 @@
 <img src="assets/SAMcloud.png" alt="SAMcloud logo" width="96">
 
 SAMcloud is a local photogrammetry application. It reconstructs 3D point
-clouds from drone, standard-camera, and 360 degree Insta360 imagery with
-COLMAP. It then assigns semantic LAS classes with SAM3 and checks every class
+clouds from drone photos or DJI drone video, standard-camera photos or video,
+and 360 degree Insta360 imagery with COLMAP. It then assigns semantic LAS classes with SAM3 and checks every class
 geometrically. Indoor scans get a metric scale from printed AprilTags, objects
 get instance IDs, and classified clouds can be turned into clean 2D CAD plans
 (DXF) and an IFC4 building model (indoor scans and outdoor drone surveys). An
@@ -49,6 +49,7 @@ Further documentation in [`docs/`](docs/):
 - [Architecture](docs/architecture.md): packages, data flow, subprocess model
 - [Configuration reference](docs/configuration.md): every `config/` file
 - [AprilTag scale and georeferencing](docs/apriltag_scale.md)
+- [Scale estimate](docs/scale_estimate.md): estimated metric scale of outdoor projects without georeference
 - [Object instances](docs/instances.md): per-point `instance_id`
 - [Orthophoto clean plan](docs/ortho_plan.md): true orthophoto to clean DXF
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
@@ -140,8 +141,10 @@ Main features:
   chimneys and skylights (roof windows). Green roofs count as roof
   ([docs/green_roof.md](docs/green_roof.md)). Outdoor stairs become `IfcStair`
   and layer `S-STAIR` ([docs/outdoor_stairs.md](docs/outdoor_stairs.md)), road
-  markings are read from the ground orthophoto (layer `S-MARK`), and survey-plan
-  labels go to their own `*-TEXT` layers. DXF and IFC are written from the same
+  markings are read from the ground orthophoto and from the paint colour of the
+  points (yellow surfaces on layer `S-MARK`), kerbs get a top and a bottom edge
+  (`S-CURB-OK`, `S-CURB-UK`), and survey-plan labels go to their own `*-TEXT`
+  layers. DXF and IFC are written from the same
   elements ([docs/outdoor_attributes.md](docs/outdoor_attributes.md)).
 - **AI assistant and automatic AI review:** a chat beside the DXF page and a
   review that runs during DXF/IFC generation check and correct the model against
@@ -228,7 +231,13 @@ indoor-only ones are skipped for the outdoor class set:
    broad classes (wall, ceiling, floor, door, window, furniture, unknown,
    construction material) are decided by the majority inside a superpoint,
    while fine classes stay protected (`samcloud/colmap/superpoint_vote.py`).
-7. **Geometric refinement** as described below (outdoor, georeferenced).
+7. **Ghost layer cleanup (outdoor only).** Weak point layers that run parallel
+   above or below a roof or the ground and belong to the same class family are
+   removed (`samcloud/colmap/layer_cleanup.py`, `layer_cleanup` in
+   `config/colmap.yml`, on by default). It needs a georeferenced cloud or a known
+   metric scale and is skipped otherwise.
+8. **Geometric refinement** as described below (outdoor; georeferenced, or
+   levelled with a known or estimated metric scale).
 
 An outdoor variant of the depth stages (`outdoor_depth` in `config/colmap.yml`,
 same usage and licence switch as indoors) exists and is off by default.
@@ -278,7 +287,7 @@ scene `indoor` or `both`, outdoor those of scene `outdoor` or `both`.
 
 | Class set | Classes |
 |---|---|
-| `outdoor` (23) | ground, road, sidewalk, curb, low vegetation, tree, building, vehicle, construction machinery, utility pole, traffic sign, fence, outdoor wall, power line, construction material, water, window, stairs, column, beam, steel structure, manhole, tree trunk |
+| `outdoor` (24) | ground, road, sidewalk, curb, low vegetation, tree, building, vehicle, construction machinery, utility pole, traffic sign, fence, outdoor wall, power line, construction material, water, window, stairs, column, beam, steel structure, manhole, tree trunk, road marking (LAS code 82, added with `classes_revision` 3; older projects get it appended) |
 | `indoor` (19) | construction material, wall, ceiling, floor, door, window, stairs, railing, column, beam, steel structure, pipe, cable, electrical, HVAC, ceiling equipment, furniture, appliances, sanitary fixtures |
 
 The SAM3 class sets above are the input. The CAD and BIM models add object types
@@ -298,7 +307,10 @@ classes of their own (each only where the data supports it):
 - **Outdoor site:** outdoor stairs (LAS code 105, `IfcStair`, `S-STAIR`) and road
   markings from the ground orthophoto (types line, dash, zebra, parking,
   transverse, triangle, arrow and other; DXF `S-MARK`, IFC annotation with the
-  attribute `Typ`). Hedges count as low vegetation and mown lawn as ground
+  attribute `Typ`). A paint filter in the class refinement also labels flat
+  white, yellow, blue or red paint on hard surfaces as road marking (code 82);
+  markings are drawn as yellow filled surfaces. Kerbs get their top and bottom
+  edge from 3D edges and cross sections (`S-CURB-OK`, `S-CURB-UK`). Hedges count as low vegetation and mown lawn as ground
   (class refinement).
 
 Every prompt is sent to SAM3 on its own and a class keeps the best of its
@@ -441,9 +453,13 @@ class and corrects implausible labels.
 
 **When it runs:**
 
-- Only for georeferenced outdoor projects (local ENU coordinates in metres,
-  z up).
-- Otherwise it is skipped and the reason is recorded in the summary.
+- For georeferenced outdoor projects (local ENU coordinates in metres, z up).
+- For outdoor projects without georeference when the model is levelled to
+  gravity and its metric scale is known or estimated (see
+  [docs/scale_estimate.md](docs/scale_estimate.md)); the thresholds are then
+  converted with `--units-per-metre`.
+- Otherwise it is skipped and the reason is recorded in the summary. Indoor
+  projects are never refined this way.
 
 **Measurements per point:**
 
@@ -528,7 +544,7 @@ belong to an instance. Details: [docs/instances.md](docs/instances.md).
 
 ## Targets, scale, and control points
 
-Metric scale and georeferencing come from one of four sources.
+Metric scale and georeferencing come from one of these sources.
 
 | Source | Capture types | Result |
 |---|---|---|
@@ -536,6 +552,7 @@ Metric scale and georeferencing come from one of four sources.
 | Manual control points | all | georeference from three or more marked points |
 | Automatic control points | drone with GPS/RTK and a point list | cross targets are detected, a GCP bundle adjustment runs, and a quality gate decides whether review is needed |
 | AprilTags | indoor, non-GPS | scale from tag size, optionally georeference from surveyed tag centres |
+| Scale estimate | outdoor without georeference or other scale evidence (for example 360 degree outdoor) | estimated scale from camera height and car size, only when at least two hints agree; marked "ESTIMATED" in the reports, DXF and IFC ([docs/scale_estimate.md](docs/scale_estimate.md)) |
 
 **AprilTags (indoor scale).** The AprilTag switch in the project dialog is on
 by default for Indoor and off for Outdoor. Print `tag36h11` tags (IDs 0 to 586) on the
@@ -740,7 +757,8 @@ instance IDs.
    levels are reviewed and exported.
 7. **DXF review.** Pick a level (indoor) and press **Generate DXF preview**; the
    result is cached in `products/dxf/<level id>/` (`site/` outdoors). The canvas
-   shows the cached top view (RGB or class colours) and the DXF vectors in the
+   (drawn with culling and level of detail, so large drawings stay fluid) shows
+   the cached top view (RGB or class colours) and the DXF vectors in the
    same coordinates: mouse wheel zooms at the cursor, drag pans, the cursor
    position is shown in metres, holding **H** hides the DXF layer. "Image
    opacity" and "DXF opacity" blend both layers (0–100 %). The layer list shows
@@ -854,15 +872,21 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
   every image sent to a model or stored with the review; a photo without a mask
   is withheld. The setting cannot be switched off.
 - **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
-  final turn of `review_final_turn_s` (1800 s); changes made before the limit
-  stay.
+  final turn of `review_final_turn_s` (1800 s); with the automatic setting,
+  failing checks add time and the limit is at most 8 hours
+  (`review_timeout_s: 0`). Changes made before the limit stay.
 - **Safety:** every change needs a reason, passes the SAMcloud QA gate, is
   stored in the edit history (undo in the DXF page) and is re-applied after a
-  recompute. A quality score must not fall during the review.
+  recompute. A quality score is measured after every turn (`score_guard`):
+  a regression is taken back unless the turn shows a net quality gain, hard
+  checks are never traded, and the final score does not fall below the start.
+  Each domain has a short completion checklist that is checked against the
+  final model.
 - **Learning:** lessons of earlier reviews go into the prompt, and the AI may
   write small sandboxed analysis scripts that are adopted after they helped on
   several projects (`knowledge_enabled`, `scripts_enabled`); the script
-  tournament is off by default.
+  tournament and the outdoor plugin slots are on by default
+  (`scripts_tournament`).
 - **Furniture shape probe (optional):** a TRELLIS helper in a WSL2 distro can
   suggest the shape of a piece of furniture from photos as extra evidence;
   without it the probe answers "unavailable". `setup.bat` offers to install it.
@@ -878,11 +902,11 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Page | Purpose |
 |---|---|
 | Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3), manual LAS export, **Share project** by QR code |
-| Projects | create, reopen, or delete projects; select images or 360 degree sources; image count and storage check before creation |
+| Projects | create, reopen, or delete projects; select images, videos (camera, DJI drone video with `.SRT`) or 360 degree sources; image count and storage check before creation |
 | Sparse cloud | inspect the aligned sparse model (cleaned for display only, `viewer.sparse_cleaning`), cameras, and the control point review workspace (marker table, photo strip, pixel viewer, **Optimize**, **Continue processing**) |
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
-| Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, and **Share (QR)** for the point cloud |
+| Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
 | DXF (indoor: DXF/IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
@@ -961,8 +985,12 @@ allowed to publish.
 **Capture types**
 
 - **Drone GPS/RTK:** image GPS tags are used for the ENU alignment. This is the
-  only type that is georeferenced automatically, so it is the only type that
-  receives the geometric refinement without control points.
+  only type that is georeferenced automatically. The input is photos or DJI
+  video: frames are extracted from each MP4 and get their GPS position from the
+  `.SRT` file with the same name (a folder with several MP4/SRT pairs works; a
+  missing SRT stops with a clear error, frames without a GPS fix are dropped).
+  RTK accuracy is used only where DJI images report an RTK fix (see
+  [Targets, scale, and control points](#targets-scale-and-control-points)).
 - **Standard camera:** the input is either photos or a video (one file or a folder
   of videos; the sharpest frame of each interval window is extracted, default 1 s).
   Reconstruction starts in `LOCAL`. `Indoor` projects without control points are
@@ -978,14 +1006,24 @@ allowed to publish.
   - Choose `Indoor` or `Outdoor`. Three or more marked GCPs georeference the
     reconstruction and enable geometric refinement for `Outdoor` projects.
     `Indoor` projects are georeferenced but not geometrically refined.
-  - Video frames are extracted once per second by default.
+  - `Outdoor` projects without control points are levelled to gravity and run
+    in a local frame. Their scale is estimated from the camera height
+    and car sizes when no better evidence exists, and the outdoor model is cut
+    to 10 m around the camera path (see
+    [docs/examples/outdoor_360.md](docs/examples/outdoor_360.md)).
+  - Video frames are taken at least once per second (default) and, in between,
+    whenever the view moved by about 2 % of the frame width (motion-based
+    selection, more frames on stairs and in tight turns).
   - Each panorama is split into six perspective cubemap views for COLMAP.
   - Extracted frames, cubemap views, and a source manifest are stored below
     `inputs/`. Capture settings are locked once these derived inputs exist.
 
 **Processing modes** (`workflow.control_points_mode`)
 
-- `none` (default): alignment, dense reconstruction, classification, and
+- `auto` (default in the create-project form): `automatic` when the project
+  has a control point list with at least three points with coordinates,
+  otherwise `none`.
+- `none` (default in `config/defaults.yml`): alignment, dense reconstruction, classification, and
   refinement run without interruption.
 - `after_alignment`: the run pauses after image undistortion and TEXT-model
   export, so points can be marked in the actual dense images. Use **Check
@@ -1243,7 +1281,7 @@ committed.
 
 ## Tests
 
-`tests/` holds 6,906 tests (collected with pytest on 2026-12-11) covering, among other things:
+`tests/` holds 7,213 tests (collected with pytest on 2026-12-19) covering, among other things:
 
 - project persistence, storage compaction, and 360 degree acquisition
 - control points, automatic target detection, GCP adjustment, and the review API

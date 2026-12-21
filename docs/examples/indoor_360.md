@@ -234,6 +234,11 @@ Limits of this result:
   wall thickness is assumed (0.21 m for the outer walls here).
 - The combined IFC for several storeys is tested on synthetic data only; this
   flat has one storey.
+- Stairwells: level detection also finds an upper storey whose floor points
+  carry another class (stairs or unclassified landings). A horizontal peak of
+  these classes on a slab under a ceiling counts as a floor
+  (`slab_floor_classes` in `config/dxf_export.yaml`), and each flight of stairs
+  is assigned to the storey it leaves. This flat has no stairs.
 
 See [IFC export](../ifc_export.md).
 

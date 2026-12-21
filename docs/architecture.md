@@ -20,10 +20,10 @@ NiceGUI pages  (samcloud/app)
 
 | Package | Responsibility |
 |---|---|
-| `samcloud/app/` | NiceGUI pages (`pages/`), layout and navigation, the process launcher (`processing.py`), the Potree and canvas viewers, DXF page controllers, the IFC viewer (`ifc_viewer.py`, `ifc_viewer.js`; three.js is vendored in `assets/vendor/three/`), the REST endpoints in `application.py`, and the UI translations (`i18n.py`, `locales/`) |
-| `samcloud/core/` | paths, configuration loading, project creation and persistence (`project_manager.py`), workflow state, project deletion, storage compaction (`storage.py`) |
-| `samcloud/acquisition/` | validation of exported Insta360 media, fixed-interval frame extraction, six perspective cubemap views per panorama, `inputs/panorama_manifest.json` |
-| `samcloud/colmap/` | COLMAP command construction, alignment and camera groups, panorama gravity alignment, and the step 6 modules: `depth_prior`, `depth_fill`, `surface_fusion`, `mirror_filter`, `depth_edges`, `point_cleaning`, `plane_fill`, `superpoint_vote`, `window_filter` (removes points seen through windows) |
+| `samcloud/app/` | NiceGUI pages (`pages/`), layout and navigation, the process launcher (`processing.py`), the Potree and canvas viewers, the DXF preview and review canvases (`dxf_preview_svg.js`, `dxf_review_canvas.*`, culling and level of detail for large drawings), DXF page controllers, the IFC viewer (`ifc_viewer.py`, `ifc_viewer.js`; three.js is vendored in `assets/vendor/three/`), the IFC overlay of the dense cloud viewer (`ifc_overlay.py`; with the cloud hidden, the camera orbits around the IFC model), the REST endpoints in `application.py`, and the UI translations (`i18n.py`, `locales/`) |
+| `samcloud/core/` | paths, configuration loading, project creation and persistence (`project_manager.py`), workflow state, project deletion, storage compaction (`storage.py`), the metric scale decision (`metric_scale.py`) and the scale estimate for unreferenced outdoor projects (`scale_estimate.py`, see [scale_estimate.md](scale_estimate.md)) |
+| `samcloud/acquisition/` | validation of exported Insta360 media, frame extraction (360 video: one frame per interval plus extra frames where the view moves fast; camera video: the sharpest frame per interval; DJI drone video: with GPS from the `.SRT` sidecar, `video.py`), six perspective cubemap views per panorama, `inputs/panorama_manifest.json`, `inputs/video_frames_manifest.json`, the input check of the create form (`preflight.py`) |
+| `samcloud/colmap/` | COLMAP command construction, alignment and camera groups, panorama gravity alignment, and the step 6 modules: `depth_prior`, `depth_fill`, `surface_fusion`, `mirror_filter`, `depth_edges`, `point_cleaning`, `plane_fill`, `superpoint_vote`, `window_filter` (removes points seen through windows), `behind_wall` (phantoms behind solid walls), `layer_cleanup` (outdoor: weak parallel ghost layers above and below roofs and ground) |
 | `samcloud/control_points/` | control point CSV and observations, automatic bow-tie target detection (`targets.py`, `auto_detect.py`), GCP adjustment, georeferencing, AprilTag detection/scale/print (`apriltags.py`, `apriltag_print.py`), cross target print (`cross_target_print.py`) |
 | `samcloud/classification/` | class definitions, per-project custom classes, model profiles (Cyclone code mapping per model), service helpers |
 | `samcloud/pointcloud/` | coordinate transformation and georeference services |
@@ -34,7 +34,7 @@ NiceGUI pages  (samcloud/app)
 | `samcloud/lines3d/` | 3D line mapping: photos and fixed COLMAP poses give 3D line segments in the frame of the classified cloud (`lines3d/lines3d.npz`); own implementation (line detection, two-view triangulation, track verification, merging); CLI `python -m samcloud.lines3d` |
 | `samcloud/cad_snap/` | snaps wall and opening edges (indoor) and optional outdoor edges to the 3D lines on the shared model, so DXF and IFC stay identical |
 | `samcloud/buildings/` | drone building reconstruction: footprints (also from measured facades, `facade_footprint`), roof planes, partition, `roof_form`, `roof_closure`, `straighten`, `outline_clean`, facade inset and `overhang`, `eaves`, `roof_beams`, `canopies`, `chimneys`, `skylights`, `green_roof`, openings from the point grid and from rectified facade photos (`facade_photos`, `facade_ortho`, `facade_windows`) |
-| `samcloud/terrain/`, `samcloud/environment/`, `samcloud/outdoor_model/`, `samcloud/drone/` | drone outdoor chain: ground filter, DTM / DSM, TIN, holes and edges (`terrain`); vegetation, curbs, pavements and road markings (`environment`); survey-style IFC and DXF elements, stairs, labels and the category styles (`outdoor_model`, styles from `config/outdoor_style.yaml`); the chain steps, QA and publishing (`drone`) |
+| `samcloud/terrain/`, `samcloud/environment/`, `samcloud/outdoor_model/`, `samcloud/drone/` | drone outdoor chain: ground filter, DTM / DSM, TIN, holes and edges (`terrain`); vegetation, curbs, pavements and road markings (`environment`); survey-style IFC and DXF elements, stairs, labels and the category styles (`outdoor_model`, styles from `config/outdoor_style.yaml`); the chain steps, QA and publishing (`drone`; `drone/perimeter.py` holds the processing boundary, by default the camera positions plus 10 m, and `drone/frames.py` the LV95 frame or, without georeference, the local frame) |
 | `samcloud/assistant/` | optional AI review and chat for DXF / IFC, see [below](#ai-assistant-and-review) and [ai_review.md](ai_review.md) |
 | `samcloud/bench/` | benchmark harness (`python -m samcloud.bench`, `samcloud.bench.optimize_loop`): measures a `*_bench` copy of a project on fixed metric sets and compares candidate states |
 | `samcloud/report/` | processing report PDF and its data layer (`collect.py`, `run_metrics_writer.py`); see [protocol.md](protocol.md) |
@@ -79,14 +79,18 @@ import must not use relative imports.
 2. **Scale or georeference.** For non-GPS projects with AprilTags enabled the
    tag step scales or georeferences the sparse model
    ([apriltag_scale.md](apriltag_scale.md)); control points can be applied
-   manually or detected automatically. 360 projects are gravity-aligned.
+   manually or detected automatically. 360 projects are gravity-aligned. An
+   unreferenced outdoor project without any scale evidence gets an estimated
+   scale ([scale_estimate.md](scale_estimate.md)).
 3. **Dense reconstruction.** Undistortion, PatchMatch stereo, fusion to
    `products/dense/fused.ply` with a visibility file.
 4. **Classification.** SAM3 (or FlurSeg for outdoor) per image, weighted 3D
    voting, and, when enabled, instance association and fine terms.
 5. **Step 6 (improve and filter).** Depth prior, mirror detection, surface
    fusion or depth fill, floating point removal, superpoint vote; then the
-   geometric refinement writes `classified.ply`. Fine terms and instance IDs are
+   geometric refinement writes `classified.ply` (it runs for georeferenced
+   projects and for gravity-levelled outdoor projects with a known or estimated
+   scale). Fine terms and instance IDs are
    set aside before step 6 changes the point set and attached to the final cloud
    afterwards by nearest neighbour. Indoors, the cleanup chain and the window
    filter follow; the class refinement is the final stage.
@@ -128,7 +132,7 @@ project directory. Which large intermediates survive a run is controlled by the
 project's `storage` settings (`samcloud/core/storage.py`).
 
 For 360 degree projects, `samcloud/acquisition/` validates exported Insta360
-media, extracts fixed-interval video frames, generates six perspective views
+media, extracts video frames (one per interval, plus extra frames where the view moves fast), generates six perspective views
 per equirectangular panorama, and writes `inputs/panorama_manifest.json`. The
 manifest preserves the relationship between a virtual COLMAP image and its
 source panorama for later classification and inspection.
@@ -148,6 +152,7 @@ downsampled preview (`/api/pointcloud/{kind}`). Endpoints in
 | `/api/control-points/*` | markers, image crops, observation edits, optimize, continue (GCP review workspace) |
 | `/api/apriltags/markers` | AprilTag squares for the viewers |
 | `/api/dxf/payload/...`, `/api/dxf/background/...`, `/api/dxf/ortho/...` | DXF review data, backgrounds, and orthophoto previews |
+| `/api/viewer/ifc-overlay` | placement and class list of the IFC model in the dense cloud viewer |
 | `/api/bim/{level}/model.glb`, `/api/bim/{level}/props.json`, `/api/bim/{level}/ifc` | IFC viewer model, element properties, and the IFC download |
 
 ## UI translations
@@ -162,7 +167,7 @@ the user choice in `.samcloud/user_preferences.json`, then
 
 Translation is a display concern of the UI only: the engine, project files,
 reports, `progress.json`, REST field names, and the LAS output are
-language-neutral (only the label texts of a DXF plan follow the export language), and stored English engine texts (progress stages, AprilTag
+language-neutral (only the label texts of a DXF plan follow the export language), and stored engine texts (English progress stages, German AprilTag
 warnings, viewer server messages) are translated when they are shown. Adding a
 language means a new `locales/<code>/` folder and an entry in
 `SUPPORTED_LANGUAGES`. Details: [i18n.md](i18n.md).
