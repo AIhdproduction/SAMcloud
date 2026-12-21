@@ -2,11 +2,34 @@
 
 [Back to the README](../../README.md#examples)
 
-**Open the result in the browser:**
-[point cloud, DXF plan and IFC model of this example](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html)
-(a project share, see [Sharing by QR code](../../README.md#sharing-by-qr-code)).
+## Online example: office (`buero_hslu_360_r7`)
 
-This example follows one real indoor project, `test_home_v13_tag`, from input
+**Open the result in the browser:**
+[point cloud, DXF plan and IFC model of the office](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html)
+(a project share, see [Sharing by QR code](../../README.md#sharing-by-qr-code);
+the viewer texts and the DXF labels are German).
+
+The online example is an open-plan office at HSLU, captured with an Insta360
+video and processed with the Round 7 code: capture type **360 degree camera /
+Insta360**, class set **Indoor**, AprilTags for the metric scale.
+
+- **Input:** 2,832 cubemap views; 2,436 went through SAM3. The whole run took
+  11 h 43 min on one GPU.
+- **Point cloud:** 10.3 million classified points (86.6 % coverage) with
+  ceiling, furniture, walls, floor, windows, ceiling equipment, beams, cables,
+  columns and doors.
+- **DXF plan** (`buero_hslu_360_r7_1_clean.dxf`, 380 entities on 11 layers):
+  walls with hatching, windows, doors, columns, furniture, built-in units,
+  ceiling objects, room area and labels.
+- **IFC4 model:** one storey with one space, 10 walls, 15 windows, 2 doors, 1
+  column, 70 furniture items, 41 screens and further fixtures.
+- **AI review** (Claude, 9 rounds): 148 objects checked against the cloud and
+  120 photos; 104 changes kept (48 geometries corrected, 8 types changed, 10
+  objects deleted, 27 added). The quality score rose from 89.2 to 95.4 of 100.
+
+## Step by step: apartment (`test_home_v13_tag`)
+
+The step-by-step guide below follows another indoor project, `test_home_v13_tag`, from input
 to result. The input is a 360 degree video of an apartment, recorded with an
 Insta360 camera and exported from Insta360 Studio as a stitched
 equirectangular `.mp4`. The project uses the capture type **360 degree

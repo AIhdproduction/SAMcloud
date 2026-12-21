@@ -133,7 +133,8 @@ capture type **Drone GPS**, standard GPS (no RTK fix, no control points), SAM3
 - **AI review** (Claude, 10 rounds, stopped at the 6 h 30 min limit): 1,142
   objects checked; 142 changes kept and 20 rejected (17 geometries corrected,
   1 type changed, 122 objects deleted). The quality score on the
-  comparable checks did not improve (62.1 of 100); the open checks concern
+  comparable checks did not improve (62.1 of 100 on 6 comparable checks; overall scorecard 59.2); the open checks concern
   roofs and facades.
 
-The online viewer for this example (point cloud, DXF and IFC) follows.
+**Open the result in the browser:** [point cloud, DXF plan and IFC model of this example](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/drone-example/index.html)
+(viewer texts and DXF labels in German).

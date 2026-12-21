@@ -132,4 +132,5 @@ playground with the neighbouring buildings, class set **Outdoor**, SAM3
   with roof structures, fence bottoms on sloped ground, and windows seen in the
   points but not modelled.
 
-The online viewer for this example (point cloud, DXF and IFC) follows.
+**Open the result in the browser:** [point cloud, DXF plan and IFC model of this example](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/outdoor-360-example/index.html)
+(viewer texts and DXF labels in German).
