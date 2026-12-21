@@ -14,7 +14,7 @@ import pytest
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant import settings as ai_settings
 from samcloud.assistant.providers import claude_code
-from samcloud.assistant.providers.base import AuthError, ProviderTimeout, ToolCall, ToolSpec, Usage, get_provider
+from samcloud.assistant.providers.base import AuthError, ProviderError, ProviderTimeout, ToolCall, ToolSpec, Usage, get_provider
 
 TOKEN = "sk-ant-oat01-FAKE-TOKEN-0123456789"
 
@@ -270,3 +270,85 @@ def test_run_turn_with_the_agentic_provider_applies_qa_and_counts_usage(tmp_path
     assert "EXTRA RULES" in provider.calls[0]["system"] and "element_fit" in provider.calls[0]["tools"]
     assert result.usage.cache_read_tokens == 40 and result.cost_usd == pytest.approx(0.02) and result.model_turns == 2
     assert not (project / "products" / "assistant" / "cost_ledger.json").exists()  # subscription: no ledger
+
+
+# --------------------------------------------------------------------------------------------- long system prompts
+
+WINDOWS_COMMAND_LINE_LIMIT = 32767
+
+
+def test_long_system_prompt_goes_to_the_cli_as_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}])
+    long_prompt = "Prüfe die Wand W001. " * 2000  # ~42000 characters, as non-ASCII as the German review prompt
+    seen: dict[str, Any] = {}
+
+    original = claude_code.ClaudeCodeProvider._options
+
+    def spy(self: Any, sdk: Any, **kwargs: Any) -> Any:
+        system = kwargs["system"]
+        seen["system"] = system
+        seen["text"] = Path(system["path"]).read_text(encoding="utf-8") if isinstance(system, dict) else None
+        return original(self, sdk, **kwargs)
+
+    monkeypatch.setattr(claude_code.ClaudeCodeProvider, "_options", spy)
+    provider.run_agent(long_prompt, "q", [], None, model="claude-opus-5-5", timeout=30)
+    assert seen["system"]["type"] == "file" and seen["text"] == long_prompt
+    assert record["options"]["system_prompt"] == seen["system"]
+    assert not Path(seen["system"]["path"]).exists()  # removed after the session
+
+
+def test_cli_command_line_of_a_large_review_stays_under_the_windows_limit(tmp_path: Path) -> None:
+    if not claude_code.sdk_available():
+        pytest.skip("claude-agent-sdk not installed")
+    import claude_agent_sdk
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    long_prompt = "ä" * 40000  # an indoor review prompt with its full goal block is ~30000 characters
+    tools = [ToolSpec(f"review_tool_{index:02d}_with_a_long_name", "d", {"type": "object"}) for index in range(90)]
+    server = claude_agent_sdk.create_sdk_mcp_server("samcloud", tools=[])
+    path = claude_code._write_prompt_file(long_prompt)
+    try:
+        provider = claude_code.ClaudeCodeProvider(oauth_token=TOKEN, cli_path=str(tmp_path / "claude.exe"))
+        options = provider._options(claude_agent_sdk, system={"type": "file", "path": path}, model="claude-opus-5-5",
+                                    max_turns=150, servers={"samcloud": server},
+                                    allowed=[f"mcp__samcloud__{spec.name}" for spec in tools], effort="xhigh")
+        command = SubprocessCLITransport(prompt="", options=options)._build_command()
+    finally:
+        Path(path).unlink(missing_ok=True)
+    assert "--system-prompt-file" in command and "--system-prompt" not in command
+    assert len(" ".join(command)) < WINDOWS_COMMAND_LINE_LIMIT // 2
+
+
+def test_cli_start_failure_with_an_existing_cli_is_not_reported_as_missing(tmp_path: Path) -> None:
+    class CLINotFoundError(Exception):  # the SDK's name for any FileNotFoundError at the process start
+        pass
+
+    exe = tmp_path / "claude.exe"
+    exe.write_bytes(b"")
+    started = claude_code._map_exception(CLINotFoundError("x"), 30.0, (), str(exe))
+    missing = claude_code._map_exception(CLINotFoundError("x"), 30.0, (), str(tmp_path / "gone.exe"))
+    assert any(text in str(started) for text in claude_code._TEXTS["start_failed"].values())
+    assert any(text in str(missing) for text in claude_code._TEXTS["no_cli"].values())
+
+
+def test_prompt_file_is_removed_when_the_session_or_the_options_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_prompt = "x" * (claude_code.SYSTEM_PROMPT_FILE_CHARS + 1)
+    paths: list[str] = []
+    original = claude_code._write_prompt_file
+
+    def spy(text: str) -> str:
+        paths.append(original(text))
+        return paths[-1]
+
+    monkeypatch.setattr(claude_code, "_write_prompt_file", spy)
+    # the session raises while it runs
+    provider, _record = _provider(monkeypatch, [{"raise": RuntimeError("transport down")}])
+    with pytest.raises(ProviderError):
+        provider.run_agent(long_prompt, "q", [], None, model="claude-opus-5-5", timeout=30)
+    # the options cannot be built
+    provider, _record = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code.ClaudeCodeProvider, "_options",
+                        lambda self, sdk, **kwargs: (_ for _ in ()).throw(ValueError("bad options")))
+    with pytest.raises(ProviderError):
+        provider.run_agent(long_prompt, "q", [], None, model="claude-opus-5-5", timeout=30)
+    assert len(paths) == 2 and not any(Path(path).exists() for path in paths)

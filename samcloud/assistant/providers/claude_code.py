@@ -26,6 +26,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
@@ -67,6 +68,9 @@ DEFAULT_CONTEXT_TOKENS = DEFAULT_CLAUDE_CONTEXT_TOKENS
 TEST_TIMEOUT_S = 120.0
 DEFAULT_MAX_BUFFER_BYTES = 64 * 1024 * 1024  # SDK reader buffer for one CLI JSON message (default 1 MB)
 THREAD_GRACE_S = 30.0  # extra time for the worker thread after the run's own timeout (process shutdown)
+# longer system prompts go to the CLI as a file: the whole command line must stay under the Windows limit of 32767
+# characters (CreateProcess; the review prompt of an indoor project is ~30000 characters)
+SYSTEM_PROMPT_FILE_CHARS = 8000
 STDERR_TAIL_LINES = 40  # last CLI stderr lines kept per run (logged when the run fails)
 _STDERR_ALERTS = ("error", "exceeded", "too large", "413", "429", "overloaded", "invalid", "failed", "timeout")
 # environment variables blanked for the CLI subprocess: they would switch the billing from the subscription to the API
@@ -95,6 +99,10 @@ _TEXTS = {
     "no_cli": {
         "de": "Die claude-CLI wurde nicht gefunden (Claude Code installieren oder den Pfad zu claude.exe angeben).",
         "en": "The claude CLI was not found (install Claude Code or set the path of claude.exe).",
+    },
+    "start_failed": {
+        "de": "Start der claude-CLI fehlgeschlagen (Befehlszeile zu lang?). Die CLI selbst wurde gefunden.",
+        "en": "Starting the claude CLI failed (command line too long?). The CLI itself was found.",
     },
     "not_logged_in": {
         "de": "Claude (Abo): nicht angemeldet. 'claude' einmal starten und anmelden oder ein Token aus "
@@ -308,7 +316,10 @@ def _result_error(message: Any, secrets: tuple[str, ...]) -> ProviderError:
 
 
 def _map_exception(
-    error: BaseException, timeout: float, secrets: tuple[str, ...]
+    error: BaseException,
+    timeout: float,
+    secrets: tuple[str, ...],
+    cli_path: str | None = None,
 ) -> ProviderError:
     if isinstance(error, ProviderError):
         return error
@@ -319,11 +330,13 @@ def _map_exception(
     name = type(error).__name__
     detail = redact(str(error), secrets)[:300]
     if name == "CLINotFoundError":
+        # the SDK raises it for every FileNotFoundError at the process start, e.g. WinError 206 (command line too long)
+        key = "no_cli" if find_cli(cli_path) is None else "start_failed"
         return Unreachable(
             t(
                 "assistant.settings.error.unreachable",
                 url="claude CLI",
-                detail=_text("no_cli"),
+                detail=_text(key),
             )
         )
     lowered = detail.lower()
@@ -345,6 +358,23 @@ def _map_exception(
     return BadResponse(
         t("assistant.settings.error.unexpected", detail=f"{name}: {detail}")
     )
+
+
+def _write_prompt_file(text: str) -> str:
+    """The system prompt in a temp file (``--system-prompt-file``): a long prompt as a command-line argument makes the
+    process start fail on Windows (WinError 206, which the SDK reports as "CLI not found")."""
+    handle, path = tempfile.mkstemp(prefix="samcloud_system_", suffix=".txt")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(text)
+    return path
+
+
+def _unlink_quietly(path: str | None) -> None:
+    if path:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:  # a left-over temp file is harmless
+            pass
 
 
 def _image_mime(data: bytes) -> str:
@@ -646,7 +676,7 @@ class ClaudeCodeProvider(BaseProvider):
         self,
         sdk: Any,
         *,
-        system: str,
+        system: str | dict[str, str],
         model: str,
         max_turns: int,
         servers: dict[str, Any] | None = None,
@@ -756,16 +786,21 @@ class ClaudeCodeProvider(BaseProvider):
                 MCP_SERVER, tools=self._mcp_tools(sdk, tools, handler, counter)
             )
             allowed = [f"mcp__{MCP_SERVER}__{spec.name}" for spec in tools]
-        options = self._options(
-            sdk,
-            system=system,
-            model=model,
-            max_turns=max_turns,
-            servers=servers,
-            allowed=allowed,
-            effort=effort,
-            resume=resume,
-        )
+        prompt_file = _write_prompt_file(system) if len(system) > SYSTEM_PROMPT_FILE_CHARS else None
+        try:
+            options = self._options(
+                sdk,
+                system={"type": "file", "path": prompt_file} if prompt_file else system,
+                model=model,
+                max_turns=max_turns,
+                servers=servers,
+                allowed=allowed,
+                effort=effort,
+                resume=resume,
+            )
+        except BaseException:  # the session never starts: the prompt file would stay behind
+            _unlink_quietly(prompt_file)
+            raise
         run = AgentRun()
         run.resumed = bool(resume) and sdk_supports_resume(sdk)
         secrets = self._secrets()
@@ -827,7 +862,10 @@ class ClaudeCodeProvider(BaseProvider):
                             clock["paused"] = _paused_s(clock)
                             clock["since"] = None
 
-        await _wait_excluding_pauses(converse(), max(1.0, float(timeout)), clock)
+        try:
+            await _wait_excluding_pauses(converse(), max(1.0, float(timeout)), clock)
+        finally:
+            _unlink_quietly(prompt_file)
         run.tool_calls = counter["calls"]
         return run
 
@@ -883,7 +921,7 @@ class ClaudeCodeProvider(BaseProvider):
         except BaseException as error:  # noqa: BLE001 - mapped to a ProviderError (KeyboardInterrupt passes)
             if isinstance(error, (KeyboardInterrupt, SystemExit)):
                 raise
-            mapped = _map_exception(error, timeout, secrets)
+            mapped = _map_exception(error, timeout, secrets, self.cli_path)
             LOGGER.info(
                 "assistant: Claude subscription run failed (%s)", type(error).__name__
             )
