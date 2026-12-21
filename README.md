@@ -18,8 +18,8 @@ Worked examples per capture type, each on its own page:
 | Capture type | Example | Status |
 |---|---|---|
 | 360 degree camera, indoor | [360 degree indoor](docs/examples/indoor_360.md) | complete: apartment `test_home_v13_tag`, from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html) |
-| 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | capture guide; example results follow |
-| Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | capture guide; example results follow |
+| 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | capture guide and results: playground `spielplatz_360_r7` (Insta360 video, estimated scale), point cloud, DXF and IFC; online viewer follows |
+| Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | capture guide and results: residential quarter `drohne_v7_quartier` (385 photos, standard GPS), point cloud, DXF and IFC; not yet optimised (roofs and dormers will improve); online viewer follows |
 | Standard camera | [Phone video and handheld photos](docs/examples/phone.md) | complete: bedroom `test_handy_video_1tag_v2` (phone video, one AprilTag), from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/phone-video-example/index.html) |
 
 Each page shows the full workflow for that capture type, from input to classified point cloud and DXF plan.
@@ -586,9 +586,12 @@ points (e.g. round stickers) only count against `min_points`. Before the
 adjustment, the detected targets are compared with the surveyed coordinates:
 a constant offset between the survey heights and the drone GPS heights (other
 height system, drone without RTK) is reported under `height_datum` in
-`reports/control_points_report.json` and in the run summary, the adjustment
-starts at that offset, and a single point that deviates from the shared
-offset is excluded as an outlier (needs review). If RTK was requested but the
+`reports/control_points_report.json` and in the run summary, and a single
+point that deviates from the shared offset (more than 0.3 m with RTK, 2 m with
+standard GPS) is excluded as an outlier (needs review). The adjustment starts
+at that offset only when at least four matching control points agree on it and
+the height offset is clearly larger than their spread; otherwise the offset is
+only reported. If RTK was requested but the
 GPS camera fit deviates more than 0.5 m on average, the control points use
 standard-GPS accuracy. Before the alignment, DJI images are checked for an RTK
 fix (`RtkFlag` 50): a RTK request for images without a fix (or with fewer than
@@ -1374,7 +1377,9 @@ Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [A
   the AprilTag `tag36h11` family, PyTorch, geodetic grids, and the other
   dependencies are not part of SAMcloud. [NOTICE.md](NOTICE.md) lists them with
   their licenses. The AGPL licence of SAMcloud does not change their
-  terms: the CC-BY-NC weights must not be used commercially.
+  terms: the CC-BY-NC weights must not be used commercially. The default indoor
+  setting selects them; set `depth_prior.usage: commercial` in
+  `config/colmap.yml` (or in Settings) before processing for commercial use.
   Each has its own license and terms, and every user is responsible for
   complying with them. The copyright holder accepts no responsibility for
   third-party licenses.

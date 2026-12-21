@@ -2,10 +2,9 @@
 
 [Back to the README](../../README.md#examples)
 
-> **Example results follow — no processed dataset yet.**
 > This page describes how a 360 degree outdoor capture is set up and processed.
-> Images and measured results will be added once a real project has been
-> processed.
+> The [example results](#example-results) at the end come from a playground
+> walked with an Insta360 video (`spielplatz_360_r7`).
 
 ## What this capture type is for
 
@@ -99,6 +98,38 @@ Details: [Processing pipeline](../../README.md#processing-pipeline),
 
 ## Example results
 
-Example results follow — no processed dataset yet. The worked
-[360 degree indoor example](indoor_360.md) shows what a complete example looks
-like.
+Project `spielplatz_360_r7`: one stitched Insta360 video walked around a
+playground with the neighbouring buildings, class set **Outdoor**, SAM3
+(SegEarth-OV3), no control points and no AprilTags.
+
+- **Input:** 1,230 cubemap views from the video (one frame per second plus
+  motion frames); 1,165 views went through SAM3.
+- **Pipeline:** rig-aware alignment (374,095 sparse points), dense stereo with
+  the 360 profile, SAM3 and multi-view voting, step 6 floating-point removal,
+  geometric and class refinement, 3D lines, then the outdoor chain (terrain,
+  vegetation, pavement, buildings, site objects, AI review, DXF and IFC export,
+  CAD QA). The whole run took 6 h 52 min on one GPU; the AI review alone took
+  2 h 8 min.
+- **Scale:** estimated, not measured: camera height and car sizes agree within
+  ±9 %. Reports, DXF and IFC are marked "ESTIMATED"; coordinates are local
+  (no georeference).
+- **Point cloud:** 15.6 million classified points, 99.1 % coverage. Largest
+  classes: ground 40 %, low vegetation 30 %, building 11 %, sidewalk 10 %,
+  tree 2 %; smaller ones include window, column, manhole, fence, vehicle, tree
+  trunk, outdoor wall and curb.
+- **DXF site plan** (`spielplatz_360_r7_Site_clean.dxf`, 4,227 entities on 27
+  layers): terrain TIN with contours and spot heights, 3 building footprints
+  with roof edges, parapets, chimneys, skylight, windows and doors, trees and
+  shrubs, fences, site walls, curbs (top and bottom edge), footpaths, manholes
+  and the capture boundary.
+- **IFC4 model:** 3 buildings with walls, roofs, slabs, 5 windows, 1 door and 2
+  chimneys; 14 vegetation elements, 7 civil elements, 4 railings (fences) and 2
+  manholes.
+- **AI review** (Claude, 17 rounds): 69 objects checked against the cloud and
+  372 photos; 54 changes kept and 42 rejected by the score guard (13 geometries
+  corrected, 28 objects deleted, 9 added). The quality score rose from
+  73.5 to 78.1 of 100; 14 checks still fail, mainly roof fit on two buildings
+  with roof structures, fence bottoms on sloped ground, and windows seen in the
+  points but not modelled.
+
+The online viewer for this example (point cloud, DXF and IFC) follows.

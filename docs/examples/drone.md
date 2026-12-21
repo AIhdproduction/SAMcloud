@@ -2,10 +2,9 @@
 
 [Back to the README](../../README.md#examples)
 
-> **Example results follow — no processed dataset yet.**
-> This page describes how a drone capture is set up and processed. Images and
-> measured results will be added once a complete example project has been
-> prepared.
+> This page describes how a drone capture is set up and processed. The
+> [example results](#example-results) at the end come from a residential
+> quarter (`drohne_v7_quartier`); that example is not yet optimised.
 
 ## What this capture type is for
 
@@ -73,9 +72,10 @@ number skipped and each video's altitude range.
     quality gate fails. Before the adjustment the detected targets are
     compared with the surveyed coordinates. A constant height offset (other
     height system, drone without RTK) is reported as `height_datum` in
-    `reports/control_points_report.json` and the adjustment starts at it. A
-    single point that deviates from the shared offset is excluded as an
-    outlier and marked for review. If RTK was requested but the GPS camera fit
+    `reports/control_points_report.json`. The adjustment starts at it only
+    when at least four matching control points agree on it and the offset is
+    clearly larger than their spread. A single point that deviates from the
+    shared offset is excluded as an outlier and marked for review. If RTK was requested but the GPS camera fit
     deviates more than 0.5 m on average, the control points use standard-GPS
     accuracy.
   See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
@@ -105,6 +105,35 @@ Details: [Processing pipeline](../../README.md#processing-pipeline),
 
 ## Example results
 
-Example results follow — no processed dataset yet. The worked
-[360 degree indoor example](indoor_360.md) shows what a complete example looks
-like.
+Project `drohne_v7_quartier`: 385 drone photos of a residential quarter,
+capture type **Drone GPS**, standard GPS (no RTK fix, no control points), SAM3
+(SegEarth-OV3), export in LV95 (`EPSG:2056`).
+
+> **Not yet optimised.** The example shows the current state of the outdoor
+> chain. Roofs and dormers in particular are still simplified and will
+> improve; positions rely on the standard image GPS only (metre-level).
+
+- **Pipeline:** GPS-based alignment (399,655 sparse points), dense stereo,
+  SAM3 and multi-view voting, geometric and class refinement, 3D lines, then
+  the outdoor chain (terrain, vegetation, pavement, buildings, site objects,
+  AI review, DXF and IFC export, CAD QA). The run took 7 h 12 min on one GPU.
+- **Point cloud:** 46.7 million classified points, 99.8 % coverage. Largest
+  classes: building 32 %, low vegetation 23 %, sidewalk 20 %, road 15 %;
+  smaller ones include ground, vehicle, tree, curb, fence, window, road
+  marking, stairs, outdoor wall and manhole.
+- **DXF site plan** (`drohne_v7_quartier_Site_clean.dxf`, 72,527 entities on
+  32 layers): terrain TIN with contours and spot heights, 25 building
+  footprints with roof edges, parapets, chimneys, skylights, gutters and
+  facade windows, trees and shrubs, road markings, curbs (top
+  and bottom edge), footpaths and paved areas, site walls, fences, manholes
+  and the capture boundary.
+- **IFC4 model:** 25 buildings with 139 walls, 25 roofs, 137 slabs, 288
+  windows and 21 chimneys; 250 vegetation elements, 178 civil elements, 47
+  railings (fences), 77 manholes and 272 annotations.
+- **AI review** (Claude, 10 rounds, stopped at the 6 h 30 min limit): 1,142
+  objects checked; 142 changes kept and 20 rejected (17 geometries corrected,
+  1 type changed, 122 objects deleted). The quality score on the
+  comparable checks did not improve (62.1 of 100); the open checks concern
+  roofs and facades.
+
+The online viewer for this example (point cloud, DXF and IFC) follows.
