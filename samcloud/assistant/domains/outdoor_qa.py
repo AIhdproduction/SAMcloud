@@ -263,7 +263,7 @@ def run_outdoor_qa(project: Path | str, proposal_scene: Any, base_scene: Any, *,
         baseline = baseline_results(project, base_scene, work_dir)
         results, ifc_path, _dxf = cad_qa(project, proposal_scene, work_dir / "proposal", content_cache=work_dir)
     except Exception as error:  # noqa: BLE001 - a broken QA must block the proposal, not crash the turn
-        LOGGER.warning("assistant: outdoor QA failed (%s: %s)", type(error).__name__, error)
+        LOGGER.warning("assistant: outdoor QA failed (%s: %s)", type(error).__name__, error, exc_info=True)
         finding = {"check": "qa_failed", "subject": "outdoor", "detail": f"{type(error).__name__}: {str(error)[:200]}"}
         return QaResult(False, [finding], [finding], None, 0, "QA could not run", round(time.monotonic() - started, 2))
     findings, new = compare(results, baseline)
