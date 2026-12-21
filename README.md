@@ -17,7 +17,7 @@ Worked examples per capture type, each on its own page:
 
 | Capture type | Example | Status |
 |---|---|---|
-| 360 degree camera, indoor | [360 degree indoor](docs/examples/indoor_360.md) | complete: step-by-step guide on the apartment `test_home_v13_tag`; online result: office `buero_hslu_360_r7` (AprilTag scale), point cloud, DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html) |
+| 360 degree camera, indoor | [360 degree indoor](docs/examples/indoor_360.md) | complete: apartment `test_home_v13_tag` (AprilTag scale), from input to DXF and IFC, AI review score 86.31 to 87.49 - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html) |
 | 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | capture guide and results: playground `spielplatz_360_r7` (Insta360 video, estimated scale), point cloud, DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/outdoor-360-example/index.html) |
 | Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | capture guide and results: residential quarter `drohne_v7_quartier` (385 photos, standard GPS), point cloud, DXF and IFC; not yet optimised (roofs and dormers will improve) - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/drone-example/index.html) |
 | Standard camera | [Phone video and handheld photos](docs/examples/phone.md) | complete: bedroom `test_handy_video_1tag_v2` (phone video, one AprilTag), from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/phone-video-example/index.html) |
@@ -967,7 +967,7 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 | **Share (QR)** | Dense cloud | step 6 is finished | classified point cloud |
 | **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels |
 
-A project share of the indoor example is online:
+A project share of the indoor example (apartment `test_home_v13_tag`) is online:
 [point cloud, DXF plan and IFC model](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html).
 
 The files are uploaded to your own Cloudflare R2 bucket; a setup guide in the
