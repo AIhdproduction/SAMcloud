@@ -165,6 +165,8 @@ A full run executes the following stages in order
 (`samcloud/engine/pipeline.py`). Progress and stage durations are shown on the
 dashboard and written to `reports/`.
 
+<img src="assets/processing_pipeline.svg" alt="SAMcloud processing pipeline" width="900">
+
 | # | Stage | Tool | Result |
 |---|---|---|---|
 | 1 | Feature extraction | COLMAP | image features in `database.db` |
