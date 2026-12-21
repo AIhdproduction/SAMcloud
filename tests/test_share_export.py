@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -126,7 +127,8 @@ def test_package_contains_viewer_octree_legend_and_markers(package: dict) -> Non
                      "pointcloud/metadata.json", "pointcloud/hierarchy.bin", "pointcloud/octree.bin"):
         assert (root / relative).is_file(), relative
     html = (root / "index.html").read_text(encoding="utf-8")
-    assert "http://" not in html and "https://" not in html, "no CDN or external references"
+    html_nc = re.sub(r"<!--.*?-->", "", html, flags=re.S)  # licence comment may hold a URL
+    assert "http://" not in html_nc and "https://" not in html_nc, "no CDN or external references"
     legend = json.loads((root / "data" / "legend.json").read_text(encoding="utf-8"))
     assert legend["project_name"] == "Testprojekt Muster" and legend["generator"] == "SAMcloud"
     assert legend["points"] == len(package["points"]) <= 100_000
