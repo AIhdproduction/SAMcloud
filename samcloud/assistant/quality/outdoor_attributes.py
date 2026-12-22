@@ -46,7 +46,7 @@ def tree_geometry(params: Any) -> dict[str, float]:
     ifc = ifcopenshell.file(schema="IFC4")
     trunk, crown = shapes.stylised_tree(ifc, tuple(params.trunk_xy), float(params.base_z), float(params.height), float(params.crown_diameter),
                                         float(params.trunk_diameter), params.crown_shape or "ellipsoid", params.crown_base_z,
-                                        tuple(params.crown_offset or (0.0, 0.0)))
+                                        tuple(params.crown_offset or (0.0, 0.0)), getattr(params, "crown_profile", None))
     tv = np.asarray(trunk.Coordinates.CoordList, dtype=float)
     cv = np.asarray(crown.Coordinates.CoordList, dtype=float)
     tc = tv[:, :2].mean(axis=0)

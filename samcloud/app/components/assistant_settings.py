@@ -301,6 +301,11 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             ui.label(t("ai_review.settings.auto_review_hint")).classes(
                 "text-sm sam-muted"
             ).mark("assistant-auto-review-hint")
+            co_decide = ui.checkbox(
+                t("ai_review.settings.co_decide"),
+                value=bool(getattr(saved, "co_decide", True)),
+            ).mark("assistant-co-decide")
+            co_decide.tooltip(t("ai_review.settings.co_decide_hint"))
             with ui.row().classes("gap-2"):
                 review_turns = (
                     ui.number(
@@ -622,6 +627,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
                 settings = _settings_with(
                     settings,
                     auto_review=bool(auto_review.value),
+                    co_decide=bool(co_decide.value),
                     review_max_turns=max(1, int(_number(review_turns.value) or 4)),
                     review_timeout_s=float(_number(review_timeout.value)),
                 )  # 0 = no override

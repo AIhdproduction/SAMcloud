@@ -1649,23 +1649,38 @@ def load_project_model(project: Path | str, kind: str, scope: str | None, *, nat
     return ProjectModel(mg.apply_transform(geometry, transform), transform, native, mpu)
 
 
+NO_DEPTH_TARGET_VIEWS = 80  # views measured without depth maps (CPU time; spread by the farthest-point selection)
+
+
 def build_state(project: Path | str, kind: str, scope: str | None = None, *, cache_root: Path | str | None = None,
                 target_views: int | None = None, keep_buffers: bool = True, native: Any = None,
-                settings: RealismSettings | None = None, measure: bool = True) -> "ProjectRealism":
-    """Load model, views and rasters of a project and (``measure``) run the full measurement."""
+                settings: RealismSettings | None = None, measure: bool = True,
+                allow_depthless: bool = False) -> "ProjectRealism":
+    """Load model, views and rasters of a project and (``measure``) run the full measurement.
+
+    ``allow_depthless``: a project without depth maps is measured on photo edges and silhouettes only (the photo
+    comparison, ``samcloud.assistant.photo_compare``); off = no views, as before (review guards, scorecard)."""
     from samcloud.assistant.visual import views as views_module
 
     kind = "outdoor" if str(kind).lower() == "outdoor" else "indoor"
     loaded = load_project_model(project, kind, scope, native=native)
     all_views = views_module.load_views(project, kind)
     selectable = [view for view in all_views if view.image_path is not None and view.depth_path is not None]
+    depthless = not selectable and allow_depthless
+    if depthless:  # no depth maps kept (e.g. a 360 site capture): the edges and silhouettes of the photos still measure
+        selectable = [view for view in all_views if view.image_path is not None]
+        target_views = target_views or NO_DEPTH_TARGET_VIEWS
     selected = views_module.select_views(selectable, kind, target=target_views, geometry=loaded.geometry)
     state = RealismState(loaded.geometry, selected, kind=kind, metres_per_unit=loaded.metres_per_unit,
                          raster_provider=ProjectRasters(project, cache_root), settings=settings,
                          keep_buffers=keep_buffers)
+    if depthless and selected:
+        state.notes.append("no depth maps: measured on photo edges and silhouettes only (no depth agreement, no occlusion by "
+                           "unmodelled objects)")
     if len(state.views) < len(selected):
         state.notes.append(f"{len(selected) - len(state.views)} of {len(selected)} selected views had no raster")
-    holder = ProjectRealism(Path(project), kind, str(scope or ("site" if kind == "outdoor" else "")), loaded, state)
+    holder = ProjectRealism(Path(project), kind, str(scope or ("site" if kind == "outdoor" else "")), loaded, state,
+                            depth=not depthless)
     if measure:
         state.full()
     return holder
@@ -1678,6 +1693,7 @@ class ProjectRealism:
     scope: str
     model: ProjectModel
     state: RealismState
+    depth: bool = True  # False = measured without depth maps (edges + silhouettes only)
 
     def update(self, native: Any) -> RealismResult:
         """Re-measure for an edited plan / scene (same camera mapping, only the changed elements' views)."""
@@ -1708,12 +1724,12 @@ def register_state(holder: ProjectRealism) -> None:
 
 
 def state_for(project: Path | str, kind: str, scope: str, *, create: bool = False,
-              cache_root: Path | str | None = None) -> ProjectRealism | None:
+              cache_root: Path | str | None = None, allow_depthless: bool = False) -> ProjectRealism | None:
     """The in-memory realism state of a project / scope (``create``: build and measure it when missing)."""
     key = _state_key(project, kind, scope)
     holder = _STATES.get(key)
     if holder is None and create:
-        holder = build_state(project, kind, scope, cache_root=cache_root)
+        holder = build_state(project, kind, scope, cache_root=cache_root, allow_depthless=allow_depthless)
         register_state(holder)
     return holder
 
@@ -1813,6 +1829,7 @@ def write_mismatch(holder: ProjectRealism, out: Path | str | None = None) -> Pat
     if path.suffix.lower() != ".json":
         path = path / "visual_mismatch.json"
     payload = result.to_dict(scope=holder.scope)
+    payload["depth"] = bool(getattr(holder, "depth", True))
     try:
         from samcloud.assistant.visual import model_geometry as mg
 
@@ -1941,7 +1958,8 @@ def main(argv: list[str] | None = None) -> int:
     scope = args.scope or _default_scope(project, kind)
     cache_root = args.cache_root or default_cache_root(project)
     started = time.perf_counter()
-    holder = build_state(project, kind, scope, cache_root=cache_root, target_views=args.views, measure=False)
+    holder = build_state(project, kind, scope, cache_root=cache_root, target_views=args.views, measure=False,
+                         allow_depthless=True)
     loaded = time.perf_counter() - started
     result = holder.state.full()
     full_seconds = time.perf_counter() - started

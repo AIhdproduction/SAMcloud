@@ -578,9 +578,9 @@ def test_without_edits_the_output_matches_the_golden_snapshot_of_the_original_co
     project, digest = _scene_digest(tmp_path, labels=False)
     assert digest["counts"] == golden["counts"]
     assert (
-        digest["counts"]["dxf_entities"] == 579
+        digest["counts"]["dxf_entities"] == 581
         and digest["counts"]["ifc_lines"] == 1021
-    )  # trunk circle per tree, complete psets, terrain cut at the site wall
+    )  # trunk and crown circle per tree, complete psets, terrain cut at the site wall
     # the written DXF and IFC and the scene are exactly the original ones; the neutral entity list differs only by the
     # trunk tag of an unmeasured tree leaving ``visible_tags`` (kept as invisible data) and the style table by the
     # five registered (unused) label layers, so those two hashes belong to the labelled snapshot only

@@ -110,7 +110,7 @@ def _with(settings: Any, **values: Any) -> Any:
 
 def project_override(project_dir: Path | str | None) -> dict[str, Any]:
     """The optional per-project AI choice ``settings.workflow.ai_review: {enabled, provider, model, effort,
-    chat_photos, apply_mode}`` of ``project.samcloud.yml`` (``{}`` without one). Never contains secrets; credentials
+    chat_photos, apply_mode, co_decide}`` of ``project.samcloud.yml`` (``{}`` without one). Never contains secrets; credentials
     always come from the user's AI credentials file."""
     if project_dir is None:
         return {}
@@ -145,6 +145,9 @@ def project_override(project_dir: Path | str | None) -> dict[str, Any]:
     chat_photos = parse_flag(entry.get("chat_photos"))
     if chat_photos is not None:
         result["chat_photos"] = chat_photos
+    co_decide = parse_flag(entry.get("co_decide"))
+    if co_decide is not None:
+        result["co_decide"] = co_decide
     if normalize_apply_mode is not None:
         apply_mode = normalize_apply_mode(entry.get("apply_mode"))
         if apply_mode:

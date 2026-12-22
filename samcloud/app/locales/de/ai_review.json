@@ -27,6 +27,8 @@
   "settings": {
     "auto_review": "KI-Prüfung bei DXF/IFC-Erstellung",
     "auto_review_hint": "Die KI prüft den fertigen Plan beim Erstellen von DXF und IFC, ergänzt, erweitert und verschönert ihn. Das dauert etwas länger. Ollama läuft lokal und kostet nichts; Claude braucht das Claude-Abo oder einen API-Key. Jede Änderung lässt sich im Verlauf des KI-Assistenten rückgängig machen.",
+    "co_decide": "KI entscheidet in den Modellier-Skripten mit",
+    "co_decide_hint": "Bei unsicheren Entscheidungen (Dachform, runde/scharfe Ecke, Umriss, Randstein, Tür/keine Öffnung, Raumtyp) fragt das Skript die KI kurz; ohne Antwort entscheidet die Regel wie bisher.",
     "max_turns": "Runden pro Prüfung",
     "timeout": "Fester Zeitlimit-Ersatz (s, optional)",
     "claude_code_status_unknown": "Status des claude-Programms: noch nicht geprüft (Verbindung testen).",

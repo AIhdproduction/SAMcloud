@@ -110,6 +110,7 @@ REVIEW_LEAN_DROP = frozenset(
         "set_site_wall",
         "scene_overview",
         "photo_overlay",
+        "compare_to_photos",  # photo comparison loop with overlays: large windows only, like photo_overlay
         "facade_elevation",
     }
 )

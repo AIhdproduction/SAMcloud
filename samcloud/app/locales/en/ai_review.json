@@ -27,6 +27,8 @@
   "settings": {
     "auto_review": "AI review during DXF/IFC creation",
     "auto_review_hint": "The AI checks the finished plan while the DXF and IFC are created, and completes, extends and polishes it. This takes a little longer. Ollama runs locally and is free; Claude needs the Claude subscription or an API key. Every change can be undone in the AI assistant history.",
+    "co_decide": "AI co-decides inside the modelling scripts",
+    "co_decide_hint": "At uncertain decisions (roof form, round/sharp corner, outline, curb, door/no opening, room type) the script asks the AI a short question; without an answer the rule decides as before.",
     "max_turns": "Turns per review",
     "timeout": "Fixed time limit override (s, optional)",
     "claude_code_status_unknown": "Status of the claude program: not checked yet (test the connection).",

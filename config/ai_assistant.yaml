@@ -49,6 +49,15 @@ recut_rooms_after_wall_edit: true  # re-cut adjacent room (and therefore floor /
 # completes, extends and beautifies it. Every change passes the SAMcloud QA, lands in the edit history (undo in the UI)
 # and is re-applied after recomputes. Off, unreachable or failing AI = DXF / IFC exactly as without it.
 auto_review: true
+# AI co-decision (samcloud/assistant/advisor.py): while the review is on, the geometry scripts ask the AI short questions
+# where a heuristic picks between alternatives (roof form, round / sharp corner, outline choice, curb edge, door / no
+# opening, room type). Any error, timeout or exhausted budget = the script decides as without AI.
+# Env SAMCLOUD_AI_CODECIDE=0 switches it off, =1 on (also without the review step).
+co_decide: true
+co_decide_max_questions: 60   # questions per run at most
+co_decide_question_s: 90      # time limit of one question (seconds)
+co_decide_total_s: 2700       # time budget of all questions of one run (seconds)
+co_decide_photos: 2           # photos per question at most (privacy blur always applies)
 review_batch_size: 6          # related elements per review turn; the review goes through EVERY element once
 review_batch_size_max: 10     # batch size with a large context window (Claude, Ollama with 64k); more context = bigger
                               # batches and more photos per batch
@@ -76,6 +85,7 @@ dossier_canopy_candidates: false  # expose unproven outdoor canopy candidates as
 # (extends the score guard). Every photo passes the privacy blur (fail-closed: no mask = photo withheld). false = the
 # previous flow exactly.
 review_visual_flow: true
+photo_realism_without_depth: false   # realism guards/scorecard also on projects without depth maps (edges + silhouettes)
 review_overlay_share: 0.1     # share of the measured photos the visual pass draws the model into (~ every 10th photo)
 review_realism_drop: 0.03     # check loop: an element's photo realism (0..1) may fall at most this much in one turn
 # The same review settings apply to every provider. Small context windows are handled at runtime.

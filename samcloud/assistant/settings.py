@@ -109,6 +109,7 @@ USER_FIELDS: tuple[str, ...] = (
     "ollama_num_ctx",
     "full_control",
     "auto_review",
+    "co_decide",
     "apply_mode",
     "review_max_turns",
     "review_timeout_s",
@@ -194,6 +195,12 @@ class AssistantSettings:
     recut_rooms_after_wall_edit: bool = True
     # automatic AI review while DXF / IFC are generated (samcloud.assistant.review); it always applies directly after QA
     auto_review: bool = True
+    # AI co-decision inside the geometry scripts while the review is on (samcloud.assistant.advisor); heuristic = fallback
+    co_decide: bool = True
+    co_decide_max_questions: int = 60  # questions per run at most (local models are slow)
+    co_decide_question_s: float = 90.0  # time limit of one question (seconds)
+    co_decide_total_s: float = 2700.0  # time budget of all questions of one run (seconds)
+    co_decide_photos: int = 2  # photos per question at most (small context windows)
     # whether the review applies its edits directly: "yes" / "no" / "auto" ("" = legacy tier behaviour)
     apply_mode: str = ""
     review_max_turns: int = 4  # kept for old settings files; the review covers every element in batches (no turn cap)
@@ -229,6 +236,9 @@ class AssistantSettings:
     # P1e visual review flow (samcloud.assistant.review_visual): photo realism state per review, visual pass with a todo
     # list, overlay photos in tools / dossiers, check loop (an edit that lowers an element's photo realism is taken back)
     review_visual_flow: bool = True
+    # photo realism of projects WITHOUT depth maps (edges + silhouettes only) in the review guards / scorecard; the photo
+    # comparison (compare_to_photos, photo agreement) always measures them. Off: such projects stay without realism.
+    photo_realism_without_depth: bool = False
     review_overlay_share: float = 0.1  # share of the measured photos the visual pass draws the model into (~ every 10th)
     review_realism_drop: float = 0.03  # check loop: element realism (0..1) may fall at most this much in one turn
     # Tool budget of a review turn (samcloud.assistant.tool_budget): reserved edit / photo calls exploration cannot use

@@ -52,6 +52,7 @@ OBLIQUE_MAX_ELEVATION_DEG = (
     80.0  # above this the view is (almost) straight down: no facade seen
 )
 MAGENTA = (255, 0, 255)
+ALTERNATIVE_COLOURS = ((0, 200, 255), (255, 200, 0))  # cyan, amber: alternative outlines next to the magenta one
 
 _LOCK = threading.Lock()
 _CACHE: dict[str, "_Model"] = {}
@@ -383,6 +384,7 @@ def _draw_outline(
     points: np.ndarray,
     crop: tuple[int, int, int, int],
     rings: int,
+    colour: tuple[int, int, int] = MAGENTA,
 ) -> None:
     import cv2
 
@@ -398,7 +400,7 @@ def _draw_outline(
         part = pts[ring * per_ring : (ring + 1) * per_ring]
         if len(part) >= 2:
             cv2.polylines(
-                image, [part.reshape(-1, 1, 2)], True, MAGENTA, thickness, cv2.LINE_AA
+                image, [part.reshape(-1, 1, 2)], True, colour, thickness, cv2.LINE_AA
             )
     for k in range(per_ring):
         a, b = pts[k], pts[(rings - 1) * per_ring + k]
@@ -406,7 +408,7 @@ def _draw_outline(
             image,
             (int(a[0]), int(a[1])),
             (int(b[0]), int(b[1])),
-            MAGENTA,
+            colour,
             thickness,
             cv2.LINE_AA,
         )
@@ -493,8 +495,10 @@ def site_element_photos(
     max_images: int = MAX_IMAGES,
     min_angle_deg: float = 0.0,
     prefer_oblique: bool = False,
+    alternatives: list[list[list[float]]] | None = None,
 ) -> dict[str, Any]:
-    """Project an outdoor outline and height range into the COLMAP cameras.
+    """Project an outdoor outline and height range into the COLMAP cameras (``alternatives``: further outlines of the
+    same height range, drawn in :data:`ALTERNATIVE_COLOURS` next to the magenta one, e.g. two model choices).
 
     Referenced sites supply LV95/LN02 coordinates. LOCAL sites supply scene metres on the
     reconstruction axes, which the camera poses express in the original cloud units.
@@ -503,12 +507,17 @@ def site_element_photos(
     model = _model(project)
     if model is None:
         return {"views": [], "images": [], "reason": NO_MODEL}
-    world = sample_points(rings_lv95, z_range_ln02[0], z_range_ln02[1])
     from samcloud.drone.frames import has_project_reference, unreferenced_frame
 
-    points = (_world_to_camera(model, project, world, "lv95") if has_project_reference(project)
-              else world * unreferenced_frame(project).units_per_metre)
+    def to_camera(rings: Any) -> np.ndarray:
+        world = sample_points(rings, z_range_ln02[0], z_range_ln02[1])
+        return (_world_to_camera(model, project, world, "lv95") if has_project_reference(project)
+                else world * unreferenced_frame(project).units_per_metre)
+
+    points = to_camera(rings_lv95)
     extra: dict[str, Any] = {}
+    if alternatives:
+        extra["alternatives"] = [to_camera(ring) for ring in alternatives]
     if min_angle_deg > 0:
         extra["min_angle_deg"] = min_angle_deg
     if prefer_oblique:
@@ -552,8 +561,10 @@ def _photos(
     area: bool = False,
     min_angle_deg: float = 0.0,
     prefer_oblique: bool = False,
+    alternatives: list[np.ndarray] | None = None,
 ) -> dict[str, Any]:
-    """The chosen crops.  Element mode: strict views first (element fully in the picture, not occluded); when none
+    """The chosen crops (``alternatives``: further outlines in the :func:`sample_points` layout, drawn in
+    :data:`ALTERNATIVE_COLOURS` next to the magenta one).  Element mode: strict views first (element fully in the picture, not occluded); when none
     passes, the best partly hidden / cut-off views are returned and marked ``fallback`` (the caller tells the model);
     when no camera sees it at all, ``nearest_views`` names the nearest camera positions.  ``area``: relaxed ranking.
     ``min_angle_deg``: a further view must look at the element from a direction at least this far from the chosen ones
@@ -707,6 +718,8 @@ def _photos(
         part = np.ascontiguousarray(image[crop[1] : crop[3], crop[0] : crop[2]])
         if not area:
             _draw_outline(part, view, points, crop, rings)
+            for colour, other in zip(ALTERNATIVE_COLOURS, alternatives or ()):
+                _draw_outline(part, view, other, crop, rings, colour)
         data = _jpeg(part)
         if not data:
             continue

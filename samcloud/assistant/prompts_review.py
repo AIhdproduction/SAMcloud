@@ -130,8 +130,9 @@ THE GOAL is realism up (point cloud AND photos) without losing hygiene (the form
 Tools: photo_overlay {element_id} = the model drawn into its best full photos (hidden edges dashed, the element boxed;
 drawn from your current edits); mismatch_hotspots {element_id | region} = the worst findings + contact sheets (4
 overlays per image); rerender_check {element_ids} = after you edited, the realism of your edits old vs new (keep only
-what gets better); facade_elevation {building, side} (outdoor) = the facade elevation; scene_overview = the whole-scene
-pictures. After every batch the changed elements are measured again: an edit that lowers an element's realism is taken
+what gets better); compare_to_photos {element_ids} = photo agreement 0..100 per element with the offset in cm and photo
+pixels and overlays: compare -> edit -> compare again until it rises; facade_elevation {building, side} (outdoor) = the
+facade elevation; scene_overview = the whole-scene pictures. After every batch the changed elements are measured again: an edit that lowers an element's realism is taken
 back automatically (check loop), so verify big moves with rerender_check before you finish.
 The TODO list of the visual pass names the elements that look wrong in the photos; its items come first. Fix them or say
 in the REVIEW line why not."""

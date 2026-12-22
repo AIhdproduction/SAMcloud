@@ -19,6 +19,8 @@ P1e visual flow (switch ``review_visual_flow``, default on; :mod:`samcloud.assis
 * ``mismatch_hotspots {element_id | region}``: the worst photo findings (text: measure, signed size, photo) and contact
   sheets of overlay crops (4 per image); without arguments the whole scope worst-first (the visual pass);
 * ``rerender_check {element_ids}``: realism of the turn's edits, old vs new per element plus the headline (incremental);
+* ``compare_to_photos {element_ids, max_images}``: photo agreement of the current model per element (offset in cm and
+  photo pixels, move_m, overlays), against the previous comparison: the compare -> edit -> compare loop;
 * ``facade_elevation {building, side}`` (outdoor): the orthographic facade elevation of the overview set.
 
 Every photo passes the privacy blur (``privacy_image``, fail-closed: no mask = the photo is withheld and only the text
@@ -289,6 +291,21 @@ RERENDER_DESCRIPTION = (
     "Measure the photo realism of your edits of THIS turn before you finish: the changed elements are compared with "
     "the photos again (only the photos that see them) - old vs new score per element and the headline realism. Keep an "
     "edit only when it gets better; an edit that lowers an element's realism is taken back after the batch anyway.")
+COMPARE_SCHEMA = {
+    "type": "object",
+    "properties": {"element_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8,
+                                   "description": "Elements to compare with the photos (the turn's current model)."},
+                   "max_images": {"type": "integer", "minimum": 0, "maximum": 4,
+                                  "description": "Overlay photos to attach (default 2; 0 = numbers only)."}},
+    "required": ["element_ids"],
+    "additionalProperties": False,
+}
+COMPARE_DESCRIPTION = (
+    "Compare elements of the CURRENT model (this turn's edits included) with the capture photos: per element the photo "
+    "agreement 0..100 (depth + edges + silhouette), the offset model minus photo in cm and in photo pixels, move_m = "
+    "where to move it (plan frame, with multi-view consensus) and overlay photos (model edges drawn in, element boxed). "
+    "Loop: compare -> edit -> compare again; every repeat shows before / change / verdict per element. Keep an edit "
+    "only when the agreement rises.")
 FACADE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -463,6 +480,62 @@ def rerender_check_tool(ctx: Any, element_ids: list[str]) -> dict[str, Any]:
         return {"error": f"re-measure failed ({type(error).__name__})"}
 
 
+def compare_to_photos(ctx: Any, element_ids: list[str], max_images: int = 2) -> tuple[dict[str, Any], list[bytes]]:
+    """Photo agreement of elements of the turn's proposal + overlays (:func:`samcloud.assistant.photo_compare.compare`);
+    the previous comparison of the same elements is kept on the realism state for the before / change / verdict."""
+    from samcloud.assistant import photo_compare, review_visual
+    from samcloud.assistant.review_profiles import images_left
+
+    domain = getattr(ctx, "domain", None)
+    kind = "outdoor" if str(getattr(domain, "kind", "") or "") == "outdoor" else "indoor"
+    try:
+        holder = review_visual.holder_for_ctx(ctx)
+        if holder is None or not holder.state.views:
+            holder = photo_compare.holder_for(ctx.project, kind, str(getattr(ctx, "level_id", "") or ""))
+    except Exception as error:  # noqa: BLE001 - no photos to compare with
+        LOGGER.info("assistant review: photo comparison unavailable (%s)", type(error).__name__)
+        holder = None
+    if holder is None:
+        return _no_realism(), []
+    memory = getattr(holder, "photo_compare_memory", None)
+    if not isinstance(memory, dict):
+        memory = {}
+        holder.photo_compare_memory = memory
+    try:
+        payload, geometry = photo_compare.compare(holder, ctx.proposal.plan, element_ids, memory)
+    except Exception as error:  # noqa: BLE001 - the model goes on without the comparison
+        LOGGER.warning("assistant review: photo comparison failed (%s: %s)", type(error).__name__, error)
+        return {"error": f"photo comparison failed ({type(error).__name__})"}, []
+    allowed, long_side = images_left(ctx)
+    budget = min(int(max_images), allowed)
+    measured = [row["id"] for row in payload["elements"] if row.get("agreement") is not None]
+    images: list[bytes] = []
+    withheld = 0
+    for index, element_id in enumerate(measured):
+        share = (budget - len(images)) // max(1, len(measured) - index)  # spread the images over the elements
+        if share <= 0:
+            continue
+        try:
+            with review_visual.LOCK:
+                found, names, held = review_visual.overlay_images(ctx.project, holder, element_id, geometry, share, long_side)
+        except Exception as error:  # noqa: BLE001 - the numbers stay
+            LOGGER.info("assistant review: comparison overlay failed (%s)", type(error).__name__)
+            continue
+        images.extend(found)
+        withheld += len(held)
+        for row in payload["elements"]:
+            if row["id"] == element_id and names:
+                row["overlay_photos"] = names
+    _count(ctx, images, len(images))
+    payload["images"] = len(images)
+    if not getattr(holder, "depth", True):
+        payload["depth"] = False  # measured on photo edges + silhouettes only (no depth maps)
+    if withheld:
+        payload["withheld"] = withheld
+        payload["withheld_note"] = "photo withheld: privacy mask missing (or unreadable)"
+    return payload, images
+
+
 def _facade_azimuths(ctx: Any, building: str) -> list[float]:
     try:
         from samcloud.assistant.visual import overview
@@ -582,6 +655,18 @@ def _rerender_handler(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
     return ToolResult(to_json(payload), images)
 
 
+def _compare_handler(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
+    from samcloud.assistant.tools import ToolResult, to_json
+
+    ids = arguments.get("element_ids") or []
+    if isinstance(ids, str):
+        ids = [ids]
+    if not isinstance(ids, list) or not ids:
+        return ToolResult(to_json({"error": "compare_to_photos needs element_ids"}), error=True)
+    payload, images = compare_to_photos(ctx, [str(item) for item in ids][:8], _int(arguments.get("max_images"), 2, 0, 4))
+    return ToolResult(to_json(payload), images, error=bool(payload.get("error")))
+
+
 def _facade_handler(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
     from samcloud.assistant.tools import ToolResult, to_json
 
@@ -602,7 +687,7 @@ def visual_flow_tools_enabled() -> bool:
 
 
 def visual_flow_read_tools(domain_kind: str = "indoor") -> list[Any]:
-    """The P1e visual tools (``photo_overlay``, ``mismatch_hotspots``, ``rerender_check``, outdoors also
+    """The P1e visual tools (``photo_overlay``, ``mismatch_hotspots``, ``rerender_check``, ``compare_to_photos``, outdoors also
     ``facade_elevation``) when ``review_visual_flow`` is on, else ``[]``."""
     if not visual_flow_tools_enabled():
         return []
@@ -615,6 +700,7 @@ def visual_flow_read_tools(domain_kind: str = "indoor") -> list[Any]:
         ToolDef("photo_overlay", PHOTO_OVERLAY_DESCRIPTION, schema(PHOTO_OVERLAY_SCHEMA), _photo_overlay_handler, "read"),
         ToolDef("mismatch_hotspots", HOTSPOTS_DESCRIPTION, schema(HOTSPOTS_SCHEMA), _hotspots_handler, "read"),
         ToolDef("rerender_check", RERENDER_DESCRIPTION, schema(RERENDER_SCHEMA), _rerender_handler, "read"),
+        ToolDef("compare_to_photos", COMPARE_DESCRIPTION, schema(COMPARE_SCHEMA), _compare_handler, "read"),
     ]
     if str(domain_kind) == "outdoor":
         tools.append(ToolDef("facade_elevation", FACADE_DESCRIPTION, schema(FACADE_SCHEMA), _facade_handler, "read"))
@@ -625,6 +711,7 @@ __all__ = [
     "MAX_IMAGES",
     "SCENE_OVERVIEW_DESCRIPTION",
     "SCENE_OVERVIEW_SCHEMA",
+    "compare_to_photos",
     "facade_elevation",
     "mismatch_hotspots",
     "photo_overlay",

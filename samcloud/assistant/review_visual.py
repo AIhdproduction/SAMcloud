@@ -70,17 +70,19 @@ def holder_for_ctx(ctx: Any) -> Any:
     return holder_of(getattr(ctx, "project", None), str(getattr(ctx, "level_id", "") or ""), kind)
 
 
-def start_realism(project: Path, scope: str, kind: str, base: Any, log: Any = None) -> Any:
+def start_realism(project: Path, scope: str, kind: str, base: Any, log: Any = None, *, allow_depthless: bool = False) -> Any:
     """The realism state of this review: created once (``state_for(create=True)``, cached) and updated to ``base``.
 
-    ``None`` when the project has no measurable photos (no dense views / depth maps) or the measurement failed."""
+    ``None`` when the project has no measurable photos (no dense views; no depth maps unless ``allow_depthless``,
+    setting ``photo_realism_without_depth``) or the measurement failed."""
     from samcloud.assistant.visual import realism
 
     kind = "outdoor" if str(kind) == "outdoor" else "indoor"
     started = time.monotonic()
     try:
         with LOCK:
-            holder = realism.state_for(project, kind, realism_scope(kind, scope), create=True)
+            holder = realism.state_for(project, kind, realism_scope(kind, scope), create=True,
+                                       allow_depthless=allow_depthless)
             if holder is None or not holder.state.views:
                 return None
             if base is not None:

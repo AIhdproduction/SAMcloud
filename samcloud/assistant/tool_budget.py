@@ -41,6 +41,7 @@ PHOTO_TOOLS = frozenset({
     "fit_furniture_from_photos",
     "refit_wall_from_photos",
     "rerender_check",
+    "compare_to_photos",  # the photo comparison of the compare -> edit -> compare loop
     "cloud_quality",
     "probe_mismatch",  # The root-cause probe before an edit (a verification, not exploration)
     "furniture_shape_probe",  # TRELLIS shape probe of one unclean furniture item (slow, optional)

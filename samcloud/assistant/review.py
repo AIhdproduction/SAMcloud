@@ -446,6 +446,9 @@ class ReviewReport:
     visual_flow: bool = False
     realism_photo_before: float | None = None
     realism_photo_after: float | None = None
+    # mean photo agreement of the measured elements (0..100, samcloud.assistant.photo_compare) before / after the review
+    photo_agreement_before: float | None = None
+    photo_agreement_after: float | None = None
     overlay_images: int = 0  # overlay photos / contact-sheet tiles the model got (all passed the privacy blur)
     todo_items: int = 0
     todo: list[dict[str, Any]] = field(default_factory=list)  # {id, issue, priority} of the visual pass
@@ -2194,6 +2197,13 @@ def _visual_after(visual: Any, report: ReviewReport, log: Callable[[str], None])
             result = state.update(domain.load_base())
         if result is not None and result.score is not None:
             report.realism_photo_after = round(float(result.score), 2)
+        from samcloud.assistant import photo_compare
+
+        summary_started = time.monotonic()
+        with review_visual.LOCK:
+            report.photo_agreement_after = photo_compare.agreement_summary(state, limit=0).get("agreement")
+            photo_compare.write_summary(state, report.scope)  # per-element agreement for the processing protocol
+        report.prestep_seconds["photo_agreement_summary"] = round(time.monotonic() - summary_started, 1)
         changed = {
             entry["id"]
             for entry in report.elements
@@ -2202,6 +2212,7 @@ def _visual_after(visual: Any, report: ReviewReport, log: Callable[[str], None])
         report.todo_fixed = sum(1 for item in report.todo if item.get("id") in changed)
         log(
             f"visual flow: photo realism {report.realism_photo_before} -> {report.realism_photo_after}, "
+            f"photo agreement {report.photo_agreement_before} -> {report.photo_agreement_after}, "
             f"{report.overlay_images} overlay photos sent, {report.todo_items} todo items ({report.todo_fixed} fixed), "
             f"{report.check_loop_rollbacks} edits taken back by the check loop"
         )
@@ -2392,11 +2403,18 @@ def _review(
 
     realism_state = None
     if review_visual.visual_flow_enabled(settings):
-        realism_state = review_visual.start_realism(project, scope, kind, base, log)
+        depthless = {"allow_depthless": True} if getattr(settings, "photo_realism_without_depth", False) else {}
+        realism_state = review_visual.start_realism(project, scope, kind, base, log, **depthless)
         if realism_state is not None:
             report.visual_flow = True
             if realism_state.state.result is not None and realism_state.state.result.score is not None:
                 report.realism_photo_before = round(float(realism_state.state.result.score), 2)
+            try:
+                from samcloud.assistant import photo_compare
+
+                report.photo_agreement_before = photo_compare.agreement_summary(realism_state, limit=0).get("agreement")
+            except Exception:  # noqa: BLE001 - informative only
+                pass
             if holder is not None:
                 holder["visual"] = (realism_state, domain)
     lap("realism")

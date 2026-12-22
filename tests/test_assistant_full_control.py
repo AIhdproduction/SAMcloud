@@ -104,7 +104,7 @@ def test_indoor_tiers_and_tool_lists(tmp_path: Path) -> None:
                     # round 4: object dossiers (full tier only, like every review read tool)
                     "object_dossier", "unmodelled_clusters", "lines_near", "occluded_edge", "best_photos",
                     # whole-scene overview + the P1e visual flow tools (review_visual_flow on by default)
-                    "scene_overview", "photo_overlay", "mismatch_hotspots", "rerender_check",
+                    "scene_overview", "photo_overlay", "mismatch_hotspots", "rerender_check", "compare_to_photos",
                     # TRELLIS shape probe of one unclean furniture item (optional helper)
                     "furniture_shape_probe"]
     assert [s.name for s in tool_specs(domain, TIER_FULL)] == READ_TOOLS + review_tools + PHASE1_EDIT_TOOLS + list(FULL_OP_NAMES)
