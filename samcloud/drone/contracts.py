@@ -83,6 +83,7 @@ def frame_metadata(frame: LocalFrame) -> dict:
     """Coordinate metadata for exports and the environment report."""
     if frame.epsg is None:
         return {"coordinates": "LOCAL", "units_per_metre": frame.units_per_metre, "scale_source": frame.scale_source,
+                **({"origin": list(frame.origin_lv95)} if any(frame.origin_lv95) else {}),
                 **({"scale_estimated": True, "scale_uncertainty": frame.scale_uncertainty} if frame.scale_estimated else {})}
     return {"origin_lv95": list(frame.origin_lv95), "epsg": int(frame.epsg), "vertical_datum": frame.vertical_datum}
 

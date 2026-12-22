@@ -635,6 +635,9 @@ def run_export(
         elif is_stale(cached_result, settings, level=lvl, profile_name=None):
             raise RuntimeError(f"Cached result for level '{level_label}' in {cache_dir} is stale. Run generate first.")
 
+    from samcloud.pointcloud.georeference import local_scan_origin
+
+    scan_origin = local_scan_origin(project_dir)
     # Export into a temp dir and move DXF files into products/dxf/export/ only when all succeeded
     with tempfile.TemporaryDirectory(prefix=".export.", dir=dxf_dir) as temp_dir_str:
         temp_dir = Path(temp_dir_str)
@@ -674,6 +677,9 @@ def run_export(
                 if sync_report is not None:
                     plan_sync_reports.append(sync_summary(sync_report, level_key_of(lvl)))
                     logger.info(f"DXF drawn from the plan model: {plan_sync_reports[-1]}")
+            if scan_origin is not None:  # laser scan in a local system: original coordinates = those of the scan file
+                frame = cached_result.frame
+                cached_result = replace(cached_result, frame=replace(frame, origin=frame.origin + scan_origin))
             if requested_language is None:
                 dest = export_plan(cached_result, temp_dir, coordinates=coordinates)
             else:

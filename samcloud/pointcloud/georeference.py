@@ -23,6 +23,7 @@ from samcloud.engine.colmap_model import load_model, qvec2rotmat
 
 
 HEIGHT_REFERENCE = "GPS altitude as recorded in the image EXIF (treated as ellipsoidal height)"
+SCAN_TRANSLATION = "scan_translation"  # local + translation = coordinates in georeference["crs"]; not ECEF
 def camera_centres(model_dir: Path) -> dict[str, np.ndarray]:
     """Return COLMAP camera centres in the model's world coordinate frame."""
     model = Path(model_dir)
@@ -300,6 +301,53 @@ def load_georeference(path: Path) -> dict[str, Any]:
     return georeference
 
 
+def scan_georeference(origin: np.ndarray, crs: str, pairs: int) -> dict[str, Any]:
+    """Georeference of a laser scan already measured in ``crs`` (an export CRS key): only the origin was subtracted.
+
+    ``LOCAL`` = the scan's own coordinate system, which is not known; it can only be added back, never transformed.
+    """
+    return {
+        "source_frame": "scan_local",
+        "method": SCAN_TRANSLATION,
+        "crs": crs,
+        **({"coordinate_system": "local, unknown coordinate system"} if crs == "LOCAL" else {}),
+        "scale": 1.0,
+        "rotation": np.eye(3).tolist(),
+        "translation": np.asarray(origin, dtype=float).tolist(),
+        "pairs": int(pairs),
+        "residual_m": {"mean": 0.0, "p95": 0.0, "max": 0.0},
+        "height_reference": "as stored in the scan",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _scan_to_target(points: np.ndarray, georeference: dict[str, Any], target_crs: str) -> np.ndarray:
+    """Add the origin back; other target systems than the scan's own are transformed from there."""
+    projected = points + np.asarray(georeference["translation"], dtype=float)
+    if target_crs != georeference["crs"]:
+        if georeference["crs"] == "LOCAL":
+            raise ValueError(f"The scan has local coordinates in an unknown coordinate system and cannot be "
+                             f"transformed to {target_crs}. Export it as LOCAL.")
+        transformer = strict_transformer(export_target_crs(georeference["crs"]), export_target_crs(target_crs))
+        projected = np.column_stack(_transform_strict(transformer, *projected.T))
+    projected[:, 2] += float(georeference.get("height_offset_m", 0.0))
+    return projected
+
+
+def local_scan_origin(project_directory: Path | str) -> np.ndarray | None:
+    """What was subtracted from the coordinates of a laser scan in an unknown local system, None for other projects.
+
+    All processing stays on the axes of the reduced cloud; the final LAS, DXF and IFC files add this origin.
+    """
+    path = Path(project_directory) / "products" / "georeference.json"
+    if not path.is_file():
+        return None
+    georeference = json.loads(path.read_text(encoding="utf-8"))
+    if georeference.get("method") != SCAN_TRANSLATION or georeference.get("crs") != "LOCAL":
+        return None
+    return _scan_to_target(np.zeros((1, 3)), georeference, "LOCAL")[0]
+
+
 def enu_to_target(points_enu: np.ndarray, georeference: dict[str, Any], target_crs: str) -> np.ndarray:
     """Transform one ENU chunk to a target CRS, applying its optional target-height offset.
 
@@ -307,6 +355,8 @@ def enu_to_target(points_enu: np.ndarray, georeference: dict[str, Any], target_c
     as ``-mean(dH)`` because checkpoint residuals use ``dH = measured - surveyed``.
     """
     points = _points_array(points_enu, "ENU")
+    if georeference.get("method") == SCAN_TRANSLATION:
+        return _scan_to_target(points, georeference, target_crs)
     scale = float(georeference["scale"])
     rotation = np.asarray(georeference["rotation"], dtype=float)
     translation = np.asarray(georeference["translation"], dtype=float)

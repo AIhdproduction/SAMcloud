@@ -339,11 +339,12 @@ def _load_georeference_for_export(
     target_crs: str,
     georeference_path: Path | None,
 ) -> dict[str, object] | None:
-    if source_crs.upper() != "LOCAL" or target_crs.upper() == "LOCAL":
-        return None
-    if georeference_path is None:
+    if source_crs.upper() != "LOCAL" or georeference_path is None:
         return None
     path = Path(georeference_path)
+    if target_crs.upper() == "LOCAL":  # only a laser scan in its own local system gets its origin back
+        georeference = load_georeference(path) if path.is_file() else {}
+        return georeference if georeference.get("crs") == "LOCAL" else None
     if not path.is_file():
         raise ValueError(f"Georeference file was not found: {path}")
     return load_georeference(path)

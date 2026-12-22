@@ -551,6 +551,15 @@ def combine_level_scenes(scenes: list[Scene]) -> Scene:
     return combined
 
 
+def add_scan_origin(scene: Scene, project_root: Path | str) -> None:
+    """Laser scan in a local system: ``SAMcloud_Frame`` leads to the coordinates of the scan file, not of the reduced cloud."""
+    from samcloud.pointcloud.georeference import local_scan_origin
+
+    origin, frame = local_scan_origin(project_root), scene.derived.get("samcloud_frame")
+    if origin is not None and frame and frame.get("Origin") is not None:
+        frame["Origin"] = [float(a) + float(b) for a, b in zip(frame["Origin"], origin)]
+
+
 def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     """Write the combined IFC (more than one level) or the single-level building copy; None without any level IFC."""
     from samcloud.bim.core.ifc import write_ifc
@@ -586,6 +595,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes))
     cuts = slab_openings_at_stairs(combined)
     path = out_dir / f"{Path(project_root).name}.ifc"
+    add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
     summary = {
         "written": True, "ifc": path.name, "levels": [plan.level_id for plan in plans],

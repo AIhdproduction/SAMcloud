@@ -18,6 +18,7 @@ from samcloud.pointcloud.georeference import (
     enu_to_target,
     ensure_project_georeference,
     load_georeference,
+    local_scan_origin,
     require_export_grids,
 )
 
@@ -27,6 +28,8 @@ TARGET_CRS = "EPSG:2056"  # export_crs.yml key -> "EPSG:2056+5728" (LV95 + LN02)
 
 
 def has_project_reference(project: Path) -> bool:
+    if local_scan_origin(project) is not None:  # a laser scan in an unknown local system
+        return False
     return any((project / "products" / name).is_file() for name in ("georeference.json", "gps_ref.txt"))
 
 
@@ -43,7 +46,8 @@ def unreferenced_frame(project: Path | str | None) -> LocalFrame:
     source = scale.detail if scale.known_scale else "Unverified scale: one cloud unit is assumed to be one metre."
     if scale.estimated:
         source = f"ESTIMATED scale, not measured: {scale.detail}"
-    return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL", units_per_metre=units, scale_source=source,
+    origin = local_scan_origin(project) if project is not None else None
+    return LocalFrame((0.0, 0.0, 0.0) if origin is None else tuple(origin.tolist()), epsg=None, vertical_datum="LOCAL", units_per_metre=units, scale_source=source,
                       scale_estimated=bool(scale.estimated), scale_uncertainty=scale.relative_uncertainty)
 
 

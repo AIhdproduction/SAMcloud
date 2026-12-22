@@ -92,7 +92,7 @@ def export_level(
     plan = load_plan_model(source)
 
     stage(0.10, "build scene")
-    from samcloud.bim.building_export import level_plan_models, level_stair_openings, stairs_arriving_at
+    from samcloud.bim.building_export import add_scan_origin, level_plan_models, level_stair_openings, stairs_arriving_at
 
     try:
         plans = level_plan_models(project_root)
@@ -110,6 +110,7 @@ def export_level(
     out_dir = bim_output_dir(project_root, level_key)
     out_dir.mkdir(parents=True, exist_ok=True)
     ifc_path = out_dir / f"{_safe_name(plan.project_name)}_{_safe_name(str(level_key))}.ifc"
+    add_scan_origin(scene, project_root)
     export = write_ifc(scene, ifc_path)
 
     stage(0.55, "validate IFC")

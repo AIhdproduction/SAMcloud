@@ -511,8 +511,10 @@ def site_element_photos(
 
     def to_camera(rings: Any) -> np.ndarray:
         world = sample_points(rings, z_range_ln02[0], z_range_ln02[1])
-        return (_world_to_camera(model, project, world, "lv95") if has_project_reference(project)
-                else world * unreferenced_frame(project).units_per_metre)
+        if has_project_reference(project):
+            return _world_to_camera(model, project, world, "lv95")
+        frame = unreferenced_frame(project)
+        return frame.from_lv95(world) * frame.units_per_metre
 
     points = to_camera(rings_lv95)
     extra: dict[str, Any] = {}

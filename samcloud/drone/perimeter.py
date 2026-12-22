@@ -91,10 +91,12 @@ def find_project_perimeter(project_dir, override=None) -> Path | None:
 
 
 def write_perimeter_geojson(poly_local, frame: LocalFrame, path) -> None:
-    """Store the exact perimeter as GeoJSON: LV95 for referenced frames, local metres (crs ``LOCAL``) otherwise."""
+    """Store the exact perimeter as GeoJSON: LV95 for referenced frames, local metres (crs ``LOCAL``) otherwise.
+
+    Local coordinates stay on the axes of the cloud, which is what this file clips (no scan origin added)."""
     from shapely.affinity import translate
 
-    lv95 = translate(poly_local, float(frame.origin_lv95[0]), float(frame.origin_lv95[1]))
+    lv95 = poly_local if frame.epsg is None else translate(poly_local, float(frame.origin_lv95[0]), float(frame.origin_lv95[1]))
     crs = "EPSG:2056" if frame.epsg is not None else "LOCAL"
     doc = {"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": crs}},
            "features": [{"type": "Feature", "properties": {"name": "perimeter", "area_m2": float(lv95.area),

@@ -386,7 +386,12 @@ def frame_transform(
     inverse = georef_inverse(georef)
     candidates = [("inverse georeference (ECEF similarity)", inverse)]
     mid = np.median(xyz_sample, axis=0)
-    if 2.4e6 < mid[0] < 2.9e6 and 1.0e6 < mid[1] < 1.4e6:  # LV95 easting / northing
+    from samcloud.pointcloud.georeference import SCAN_TRANSLATION
+
+    if georef.get("method") == SCAN_TRANSLATION:  # laser scan: only the origin was subtracted, there is no ECEF step
+        offset = np.array([0.0, 0.0, float(georef.get("height_offset_m", 0.0) or 0.0)])
+        candidates = [("scan origin subtracted", lambda points: inverse(np.asarray(points, dtype=float) - offset))]
+    elif 2.4e6 < mid[0] < 2.9e6 and 1.0e6 < mid[1] < 1.4e6:  # LV95 easting / northing
         try:
             from samcloud.pointcloud.georeference import (
                 export_target_crs,
