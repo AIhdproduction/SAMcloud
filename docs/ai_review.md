@@ -18,6 +18,8 @@ curbs, trees, manholes and pavement outdoors. It works in small batches of relat
 6, up to `review_batch_size_max` with a large context window). Then there is **one open final turn** over the whole
 storey or site.
 
+Already while the geometry scripts run, the AI **co-decides** at uncertain choices (roof form, round or sharp corner, outline, curb edge, door or no opening, room type; setting `co_decide`); geometry fit guards are never overridden and without an answer the script's own rule decides.
+
 For each element it checks the **geometry** against the point cloud and the **type**, looks at the source photos, and
 then **fixes** what is wrong. The model is told to decide and act: when a measurement or a photo clearly supports a fix,
 it applies it. "Doubtful" is only for cases that stay ambiguous after measuring and looking; suggestions are only for
@@ -299,7 +301,15 @@ by more than `review_realism_drop: 0.03` is taken back; this extends the score g
 | `photo_overlay` | the model drawn into 1–4 full photos |
 | `mismatch_hotspots` | the worst findings with contact sheets |
 | `rerender_check` | old vs new realism of this turn's edits |
+| `compare_to_photos` | per element the photo agreement 0–100, the offset model minus photo in cm and in photo pixels, `move_m` and overlays of the current model; a repeat shows before / change / verdict (compare → edit → compare) |
 | `facade_elevation` | outdoor orthographic facade elevation (`{building, side}`) |
+
+**Photo agreement.** The review report adds `photo_agreement_before` / `photo_agreement_after` (mean agreement of the
+measured elements) and writes `reports/photo_agreement_<scope>.json` (per element agreement, cm / pixel offset,
+consensus); the processing protocol lists it in the appendix. Projects without depth maps (e.g. a 360 site capture)
+are compared on photo edges and silhouettes only (`depth: false`); the review guards and the scorecard use that
+measurement only with `photo_realism_without_depth: true` (default `false`: no photo realism for such projects). CLI: `python -m samcloud.assistant.photo_compare --project <p> --kind
+indoor|outdoor --elements W001,F003 --out <folder>` (read only on the project; overlays pass the privacy blur).
 
 **Realism vs hygiene in the scorecard.** The quality score keeps the weighted total (0–100) and adds two headline
 values: `realism` (point cloud + photos) and `hygiene` (formal checks). Auto apply and the tournament / check loop

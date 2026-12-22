@@ -92,6 +92,10 @@ measures them again on the wall planes, in the manner of a RoomPlan scan
   points, 5 per grid cell, door-class points times 3 not above the window points, wall-class points at most 3 times
   the window points, at least 0.4 m wide) the window stays. A photo vote against it (door evidence, a visible wall) or
   weak window points still drop it. Glass of an interior wall still needs the photo vote.
+- **Glass through several storeys** (`samcloud/bim/openings3d/storeywindows.py`): strong window points on a wall the plan does
+  not call exterior stay a candidate (`unconfirmed`, source `storey`); they become a window when a window of the adjacent
+  storey ends at the slab between them at the same place. The automatic export checks this again after all storeys are
+  computed and updates the storeys concerned (`levels_updated` in `reports/auto_dxf.json`).
 - A floor gap is split at the body of a crossing wall line, and a gap that ends at such a wall
   is bounded by its face (a door beside a corner), `doors.junction_gaps: true`. A door kept by its
   lintel alone needs floor points under half of its width also where the plan saw a door
@@ -151,7 +155,17 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   `IfcCovering` for the ceilings, per room and flat, sloped or with two planes.
   With `ceiling.cover_walls: true` (default) the room ceilings close over the wall tops of the
   storey (to the middle of an interior wall, over an exterior wall) and the walls end at the
-  ceiling underside, so ceiling and wall do not overlap;
+  ceiling underside, so ceiling and wall do not overlap; a wall reaching only into the ceiling
+  layer (a measured room ceiling a few cm below the storey height) is cut to the lowest ceiling
+  underside over it instead of leaving a pit in the ceiling. Floors and ceilings have no holes
+  except where a stair passes through: the ceiling over a stair of the level, the floor over a
+  stair coming up from below. The floor under a stair that stands on it, gaps between room
+  outlines, unscanned pockets and small parts of a two-plane ceiling are closed. Where a stair
+  goes through, both the per-level IFC and the building IFC cut the stair footprint + 5 cm from the
+  floor where the stair arrives and from the ceiling of the storey it starts in. The building IFC
+  also opens the whole stair shaft where the point cloud shows neither floor nor ceiling in it: the
+  same outline in every slab the shaft crosses except the lowest, and in the ceilings between them.
+  Its opening can therefore be larger than the one in the per-level IFC;
 - `IfcColumn` (rectangle or circle), `IfcBeam`, and `IfcStair` with
   `IfcStairFlight` (straight stairs), each only with evidence in the points
   (`structure` in `config/ortho_plan.yaml`);
@@ -243,7 +257,14 @@ With more than one level `products/bim/building/<project>.ifc` combines the
 levels into one building with one storey each and cuts the slab where a stair
 arrives. In a stairwell the storeys are found even where the upper floors carry no floor-class points: a horizontal
 slab of unclassified or stairs points above a ceiling, with a storey ceiling over it, is a floor (`levels.slab_floor_classes`
-in `config/dxf_export.yaml`, `samcloud/dxf/levels.py`); the stair flights are assigned per storey band. The levels must share plan frame and scale (within 1 %); otherwise
+in `config/dxf_export.yaml`, `samcloud/dxf/levels.py`); the stair flights are assigned per storey band. Storeys stored by an older detector are detected again at the next automatic or page run
+(the replaced ones stay in `previous_levels` of `products/dxf/state.json`); storeys edited on the page are kept, and so are storeys with
+assistant edits unless the new detection only adds storeys. Projects from before the origin of the storeys was recorded keep
+their storeys unless these are exactly the old detector's result; when the detection finds more storeys than stored, the job log says so:
+use **Detect storeys again** on the DXF/IFC page. After a new detection compute every storey again: a plan whose storey no longer
+exists, or whose floor lies more than 1 m from the stored one, is left out of the building IFC (with a line in the job log; no file is deleted). The point cloud overlay and the project share leave out the
+products of such a storey too. A building IFC that shows replaced storeys and cannot be renewed yet stays, is marked `outdated` in `building.json`
+and gets the "older than the current plan" warning in the IFC card until the next successful export. The levels must share plan frame and scale (within 1 %); otherwise
 `building.json` gives the reason and no file is written. This is tested on
 synthetic data only.
 

@@ -25,10 +25,11 @@ courtyard or around a building. SAMcloud treats it as the capture type
 - **Frame interval.** Video frames are extracted once per second by default
   (`acquisition.panorama.frame_interval_seconds: 1.0` in
   `config/defaults.yml`); the project dialog accepts other intervals from
-  0.1 s.
+  0.1 s. Each frame is the sharpest within ±0.5 s of its target time (at most
+  half the distance to the neighbouring targets).
 - **Cubemap views.** Each panorama is split into six perspective cubemap views
-  for COLMAP (face size `cubemap_face_size: 1232` px by default, capped at the
-  native resolution). Extracted frames, cubemap views and a source manifest
+  for COLMAP (face size `cubemap_face_size: 0` by default = native resolution,
+  panorama width / 4; a positive value caps it). Extracted frames, cubemap views and a source manifest
   are stored below `inputs/`, and the capture settings are locked once these
   derived inputs exist.
 - **Image GPS is not used.** Only the drone capture type reads GPS EXIF, so a

@@ -41,8 +41,8 @@ Select **Drone GPS/RTK** and **Video (DJI with .SRT)**, then choose an MP4 or
 a folder of flights. Keep each SRT beside its MP4 with the same base name.
 Only `.mp4` files are read, so LRF proxy files are ignored. The RTK switch does not apply to video. The default frame interval is one second.
 
-For each interval SAMcloud selects the sharpest frame and embeds the GPS fix
-nearest its video timestamp. Frames without a fix or absolute altitude are
+For each interval point SAMcloud selects the sharpest frame within ±0.5 s (at
+most half the interval) and embeds the GPS fix nearest its video timestamp. Frames without a fix or absolute altitude are
 skipped. The remaining JPEGs feed the regular drone workflow with standard GPS
 pose priors. The reported absolute altitude is copied as recorded. A range
 below 0.01 m triggers a warning because the vertical position is only approximate.

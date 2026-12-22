@@ -41,9 +41,11 @@ One frame of the video, reduced in size. The AprilTag TAG10 is on the
 wardrobe door at the top left; the mirror door next to it shows the bed. The
 phone video is 3,840 x 2,160 px at 59.96 frames per second, 2:21 long and
 1.09 GB. The project keeps the video where it is and extracts frames from it:
-for each window of 0.5 s the sharpest frame is kept (sharpness is the variance
-of the Laplacian of the frame at reduced size). This gives 283 frames (the
-last one at 141.1 s) in `inputs/video_frames`, 269 MB, and took 3 min 32 s.
+for each interval point (here every 0.5 s) the sharpest frame within ±0.5 s, at
+most half the interval, is kept (sharpness is the variance of the Laplacian of
+the frame at reduced size). This gives 283 frames (the last one at 141.1 s) in
+`inputs/video_frames`, 269 MB, and took 3 min 32 s (measured with the earlier
+rule, the sharpest frame of each 0.5 s window).
 
 <img src="../../assets/phone_preflight.png" alt="Image and storage check in the create-project form for the video" width="800">
 
@@ -334,8 +336,9 @@ type **Standard camera** (`camera`).
 - **Photos:** `.jpg`, `.jpeg`, `.tif`, `.tiff` and `.png` in the image folder
   (subfolders included). Source images stay at their original location.
 - **Video:** one video file or a folder of videos (`.mp4`, `.mov`, `.m4v`,
-  `.avi`, `.mkv`). For each window of the frame interval (default 1 s, 0.5 s in
-  this example) the sharpest frame is kept; frames of several videos are
+  `.avi`, `.mkv`). For each interval point (default every 1 s, 0.5 s in this
+  example) the sharpest frame within ±0.5 s, at most half the interval, is
+  kept; frames of several videos are
   numbered continuously and written to `inputs/video_frames` with a manifest.
   The video itself stays where it is. Give either photos or a video, not both.
   The capture settings are locked once the frames exist.

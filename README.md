@@ -995,7 +995,8 @@ allowed to publish.
   RTK accuracy is used only where DJI images report an RTK fix (see
   [Targets, scale, and control points](#targets-scale-and-control-points)).
 - **Standard camera:** the input is either photos or a video (one file or a folder
-  of videos; the sharpest frame of each interval window is extracted, default 1 s).
+  of videos; the sharpest frame within ±0.5 s of each interval point is extracted, default
+  interval 1 s).
   Reconstruction starts in `LOCAL`. `Indoor` projects without control points are
   levelled automatically from the camera up vectors and the floor plane, and the
   scale comes from AprilTags; `Outdoor` projects need control points for level and
@@ -1014,9 +1015,10 @@ allowed to publish.
     and car sizes when no better evidence exists, and the outdoor model is cut
     to 10 m around the camera path (see
     [docs/examples/outdoor_360.md](docs/examples/outdoor_360.md)).
-  - Video frames are taken at least once per second (default) and, in between,
+  - Video frames are taken once per second (default) and, in between,
     whenever the view moved by about 2 % of the frame width (motion-based
-    selection, more frames on stairs and in tight turns).
+    selection, more frames on stairs and in tight turns). Each one is the
+    sharpest frame within ±0.5 s of that time.
   - Each panorama is split into six perspective cubemap views for COLMAP.
   - Extracted frames, cubemap views, and a source manifest are stored below
     `inputs/`. Capture settings are locked once these derived inputs exist.

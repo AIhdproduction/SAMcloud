@@ -22,7 +22,7 @@ NiceGUI pages  (samcloud/app)
 |---|---|
 | `samcloud/app/` | NiceGUI pages (`pages/`), layout and navigation, the process launcher (`processing.py`), the Potree and canvas viewers, the DXF preview and review canvases (`dxf_preview_svg.js`, `dxf_review_canvas.*`, culling and level of detail for large drawings), DXF page controllers, the IFC viewer (`ifc_viewer.py`, `ifc_viewer.js`; three.js is vendored in `assets/vendor/three/`), the IFC overlay of the dense cloud viewer (`ifc_overlay.py`; with the cloud hidden, the camera orbits around the IFC model), the REST endpoints in `application.py`, and the UI translations (`i18n.py`, `locales/`) |
 | `samcloud/core/` | paths, configuration loading, project creation and persistence (`project_manager.py`), workflow state, project deletion, storage compaction (`storage.py`), the metric scale decision (`metric_scale.py`) and the scale estimate for unreferenced outdoor projects (`scale_estimate.py`, see [scale_estimate.md](scale_estimate.md)) |
-| `samcloud/acquisition/` | validation of exported Insta360 media, frame extraction (360 video: one frame per interval plus extra frames where the view moves fast; camera video: the sharpest frame per interval; DJI drone video: with GPS from the `.SRT` sidecar, `video.py`), six perspective cubemap views per panorama, `inputs/panorama_manifest.json`, `inputs/video_frames_manifest.json`, the input check of the create form (`preflight.py`) |
+| `samcloud/acquisition/` | validation of exported Insta360 media, frame extraction (always the sharpest frame within +/-0.5 s of each target time; camera video: one target per interval; 360 video: extra targets where the view moves fast; DJI drone video: with GPS from the `.SRT` sidecar, `video.py`), six perspective cubemap views per panorama, `inputs/panorama_manifest.json`, `inputs/video_frames_manifest.json`, the input check of the create form (`preflight.py`) |
 | `samcloud/colmap/` | COLMAP command construction, alignment and camera groups, panorama gravity alignment, and the step 6 modules: `depth_prior`, `depth_fill`, `surface_fusion`, `mirror_filter`, `depth_edges`, `point_cleaning`, `plane_fill`, `superpoint_vote`, `window_filter` (removes points seen through windows), `behind_wall` (phantoms behind solid walls), `layer_cleanup` (outdoor: weak parallel ghost layers above and below roofs and ground) |
 | `samcloud/control_points/` | control point CSV and observations, automatic bow-tie target detection (`targets.py`, `auto_detect.py`), GCP adjustment, georeferencing, AprilTag detection/scale/print (`apriltags.py`, `apriltag_print.py`), cross target print (`cross_target_print.py`) |
 | `samcloud/classification/` | class definitions, per-project custom classes, model profiles (Cyclone code mapping per model), service helpers |
@@ -132,7 +132,7 @@ project directory. Which large intermediates survive a run is controlled by the
 project's `storage` settings (`samcloud/core/storage.py`).
 
 For 360 degree projects, `samcloud/acquisition/` validates exported Insta360
-media, extracts video frames (one per interval, plus extra frames where the view moves fast), generates six perspective views
+media, extracts video frames (one per interval, plus extra frames where the view moves fast, each the sharpest within +/-0.5 s), generates six perspective views
 per equirectangular panorama, and writes `inputs/panorama_manifest.json`. The
 manifest preserves the relationship between a virtual COLMAP image and its
 source panorama for later classification and inspection.
