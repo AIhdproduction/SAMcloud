@@ -299,11 +299,12 @@ def test_gallery_and_loft_bed_give_no_second_storey(loft_class: int) -> None:
     assert len(detect_levels(*loft)) == 1
 
 
-def _open_shaft_stairwell(stairs_to_top: bool) -> tuple[np.ndarray, np.ndarray]:
+def _open_shaft_stairwell(stairs_to_top: bool, top_floor: float = 6.0, step_below_top: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """8 x 4 m stairwell, storeys every 3 m around an open 2 m shaft (x = 2..4) with the stairs in it (last riser just
     below the top landing). The upper floors are unclassified (1); the top storey is only a 1.5 m landing (x = 0..1.5,
     its underside at 5.7) under the roof at 8.7, which also covers the shaft and the rest of the plan (like a gallery
-    under a high room ceiling)."""
+    under a high room ceiling). ``top_floor`` moves the top landing (storey 2 ceiling 0.3 m below it);
+    ``step_below_top`` adds a weaker stairs-labelled step 0.17 m below the top landing (also on the slab)."""
     rng = np.random.default_rng(23)
 
     def sheet(x0: float, x1: float, z: float, count: int, code: int, y0: float = 0.0, y1: float = 4.0):
@@ -314,9 +315,11 @@ def _open_shaft_stairwell(stairs_to_top: bool) -> tuple[np.ndarray, np.ndarray]:
              sheet(2, 4, 0.0, 1500, 102),
              sheet(0, 2, 2.7, 2000, 101), sheet(4, 8, 2.7, 3000, 101),       # slab 1 underside, open over the shaft
              sheet(0, 2, 3.0, 2500, 1), sheet(4, 8, 3.0, 4000, 1),           # storey 2 floor (unclassified)
-             sheet(0, 1.5, 5.7, 1200, 101), sheet(0, 1.5, 6.0, 1500, 1),     # top landing and its underside
+             sheet(0, 1.5, top_floor - 0.3, 1200, 101), sheet(0, 1.5, top_floor, 1500, 1),  # top landing and its underside
              sheet(0, 8, 8.7, 6000, 101)]                                    # roof over everything
-    top = 35 if stairs_to_top else 18
+    if step_below_top:
+        parts.append(sheet(2.1, 3.9, top_floor - 0.17, 400, 105))
+    top = int(round(top_floor * 6)) - 1 if stairs_to_top else 18
     for step in range(top):  # stairs in the shaft, 0.167 m risers
         half = (0.0, 2.0) if (step // 9) % 2 == 0 else (2.0, 4.0)
         parts.append(sheet(2.1, 3.9, (step + 1) / 6.0, 120, 105, *half))
@@ -330,7 +333,67 @@ def test_top_storey_of_an_open_stairwell_continues_the_storey_sequence() -> None
     assert levels[2].ceiling_z == pytest.approx(8.7, abs=0.05)
     from samcloud.dxf.config import LevelsConfig
 
-    assert len(detect_levels(xyz, classes, config=LevelsConfig(storey_sequence_tolerance_m=-1.0))) == 2  # the sequence rule decides
+    # it also sits on the slab over the storey below (its ceiling 0.3 m under it): no regular sequence needed
+    assert len(detect_levels(xyz, classes, config=LevelsConfig(storey_sequence_tolerance_m=-1.0))) == 3
     # the same landing without stairs up to it is a gallery: no storey
     xyz, classes = _open_shaft_stairwell(stairs_to_top=False)
     assert [level.floor_z for level in detect_levels(xyz, classes)] == pytest.approx([0.0, 3.0], abs=0.05)
+
+
+def test_top_storey_of_an_irregular_stairwell_is_kept_at_its_landing() -> None:
+    """Storey heights 3.0 m and 2.5 m (no regular sequence): the top landing under the open roof is still a storey, because
+    stairs reach it and it sits on the slab over the ceiling of the storey below. A weaker stairs-labelled step just below
+    the landing (also on that slab) loses to the landing."""
+    xyz, classes = _open_shaft_stairwell(stairs_to_top=True, top_floor=5.5, step_below_top=True)
+    levels = detect_levels(xyz, classes)
+    assert [level.floor_z for level in levels] == pytest.approx([0.0, 3.0, 5.5], abs=0.05)
+    assert levels[1].ceiling_z == pytest.approx(5.2, abs=0.05)
+    xyz, classes = _open_shaft_stairwell(stairs_to_top=False, top_floor=5.5, step_below_top=True)
+    assert len(detect_levels(xyz, classes)) == 2  # without stairs up to it the landing is a gallery
+
+
+def _walled_storeys(upper_floor_class: int, extra: list[tuple[float, float, float, float, float, int, int]]) -> tuple[np.ndarray, np.ndarray]:
+    """6 x 4 m plan, ground floor (102) at 0 under a ceiling at 2.6, upper floor at 2.95 (``upper_floor_class``) under a
+    ceiling at 5.5, wall points (100) along the perimeter at all heights; ``extra`` = (x0, x1, y0, y1, z, count, class)."""
+    rng = np.random.default_rng(41)
+    parts, codes = [], []
+
+    def sheet(x0: float, x1: float, y0: float, y1: float, z: float, count: int, code: int) -> None:
+        parts.append(np.column_stack([rng.uniform(x0, x1, count), rng.uniform(y0, y1, count), rng.normal(z, 0.004, count)]))
+        codes.append(np.full(count, code, np.uint8))
+
+    for x0, x1, y0, y1, z, count, code in [(0, 6, 0, 4, 0.0, 6000, 102), (0, 6, 0, 4, 2.6, 4000, 101),
+                                            (0, 6, 0, 4, 2.95, 5000, upper_floor_class), (0, 6, 0, 4, 5.5, 4000, 101), *extra]:
+        sheet(x0, x1, y0, y1, z, count, code)
+    t = rng.uniform(0, 1, 20000)
+    side = rng.integers(0, 4, 20000)
+    x = np.where(side == 0, 6 * t, np.where(side == 1, 6.0, np.where(side == 2, 6 * t, 0.0)))
+    y = np.where(side == 0, 0.0, np.where(side == 1, 4 * t, np.where(side == 2, 4.0, 4 * t)))
+    parts.append(np.column_stack([x, y, rng.uniform(0.0, 5.5, 20000)]))
+    codes.append(np.full(20000, 100, np.uint8))
+    return np.vstack(parts), np.concatenate(codes)
+
+
+def test_upper_floor_labelled_wall_is_found_from_its_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A storey floor labelled wall (a large horizontal surface on the slab over the ceiling below) is the storey floor,
+    not the smaller stairs-labelled landing 0.35 m higher; without the large-surface rule the landing was taken."""
+    landing = [(0, 1.5, 0, 1.0, 3.30, 600, 105)]
+    levels = detect_levels(*_walled_storeys(100, landing))
+    assert [level.floor_z for level in levels] == pytest.approx([0.0, 2.95], abs=0.03)
+    assert levels[1].ceiling_z == pytest.approx(5.5, abs=0.03) and "slab" in (levels[1].reason or "")
+    # the same building with an unclassified upper floor keeps its storeys
+    assert [level.floor_z for level in detect_levels(*_walled_storeys(1, landing))] == pytest.approx([0.0, 2.95], abs=0.03)
+    from samcloud.dxf import levels as levels_module
+
+    monkeypatch.setattr(levels_module, "FLOOR_SURFACE_FOOTPRINT_SHARE", 99.0)  # large-surface rule off
+    assert [level.floor_z for level in detect_levels(*_walled_storeys(100, landing))] == pytest.approx([0.0, 3.30], abs=0.03)
+
+
+def test_large_table_and_shelf_tops_give_no_storey() -> None:
+    """Furniture and shelf tops are no storeys even when they are large: they do not lie on a slab over a ceiling, or lie
+    within a storey height of the floor below them."""
+    tops = [(0.5, 5.5, 0.5, 3.5, 0.75, 4000, 117),   # a 15 m2 table top on the ground floor
+            (0.5, 5.5, 0.5, 3.5, 2.30, 3000, 100),   # a shelf top labelled wall under the ceiling
+            (0.5, 5.5, 0.5, 3.5, 3.70, 4000, 117)]   # a large table top on the upper storey
+    levels = detect_levels(*_walled_storeys(100, tops))
+    assert [level.floor_z for level in levels] == pytest.approx([0.0, 2.95], abs=0.03)

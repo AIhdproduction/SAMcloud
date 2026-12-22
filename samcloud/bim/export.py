@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -32,6 +33,8 @@ from samcloud.bim.invariants import plan_violations
 from samcloud.bim.opening_flush import check_opening_flush
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model
 from samcloud.bim.scene_builder import _safe_union, _valid_footprint, build_scene
+
+_LOGGER = logging.getLogger(__name__)
 
 BIM_PRODUCT_DIRECTORY = ("products", "bim")
 
@@ -89,7 +92,19 @@ def export_level(
     plan = load_plan_model(source)
 
     stage(0.10, "build scene")
-    scene = build_scene(plan)
+    from samcloud.bim.building_export import level_plan_models, level_stair_openings, stairs_arriving_at
+
+    try:
+        plans = level_plan_models(project_root)
+        arriving = stairs_arriving_at(plan, plans)
+    except Exception as error:  # noqa: BLE001 - the neighbour levels are optional: the level exports on its own
+        _LOGGER.warning("BIM export %s: neighbour levels unreadable, no stair openings from them: %s", level_key, error)
+        plans, arriving = [], []
+    scene = build_scene(plan, arriving_stairs=arriving)
+    try:
+        level_stair_openings(scene, plan, plans)  # the stair openings of the building IFC (floor where a stair arrives, ceiling below)
+    except Exception as error:  # noqa: BLE001 - the scene stays as built (level_stair_openings only replaces elements at its end)
+        _LOGGER.warning("BIM export %s: stair openings from the neighbour levels failed, level exported without them: %s", level_key, error)
 
     stage(0.30, "write IFC")
     out_dir = bim_output_dir(project_root, level_key)

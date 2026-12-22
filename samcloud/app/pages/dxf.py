@@ -689,17 +689,6 @@ class DxfPage:
         self.job_buttons = []
         self.side_canvas = None
         self.review_canvas = None
-        self.result_canvas = None
-        self.result_row = None
-        self.result_opacity_slider = None
-        self.result_fullscreen = False
-        self.ifc_viewer = None
-        self.ifc_row = None
-        self.ifc_fullscreen = False
-        self.dxfp_body = None
-        self.dxfp_card = None
-        self.dxfp_row = None
-        self.dxfp_fullscreen = False
         self.run_all_button = None
         self.env_rows = self.env_stage = self.env_progress = None
         self.env_signature = ""
@@ -712,13 +701,41 @@ class DxfPage:
         if blocked is not None:
             _banner(blocked, "error").props("data-testid=blocked")
             return
+        self.build_compute_card()
+        self.build_results()
+        if not self.controller.uses_environment_chain:
+            # The ortho/clean-plan settings and review have no effect on the outdoor environment chain.
+            with (
+                ui.expansion(t("dxf.page.advanced"), icon="tune", value=False)
+                .classes("w-full")
+                .mark("advanced")
+            ):
+                self.stale_banner()
+                self.build_preparation()
+                if self.controller.mode == "indoor":
+                    self.build_side_view()
+                self.build_review_section()
+        self.apply_busy(self.controller.is_running() or self.env_running())
+
+    @ui.refreshable_method
+    def build_results(self) -> None:
+        self.result_canvas = None
+        self.result_row = None
+        self.result_opacity_slider = None
+        self.result_fullscreen = False
+        self.ifc_viewer = None
+        self.ifc_row = None
+        self.ifc_fullscreen = False
+        self.dxfp_body = None
+        self.dxfp_card = None
+        self.dxfp_row = None
+        self.dxfp_fullscreen = False
         self.assistant = self.assistant_for_view()
         self.dxfp_view = (
             DxfPreviewView(self)
             if self.assistant is not None and self.controller.uses_environment_chain
             else None
         )
-        self.build_compute_card()
         self.build_result_card()
         if self.controller.uses_environment_chain:
             self.build_dxf_preview_card()
@@ -737,19 +754,6 @@ class DxfPage:
         elif self.assistant_reason:
             self.build_assistant_reason_hint()
         self.build_ifc_card()
-        if not self.controller.uses_environment_chain:
-            # The ortho/clean-plan settings and review have no effect on the outdoor environment chain.
-            with (
-                ui.expansion(t("dxf.page.advanced"), icon="tune", value=False)
-                .classes("w-full")
-                .mark("advanced")
-            ):
-                self.stale_banner()
-                self.build_preparation()
-                if self.controller.mode == "indoor":
-                    self.build_side_view()
-                self.build_review_section()
-        self.apply_busy(self.controller.is_running() or self.env_running())
 
     def job_button(
         self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True
@@ -1098,7 +1102,7 @@ class DxfPage:
 
     def assistant_storey(self) -> str | None:
         """Indoor storey of the assistant: the selected storey; while the IFC card shows the building view (all storeys)
-        and no storey is selected, the first storey, so the assistant stays usable there. None otherwise."""
+        and no storey is selected, use the displayed plan or the first storey. None otherwise."""
         if self.compute_level is not None or self.controller.mode != "indoor":
             return self.compute_level
         try:
@@ -1109,6 +1113,9 @@ class DxfPage:
                 != bim_ui_data.BUILDING_KEY
             ):
                 return None
+            level = self.controller.default_result_level()
+            if level is not None:
+                return level
             levels = self.controller.available_levels()
         except Exception:  # noqa: BLE001 - no storey list: no assistant
             return None
@@ -1576,6 +1583,9 @@ class DxfPage:
         self.compute_level = level_id
         self.review_level = level_id
         self.hidden_layers = set()
+        self.build_results.refresh()
+        self.build_step_checklist.refresh(level_id)
+        self.review_section.refresh()
         if self.run_all_button is None:
             return
         level = next(
@@ -1602,6 +1612,7 @@ class DxfPage:
             for button, button_enabled in self.job_buttons
         ]
 
+    @ui.refreshable_method
     def build_step_checklist(self, level_id: str | None) -> None:
         controller = self.controller
         if controller.mode == "indoor" and level_id is None:
@@ -2218,6 +2229,8 @@ class DxfPage:
     def build_result_card(self) -> None:
         controller = self.controller
         level = self.compute_level if controller.mode == "indoor" else None
+        if controller.mode == "indoor" and level is None:
+            level = controller.default_result_level()
         result = (
             controller.plan_result(level, "ortho")
             if (controller.mode != "indoor" or level is not None)
@@ -2226,7 +2239,9 @@ class DxfPage:
         with ui.card().classes("w-full gap-3"):
             ui.label(t("dxf.result.title")).classes("sam-section-title")
             if result is None:
-                published = controller.outdoor_export_files()
+                published = (
+                    controller.outdoor_export_files() if controller.mode == "outdoor" else {}
+                )
                 if not published:
                     ui.label(t("dxf.result.placeholder")).classes("sam-muted").mark(
                         "result-placeholder"
@@ -2255,6 +2270,10 @@ class DxfPage:
                     )
                     ifc_button.set_enabled("ifc" in published)
                 return
+            if level is not None:
+                ui.label(
+                    t("dxf.review.level_option", name=controller.level_label(level))
+                ).mark("result-level")
             self.build_result_canvas(result, level)
             with ui.row().classes("items-center gap-2"):
                 ui.button(
@@ -2477,17 +2496,14 @@ class DxfPage:
             )
 
     def download_dxf(self, level: str | None) -> None:
-        target_name = self.controller.level_label(level)
-        export_dir = self.controller.project_dir / "products" / "dxf" / "export"
-        matches = (
-            sorted(export_dir.glob(f"*{target_name}*clean.dxf"))
-            if export_dir.is_dir()
-            else []
+        target = (
+            self.controller.exported_clean_dxf(level)
+            if level is not None
+            else self.controller.outdoor_export_files().get("dxf")
         )
-        if not matches:
+        if target is None or not target.is_file():
             ui.notify(t("dxf.result.no_clean_dxf"), type="warning")
             return
-        target = matches[-1]
         ui.download(
             target.read_bytes(), filename=target.name, media_type="application/dxf"
         )

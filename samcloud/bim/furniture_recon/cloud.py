@@ -30,11 +30,45 @@ class SceneCloud:
         return np.asarray(["none"] + [family_of(name, name, None) for name in self.fine_names], dtype=object)
 
 
+# The plan stage (outline checks) and the reconstruction read the same classified.ply in one plan run: the last cloud is kept
+# (one entry, keyed by file + mtime + size + classes + frame) and handed out again; callers must not modify it.
+_LAST_CLOUD: tuple[tuple, "SceneCloud"] | None = None
+
+
+def clear_scene_cloud_cache() -> None:
+    """Release the kept cloud (end of a plan run)."""
+    global _LAST_CLOUD
+    _LAST_CLOUD = None
+
+
+def _cache_key(path: Path, frame: Any, classes: tuple[int, ...]) -> tuple | None:
+    try:
+        stat = path.stat()
+        labels = path.with_name("fine_labels.json")
+        labels_stamp = labels.stat().st_mtime_ns if labels.is_file() else 0
+        frame_key = (
+            np.asarray(frame.origin, dtype=np.float64).tobytes(), float(frame.scale_factor), np.asarray(frame.rotation, dtype=np.float64).tobytes(),
+        )
+        return (str(path.resolve()), stat.st_mtime_ns, stat.st_size, labels_stamp, tuple(int(c) for c in classes), frame_key)
+    except (OSError, AttributeError, TypeError, ValueError):
+        return None  # no reliable key: always read
+
+
 def load_scene_cloud(ply_path: Path | str, frame: Any, classes: tuple[int, ...]) -> SceneCloud | None:
     """Furniture-class points of a classified PLY (``scalar_class``; ``fine_term`` / ``instance_id`` when present)."""
+    global _LAST_CLOUD
     path = Path(ply_path)
     if not path.is_file() or path.suffix.lower() != ".ply":
         return None
+    key = _cache_key(path, frame, classes)
+    if key is not None and _LAST_CLOUD is not None and _LAST_CLOUD[0] == key:
+        return _LAST_CLOUD[1]
+    cloud = _read_scene_cloud(path, frame, classes)
+    _LAST_CLOUD = None if key is None or cloud is None else (key, cloud)
+    return cloud
+
+
+def _read_scene_cloud(path: Path, frame: Any, classes: tuple[int, ...]) -> SceneCloud | None:
     from samcloud.engine.ply_io import read_vertex_array
 
     vertices = read_vertex_array(path)
@@ -96,7 +130,7 @@ def owned_indices(cloud: SceneCloud, item: ItemDescriptor, others: list[ItemDesc
     drop = np.zeros(len(indices), dtype=bool)
     families = fine_family[cloud.fine[indices]]
     # a point carrying another plan item's instance id is that item's, wherever it lies (a neighbour's face in the margin)
-    foreign = sorted({int(o.instance_id) for o in others if o.key != item.key and o.instance_id is not None and o.instance_id != item.instance_id})
+    foreign = sorted({int(o.instance_id) for o in others if o.key != item.key and o.instance_id is not None and int(o.instance_id) > 0 and o.instance_id != item.instance_id})
     if foreign:
         drop |= np.isin(cloud.instance[indices], np.asarray(foreign))
     for other in others:
@@ -107,7 +141,7 @@ def owned_indices(cloud: SceneCloud, item: ItemDescriptor, others: list[ItemDesc
             continue
         if other.family != item.family:
             drop |= inside & (families == other.family)
-        if other.instance_id is not None and other.instance_id != item.instance_id:
+        if other.instance_id is not None and int(other.instance_id) > 0 and other.instance_id != item.instance_id:
             drop |= inside & (cloud.instance[indices] == int(other.instance_id))
     # Points whose fine term names another object family (bed edge in a nightstand footprint, table top over a chair) are not
     # the item's own when the item's own family is the stronger label inside the footprint (fine terms are noisy, so a
@@ -271,7 +305,7 @@ def grown_indices(
     else:
         own = fine_family[cloud.fine[ring]] == item.family
     ring = ring[own]
-    foreign_instances = {int(o.instance_id) for o in others if o.key != item.key and o.instance_id is not None and o.instance_id != item.instance_id}
+    foreign_instances = {int(o.instance_id) for o in others if o.key != item.key and o.instance_id is not None and int(o.instance_id) > 0 and o.instance_id != item.instance_id}
     if foreign_instances and len(ring):
         ring = ring[~np.isin(cloud.instance[ring], np.asarray(sorted(foreign_instances)))]
     for other in others:
@@ -279,7 +313,7 @@ def grown_indices(
             continue
         inside = shapely.contains_xy(other.polygon, cloud.xyz[ring, 0], cloud.xyz[ring, 1])
         ring = ring[~inside]
-    if item.instance_id is not None and extent_margin is not None and len(ring):
+    if item.instance_id is not None and int(item.instance_id) > 0 and extent_margin is not None and len(ring):
         member = cloud.xyz[cloud.instance == int(item.instance_id)]
         if len(member) >= 30:
             low = np.percentile(member, 2, axis=0) - extent_margin

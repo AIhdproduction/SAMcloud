@@ -554,3 +554,44 @@ def test_free_standing_column_close_to_a_wall_is_still_found() -> None:
     columns, rejected = detect_columns(points, rooms, room_levels(points, rooms, SETTINGS), unary_union(wall_bodies(8.0, 6.0)), [], [], H, SETTINGS)
     assert len(columns) == 1, rejected
     assert sorted((columns[0].width_m, columns[0].depth_m)) == pytest.approx([0.30, 0.30], abs=0.03)
+
+
+def _flight(cloud: Cloud, x0: float, y0: float, risers: int, riser: float, tread: float, width: float, z0: float, sign: float) -> None:
+    """Straight flight from (x0, z0) along sign * x: treads and risers (stairs class)."""
+    for k in range(1, risers):
+        z = z0 + k * riser
+        s0 = x0 + sign * (k - 1) * tread
+        s1 = s0 + sign * tread
+        cloud.horizontal(min(s0, s1), y0, max(s0, s1), y0 + width, z, STAIRS)
+        cloud.vertical((s0, y0), (s0, y0 + width), z - riser, z, STAIRS)
+    s_last = x0 + sign * (risers - 1) * tread
+    cloud.vertical((s_last, y0), (s_last, y0 + width), z0 + (risers - 1) * riser, z0 + risers * riser, STAIRS)
+
+
+def test_dog_leg_stair_gives_two_flights_a_landing_a_soffit_and_railings_on_open_sides() -> None:
+    """A dog-leg stair (one stair cluster) up to the next floor at 2.88: split at its landing into two flights; the
+    upper flight's soffit is measured (waist 0.20), railings only on the inner sides (the outer sides run along walls)."""
+    from samcloud.ortho.vector.structure.stairs import detect_stair_parts
+
+    cloud = Cloud(31)
+    room_shell(cloud, 6.0, 4.0, occlude=False)
+    riser, tread = 0.18, 0.27
+    _flight(cloud, 1.0, 0.5, 8, riser, tread, 1.0, 0.0, 1.0)                     # up along +x to the landing
+    cloud.horizontal(2.89, 0.5, 4.1, 2.6, 8 * riser, STAIRS)                      # landing
+    _flight(cloud, 2.89, 1.6, 8, riser, tread, 1.0, 8 * riser, -1.0)              # back along -x to the next floor
+    cloud.horizontal(0.0, 1.6, 1.0, 2.6, 16 * riser, 1)                           # next floor (unclassified)
+    pitch, waist = riser / tread, 0.20
+    cloud.sloped(1.05, 1.65, 2.85, 2.55, lambda xy: 8 * riser + riser + (2.89 - xy[:, 0]) * pitch - waist * math.sqrt(1 + pitch * pitch), STAIRS)
+    cloud.vertical((0.9, 0.5), (4.1, 0.5), 0.0, H, WALL)                         # outer side of the lower flight
+    cloud.vertical((0.9, 2.6), (4.1, 2.6), 0.0, H, WALL)                         # outer side of the upper flight
+    stairs, landings, rejected = detect_stair_parts(cloud.points(storey=H), [], SETTINGS)
+    assert len(stairs) == 2, rejected
+    lower, upper = sorted(stairs, key=lambda stair: stair.from_z_m)
+    assert lower.from_z_m == pytest.approx(0.0, abs=0.2) and upper.to_z_m == pytest.approx(16 * riser, abs=0.2)
+    assert lower.riser_height_m == pytest.approx(riser, abs=0.01) and upper.tread_depth_m == pytest.approx(tread, abs=0.03)
+    assert len(landings) == 1 and landings[0].z_m == pytest.approx(8 * riser, abs=0.03)
+    assert lower.landing is landings[0] and upper.landing is None
+    assert upper.waist_measured and upper.waist_m == pytest.approx(waist, abs=0.05)
+    assert not lower.waist_measured  # nothing seen under the lower flight: assumed waist
+    for stair in stairs:  # inner side open (railing, assumed height), outer side along the wall
+        assert [railing["measured"] for railing in stair.railings] == [False], stair.railings

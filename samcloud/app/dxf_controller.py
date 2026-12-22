@@ -656,6 +656,14 @@ class DxfPageController:
         """Return levels selected for export."""
         return [dict(lvl) for lvl in self.state.levels if lvl.get("checked", True)]
 
+    def default_result_level(self) -> str | None:
+        """Prefer checked storeys, skipping missing or unreadable clean plans."""
+        for level in sorted(self.available_levels(), key=lambda item: not item.get("checked", True)):
+            level_id = str(level["id"])
+            if self.plan_result(level_id, "ortho") is not None:
+                return level_id
+        return None
+
     def cache_target_id(self, level_id: str | None = None) -> str:
         """Return the cache folder name for a level (indoor) or the whole site (outdoor)."""
         if self.mode == "indoor":
@@ -953,6 +961,8 @@ class DxfPageController:
             options["source"] = self.state.segment_source
         if action == "run_all":
             options["variant"] = "ortho"
+            if self.mode == "indoor":
+                options["refresh_levels"] = True  # same storey decision as the automatic export
         elif action == "export" and assistant:
             options["variant"] = "ortho"
             options["assistant"] = True
@@ -960,7 +970,7 @@ class DxfPageController:
             options["variant"] = self.state.plan_variant
         return self.runner.start(action, las=las, level=level_id, mode=self.mode, force=force, **options)
 
-    def _exported_clean_dxf(self, level_id: str | None) -> Path:
+    def exported_clean_dxf(self, level_id: str | None) -> Path:
         suffix = "site" if level_id is None else sanitize_dxf_name(self.level_label(level_id))
         return self.project_dir / "products" / "dxf" / "export" / f"{sanitize_dxf_name(self.project_dir.name)}_{suffix}_clean.dxf"
 
@@ -968,7 +978,7 @@ class DxfPageController:
         """True when the level's exported clean DXF is older than its assistant edits (edits.json / state.json)."""
         from samcloud.dxf.assistant_hooks import edits_newer_than
 
-        exported = self._exported_clean_dxf(level_id)
+        exported = self.exported_clean_dxf(level_id)
         return exported.is_file() and edits_newer_than(self.project_dir, "site" if level_id is None else str(level_id), exported)
 
     def export_language_outdated(self, level_id: str | None = None) -> bool:
@@ -976,7 +986,7 @@ class DxfPageController:
         current = dxf_text_language()
         if current is None:
             return False
-        exported = self._exported_clean_dxf(level_id)
+        exported = self.exported_clean_dxf(level_id)
         recorded = exported_file_language(self.project_dir, exported) if exported.is_file() else None
         return recorded is not None and recorded != current
 

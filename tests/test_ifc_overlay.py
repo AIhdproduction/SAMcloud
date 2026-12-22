@@ -233,3 +233,38 @@ def test_render_shows_button_for_projects_with_ifc(monkeypatch, tmp_path: Path) 
     assert 'data-action="ifc"' in html_calls[-1] and ifc_overlay.OVERLAY_ENDPOINT in body_calls[-1]
     potree_viewer.render_potree_viewer("sparse", title="t", class_colors=[[1, 2, 3]])
     assert 'data-action="ifc"' not in html_calls[-1]
+
+
+def test_models_of_replaced_storeys_are_not_listed(tmp_path: Path) -> None:
+    from samcloud.bim.building_export import level_plan_models
+    from test_structure_building import _store_levels, _write_levels
+
+    _write_levels(tmp_path, 2)
+    floors = {plan.level_id: plan.floor_z for plan in level_plan_models(tmp_path)}
+    for index, key in enumerate(("building", "site", "level_1", "level_2", "level_3"), 1):
+        _write_model(tmp_path, key, INDOOR_IFC, INDOOR_ELEMENTS, size=float(index))
+    everything = ["building", "site", "level_1", "level_2", "level_3"]
+    assert ifc_overlay.overlay_models(tmp_path) == everything  # no stored storeys: as before
+    _store_levels(tmp_path, {**floors, "level_3": None})  # stored, without a plan
+    assert ifc_overlay.overlay_models(tmp_path) == everything
+    _store_levels(tmp_path, floors)  # level_3 has no plan and is not stored any more
+    assert ifc_overlay.overlay_models(tmp_path) == everything[:4]
+    _store_levels(tmp_path, {**floors, "level_2": floors["level_2"] + 5000.0})
+    assert ifc_overlay.overlay_models(tmp_path) == everything[:3]
+    assert ifc_overlay.overlay_payload(tmp_path, "level_2")["key"] == "building"
+
+
+@pytest.mark.parametrize("levels", ["[1]", '[1, {"id": "level_1", "floor_z": 0.0}]'])
+def test_malformed_plan_and_state_files_do_not_break_overlay_and_share(tmp_path: Path, levels: str) -> None:
+    from samcloud.bim.building_export import level_plan_models
+    from samcloud.share.project import find_project_outputs
+
+    _write_model(tmp_path, "level_1", INDOOR_IFC, INDOOR_ELEMENTS)
+    folder = tmp_path / "products" / "dxf" / "level_1" / "ortho"
+    folder.mkdir(parents=True)
+    (tmp_path / "products" / "dxf" / "state.json").write_text(f'{{"levels": {levels}}}', encoding="utf-8")
+    for content in ("[]", "1", '{"schema_version": []}'):
+        (folder / "plan_model.json").write_text(content, encoding="utf-8")
+        assert level_plan_models(tmp_path) == []
+        assert ifc_overlay.overlay_models(tmp_path) == ["level_1"] and ifc_overlay.overlay_available(tmp_path)
+        assert [level.key for level in find_project_outputs(tmp_path)] == ["level_1"]

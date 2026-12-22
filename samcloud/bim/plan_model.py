@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import numpy as np
+import shapely
 import yaml
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
@@ -909,6 +910,7 @@ def _furniture(
     wall_lines: list[LineString] | None = None,
     row_settings: Any = None,
     measure_extents: Callable[[list[PlanFurniture]], None] | None = None,
+    scene_cloud: Any = None,
 ) -> list[PlanFurniture]:
     result: list[PlanFurniture] = []
     instances = instances or []
@@ -1224,6 +1226,8 @@ def _furniture(
             )
     if footprints is not None:
         _complete_thin_slabs(result, footprints, upm, floor_z, depth_report)
+    if scene_cloud is not None and wall_lines:
+        _clamp_oversized_outlines(result, scene_cloud, wall_lines, wall_union, upm, depth_report)
     if kitchen_legs:
         _square_kitchen_inserts(
             result, kitchen_legs, upm, depth_report, rotated_inserts, kitchen_pieces
@@ -1246,7 +1250,7 @@ def _furniture(
             result
         )  # before the depth rules: the free space under a wall shelf does not reject the shelf
     if depth is not None:
-        result = _apply_depth_rules(result, depth, upm, floor_z, depth_report)
+        result = _apply_depth_rules(result, depth, upm, floor_z, depth_report, scene_cloud)
     return result
 
 
@@ -1810,12 +1814,120 @@ def _complete_thin_slabs(
             )
 
 
+# An item outline this many times larger than the tight rectangle of its own instance is a candidate for clamping ...
+_OVERSIZE_MIN_RATIO = 1.5
+# ... when (almost) the whole instance lies inside the outline (the outline is the instance plus surplus, not another object) ...
+_OVERSIZE_MIN_INSTANCE_INSIDE = 0.9
+# ... the tight rectangle is a sound measure of the instance (not a fragment of a scattered one): at least this share of the
+# area of the instance's trimmed minimum rectangle ...
+_OVERSIZE_MIN_TIGHT_SHARE = 0.6
+# ... and the surplus (outline beyond the instance rectangle + margin) holds no furniture points of ANY instance: at most this
+# share of its 5 cm cells is occupied.  A long table whose instance covers only a part (a split table) keeps its outline.
+_OVERSIZE_MAX_SURPLUS_SUPPORT = 0.30
+_OVERSIZE_MARGIN_M = 0.15
+_OVERSIZE_CELL_M = 0.05
+# an instance needs this many furniture-class points for the measurement
+_OVERSIZE_MIN_POINTS = 300
+
+
+def _clamp_oversized_outlines(
+    items: list[PlanFurniture], cloud: Any, wall_lines: list[LineString], wall_union: Any, upm: float, report: dict[str, Any] | None,
+) -> None:
+    """An outline far larger than its instance, with nothing but empty floor in the surplus, shrinks to the instance's tight rectangle.
+
+    ``cloud`` holds the furniture-class points of the scan at every height (``xyz`` local, ``instance`` ids): the plan's own instance
+    point sets only keep points above 0.9 m and say nothing about a table top."""
+    from samcloud.bim.furniture_footprint import TightFootprintSettings, tight_footprint
+    from samcloud.bim.furniture_recon.discover import _trimmed_rectangle
+
+    settings = TightFootprintSettings()
+    cell = _OVERSIZE_CELL_M * upm
+    occupied: set[tuple[int, int]] | None = None
+    for item in items:
+        if not _has_instance(item) or item.layer != "A-FURN" or item.parts or item.catalogue_kind or item.mounting:
+            continue
+        polygon = _footprint_polygon(item)
+        member = cloud.xyz[cloud.instance == int(item.instance_id)]
+        if polygon is None or len(member) < _OVERSIZE_MIN_POINTS:
+            continue
+        tight = tight_footprint(member[:, :2], wall_lines, wall_union, upm, settings)
+        trimmed = _trimmed_rectangle(member[:, :2])
+        if tight is None or trimmed is None or tight.area <= 0.0 or tight.area < _OVERSIZE_MIN_TIGHT_SHARE * trimmed.area:
+            continue
+        ratio = polygon.area / tight.area
+        if ratio < _OVERSIZE_MIN_RATIO or polygon.intersection(tight).area < _OVERSIZE_MIN_INSTANCE_INSIDE * tight.area:
+            continue
+        surplus = polygon.difference(tight.buffer(_OVERSIZE_MARGIN_M * upm))
+        if surplus.is_empty or surplus.area <= 0.0:
+            continue
+        if occupied is None:
+            occupied = {(int(a), int(b)) for a, b in np.unique(np.floor(cloud.xyz[:, :2] / cell).astype(np.int64), axis=0)}
+        x0, y0, x1, y1 = surplus.bounds
+        xs, ys = np.arange(x0 + cell / 2, x1, cell), np.arange(y0 + cell / 2, y1, cell)
+        if not len(xs) or not len(ys):
+            continue
+        gx, gy = np.meshgrid(xs, ys)
+        centres = np.column_stack((gx.ravel(), gy.ravel()))
+        centres = centres[shapely.contains_xy(surplus, centres[:, 0], centres[:, 1])]
+        if not len(centres):
+            continue
+        keys = np.floor(centres / cell).astype(np.int64)
+        support = float(np.mean([(int(a), int(b)) in occupied for a, b in keys]))
+        if support > _OVERSIZE_MAX_SURPLUS_SUPPORT:
+            continue
+        before = polygon.area / (upm * upm)
+        item.footprint = _points(list(tight.exterior.coords)[:-1])
+        if report is not None:
+            report.setdefault("oversized_outlines_clamped", []).append(
+                {
+                    "id": item.id,
+                    "label": item.label,
+                    "instance": int(item.instance_id),
+                    "from_m2": round(before, 3),
+                    "to_m2": round(tight.area / (upm * upm), 3),
+                    "surplus_support": round(support, 3),
+                }
+            )
+
+
+def _has_instance(item: PlanFurniture) -> bool:
+    """Instance id 0 is "no instance" in the scan cloud: it never selects points."""
+    return item.instance_id is not None and int(item.instance_id) > 0
+
+
+# Own-instance points (scan, all heights) inside an item's outline that keep it although the depth maps saw its space empty
+# (instance evidence beats seen-empty space only when the points stand there in numbers AND fill part of the outline:
+# a sparse or clumped cluster, e.g. a reflection, does not)
+_INSTANCE_EVIDENCE_MIN_POINTS = 250
+# at least this share of the outline's 5 cm cells holds an own-instance point (a real thin sideboard seen from its front fills ~0.13, a clump 0.01)
+_INSTANCE_EVIDENCE_MIN_COVER = 0.10
+# seen-empty share from which even strong instance evidence cannot keep the item (the space is empty in practically every view)
+_INSTANCE_EVIDENCE_MAX_FREE_SHARE = 0.95
+_INSTANCE_EVIDENCE_CELL_M = 0.05
+
+
+def _instance_evidence(item: PlanFurniture, polygon: Polygon, cloud: Any, upm: float) -> tuple[int, float]:
+    """(own-instance points inside the outline, share of the outline's 5 cm cells they occupy)."""
+    if cloud is None or not _has_instance(item) or polygon.area <= 0.0:
+        return 0, 0.0
+    member = cloud.xyz[cloud.instance == int(item.instance_id)]
+    if not len(member):
+        return 0, 0.0
+    inside = member[shapely.contains_xy(polygon, member[:, 0], member[:, 1]), :2]
+    if not len(inside):
+        return 0, 0.0
+    cell = _INSTANCE_EVIDENCE_CELL_M * upm
+    cells = len(np.unique(np.floor(inside / cell).astype(np.int64), axis=0))
+    return len(inside), min(1.0, cells * cell * cell / polygon.area)
+
+
 def _apply_depth_rules(
     items: list[PlanFurniture],
     depth: Any,
     upm: float,
     floor_z: float,
     report: dict[str, Any] | None,
+    cloud: Any = None,
 ) -> list[PlanFurniture]:
     """Depth evidence on furniture: seen-empty space rejects boxes, floor-level voxels confirm floor contact."""
     contact_z = float(depth.settings["plan_floor_contact_z_m"]) * upm
@@ -1851,11 +1963,22 @@ def _apply_depth_rules(
         if report is not None:
             report.setdefault("free_share", {})[item.id] = round(share, 3)
         if share >= float(depth.settings["plan_empty_share"]):
-            if report is not None:
-                report.setdefault("rejected_in_free_space", []).append(
-                    {"id": item.id, "label": item.label, "free_share": round(share, 3)}
-                )
-            continue
+            evidence, cover = _instance_evidence(item, polygon, cloud, upm)
+            if (
+                share < _INSTANCE_EVIDENCE_MAX_FREE_SHARE
+                and evidence >= _INSTANCE_EVIDENCE_MIN_POINTS
+                and cover >= _INSTANCE_EVIDENCE_MIN_COVER
+            ):
+                if report is not None:
+                    report.setdefault("kept_by_instance_evidence", []).append(
+                        {"id": item.id, "label": item.label, "free_share": round(share, 3), "instance_points": evidence, "cover": round(cover, 3)}
+                    )
+            else:
+                if report is not None:
+                    report.setdefault("rejected_in_free_space", []).append(
+                        {"id": item.id, "label": item.label, "free_share": round(share, 3), "instance": item.instance_id, "instance_points": evidence, "cover": round(cover, 3)}
+                    )
+                continue
         if len(low) and item.layer != "A-OBEN" and not item.mounting:
             item.floor_contact = bool(
                 int(depth.points_inside(polygon.buffer(0.03 * upm), low).sum()) >= 8
@@ -1898,6 +2021,23 @@ def _parts_matching_footprint(
     from samcloud.bim.furniture_parts import tile_parts_to_footprint
 
     return tile_parts_to_footprint(items, footprint, units_per_metre)
+
+
+def _load_scene_cloud(instances_path: Path | str | None, frame: Any) -> Any:
+    """Furniture-class points (all heights, with instance ids) of the ``classified.ply`` beside ``instances.json``; None without one."""
+    if instances_path is None:
+        return None
+    try:
+        from samcloud.bim.furniture_recon import load_recon_settings, load_scene_cloud
+
+        settings = load_recon_settings()
+        ply = Path(instances_path).with_name("classified.ply")
+        if not settings.enabled or not ply.is_file():
+            return None
+        return load_scene_cloud(ply, frame, settings.classes)
+    except Exception:  # noqa: BLE001 - optional evidence; the plan keeps its outlines
+        _LOGGER.warning("furniture scene cloud unavailable; outlines are not checked against the scan", exc_info=True)
+        return None
 
 
 def _reconstruct_furniture(
@@ -2168,52 +2308,58 @@ def build_plan_model(
     depth_report: dict[str, Any] = {}
     evidence, object_settings = _load_room_objects(instances_path, frame, level, upm)
     objects_report: dict[str, Any] = {}
-    furniture = _furniture(
-        layers,
-        load_instance_z_ranges(instances_path, frame),
-        cfg,
-        load_instance_hulls(instances_path, frame),
-        float(level.floor_z),
-        upm,
-        footprints=footprints,
-        depth=depth,
-        depth_report=depth_report,
-        row_points=class_points,
-        wall_union=wall_union,
-        wall_lines=wall_lines,
-        row_settings=row_settings,
-        measure_extents=None
-        if evidence is None
-        else (
-            lambda items: _measure_extents(
-                items, evidence, object_settings, wall_lines, objects_report
-            )
-        ),
-    )
-    _assign_back_walls(furniture, walls, upm)
-    furniture = _drop_unmounted_uppers(
-        furniture,
-        walls,
-        upm,
-        float(cfg["defaults"].get("upper_cabinet_wall_max_m", 0.30)),
-        depth_report,
-    )
-    ceiling_objects: list[dict[str, Any]] = []
-    if evidence is not None:
-        # before the reconstruction: a screen owns its points, so they never enlarge the piece that carries it
-        # the wall bodies with their holes: ``wall_union`` above is filled, the rooms would lie inside it
-        wall_area = unary_union(bodies) if bodies else None
-        ceiling_objects = _add_room_objects(
-            furniture,
-            evidence,
-            object_settings,
-            [polygon for polygon, _name in rooms],
-            wall_lines,
-            wall_area,
-            _window_lines(openings),
-            objects_report,
+    try:  # the scene cloud is loaded for _furniture and shared with the reconstruction; always release it
+        furniture = _furniture(
+            layers,
+            load_instance_z_ranges(instances_path, frame),
+            cfg,
+            load_instance_hulls(instances_path, frame),
+            float(level.floor_z),
+            upm,
+            footprints=footprints,
+            scene_cloud=_load_scene_cloud(instances_path, frame),
+            depth=depth,
+            depth_report=depth_report,
+            row_points=class_points,
+            wall_union=wall_union,
+            wall_lines=wall_lines,
+            row_settings=row_settings,
+            measure_extents=None
+            if evidence is None
+            else (
+                lambda items: _measure_extents(
+                    items, evidence, object_settings, wall_lines, objects_report
+                )
+            ),
         )
-    recon_report = _reconstruct_furniture(furniture, frame, level, upm, instances_path, wall_lines)
+        _assign_back_walls(furniture, walls, upm)
+        furniture = _drop_unmounted_uppers(
+            furniture,
+            walls,
+            upm,
+            float(cfg["defaults"].get("upper_cabinet_wall_max_m", 0.30)),
+            depth_report,
+        )
+        ceiling_objects: list[dict[str, Any]] = []
+        if evidence is not None:
+            # before the reconstruction: a screen owns its points, so they never enlarge the piece that carries it
+            # the wall bodies with their holes: ``wall_union`` above is filled, the rooms would lie inside it
+            wall_area = unary_union(bodies) if bodies else None
+            ceiling_objects = _add_room_objects(
+                furniture,
+                evidence,
+                object_settings,
+                [polygon for polygon, _name in rooms],
+                wall_lines,
+                wall_area,
+                _window_lines(openings),
+                objects_report,
+            )
+        recon_report = _reconstruct_furniture(furniture, frame, level, upm, instances_path, wall_lines)
+    finally:
+        from samcloud.bim.furniture_recon.cloud import clear_scene_cloud_cache
+
+        clear_scene_cloud_cache()
     _seat_bar_tops(furniture, upm)
     from samcloud.ortho.vector.plan_furniture_tidy import (
         _configured_settings,

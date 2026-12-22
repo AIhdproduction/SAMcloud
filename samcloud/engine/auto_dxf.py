@@ -140,37 +140,23 @@ def _combine_metrics(project_dir: Path, runs: list[dict[str, Any]], levels: list
 
 def _stale_levels_reason(project_dir: Path, las: Path) -> str | None:
     """Reason to detect the stored storeys again (see samcloud.dxf.jobs.levels_redetect_reason), None to keep them."""
-    from samcloud.dxf.jobs import levels_redetect_reason
+    from samcloud.dxf.jobs import NO_LEVELS_STORED, levels_redetect_reason
 
     reason = levels_redetect_reason(project_dir, las)
-    return None if reason == "no storeys stored" else reason
-
-
-def _keep_previous_levels(project_dir: Path, reason: str) -> None:
-    """Store the storeys about to be replaced in state.previous_levels (nothing a re-detection overwrites is lost)."""
-    from samcloud.dxf.state import load_state, save_state
-
-    state = load_state(project_dir)
-    state.previous_levels = {
-        "levels": [dict(level) for level in state.levels],
-        "levels_meta": None if state.levels_meta is None else dict(state.levels_meta),
-        "reason": reason,
-        "replaced_at": datetime.now(timezone.utc).isoformat(),
-    }
-    save_state(project_dir, state)
+    return None if reason == NO_LEVELS_STORED else reason
 
 
 def _run_job(runner: Any, action: str, las: Path, mode: str, source: str, level: str | None,
-             on_tick: Any = None, review: dict[str, Any] | None = None) -> int:
+             on_tick: Any = None, review: dict[str, Any] | None = None, force: bool = True) -> int:
     """Start one DXF job exactly like the page (DxfJobRunner) and wait for it; returns the exit code.
 
     ``on_tick(stage)`` is called about every two seconds with the job's current stage text while it runs. ``review``
-    (``ai_review`` / ``ai_provider`` / ``ai_model`` / ``ai_review_fresh``, only the given ones) fixes the AI review of a
+    (``ai_review`` / ``ai_provider`` / ``ai_model`` / ``ai_review_fresh`` / ``ai_second_pass``, only the given ones) fixes the AI review of a
     run_all job."""
     options: dict[str, Any] = {"source": source, "variant": "ortho"} if action == "run_all" else {}
     if action == "run_all" and review:
         options.update({key: value for key, value in review.items() if value is not None})
-    process = runner.start(action, las=las, level=level, mode=mode, force=True, **options)
+    process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
     if on_tick is None:
         return int(process.wait())
     while True:
@@ -183,6 +169,13 @@ def _run_job(runner: Any, action: str, las: Path, mode: str, source: str, level:
                 pass
         except TypeError:  # a process object without the timeout argument
             return int(process.wait())
+
+
+def _needs_adjacent_storeys(project_dir: Path, level: str | None) -> bool:
+    """True when the storeys computed after ``level`` confirm windows its plan does not have yet (or no longer confirm them)."""
+    from samcloud.bim.openings3d.storeywindows import storey_windows_current
+
+    return level is not None and not storey_windows_current(project_dir, level)
 
 
 def _review_ticker(progress_path: Path | None, detail: str) -> Any:
@@ -246,6 +239,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     try:
         from samcloud.app.dxf_controller import DxfPageController
         from samcloud.dxf.jobs import dxf_run_metrics_path
+        from samcloud.dxf.state import keep_previous_levels
 
         controller = DxfPageController(project_dir)
         las = controller.las_path
@@ -263,8 +257,8 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
             if mode == "indoor" and levels:
                 stale = _stale_levels_reason(project_dir, Path(las))
                 if stale:
-                    # Re-classified cloud: automatically detected storeys are stale (user-edited ones are never replaced).
-                    _keep_previous_levels(project_dir, stale)
+                    # Re-classified cloud or improved detector: detected storeys are stale (user-edited ones are never replaced).
+                    keep_previous_levels(project_dir, stale)
                     result["levels_redetected"] = stale
                     levels = []
             if mode == "indoor" and not levels:
@@ -285,7 +279,26 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                     result["levels"].append(label)
                     if code != 0:
                         result["failed_levels"].append(label)
-                _combine_metrics(project_dir, runs, levels)
+                reruns = [level for level in levels if level not in result["failed_levels"] and _needs_adjacent_storeys(project_dir, level)] if len(levels) > 1 else []
+                for level in reruns:
+                    # Computed before the storey that confirms one of its windows: only the outdated steps run again.
+                    detail = f"{level}: adjacent storeys"
+                    _write_progress(progress_path, STAGE_TEXT, detail)
+                    # A level the AI has reviewed in this run is not reviewed (and paid) again; its accepted edits are applied to the new plan.
+                    # The AI co-decision stays on (the plan is drawn again, e.g. its room types) and reuses its answers.
+                    reviewed = any(run.get("level") == level and (run.get("ai_review") or {}).get("status", "skipped") != "skipped" for run in runs)
+                    code = _run_job(runner, "run_all", las, mode, source, level, on_tick=_review_ticker(progress_path, detail),
+                                    review={**review, **({"ai_review": True if ai_review_fresh and ai_review is None else ai_review, "ai_review_fresh": None} if reviewed else {}),
+                                            "ai_second_pass": "reviewed" if reviewed else "open"}, force=False)
+                    rerun = _read_json(dxf_run_metrics_path(project_dir))
+                    if reviewed:
+                        rerun.pop("ai_review", None)  # "switched off" is no result: the review above counts
+                    runs.append(rerun)
+                    if code != 0:
+                        result["failed_levels"].append(level)
+                if reruns:
+                    result["levels_updated"] = reruns
+                _combine_metrics(project_dir, runs, [*levels, *reruns])
                 try:
                     _collect_reviews(result, runs, project_dir)
                 except Exception as error:  # noqa: BLE001 - the summary never fails the stage

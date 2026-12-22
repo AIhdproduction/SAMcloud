@@ -233,6 +233,39 @@ def test_scan_never_overlaps_an_existing_opening(tmp_path: Path, upm: float) -> 
     assert any(item["result"].startswith("skipped") for item in summary["scan"])
 
 
+def _window_seed(upm: float, line_id: str, u0: float, u1: float) -> RefinedOpening:
+    window = _seed(upm, line_id, u0, u1, "window")
+    window.confidence, window.sill_m, window.head_m = 0.5, 0.1, 2.4
+    return window
+
+
+@UNITS
+def test_a_door_found_by_the_scan_wins_over_a_displaced_window(tmp_path: Path, upm: float) -> None:
+    """A balcony door in a glass band whose own candidate was no opening: the window the candidate displaced must not hide the frame."""
+    cloud = Cloud(seed=12)
+    cloud.room_shell()
+    _door_wall(cloud, 2.0, 3.0)
+    cloud.closed_leaf(2.0, 3.0)
+    evidence, lines, plan, config = collect(cloud, tmp_path, upm)
+    window = _window_seed(upm, lines[0].id, 1.4, 3.2)
+    kept, _dropped, summary = classify_openings([], lines, evidence, plan, config, [window])
+    assert [item.kind for item in kept] == ["door"] and summary["added_by_scan"] == 1
+
+
+@UNITS
+def test_a_restored_window_never_reaches_into_a_kept_door(tmp_path: Path, upm: float) -> None:
+    cloud = Cloud(seed=12)
+    cloud.room_shell()
+    _door_wall(cloud, 2.0, 3.0)
+    evidence, lines, plan, config = collect(cloud, tmp_path, upm)
+    line = lines[0].id
+    door = [_seed(upm, line, 2.0, 3.0)]
+    kept, _dropped, _summary = classify_openings(door, lines, evidence, plan, config, [_window_seed(upm, line, 0.8, 2.15)])  # overlap below overlap_fraction
+    assert [item.kind for item in kept] == ["door"]
+    kept, _dropped, _summary = classify_openings(door, lines, evidence, plan, config, [_window_seed(upm, line, 0.4, 1.6)])  # beside it
+    assert sorted(item.kind for item in kept) == ["door", "window"]
+
+
 @UNITS
 def test_classification_is_deterministic(tmp_path: Path, upm: float) -> None:
     results = []

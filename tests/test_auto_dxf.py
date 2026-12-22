@@ -17,6 +17,7 @@ from samcloud.app.pages.home import _processing_time_summary
 from samcloud.app.processing import ProcessingManager, display_progress_text
 from samcloud.dxf import job_runner as job_runner_module
 from samcloud.dxf.jobs import dxf_run_metrics_path, write_dxf_run_metrics
+from samcloud.dxf.levels import LEVELS_DETECTOR_VERSION
 from samcloud.dxf.state import load_state, save_state
 from samcloud.engine import auto_dxf, pipeline
 
@@ -239,6 +240,54 @@ def test_indoor_runs_run_all_per_level_like_the_page(tmp_path: Path, monkeypatch
     assert combined["step_seconds"] == {"Build orthophoto": 8.0, "Export DXF": 12.0}
 
 
+@pytest.mark.parametrize("review", ["ok", "incomplete", "skipped"])
+def test_a_storey_confirmed_by_a_later_one_is_updated_in_the_same_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review: str) -> None:
+    """Level 1 is computed before level 2 shows that its glass goes on: one run must still give both windows.
+    A level the AI has reviewed is not reviewed a second time, and a fresh review is not undone."""
+    from openings3d_synth import make_plan
+    from samcloud.bim.openings3d.model import OpeningsResult, RefinedOpening, load_openings_3d, save_openings_3d
+    from samcloud.bim.openings3d.storeywindows import apply_storey_windows, candidate_entry
+    from samcloud.bim.plan_model import save_plan_model
+
+    stored = [{**level, "floor_z": index * 2.9} for index, level in enumerate(_levels("level_1", "level_2"))]
+    project = _project(tmp_path, mode="indoor", levels=stored)
+    window = RefinedOpening("C001", "window", [2.0, 0.0], 1.0, 0.0, 0.25, "W001", 0.1, 2.4, "points", evidence="points", line="W001", u0=1.5, u1=2.5)
+    directories = {level["id"]: project / "products" / "dxf" / level["id"] / "ortho" for level in stored}
+
+    class Jobs(_FakeJobs):
+        def start(self, runner: Any, action: str, las: Any, level: str | None = None, **options: Any) -> _FakeProcess:
+            if options.get("force"):  # what the plan and refinement steps of this level leave behind
+                plan = make_plan(4.0)
+                plan.level_id, plan.floor_z = str(level), next(item["floor_z"] for item in stored if item["id"] == level)
+                plan.ceiling_z = plan.floor_z + 2.6
+                save_plan_model(plan, directories[str(level)])
+                own = level == "level_2"
+                save_openings_3d(OpeningsResult([window] if own else [], unconfirmed=[] if own else [candidate_entry(window)]), directories[str(level)])
+            apply_storey_windows(project, str(level))
+            given = {key: options.pop(key) for key in list(options) if key.startswith("ai_")}
+            reviews.append((str(level), given))
+            process = super().start(runner, action, las, level, **options)
+            metrics = json.loads(dxf_run_metrics_path(project).read_text(encoding="utf-8"))
+            status = "skipped" if given.get("ai_second_pass") == "reviewed" else review
+            metrics["ai_review"] = {"status": status, "line": f"{level} {status}"}
+            write_dxf_run_metrics(project, metrics)
+            return process
+
+    reviews: list[tuple[str, dict[str, Any]]] = []
+    jobs = Jobs(project)
+    _install(monkeypatch, jobs)
+    result = auto_dxf.run_auto_dxf(project, ai_review=True, ai_review_fresh=True)
+    asked = {"ai_review": True, "ai_review_fresh": True}
+    assert reviews == [("level_1", asked), ("level_2", asked),
+                       ("level_1", {**asked, "ai_second_pass": "open"} if review == "skipped" else {"ai_review": True, "ai_second_pass": "reviewed"})]
+    if review != "skipped":
+        assert result["ai_review_lines"] == [f"level_1 {review}", f"level_2 {review}"]
+    assert result["status"] == "completed" and result["levels"] == ["level_1", "level_2"] and result["levels_updated"] == ["level_1"]
+    assert [(call["level"], call["force"]) for call in jobs.calls] == [("level_1", True), ("level_2", True), ("level_1", False)]
+    assert all(len(load_openings_3d(directory).openings) == 1 for directory in directories.values())
+    assert json.loads(dxf_run_metrics_path(project).read_text(encoding="utf-8"))["status"] == "completed"
+
+
 def test_indoor_without_stored_levels_detects_storeys_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = _project(tmp_path, mode="indoor")
     jobs = _FakeJobs(project, detect_levels=("level_1",))
@@ -395,9 +444,9 @@ def _reclassify(project: Path) -> Path:
     return cloud
 
 
-def _with_meta(project: Path, source: str, stamp: list[int] | None) -> None:
+def _with_meta(project: Path, source: str, stamp: list[int] | None, detector: int | None = LEVELS_DETECTOR_VERSION) -> None:
     state = load_state(project)
-    state.levels_meta = {"source": source, "cloud": stamp}
+    state.levels_meta = {"source": source, "cloud": stamp, **({} if detector is None else {"detector": detector})}
     save_state(project, state)
 
 
@@ -416,7 +465,7 @@ def test_state_round_trips_levels_meta_and_previous_levels(tmp_path: Path) -> No
     state = DxfProjectState(levels=_auto_levels(1))
     assert "levels_meta" not in state.to_dict() and "previous_levels" not in state.to_dict()  # old states stay byte-identical
     mark_levels_detected(state, cloud)
-    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud), "detector": LEVELS_DETECTOR_VERSION}
     mark_levels_edited(state)
     assert state.levels_meta["source"] == "user" and state.levels_meta["cloud"] == cloud_stamp(cloud)
     state.previous_levels = {"levels": _auto_levels(1, 2), "reason": "x"}
@@ -497,7 +546,7 @@ def test_run_levels_records_detected_provenance(tmp_path: Path, monkeypatch: pyt
     jobs_module.run_levels(project, cloud, lambda *args, **kwargs: None, CancelToken(), logging.getLogger("test"))
     state = load_state(project)
     assert [level["id"] for level in state.levels] == ["level_1"]
-    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud), "detector": LEVELS_DETECTOR_VERSION}
     assert jobs_module.levels_redetect_reason(project, cloud) is None
     _reclassify(project)
     assert "changed" in jobs_module.levels_redetect_reason(project, cloud)
@@ -566,7 +615,7 @@ def test_legacy_levels_are_redetected_once(legacy_level_project: tuple[Path, Pat
     run_levels(project, cloud, lambda *_: None, CancelToken(), logging.getLogger(__name__))
     state = load_state(project)
     assert [level["id"] for level in state.levels] == ["level_1"]
-    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud)}
+    assert state.levels_meta == {"source": "detected", "cloud": cloud_stamp(cloud), "detector": LEVELS_DETECTOR_VERSION}
     assert levels_redetect_reason(project, cloud) is None
 
 
@@ -610,3 +659,218 @@ def test_prepare_levels_preserves_an_empty_user_selection(legacy_level_project: 
     before = load_state(project)
     run_prepare_levels(project, cloud, lambda *_: None, CancelToken(), logging.getLogger(__name__), force=True)
     assert load_state(project) == before
+
+
+# ------------------------------------------------------------------------------------------ improved storey detector
+
+
+def _detector_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: list[tuple[float, float]], *, detector: int | None = None,
+                      source: str = "detected", edits: bool = False) -> tuple[Path, Path]:
+    """Two stored storeys of the current cloud with a preview; detecting again gives the (floor, ceiling) list ``found``."""
+    import numpy as np
+
+    from samcloud.dxf import jobs as jobs_module
+    from samcloud.dxf.levels import Level
+    from samcloud.dxf.state import cloud_stamp
+
+    project = _project(tmp_path, mode="indoor", levels=_auto_levels(1, 2))
+    cloud = project / "products" / "classified" / "classified.ply"
+    _with_meta(project, source, cloud_stamp(cloud), detector)
+    _write_preview(project, cloud)
+    np.savez(project / "products/dxf/preview.npz", xyz=np.zeros((3, 3)), cls=np.zeros(3, dtype=np.uint8), scale_factor=1.0)
+    if edits:
+        history = project / "products/assistant/level_1/edits.json"
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"version": 1, "edits": []}), encoding="utf-8")
+
+    class _Alignment:
+        tilt_degrees = yaw_degrees = 0.0
+
+        def to_dict(self) -> dict[str, Any]:
+            return {"rotation": np.eye(3).tolist()}
+
+    monkeypatch.setattr(jobs_module, "estimate_alignment", lambda *args, **kwargs: _Alignment())
+    monkeypatch.setattr(jobs_module, "run_preview", lambda *args, **kwargs: None)
+    monkeypatch.setattr(jobs_module, "detect_levels", lambda *args, **kwargs: [
+        Level(f"level_{index}", str(index), floor, ceiling, 10, 1.0, False) for index, (floor, ceiling) in enumerate(found, 1)])
+    return project, cloud
+
+
+ADDED = [(0.01, 2.4), (3.0, 5.42), (6.0, 8.4)]  # the stored storeys (0.0-2.4, 3.0-5.4) within the tolerance and a new one
+MOVED = [(0.0, 2.4), (2.65, 5.4), (6.0, 8.4)]
+
+
+@pytest.mark.parametrize("detector", [None, LEVELS_DETECTOR_VERSION - 1, "broken"])
+def test_storeys_of_an_older_detector_are_detected_again_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detector: Any) -> None:
+    project, cloud = _detector_project(tmp_path, monkeypatch, MOVED, detector=detector)
+    jobs = _FakeJobs(project)
+    fake_start = jobs.start
+
+    def start(self: Any, action: str, **kwargs: Any) -> _FakeProcess:
+        if action != "prepare_levels":
+            return fake_start(self, action, **kwargs)
+        import logging
+
+        from samcloud.dxf.cancel import CancelToken
+        from samcloud.dxf.jobs import run_levels
+
+        jobs.calls.append({"action": action, "level": None})
+        run_levels(project, cloud, lambda *_: None, CancelToken(), logging.getLogger(__name__))
+        return _FakeProcess(0)
+
+    monkeypatch.setattr(job_runner_module.DxfJobRunner, "start", start)
+    result = auto_dxf.run_auto_dxf(project)
+    assert result["levels"] == ["level_1", "level_2", "level_3"] and "improved" in result["levels_redetected"]
+    state = load_state(project)
+    assert state.levels_meta["detector"] == LEVELS_DETECTOR_VERSION
+    assert [level["floor_z"] for level in state.previous_levels["levels"]] == [0.0, 3.0]
+    jobs.calls.clear()
+    assert "levels_redetected" not in auto_dxf.run_auto_dxf(project)  # the version is stored: no endless re-detection
+    assert [call["action"] for call in jobs.calls] == ["run_all"] * 3
+
+
+@pytest.mark.parametrize(("options", "found"), [
+    ({"detector": LEVELS_DETECTOR_VERSION}, MOVED),
+    ({"detector": LEVELS_DETECTOR_VERSION + 1}, MOVED),
+    ({"source": "user"}, ADDED),
+    ({"edits": True}, MOVED),
+    ({"edits": True}, ADDED[:2]),
+    ({"edits": True}, ADDED[1:]),
+])
+def test_current_user_edited_or_assistant_edited_storeys_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], found: list[tuple[float, float]],
+) -> None:
+    from samcloud.dxf.jobs import levels_redetect_reason
+
+    project, cloud = _detector_project(tmp_path, monkeypatch, found, **options)
+    assert levels_redetect_reason(project, cloud) is None
+
+
+def test_assistant_edits_allow_a_detection_that_only_adds_storeys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from samcloud.dxf.jobs import levels_redetect_reason
+
+    project, cloud = _detector_project(tmp_path, monkeypatch, ADDED, edits=True)
+    assert "improved" in levels_redetect_reason(project, cloud)
+    state = load_state(project)
+    state.alignment = {"rotation": [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]}
+    save_state(project, state)
+    assert levels_redetect_reason(project, cloud) is None  # the edits' plan frame would turn
+    state.alignment = None
+    save_state(project, state)
+    os.utime(project / "products/dxf/preview.npz", ns=(0, 0))
+    assert levels_redetect_reason(project, cloud) is None  # stale preview: the result cannot be predicted
+
+
+def test_the_page_refreshes_stale_storeys_by_the_same_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    from samcloud.dxf import jobs as jobs_module
+    from samcloud.dxf.cancel import CancelToken
+
+    def refresh(project: Path, cloud: Path, level: str) -> None:
+        jobs_module.refresh_stale_levels(project, cloud, level, lambda *_: None, CancelToken(), logging.getLogger(__name__), mode="indoor")
+
+    class _Info:
+        mode = "indoor"
+
+    monkeypatch.setattr(jobs_module, "read_las_info", lambda *args, **kwargs: _Info())
+    project, cloud = _detector_project(tmp_path / "a", monkeypatch, MOVED)
+    started: list[dict[str, Any]] = []
+    monkeypatch.setattr(job_runner_module.DxfJobRunner, "start", lambda self, action, **kwargs: started.append(kwargs))
+    DxfPageController(project).start_job("run_all", "level_2")
+    assert started[0]["refresh_levels"] is True
+    refresh(project, cloud, "level_2")
+    state = load_state(project)
+    assert len(state.levels) == 3 and len(state.previous_levels["levels"]) == 2
+    before = state.to_dict()
+    refresh(project, cloud, "level_2")
+    assert load_state(project).to_dict() == before
+    # the id names another storey afterwards: the user chooses again
+    project, cloud = _detector_project(tmp_path / "b", monkeypatch, [(-3.0, -0.6), (0.0, 2.4), (3.0, 5.4)])
+    with pytest.raises(ValueError, match="choose the storey"):
+        refresh(project, cloud, "level_2")
+    # a failed detection keeps the stored storeys usable
+    project, cloud = _detector_project(tmp_path / "c", monkeypatch, MOVED)
+    monkeypatch.setattr(jobs_module, "detect_levels", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("no points")))
+    refresh(project, cloud, "level_2")
+    assert load_state(project).levels == _auto_levels(1, 2)
+
+
+@pytest.mark.parametrize(("found", "logged"), [(ADDED, True), (ADDED[:2], False)])
+def test_legacy_storeys_are_kept_and_missing_ones_are_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, found: list[tuple[float, float]], logged: bool,
+) -> None:
+    from samcloud.dxf.jobs import levels_redetect_reason
+
+    project, cloud = _detector_project(tmp_path, monkeypatch, found)
+    state = load_state(project)
+    state.levels_meta = None
+    state.levels[1]["floor_z"] = 3.02  # not the detector's own output
+    save_state(project, state)
+    assert levels_redetect_reason(project, cloud) is None
+    assert load_state(project).levels == state.levels
+    lines = [record.getMessage() for record in caplog.records if "finds 3 storeys, stored are 2" in record.getMessage()]
+    assert len(lines) == int(logged)
+
+
+@pytest.mark.parametrize("ai", [True, False], ids=["AI on", "AI off"])
+def test_the_extra_pass_keeps_the_room_type_the_ai_chose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ai: bool) -> None:
+    """Runner, CLI and run_all are real (only in-process): the extra pass draws the plan again, does not review again and
+    takes the AI's room type from the first pass instead of the script rule or a second paid question."""
+    from types import SimpleNamespace
+
+    from samcloud.dxf import jobs as jobs_module
+    from samcloud.ortho.vector.room_names import classify_room
+    from test_assistant_agent import FakeProvider, say
+
+    project = _project(tmp_path, mode="indoor", levels=_levels("level_1", "level_2"))
+    provider = FakeProvider([say(json.dumps({"choice": "Büro", "confidence": 0.9, "reason": "desk"}))] * 2)  # one per level
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("SAMCLOUD_AI_CODECIDE", raising=False)
+    monkeypatch.setattr("samcloud.dxf.ai_review.check_active", lambda override, settings: (True, ""))
+    monkeypatch.setattr("samcloud.assistant.providers.base.get_provider", lambda *args: provider)
+    monkeypatch.setattr("samcloud.assistant.credentials.load_ai_credentials", lambda: {})
+
+    names: list[tuple[str, str | None]] = []
+    reviews: list[tuple[str, bool]] = []
+
+    def plan(_project_dir: Path, _las: Path, level: str, *args: Any, **kwargs: Any) -> None:
+        names.append((level, classify_room({"bed", "office"}, 14.0)))
+
+    def review(_project_dir: Path, scope: str, _kind: str, **options: Any) -> dict[str, Any]:
+        if options["ai_review"] is not False:
+            reviews.append((scope, options["fresh"]))
+        status = "skipped" if options["ai_review"] is False else "ok"
+        return {"status": status, "line": f"{scope} {status}"}
+
+    for step in ("run_ortho", "run_segment", "run_export", "run_export_ifc"):
+        monkeypatch.setattr(jobs_module, step, lambda *args, **kwargs: None)
+    monkeypatch.setattr(jobs_module, "run_clean_plan", lambda *args, **kwargs: None)
+    monkeypatch.setattr(jobs_module, "run_refine_openings", plan)  # regenerates the plan with the confirmed window
+    monkeypatch.setattr(jobs_module, "read_las_info", lambda *args, **kwargs: SimpleNamespace(mode="indoor"))
+    monkeypatch.setattr("samcloud.dxf.ai_review.run_review_step", review)
+    monkeypatch.setattr("samcloud.dxf.ai_review.stamp_review", lambda *args: None)
+    monkeypatch.setattr(auto_dxf, "_needs_adjacent_storeys", lambda _project_dir, level: level == "level_1")
+
+    class InProcess(_FakeProcess):
+        def __init__(self, command: list[str], **_options: Any) -> None:
+            monkeypatch.setattr(sys, "argv", command[2:])
+            jobs_module.main()
+            super().__init__(0)
+
+        def poll(self) -> int:
+            return 0
+
+    monkeypatch.setattr(job_runner_module.subprocess, "Popen", InProcess)
+    result = auto_dxf.run_auto_dxf(project, ai_review=ai, ai_review_fresh=ai)
+    assert result["status"] == "completed" and result["levels_updated"] == ["level_1"], result
+    kept = "Büro" if ai else "Schlafen"
+    assert names == [("level_1", kept), ("level_2", kept), ("level_1", kept)]
+    assert reviews == ([("level_1", True), ("level_2", True)] if ai else [])
+    assert len(provider.requests) == (2 if ai else 0)  # the extra pass asks nothing again
+    report = project / "reports" / "ai_advisor_level_1.json"
+    assert report.is_file() is ai
+    if ai:
+        assert [entry["choice"] for entry in json.loads(report.read_text(encoding="utf-8"))["entries"]] == ["Büro"]

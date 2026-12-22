@@ -17,6 +17,7 @@ from skimage.morphology import skeletonize
 
 from .raster_grid import RasterGrid, mask_to_polygons
 from .regularize import regularize_polygon
+from .sanitary_facing import SANITARY_FACING_KINDS
 from .symbols import CATALOGUE, CatalogueEntry
 
 
@@ -477,6 +478,64 @@ def _uniform_insert(entry: CatalogueEntry, point: np.ndarray, x_axis: np.ndarray
     }
 
 
+BACK_FIT_MARGIN = 0.25  # relative size error worse than the best candidate by more than this: wrong depth axis
+BACK_TIE_M = 0.03  # backs whose wall distance differs by less than this count as equally close (measurement noise)
+
+
+def _snap_back_to_wall(
+    centre: np.ndarray, long_axis: np.ndarray, long_size: float, short_size: float, kinds: tuple[str, ...] | str,
+    wall_lines: list[LineString], upm: float, max_gap_m: float, angle_tolerance_deg: float, tolerance: float | None, measured: dict[str, object],
+) -> dict[str, object] | None:
+    """Mount a WC / washbasin with its width edge on the wall that edge really touches.
+
+    The nearest wall to the footprint centre is not the right one when a wall runs along the footprint's long side (a WC
+    0.4 m wide stands beside a wall at its side, its back is on the wall at one short end).  Every end of both footprint axes
+    is a candidate back; a wall must run parallel to that end (within ``angle_tolerance_deg``) and within ``max_gap_m`` of its
+    midpoint.  The candidate whose back edge is nearest to a wall wins; candidates within ``BACK_TIE_M`` of it are decided by the
+    catalogue size that fits the measured extents best.
+    """
+    sin_limit = math.sin(math.radians(angle_tolerance_deg))
+    short_axis = np.asarray((-long_axis[1], long_axis[0]))
+    reach = max_gap_m * upm
+    options: list[tuple[float, float, np.ndarray, np.ndarray, float, CatalogueMatch]] = []
+    for axis, depth_size, along_size in ((long_axis, long_size, short_size), (short_axis, short_size, long_size)):
+        match = match_catalogue(kinds, along_size / upm, depth_size / upm, tolerance=tolerance)
+        if match is None:
+            continue
+        for facing in (axis, -axis):
+            back = centre - facing * depth_size / 2.0
+            nearest: tuple[float, np.ndarray, np.ndarray] | None = None
+            for line in wall_lines:
+                coords = np.asarray(line.coords, dtype=float)
+                for first, second in zip(coords[:-1], coords[1:], strict=True):
+                    length = float(np.hypot(*(second - first)))
+                    if length < 1e-9:
+                        continue
+                    tangent = (second - first) / length
+                    if abs(float(np.dot(tangent, facing))) > sin_limit:
+                        continue  # wall not parallel to this back edge
+                    distance = float(np.hypot(*(back - (first + tangent * float(np.clip(np.dot(back - first, tangent), 0.0, length))))))
+                    normal = np.asarray((-tangent[1], tangent[0]))
+                    if float(np.dot(normal, facing)) < 0.0:
+                        normal = -normal
+                    if distance <= reach and float(np.dot(centre - first, normal)) > 1e-9 and (nearest is None or distance < nearest[0]):
+                        nearest = (distance, tangent, first)
+            if nearest is not None:
+                normal = np.asarray((-nearest[1][1], nearest[1][0]))
+                if float(np.dot(normal, facing)) < 0.0:
+                    normal = -normal
+                options.append((match.error, nearest[0], nearest[1], normal, float(np.dot(centre - nearest[2], normal)), match))
+    if not options:
+        return None
+    # An axis whose size fit is clearly worse than the best is the wrong depth axis; of the rest the nearest wall decides (a measured
+    # outline can be polluted and nearly square), walls about as near are told apart by the size fit.
+    plausible = [option for option in options if option[0] <= min(item[0] for item in options) + BACK_FIT_MARGIN]
+    nearest_gap = min(option[1] for option in plausible)
+    _error, _distance, tangent, normal, height, match = min((option for option in plausible if option[1] <= nearest_gap + BACK_TIE_M * upm), key=lambda option: option[0])
+    x_axis = tangent if float(np.dot(np.asarray((-tangent[1], tangent[0])), normal)) > 0.0 else -tangent
+    return _uniform_insert(match.entry, centre - normal * height, x_axis, upm, measured, match.error, True)
+
+
 def snap_insert_to_wall(
     measured: dict[str, object],
     kinds: tuple[str, ...] | str,
@@ -509,6 +568,12 @@ def snap_insert_to_wall(
     rotation = math.radians(float(measured["rotation"]))
     long_axis = np.asarray((math.cos(rotation), math.sin(rotation)))
     short_axis = np.asarray((-long_axis[1], long_axis[0]))
+    # A WC / washbasin always has its back (a width edge) on the wall: never end-on, and the wall is the one that edge touches.
+    back_only = set((kinds,) if isinstance(kinds, str) else kinds) <= SANITARY_FACING_KINDS
+    if back_only:
+        placed = _snap_back_to_wall(centre, long_axis, long_size, short_size, kinds, wall_lines, upm, max_gap_m, angle_tolerance_deg, tolerance, measured)
+        if placed is not None:
+            return placed
     best: tuple[float, np.ndarray, np.ndarray] | None = None
     for line in wall_lines:
         coords = np.asarray(line.coords, dtype=float)
@@ -545,7 +610,7 @@ def snap_insert_to_wall(
     end_on = match_catalogue(kinds, depth_size / upm, along_size / upm)
     if mounted is None or end_on is None:
         return None
-    use_end_on = end_on.error < mounted.error - 1e-9
+    use_end_on = not back_only and end_on.error < mounted.error - 1e-9
     match = end_on if use_end_on else mounted
     if tolerance is not None and match.error > tolerance:
         return None

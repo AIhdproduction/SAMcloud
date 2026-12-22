@@ -25,7 +25,7 @@ from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_tha
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
 from samcloud.dxf.config import LevelsConfig, load_dxf_config
 from samcloud.dxf.las_source import Frame, plausibility_warnings, read_las_info
-from samcloud.dxf.levels import Level, detect_levels
+from samcloud.dxf.levels import LEVELS_DETECTOR_VERSION, Level, detect_levels
 from samcloud.dxf.pipeline import cache_directory, generate_plan, is_stale, load_cached_result, save_cached_result
 from samcloud.dxf.preview import create_preview
 from samcloud.dxf.state import (
@@ -33,6 +33,7 @@ from samcloud.dxf.state import (
     LEVELS_USER,
     DxfProjectState,
     cloud_stamp,
+    keep_previous_levels,
     load_state,
     mark_levels_detected,
     ortho_config_for,
@@ -462,9 +463,10 @@ def run_clean_plan(
 def refine_openings_status(project_dir: Path, level_id: str | None) -> str:
     """'fresh' when openings_3d.json matches the plan walls AND the plan already contains it, else 'stale'/'missing'."""
     from samcloud.bim.openings3d import plan_has_current_openings, refine_status
+    from samcloud.bim.openings3d.storeywindows import storey_windows_current
 
     status = refine_status(project_dir, level_id or "")
-    if status == "fresh" and not plan_has_current_openings(project_dir, level_id or ""):
+    if status == "fresh" and not (plan_has_current_openings(project_dir, level_id or "") and storey_windows_current(project_dir, level_id or "")):
         return "stale"
     return status
 
@@ -526,6 +528,11 @@ def run_refine_openings(
     if outcome.status == "failed":
         logger.warning("Opening refinement failed; the plan keeps the 2D openings")
         return
+    from samcloud.bim.openings3d.storeywindows import apply_storey_windows
+
+    storey_windows = apply_storey_windows(project_dir, level.id)
+    if storey_windows:
+        logger.info(f"Opening refinement: {storey_windows} window(s) confirmed by the adjacent storey")
     if plan_has_current_openings(project_dir, level.id):
         progress(1.0, "Plan already contains the refined openings")
         return
@@ -807,26 +814,60 @@ def preview_status(project_dir: Path, las_path: Path) -> str:
     return "ok"
 
 
+NO_LEVELS_STORED = "no storeys stored"
+LEVEL_KEEP_TOLERANCE_M = 0.05  # the same storey: a smaller height change moves no wall / opening an assistant edit refers to
+LEVEL_RENUMBERED_M = 1.0  # storeys are at least 2 m apart: an id whose floor moved farther now names another storey
+
+
 def levels_redetect_reason(project_dir: Path, las_path: Path) -> str | None:
     """Why the stored storeys must be detected again before an automatic export, or None to keep them.
 
     Storeys are detected from the classified cloud (floor / ceiling peaks of the class histogram), so a re-classified cloud
-    (new labels, a removed fake floor) makes automatically detected storeys stale. They are never replaced when the user
-    edited them on the DXF/IFC page. In legacy projects the saved preview can verify the original detection.
+    (new labels, a removed fake floor) makes automatically detected storeys stale, and so does a newer detector
+    (``LEVELS_DETECTOR_VERSION``); a newer detector alone keeps storeys with assistant edits unless it only adds storeys.
+    They are never replaced when the user edited them on the DXF/IFC page. In legacy projects the saved preview can verify
+    the original detection; otherwise the storeys are kept and a detection that finds more of them is only logged.
     """
     state = load_state(project_dir)
     meta = state.levels_meta
     if meta is not None and meta.get("source") == LEVELS_USER:
         return None
     if not state.levels:
-        return "no storeys stored"
+        return NO_LEVELS_STORED
     if meta is not None:
         stored = meta.get("cloud")
         current = cloud_stamp(las_path)
         if meta.get("source") == LEVELS_DETECTED and stored is not None and current is not None and list(stored) != current:
             return "the point cloud changed since the storeys were detected"
+        if meta.get("source") == LEVELS_DETECTED and _detector_version(meta) < LEVELS_DETECTOR_VERSION and (
+            not levels_with_edits(project_dir) or _detection_only_adds_levels(project_dir, las_path, state)
+        ):
+            return f"the storey detection was improved (version {_detector_version(meta)} -> {LEVELS_DETECTOR_VERSION})"
         return None
 
+    reason = _legacy_redetect_reason(project_dir, state)
+    if reason is None:
+        _log_missing_legacy_levels(project_dir, state)
+    return reason
+
+
+def _log_missing_legacy_levels(project_dir: Path, state: DxfProjectState) -> None:
+    """Tell the user when the kept storeys of a legacy project are fewer than the detection finds (deleted by the user, or
+    never found by the old detector: the state cannot tell)."""
+    try:
+        xyz, cls = _read_analysis_preview(project_dir / "products" / "dxf" / "preview.npz", float(state.scale.get("factor", 1.0)),
+                                          logging.getLogger(__name__))
+        found = len(_detect_state_levels(state, xyz, cls))
+    except (OSError, EOFError, BadZipFile, KeyError, IndexError, TypeError, ValueError, RuntimeError):
+        return
+    if found > len(state.levels):
+        logging.getLogger("samcloud.dxf.jobs").warning(  # the job logger: this module runs as __main__ in a job
+            f"The detection finds {found} storeys, stored are {len(state.levels)}. The stored storeys are kept (it is unknown "
+            "whether storeys were deleted); use \"Detect storeys again\" on the DXF/IFC page to get all of them.")
+
+
+def _legacy_redetect_reason(project_dir: Path, state: DxfProjectState) -> str | None:
+    """Reason to replace storeys stored before ``levels_meta`` existed: only when they are exactly the old detector's output."""
     if levels_with_edits(project_dir):
         return None
     for index, level in enumerate(state.levels, 1):
@@ -844,6 +885,63 @@ def levels_redetect_reason(project_dir: Path, las_path: Path) -> str | None:
     if state.levels == original:
         return "legacy storeys match the original automatic detection"
     return None
+
+
+def _detector_version(meta: dict[str, Any]) -> int:
+    """Detector version that found the stored storeys; 0 when it was not recorded (or is unreadable)."""
+    value = meta.get("detector")
+    return value if isinstance(value, int) else 0
+
+
+def _detection_only_adds_levels(project_dir: Path, las_path: Path, state: DxfProjectState) -> bool:
+    """True when detecting again on the current preview adds storeys and leaves every stored one (id, floor, ceiling) and the
+    plan alignment as they are: assistant edits are keyed by level id and measured in the aligned plan frame."""
+    if preview_status(project_dir, las_path) != "ok":
+        return False  # another preview than the storeys were detected from: the result cannot be predicted
+    logger = logging.getLogger(__name__)
+    try:
+        xyz, cls = _read_analysis_preview(project_dir / "products" / "dxf" / "preview.npz", float(state.scale.get("factor", 1.0)), logger)
+        alignment = estimate_alignment(xyz, cls).to_dict()
+        if not np.allclose((state.alignment or {}).get("rotation", np.eye(3)), alignment["rotation"], atol=1e-4):
+            return False
+        found = {level["id"]: level for level in _detect_state_levels(replace(state, alignment=alignment), xyz, cls)}
+        return len(found) > len(state.levels) and all(
+            level["id"] in found and all(_same_height(level.get(key), found[level["id"]][key]) for key in ("floor_z", "ceiling_z"))
+            for level in state.levels
+        )
+    except (OSError, EOFError, BadZipFile, KeyError, IndexError, TypeError, ValueError, RuntimeError):
+        return False
+
+
+def _same_height(first: float | None, second: float | None) -> bool:
+    if first is None or second is None:
+        return first is second
+    return abs(float(first) - float(second)) <= LEVEL_KEEP_TOLERANCE_M
+
+
+def refresh_stale_levels(
+    project_dir: Path, las_path: Path, level_id: str | None, progress: ProgressCallback, cancel: CancelToken, logger: logging.Logger,
+    *, mode: str | None = None,
+) -> None:
+    """Detect stale storeys again before the page computes ``level_id``, by the rule of the automatic export
+    (:func:`levels_redetect_reason`). A failed detection is logged and the stored storeys are used; ValueError when
+    ``level_id`` names another storey afterwards."""
+    selected = next((level for level in load_state(project_dir).levels if level["id"] == level_id), None)
+    reason = levels_redetect_reason(project_dir, las_path) if selected is not None else None
+    if reason is None:
+        return
+    logger.info(f"Detecting storeys again: {reason}.")
+    keep_previous_levels(project_dir, reason)
+    try:
+        run_prepare_levels(project_dir, las_path, lambda _fraction, stage: progress(0.0, stage), cancel, logger, mode=mode, force=True)
+    except Cancelled:
+        raise
+    except Exception:  # noqa: BLE001 - the stored storeys still give a valid export
+        logger.warning("Storeys could not be detected again; the stored storeys are used.", exc_info=True)
+        return
+    current = next((level for level in load_state(project_dir).levels if level["id"] == level_id), None)
+    if current is None or abs(float(current["floor_z"]) - float(selected["floor_z"])) > LEVEL_RENUMBERED_M:
+        raise ValueError("The storeys were detected again and changed; choose the storey and start again.")
 
 
 def workflow_step_status(project_dir: Path, level_id: str | None, source: str) -> dict[str, str]:
@@ -980,6 +1078,8 @@ def run_all(
     ai_provider: str | None = None,
     ai_model: str | None = None,
     ai_review_fresh: bool = False,
+    refresh_levels: bool = False,
+    ai_second_pass: str | None = None,
 ) -> None:
     """Build the selected target's orthophoto, clean plan, and DXF export (+ IFC when indoor).
 
@@ -992,6 +1092,12 @@ def run_all(
     undone through the History first (user edits stay); it implies ``ai_review`` unless that is False. The review never
     fails the job; its one-line token summary ends the job log.
 
+    ``refresh_levels`` (CLI ``--refresh-levels``, the DXF page) detects stale storeys again first
+    (:func:`refresh_stale_levels`); the automatic export does that itself, once before its first storey.
+
+    ``ai_second_pass`` (CLI ``--ai-second-pass``, the automatic export's extra pass of a level) keeps the AI co-decision
+    as configured but reuses its answers of the first pass; ``"reviewed"`` also skips the AI review (done in that pass).
+
     The wall time and per-step seconds are recorded in reports/dxf_run_metrics.json, also on failure (with the review
     report as ``ai_review``)."""
     started_at = datetime.now(timezone.utc).isoformat()
@@ -1000,9 +1106,17 @@ def run_all(
     review: dict[str, Any] = {}
     status = "failed"
     try:
-        _run_all_steps(project_dir, las_path, level_id, progress, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
-                       language=language, ai_review=ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
-                       ai_review_fresh=ai_review_fresh)
+        from samcloud.assistant.advisor import codecide_run
+
+        # AI co-decision inside the geometry scripts of this run (on with the AI review; the scripts' rules are the fallback)
+        with codecide_run(project_dir, str(level_id or "site"), ai_review=True if ai_review_fresh and ai_review is None else ai_review,
+                          provider=ai_provider, model=ai_model, log=logger.info) as advisor:
+            if ai_second_pass:
+                _load_advisor_answers(project_dir, advisor, logger)
+            _run_all_steps(project_dir, las_path, level_id, progress, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
+                           language=language, ai_review=False if ai_second_pass == "reviewed" else ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
+                           ai_review_fresh=ai_review_fresh, refresh_levels=refresh_levels)
+            _save_advisor_answers(project_dir, advisor, logger)
         status = "completed"
     except Cancelled:
         status = "cancelled"
@@ -1027,6 +1141,43 @@ def run_all(
             logger.warning(f"Could not write DXF/IFC run metrics: {exc}")
 
 
+def _advisor_answers_path(project_dir: Path, advisor: Any) -> Path:
+    return Path(project_dir) / "reports" / f"ai_advisor_answers_{sanitize_dxf_name(advisor.scope)}.json"
+
+
+def _save_advisor_answers(project_dir: Path, advisor: Any, logger: logging.Logger) -> None:
+    """Keep the run's co-decision answers for a second pass of the level, which runs in its own process (also an empty
+    set: answers of an older run must not come back)."""
+    if advisor is None:
+        return
+    data = {"provider": getattr(advisor.provider, "name", None), "model": advisor.model, "entries": advisor.entries,
+            "answers": [[*key, choice] for key, choice in advisor._cache.items()], "seconds": advisor.spent_s, "cost_usd": advisor.cost_usd}
+    try:
+        path = _advisor_answers_path(project_dir, advisor)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
+    except OSError as exc:
+        logger.warning(f"AI co-decision answers not kept for a second pass: {exc}")
+
+
+def _load_advisor_answers(project_dir: Path, advisor: Any, logger: logging.Logger) -> None:
+    """Continue the first pass: its answers are not asked (and paid) again; its questions, time and cost count towards
+    the budgets and stay in the advisor report. Without readable answers of the same model every question is asked."""
+    if advisor is None:
+        return
+    try:
+        data = json.loads(_advisor_answers_path(project_dir, advisor).read_text(encoding="utf-8"))
+        if (data["provider"], data["model"]) != (getattr(advisor.provider, "name", None), advisor.model):
+            return
+        cache = {(topic, question, tuple(options), context): choice for topic, question, options, context, choice in data["answers"]}
+        entries = [dict(entry) for entry in data["entries"]]
+        seconds, cost = float(data["seconds"]), None if data["cost_usd"] is None else float(data["cost_usd"])
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logger.warning(f"AI co-decision answers of the first pass not readable: {type(exc).__name__}")
+        return
+    advisor._cache, advisor.entries, advisor.spent_s, advisor.cost_usd = cache, entries, seconds, cost
+
+
 def _run_all_steps(
     project_dir: Path,
     las_path: Path,
@@ -1045,10 +1196,14 @@ def _run_all_steps(
     ai_model: str | None = None,
     review: dict[str, Any] | None = None,
     ai_review_fresh: bool = False,
+    refresh_levels: bool = False,
 ) -> None:
     state = load_state(project_dir)
     info = read_las_info(las_path, cancel=cancel)
     effective_mode = _effective_mode(mode, state.mode_override, info.mode)
+    if refresh_levels and effective_mode == "indoor":
+        refresh_stale_levels(project_dir, las_path, level_id, progress, cancel, logger, mode=effective_mode)
+        state = load_state(project_dir)
     _resolve_job_level(state, effective_mode, level_id, "Compute everything")
     selected_source = str(source or state.segment_source or "combined")
 
@@ -1175,6 +1330,8 @@ def _cli_review_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         values["ai_model"] = str(args.ai_model)
     if getattr(args, "ai_review_fresh", None) == "1":
         values["ai_review_fresh"] = True
+    if getattr(args, "ai_second_pass", None):
+        values["ai_second_pass"] = args.ai_second_pass
     return values
 
 
@@ -1275,7 +1432,8 @@ def main() -> None:
     parser.add_argument("--ai-provider", required=False, default=None, help="run_all: AI provider of the review for this run only (e.g. ollama, claude_code)")
     parser.add_argument("--ai-model", required=False, default=None, help="run_all: AI model of the review for this run only (empty = recommended)")
     parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp")
-
+    parser.add_argument("--ai-second-pass", required=False, default=None, choices=["reviewed", "open"], help="run_all: extra pass of a level in the same run: reuse the AI co-decision answers; reviewed = the AI review is done")
+    parser.add_argument("--refresh-levels", action="store_true", help="run_all: detect stale storeys again first (improved detection, changed point cloud)")
     args = parser.parse_args()
     project_dir = Path(args.project).resolve()
     las_path = Path(args.las).resolve()
@@ -1348,7 +1506,7 @@ def main() -> None:
             run_prepare_levels(project_dir, las_path, progress, token, logger, mode=mode, force=force)
         elif action == "run_all":
             run_all(project_dir, las_path, level_id, progress, token, logger, mode=mode, source=source, force=force, **_language_kwargs(language),
-                    **_cli_review_kwargs(args))
+                    **_cli_review_kwargs(args), **({"refresh_levels": True} if args.refresh_levels else {}))
 
         finished_iso = datetime.now(timezone.utc).isoformat()
         write_job_status(status_file, action, "done", 1.0, "Complete", started=started_iso, finished=finished_iso, pid=os.getpid())

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from samcloud.dxf.alignment import AlignmentResult
 from samcloud.dxf.config import DxfExportConfig, load_dxf_config
 from samcloud.dxf.las_source import Frame
 from samcloud.dxf.layers import LayerConfig, LayerDefinition, load_layer_config
-from samcloud.dxf.levels import Level
+from samcloud.dxf.levels import LEVELS_DETECTOR_VERSION, Level
 from samcloud.dxf.pipeline import PlanSettings
 from samcloud.dxf.scale import ScaleState
 
@@ -68,7 +69,7 @@ class DxfProjectState:
     # Source-to-local frame origin the alignment and the storey heights were measured in (see resolve_frame_origin).
     frame_origin: list[float] | None = None
     # Where the stored storeys come from: {"source": "detected" | "user", "cloud": [size, mtime_ns] of the point cloud they
-    # were detected from}. None for states written before this was recorded (see samcloud.dxf.jobs.levels_redetect_reason).
+    # were detected from, "detector": LEVELS_DETECTOR_VERSION that found them}. None for states written before this was recorded (see samcloud.dxf.jobs.levels_redetect_reason).
     levels_meta: dict[str, Any] | None = None
     # The storeys an automatic re-detection replaced ({"levels", "levels_meta", "reason", "replaced_at"}), kept for recovery.
     previous_levels: dict[str, Any] | None = None
@@ -136,7 +137,7 @@ def cloud_stamp(path: Path | str | None) -> list[int] | None:
 
 def mark_levels_detected(state: DxfProjectState, las_path: Path | str | None) -> None:
     """Record that the stored storeys were just detected from ``las_path``."""
-    state.levels_meta = {"source": LEVELS_DETECTED, "cloud": cloud_stamp(las_path)}
+    state.levels_meta = {"source": LEVELS_DETECTED, "cloud": cloud_stamp(las_path), "detector": LEVELS_DETECTOR_VERSION}
 
 
 def mark_levels_edited(state: DxfProjectState) -> None:
@@ -144,6 +145,18 @@ def mark_levels_edited(state: DxfProjectState) -> None:
     meta = dict(state.levels_meta or {})
     meta["source"] = LEVELS_USER
     state.levels_meta = meta
+
+
+def keep_previous_levels(project_dir: Path | str, reason: str) -> None:
+    """Store the storeys about to be replaced in state.previous_levels (nothing a re-detection overwrites is lost)."""
+    state = load_state(project_dir)
+    state.previous_levels = {
+        "levels": [dict(level) for level in state.levels],
+        "levels_meta": None if state.levels_meta is None else dict(state.levels_meta),
+        "reason": reason,
+        "replaced_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save_state(project_dir, state)
 
 
 def _origin_list(value: Any) -> list[float] | None:

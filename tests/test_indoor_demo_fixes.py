@@ -149,6 +149,98 @@ def test_free_wall_end_is_continued_to_the_wall_it_points_at_unless_it_is_a_door
         assert added == 0
 
 
+@pytest.mark.parametrize("case", ["partial", "beside", "wall", "floor", "door", "desk"])
+def test_partly_visible_cabinet_has_a_separate_back_wall(case: str) -> None:
+    grid = _grid()
+    rows, cols = np.indices((grid.height, grid.width))
+    x = grid.min_x + (cols + 0.5) * grid.pixel_size
+    y = grid.max_y - (rows + 0.5) * grid.pixel_size
+    back = _face(0, (0.0, 0.0), (3.0, 0.0))
+    front = _face(1, (0.5, 0.6), (2.5, 0.6))
+    back.side = front.side = -1
+    runs = [dw.WallRun(i, 0.0, face.length, 0.15, "interior", "room") for i, face in enumerate([back, front])]
+    if case == "beside":
+        runs[0].end = 0.5
+    # Only the two ends of a cabinet below the ceiling were seen.
+    furniture = (abs(y - 0.6) < 0.03) & ((x < 1.1) | (x > 1.9))
+    wall = np.where(abs(y) < 0.03, 0xFFFF, 0).astype(np.uint32)
+    if case == "wall":
+        wall[abs(y - 0.6) < 0.03] = 0xFFFF
+    bits = wall.copy()
+    bits[furniture] = 0x10 if case == "desk" else 0x03FE
+    floor = (y > 0.0) & (y < 0.6) if case == "floor" else np.zeros_like(furniture)
+    openings = [_Opening("DOOR", (1.5, 0.6), 0.8)] if case == "door" else []
+    evidence = dw.WallEvidence(wall_bits=wall, all_bits=bits, storey_height=2.8, floor=floor)
+    _, units = dw._walls_behind_furniture(runs, [back, front], openings, furniture, evidence, floor, grid, 1.0, dw.DoubleWallSettings())
+    if case in ("partial", "beside"):
+        assert [run.face for run in runs] == [0]
+        assert runs[0].end >= 2.5
+        assert len(units) == 1
+        assert units[0][0].bounds == pytest.approx((0.5, 0.0, 2.5, 0.6))
+    else:
+        assert len(runs) == 2 and not units
+
+
+@pytest.mark.parametrize("case", ["hidden", "no_back", "walkable", "opening", "existing"])
+def test_hidden_wall_continues_to_the_return_only_with_backing_evidence(case: str) -> None:
+    grid = _grid()
+    rows, cols = np.indices((grid.height, grid.width))
+    x = grid.min_x + (cols + 0.5) * grid.pixel_size
+    y = grid.max_y - (rows + 0.5) * grid.pixel_size
+    faces = [_face(0, (3.0, 0.0), (5.0, 0.0)), _face(1, (0.0, 0.55), (0.0, 3.0))]
+    faces[0].side, faces[1].side = -1, 1
+    runs = [dw.WallRun(i, 0.0, face.length, 0.20, "exterior", "exterior") for i, face in enumerate(faces)]
+    if case == "existing":
+        faces.append(_face(2, (0.5, 0.0), (1.7, 0.0)))
+        faces[-1].side = -1
+        runs.append(dw.WallRun(2, 0.0, faces[-1].length, 0.20, "exterior", "room-edge"))
+    furniture = (abs(y - 0.57) < 0.03) & (x > 0.1) & (x < 2.4)
+    wall = np.zeros_like(x, dtype=np.uint32)
+    if case != "no_back":
+        wall[abs(y) < 0.03] = 0xC000  # only the strip above the cabinets
+    bits = wall.copy()
+    bits[furniture] = 0x03FE
+    floor = (x > 2.2) & (x < 3.0) if case == "walkable" else np.zeros_like(furniture)
+    openings = [_Opening("DOOR", (1.5, -0.1), 0.8)] if case == "opening" else []
+    evidence = dw.WallEvidence(wall_bits=wall, all_bits=bits, storey_height=2.8, floor=floor)
+    changes, _ = dw._walls_behind_furniture(runs, faces, openings, furniture, evidence, floor, grid, 1.0, dw.DoubleWallSettings())
+    if case == "hidden":
+        assert len(changes) == 1 and changes[0]["length_m"] == pytest.approx(3.0)
+        for face, run in zip(faces, runs, strict=True):
+            assert face.point(run.start) == pytest.approx((0.0, 0.0))
+    else:
+        assert not changes and all(run.start == 0 for run in runs)
+
+
+@pytest.mark.parametrize("width, expected", [(0.48, 1), (0.60, 0), (0.82, 0)])
+def test_narrow_wall_gap_is_closed_even_with_floor_and_camera_points(width: float, expected: int) -> None:
+    runs, faces = _t_gap_runs()
+    faces[1].start[1] = width
+    runs[1].end = faces[1].length
+    grid = _grid()
+    floor = np.ones((grid.height, grid.width), bool)
+    evidence = dw.WallEvidence(floor=floor, cameras=np.asarray([[1.9, 0.3]]))
+    added = dw._extend_free_ends(runs, faces, [], evidence, floor, grid, 1.0, dw.DoubleWallSettings())
+    assert added == expected
+
+
+def test_passage_min_width_is_a_setting() -> None:
+    runs, faces = _t_gap_runs()  # 0.87 m gap with floor everywhere: a passage at 0.6 m, a crack at 1.0 m
+    grid = _grid()
+    floor = np.ones((grid.height, grid.width), bool)
+    evidence = dw.WallEvidence(floor=floor)
+    assert dw._extend_free_ends(runs, faces, [], evidence, floor, grid, 1.0, dw.DoubleWallSettings(passage_min_width_m=1.0)) == 1
+
+
+def test_floor_along_one_wall_face_is_not_a_passage() -> None:
+    runs, faces = _t_gap_runs()
+    grid = _grid()
+    _, cols = np.indices((grid.height, grid.width))
+    floor = grid.min_x + (cols + 0.5) * grid.pixel_size > 1.93
+    evidence = dw.WallEvidence(floor=floor)
+    assert dw._extend_free_ends(runs, faces, [], evidence, floor, grid, 1.0, dw.DoubleWallSettings()) == 1
+
+
 # --------------------------------------------------------------------------------------------------------------------------
 # wall heights: a half-height wall needs the ceiling seen above it
 # --------------------------------------------------------------------------------------------------------------------------

@@ -71,7 +71,9 @@ def _safe_key(value: str, fallback: str) -> str:
 
 
 def find_project_outputs(project_dir: Path | str) -> list[Level]:
-    """Find and pair export DXFs with viewable IFC/GLB folders."""
+    """Find and pair export DXFs with viewable IFC/GLB folders (without storeys replaced by a new storey detection)."""
+    from samcloud.bim.building_export import load_level_plan, plan_level_keys, stale_level_reasons
+
     directory = Path(project_dir)
     names = _project_level_names(directory)
     by_suffix = {"site": "site"}
@@ -85,6 +87,12 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
         for candidate in sorted(bim.iterdir()):
             if candidate.is_dir() and (candidate / "model.glb").is_file():
                 ifc_dirs[candidate.name] = candidate
+    stale = stale_level_reasons(directory, dict.fromkeys([*ifc_dirs, *plan_level_keys(directory)]))
+    for key in stale:
+        ifc_dirs.pop(key, None)
+        plan = load_level_plan(directory, key)  # the state no longer knows the name in the file name of its DXF
+        for label in (key, key.removeprefix("level_"), *([plan.level_name] if plan is not None else [])):
+            by_suffix.setdefault(_safe_key(label, key), key)
 
     dxfs: dict[str, Path] = {}
     unmatched_dxfs: list[tuple[str, Path]] = []
@@ -96,6 +104,8 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
         if key is None:
             # A corresponding IFC key is a useful fallback when no DXF state was saved.
             key = next((item for item in ifc_dirs if _safe_key(item, item) == normalized), None)
+        if key in stale:
+            continue
         if key is None:
             unmatched_dxfs.append((normalized, path))
         else:

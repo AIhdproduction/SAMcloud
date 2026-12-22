@@ -28,6 +28,7 @@ import numpy as np
 from samcloud.bim.plan_model import BuildingPlan
 
 from .config import Settings
+from .detect import is_covered
 from .frames import FrameFeatures, measure_opening
 from .leaves import Leaf, find_leaf
 from .model import RefinedOpening
@@ -35,12 +36,33 @@ from .points import PointEvidence
 from .walls import WallLine, opening_placement, storey_height_m
 
 
-def classify_features(features: FrameFeatures, config: Settings, seeded: bool = True) -> tuple[str, str]:
+def classify_features(features: FrameFeatures, config: Settings, seeded: bool = True, advisor=None) -> tuple[str, str]:
     """(kind, reason) of one measured opening: ``door`` | ``passage`` | ``none``.
 
     ``seeded`` tells whether the 2D plan saw a door or passage there; only then does weak evidence (a single casing strip, door-class
     cells without a casing) keep the safe default, a door.  A gap that only the wall-plane measurement found needs real evidence.
+    These weak-evidence cases go to the run's AI advisor (``advisor`` or :func:`samcloud.assistant.advisor.current`) when
+    one is active; without an answer the rule decides.
     """
+    kind, reason, weak = _classify_rule(features, config, seeded)
+    if not weak or kind == "passage":
+        return kind, reason
+    from samcloud.assistant.advisor import resolve
+
+    ai = resolve(advisor)
+    if ai is None:
+        return kind, reason
+    options = ["door", "passage", "none"] if features.headroom_m is None or features.headroom_m < float(config.classify.passage_max_headroom_m) else ["door", "none"]
+    choice = ai.ask("opening_kind", "Indoor wall opening with only weak door evidence: is it a door, a passage (open doorway "
+                    "without door) or no opening (the wall continues; furniture or an unscanned stretch)?", options, default=kind,
+                    context={"plan_saw_opening": bool(seeded), "rule": reason, "measured": _describe(features)})
+    if choice is None or choice == kind:
+        return kind, reason
+    return choice, f"AI advisor ({reason})"
+
+
+def _classify_rule(features: FrameFeatures, config: Settings, seeded: bool) -> tuple[str, str, bool]:
+    """(kind, reason, weak evidence only) of :func:`classify_features` without the AI advisor."""
     cfg = config.classify
     frame = bool(features.frame_jambs) and features.head_frame
     # A closed leaf fills the opening with door-class points AND sits under a head strip; door-class points without a head (an open leaf
@@ -71,22 +93,22 @@ def classify_features(features: FrameFeatures, config: Settings, seeded: bool = 
     # Headroom below the limit, or no point at all between the search height and the ceiling (the gap runs up to the ceiling).
     to_ceiling = (features.head_m is None and bool(cfg.passage_unmeasured_head_open)) or (features.headroom_m is not None and features.headroom_m < float(cfg.passage_max_headroom_m))
     if frame:
-        return "door", f"frame ({'+'.join(features.frame_jambs)} jamb + head strip)"
+        return "door", f"frame ({'+'.join(features.frame_jambs)} jamb + head strip)", False
     if closed_leaf:
-        return "door", f"closed leaf (door cells {features.door_fraction:.2f}, head strip {features.head_cov:.2f})"
+        return "door", f"closed leaf (door cells {features.door_fraction:.2f}, head strip {features.head_cov:.2f})", False
     if lintel and on_wall:
-        return "door", f"lintel (headroom {features.headroom_m:.2f} m, head {features.head_m:.2f} m)"
+        return "door", f"lintel (headroom {features.headroom_m:.2f} m, head {features.head_m:.2f} m)", False
     if on_wall and to_ceiling and features.free_fraction >= float(cfg.passage_min_free_fraction) and floor_through:
         shown = "no point up to the ceiling" if features.headroom_m is None else f"headroom {features.headroom_m:.2f} m"
-        return "passage", f"free gap to the ceiling ({shown}, free cells {features.free_fraction:.2f}), no frame"
+        return "passage", f"free gap to the ceiling ({shown}, free cells {features.free_fraction:.2f}), no frame", False
     # Weak evidence keeps a plan door only on an observed wall (``classify.weak_door_needs_wall``): door-class points in a gap
     # with no wall beside it are an open leaf standing in the room (a leaf lying along the wall it hinges at, or across a hall).
     weak_needs_wall = bool(getattr(cfg, "weak_door_needs_wall", False))
     if weak and seeded and (on_wall or not weak_needs_wall):
-        return "door", "weak door evidence kept (safe default)"
+        return "door", "weak door evidence kept (safe default)", True
     if not on_wall:
-        return "none", f"no door evidence and not on an observed wall (wall beside the opening {max(features.side_wall_cov.values(), default=0.0):.2f})"
-    return "none", f"no door evidence and no measured free gap (headroom {features.headroom_m}, free cells {features.free_fraction:.2f}, blocked {features.blocked_fraction:.2f}, weak evidence without a plan door ignored: {weak and not seeded})"
+        return "none", f"no door evidence and not on an observed wall (wall beside the opening {max(features.side_wall_cov.values(), default=0.0):.2f})", weak
+    return "none", f"no door evidence and no measured free gap (headroom {features.headroom_m}, free cells {features.free_fraction:.2f}, blocked {features.blocked_fraction:.2f}, weak evidence without a plan door ignored: {weak and not seeded})", weak
 
 
 def _mirrored(line: WallLine, angle: float) -> bool:
@@ -413,6 +435,16 @@ def restore_framed_duplicates(
     return restored
 
 
+def restore_windows(kept: list[RefinedOpening], duplicates: list[RefinedOpening], plan: BuildingPlan, config: Settings) -> list[RefinedOpening]:
+    """Windows the duplicate filter gave up for a door candidate that turned out to be no opening: no final opening of the wall
+    touches their span any more."""
+    restored: list[RefinedOpening] = []
+    for record in sorted((item for item in duplicates if item.kind == "window"), key=lambda item: -item.confidence):
+        if not is_covered(record, [*kept, *restored], plan, config):
+            restored.append(record)
+    return restored
+
+
 def classify_openings(
     openings: list[RefinedOpening], lines: list[WallLine], evidence_points: PointEvidence, plan: BuildingPlan, config: Settings, duplicates: list[RefinedOpening] | None = None,
 ) -> tuple[list[RefinedOpening], list[dict[str, Any]], dict[str, Any]]:
@@ -448,6 +480,7 @@ def classify_openings(
     kept = assign_leaves(kept, evidence_points.door_points, config, plan.units_per_metre)
     kept, shadows = drop_leaf_shadows(kept, config, plan.units_per_metre)
     dropped.extend(shadows)
+    kept.extend(restore_windows(kept, duplicates or [], plan, config))  # last: a door the scan found wins
     ordered = sorted(kept, key=lambda item: (item.center[1], item.center[0]))
     for index, record in enumerate(ordered, start=1):
         record.id = f"C{index:03d}"

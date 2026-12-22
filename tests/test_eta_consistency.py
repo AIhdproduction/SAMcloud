@@ -315,6 +315,7 @@ def test_initial_panorama_plan_matches_replan_dense_stereo(
     outdir = tmp_path / "products"
     outdir.mkdir()
     face_size = int(load_global_config("defaults.yml")["acquisition"]["panorama"]["cubemap_face_size"])
+    assert face_size == 0  # native: the 5760 px panorama gives 1440 px faces
     args = argparse.Namespace(
         capture_type="panorama_360", panorama_images=str(sources), panorama_video=None, frame_interval=1.0,
         cubemap_face_size=face_size, images=None, class_set="indoor", depth_model="large",
@@ -331,7 +332,7 @@ def test_initial_panorama_plan_matches_replan_dense_stereo(
     # what the replan after write_image_list sees: the real cubemap faces
     faces = tmp_path / "cubemap"
     (faces / "front").mkdir(parents=True)
-    Image.new("RGB", (face_size, face_size), (90, 90, 90)).save(faces / "front" / "pano_0001.jpg")
+    Image.new("RGB", (1440, 1440), (90, 90, 90)).save(faces / "front" / "pano_0001.jpg")
     (outdir / "image_list.txt").write_text("front/pano_0001.jpg\n", encoding="utf-8")
     replan_size, _reason = pipeline._dense_size_from_inputs(dense_config, outdir, faces)
     replanned = pipeline._build_estimator(args, 2136, colmap_config, resume=False, dense_max_image_size=replan_size)

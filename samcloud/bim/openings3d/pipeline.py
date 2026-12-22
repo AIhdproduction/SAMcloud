@@ -43,9 +43,10 @@ from .detect import (
 from .evidence import LineEvidence, build_line_evidence
 from .images import camera_key, select_images, usable_cameras
 from .model import OpeningsResult, load_openings_3d, openings_3d_path, openings_3d_sha256, save_openings_3d
-from .points import collect_point_evidence
+from .points import collect_point_evidence, extend_over_glazing, glazing_strips
 from .pointsonly import detect_point_openings, points_only_detection
 from .strongpoints import promote_strong_windows
+from .storeywindows import candidate_entry
 from .scoring import Scorer, Sam3Scorer, score_images, scores_directory
 from .voting import LineVotes, merge_faces, vote_faces
 from .walls import WallLine, opening_placement, plan_frame, wall_faces, wall_lines, walls_fingerprint, walls_match
@@ -395,7 +396,12 @@ def _compute_full(
     directory = scores_directory(root, config)
     paths = score_images(keys, by_key, directory, config, scorer or Sam3Scorer(config), progress=lambda f, s: progress(0.08 + 0.37 * f, s), cancel=cancel)
     t_score = time.time() - started - t_select
-    evidence_points = collect_point_evidence(point_source, lines, plan, frame, config, want_cloud=True, progress=lambda f, s: progress(0.45 + 0.2 * f, s), cancel=cancel)
+    evidence_points = collect_point_evidence(point_source, lines + glazing_strips(lines, config), plan, frame, config, want_cloud=True, progress=lambda f, s: progress(0.45 + 0.2 * f, s), cancel=cancel)
+    # The photographs voted on the planned lines (their grids stay as they are); a glass band beyond a line end is added from its
+    # points alone, as strong windows.
+    glazed_grids = {line.id: evidence_points.grids[line.id] for line in lines}
+    glazed_grids.update({key: evidence_points.grids.pop(key) for key in list(evidence_points.grids) if key.endswith(("<", ">"))})
+    glazed = [(line, own) for line, own in zip(extend_over_glazing(lines, glazed_grids, config), lines) if line is not own]
     if evidence_points.cloud is None or not len(evidence_points.cloud):
         return None
     votes = vote_faces(selection, faces, by_key, paths, evidence_points.cloud, plan, frame, config, device=device, progress=lambda f, s: progress(0.65 + 0.25 * f, s), cancel=cancel)
@@ -407,10 +413,16 @@ def _compute_full(
     evidence = {line_id: build_line_evidence(line_by_id[line_id], evidence_points.grids[line_id], merge_faces(parts), config) for line_id, parts in by_line.items()}
     detection = _detect_full(evidence, plan, config, root, lines)
     promoted = promote_strong_windows(evidence, detection, plan, config)
+    if glazed:
+        cell = float(config.grid.cell_m)
+        # only windows on the continuation count: the original stretch (its columns in the continued grid) was voted on
+        voted = {line.id: ((line.pad_start_m - own.pad_start_m), (line.pad_start_m - own.pad_start_m) + evidence_points.grids[own.id]["win"].shape[1] * cell)
+                 for line, own in glazed}
+        promoted += promote_strong_windows({line.id: build_line_evidence(line, glazed_grids[line.id], None, config) for line, _ in glazed}, detection, plan, config, voted)
     if promoted:
         _LOGGER.info("openings3d: %d window(s) kept on strong point evidence without a photograph vote", promoted)
-    unconfirmed = _unconfirmed(plan, evidence, detection, config)
     door_summary = _classify_doors(detection, lines, evidence_points, plan, config)
+    unconfirmed = _unconfirmed(plan, evidence, detection, config) + [candidate_entry(record) for record in detection.storey_candidates]
     # Only deterministic numbers go into openings_3d.json (its hash tells whether the openings changed); timings are logged.
     stats = {"images": len(keys), "faces_voted": len(votes), "points": evidence_points.point_count, "doors": door_summary}
     _LOGGER.info("openings3d: selection %.1f s, SAM scoring %.1f s, total %.1f s", t_select, t_score, time.time() - started)
@@ -420,7 +432,8 @@ def _compute_full(
 def _compute_points(root: Path, plan: BuildingPlan, lines: list[WallLine], config: Settings, point_source: Path, progress: ProgressFn, cancel: Callable[[], bool] | None) -> tuple[Detection, dict[str, Any], list[dict[str, Any]]]:
     started = time.time()
     frame = plan_frame(plan)
-    evidence_points = collect_point_evidence(point_source, lines, plan, frame, config, want_cloud=False, progress=lambda f, s: progress(0.8 * f, s), cancel=cancel)
+    evidence_points = collect_point_evidence(point_source, lines + glazing_strips(lines, config), plan, frame, config, want_cloud=False, progress=lambda f, s: progress(0.8 * f, s), cancel=cancel)
+    lines = extend_over_glazing(lines, evidence_points.grids, config)
     progress(0.85, "Detecting openings from points")
     evidence = {line.id: build_line_evidence(line, evidence_points.grids[line.id], None, config) for line in lines}
     detection = points_only_detection(evidence, _seeds(plan), plan, config)

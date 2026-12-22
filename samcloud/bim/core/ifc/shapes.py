@@ -155,21 +155,31 @@ def crown_mesh(
     """
     profile = _CROWN_PROFILES.get(shape, _CROWN_PROFILES["ellipsoid"])
     radius = diameter / 2.0
+    return crown_profile_mesh(centre_xy, base_z, height, [(h, radius * rr, radius * rr, 0.0, 0.0) for h, rr in profile])
+
+
+def crown_profile_mesh(
+    centre_xy: Vec2, base_z: float, height: float, profile: Sequence[Sequence[float]],
+) -> tuple[list[Vec3], list[tuple[int, int, int]]]:
+    """Closed lathe mesh of a crown from its measured profile: rows ``(h, rx, ry, dx, dy)`` bottom to top, ``h`` the height
+    fraction above ``base_z``, ``rx``/``ry`` the half widths (m) along x / y and ``dx``/``dy`` the ring centre relative to
+    ``centre_xy`` (a leaning or one-sided crown).  A row with ``rx = ry = 0`` is a pole (closes that end with one vertex),
+    otherwise the end is closed by a centre-fan cap.  Every ring costs 24 triangles (4 rings = 96; stylised crowns have 72)."""
     cx, cy = centre_xy
     vertices: list[Vec3] = []
     rings: list[int | None] = []      # first vertex index of each full ring, None for a pole
     pole_index: dict[int, int] = {}
-    for position, (h, rr) in enumerate(profile):
+    for position, (h, rx, ry, dx, dy) in enumerate(profile):
         z = base_z + height * h
-        if rr <= 1e-9:
+        if rx <= 1e-9 and ry <= 1e-9:
             pole_index[position] = len(vertices)
-            vertices.append((cx, cy, z))
+            vertices.append((cx + dx, cy + dy, z))
             rings.append(None)
             continue
         rings.append(len(vertices))
         for sector in range(_CROWN_SECTORS):
             azimuth = 2.0 * np.pi * sector / _CROWN_SECTORS
-            vertices.append((cx + radius * rr * np.cos(azimuth), cy + radius * rr * np.sin(azimuth), z))
+            vertices.append((cx + dx + rx * np.cos(azimuth), cy + dy + ry * np.sin(azimuth), z))
     triangles: list[tuple[int, int, int]] = []
     last = len(profile) - 1
     # Bottom end: pole fan, or a centre vertex closing the first ring.
@@ -177,7 +187,7 @@ def crown_mesh(
         bottom_pole, first = pole_index[0], rings[1]
     else:
         bottom_pole, first = len(vertices), rings[0]
-        vertices.append((cx, cy, base_z))
+        vertices.append((cx + profile[0][3], cy + profile[0][4], base_z + height * profile[0][0]))
     for sector in range(_CROWN_SECTORS):
         triangles.append((bottom_pole, first + (sector + 1) % _CROWN_SECTORS, first + sector))
     for position in range(last):
@@ -192,7 +202,7 @@ def crown_mesh(
         top_pole, ring = pole_index[last], rings[last - 1]
     else:
         top_pole, ring = len(vertices), rings[last]
-        vertices.append((cx, cy, base_z + height))
+        vertices.append((cx + profile[last][3], cy + profile[last][4], base_z + height * profile[last][0]))
     for sector in range(_CROWN_SECTORS):
         triangles.append((ring + sector, ring + (sector + 1) % _CROWN_SECTORS, top_pole))
     return vertices, triangles
@@ -337,13 +347,15 @@ def stylised_tree(
     crown_shape: str = "ellipsoid",
     crown_base_z: float | None = None,
     crown_offset: Vec2 = (0.0, 0.0),
+    crown_profile: Sequence[Sequence[float]] | None = None,
 ) -> tuple[Entity, Entity]:
     """Return ``(trunk, crown)`` as two closed IfcTriangulatedFaceSet items for ONE Body/Tessellation representation.
 
     The trunk is a 12-sided cylinder from the terrain (``base_z``) to the crown base; the crown (72 triangles)
     is centred on ``trunk_xy + crown_offset`` (the trunk may stand off-centre under the crown).  Its lowest point is ``crown_base_z`` (default: the
     legacy ``height - max(0.55 * height, 0.6 * crown_diameter)`` rule, never below ``base_z + 0.3``); the trunk
-    runs up to ``crown_base + 0.15 * crown height`` so that both meshes overlap and look connected.
+    runs up to ``crown_base + 0.15 * crown height`` so that both meshes overlap and look connected.  A measured
+    ``crown_profile`` (:func:`crown_profile_mesh` rows) replaces the stylised ``crown_shape`` / ``crown_diameter`` crown.
     """
     if crown_base_z is None:
         crown_height = max(height * 0.55, crown_diameter * 0.6)
@@ -359,8 +371,11 @@ def stylised_tree(
         crown_height = max(base_z + height - crown_base, 0.2 * height)
     tv, tt = trunk_mesh(trunk_xy, base_z, crown_base + _TRUNK_INTO_CROWN * crown_height - base_z, trunk_diameter)
     centre = (trunk_xy[0] + crown_offset[0], trunk_xy[1] + crown_offset[1])
-    cv, ct = crown_mesh(centre, crown_base, crown_height, crown_diameter, crown_shape)
-    assert len(ct) <= 120 and 60 <= len(ct) + len(tt) <= 120
+    if crown_profile:
+        cv, ct = crown_profile_mesh(centre, crown_base, crown_height, crown_profile)
+    else:
+        cv, ct = crown_mesh(centre, crown_base, crown_height, crown_diameter, crown_shape)
+    assert len(ct) <= (96 if crown_profile else 72) and 60 <= len(ct) + len(tt) <= (140 if crown_profile else 120)
     return triangulated_face_set(ifc, tv, tt), triangulated_face_set(ifc, cv, ct)
 
 

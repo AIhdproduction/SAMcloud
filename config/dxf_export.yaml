@@ -31,13 +31,15 @@ levels:
   stair_cluster_eps: 0.35
   stair_cluster_min_samples: 8
   # Storeys without floor-class points (stairwells): a horizontal peak of these LAS classes (unclassified, stairs) on a
-  # slab (above a ceiling peak, at most this thick) with a ceiling 2-6 m above is a floor; [] = off.
+  # slab (above a ceiling peak, at most this thick) with a ceiling 2-6 m above is a floor, as is a large horizontal
+  # surface of any class there (floor labelled wall); [] = off (both).
   slab_floor_classes: [1, 105]
   max_slab_thickness_m: 1.0
   # Share of the storey ceiling above that must lie over the slab (gallery / loft bed in a high room: no storey).
   slab_ceiling_overlap: 0.5
-  # Exception: a regular storey sequence (storey height of the two floors below +- this) with stairs up to the slab
-  # (top storey of a stairwell under the roof of the open shaft).
+  # Exception (top storey of a stairwell under the roof of the open shaft): stairs lead up to the slab and it continues
+  # the storey stack - it sits on the slab over the ceiling of the storey below, or keeps a regular storey sequence
+  # (storey height of the two floors below +- this).
   storey_sequence_tolerance_m: 0.4
 geometry:
   indoor_cell_size: 0.02

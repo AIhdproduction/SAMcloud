@@ -175,6 +175,8 @@ class StructureAnalysis:
             "width_m": round(stair.width_m, 4), "riser_count": stair.riser_count, "riser_height_m": round(stair.riser_height_m, 4),
             "tread_depth_m": round(stair.tread_depth_m, 4), "from_z": self._z_local(stair.from_z_m), "to_z": self._z_local(stair.to_z_m),
             "footprint": ring_local(stair.footprint, upm), "confidence": stair.confidence, "evidence": stair.evidence,
+            "waist_m": round(stair.waist_m, 4), "waist_measured": stair.waist_measured, "railings": stair.railings,
+            "landing": None if stair.landing is None else {"outline": ring_local(stair.landing.outline, upm), "z": self._z_local(stair.landing.z_m)},
         }
 
 

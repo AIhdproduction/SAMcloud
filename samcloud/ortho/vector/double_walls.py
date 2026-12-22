@@ -39,9 +39,14 @@ from shapely import make_valid
 from shapely.geometry import GeometryCollection, LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
+from .wardrobe_fronts import WardrobeFrontSettings
 from .wall_sides import MeasuredWall, WallSideEvidence, apply_measured_bands, doorway_walls
 from .opening_bands import apply_lintel_bands, flush_interrupted_runs, host_run, run_band
 from .raster_grid import RasterGrid
+
+CABINET_FRONT_SHARE = 0.40  # A partly hidden row must still have vertical furniture over a substantial length.
+CABINET_BACK_SHARE = 0.25  # Require independent wall returns along the projected line behind the furniture.
+CABINET_VERTICAL_BINS = 4  # Several occupied levels distinguish a cabinet face from a single shelf or desk top.
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,13 +152,14 @@ class DoubleWallSettings:
     # side and the wall line stays closed between the windows.  False = old behaviour.
     isolated_opening_ends: bool = False
     # A free wall end continues along its line to the wall body it points at across a gap of at most extend_free_end_max_m when
-    # the gap is no doorway: no opening in it, measured free floor on at most extend_free_end_max_floor of it, and no camera of
+    # the gap has no explicit opening and is too narrow for a passage or has neither floor evidence nor a camera of
     # the walk within extend_free_end_camera_m of it (a wall seen only above a desk on one side and behind a wardrobe on the other
     # ends short of the wall it runs into, and the rooms on both sides flood into each other).  False = old behaviour.
     extend_free_ends: bool = False
     extend_free_end_max_m: float = 1.2
     extend_free_end_max_floor: float = 0.20
     extend_free_end_camera_m: float = 0.40
+    passage_min_width_m: float = 0.6  # floor or camera samples alone cannot turn a narrower crack into a passage
     # A short wall piece with a free end and no wall of its own (no wall-class points over wall height on either face, no opening on
     # it) is no wall: the edge of a floor hidden by clutter or of a ceiling patch made it.  Such pieces are peeled from the free end
     # inwards (a chain of them goes piece by piece).  Also a short unsupported piece that a camera of the walk passed through goes
@@ -538,6 +544,11 @@ def build_double_walls(
         cabinet_stats, cabinet_units = _cabinet_wall_runs(runs, faces, tall_units.cabinet, evidence, grid, upm, settings, [item for item in builtins if isinstance(item, Polygon) and not item.is_empty], free)
         stats.update(cabinet_stats)
         unit_shapes.extend(cabinet_units)
+    if settings.cabinet_walls and furniture is not None and evidence is not None and evidence.wall_bits is not None and evidence.all_bits is not None:
+        recovered, units = _walls_behind_furniture(runs, faces, openings, furniture, evidence, free, grid, upm, settings)
+        stats["cabinet_back_extensions"] = recovered
+        stats["cabinet_fronts_replaced"] = len(units)
+        unit_shapes.extend(units)
     if settings.leaf_walls:
         stats["double_wall_leaf_runs_dropped"] = _drop_leaf_runs(runs, faces, openings, upm, settings)
     spans = list(close_spans)
@@ -1792,8 +1803,8 @@ def _extend_free_ends(runs: list[WallRun], faces: list[_Face], openings: list[An
     A wall seen only above furniture (a desk in front of it on one side, a wardrobe on the other) ends where its points end, a
     short way before the wall it really runs into; the rooms on both sides then flood into each other through that gap.  The
     end is continued along its own line to the first wall body within ``extend_free_end_max_m`` when nothing says the gap is a
-    doorway: no opening in it, the floor in the gap was not measured free (``extend_free_end_max_floor``: a doorway always shows
-    the floor through it) and no camera of the walk passed through it (``extend_free_end_camera_m``).
+    doorway. Explicit openings always win. At passage width, measured floor through the wall or a camera on the walk
+    protects the opening. A narrow slit stays a defect even when floor points are visible inside it.
     """
     face_of = {face.index: face for face in faces}
     bands = [(run, _band(face_of[run.face], run.start, run.end, run.thickness)) for run in runs if run.thickness > 0.0]
@@ -1833,12 +1844,15 @@ def _extend_free_ends(runs: list[WallRun], faces: list[_Face], openings: list[An
         gap = LineString([tuple(a), tuple(b)]).buffer(run.thickness / 2.0, cap_style=2)
         if any(gap.intersects(box) and gap.intersection(box).area > 0.05 * gap.area for box in opening_boxes):
             continue
-        if floor is not None:
+        passage_width = distance >= settings.passage_min_width_m * upm
+        if passage_width and floor is not None:
             across = np.asarray((-direction[1], direction[0]))
             samples = np.asarray([a + direction * t * distance + across * s * run.thickness / 2.0 for t in np.linspace(0.1, 0.9, 9) for s in (-0.6, 0.0, 0.6)])
-            if float(np.mean(_lookup(floor, grid, samples))) > settings.extend_free_end_max_floor:
+            # A patch of floor along only one wall face does not cross the wall.
+            through = _lookup(floor, grid, samples).reshape(-1, 3)
+            if np.all(np.mean(through, axis=0) > settings.extend_free_end_max_floor):
                 continue
-        if cameras is not None:
+        if passage_width and cameras is not None:
             segment = LineString([tuple(a), tuple(b)])
             if any(segment.distance(Point(float(x), float(y))) <= settings.extend_free_end_camera_m * upm for x, y in cameras):
                 continue
@@ -3142,6 +3156,152 @@ def _tall_unit_runs(
         output.extend(_label_unit(unit, fridge, grid, upm, settings))
     stats["tall_unit_rects"] = [[round(float(value), 3) for value in shape.bounds] + [label] for shape, label in output]
     return output, stats
+
+
+def _walls_behind_furniture(
+    runs: list[WallRun], faces: list[_Face], openings: list[Any], furniture: np.ndarray, evidence: WallEvidence,
+    free: np.ndarray, grid: RasterGrid, upm: float, settings: DoubleWallSettings,
+) -> tuple[list[dict[str, Any]], list[tuple[Polygon, str]]]:
+    """Continue a measured wall behind furniture and remove false parallel fronts before making wall bodies."""
+    limits = WardrobeFrontSettings()
+    face_of = {face.index: face for face in faces}
+    floor = evidence.floor if evidence.floor is not None else free
+    step = settings.sample_step_m * upm
+    tolerance = limits.depth_tolerance_m * upm
+    near, far = limits.min_depth_m * upm, limits.max_depth_m * upm
+    recovered = []
+    units = []
+
+    def profile(face: _Face, low: float, high: float, d0: float, d1: float) -> tuple[np.ndarray, np.ndarray]:
+        # Pool neighbouring pixels only across the face. A missing stretch stays missing along the wall.
+        along = np.arange(low + step / 2, high, step)
+        offsets = np.arange(d0, d1 + grid.pixel_size / 2, grid.pixel_size)
+        points = face.start + along[:, None, None] * face.direction + offsets[None, :, None] * face.solid_normal
+        shape = (len(along), len(offsets))
+        wall = _lookup(evidence.wall_bits, grid, points, 0).reshape(shape)
+        bits = _lookup(evidence.all_bits, grid, points, 0).reshape(shape)
+        labelled = _lookup(furniture, grid, points).reshape(shape)
+        vertical = np.zeros(shape, dtype=np.uint8)
+        for level in range(evidence.bins):
+            vertical += ((bits >> level) & 1).astype(np.uint8)
+        return np.bitwise_or.reduce(wall, axis=1), np.any(labelled & (vertical >= CABINET_VERTICAL_BINS), axis=1)
+
+    def clear_span(run: WallRun, other: WallRun, low: float, high: float) -> bool:
+        face = face_of[run.face]
+        if _fill_outside_openings(face, run, low, high, openings, upm) != [(low, high)]:
+            return False
+        # Never cover a second wall or a local passage in a long, otherwise occluded strip.
+        body = _band(face, low, high, run.thickness)
+        if any(candidate is not run and candidate is not other and candidate.thickness > 0
+               and body.intersection(_band(face_of[candidate.face], candidate.start, candidate.end, candidate.thickness)).area > tolerance * run.thickness
+               for candidate in runs):
+            return False
+        samples = _box_samples(face, low, high, 0, run.thickness, step)
+        rows = len(np.arange(low + step / 2, high, step))
+        if not rows or not len(samples):
+            return False
+        floor_cells = _lookup(floor, grid, samples).reshape(rows, -1)
+        if np.mean(floor_cells) > settings.tall_unit_max_free or any(
+            (last - first + 1) * step >= settings.passage_min_width_m * upm
+            for first, last in _flag_runs(np.mean(floor_cells, axis=1) > settings.extend_free_end_max_floor, 1)
+        ):
+            return False
+        return True
+
+    # An exterior face can disappear entirely behind a row of cabinets. Stop at the first return, never
+    # extrapolate into open space. The back line needs its own wall points as well as furniture in front.
+    for run, end, _, direction in _free_ends(runs, faces, openings, upm, settings):
+        face = face_of[run.face]
+        if run.kind != "exterior" or not _is_measured_face(face) or run.thickness <= 0 or run.evidence == "door-fill":
+            continue
+        start = run.end if end else run.start
+        origin = face.point(start)
+        targets = []
+        for other in runs:
+            cross = face_of[other.face]
+            if other is run or other.thickness <= 0 or not _parallel(direction, cross.normal, settings.pair_angle_deg):
+                continue
+            corner = _line_intersection(origin, direction, cross.start, cross.direction)
+            if corner is None:
+                continue
+            s = float((corner - cross.start) @ cross.direction)
+            distance = float((corner - origin) @ direction)
+            if distance > 0 and other.start - far <= s <= other.end + far:
+                targets.append((distance, other, s))
+        if not targets:
+            continue
+        distance, other, s = min(targets, key=lambda item: item[0])
+        if distance < limits.min_length_m * upm:
+            continue
+        low, high = sorted((start, start + (distance if end else -distance)))
+        if not clear_span(run, other, low, high):
+            continue
+        wall, _ = profile(face, low, high, -tolerance, tolerance)
+        if np.mean(wall != 0) < CABINET_BACK_SHARE:
+            continue
+        _, front = profile(face, low, high, -far, -near)
+        if np.mean(front) < CABINET_FRONT_SHARE:
+            continue
+        if any((last - first + 1) * step > settings.extend_free_end_max_m * upm
+               for first, last in _flag_runs(~front & (wall == 0), 0)):
+            continue
+        cross = face_of[other.face]
+        a, b = min(other.end, s), max(other.start, s)
+        if b > a and (_fill_outside_openings(cross, other, a, b, openings, upm) != [(a, b)]
+                      or _share(floor, grid, _box_samples(cross, a, b, 0, other.thickness, step)) > settings.tall_unit_max_free):
+            continue
+        other.start, other.end = min(other.start, s), max(other.end, s)
+        run.start, run.end = min(run.start, low), max(run.end, high)
+        recovered.append({"start": face.point(low).tolist(), "end": face.point(high).tolist(), "length_m": distance / upm})
+
+    # A front itself may have survived the wall-height test because that test also accepts any-class
+    # vertical surfaces. Only a measured parallel wall behind it can take its place.
+    removed = set()
+    for run in runs:
+        face = face_of[run.face]
+        if run.thickness <= 0 or run.end - run.start < limits.min_length_m * upm or run.evidence in ("face", "depth", "niche"):
+            continue
+        wall, front = profile(face, run.start, run.end, -tolerance, tolerance)
+        if not len(front) or np.mean(front) < CABINET_FRONT_SHARE or np.mean(wall != 0) > settings.cabinet_run_max_support:
+            continue
+        backs = []
+        for other in runs:
+            back = face_of[other.face]
+            if other is run or id(other) in removed or other.thickness <= 0 or not _is_measured_face(back):
+                continue
+            if not _parallel(face.direction, back.direction, settings.pair_angle_deg) or face.solid_normal @ back.solid_normal <= 0:
+                continue
+            lo, hi = sorted(float((face.point(t) - back.start) @ back.direction) for t in (run.start, run.end))
+            if max(lo - other.end, other.start - hi) > tolerance:
+                continue
+            # Measure at both ends of the front. A small angle error grows with the length of a cabinet row.
+            depths = [float((back.start - face.point(t)) @ back.solid_normal) / float(face.solid_normal @ back.solid_normal)
+                      for t in (run.start, run.end)]
+            if min(depths) >= near and max(depths) <= far and abs(depths[1] - depths[0]) <= tolerance:
+                missing = max(other.start - lo, 0.0) + max(hi - other.end, 0.0)
+                backs.append((missing, min(depths), other, lo, hi))
+        if not backs:
+            continue
+        missing, depth, other, lo, hi = min(backs, key=lambda item: item[:2])
+        if any(a < run.end and b > run.start for a, b in _along_spans(face, openings, depth, upm)):
+            continue
+        if _share(floor, grid, _box_samples(face, run.start, run.end, 0, depth, step)) > settings.tall_unit_max_free:
+            continue
+        if missing > tolerance:
+            # A wall measured only beside the cabinet needs corroboration above the hidden part.
+            back = face_of[other.face]
+            spans = [(a, b) for a, b in ((lo, other.start), (other.end, hi)) if b - a > tolerance]
+            if not spans or not all(clear_span(other, run, a, b) for a, b in spans):
+                continue
+            if any(np.mean(profile(back, a, b, -tolerance, tolerance)[0] != 0) < CABINET_BACK_SHARE for a, b in spans):
+                continue
+            other.start, other.end = min(other.start, lo), max(other.end, hi)
+            for a, b in spans:
+                recovered.append({"start": back.point(a).tolist(), "end": back.point(b).tolist(), "length_m": (b - a) / upm})
+        removed.add(id(run))
+        units.append((_band(face, run.start, run.end, depth), "Cabinet"))
+    runs[:] = [run for run in runs if id(run) not in removed]
+    return recovered, units
 
 
 def _cabinet_wall_runs(

@@ -496,17 +496,25 @@ def reconstruct_from_project_files(
     cloud = load_scene_cloud(ply, frame, settings.classes)
     if cloud is None:
         return None
-    from samcloud.bim.furniture_recon.discover import canonical_semantic_labels, discover_missing_items, load_instance_labels, merge_split_appliances
+    from samcloud.bim.furniture_recon.discover import (
+        canonical_semantic_labels, discover_missing_items, load_instance_confidences, load_instance_labels, merge_split_appliances, relabel_storage_items,
+    )
 
     relabelled = canonical_semantic_labels(items)
     added: list[Any] = []
     merged: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    storage_relabelled: list[dict[str, Any]] = []
     if settings.discover_instances:
+        storage_relabelled = relabel_storage_items(
+            items, cloud, load_instance_labels(instances_path), load_instance_confidences(instances_path), units_per_metre=units_per_metre, floor_z=floor_z,
+        )
         merged = merge_split_appliances(items, cloud, units_per_metre=units_per_metre)
         from samcloud.bim.plan_model import PlanFurniture
 
         added = discover_missing_items(
             items, cloud, load_instance_labels(instances_path), units_per_metre=units_per_metre, floor_z=floor_z, item_factory=PlanFurniture,
+            skipped=skipped,
         )
     report = reconstruct_items(items, cloud, units_per_metre=units_per_metre, floor_z=floor_z, ceiling_z=ceiling_z, settings=settings, wall_lines=wall_lines)
     if ply.parent.parent.name == "products":
@@ -518,4 +526,10 @@ def reconstruct_from_project_files(
     report["added_from_instances"] = [{"id": item.id, "label": item.semantic_label, "instance_id": item.instance_id} for item in added]
     report["semantic_labels_canonical"] = relabelled
     report["appliances_merged"] = merged
+    report["relabelled_storage"] = storage_relabelled
+    done = {entry["id"]: entry for entry in storage_relabelled}
+    for item in items:
+        if item.id in done and item.fit is not None:
+            item.fit["relabelled_from"] = done[item.id]["from"]
+    report["discover_skipped"] = {reason: sum(1 for entry in skipped if entry["reason"].split(" (")[0] == reason) for reason in sorted({entry["reason"].split(" (")[0] for entry in skipped})}
     return {key: value for key, value in report.items()}

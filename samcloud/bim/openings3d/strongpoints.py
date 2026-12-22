@@ -42,6 +42,11 @@ def _exterior_span(ev: LineEvidence, item: dict[str, Any], rooms: list[Any], upm
     return ev.line.kind == "exterior" and not rooms_on_both_sides(ev.line, item["u0"], item["u1"], rooms, float(config.windows.interior_probe_m), upm)
 
 
+def _one_sided(ev: LineEvidence, item: dict[str, Any], rooms: list[Any], upm: float, config: Settings) -> bool:
+    """No room on both sides, but the plan does not call the wall exterior: the adjacent storey can confirm the glass."""
+    return ev.line.kind != "exterior" and not rooms_on_both_sides(ev.line, item["u0"], item["u1"], rooms, float(config.windows.interior_probe_m), upm)
+
+
 def _covered(centre: Any, windows: list[RefinedOpening], upm: float, limit_m: float) -> bool:
     return any(math.hypot(r.center[0] - centre[0], r.center[1] - centre[1]) / upm < limit_m for r in windows)
 
@@ -67,8 +72,17 @@ def _plan_window_item(ev: LineEvidence, opening: Any, upm: float, config: Settin
     return {"kind": "window", "u0": a * cell, "u1": b * cell, "v0": v0 * cell, "v1": v1 * cell, "ev": counts, "mullions": [], "cells": (v1 - v0) * (b - a)}
 
 
-def promote_strong_windows(evidence: dict[str, LineEvidence], detection: Detection, plan: BuildingPlan, config: Settings) -> int:
-    """Add the strongly evidenced windows the photograph detection did not emit (in place); returns how many were added."""
+def promote_strong_windows(
+    evidence: dict[str, LineEvidence], detection: Detection, plan: BuildingPlan, config: Settings, voted: dict[str, tuple[float, float]] | None = None,
+) -> int:
+    """Add the strongly evidenced windows the photograph detection did not emit (in place); returns how many were added.
+
+    ``voted`` ({line id: (u0, u1) in metres}) restricts the candidates to windows reaching beyond that stretch of their line
+    (the stretch the photographs voted on; a line continued over a glass band adds only what lies on the continuation) and
+    skips the plan-window pass.
+
+    Strong windows on a wall the plan does not call exterior go to ``detection.storey_candidates`` instead.
+    """
     if not bool(config.strong_points.enabled):
         return 0
     upm, limit = plan.units_per_metre, config.dedupe.unconfirmed_distance_m
@@ -80,13 +94,19 @@ def promote_strong_windows(evidence: dict[str, LineEvidence], detection: Detecti
         for item in detect_point_openings(ev, config):
             if item["kind"] != "window" or item["u1"] - item["u0"] < config.strong_points.min_width_m:
                 continue
+            if voted is not None and ev.line.id in voted and voted[ev.line.id][0] <= item["u0"] and item["u1"] <= voted[ev.line.id][1]:
+                continue  # inside the photo-voted stretch: the photographs decided there
             cells = (item["u1"] - item["u0"]) * (item["v1"] - item["v0"]) / cell**2
-            if not strong_window_evidence(item["ev"], cells, config) or not _exterior_span(ev, item, rooms, upm, config):
+            if not strong_window_evidence(item["ev"], cells, config):
                 continue
             record = point_opening_record(ev, item, plan, config, NOTE)
+            if not _exterior_span(ev, item, rooms, upm, config):
+                if _one_sided(ev, item, rooms, upm, config):
+                    detection.storey_candidates.append(record)
+                continue
             if not _covered(record.center, windows + added, upm, limit):
                 added.append(record)
-    for opening in plan.openings:
+    for opening in plan.openings if voted is None else ():
         if opening.kind != "window" or _covered(opening.center, windows + added, upm, limit):
             continue
         for ev in evidence.values():
@@ -95,5 +115,5 @@ def promote_strong_windows(evidence: dict[str, LineEvidence], detection: Detecti
                 added.append(point_opening_record(ev, item, plan, config, NOTE + "; plan window"))
                 break
     if added:
-        detection.openings = _number(_deduplicate(detection.openings + added, plan, config, detection.rejected))
+        detection.openings = _number(_deduplicate(detection.openings + added, plan, config, detection.rejected, detection.duplicates))
     return len(added)

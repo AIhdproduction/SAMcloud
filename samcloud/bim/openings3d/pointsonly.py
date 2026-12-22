@@ -154,6 +154,39 @@ def _window_extents(grids: dict[str, np.ndarray], rect: dict[str, Any], counts: 
     return extents
 
 
+GLAZING_CEILING_REACH_M = 0.3  # a glass band runs up to the ceiling: its hole ends at most this far below the top of the storey grid
+
+
+def _glazed_jambs(grids: dict[str, np.ndarray], rect: dict[str, Any], counts: dict[str, int], config: Settings) -> bool:
+    """True for floor-to-ceiling glazing: a hole from the floor (bottom below ``points_only.door_floor_v_m``, where a door would
+    start) up to the ceiling, at most ``glazed_max_width_m`` wide, with at least ``glazed_min_points`` window-class points at a
+    density of ``window_evidence_density`` per cell, outnumbering door-class points ``glazed_door_dominance`` times, and a
+    window-class frame post on a jamb over ``glazed_jamb_cover`` of its height.  A sill-to-ceiling hole is left to the
+    ordinary window rules (sill range, glazing box).
+
+    A glass band (a stairwell window) reaches the floor like a door, and its glass returns hardly any points, so
+    :func:`_window_extents` finds no dense glazing box.  Its frame posts are window class over the full height; at a corner
+    the other jamb is the crossing wall.  A door has door-class leaf and frame points and a lintel below the ceiling.
+    """
+    cfg = config.points_only
+    cover = float(_option(cfg, "glazed_jamb_cover", 0.0))
+    dominance = float(_option(cfg, "glazed_door_dominance", 0.0))
+    cell = float(config.grid.cell_m)
+    if cover <= 0.0 or dominance <= 0.0 or counts["win"] < dominance * max(counts["door"], 1):
+        return False
+    area = max((rect["u1"] - rect["u0"]) * (rect["v1"] - rect["v0"]), 1)
+    if counts["win"] < int(_option(cfg, "glazed_min_points", 0)) or counts["win"] / area < float(cfg.window_evidence_density):
+        return False
+    if (rect["u1"] - rect["u0"]) * cell > float(_option(cfg, "glazed_max_width_m", 0.0)):
+        return False
+    if rect["v0"] * cell >= float(cfg.door_floor_v_m) or rect["v1"] < grids["win"].shape[1] - int(round(GLAZING_CEILING_REACH_M / cell)):
+        return False  # floor to ceiling only
+    pad = max(1, int(round(float(_option(cfg, "glazed_jamb_pad_m", 0.2)) / cell)))
+    win = grids["win"][:, rect["v0"]:rect["v1"]] > 0
+    jambs = [win[max(edge - pad, 0):edge + pad] for edge in (rect["u0"], rect["u1"])]
+    return any(jamb.size and float(jamb.any(0).mean()) >= cover for jamb in jambs)
+
+
 def _furniture_shadow(grids: dict[str, np.ndarray], rect: dict[str, Any], counts: dict[str, int], config: Settings) -> bool:
     """True when a wall-bounded hole without any window-class point sits on furniture points (a scan shadow above a furniture top).
 
@@ -205,6 +238,9 @@ def detect_point_openings(ev: LineEvidence, config: Settings) -> list[dict[str, 
             # The hole is dominated by window-class points: windows whose glazing (not the hole) gives the span.  Furniture in front of
             # the wall below the sill and its scan shadow merge with the glass into one hole that reaches the floor; that hole is no door.
             candidates.extend({"kind": "window", **extent, "ev": counts, "rect": rect} for extent in glazing)
+            continue
+        if _glazed_jambs(grids, rect, counts, config):
+            candidates.append({"kind": "window", "u0": rect["u0"] * cell, "u1": rect["u1"] * cell, "v0": v0, "v1": v1, "ev": counts, "rect": rect})
             continue
         if v0 < cfg.door_floor_v_m:
             if width < door_min_width:

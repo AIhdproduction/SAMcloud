@@ -7,8 +7,10 @@ elevation (storey elevation plus ``base_offset``); ``s`` runs along the travel d
 across the width (left normal, centred). A flight of ``n`` risers has ``n - 1`` treads: tread
 ``k`` (1-based) lies at height ``k * riser_height`` above the flight base and the last riser
 arrives at the flight top (landing or upper floor), so the flight run is ``(n - 1) * tread_length``.
-The flight body is the solid under the stepped profile, from the flight base up. Landing slabs lie
-between flights: top at the flight top, ``landing_thickness`` thick.
+The flight body is the solid under the stepped profile, from the flight base up; a flight with a measured
+or assumed waist (``evidence["waist_m"]``, slab thickness perpendicular to the pitch) is a waist slab instead: its underside
+(the soffit) runs parallel to the nosing line. Landing slabs lie between flights: top at the flight top,
+``landing_thickness`` thick.
 
 All numbers are float64 in project coordinates (same frame as walls and slabs).
 """
@@ -141,13 +143,14 @@ class StairGeometry:
         }
 
 
-def _flight_profile(riser_count: int, riser: float, tread: float) -> tuple[Vec2, ...]:
+def _flight_profile(riser_count: int, riser: float, tread: float, waist: float = 0.0) -> tuple[Vec2, ...]:
     """Stepped side profile of a flight in (s, z), from the foot, counter-clockwise.
 
     Riser ``k`` stands at ``s = (k - 1) * tread`` from ``(k - 1) * riser`` to ``k * riser``;
     tread ``k`` lies at ``z = k * riser`` over ``s`` in ``[(k - 1) * tread, k * tread]``. The last
     riser (number ``n``) stands at the end of the run and arrives at the landing or floor above,
-    so the solid ends at ``s = run`` with height ``(n - 1) * riser``.
+    so the solid ends at ``s = run`` with height ``(n - 1) * riser``.  With ``waist`` > 0 the underside runs parallel to the
+    nosing line ``z = riser + s * riser / tread`` at ``waist`` (perpendicular) below it, cut at the flight base.
     """
     n = riser_count
     run = (n - 1) * tread
@@ -155,7 +158,17 @@ def _flight_profile(riser_count: int, riser: float, tread: float) -> tuple[Vec2,
     for k in range(1, n):
         surface.append(((k - 1) * tread, k * riser))
         surface.append((k * tread, k * riser))
-    return tuple(_clean([(0.0, 0.0), (run, 0.0), *reversed(surface[1:])]))
+    if waist <= 0.0 or n < 2 or tread <= 0.0:
+        return tuple(_clean([(0.0, 0.0), (run, 0.0), *reversed(surface[1:])]))
+    pitch = riser / tread
+    drop = waist * math.sqrt(1.0 + pitch * pitch)  # vertical distance nosing line -> soffit
+    foot = (drop - riser) / pitch  # where the soffit meets the flight base
+    bottom: list[Vec2] = [(0.0, 0.0)]
+    if 0.0 < foot < run:
+        bottom.append((foot, 0.0))
+    end_z = min(max(n * riser - drop, 0.0), (n - 1) * riser)
+    bottom.append((run, end_z))
+    return tuple(_clean([*bottom, *reversed(surface[1:])]))
 
 
 def _clean(points: list[Vec2]) -> list[Vec2]:
@@ -223,7 +236,7 @@ def compute_stair_geometry(
             )
             for k in range(1, n)
         )
-        profile = _flight_profile(n, riser, tread)
+        profile = _flight_profile(n, riser, tread, float(stair.evidence.get("waist_m") or 0.0))
         area = abs(signed_area(profile))
         flights.append(
             FlightGeometry(
@@ -270,7 +283,7 @@ def compute_stair_geometry(
             f"stair step rule 2*riser+tread = {blondel:.3f} m is outside "
             f"{COMFORT_RANGE[0]:.2f}..{COMFORT_RANGE[1]:.2f} m"
         )
-    if storey_height is not None and abs(total_rise - storey_height) > STOREY_RISE_TOLERANCE:
+    if storey_height is not None and abs(total_rise - storey_height) > STOREY_RISE_TOLERANCE and not stair.evidence.get("split_flight"):
         issues.append(
             f"stair rise {total_rise:.3f} m differs from the storey height {storey_height:.3f} m "
             f"by more than {STOREY_RISE_TOLERANCE:.2f} m"

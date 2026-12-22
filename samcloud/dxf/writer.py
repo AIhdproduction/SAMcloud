@@ -31,6 +31,7 @@ OUTDOOR_BLOCK_ATTRIBUTES: dict[str, tuple[str, ...]] = {
     "TREE": ("HEIGHT", "CROWN_DIA", "TRUNK_DIA", "KRONE", "STAMM", "HOEHE", "TRUNK_H", "CROWN_H", "CROWN_BASE",
              "CROWN_W_X", "CROWN_W_Y", "SHAPE", "TRUNK_SRC", "CROWN_SRC", "CATEGORY"),
     "TREE_STEM": (),
+    "TREE_CROWN": (),
     "SHRUB": ("HEIGHT", "WIDTH", "LENGTH", "AREA", "CATEGORY", "LABEL"),
     "MANHOLE": ("Z_DECKEL", "TYP"),
 }
@@ -47,7 +48,7 @@ NOT_MEASURED = "nicht gemessen"
 _MANHOLE_BLOCK_RADIUS = 0.3
 # Block contents on layer 0 with BYBLOCK colour take the colour of the layer of their INSERT.
 _BYBLOCK = {"layer": "0", "color": 0}
-_SYMBOL_LAYERS = {"TREE": "S-TREE", "TREE_STEM": "S-TREE", "SHRUB": "S-SHRUB", "MANHOLE": "S-MANH"}
+_SYMBOL_LAYERS = {"TREE": "S-TREE", "TREE_STEM": "S-TREE", "TREE_CROWN": "S-TREE", "SHRUB": "S-SHRUB", "MANHOLE": "S-MANH"}
 
 
 def frame_scale_and_yaw(frame: Frame, coordinates: str) -> tuple[float, float]:
@@ -245,6 +246,10 @@ def ensure_outdoor_blocks(document: ezdxf.document.Drawing, names: Iterable[str]
         # Unit circle scaled to the MEASURED trunk radius; only inserted when the trunk was measured.
         block = document.blocks.new("TREE_STEM")
         block.add_circle((0.0, 0.0), 1.0, dxfattribs=_BYBLOCK)
+    if "TREE_CROWN" in wanted and "TREE_CROWN" not in document.blocks:
+        # Unit circle scaled to the crown radius, inserted at the crown centre (the TREE symbol itself sits at the trunk base).
+        block = document.blocks.new("TREE_CROWN")
+        block.add_circle((0.0, 0.0), 1.0, dxfattribs=_BYBLOCK)
     if "SHRUB" in wanted and "SHRUB" not in document.blocks:
         block = document.blocks.new("SHRUB")
         block.add_circle((0.0, 0.0), 1.0, dxfattribs=_BYBLOCK)
@@ -377,7 +382,7 @@ def outdoor_symbol_insert(
         scale = radius / _MANHOLE_BLOCK_RADIUS if radius is not None else 1.0
         symbol_radius = _MANHOLE_BLOCK_RADIUS * scale
     else:
-        scale = radius if (radius is not None and name in {"TREE", "TREE_STEM", "SHRUB"}) else 1.0
+        scale = radius if (radius is not None and name in {"TREE", "TREE_STEM", "TREE_CROWN", "SHRUB"}) else 1.0
         symbol_radius = scale if name in {"TREE", "SHRUB"} else 0.0
     point = list(xyz)
     insert: dict[str, Any] = {

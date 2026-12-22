@@ -535,6 +535,13 @@ class TreeParams(ParamsBase):
     trunk_measured: bool | None = None        # False -> the trunk diameter is a stylised stand-in
     crown_width_x: Positive | None = None     # crown extent along local x (m), measured from the crown points
     crown_width_y: Positive | None = None     # crown extent along local y (m)
+    # Measured crown profile, rows (height fraction above the crown base, rx, ry, dx, dy) in m, bottom to top; the IFC crown
+    # follows it (a pole row has rx = ry = 0); None = stylised crown_shape.
+    crown_profile: list[tuple[float, float, float, float, float]] | None = None
+
+    def __setstate__(self, state: dict) -> None:
+        super().__setstate__(state)
+        self.__dict__.setdefault("crown_profile", None)       # pickle written before this field existed (resumed run)
 
 
 class ShrubParams(ParamsBase):

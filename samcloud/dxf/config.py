@@ -60,14 +60,16 @@ class LevelsConfig:
     # Storeys without floor-class points (stairwells: landings and upper floors labelled unclassified / stairs): a
     # horizontal peak of these LAS classes is a floor when it lies on a slab, i.e. fake_floor_above_ceiling_m ..
     # max_slab_thickness_m above a ceiling peak, has a ceiling min/max_floor_to_ceiling above it and is at least
-    # min_floor_to_ceiling away from every other floor (half landings are no storeys); () = off.
+    # min_floor_to_ceiling away from every other floor (half landings are no storeys). A large horizontal surface of any
+    # class there is a candidate too (levels._large_floor_surface: a floor labelled wall); () = off (both).
     slab_floor_classes: tuple[int, ...] = (1, 105)
     max_slab_thickness_m: float = 1.0
     # ... and the storey ceiling above must lie over that slab (share of its plan cells); a gallery / loft bed in a high
     # room is no storey: the room ceiling also spans the open part of the room.
     slab_ceiling_overlap: float = 0.5
-    # ... unless the candidate continues a regular storey sequence (storey height of the two floors below +- this) and
-    # stairs lead up to it: the top storey of a stairwell is a landing under the roof of the open shaft.
+    # ... unless stairs lead up to it and it continues the storey stack: it sits on the slab over the ceiling of the storey
+    # below, or keeps a regular storey sequence (storey height of the two floors below +- this). The top storey of a
+    # stairwell is a landing under the roof of the open shaft.
     storey_sequence_tolerance_m: float = 0.4
 
     def __post_init__(self) -> None:

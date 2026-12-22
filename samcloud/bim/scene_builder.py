@@ -280,6 +280,10 @@ class SceneBuildReport:
     wall_gaps: dict[str, Any] = field(
         default_factory=dict
     )  # samcloud.bim.wall_closure.wall_gaps of the built scene (count, max gap, list)
+    walls_capped_to_ceiling: int = 0  # walls ending inside the ceiling layer cut to the ceiling underside (no pit in the ceiling)
+    wall_gaps_closed: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # samcloud.bim.wall_closure.close_vertical_gaps: wall bases / heads extended to the floor / flat ceiling
     warnings: list[str] = field(default_factory=list)
 
 
@@ -371,6 +375,44 @@ def _interior_rings(
         if hole.is_valid and not hole.is_empty and hole.area >= min_area_m2:
             rings.append(_ring(hole, ccw=False))
     return rings
+
+
+STAIR_BELOW_FLOOR_M = 0.35  # a stair foot this far below the floor passes through it (two risers; less is height noise)
+
+
+def _floor_stairs(plan: BuildingPlan, arriving: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Stairs that pass through the level's floor: those ``arriving`` from the level below (same plan frame) and own ones
+    starting below the floor.  A stair rising from the floor stands on it: the points missing under it are no opening."""
+    limit = float(plan.floor_z) - STAIR_BELOW_FLOOR_M * float(plan.units_per_metre)
+    through = []
+    for stair in plan.stairs or []:
+        try:
+            if float(stair.get("from_z")) < limit:
+                through.append(stair)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return [*through, *(arriving or [])]
+
+
+def _stair_voids(plan: BuildingPlan, stairs: list[dict[str, Any]]) -> BaseGeometry:
+    """Footprints (metres) of ``stairs``: the only places a floor slab (:func:`_floor_stairs`) or a ceiling (the level's own
+    stairs) may be open.  A broken footprint is skipped."""
+    upm = float(plan.units_per_metre)
+    shapes = []
+    for stair in stairs:
+        try:
+            ring = [(float(x) / upm, float(y) / upm) for x, y in (stair.get("footprint") or [])]
+            if len(ring) >= 3:
+                shapes.append(make_valid(Polygon(ring)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return unary_union(shapes) if shapes else Polygon()
+
+
+def _void_holes_only(polygon: Polygon, voids: BaseGeometry) -> Polygon:
+    """``polygon`` with every interior ring filled except those over a stair (a floor or ceiling never has holes elsewhere:
+    a ring from missing points, a pocket of no room or a gap between room outlines is closed)."""
+    return Polygon(polygon.exterior, [ring for ring in polygon.interiors if not voids.is_empty and Polygon(ring).intersects(voids)])
 
 
 def _without_holes(polygon: Polygon) -> list[Polygon]:
@@ -2111,8 +2153,12 @@ def build_scene(
     plan: BuildingPlan,
     instances: dict[int, dict[str, Any]] | None = None,
     config: dict[str, Any] | None = None,
+    arriving_stairs: list[dict[str, Any]] | None = None,
 ) -> Scene:
     """Build the IFC scene of one level.  The build report is in ``scene.derived["samcloud_build"]``.
+
+    ``arriving_stairs`` are the plan stairs of the level below that end at this floor (same plan frame,
+    :func:`samcloud.bim.building_export.stairs_arriving_at`): the floor slab stays open over them too.
 
     ``instances`` optionally maps an instance id to extra data (``confidence``, ``label``) that fills
     gaps of the plan's furniture items.  ``config`` overrides entries of :func:`load_scene_config`.
@@ -2120,6 +2166,7 @@ def build_scene(
     cfg = load_scene_config(config)
     mapping = load_furniture_mapping()
     report = SceneBuildReport()
+    wall_caps: dict[str, float] = {}  # walls cut to the ceiling underside (_cap_walls_in_the_ceiling_layer): wall height
     upm = plan.units_per_metre or 1.0
 
     # --- storey -------------------------------------------------------------------
@@ -2782,27 +2829,19 @@ def build_scene(
         storey_outline = storey_outline.buffer(
             gap, join_style=2, mitre_limit=5.0
         ).buffer(-gap, join_style=2, mitre_limit=5.0)
-        # pockets enclosed by rooms and walls that belong to no room (a stub corner, the space behind a removed leaf) are ceiling too
-        fill = float(cfg["ceiling"].get("cover_fill_holes_m2", 2.0))
-        storey_outline = unary_union(
-            [
-                Polygon(
-                    part.exterior,
-                    [hole for hole in part.interiors if Polygon(hole).area > fill],
-                )
-                for part in _polygons(make_valid(storey_outline))
-            ]
-        )
+        # pockets enclosed by rooms and walls that belong to no room (a stub corner, the space behind a removed leaf, a room the plan
+        # missed) are ceiling too: the ceiling has no holes except over a stair
+        voids = _stair_voids(plan, plan.stairs or [])
+        storey_outline = unary_union([_void_holes_only(part, voids) for part in _polygons(make_valid(storey_outline))])
         grown = _cover_walls_with_ceilings(
             [shell for *_, shell in pending_ceilings],
             storey_outline,
             float(cfg["ceiling"].get("cover_resolution_m", 0.02)),
         )
-        wall_tops = [
-            (footprints[key], elevation + float(geometries[key].height))
-            for key in footprints
-            if key in geometries
-        ]
+        tops = _cap_walls_in_the_ceiling_layer(
+            scene, pending_ceilings, grown, footprints, geometries, upm, elevation, height, float(cfg["ceiling"]["thickness_m"]), report, wall_caps
+        )
+        wall_tops = [(footprints[key], tops[key]) for key in footprints if key in tops]
         for (room, piece_key, space_id, shell), cover in zip(
             pending_ceilings, grown, strict=True
         ):
@@ -2878,9 +2917,14 @@ def build_scene(
                 )
                 or component
             )
+            # the floor has no holes except where a stair comes up through it (gaps between room outlines, unscanned pockets are floor)
             holes = _interior_rings(
-                simple, min_area_m2=float(slab_cfg["min_hole_area_m2"])
+                _void_holes_only(simple, _stair_voids(plan, _floor_stairs(plan, arriving_stairs))), min_area_m2=float(slab_cfg["min_hole_area_m2"])
             )
+            # pockets over any stair of the level: the building export finds the stair shaft by them, also where this floor is closed
+            shaft = _stair_voids(plan, [*(plan.stairs or []), *(arriving_stairs or [])])
+            scene.derived.setdefault("samcloud_stair_pockets", []).extend(
+                _interior_rings(_void_holes_only(simple, shaft), min_area_m2=float(slab_cfg["min_hole_area_m2"])))
             index += 1
             scene.add(
                 SlabElement(
@@ -2961,9 +3005,12 @@ def build_scene(
         )
         report.extent_guard = guard
         report.warnings.extend(guard["warnings"])
-    try:
-        from samcloud.bim.wall_closure import wall_gaps
+    try:  # after the extent guard (it may drop walls), before the closure check (it reports what stays open)
+        from samcloud.bim.wall_closure import close_vertical_gaps, wall_gaps
 
+        if (cfg["walls"].get("closure") or {}).get("enabled", False):  # the closed shell includes floor and ceiling
+            report.wall_gaps_closed = close_vertical_gaps(scene)
+            report.wall_gaps_closed = _keep_wall_caps(scene, wall_caps, report.wall_gaps_closed)
         report.wall_gaps = wall_gaps(scene)
     except Exception as error:  # noqa: BLE001 - the closure report never breaks the export
         report.warnings.append(f"wall closure check failed: {type(error).__name__}: {error}")
@@ -3111,6 +3158,62 @@ def _ceiling_underside_over(
         nx, ny, nz = (float(value) for value in normal)
         values.extend((float(offset) - nx * x - ny * y) / nz for x, y, *_ in points)
     return min(values) if values else math.inf
+
+
+def _cap_walls_in_the_ceiling_layer(
+    scene: Scene, pending: list[tuple[Any, ...]], grown: list[BaseGeometry], footprints: dict[str, BaseGeometry], geometries: dict[str, Any],
+    upm: float, elevation: float, height: float, thickness: float, report: SceneBuildReport, caps: dict[str, float],
+) -> dict[str, float]:
+    """Wall tops (absolute z) for the ceiling cover; a wall whose top ends inside the ceiling layer above it is cut to the ceiling underside.
+
+    A wall reaching a few centimetres above a room's measured ceiling (the storey height is a little above it) would pierce
+    that ceiling: the ceiling would end at its faces and leave a pit over the wall top, open from above (a hole in the
+    ceiling).  Such a wall ends at the lowest ceiling underside over it instead; a wall reaching above the ceiling layer
+    (a higher neighbouring ceiling, a gable) and a wall with an opening up to its top keep their height.
+    """
+    from samcloud.bim.structure_scene import room_ceiling_pieces
+
+    tops = {key: elevation + float(geometries[key].height) for key in footprints if key in geometries}
+    pieces = [room_ceiling_pieces(room, upm, elevation + height, shell) for room, _key, _space, shell in pending]
+    heads: dict[str, float] = {}
+    for element in scene.elements.values():
+        if isinstance(element, OpeningElement):
+            head = float(element.params.sill_height) + float(element.params.height)
+            heads[element.params.host_wall_id] = max(heads.get(element.params.host_wall_id, 0.0), head)
+    for key, top in list(tops.items()):
+        undersides = [_ceiling_underside_over(first, footprints[key].intersection(cover)) for first, cover in zip(pieces, grown) if footprints[key].intersects(cover)]
+        if not undersides:
+            continue
+        lowest = min(undersides)  # intentional: between two ceilings the wall ends under the lower one; the higher stays at most one ceiling thickness above it
+        wall = scene.elements[key]
+        new_height = lowest - elevation - float(getattr(wall.params, "base_offset", 0.0) or 0.0)
+        if not lowest + 0.005 < top <= lowest + thickness or new_height <= heads.get(key, 0.0) + 1e-3:
+            continue
+        scene.elements[key] = wall.model_copy(update={"params": wall.params.model_copy(update={"height": new_height})})
+        tops[key] = lowest
+        caps[key] = new_height
+        report.walls_capped_to_ceiling += 1
+    return tops
+
+
+def _keep_wall_caps(scene: Scene, caps: dict[str, float], closed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Undo the head closure of walls cut to the ceiling underside (``caps``: wall key -> height) and drop those closures from
+    ``closed``: a wall cut to the lower of two ceilings stays there (raised to the higher one it would stand inside the lower
+    ceiling).  Base closures are kept."""
+    capped_names = set()
+    for key, height in caps.items():
+        wall = scene.elements.get(key)
+        if wall is None:
+            continue
+        capped_names.add(wall.name)
+        if float(wall.params.height) > height:
+            wall.params.height = height
+    kept = []
+    for gap in closed:
+        if gap.get("kind") != "base" and capped_names & set(gap.get("walls", [])):
+            continue
+        kept.append(gap)
+    return kept
 
 
 def _cover_walls_with_ceilings(

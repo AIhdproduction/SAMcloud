@@ -15,6 +15,11 @@ from samcloud.dxf.cancel import CancelToken, ProgressCallback, check_cancel, rep
 from samcloud.dxf.config import DxfExportConfig, LevelsConfig, load_dxf_config
 
 
+# Raise when detect_levels can find other storeys in the same cloud: automatically detected storeys of an older version are
+# detected again at the next export (samcloud.dxf.jobs.levels_redetect_reason). 2: storeys on slabs without floor-class points.
+LEVELS_DETECTOR_VERSION = 2
+
+
 @dataclass(frozen=True, slots=True)
 class Level:
     """Detected indoor storey represented by its floor and optional ceiling elevation."""
@@ -82,9 +87,10 @@ def detect_levels(
         if fallback:
             point_count = int(np.count_nonzero(np.abs(points[:, 2] - floor) <= settings.floor_point_tolerance))
         elif any(floor == slab[0] for slab in slab_floors):
-            point_count = int(np.count_nonzero(np.isin(classes, settings.slab_floor_classes)
+            point_count = int(np.count_nonzero(~np.isin(classes, NO_GEOMETRIC_FLOOR_CLASSES)
                                                & (np.abs(points[:, 2] - floor) <= settings.floor_point_tolerance)))
-            level_reason = "Floor inferred from a slab: no floor-class points, horizontal unclassified / stairs points above a ceiling."
+            level_reason = ("Floor inferred from a slab: no floor-class points, a horizontal surface of other classes (unclassified, "
+                            "stairs, mislabelled wall) above a ceiling.")
         levels.append(Level(f"level_{index + 1}", "", floor, ceiling, point_count, confidence, fallback, level_reason))
     result = _name_levels(levels)
     report_progress(progress, 1.0, "Level detection complete")
@@ -102,9 +108,11 @@ def _slab_floor_peaks(
     The storey ceiling above (the nearest ceiling peak a storey height up) must lie over the slab: at least
     ``slab_ceiling_overlap`` of its plan cells over the candidate or the ceiling below it. A gallery or loft bed in a
     high room fails: the room ceiling spans the open part of the room too. So does the top storey of a stairwell (a
-    small landing under the roof of the open shaft); it is kept when it continues a regular storey sequence (two
-    confirmed floors below, its height above the upper one within ``storey_sequence_tolerance_m`` of their storey
-    height) and stairs lead up to it (:func:`_stairs_reach`). A gallery in a single high room has no such sequence."""
+    small landing under the roof of the open shaft); it is kept when stairs lead up to it from the storey below
+    (:func:`_stairs_reach`) and it continues the storey stack: it sits on the slab over that storey's ceiling (the
+    nearest ceiling peak a storey height above its floor, ``fake_floor_above_ceiling_m`` .. ``max_slab_thickness_m``
+    below the candidate) or keeps a regular storey sequence (storey height of the two floors below
+    +- ``storey_sequence_tolerance_m``). A gallery in a single high room has no stairs up to it."""
     if not settings.slab_floor_classes or not ceiling_peaks:
         return []
     candidates = np.isin(classes, settings.slab_floor_classes)
@@ -112,29 +120,41 @@ def _slab_floor_peaks(
     ceilings = [z for z, _, _ in ceiling_peaks]
     known = [z for z, _, _ in floor_peaks]
     found: list[tuple[float, int, float]] = []
-    deferred: list[tuple[float, int, float]] = []
-    for peak in sorted(_surface_peaks(values, settings, cancel=cancel), key=lambda item: -item[1]):
+    surfaces = ~np.isin(classes, NO_GEOMETRIC_FLOOR_CLASSES)
+    pool = [(peak, candidates) for peak in _surface_peaks(values, settings, cancel=cancel)]
+    pool += [(peak, surfaces) for peak in _surface_peaks(points[surfaces, 2], settings, cancel=cancel)
+             if _large_floor_surface(points, classes, surfaces, peak[0], ceilings, known, settings)]
+    pending: list[tuple[tuple[float, int, float], bool]] = []  # (peak, storey ceiling lies over the slab), strongest first
+    for peak, mask in sorted(pool, key=lambda item: -item[0][1]):
         z = peak[0]
         on_slab = any(settings.fake_floor_above_ceiling_m < z - ceiling <= settings.max_slab_thickness_m for ceiling in ceilings)
         above = [ceiling for ceiling in ceilings if settings.min_floor_to_ceiling <= ceiling - z <= settings.max_floor_to_ceiling]
         if not (on_slab and above and all(abs(z - other) >= settings.min_floor_to_ceiling for other in known)):
             continue
         below = [ceiling for ceiling in ceilings if settings.fake_floor_above_ceiling_m < z - ceiling <= settings.max_slab_thickness_m]
-        if _ceiling_over_slab(points, classes, candidates, z, below, min(above), settings) >= settings.slab_ceiling_overlap:
-            found.append(peak)
-            known.append(z)
-        else:
-            deferred.append(peak)
+        pending.append((peak, _ceiling_over_slab(points, classes, mask, z, below, min(above), settings) >= settings.slab_ceiling_overlap))
     stairs = np.sort(points[classes == STAIRS_CLASS, 2])
-    for peak in sorted(deferred):  # bottom up: an accepted storey confirms the sequence for the next one
-        z = peak[0]
+
+    def continues_stack(z: float) -> bool:
         lower = sorted(other for other in known if other < z)
-        if not all(abs(z - other) >= settings.min_floor_to_ceiling for other in known) or len(lower) < 2:
-            continue
-        regular = abs((z - lower[-1]) - (lower[-1] - lower[-2])) <= settings.storey_sequence_tolerance_m
-        if regular and _stairs_reach(stairs, lower[-1], z, settings.bin_size):
-            found.append(peak)
-            known.append(z)
+        if not lower:
+            return False
+        storey_ceiling = min((ceiling for ceiling in ceilings
+                              if settings.min_floor_to_ceiling <= ceiling - lower[-1] <= settings.max_floor_to_ceiling), default=None)
+        on_storey = storey_ceiling is not None and (
+            settings.fake_floor_above_ceiling_m < z - storey_ceiling <= settings.max_slab_thickness_m)
+        regular = len(lower) >= 2 and abs((z - lower[-1]) - (lower[-1] - lower[-2])) <= settings.storey_sequence_tolerance_m
+        return (on_storey or regular) and _stairs_reach(stairs, lower[-1], z, settings.bin_size)
+
+    def acceptable(peak: tuple[float, int, float], covered: bool) -> bool:
+        return all(abs(peak[0] - other) >= settings.min_floor_to_ceiling for other in known) and (covered or continues_stack(peak[0]))
+
+    # Strongest first (a stair step just below the top landing loses to the landing), retried after every accepted storey:
+    # an accepted storey confirms the stack for the next one up.
+    while (accepted := next((item for item in pending if acceptable(*item)), None)) is not None:
+        found.append(accepted[0])
+        known.append(accepted[0][0])
+        pending.remove(accepted)
     return found
 
 
@@ -153,6 +173,52 @@ def _stairs_reach(stairs_z: np.ndarray, floor_z: float, target_z: float, bin_siz
 
 
 STAIRS_CLASS = 105  # LAS code of the stairs class (config/classes.json)
+NO_GEOMETRIC_FLOOR_CLASSES = (101, 102)  # ceilings are no floors; floor-class peaks are storeys already
+SURFACE_CELL_M = 0.5  # plan cells of the large-surface test; a storey floor spans many, a shelf or table top few
+FLOOR_SURFACE_FOOTPRINT_SHARE = 0.4  # a storey floor covers a large part of the storey below; landings, table / shelf tops do not
+FLOOR_SURFACE_CEILING_SUPPORT = 0.5  # ... and lies over that storey's ceiling in most of its cells (a slab, not a gallery edge)
+
+
+def _large_floor_surface(
+    points: np.ndarray, classes: np.ndarray, surfaces: np.ndarray, z: float, ceilings: list[float], floors: list[float],
+    settings: LevelsConfig,
+) -> bool:
+    """A floor seen with another class (a storey floor labelled wall / unclassified): the points of ``surfaces`` at ``z``
+    form a horizontal surface (a plan cell is horizontal when it holds more points within ``floor_point_tolerance`` of z
+    than in the bands just above and below: a wall crossing z holds twice as many there) on the slab over a lower
+    storey's ceiling peak, covering ``FLOOR_SURFACE_FOOTPRINT_SHARE`` of that storey (cells of its ceiling and floor)
+    with that ceiling under ``FLOOR_SURFACE_CEILING_SUPPORT`` of its cells (one cell of reach)."""
+    from scipy.ndimage import binary_dilation
+
+    band = settings.floor_point_tolerance
+    below = [ceiling for ceiling in ceilings if settings.fake_floor_above_ceiling_m < z - ceiling <= settings.max_slab_thickness_m]
+    if not below:
+        return False
+    dz = np.abs(points[:, 2] - z)
+    inside, beside = _cell_counts(points[surfaces & (dz <= band), :2]), _cell_counts(points[surfaces & (dz > band) & (dz <= 3 * band), :2])
+    flat = {cell for cell, count in inside.items() if count > beside.get(cell, 0)}
+    if not flat:
+        return False
+    ceiling = max(below)
+    under = set(_cell_counts(points[(classes == 101) & (np.abs(points[:, 2] - ceiling) <= band), :2]))
+    storey_floor = max((floor for floor in floors if settings.min_floor_to_ceiling <= ceiling - floor <= settings.max_floor_to_ceiling), default=None)
+    footprint = under | (set() if storey_floor is None else set(_cell_counts(points[
+        np.isin(classes, (102, *settings.slab_floor_classes)) & (np.abs(points[:, 2] - storey_floor) <= band), :2])))
+    if not under or len(flat) < FLOOR_SURFACE_FOOTPRINT_SHARE * len(footprint):
+        return False
+    lo = np.min(np.array(list(flat | under)), axis=0) - 1
+    grid = np.zeros(tuple(np.max(np.array(list(flat | under)), axis=0) - lo + 2), dtype=bool)
+    for x, y in under:
+        grid[x - lo[0], y - lo[1]] = True
+    grid = binary_dilation(grid)
+    return float(np.mean([grid[x - lo[0], y - lo[1]] for x, y in flat])) >= FLOOR_SURFACE_CEILING_SUPPORT
+
+
+def _cell_counts(xy: np.ndarray) -> dict[tuple[int, int], int]:
+    if len(xy) == 0:
+        return {}
+    cells, counts = np.unique(np.floor(xy / SURFACE_CELL_M).astype(np.int64), axis=0, return_counts=True)
+    return {(int(x), int(y)): int(count) for (x, y), count in zip(cells, counts)}
 
 
 def _ceiling_over_slab(

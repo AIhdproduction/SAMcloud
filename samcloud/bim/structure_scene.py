@@ -4,7 +4,10 @@
 * Room ceilings: elevation (and plane for sloped ceilings) from ``PlanRoom.ceiling_z`` / ``ceiling_plane``.
 * Columns -> ``ColumnElement`` (``IfcColumn``, rectangle / circle profile) and beams -> ``BeamElement`` (``IfcBeam``):
   own scene kinds written by ``samcloud.bim.core.ifc.structure`` (never furniture).
-* Stairs -> ``StairElement`` (``IfcStair`` + ``IfcStairFlight``, ``samcloud.bim.core.ifc.stairs``).
+* Stairs -> ``StairElement`` per flight (``IfcStair`` + ``IfcStairFlight``, ``samcloud.bim.core.ifc.stairs``); its measured
+  waist (``evidence["waist_m"]``) gives the sloped soffit under the flight.  The landing a flight arrives at -> ``SlabElement``
+  (``IfcSlab`` LANDING), open flight sides -> railings (``FenceElement`` in the storey, ``IfcRailing``).  Flight ends are
+  snapped to the floor / landing they meet (:func:`snap_flight`).
 
 Everything here is in metres in the plan frame (local plan units divided by ``units_per_metre``).
 """
@@ -16,7 +19,7 @@ from typing import Any, Callable
 
 
 from samcloud.bim.core.model import BeamElement, BeamParams, ColumnElement, ColumnParams, ParamOrigin, Scene, StairElement
-from samcloud.bim.core.model.elements import PropertyValue, StairParams
+from samcloud.bim.core.model.elements import FenceElement, FenceParams, PropertyValue, SlabElement, SlabParams, StairParams
 from samcloud.bim.core.model.scene import Storey
 from shapely.geometry import Polygon
 from samcloud.bim.plan_model import BuildingPlan, PlanRoom
@@ -75,14 +78,23 @@ def room_ceiling_pieces(
             if room.ceiling_envelope == "max":
                 first, second = second, first
             pieces = []
+            slivers = []
             for geometry, (a, b, c) in ((first, planes[0]), (second, planes[1])):
                 parts = [geometry] if geometry.geom_type == "Polygon" else [part for part in getattr(geometry, "geoms", []) if part.geom_type == "Polygon"]
                 for part in parts:
-                    if part.is_empty or part.area < 0.05:
+                    if part.is_empty:
+                        continue
+                    if part.area < 0.05:
+                        slivers.append(part)  # too small for a plane of its own, but still ceiling: joins the piece it touches
                         continue
                     anchor = part.representative_point()
                     pieces.append((part, float(a * anchor.x + b * anchor.y + c), (-a, -b, 1.0), float(c), True))
             if len(pieces) >= 2:
+                for sliver in slivers:
+                    index = min(range(len(pieces)), key=lambda i: pieces[i][0].distance(sliver))
+                    merged = pieces[index][0].union(sliver)
+                    if merged.geom_type == "Polygon":
+                        pieces[index] = (merged, *pieces[index][1:])
                 return pieces
     anchor = shell.representative_point()
     elevation, normal, offset, measured = room_ceiling(room, upm, default_elevation, (anchor.x, anchor.y))
@@ -133,25 +145,94 @@ def add_structure_elements(
             properties={"MeasuredConfidence": PropertyValue(value=float(beam.get("confidence") or 0.0), value_type="number")},
         ))
         counts["beams"] += 1
+    levels = [elevation] + [float(stair["landing"]["z"]) / upm for stair in plan.stairs if isinstance(stair.get("landing"), dict)]
     for stair in plan.stairs:
         try:
-            risers = int(stair["riser_count"])
+            base, top, risers, riser = snap_flight(float(stair["from_z"]) / upm, float(stair["to_z"]) / upm,
+                                                   int(stair["riser_count"]), float(stair["riser_height_m"]), levels)
             params = StairParams(
                 start=(float(stair["start"][0]) / upm, float(stair["start"][1]) / upm), direction=float(stair["direction_deg"]),
-                base_offset=float(stair["from_z"]) / upm - elevation, width=float(stair["width_m"]), step_count=risers,
-                riser_height=float(stair["riser_height_m"]), tread_length=float(stair["tread_depth_m"]),
+                base_offset=base - elevation, width=float(stair["width_m"]), step_count=risers,
+                riser_height=riser, tread_length=float(stair["tread_depth_m"]),
             )
         except (KeyError, TypeError, ValueError) as error:
             warnings.append(f"stair {stair.get('id')}: invalid parameters ({error}), skipped")
             continue
+        waist = float(stair.get("waist_m") or 0.0)
+        measured_waist = bool(stair.get("waist_measured"))
         scene.add(StairElement(
             id=uid("stair", str(stair["id"])), name=f"Stair {stair['id']}", tag=str(stair["id"]), storey_id=storey.id, building_id=building_id,
-            params=params,
+            params=params, evidence={**({"waist_m": waist} if waist > 0 else {}),
+                                     # one flight of a stair with landings: it rises part of the storey only
+                                     **({"split_flight": True} if "split_from_cluster" in (stair.get("evidence") or {}) else {})},
             param_origin={name: ParamOrigin.MEASURED for name in ("start", "direction", "width", "step_count", "riser_height", "tread_length")},
-            properties={"MeasuredConfidence": PropertyValue(value=float(stair.get("confidence") or 0.0), value_type="number")},
+            properties={"MeasuredConfidence": PropertyValue(value=float(stair.get("confidence") or 0.0), value_type="number"),
+                        **({"SoffitWaist": PropertyValue(value=round(waist, 3), value_type="number",
+                                                         origin=ParamOrigin.MEASURED if measured_waist else ParamOrigin.ASSUMED)} if waist > 0 else {})},
         ))
         counts["stairs"] += 1
+        landing = stair.get("landing")
+        if isinstance(landing, dict):
+            try:
+                scene.add(SlabElement(
+                    id=uid("landing", str(stair["id"])), name=f"Landing {stair['id']}", tag=f"{stair['id']}-L", storey_id=storey.id,
+                    building_id=building_id, predefined_type="LANDING",
+                    params=SlabParams(outline=[(float(x) / upm, float(y) / upm) for x, y in landing["outline"]],
+                                      thickness=waist if waist > 0 else params.landing_thickness, top_elevation=float(landing["z"]) / upm),
+                    param_origin={"outline": ParamOrigin.FITTED, "top_elevation": ParamOrigin.MEASURED,
+                                  "thickness": ParamOrigin.MEASURED if measured_waist else ParamOrigin.ASSUMED},
+                ))
+                counts["landings"] = counts.get("landings", 0) + 1
+            except (KeyError, TypeError, ValueError) as error:
+                warnings.append(f"landing of stair {stair.get('id')}: invalid outline ({error}), skipped")
+        for railing in stair.get("railings") or []:
+            try:
+                scene.add(flight_railing(uid("railing", f"{stair['id']}/{railing['side']}"), params, elevation, str(railing["side"]),
+                                         float(railing["height_m"]), bool(railing.get("measured")), storey.id, building_id,
+                                         uid("stair", str(stair["id"]))))
+                counts["railings"] = counts.get("railings", 0) + 1
+            except (KeyError, TypeError, ValueError) as error:
+                warnings.append(f"railing of stair {stair.get('id')}: invalid ({error}), skipped")
     return counts
+
+
+FLIGHT_SNAP_RISERS = 1.5  # a flight end this many risers from a floor / landing meets it (the end treads are often unseen)
+
+
+def snap_flight(base: float, top: float, risers: int, riser: float, levels: list[float]) -> tuple[float, float, int, float]:
+    """Flight ends moved onto the nearest floor / landing level within ``FLIGHT_SNAP_RISERS`` risers; the riser count is
+    recomputed from the measured riser height and the riser height spread evenly.  Returns (base, top, risers, riser)."""
+    def nearest(z: float) -> float:
+        close = [level for level in levels if abs(level - z) <= FLIGHT_SNAP_RISERS * riser]
+        return min(close, key=lambda level: abs(level - z)) if close else z
+
+    new_base, new_top = nearest(base), nearest(top)
+    if new_top - new_base < riser:
+        return base, top, risers, riser
+    count = max(2, int(round((new_top - new_base) / riser)))
+    return new_base, new_top, count, (new_top - new_base) / count
+
+
+def flight_railing(
+    element_id: str, params: StairParams, elevation: float, side: str, height: float, measured: bool, storey_id: str, building_id: str | None,
+    stair_id: str = "",
+) -> FenceElement:
+    """Railing along one side of a straight flight: top edge ``height`` above the nosing line from the first to the last nosing."""
+    angle = math.radians(params.direction)
+    d = (math.cos(angle), math.sin(angle))
+    n = (-d[1], d[0])
+    offset = (params.width / 2.0) * (1.0 if side == "left" else -1.0)
+    run = (params.step_count - 1) * params.tread_length
+    base = elevation + params.base_offset
+    axis = []
+    for s, z in ((0.0, base + params.riser_height), (run, base + params.step_count * params.riser_height)):
+        axis.append((params.start[0] + d[0] * s + n[0] * offset, params.start[1] + d[1] * s + n[1] * offset, z + height))
+    return FenceElement(
+        id=element_id, name=f"Railing {side}", storey_id=storey_id, building_id=building_id, predefined_type="GUARDRAIL",
+        params=FenceParams(axis=axis, height=height, thickness=0.05),
+        param_origin={"height": ParamOrigin.MEASURED if measured else ParamOrigin.ASSUMED, "axis": ParamOrigin.FITTED},
+        evidence={"stair_id": stair_id, "side": side, "height_measured": measured},
+    )
 
 
 def space_height_properties(room: PlanRoom, upm: float, elevation: float) -> dict[str, PropertyValue]:

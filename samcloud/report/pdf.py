@@ -802,6 +802,17 @@ def sec_appendix(ctx: _Ctx, sec: Any) -> list[Any]:
         story += [ctx.h2(f"{tr('app.cameras')} ({ctx.i(len(images))})"), table]
     if not ctx.camera_list and images:
         story.append(ctx.small(tr("app.camera_hint")))
+    agreement = [_d(item) for item in _l(data.get("photo_agreement"))]
+    if agreement:
+        story.append(ctx.h2(tr("app.photo_agreement")))
+        for item in agreement:
+            story.append(ctx.p(tr("app.photo_agreement_line", scope=item.get("scope") or "-", elements=ctx.i(_num(item.get("elements"))),
+                                  agreement=ctx.n(_num(item.get("agreement")), 1),
+                                  share=ctx.n(100.0 * float(_num(item.get("on_photo_share")) or 0.0), 0),
+                                  offset=ctx.n(_num(item.get("median_offset_cm")), 1)), "tiny"))
+            worst = ", ".join(f"{_d(row).get('id')} {ctx.n(_num(_d(row).get('agreement')), 0)}" for row in _l(item.get("worst"))[:6])
+            if worst:
+                story.append(ctx.p(f"{tr('app.photo_agreement_worst')}: {worst}", "tiny"))
     warnings = [str(w) for w in _l(data.get("warnings"))]
     if not warnings:
         story += [ctx.h2(tr("app.warnings")), ctx.p(tr("app.no_warnings"))]

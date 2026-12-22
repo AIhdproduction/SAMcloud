@@ -141,7 +141,7 @@ def compute_opening_geometry(opening: OpeningElement, wall: WallGeometry) -> Ope
         issues.append("opening ends after the wall end")
     if not issues and (s_min < wall.s_start - TOLERANCE or s_max > wall.s_end + TOLERANCE):
         issues.append("opening lies in a trimmed part of the wall (join cut)")
-    if z_max > wall.top_z + TOLERANCE:
+    if z_max > wall.top_z + TOLERANCE and not opening.evidence.get("spans_storeys"):  # a window band through the slab
         issues.append("opening extends above the wall top")
     return OpeningGeometry(
         element_id=opening.id,

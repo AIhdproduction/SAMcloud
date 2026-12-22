@@ -53,8 +53,10 @@ grow_extent_margin_m: 0.10
 # of the item's own points (core + grown)
 grow_max_volume_factor: 1.25
 grow_min_coverage_gain: 0.05
-# scan instances (chairs, armchairs, tables; hob / sink on a kitchen run) that no plan item represents become items when
-# their evidence is strong (samcloud.bim.furniture_recon.discover)
+# scan instances that no plan item represents become items when their evidence is strong (samcloud.bim.furniture_recon.discover):
+# chairs, armchairs, tables / desks (also a flat top without legs, up to 1.25 m), single storage pieces (chest of drawers, sideboard,
+# TV stand, nightstand, cabinet, bookcase) and hob / sink on a kitchen run.  The same switch lets a confident storage instance
+# (label score >= 0.70, no table-height flat top) correct a table / desk label of the plan.
 discover_instances: true
 # vertical search window (low, high above the floor) of each reconstruction family; high null = ceiling
 windows:

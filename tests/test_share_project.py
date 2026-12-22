@@ -178,3 +178,33 @@ def test_assemble_package_register_flag_controls_register_tags(tmp_path: Path) -
         outputs[flag] = (target / "index.html").read_text(encoding="utf-8")
     assert "register.js" not in outputs[False] and "register.css" not in outputs[False]
     assert outputs[True].count("register.js") == 1 and outputs[True].count("register.css") == 1
+
+
+def test_replaced_storeys_are_not_shared(tmp_path: Path) -> None:
+    from samcloud.bim.plan_model import load_plan_model, save_plan_model
+    from test_structure_building import _store_levels, _write_levels
+
+    directory = _layout(tmp_path, indoor=True)
+    _write_levels(directory, 2)
+    plan_dir = directory / "products" / "dxf"
+    floors = {key: load_plan_model(plan_dir / key / "ortho" / "plan_model.json").floor_z for key in ("level_1", "level_2")}
+    top = load_plan_model(plan_dir / "level_2" / "ortho" / "plan_model.json")
+    top.level_id, top.level_name = "level_3", "Dach"
+    save_plan_model(top, plan_dir / "level_3" / "ortho")
+    for key in ("level_2", "level_3", "building"):
+        folder = directory / "products" / "bim" / key
+        folder.mkdir(); (folder / "model.glb").write_bytes(b"glTF")
+    for name in ("level_1", "level_2", "Dach"):
+        (plan_dir / "export" / f"demo_{name}_clean.dxf").write_bytes(b"dxf")
+    (plan_dir / "export" / "demo_EG_clean.dxf").unlink()
+
+    def shared() -> dict[str, tuple[str | None, bool]]:
+        return {level.key: (level.dxf and level.dxf.name, level.ifc_dir is not None) for level in project.find_project_outputs(directory)}
+
+    assert {"building", "level_1", "level_2", "level_3"} <= set(shared())  # no stored storeys: everything, as before
+    _store_levels(directory, floors)
+    kept = {"building": (None, True), "level_1": ("demo_level_1_clean.dxf", True)}
+    assert shared() == {**kept, "level_2": ("demo_level_2_clean.dxf", True)}  # level_3 and its DXF "Dach" are gone
+    _store_levels(directory, {**floors, "level_2": floors["level_2"] + 5000.0})
+    assert shared() == kept
+    assert project.project_share_available(directory)

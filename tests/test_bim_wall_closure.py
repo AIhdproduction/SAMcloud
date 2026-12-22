@@ -16,7 +16,7 @@ import pytest
 from samcloud.bim.core.model.elements import DoorElement, OpeningElement, WallElement
 from samcloud.bim.plan_model import BuildingPlan, PlanOpening, PlanRoom, PlanWall
 from samcloud.bim.scene_builder import build_scene
-from samcloud.bim.wall_closure import wall_gaps
+from samcloud.bim.wall_closure import close_vertical_gaps, wall_gaps
 
 OX, OY = 0.013, 0.027
 FLOOR_Z, CEILING_Z = 0.21, 2.83  # storey height 2.62 m
@@ -155,6 +155,43 @@ def test_wall_head_below_the_ceiling_is_raised_low_walls_stay():
     assert named["W005"].params.height == pytest.approx(2.62, abs=1e-6)
     assert named["W006"].params.height == pytest.approx(1.07, abs=1e-6)
     assert not [g for g in wall_gaps(scene)["gaps"] if g["kind"] == "top"]
+
+
+def test_close_vertical_gaps_uses_room_ceiling_for_default_height_and_keeps_low_walls():
+    rooms = two_rooms()
+    for item in rooms:
+        item.ceiling_z = CEILING_Z + 0.45
+        item.ceiling_source = "points"  # "level" would ignore ceiling_z (see room_ceiling)
+    low = wall("W005", (1.2, 2.3), (2.7, 2.3), 0.10, "interior", height_m=1.07, height_source="points")
+    scene = build_scene(flat(envelope() + [low], rooms), config=ALL_OFF)
+    walls = walls_by_name(scene)
+    before = wall_gaps(scene)
+    assert before["by_kind"] == {"top": 4}
+    assert walls["W001"].params.height == pytest.approx(CEILING_Z - FLOOR_Z)
+    changes = close_vertical_gaps(scene)
+    assert len(changes) == 4
+    assert walls["W001"].params.height == pytest.approx(CEILING_Z + 0.45 - FLOOR_Z)
+    assert walls["W005"].params.height == pytest.approx(1.07)
+    assert wall_gaps(scene)["count"] == 0
+    assert not close_vertical_gaps(scene)
+
+
+def test_lowering_a_wall_base_preserves_the_window_and_wall_head():
+    window = PlanOpening("O001", "window", P(3.37, 0.0), 1.63, 0.0, 0.172, host_wall_id="W001",
+                         sill_m=0.9, head_m=2.1, height_source="points")
+    scene = build_scene(flat(envelope(), two_rooms(), [window]), config=ALL_OFF)
+    host = walls_by_name(scene)["W001"]
+    opening = next(e for e in scene.elements.values() if isinstance(e, OpeningElement))
+    host.params.base_offset = 0.12
+    host.params.height -= 0.12
+    sill = opening.params.sill_height + host.params.base_offset
+    assert wall_gaps(scene)["by_kind"] == {"base": 1}
+    [change] = close_vertical_gaps(scene)
+    assert change["walls"] == ["W001"] and change["size_m"] == pytest.approx(0.12)
+    assert host.params.base_offset == 0.0
+    assert host.params.height == pytest.approx(CEILING_Z - FLOOR_Z)
+    assert opening.params.sill_height == pytest.approx(sill)
+    assert wall_gaps(scene)["count"] == 0
 
 
 def test_partition_meeting_a_window_is_no_gap_and_the_window_stays():

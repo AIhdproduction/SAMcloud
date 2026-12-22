@@ -286,6 +286,12 @@ points_only:                      # fallback without photographs: hole rectangle
   shadow_probe_m: 0.3             # ... and furniture points in this many metres just below it ...
   shadow_column_points: 3         # (a column counts as covered with at least this many furniture points in those rows)
   shadow_min_cover: 0.3          # ... under at least this share of its width is the scan shadow above a furniture top, not a window
+  glazed_jamb_cover: 0.6          # a hole from the floor to the ceiling with a window-class frame post over this share of its height on a jamb (the glass returns few points) ...
+  glazed_door_dominance: 2.0      # ... and this many times more window-class than door-class points is floor-to-ceiling glazing, no door
+  glazed_min_points: 1000         # ... with at least this many window-class points in the hole (a few stray glass returns are no window band) ...
+  glazed_max_width_m: 2.6         # ... and no wider than this (a wider floor-to-ceiling gap is a passage / curtain wall, not one window)
+  glazed_jamb_pad_m: 0.2          # a jamb frame post is searched this far on both sides of the hole edge
+  glazing_probe_m: 1.5            # a wall line is continued up to this far beyond each end where window-class points go on (the plan wall stops where a glass band begins); 0 = off
   window_sill_range_m: [0.25, 1.4]
   window_min_height_m: 0.35
   window_max_head_m: 2.6

@@ -54,7 +54,10 @@ def overlay_models(project_dir: Path | str | None) -> list[str]:
 
     The combined building model comes first (it holds every storey), then ``site``, then the storeys by name. When the
     building model is just the copy of a single storey, only the building is listed, so the choice stays short.
+    Models left over from storeys that were detected again are not listed.
     """
+    from samcloud.bim.building_export import stale_level_reasons
+
     if project_dir is None:
         return []
     root = Path(project_dir) / "products" / "bim"
@@ -69,6 +72,8 @@ def overlay_models(project_dir: Path | str | None) -> list[str]:
                 keys.append(folder.name)
         except ValueError:
             continue
+    stale = stale_level_reasons(project_dir, keys)
+    keys = [key for key in keys if key not in stale]
     order = {ui_data.BUILDING_KEY: 0, "site": 1}
     keys.sort(key=lambda key: (order.get(key, 2), key))
     if ui_data.BUILDING_KEY in keys and len(keys) == 2:
@@ -83,7 +88,8 @@ def overlay_models(project_dir: Path | str | None) -> list[str]:
 
 
 def overlay_available(project_dir: Path | str | None) -> bool:
-    """True when the project has an IFC model for the point cloud overlay (file checks only, cheap)."""
+    """True when the project has an IFC model for the point cloud overlay (reads the DXF state and, with stored storeys,
+    their plan models to leave out replaced ones; no geometry is loaded)."""
     return bool(overlay_models(project_dir))
 
 

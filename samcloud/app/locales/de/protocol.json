@@ -299,6 +299,9 @@
   "camera": "Kamera",
   "rms": "Fehler (px)",
   "warnings": "Warnungen aus dem Lauf",
+  "photo_agreement": "Übereinstimmung Modell / Fotos (pro Element)",
+  "photo_agreement_line": "{scope}: {elements} Elemente gemessen, mittlere Übereinstimmung {agreement}/100, {share} % auf dem Foto, mittlerer Versatz {offset} cm",
+  "photo_agreement_worst": "Schwächste Elemente (Übereinstimmung)",
   "no_warnings": "Keine Warnungen im Lauf-Log gefunden.",
   "camera_hint": "Die Kamera-Liste pro Bild ist ausgeschaltet. Sie lässt sich mit der Option \"Kamera-Liste pro Bild\" (Passpunkte-Seite) oder dem CLI-Schalter --camera-list einschalten."
  },

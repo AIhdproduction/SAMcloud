@@ -141,6 +141,8 @@ class DxfJobRunner:
         ai_provider: str | None = None,
         ai_model: str | None = None,
         ai_review_fresh: bool = False,
+        refresh_levels: bool = False,
+        ai_second_pass: str | None = None,
     ) -> subprocess.Popen[str]:
         """Launch a background DXF job subprocess with sys.executable (only one at a time).
 
@@ -152,6 +154,9 @@ class DxfJobRunner:
         (run_all only) fix the review's provider / model for this run (``--ai-provider`` / ``--ai-model``); without them
         the project's ``settings.workflow.ai_review`` or the global AI settings decide. ``ai_review_fresh`` (run_all only)
         passes ``--ai-review-fresh 1``: undo the earlier automatic-review edits first and ignore the review stamp.
+        ``refresh_levels`` (run_all only) passes ``--refresh-levels``: detect stale storeys again before the computation.
+        ``ai_second_pass`` (run_all only, "reviewed" / "open") passes ``--ai-second-pass``: the automatic export's extra
+        pass of a level reuses the AI co-decision answers of the first one and does not repeat a finished review.
         """
         if self.is_running():
             raise RuntimeError(f"A DXF job is already running for project '{self.project_dir.name}'")
@@ -192,6 +197,10 @@ class DxfJobRunner:
             command.extend(["--ai-model", str(ai_model)])
         if ai_review_fresh and str(action) == "run_all":
             command.extend(["--ai-review-fresh", "1"])
+        if refresh_levels and str(action) == "run_all":
+            command.append("--refresh-levels")
+        if ai_second_pass and str(action) == "run_all":
+            command.extend(["--ai-second-pass", str(ai_second_pass)])
         if str(action) in LANGUAGE_ACTIONS:
             text_language = language or dxf_text_language()
             if text_language is not None:

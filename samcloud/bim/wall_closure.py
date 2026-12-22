@@ -19,7 +19,8 @@ lists every place of a built :class:`~samcloud.bim.core.model.Scene` that breaks
 * ``opening_at_junction``: a wall that abuts the host inside an opening span (it stands free in the void and leaves an
   open strip beside it).
 
-Read-only; used by the build report (:mod:`samcloud.bim.scene_builder`) and the hygiene check ``indoor.walls_closed_3d``.
+``close_vertical_gaps`` explicitly repairs base and head gaps. The read-only ``wall_gaps`` check is used by the build
+report (:mod:`samcloud.bim.scene_builder`) and the hygiene check ``indoor.walls_closed_3d``.
 """
 
 from __future__ import annotations
@@ -84,13 +85,89 @@ def _box_sides(polygon: Polygon) -> tuple[float, float]:
     return sides[0], sides[1]
 
 
-def _scene_parts(scene: Any) -> tuple[list[Any], list[Any], Any]:
+def _scene_parts(scene: Any) -> tuple[list[Any], list[Any]]:
     from samcloud.bim.core.model.elements import WallElement, WallJoinElement
 
     walls = [e for e in scene.elements.values() if isinstance(e, WallElement)]
     joins = [e for e in scene.elements.values() if isinstance(e, WallJoinElement)]
-    storey = next(iter(scene.storeys.values()), None)
-    return walls, joins, storey
+    return walls, joins
+
+
+def _footprints(geometries: dict[str, Any]) -> dict[str, Polygon]:
+    footprints: dict[str, Polygon] = {}
+    for key, geometry in geometries.items():
+        try:
+            polygon = Polygon(geometry.footprint).buffer(0)
+        except (ValueError, TypeError):
+            continue
+        if not polygon.is_empty and polygon.area > 1e-8:
+            footprints[key] = polygon if isinstance(polygon, Polygon) else max(_polygons(polygon), key=lambda p: p.area)
+    return footprints
+
+
+def _vertical_gaps(
+    scene: Any, walls: list[Any], geometries: dict[str, Any], footprints: dict[str, Polygon],
+    low_wall_share: float, tolerance_m: float, *, flat_only: bool = False,
+) -> list[tuple[Any, WallGap]]:
+    """Use the actual ceiling pieces beside each wall, including walls with only a default storey height."""
+    ceilings = [
+        (e.storey_id, Polygon(e.params.outline), float(e.params.elevation))
+        for e in scene.elements.values()
+        if getattr(getattr(e, "kind", None), "value", "") == "ceiling" and getattr(e.params, "outline", None)
+        and not (flat_only and (e.params.plane_normal is not None or e.params.sag))
+    ]
+    found = []
+    for wall in walls:
+        geometry = geometries.get(wall.id)
+        footprint = footprints.get(wall.id)
+        if geometry is None or footprint is None:
+            continue
+        storey = scene.storeys.get(wall.storey_id)
+        base_z, top_z = float(geometry.base_z), float(geometry.top_z)
+        floor_z = float(storey.elevation) if storey is not None else base_z
+        centre = footprint.representative_point()
+        names = (str(wall.name or wall.id),)
+        if base_z > floor_z + tolerance_m:
+            found.append((wall, WallGap("base", centre.x, centre.y, base_z - floor_z, float(geometry.length), names,
+                                        f"wall starts {base_z - floor_z:.2f} m above the floor")))
+        if float(geometry.height) < low_wall_share * float(getattr(storey, "height", 0.0) or 0.0):
+            continue  # a deliberately low wall
+        probe = footprint.buffer(0.05)
+        required = max((
+            elevation for storey_id, outline, elevation in ceilings
+            if storey_id == wall.storey_id and outline.is_valid and outline.intersects(probe)
+            and outline.intersection(probe).area > 1e-4
+        ), default=top_z)
+        if required > top_z + tolerance_m:
+            found.append((wall, WallGap("top", centre.x, centre.y, required - top_z, float(geometry.length), names,
+                                        f"wall head {required - top_z:.2f} m below the ceiling next to it")))
+    return found
+
+
+def close_vertical_gaps(
+    scene: Any, *, low_wall_share: float = DEFAULT_LOW_WALL_SHARE, tolerance_m: float = DEFAULT_TOLERANCE_M,
+) -> list[dict[str, Any]]:
+    """Extend walls to their floor and adjacent flat ceiling before computing final scene geometry.
+
+    Return the corrected gaps. Lowering a wall base must preserve the absolute elevations of its openings.
+    Uses ``flat_only=True``: walls next to sloped or sagging ceilings are skipped and keep their height.
+    """
+    from samcloud.bim.core.geometry.walls import compute_wall_geometries
+
+    walls, joins = _scene_parts(scene)
+    if not walls:
+        return []
+    elevations = {key: float(item.elevation) for key, item in scene.storeys.items()}
+    geometries, _ = compute_wall_geometries(walls, joins, elevations)
+    gaps = _vertical_gaps(scene, walls, geometries, _footprints(geometries), low_wall_share, tolerance_m, flat_only=True)
+    for wall, gap in gaps:
+        if gap.kind == "base":
+            for element in scene.elements.values():
+                if getattr(getattr(element, "kind", None), "value", "") == "opening" and element.params.host_wall_id == wall.id:
+                    element.params.sill_height += gap.size_m
+            wall.params.base_offset = 0.0
+        wall.params.height += gap.size_m
+    return [gap.as_dict() for _, gap in gaps]
 
 
 def wall_gaps(
@@ -105,21 +182,14 @@ def wall_gaps(
     """Gaps of the wall shell of ``scene`` (see the module doc): ``{"gaps": [...], "count", "max_gap_m", "walls"}``."""
     from samcloud.bim.core.geometry.walls import compute_wall_geometries
 
-    walls, joins, storey = _scene_parts(scene)
+    walls, joins = _scene_parts(scene)
     if not walls:
         return {"gaps": [], "count": 0, "max_gap_m": 0.0, "walls": 0, "by_kind": {}}
     elevations = {key: float(item.elevation) for key, item in scene.storeys.items()}
     if geometries is None:
         geometries, _ = compute_wall_geometries(walls, joins, elevations)
     names = {wall.id: str(wall.name or wall.id) for wall in walls}
-    footprints: dict[str, Polygon] = {}
-    for key, geometry in geometries.items():
-        try:
-            polygon = Polygon(geometry.footprint).buffer(0)
-        except (ValueError, TypeError):
-            continue
-        if not polygon.is_empty and polygon.area > 1e-8:
-            footprints[key] = polygon if isinstance(polygon, Polygon) else max(_polygons(polygon), key=lambda p: p.area)
+    footprints = _footprints(geometries)
     gaps: list[WallGap] = []
 
     # --- plan: slits / notches that connect two spaces -------------------------------------------------------------
@@ -165,42 +235,7 @@ def wall_gaps(
                 )
 
     # --- top / base: walls from the floor to the ceiling next to them ----------------------------------------------
-    ceilings = [
-        (Polygon(e.params.outline), float(e.params.elevation))
-        for e in scene.elements.values()
-        if getattr(getattr(e, "kind", None), "value", "") == "ceiling" and getattr(e.params, "outline", None)
-    ]
-    storey_height = float(getattr(storey, "height", 0.0) or 0.0)
-    for wall in walls:
-        geometry = geometries.get(wall.id)
-        footprint = footprints.get(wall.id)
-        if geometry is None or footprint is None:
-            continue
-        base_z = float(geometry.base_z)
-        top_z = float(geometry.top_z)
-        floor_z = elevations.get(wall.storey_id, base_z) if wall.storey_id else base_z
-        centre = footprint.representative_point()
-        if base_z > floor_z + tolerance_m:
-            gaps.append(
-                WallGap("base", centre.x, centre.y, base_z - floor_z, float(geometry.length), (names[wall.id],),
-                        f"wall starts {base_z - floor_z:.2f} m above the floor")
-            )
-        if storey_height > 0 and float(geometry.height) < low_wall_share * storey_height:
-            continue  # a deliberately low wall
-        probe = footprint.buffer(0.05)
-        undersides = [
-            elevation
-            for outline, elevation in ceilings
-            if outline.is_valid and outline.intersects(probe) and outline.intersection(probe).area > 1e-4
-        ]
-        if not undersides:
-            continue
-        required = max(undersides)
-        if required > top_z + tolerance_m:
-            gaps.append(
-                WallGap("top", centre.x, centre.y, required - top_z, float(geometry.length), (names[wall.id],),
-                        f"wall head {required - top_z:.2f} m below the ceiling next to it")
-            )
+    gaps.extend(gap for _, gap in _vertical_gaps(scene, walls, geometries, footprints, low_wall_share, tolerance_m))
 
     # --- openings past the end of their host -------------------------------------------------------------------------
     window_openings = {
@@ -271,4 +306,4 @@ def wall_gaps(
     }
 
 
-__all__ = ["DEFAULT_CLOSING_M", "DEFAULT_LOW_WALL_SHARE", "WallGap", "wall_gaps"]
+__all__ = ["DEFAULT_CLOSING_M", "DEFAULT_LOW_WALL_SHARE", "WallGap", "close_vertical_gaps", "wall_gaps"]

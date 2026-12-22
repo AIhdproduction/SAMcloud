@@ -734,3 +734,222 @@ def test_a_fridge_cut_by_the_kitchen_row_takes_back_its_rest() -> None:
     assert [entry["removed"] for entry in merged] == ["F011"]
     assert [item.id for item in items] == ["F003", "F012"]
     assert Polygon(items[0].footprint).area == pytest.approx(0.42, rel=0.05)
+
+
+def _discover(items, groups, labels):
+    from samcloud.bim.furniture_recon.discover import discover_missing_items
+
+    xyz = np.vstack([points for points, _ in groups])
+    instances = np.concatenate([np.full(len(points), identifier) for points, identifier in groups]).astype(np.int64)
+    cloud = SceneCloud(xyz, np.zeros(len(xyz), np.int32), instances, list(FINE_NAMES))
+    skipped: list[dict] = []
+    added = discover_missing_items(items, cloud, labels, units_per_metre=1.0, floor_z=0.0, item_factory=PlanFurniture, skipped=skipped)
+    return added, skipped
+
+
+def test_a_chest_of_drawers_the_plan_lost_is_added_even_without_floor_points() -> None:
+    rng = np.random.default_rng(31)
+    chest = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.30, 0.80))  # only the upper part is furniture class
+    hanging = scan(rng, box_points(rng, 3.0, 4.2, 0.0, 0.40, 1.40, 2.00))  # wall cabinet: no floor evidence, stays out
+    high_upper = scan(rng, box_points(rng, 6.0, 7.0, 0.0, 0.40, 0.30, 1.20))  # a "sideboard" seen only from 1 m up is no low piece
+    board = scan(rng, box_points(rng, 8.0, 9.0, 0.0, 0.35, 0.60, 0.90))  # low sideboard-sized board hanging 0.6 m up: wall-hung, stays out
+    items = [_item("F001", "Tisch", "table", shapely_box(10, 10, 11, 11), instance_id=1)]
+    added, skipped = _discover(items, [(chest, 11), (hanging, 12), (high_upper, 13), (board, 14)], {11: "chest of drawers", 12: "cabinet", 13: "sideboard", 14: "sideboard"})
+    assert [item.instance_id for item in added] == [11]
+    item = added[0]
+    assert (item.label, item.semantic_label, item.layer) == ("Kommode", "chest of drawers", "A-FURN")
+    assert (item.z_min, item.z_max) == (pytest.approx(0.0), pytest.approx(0.80, abs=0.03))
+    assert Polygon(item.footprint).area == pytest.approx(0.9 * 0.45, rel=0.2)
+    assert [(entry["instance"], entry["reason"]) for entry in skipped] == [(12, "not standing on the floor"), (13, "not standing on the floor"), (14, "not standing on the floor")]
+
+
+def test_a_standing_cabinet_on_the_floor_and_a_storage_inside_an_item_are_handled() -> None:
+    rng = np.random.default_rng(32)
+    cabinet = scan(rng, box_points(rng, 0.0, 0.8, 0.0, 0.5, 0.0, 0.95))
+    inside = scan(rng, box_points(rng, 5.1, 5.9, 5.1, 5.6, 0.0, 0.7))  # drawers standing on a represented desk
+    items = [_item("F001", "Schreibtisch", "desk", shapely_box(5, 5, 6, 6), instance_id=1)]
+    added, skipped = _discover(items, [(cabinet, 21), (inside, 22)], {21: "cabinet", 22: "chest of drawers"})
+    assert [(item.instance_id, item.label) for item in added] == [(21, "Schrank")]
+    assert [(entry["instance"], entry["reason"]) for entry in skipped] == [(22, "inside an existing item")]
+
+
+def test_a_flat_table_top_without_legs_is_a_table_but_a_stacked_instance_is_not() -> None:
+    rng = np.random.default_rng(33)
+    high_table = scan(rng, box_points(rng, 0.0, 1.6, 0.0, 0.8, 1.05, 1.12, sides=False))  # bar table top, 1.1 m, legs unseen
+    stack = scan(rng, box_points(rng, 4.0, 5.2, 0.0, 0.8, 0.60, 1.20))  # something 0.6 m tall hanging in the air: not a table top
+    stool_seat = scan(rng, box_points(rng, 8.0, 8.5, 0.0, 0.5, 0.40, 0.45, sides=False))  # flat but below table height
+    tall_unflat = scan(rng, box_points(rng, 12.0, 13.2, 0.0, 0.8, 0.0, 1.20))  # 1.2 m tall solid block on the floor: no table top
+    items = [_item("F001", "Stuhl", "chair", shapely_box(20, 20, 20.5, 20.5), instance_id=1)]
+    added, skipped = _discover(items, [(high_table, 31), (stack, 32), (stool_seat, 33), (tall_unflat, 34)], {31: "table", 32: "table", 33: "table", 34: "desk"})
+    assert [(item.instance_id, item.label) for item in added] == [(31, "Tisch")]
+    assert added[0].z_max == pytest.approx(1.12, abs=0.03)
+    assert {entry["instance"] for entry in skipped} == {32, 33, 34}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# P6b: storage relabel, oversized outlines, instance evidence against seen-empty space
+# ----------------------------------------------------------------------------------------------------------------------
+
+def _relabel(item, points, label, confidence):
+    from samcloud.bim.furniture_recon.discover import relabel_storage_items
+
+    cloud = SceneCloud(points, np.zeros(len(points), np.int32), np.full(len(points), 5, np.int64), list(FINE_NAMES))
+    return relabel_storage_items([item], cloud, {5: label}, {5: confidence}, units_per_metre=1.0, floor_z=0.0)
+
+
+def test_a_table_labelled_item_with_a_confident_storage_instance_becomes_that_storage() -> None:
+    rng = np.random.default_rng(41)
+    chest = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.0, 0.62))
+    make = lambda: _item("F001", "Tisch", "table", shapely_box(0.0, 0.0, 0.9, 0.45), instance_id=5)  # noqa: E731
+    item = make()
+    changed = _relabel(item, chest, "chest of drawers", 0.76)
+    assert (item.label, item.semantic_label) == ("Kommode", "chest of drawers")
+    assert changed[0]["confidence"] == 0.76 and changed[0]["from"] == "Tisch"
+    unsure = make()  # label score below the threshold: the plan's own label stays
+    assert _relabel(unsure, chest, "chest of drawers", 0.69) == [] and unsure.semantic_label == "table"
+
+
+def test_an_outline_shared_with_another_instance_is_not_relabelled() -> None:
+    rng = np.random.default_rng(45)
+    chest = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.0, 0.62))
+    other_table = scan(rng, box_points(rng, 0.0, 0.9, 0.5, 1.4, 0.70, 0.75, density=20000.0, sides=False))  # another instance's top inside the outline
+    from samcloud.bim.furniture_recon.discover import relabel_storage_items
+
+    xyz = np.vstack((chest, other_table))
+    instance = np.concatenate((np.full(len(chest), 5), np.full(len(other_table), 6))).astype(np.int64)
+    cloud = SceneCloud(xyz, np.zeros(len(xyz), np.int32), instance, list(FINE_NAMES))
+    item = _item("F001", "Tisch", "table", shapely_box(0.0, 0.0, 0.9, 1.4), instance_id=5)
+    assert relabel_storage_items([item], cloud, {5: "chest of drawers"}, {5: 0.9}, units_per_metre=1.0, floor_z=0.0) == []
+    assert item.semantic_label == "table"
+
+
+def test_a_real_table_with_a_storage_instance_label_keeps_its_table_label() -> None:
+    rng = np.random.default_rng(42)
+    desk = table_with_legs(rng, length=1.6, width=0.7, top=0.75)  # flat top at table height
+    item = _item("F001", "Schreibtisch", "desk", FOOTPRINT_TABLE, instance_id=5)
+    assert _relabel(item, desk, "chest of drawers", 0.9) == [] and item.semantic_label == "desk"
+
+
+def test_an_oversized_outline_shrinks_to_its_instance_only_without_points_in_the_surplus() -> None:
+    from shapely.geometry import LineString
+    from samcloud.bim.plan_model import _clamp_oversized_outlines
+
+    rng = np.random.default_rng(43)
+    own = np.column_stack((rng.uniform(0.0, 0.8, 4000), rng.uniform(0.0, 0.4, 4000), rng.uniform(0.0, 0.5, 4000)))
+    neighbour = np.column_stack((rng.uniform(0.9, 2.0, 8000), rng.uniform(-0.1, 1.0, 8000), rng.uniform(0.0, 0.7, 8000)))
+    walls = [LineString([(-1.0, -1.0), (3.0, -1.0)])]
+
+    def clamp(*groups):
+        xyz = np.vstack(groups)
+        instance = np.concatenate([np.full(len(points), index + 1) for index, points in enumerate(groups)]).astype(np.int64)
+        cloud = SceneCloud(xyz, np.zeros(len(xyz), np.int32), instance, list(FINE_NAMES))
+        items = [_item("F001", "Sideboard", "sideboard", shapely_box(-0.1, -0.1, 2.0, 1.0), instance_id=1)]  # 2.3 m2 around a 0.32 m2 instance
+        report: dict = {}
+        _clamp_oversized_outlines(items, cloud, walls, None, 1.0, report)
+        return Polygon(items[0].footprint).area, report
+
+    area, report = clamp(own)
+    assert area == pytest.approx(0.32, abs=0.06) and report["oversized_outlines_clamped"][0]["id"] == "F001"
+    area, report = clamp(own, neighbour)  # another instance stands in the surplus: a split object, outline kept
+    assert area == pytest.approx(2.1 * 1.1) and "oversized_outlines_clamped" not in report
+
+
+def test_instance_points_inside_the_outline_beat_the_seen_empty_space_rule() -> None:
+    from samcloud.bim.plan_model import _apply_depth_rules
+
+    class Depth:
+        settings = {"plan_floor_contact_z_m": 0.05, "plan_empty_share": 0.8}
+
+        def __init__(self, share):
+            self.share = share
+
+        def furniture_points(self, colmap_only=False):
+            return np.zeros((0, 3)), None
+
+        def free_share(self, polygon, z0, z1):
+            return self.share
+
+        def points_inside(self, polygon, points):
+            return np.zeros(len(points), bool)
+
+    rng = np.random.default_rng(44)
+    many = np.column_stack((rng.uniform(0.0, 0.9, 500), rng.uniform(0.0, 0.5, 500), rng.uniform(0.0, 0.8, 500)))
+    few = many[:50]
+    clump = np.column_stack((rng.uniform(0.0, 0.1, 500), rng.uniform(0.0, 0.1, 500), rng.uniform(0.0, 0.8, 500)))  # a reflection: many points in a few cells
+    cases = (
+        (many, 0.9, True),  # points stand in the outline and fill it
+        (few, 0.9, False),  # too few points
+        (clump, 0.9, False),  # enough points, but they fill only a sliver of the outline
+        (many, 0.97, False),  # the space was seen empty in practically every view: points do not keep it
+    )
+    for points, share, kept in cases:
+        cloud = SceneCloud(points, np.zeros(len(points), np.int32), np.full(len(points), 7, np.int64), list(FINE_NAMES))
+        item = _item("F001", "Sideboard", "sideboard", shapely_box(0.0, 0.0, 0.9, 0.5), instance_id=7, z_min=0.0, z_max=0.8, z_source="points")
+        report: dict = {}
+        result = _apply_depth_rules([item], Depth(share), 1.0, 0.0, report, cloud)
+        assert (len(result) == 1) is kept, (share, len(points))
+        assert ("kept_by_instance_evidence" in report) is kept and ("rejected_in_free_space" in report) is (not kept)
+    # instance id 0 is "no instance" in the cloud: it never matches points
+    cloud = SceneCloud(many, np.zeros(len(many), np.int32), np.zeros(len(many), np.int64), list(FINE_NAMES))
+    item = _item("F001", "Sideboard", "sideboard", shapely_box(0.0, 0.0, 0.9, 0.5), instance_id=0, z_min=0.0, z_max=0.8, z_source="points")
+    assert _apply_depth_rules([item], Depth(0.9), 1.0, 0.0, {}, cloud) == []
+
+
+def test_relabel_also_needs_the_target_class_size_height_and_low_edge() -> None:
+    rng = np.random.default_rng(46)
+    make = lambda polygon, instance_id=5: _item("F001", "Tisch", "table", polygon, instance_id=instance_id)  # noqa: E731
+    chest = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.0, 0.62))
+    assert len(_relabel(make(shapely_box(0.0, 0.0, 0.9, 0.45)), chest, "chest of drawers", 0.9)) == 1
+    short = scan(rng, box_points(rng, 0.0, 0.3, 0.0, 0.3, 0.0, 0.62))  # 0.3 m stump: a fragment, below the class's minimum length
+    assert _relabel(make(shapely_box(0.0, 0.0, 0.3, 0.3)), short, "chest of drawers", 0.9) == []
+    assert _relabel(make(shapely_box(0.0, 0.0, 0.9, 3.0)), chest, "chest of drawers", 0.9) == []  # outline area beyond the class maximum (2.0 m2)
+    hanging = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.48, 0.54))  # lower edge 0.48 m above the floor: a wall board
+    assert _relabel(make(shapely_box(0.0, 0.0, 0.9, 0.45)), hanging, "chest of drawers", 0.9) == []
+    assert _relabel(make(shapely_box(0.0, 0.0, 0.9, 0.45), instance_id=0), chest, "chest of drawers", 0.9) == []  # id 0 = no instance
+
+
+def test_the_scene_cloud_is_read_once_per_file_and_released_on_request(tmp_path, monkeypatch) -> None:
+    from samcloud.bim.furniture_recon import cloud as cloud_module
+    from samcloud.dxf.las_source import Frame
+
+    ply = tmp_path / "classified.ply"
+    ply.write_bytes(b"ply")
+    reads: list[int] = []
+
+    def fake_read(path, frame, classes):
+        reads.append(1)
+        return SceneCloud(np.zeros((1, 3)), np.zeros(1, np.int32), np.ones(1, np.int64), [])
+
+    monkeypatch.setattr(cloud_module, "_read_scene_cloud", fake_read)
+    cloud_module.clear_scene_cloud_cache()
+    frame = Frame(np.zeros(3))
+    first = cloud_module.load_scene_cloud(ply, frame, (17, 18))
+    assert cloud_module.load_scene_cloud(ply, Frame(np.zeros(3)), (17, 18)) is first and len(reads) == 1  # same file, frame and classes
+    cloud_module.load_scene_cloud(ply, frame, (17,))  # other classes: a new read
+    assert len(reads) == 2
+    cloud_module.load_scene_cloud(ply, Frame(np.ones(3)), (17,))  # other frame: a new read
+    assert len(reads) == 3
+    ply.write_bytes(b"ply changed")  # the file changed: a new read
+    cloud_module.load_scene_cloud(ply, Frame(np.ones(3)), (17,))
+    assert len(reads) == 4
+    cloud_module.clear_scene_cloud_cache()
+    cloud_module.load_scene_cloud(ply, Frame(np.ones(3)), (17,))
+    assert len(reads) == 5
+    cloud_module.clear_scene_cloud_cache()
+
+
+def test_a_plan_item_with_instance_id_0_does_not_take_the_unassigned_points_away() -> None:
+    from samcloud.bim.furniture_recon.cloud import ItemDescriptor, grown_indices, owned_indices
+
+    rng = np.random.default_rng(47)
+    xyz = np.column_stack((rng.uniform(0.0, 1.5, 400), rng.uniform(0.0, 1.0, 400), rng.uniform(0.0, 0.5, 400)))
+    cloud = SceneCloud(xyz, np.zeros(len(xyz), np.int32), np.zeros(len(xyz), np.int64), [])  # instance 0 = no instance
+    families = np.asarray(["none"], dtype=object)
+    item = ItemDescriptor("A", shapely_box(0.0, 0.0, 1.0, 1.0), "box", 5)
+    other = ItemDescriptor("B", shapely_box(0.5, 0.0, 1.5, 1.0), "box", 0)  # overlaps; id 0 is not an instance that owns points
+    inside = np.flatnonzero((xyz[:, 0] <= 1.0))
+    assert len(owned_indices(cloud, item, [other], 0.0, families)) == len(inside)
+    ring_item = ItemDescriptor("A", shapely_box(0.0, 0.0, 0.8, 1.0), "none", 5)
+    far = ItemDescriptor("B", shapely_box(9.0, 9.0, 10.0, 10.0), "none", 0)
+    core = np.flatnonzero(xyz[:, 0] <= 0.8)
+    assert len(grown_indices(cloud, ring_item, [far], core, 0.3, 0.2, families)) > 0  # not emptied by id 0 in the foreign list

@@ -14,9 +14,9 @@ from samcloud.bim.plan_model import PlanOpening
 HOLE = (1.0, 2.6, 0.9, 2.1)
 
 
-def _glazed(window_density: float, door_density: float = 0.0, plan_openings=None):
+def _glazed(window_density: float, door_density: float = 0.0, plan_openings=None, kind: str = "exterior"):
     """A hole in the wall points filled with window-class (and optionally door-class) points; no photograph vote at all."""
-    plan = make_plan(4.0, openings=plan_openings)
+    plan = make_plan(4.0, kind=kind, openings=plan_openings)
     evidence, plan, config = build_evidence(Scene(holes=[HOLE]), plan=plan)
     rng = np.random.default_rng(5)
     rows = slice(int(HOLE[2] / CELL), int(HOLE[3] / CELL))
@@ -114,3 +114,26 @@ def test_glass_of_an_interior_wall_needs_the_photographs(kind: str, both_sides: 
     evidence, plan, config = _with_rooms(kind, both_sides)
     detection = Detection([], [], [])
     assert promote_strong_windows({evidence.line.id: evidence}, detection, plan, config) == kept
+
+
+def test_a_window_displaced_by_a_door_candidate_that_is_no_opening_comes_back() -> None:
+    """A plan gap at a floor-to-ceiling window becomes a confident door candidate; once it is measured as no opening the window counts."""
+    from samcloud.bim.openings3d.classify import restore_windows
+    from samcloud.bim.openings3d.model import RefinedOpening
+
+    evidence, plan, config = _glazed(10.0)
+    door = RefinedOpening("C001", "door", [1.8, 0.0], 1.0, 0.0, 0.25, "W001", 0.0, 2.1, "default", confidence=0.99, line=evidence.line.id, u0=1.3, u1=2.3)
+    detection = Detection([door], [], [])
+    promote_strong_windows({evidence.line.id: evidence}, detection, plan, config)
+    assert [item.kind for item in detection.openings] == ["door"]  # the candidate wins before it is measured
+    assert restore_windows([door], detection.duplicates, plan, config) == []  # a real door: the window stays out
+    window, = restore_windows([], detection.duplicates, plan, config)
+    assert window.kind == "window" and window.width_m == pytest.approx(1.6, abs=0.15)
+
+
+@pytest.mark.parametrize("kind", ["interior", "partition"])
+def test_strong_glass_on_a_wall_not_called_exterior_is_only_a_storey_candidate(kind: str) -> None:
+    evidence, plan, config = _glazed(10.0, kind=kind)
+    detection = Detection([], [], [])
+    assert promote_strong_windows({evidence.line.id: evidence}, detection, plan, config) == 0
+    assert detection.openings == [] and [item.kind for item in detection.storey_candidates] == ["window"]

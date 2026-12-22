@@ -44,7 +44,8 @@ class Detection:
     curtain_regions: list[dict[str, Any]] = field(default_factory=list)
     rejected: list[dict[str, Any]] = field(default_factory=list)
     closed: list[dict[str, Any]] = field(default_factory=list)  # door candidates classified as no opening (the wall closes)
-    duplicates: list[RefinedOpening] = field(default_factory=list)  # candidates the dedupe rejected (a framed door among them is restored by classify)
+    duplicates: list[RefinedOpening] = field(default_factory=list)  # candidates the dedupe rejected (classify restores a framed door, and a window whose rival was no opening)
+    storey_candidates: list[RefinedOpening] = field(default_factory=list)  # strong point windows only an adjacent storey can confirm (storeywindows.py)
 
 
 # --------------------------------------------------------------------------
@@ -1282,21 +1283,36 @@ def _distance_m(a: list[float], b: list[float], upm: float) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1]) / upm
 
 
-def _deduplicate(records: list[RefinedOpening], plan: BuildingPlan, config: Settings, rejected: list[dict[str, Any]], duplicates: list[RefinedOpening] | None = None) -> list[RefinedOpening]:
+def is_duplicate(record: RefinedOpening, others: list[RefinedOpening], plan: BuildingPlan, config: Settings) -> bool:
+    """True when ``record`` is the same physical opening as one of ``others``."""
     cfg = config.dedupe
     upm = plan.units_per_metre
+    for other in others:
+        overlap = min(other.u1, record.u1) - max(other.u0, record.u0)
+        if other.line == record.line and overlap > cfg.overlap_fraction * min(other.width_m, record.width_m):
+            return True
+        if _distance_m(other.center, record.center, upm) < cfg.centre_distance_m and other.kind == record.kind:
+            return True
+        if other.line != record.line and _same_family(other, record) and _parallel_overlap(other, record, upm) > cfg.overlap_fraction * min(other.width_m, record.width_m):
+            return True  # one physical opening seen on two wall lines of the same wall (a wall split into collinear lines)
+    return False
+
+
+WALL_OVERLAP_TOLERANCE_M = 0.001  # spans are rounded to millimetres; two openings may share a jamb
+
+
+def is_covered(record: RefinedOpening, others: list[RefinedOpening], plan: BuildingPlan, config: Settings) -> bool:
+    """True when ``record`` is one of ``others`` or overlaps one of them along the same wall, however little: for openings added
+    after the duplicate filter, whose neighbours are final."""
+    return is_duplicate(record, others, plan, config) or any(
+        (min(other.u1, record.u1) - max(other.u0, record.u0) if other.line == record.line else _parallel_overlap(other, record, plan.units_per_metre))
+        > WALL_OVERLAP_TOLERANCE_M for other in others)
+
+
+def _deduplicate(records: list[RefinedOpening], plan: BuildingPlan, config: Settings, rejected: list[dict[str, Any]], duplicates: list[RefinedOpening] | None = None) -> list[RefinedOpening]:
     kept: list[RefinedOpening] = []
     for record in sorted(records, key=lambda r: -r.confidence):
-        duplicate = False
-        for other in kept:
-            overlap = min(other.u1, record.u1) - max(other.u0, record.u0)
-            if other.line == record.line and overlap > cfg.overlap_fraction * min(other.width_m, record.width_m):
-                duplicate = True
-            if _distance_m(other.center, record.center, upm) < cfg.centre_distance_m and other.kind == record.kind:
-                duplicate = True
-            if other.line != record.line and _same_family(other, record) and _parallel_overlap(other, record, upm) > cfg.overlap_fraction * min(other.width_m, record.width_m):
-                duplicate = True  # one physical opening seen on two wall lines of the same wall (a wall split into collinear lines)
-        if duplicate:
+        if is_duplicate(record, kept, plan, config):
             rejected.append({"what": "duplicate", "center": record.center, "reason": "overlaps higher-confidence opening"})
             if duplicates is not None:
                 duplicates.append(record)

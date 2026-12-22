@@ -49,7 +49,7 @@ def load_ifc_assets(project: Path, own_key: str | None, choice: str | None, assi
     assets.url = model_url(key, glb.stat().st_mtime_ns)
     assets.data = data
     assets.config = ui_data.viewer_config(key, data)
-    assets.stale = key != ui_data.BUILDING_KEY and ui_data.ifc_status(project, key) == "stale"
+    assets.stale = ui_data.building_outdated(project) if key == ui_data.BUILDING_KEY else ui_data.ifc_status(project, key) == "stale"
     assets.failures = ui_data.qa(project, key).get("ids_failures")
     if key == ui_data.BUILDING_KEY and assistant_storey is not None:
         assets.storey_data = ui_data.props(project, assistant_storey)

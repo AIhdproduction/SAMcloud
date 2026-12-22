@@ -558,3 +558,26 @@ def test_export_qa_wall_union_survives_an_invalid_footprint() -> None:
     }
     merged = _solid_wall_union(SimpleNamespace(walls=walls, openings={}))
     assert merged.is_valid and merged.area > 1.2
+
+
+def test_build_scene_closes_wall_head_gaps_with_the_closed_shell() -> None:
+    """With the closed wall shell on, build_scene runs close_vertical_gaps: walls run up to the measured room ceiling
+    (the report lists the closed gaps) and low walls keep their height."""
+    from test_bim_wall_closure import CEILING_Z, FLOOR_Z, envelope, flat, two_rooms, wall, walls_by_name
+
+    from samcloud.bim.scene_builder import build_scene
+    from samcloud.bim.wall_closure import wall_gaps
+
+    rooms = two_rooms()
+    for item in rooms:
+        item.ceiling_z = CEILING_Z + 0.45
+        item.ceiling_source = "points"
+    plan = flat(envelope() + [wall("W005", (1.2, 2.3), (2.7, 2.3), 0.10, "interior", height_m=1.07, height_source="points")], rooms)
+    off = build_scene(plan, config={"walls": {"closure": {"enabled": False}}})
+    assert off.derived["samcloud_build"]["wall_gaps_closed"] == [] and wall_gaps(off)["count"] == 4
+    scene = build_scene(plan, config={"walls": {"closure": {"enabled": True}}})
+    assert len(scene.derived["samcloud_build"]["wall_gaps_closed"]) == 4
+    assert scene.derived["samcloud_build"]["wall_gaps"]["count"] == 0
+    walls = walls_by_name(scene)
+    assert walls["W001"].params.height == pytest.approx(CEILING_Z + 0.45 - FLOOR_Z)
+    assert walls["W005"].params.height == pytest.approx(1.07)

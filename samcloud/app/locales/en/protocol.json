@@ -299,6 +299,9 @@
   "camera": "Camera",
   "rms": "Error (px)",
   "warnings": "Warnings from the run",
+  "photo_agreement": "Model / photo agreement (per element)",
+  "photo_agreement_line": "{scope}: {elements} elements measured, mean agreement {agreement}/100, {share} % on the photo, median offset {offset} cm",
+  "photo_agreement_worst": "Weakest elements (agreement)",
   "no_warnings": "No warnings found in the run log.",
   "camera_hint": "The camera list per image is switched off. Enable it with the option \"Camera list per image\" (control points page) or the CLI flag --camera-list."
  },

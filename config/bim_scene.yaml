@@ -5,7 +5,7 @@ slab:
   thickness_m: 0.20
   close_gap_m: 0.02
   simplify_m: 0.01
-  min_hole_area_m2: 0.5
+  min_hole_area_m2: 0.5      # a floor opening over a stair smaller than this is closed (no other hole is ever kept)
   min_area_m2: 0.5
 ceiling:
   thickness_m: 0.10
@@ -17,7 +17,7 @@ ceiling:
   cover_walls: true
   cover_resolution_m: 0.02
   cover_close_m: 0.15        # gaps and notches of the storey footprint narrower than 2 x this are closed for the ceiling
-  cover_fill_holes_m2: 2.0   # enclosed pockets of no room up to this area are ceiling too
+  cover_fill_holes_m2: 2.0   # unused since R8: every enclosed pocket is ceiling, only an opening over a stair stays open
 walls:
   dedup:
     max_angle_deg: 3.0

@@ -917,6 +917,68 @@ async def test_simple_indoor_single_storey_is_preselected(
 
 
 @pytest.mark.anyio
+async def test_indoor_result_defaults_to_cached_storey_and_follows_picker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    project, _las = _make_project(tmp_path, "Storeys", "indoor")
+    controller = DxfPageController(project)
+    missing = controller.add_level(-3.0, -0.5, "Basement")["id"]
+    first = controller.add_level(0.0, 2.5, "Lower")["id"]
+    second = controller.add_level(3.0, 5.5, "Upper")["id"]
+    for level in (first, second):
+        result = DxfPlanResult(
+            project.name,
+            controller.level_label(level),
+            "indoor",
+            "sam3_indoor",
+            1.0,
+            Frame(np.zeros(3)),
+            "fp",
+            {},
+            {},
+            {},
+            BackgroundImage(None, None, (0.0, 0.0, 10.0, 10.0)),
+            variant="ortho",
+        )
+        save_cached_result(result, controller.plan_cache_dir(level, "ortho"))
+
+    async with _dxf_user(project, monkeypatch) as user:
+        assert _element(user, "storey-picker").value is None
+        assert not _element(user, "run-all").enabled
+        canvas = _element(user, "result-canvas")
+        assert canvas.props["payload-url"] == dxf_page.payload_url(
+            controller, first, "ortho"
+        )
+        _set(user, "storey-picker", second)
+        await user.should_see(marker="result-level", content="Upper")
+        canvas = _element(user, "result-canvas")
+        assert canvas.props["payload-url"] == dxf_page.payload_url(
+            controller, second, "ortho"
+        )
+        _set(user, "storey-picker", missing)
+        await user.should_see(marker="result-placeholder")
+        await user.should_not_see(marker="result-canvas")
+    _no_error_logs(caplog)
+
+
+def test_indoor_download_matches_exact_storey(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, _las = _make_project(tmp_path, "Building1", "indoor")
+    controller = DxfPageController(project)
+    first = controller.add_level(0.0, 2.5, "1")["id"]
+    controller.add_level(3.0, 5.5, "2")
+    folder = project / "products" / "dxf" / "export"
+    folder.mkdir(parents=True)
+    for name in ("1", "2"):
+        (folder / f"Building1_{name}_clean.dxf").write_bytes(name.encode())
+    downloads: list[bytes] = []
+    monkeypatch.setattr(ui, "download", lambda data, **kwargs: downloads.append(data))
+    dxf_page.DxfPage(controller).download_dxf(first)
+    assert downloads == [b"1"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("with_clean_plan", [True, False])
 async def test_result_card_uses_cached_clean_plan(
     tmp_path: Path,

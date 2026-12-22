@@ -64,6 +64,15 @@ def has_building_viewer(project_root: Path | str) -> bool:
     return glb_path(project_root, BUILDING_KEY) is not None and bool(props(project_root, BUILDING_KEY))
 
 
+def building_outdated(project_root: Path | str) -> bool:
+    """True when the last export could not renew the building model (``outdated`` in building.json): it shows replaced storeys."""
+    try:
+        data = json.loads((bim_dir(project_root, BUILDING_KEY) / "building.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("outdated"))
+
+
 def default_ifc_key(project_root: Path | str, level_key: str | None, choice: str | None = None) -> str | None:
     """Key the IFC viewer shows: a still-valid ``choice``, else the building when it has viewer data, else ``level_key``."""
     building = has_building_viewer(project_root)

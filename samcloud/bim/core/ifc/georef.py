@@ -6,6 +6,7 @@ from __future__ import annotations
 import ifcopenshell
 import ifcopenshell.api.georeference
 
+from samcloud.bim.core.ifc.railings import is_indoor_railing
 from samcloud.bim.core.ifc.context import ExportContext
 from samcloud.bim.core.model import CrsInfo, ElementKind
 
@@ -37,6 +38,7 @@ def write_georeferencing(ctx: ExportContext) -> None:
             ElementKind.MARKING, ElementKind.MANHOLE, ElementKind.VEGETATION_AREA,
         }
         for element in ctx.scene.elements.values()
+        if not is_indoor_railing(element)  # indoor railings are no survey data
     ):
         crs = CrsInfo(epsg=2056, vertical_datum="LN02", name="CH1903+ / LV95", source="none")
     ctx.georef_crs = crs

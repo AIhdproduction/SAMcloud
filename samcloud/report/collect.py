@@ -750,7 +750,16 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
         merged = list(dict.fromkeys([*warnings, *summary_warnings]))
         b.derived = b.derived or bool(summary_warnings)
         warnings = merged
+    agreement = []  # model vs photo per element (samcloud.assistant.photo_compare, written by the AI review)
+    for path in sorted((b.project_dir / "reports").glob("photo_agreement_*.json")):
+        data = _dict(b.json(str(path.relative_to(b.project_dir)), (dict,)))
+        if data.get("elements"):
+            agreement.append({key: data.get(key) for key in ("scope", "elements", "agreement", "on_photo_share",
+                                                             "median_offset_cm", "realism_photo", "worst")})
     b.data = {"cameras_per_image": images, "warnings": [str(w) for w in warnings]}
+    if agreement:
+        b.data["photo_agreement"] = agreement
+        b.run = True
     b.has = bool(images) or bool(warnings) or b.run or b.derived
     if alignment.source:
         b.derived = b.derived or alignment.source in ("derived", "mixed")

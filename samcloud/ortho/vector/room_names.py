@@ -66,9 +66,32 @@ def tag_for_name(name: str) -> str | None:
     return _WORD_TAGS.get(key)
 
 
-def classify_room(tags: Iterable[str], area_m2: float, settings: RoomNameSettings = RoomNameSettings()) -> str | None:
-    """Return the semantic room name for a set of fixture tags, or None without evidence."""
+USE_TAGS = ("kitchen", "bed", "office", "living")  # fixtures of different room uses: two of them in one room = ambiguous
+
+
+def classify_room(tags: Iterable[str], area_m2: float, settings: RoomNameSettings = RoomNameSettings(), advisor=None) -> str | None:
+    """Return the semantic room name for a set of fixture tags, or None without evidence.
+
+    Fixtures of two uses (``USE_TAGS``) without sanitary evidence (e.g. a bed and a desk: "Schlafen" or "Büro") go to the run's AI advisor
+    (``advisor`` or :func:`samcloud.assistant.advisor.current`); without an answer the fixed order below decides."""
     found = set(tags)
+    name = _classify_rule(found, area_m2, settings)
+    if name is None or found & SANITARY_TAGS:
+        return name
+    from samcloud.assistant.advisor import resolve
+
+    uses = [tag for tag in USE_TAGS if tag in found and not (tag == "living" and "kitchen" in found)]  # kitchen + living is one name
+    ai = resolve(advisor) if len(uses) >= 2 else None
+    if ai is None:
+        return name
+    options = sorted({_classify_rule({tag}, area_m2, settings) for tag in uses} | {name})
+    choice = ai.ask("room_type", "Which room type fits this room best? Fixtures found in it: " + ", ".join(sorted(found)) + ".",
+                    options, default=name, context={"area_m2": round(float(area_m2), 1), "fixtures": sorted(found)})
+    return choice or name
+
+
+def _classify_rule(found: set[str], area_m2: float, settings: RoomNameSettings) -> str | None:
+    """The fixed-order rule of :func:`classify_room` (no AI)."""
     if found & SANITARY_TAGS and area_m2 <= settings.bath_max_area_m2:
         if found & {"bathtub", "shower"}:
             return "Bad"
