@@ -1,0 +1,147 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 940" width="1200" height="940" font-family="sans-serif" role="img" aria-labelledby="t d">
+<title id="t">SAMcloud processing pipeline</title>
+<desc id="d">Stages 1 to 11: images to COLMAP sparse and dense cloud, classification, improve and filter, steps after geometric refinement, then LAS and DXF export.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#444"/></marker></defs>
+<rect x="0.5" y="0.5" width="1199" height="939" rx="14" fill="#ffffff" stroke="#d0d0d0"/>
+<rect x="20" y="20" width="1160" height="172" rx="10" fill="#fafafa" stroke="#c4c4c4"/>
+<text x="34" y="44" font-size="15" font-weight="bold" fill="#222222">Images to COLMAP (stages 1-6)</text>
+<rect x="36" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="96.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">1 Feature</text>
+<text x="96.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">extraction</text>
+<text x="96.0" y="120" text-anchor="middle" font-size="11" fill="#666666">COLMAP</text>
+<text x="96.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">database.db</text>
+<line x1="158" y1="95" x2="178" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="180" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="240.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">2 Image</text>
+<text x="240.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">matching</text>
+<text x="240.0" y="120" text-anchor="middle" font-size="11" fill="#666666">COLMAP</text>
+<line x1="302" y1="95" x2="322" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="324" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="384.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">3 Sparse</text>
+<text x="384.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">reconstruction</text>
+<text x="384.0" y="120" text-anchor="middle" font-size="11" fill="#666666">COLMAP mapper</text>
+<text x="384.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">products/sparse/0</text>
+<line x1="446" y1="95" x2="466" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="468" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="528.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">4 GPS alignment</text>
+<text x="528.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">(drone GPS/RTK)</text>
+<text x="528.0" y="120" text-anchor="middle" font-size="11" fill="#666666">model_aligner</text>
+<text x="528.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">sparse/0_geo</text>
+<line x1="590" y1="95" x2="610" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="612" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="672.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">AprilTag scale</text>
+<text x="672.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">or georeference</text>
+<text x="672.0" y="120" text-anchor="middle" font-size="11" fill="#666666">when enabled</text>
+<text x="672.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">sparse/0_tagscale</text>
+<line x1="734" y1="95" x2="754" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="756" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="816.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">5 Dense prep.</text>
+<text x="816.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">(undistortion)</text>
+<text x="816.0" y="120" text-anchor="middle" font-size="11" fill="#666666">COLMAP</text>
+<text x="816.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">products/dense/</text>
+<line x1="878" y1="95" x2="898" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="900" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="960.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Control point</text>
+<text x="960.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">pause (optional)</text>
+<text x="960.0" y="120" text-anchor="middle" font-size="11" fill="#666666">SAMcloud UI</text>
+<text x="960.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">GCP on resume</text>
+<line x1="1022" y1="95" x2="1042" y2="95" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="1044" y="60" width="120" height="70" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="1104.0" y="82" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">6 Dense stereo,</text>
+<text x="1104.0" y="99" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">fusion</text>
+<text x="1104.0" y="120" text-anchor="middle" font-size="11" fill="#666666">COLMAP</text>
+<text x="1104.0" y="148" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">fused.ply (+ .vis)</text>
+<line x1="600" y1="194" x2="600" y2="224" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="20" y="226" width="1160" height="108" rx="10" fill="#fafafa" stroke="#c4c4c4"/>
+<text x="34" y="250" font-size="15" font-weight="bold" fill="#222222">Classification (stage 7)</text>
+<rect x="480" y="262" width="240" height="40" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="600.0" y="284" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">7 SAM3 / FlurSeg (outdoor)</text>
+<text x="600" y="322" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">classified_raw.ply, classified_scores.npz</text>
+<line x1="600" y1="336" x2="600" y2="366" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="20" y="368" width="1160" height="182" rx="10" fill="#fafafa" stroke="#c4c4c4"/>
+<text x="34" y="392" font-size="15" font-weight="bold" fill="#222222">Improve &amp; filter (stage 8, workflow step 6)</text>
+<rect x="36" y="406" width="120" height="84" rx="7" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="96.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Depth prior</text>
+<text x="96.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f528c">indoor only</text>
+<line x1="158" y1="448" x2="178" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="180" y="406" width="120" height="84" rx="7" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="240.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Mirror</text>
+<text x="240.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">detection</text>
+<text x="240.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f528c">indoor only</text>
+<line x1="302" y1="448" x2="322" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="324" y="406" width="120" height="84" rx="7" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="384.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Depth fill or</text>
+<text x="384.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">surface fusion</text>
+<text x="384.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f528c">indoor only</text>
+<line x1="446" y1="448" x2="466" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="468" y="406" width="120" height="84" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="528.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Floating points</text>
+<text x="528.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">removed</text>
+<text x="528.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#555555">all capture types</text>
+<line x1="590" y1="448" x2="610" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="612" y="406" width="120" height="84" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="672.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Plane grid fill</text>
+<text x="672.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#555555">off by default</text>
+<line x1="734" y1="448" x2="754" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="756" y="406" width="120" height="84" rx="7" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="816.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Superpoint</text>
+<text x="816.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">vote</text>
+<text x="816.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f528c">indoor only</text>
+<line x1="878" y1="448" x2="898" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="900" y="406" width="120" height="84" rx="7" fill="#e7f4e7" stroke="#4f9a4f" stroke-width="1.5"/>
+<text x="960.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Ghost layer</text>
+<text x="960.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">cleanup</text>
+<text x="960.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f7a2f">outdoor only</text>
+<line x1="1022" y1="448" x2="1042" y2="448" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="1044" y="406" width="120" height="84" rx="7" fill="#e7f4e7" stroke="#4f9a4f" stroke-width="1.5"/>
+<text x="1104.0" y="428" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Geometric</text>
+<text x="1104.0" y="445" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">refinement (9)</text>
+<text x="1104.0" y="480" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f7a2f">outdoor</text>
+<text x="1104.0" y="510" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">cleaned classified_raw.ply</text>
+<text x="36" y="510" text-anchor="start" font-size="11" font-style="italic" fill="#666666">depth maps kept until this step is done</text>
+<line x1="600" y1="552" x2="600" y2="582" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="20" y="584" width="1160" height="160" rx="10" fill="#fafafa" stroke="#c4c4c4"/>
+<text x="34" y="608" font-size="15" font-weight="bold" fill="#222222">After refinement (stage 9, end of step 6)</text>
+<rect x="36" y="622" width="252" height="76" rx="7" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="162.0" y="644" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Indoor cleanup chain</text>
+<text x="162.0" y="662" text-anchor="middle" font-size="11.5" fill="#666666">instance repair, gates, fixtures</text>
+<text x="162.0" y="686" text-anchor="middle" font-size="11" font-weight="bold" fill="#2f528c">indoor only</text>
+<line x1="290" y1="660" x2="326" y2="660" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="328" y="622" width="252" height="76" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="454.0" y="644" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Window filter</text>
+<text x="454.0" y="662" text-anchor="middle" font-size="11.5" fill="#666666">drops points seen through glass</text>
+<text x="454.0" y="686" text-anchor="middle" font-size="11" font-weight="bold" fill="#555555">all capture types</text>
+<line x1="582" y1="660" x2="618" y2="660" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="620" y="622" width="252" height="76" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="746.0" y="644" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Class refinement</text>
+<text x="746.0" y="662" text-anchor="middle" font-size="11.5" fill="#666666">relabel-only rules</text>
+<text x="746.0" y="686" text-anchor="middle" font-size="11" font-weight="bold" fill="#555555">all capture types</text>
+<line x1="874" y1="660" x2="910" y2="660" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="912" y="622" width="252" height="76" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="1038.0" y="644" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">3D line mapping</text>
+<text x="1038.0" y="662" text-anchor="middle" font-size="11.5" fill="#666666">photo lines + poses to 3D lines</text>
+<text x="1038.0" y="686" text-anchor="middle" font-size="11" font-weight="bold" fill="#555555">also feeds CAD snap</text>
+<text x="162.0" y="720" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">classified.ply, geometry_summary.json</text>
+<text x="746.0" y="720" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">class_refine_report.json</text>
+<text x="1038.0" y="720" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">lines3d/lines3d.npz</text>
+<line x1="600" y1="746" x2="600" y2="776" stroke="#444" stroke-width="1.8" marker-end="url(#ah)"/>
+<rect x="20" y="778" width="1160" height="126" rx="10" fill="#fafafa" stroke="#c4c4c4"/>
+<text x="34" y="802" font-size="15" font-weight="bold" fill="#222222">Export (manual)</text>
+<rect x="36" y="816" width="252" height="50" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="162.0" y="838" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">10 LAS export</text>
+<text x="162.0" y="856" text-anchor="middle" font-size="11" fill="#666666">laspy, PyProj</text>
+<text x="162.0" y="884" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">LAS 1.4 with CRS WKT</text>
+<rect x="328" y="816" width="252" height="50" rx="7" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="454.0" y="838" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">11 DXF export (optional)</text>
+<text x="454.0" y="856" text-anchor="middle" font-size="11" fill="#666666">ezdxf, orthophoto jobs</text>
+<text x="454.0" y="884" text-anchor="middle" font-size="11" font-style="italic" fill="#666666">per-storey / site DXF (+ IFC indoor)</text>
+<rect x="36" y="913" width="22" height="14" rx="3" fill="#e8f0fb" stroke="#4f74ad" stroke-width="1.5"/>
+<text x="66" y="924" font-size="12" fill="#222222">indoor only</text>
+<rect x="170.8" y="913" width="22" height="14" rx="3" fill="#e7f4e7" stroke="#4f9a4f" stroke-width="1.5"/>
+<text x="200.8" y="924" font-size="12" fill="#222222">outdoor only</text>
+<rect x="312.4" y="913" width="22" height="14" rx="3" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5"/>
+<text x="342.4" y="924" font-size="12" fill="#222222">all capture types</text>
+<rect x="488.0" y="913" width="22" height="14" rx="3" fill="#f3f3f3" stroke="#7a7a7a" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="518.0" y="924" font-size="12" fill="#222222">dashed: optional or conditional</text>
+</svg>
