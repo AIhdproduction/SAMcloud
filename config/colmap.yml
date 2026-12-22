@@ -14,6 +14,18 @@ alignment:
   gravity_align_panorama: true
   # Indoor camera captures without georeferencing: level the floor from the camera ups and a sparse floor plane.
   gravity_align_camera_indoor: true
+  # Captures without coordinates (no georef/GPS/control points/AprilTag georef), after levelling:
+  # indoor: rotate about the vertical so the dominant walls are parallel to X/Y;
+  # outdoor (camera, 360): re-level from vertical facades + ground and yaw-align to the facades,
+  # ground-only levelling (no yaw) when there are no clear facades. Result in reports/gravity_alignment.json.
+  yaw_align_walls: true
+  straighten_outdoor: true
+  straighten:
+    min_yaw_confidence: 0.3      # 1 = perfect right angles, ~0 = no dominant direction (yaw then skipped)
+    min_wall_normals: 100
+    wall_max_tilt_deg: 15.0
+    outdoor_min_facade_fraction: 0.1
+    outdoor_max_relevel_deg: 15.0
   matching_strategy: auto
   spatial_max_num_neighbors: 50
   spatial_max_distance_m: 200

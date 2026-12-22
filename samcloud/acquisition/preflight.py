@@ -349,7 +349,7 @@ def estimate(
     free_bytes: int | None,
     free_drive: str = "",
     dense_config: Mapping | None = None,
-    requested_face_size: int = 1232,
+    requested_face_size: int = 0,
     _search_advice: bool = True,
 ) -> PreflightResult:
     """Pure estimate for the probed sources; ``unknown`` results carry a reason, never a number."""

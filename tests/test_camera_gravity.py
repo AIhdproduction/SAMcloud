@@ -201,7 +201,8 @@ def test_align_camera_model_rejects_a_model_without_poses(tmp_path: Path) -> Non
 
 
 def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, capture: str, class_set: str,
-              tag_georeferenced: bool = False, switch: bool | None = None) -> tuple[list[Path], list[Path]]:
+              tag_georeferenced: bool = False, switch: bool | None = None,
+              control_points_mode: str = "after_alignment") -> tuple[list[Path], list[Path]]:
     from test_apriltag_pipeline import _stub_colmap
 
     images = tmp_path / "images"
@@ -227,7 +228,8 @@ def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, capture: str, 
 
         monkeypatch.setattr(pipeline, "load_global_config", load)
     argv = ["pipeline", "--capture-type", capture, "--class-set", class_set, "--outdir", str(tmp_path / "products"),
-            "--apriltags", "--control-points-mode", "after_alignment", "--geometry-refinement", "0", "--skip-export"]
+            "--apriltags", "--control-points-mode", control_points_mode, "--stop-after-alignment",
+            "--geometry-refinement", "0", "--skip-export"]
     if capture == "panorama_360":
         cubemap = tmp_path / "inputs" / "cubemap" / "front"
         cubemap.mkdir(parents=True, exist_ok=True)
@@ -248,12 +250,12 @@ def test_indoor_camera_runs_the_camera_alignment(tmp_path: Path, monkeypatch: py
     assert final == camera[0].name  # the stub keeps the model name, the real step selects 0_gravity
 
 
-@pytest.mark.parametrize("capture,class_set", [("camera", "outdoor")])
-def test_other_captures_skip_the_camera_alignment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capture: str, class_set: str,
+def test_outdoor_camera_without_coordinates_is_levelled_for_straightening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    camera, panorama = _run_main(tmp_path, monkeypatch, capture=capture, class_set=class_set)
-    assert camera == [] and panorama == []
+    # R8: outdoor captures without coordinates get the coarse camera levelling before straightening
+    camera, panorama = _run_main(tmp_path, monkeypatch, capture="camera", class_set="outdoor", control_points_mode="none")
+    assert len(camera) == 1 and panorama == []
 
 
 def test_tag_georeferenced_indoor_camera_skips_the_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

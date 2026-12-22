@@ -73,7 +73,7 @@
     "drone_photos": "Photos",
     "drone_video": "Video (DJI with .SRT)",
     "drone_video_hint": "Select an MP4 or a folder. Each video needs a matching .SRT file with GPS telemetry.",
-    "camera_video_hint": "Either photos or a video: the sharpest frame of each interval (set below) is taken from the video.",
+    "camera_video_hint": "Either photos or a video: for every point of the interval set below, the sharpest frame within ±0.5 s is taken from the video.",
     "select_video_file": "Select video file",
     "select_video_folder": "Select folder with videos",
     "select_photo_folder": "Select folder with 360 degree photos",

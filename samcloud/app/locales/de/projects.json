@@ -73,7 +73,7 @@
     "drone_photos": "Fotos",
     "drone_video": "Video (DJI mit .SRT)",
     "drone_video_hint": "Eine MP4-Datei oder einen Ordner auswählen. Jedes Video braucht eine gleichnamige .SRT-Datei mit GPS-Daten.",
-    "camera_video_hint": "Entweder Fotos oder ein Video: Aus dem Video wird im unten gewählten Intervall je das schärfste Bild verwendet.",
+    "camera_video_hint": "Entweder Fotos oder ein Video: Aus dem Video wird zu jedem Zeitpunkt des unten gewählten Intervalls das schärfste Bild im Umkreis von ±0,5 s verwendet.",
     "select_video_file": "Videodatei auswählen",
     "select_video_folder": "Ordner mit Videos auswählen",
     "select_photo_folder": "Ordner mit 360°-Fotos auswählen",

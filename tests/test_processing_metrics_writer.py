@@ -128,14 +128,14 @@ def test_video_frame_extraction_records_discarded_frames(tmp_path: Path) -> None
     video = tmp_path / "clip.avi"
     writer_cv = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (64, 64))
     assert writer_cv.isOpened()
-    for index in range(20):  # two 1 s windows of 10 frames; frames 3 and 15 are the sharp ones
+    for index in range(20):  # targets 0 and 10, ranges 0-5 and 6-15; frames 3 and 15 are the sharp ones
         sigma = 0.0 if index in (3, 15) else 3.0
         frame = base if sigma == 0 else cv2.GaussianBlur(base, (0, 0), sigma)
         writer_cv.write(frame)
     writer_cv.release()
     discarded: list[dict] = []
     frames = extract_frames([video], tmp_path / "frames", 1.0, pick="sharpest", discarded=discarded)
-    assert len(frames) == 2 and len(discarded) == 18
+    assert len(frames) == 2 and len(discarded) == 14
     assert {item["kept_frame"] for item in discarded} == {"frame_000000.jpg", "frame_000001.jpg"}
     assert all(item["sharpness"] < item["kept_sharpness"] for item in discarded)
     assert not any(abs(item["time_seconds"] - 0.3) < 1e-6 for item in discarded)  # the kept frame is not listed
@@ -145,4 +145,4 @@ def test_video_frame_extraction_records_discarded_frames(tmp_path: Path) -> None
     prepared = prepare_camera_video_frames(str(video), tmp_path / "project" / "inputs" / "video_frames", 1.0)
     manifest = json.loads(prepared.manifest_path.read_text(encoding="utf-8"))
     assert manifest["pick"] == "sharpest" and len(manifest["frames"]) == 2
-    assert manifest["discarded_count"] == 18 and len(manifest["discarded"]) == 18
+    assert manifest["discarded_count"] == 14 and len(manifest["discarded"]) == 14

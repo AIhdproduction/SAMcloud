@@ -80,10 +80,10 @@ def test_find_videos_file_folder_suffix_and_missing(tmp_path: Path) -> None:
 # ------------------------------------------------------------------------------------ 2./3. extract_frames
 
 
-def test_extract_first_pick_matches_the_old_rule_over_two_videos(tmp_path: Path) -> None:
-    first = write_video(tmp_path / "v1.mp4", 25)
-    second = write_video(tmp_path / "v2.mp4", 25)
-    frames = extract_frames([first, second], tmp_path / "frames", 1.0, pick="first")
+def test_extract_numbers_the_frames_over_two_videos(tmp_path: Path) -> None:
+    first = write_video(tmp_path / "v1.mp4", 25, sharp=(0, 10, 20))
+    second = write_video(tmp_path / "v2.mp4", 25, sharp=(0, 10, 20))
+    frames = extract_frames([first, second], tmp_path / "frames", 1.0)
 
     assert len(frames) == 6 == expected_frame_count([first, second], 1.0)
     assert [frame.path.name for frame in frames] == [f"frame_{index:06d}.jpg" for index in range(6)]
@@ -95,19 +95,108 @@ def test_extract_first_pick_matches_the_old_rule_over_two_videos(tmp_path: Path)
     assert [path.name for path in paths] == ["frame_000000.jpg", "frame_000001.jpg", "frame_000002.jpg"]
 
 
-def test_extract_first_pick_applies_the_frame_check(tmp_path: Path) -> None:
+def test_extract_applies_the_frame_check(tmp_path: Path) -> None:
     video = write_video(tmp_path / "v.mp4", 25)  # 64x48 is not 2:1
     with pytest.raises(CaptureValidationError, match="2:1"):
         panorama.extract_video_frames(video, tmp_path / "frames", 1.0)
 
 
-def test_extract_sharpest_pick_takes_the_sharp_frame_of_every_window(tmp_path: Path) -> None:
+def test_extract_takes_the_sharp_frame_near_every_interval_point(tmp_path: Path) -> None:
     video = write_video(tmp_path / "v.mp4", 25, sharp=(3, 14, 22))
     frames = extract_frames([video], tmp_path / "frames", 1.0, pick="sharpest")
 
     assert len(frames) == 3 == expected_frame_count([video], 1.0)
     assert [round(frame.time_seconds * FPS) for frame in frames] == [3, 14, 22]
     assert [frame.path.name for frame in frames] == [f"frame_{index:06d}.jpg" for index in range(3)]
+
+
+class _SharpCapture:
+    """Fake lossless 10 fps video (default 2:1): flat frames with noise whose contrast is ``levels`` (default 1)."""
+
+    def __init__(self, frames: int, levels: dict[int, int], header_frames: int | None = None) -> None:
+        self.frames, self.levels, self.index = frames, levels, 0
+        self.header_frames = frames if header_frames is None else header_frames
+        self.noise = np.random.default_rng(1).integers(0, 2, (64, 128, 3), dtype=np.uint8)
+
+    def isOpened(self) -> bool:
+        return True
+
+    def get(self, prop: int) -> float:
+        return float(self.header_frames) if prop == cv2.CAP_PROP_FRAME_COUNT else FPS
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        if self.index >= self.frames:
+            return False, None
+        self.index += 1
+        return True, self.noise * self.levels.get(self.index - 1, 1)
+
+    def release(self) -> None:
+        return None
+
+
+def _picked(monkeypatch: pytest.MonkeyPatch, out: Path, capture: tuple, interval: float, **kwargs) -> list[int]:
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: _SharpCapture(*capture))
+    return [round(f.time_seconds * FPS) for f in extract_frames([out / "v.mp4"], out, interval, **kwargs)]
+
+
+def _motion_targets(monkeypatch: pytest.MonkeyPatch, targets: list[int]) -> None:
+    from samcloud.acquisition import video
+
+    monkeypatch.setattr(video, "capped_motion_selection", lambda _runs, _cap: [targets])
+
+
+@pytest.mark.parametrize("pick", ["sharpest", "motion"])
+def test_the_sharpest_frame_inside_the_tolerance_wins_and_outside_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pick: str,
+) -> None:
+    # targets 0, 20, 40 (2 s); 5 frames = 0.5 s; 6, 14, 26 and 34 are sharper but too far away
+    levels = {3: 100, 6: 250, 14: 250, 15: 100, 26: 250, 34: 250, 45: 100, 46: 250}
+    _motion_targets(monkeypatch, [0, 20, 40])
+    assert _picked(monkeypatch, tmp_path, (50, levels), 2.0, pick=pick) == [3, 15, 45]
+    height, width = cv2.imread(str(tmp_path / "frame_000001.jpg")).shape[:2]
+    assert width == 2 * height
+
+
+def test_pick_ranges_are_disjoint_and_a_middle_frame_belongs_to_the_earlier_target() -> None:
+    from samcloud.acquisition.video import pick_ranges
+
+    assert list(pick_ranges([0, 10, 12, 13, 40], 5)) == [(0, 0, 5), (10, 6, 11), (12, 12, 12), (13, 13, 18), (40, 35, 45)]
+    assert list(pick_ranges([], 5)) == []
+
+
+@pytest.mark.parametrize("interval", [0.1, 0.2, 0.3, 0.7, 1.0, 2.0])
+@pytest.mark.parametrize("frames", [1, 9, 10, 11, 19, 20, 21, 26])
+def test_frame_count_follows_the_interval_points_that_the_video_reaches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float, frames: int,
+) -> None:
+    from samcloud.acquisition.video import window_frame_count
+
+    levels = {index: 10 + index * 7 % 200 for index in range(frames)}
+    # the header claims more frames than the video has: only frames really read count
+    picked = _picked(monkeypatch, tmp_path, (frames, levels, frames + 50), interval)
+    assert len(picked) == window_frame_count(frames, FPS, interval)
+    assert picked == sorted(set(picked))
+
+
+def test_dense_motion_targets_give_distinct_ascending_frames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    targets = [0, 1, 2, 4, 6, 9, 19, 21, 29]
+    _motion_targets(monkeypatch, targets)
+    levels = {index: 10 + index * 37 % 200 for index in range(30)}
+    picked = _picked(monkeypatch, tmp_path, (30, levels), 1.0, pick="motion")
+    assert len(picked) == len(targets) and picked == sorted(set(picked))
+    assert all(abs(index - target) <= 5 for index, target in zip(picked, targets))
+
+
+@pytest.mark.parametrize("pick", ["sharpest", "motion"])
+def test_discarded_lists_the_losers_of_each_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pick: str) -> None:
+    _motion_targets(monkeypatch, [0, 20])
+    discarded: list[dict] = []
+    # the frames 35-37 before the unreached target 40 are neither kept nor listed
+    assert _picked(monkeypatch, tmp_path, (38, {2: 100, 22: 100, 36: 250}), 2.0, pick=pick, discarded=discarded) == [2, 22]
+    listed = [(item["kept_frame"], round(item["time_seconds"] * FPS)) for item in discarded]
+    assert listed == [("frame_000000.jpg", i) for i in (0, 1, 3, 4, 5)] + [
+        ("frame_000001.jpg", i) for i in range(15, 26) if i != 22]
+    assert all(item["sharpness"] < item["kept_sharpness"] for item in discarded)
 
 
 class _PanCapture:
@@ -142,26 +231,37 @@ def test_motion_pick_adds_frames_only_while_the_camera_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speed: int, expected: list[int],
 ) -> None:
     # 2 % of the width = 10.2 px at 512 px; candidates every interval / 4 (2 frames at 10 fps), motion summed over them
+    from samcloud.acquisition.video import capped_motion_selection, motion_steps
+
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture([speed] * 34))
+    targets = capped_motion_selection([motion_steps(tmp_path / "pan.mp4", 1.0)], None)[0]
+    assert targets[:4] == expected
     frames = extract_frames([tmp_path / "pan.mp4"], tmp_path / "frames", 1.0, pick="motion")
-    assert [round(frame.time_seconds * 10) for frame in frames][:4] == expected
+    picked = [round(frame.time_seconds * 10) for frame in frames]
+    assert len(picked) == len(targets) and picked == sorted(set(picked))
+    assert all(abs(index - target) <= 5 for index, target in zip(picked, targets))
     assert [frame.path.name for frame in frames][:2] == ["frame_000000.jpg", "frame_000001.jpg"]
 
 
 def test_motion_pick_caps_the_frame_count_and_keeps_extras_where_the_motion_is_fastest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from samcloud.acquisition.video import capped_motion_selection, motion_steps
+
     speeds = [12] * 100 + [3] * 100  # 10 s fast (an extra frame every 2nd frame), then 10 s slow
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture(speeds))
+    targets = capped_motion_selection([motion_steps(tmp_path / "pan.mp4", 1.0)], 40)[0]
+    assert max(b - a for a, b in zip(targets, targets[1:])) <= 10  # never more than one interval without a target
     calls: list[tuple[int, int]] = []
     free = extract_frames([tmp_path / "pan.mp4"], tmp_path / "free", 1.0, pick="motion")
     capped = extract_frames([tmp_path / "pan.mp4"], tmp_path / "capped", 1.0, pick="motion", max_frames=40,
                             progress_callback=lambda done, total, _detail: calls.append((done, total)))
     assert len(free) > 60
+    assert len(capped) == len(targets)
     assert 21 <= len(capped) <= 40  # at least the 21 interval frames, never more than the cap
     times = [round(frame.time_seconds * 10) for frame in capped]
     assert sum(t < 100 for t in times) > sum(t > 100 for t in times) + 5  # the extras sit in the fast part
-    assert max(b - a for a, b in zip(times, times[1:])) <= 10  # never more than one interval without a frame
+    assert max(b - a for a, b in zip(times, times[1:])) <= 20  # targets at most one interval apart, each +/-0.5 s
     assert calls[-1] == (len(capped), len(capped)) and all(total == len(capped) for _, total in calls)  # progress ends at 100 %
 
 

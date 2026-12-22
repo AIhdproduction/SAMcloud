@@ -52,10 +52,10 @@ def compute(inputs: PreflightInputs, cache: dict) -> preflight.PreflightResult:
         from samcloud.core.configuration import load_global_config
 
         requested = int(
-            load_global_config("defaults.yml").get("acquisition", {}).get("panorama", {}).get("cubemap_face_size", 1232)
+            load_global_config("defaults.yml").get("acquisition", {}).get("panorama", {}).get("cubemap_face_size", 0)
         )
     except Exception:  # noqa: BLE001
-        requested = 1232
+        requested = 0
     return preflight.estimate(
         probe, interval=inputs.interval, storage=dict(inputs.storage), free_bytes=free, free_drive=drive,
         dense_config=preflight.load_dense_config(), requested_face_size=requested,

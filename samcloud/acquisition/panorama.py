@@ -160,8 +160,8 @@ def extract_video_frames(
     *,
     max_frames: int | None = None,
 ) -> list[Path]:
-    """Extract equirectangular frames: one per interval plus extra ones while the camera moves or turns fast
-    (``pick="motion"`` of :func:`extract_frames`; a fixed 1 s spacing left too little overlap on stairs), at most
+    """Extract equirectangular frames: one per interval plus extra ones while the camera moves or turns fast,
+    each the sharpest near its target time (``pick="motion"`` of :func:`extract_frames`; a fixed 1 s spacing left too little overlap on stairs), at most
     ``max_frames`` (default :func:`max_panorama_frames`) unless the interval frames alone are more.
 
     ``progress_callback(kept, expected, detail)`` reports every kept frame; ``expected`` is the selected count.
@@ -234,9 +234,8 @@ def prepare_panorama_inputs(
 
     ``face_size`` 0 means native: a quarter of the first panorama's width
     (5760 px -> 1440 px), the resolution a 90 degree face really contains.
-    Larger values are capped at native. The default (1232 px) sits between
-    1024 and native: about 25 % fewer pixels than native for dense matching
-    and SAM, with nearly the same detail.
+    Larger values are capped at native. The default is native, so every
+    camera keeps its full resolution (e.g. 7680 px -> 1920 px).
 
     ``progress_callback(done, total, detail)`` reports one combined stage:
     ``total`` is twice the number of panorama sources (frame extraction plus

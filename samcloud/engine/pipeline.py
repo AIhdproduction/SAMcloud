@@ -52,6 +52,7 @@ from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotati
 from samcloud.control_points.model_transform import transform_text_model
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, load_detections, load_observations, read_apriltag_coordinates, read_control_points, save_detections, save_observations
 from samcloud.control_points.apriltags import (
+    GRAVITY_ALIGNED_FRAME,
     MIN_GEOREF_TAGS, WARNING_GEOREF_UNAVAILABLE, TagGeorefUnavailable, apply_scale, build_tag_report, detect_apriltags,
     load_tag_detections, save_tag_detections, save_tag_report, tag_detection_entries, tag_edge_lengths, tag_scale,
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
@@ -799,20 +800,112 @@ def _align_camera_gravity(sparse_dir: Path, model0: Path, report_dir: Path) -> t
     return aligned_model, report
 
 
-def _transform_tag_report_to_gravity(report_path: Path, gravity_report: dict[str, object]) -> None:
-    """Bring a scale-only AprilTag report into the gravity-aligned frame of the final model."""
+def _straighten_without_coordinates(
+    args, alignment_config: dict, sparse_dir: Path, model0: Path, report_dir: Path,
+    gravity_report: dict | None, summary, *, has_coordinates: bool,
+) -> Path:
+    """Captures without coordinates: walls/facades parallel to X/Y (outdoor also re-levelled). Else unchanged."""
+    if has_coordinates or args.capture_type not in ("camera", "panorama_360"):
+        return model0
+    outdoor = getattr(args, "class_set", None) != "indoor"
+    if not bool(alignment_config.get("straighten_outdoor" if outdoor else "yaw_align_walls", True)):
+        return model0
+    from samcloud.colmap.straighten import straighten_model
+
+    tag_path, gravity_path = report_dir / "apriltag_report.json", report_dir / "gravity_alignment.json"
+    before: dict[Path, bytes | None] = {}  # reports that describe model0, put back when a later step fails
+    try:
+        before = _snapshot_files(tag_path, gravity_path)
+        if gravity_report is None and outdoor and args.capture_type == "camera":
+            # outdoor camera captures have no gravity step yet: coarse level from the camera ups first
+            levelled_model, levelled_report = _align_camera_gravity(sparse_dir, model0, report_dir)
+            if not _transform_tag_report_to_gravity(tag_path, levelled_report):
+                raise RuntimeError("the AprilTag report could not follow the levelled model")
+            before = _snapshot_files(tag_path, gravity_path)
+            model0, gravity_report = levelled_model, levelled_report
+            summary.settings["gravity_alignment"] = gravity_report
+        if gravity_report is None:
+            return model0
+        straight_model = sparse_dir / "0_straight"
+        straight = straighten_model(
+            model0, straight_model, "outdoor" if outdoor else "indoor", alignment_config.get("straighten") or {},
+        )
+        # everything that only computes comes first, then the reports, and the summary (cannot fail) last
+        rotation = np.asarray(straight["rotation"], dtype=float)
+        combined = dict(gravity_report)
+        combined["rotation"] = (rotation @ np.asarray(gravity_report["rotation"], dtype=float)).tolist()
+        combined["translation"] = (
+            rotation @ np.asarray(gravity_report["translation"], dtype=float) + np.asarray(straight["translation"], dtype=float)
+        ).tolist()
+        combined["aligned_model"] = str(straight_model)
+        combined["straighten"] = {k: v for k, v in straight.items() if k not in ("source_model", "aligned_model")}
+        combined_text = json.dumps(combined, indent=2)
+        yaw = straight["yaw"]
+        message = (
+            f"Straightening ({straight['mode']}, {straight.get('level_method', 'levelled')}): "
+            f"yaw {'applied' if yaw['applied'] else 'not applied'} {float(yaw['yaw_deg']):.2f} deg, "
+            f"confidence {float(yaw['confidence']):.2f}"
+            + (f", re-levelled {float(straight['relevel_deg']):.2f} deg" if "relevel_deg" in straight else "")
+            + (f" ({yaw['reason']})" if yaw.get("reason") else "") + "."
+        )
+        _straighten_tag_report(tag_path, straight, combined)
+        gravity_path.write_text(combined_text, encoding="utf-8")
+        print(message)
+    except Exception as error:  # noqa: BLE001 - a levelled but unstraightened model is still usable
+        _restore_files(before)
+        print(f"WARNING: Straightening failed, the model keeps its orientation: {error}")
+        return model0
+    summary.settings["gravity_alignment"] = combined
+    return straight_model
+
+
+def _snapshot_files(*paths: Path) -> dict[Path, bytes | None]:
+    """Contents of small report files (None = missing) for ``_restore_files``."""
+    return {path: path.read_bytes() if path.is_file() else None for path in paths}
+
+
+def _restore_files(snapshot: dict[Path, bytes | None]) -> None:
+    for path, content in snapshot.items():
+        try:
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(content)
+        except OSError as error:
+            print(f"WARNING: {path.name} could not be restored and may not match the model: {error}")
+
+
+def _straighten_tag_report(report_path: Path, straight: dict, combined: dict) -> None:
+    """Move a scale-only AprilTag report into the straightened frame; raises when that fails."""
+    if not report_path.is_file():
+        return
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict) or report.get("mode") == "georef":
+        return
+    # transform_tag_report skips reports already marked as levelled, so the marker is dropped for the second rotation;
+    # without a marker the levelling never reached the report and the combined transform applies
+    step = straight if report.pop("frame", None) == GRAVITY_ALIGNED_FRAME else combined
+    report = transform_tag_report(report, step["rotation"], step["translation"])
+    report["gravity_transform"] = {"rotation": combined["rotation"], "translation": combined["translation"]}
+    save_tag_report(report_path, report)
+
+
+def _transform_tag_report_to_gravity(report_path: Path, gravity_report: dict[str, object]) -> bool:
+    """Bring a scale-only AprilTag report into the gravity-aligned frame of the final model; False when that failed."""
     report_path = Path(report_path)
     rotation = gravity_report.get("rotation") if isinstance(gravity_report, dict) else None
     translation = gravity_report.get("translation") if isinstance(gravity_report, dict) else None
     if not report_path.is_file() or rotation is None or translation is None:
-        return
+        return True
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         if not isinstance(report, dict) or report.get("mode") == "georef":
-            return
+            return True
         save_tag_report(report_path, transform_tag_report(report, rotation, translation))
+        return True
     except Exception as error:
         print(f"WARNING: AprilTag report could not be moved to the gravity frame: {error}")
+        return False
 
 
 def find_colmap_exe(colmap_bin):
@@ -3991,7 +4084,7 @@ def main():
             model0 = automatic_model
             automatic_model_used = True
 
-    tag_georeferenced = False
+    tag_georeferenced = tag_gate_failed = False
     if args.apriltags and not georeferenced and not automatic_model_used and args.control_points_mode != "automatic":
         try:
             if progress:
@@ -4006,6 +4099,7 @@ def main():
             if tag_result.georeferenced:
                 georeferenced = tag_georeferenced = True
             elif tag_result.gate_failed:
+                tag_gate_failed = True
                 args.stop_after_alignment = True
                 print("AprilTag control-point quality gate did not pass. Waiting for control-point review.")
         except Exception as error:
@@ -4014,6 +4108,7 @@ def main():
     _plan_geometry_refinement(progress, georeferenced)
 
     _release_sparse_intermediates(sparse_dir, model0)
+    gravity_report = None
     if args.capture_type == "panorama_360" and bool(alignment_config.get("gravity_align_panorama", True)) and not tag_georeferenced:
         model0, gravity_report = _align_panorama_gravity(sparse_dir, model0, report_dir)
         summary.settings["gravity_alignment"] = gravity_report
@@ -4029,6 +4124,11 @@ def main():
             _transform_tag_report_to_gravity(report_dir / "apriltag_report.json", gravity_report)
         except Exception as error:  # noqa: BLE001 - an unlevelled model is still usable
             print(f"WARNING: Camera gravity alignment failed, the model keeps its orientation: {error}")
+    model0 = _straighten_without_coordinates(
+        args, alignment_config, sparse_dir, model0, report_dir, gravity_report, summary,
+        # supplied control points count even when their gate failed or they come later: that step needs this frame
+        has_coordinates=georeferenced or tag_gate_failed or args.control_points_mode != "none",
+    )
     _write_final_model(sparse_dir, model0)
 
     # 4) Undistort for dense stereo, this also writes a PINHOLE sparse model

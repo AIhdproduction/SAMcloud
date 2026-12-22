@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Video discovery, frame extraction and DJI telemetry.
 
-One generic extraction routine serves two consumers: 360 degree videos (first frame of each interval
-window, 2:1 check) and camera or drone videos (sharpest frame of each interval window). Frames of several
-videos are numbered continuously as ``frame_000000.jpg``, ``frame_000001.jpg`` ...
+One generic extraction routine serves two consumers: camera or drone videos (one target time per interval) and
+360 degree videos (the same plus extra targets while the view moves fast, 2:1 check). Both keep the sharpest
+frame within +/-PICK_TOLERANCE_SECONDS of every target. Frames of several videos are numbered continuously as
+``frame_000000.jpg``, ``frame_000001.jpg`` ...
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime as DateTime
 from io import BytesIO
+from itertools import count
 from operator import attrgetter
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import cv2
 import numpy as np
@@ -29,6 +31,8 @@ PANORAMA_VIDEO_EXTENSIONS = (".mp4",)
 VIDEO_FRAMES_RELATIVE_DIRECTORY = "inputs/video_frames"
 VIDEO_FRAMES_MANIFEST_NAME = "video_frames_manifest.json"
 SHARPNESS_LONG_SIDE = 640
+# The sharpest frame this close to a target time is kept (less when the neighbouring targets are nearer than twice this).
+PICK_TOLERANCE_SECONDS = 0.5
 # pick="motion": an extra frame once the image content moved this share of the frame width since the last kept frame
 # (2 % = 13 px at 640 px; on a 360 capture in a stairwell that is ~0.3 m of walking, where COLMAP still finds 2-3x the
 # matches of the 1 s spacing), but at most every interval / MOTION_MIN_GAP_DIVISOR.
@@ -261,7 +265,7 @@ def _video_header(video: Path) -> tuple[float, float] | None:
 
 
 def window_frame_count(frame_count: float, frames_per_second: float, interval_seconds: float) -> int:
-    """Number of interval windows (= kept frames) of one video."""
+    """Number of interval points (= kept frames) of one video."""
     interval_frames = max(1, round(frames_per_second * interval_seconds))
     return int((int(frame_count) - 1) // interval_frames) + 1
 
@@ -404,12 +408,29 @@ def capped_motion_selection(
     return select(high)
 
 
+def pick_ranges(targets: Iterable[int], tolerance: int) -> Iterator[tuple[int, int, int]]:
+    """(target, first, last) frame index range searched for the sharpest frame of each ascending target: +/-``tolerance``
+    frames, clamped halfway to the neighbours. The ranges are disjoint; a frame exactly halfway belongs to the earlier
+    target."""
+    remaining = iter(targets)
+    target = next(remaining, None)
+    start = 0
+    while target is not None:
+        following = next(remaining, None)
+        last = target + tolerance
+        if following is not None:
+            last = min(last, (target + following) // 2)
+        yield target, max(start, target - tolerance), last
+        start = last + 1
+        target = following
+
+
 def extract_frames(
     videos: Iterable[Path],
     output_directory: Path,
     interval_seconds: float,
     *,
-    pick: str = "first",
+    pick: str = "sharpest",
     frame_check: Callable[[Any], None] | None = None,
     progress_callback: ProgressCallback | None = None,
     label: str = "Video",
@@ -417,21 +438,22 @@ def extract_frames(
     frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
     max_frames: int | None = None,
 ) -> list[ExtractedFrame]:
-    """Write one frame per interval window of every video, numbered continuously.
+    """Write the sharpest frame near every target time of every video, numbered continuously.
 
-    ``pick="first"`` keeps the first frame of each window, ``pick="sharpest"`` the sharpest one (ties:
-    earliest). ``pick="motion"`` keeps a frame every interval and in between whenever the view moved
-    MOTION_MAX_SHIFT of the width since the last kept frame (fast walking / turning gives more frames, at most one per
-    interval / MOTION_MIN_GAP_DIVISOR). It reads every video twice (motion first, then the frames) and keeps at most
+    Every target keeps the sharpest frame (ties: earliest) of its :func:`pick_ranges` range, whatever the mode. A target
+    past the end of the video keeps nothing. ``pick="sharpest"`` has one target per interval (0, interval, ...).
+    ``pick="motion"`` has a target every interval and in between whenever the view moved MOTION_MAX_SHIFT of
+    the width since the last target (fast walking / turning gives more frames, at most one per interval /
+    MOTION_MIN_GAP_DIVISOR). It reads every video twice (motion first, then the frames) and keeps at most
     ``max_frames`` over all videos, the extras where the motion is largest (:func:`capped_motion_selection`). ``frame_check(frame)`` may raise ``CaptureValidationError`` for an unsuitable frame.
     ``progress_callback(kept, expected, detail)`` counts over all videos; ``expected`` is 0 when no video
-    reports its frame count (with ``pick="motion"`` it is the exact number selected in the first pass). Callback errors are ignored. With ``pick="sharpest"`` and a ``discarded`` list,
-    every considered frame that lost against a sharper one of its window is appended as
+    reports its frame count (with ``pick="motion"`` it is the exact number selected in the first pass). Callback errors are ignored. With a ``discarded`` list,
+    every frame that lost against a sharper one of its range is appended as
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
     A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
     """
-    if pick not in ("first", "sharpest", "motion"):
-        raise ValueError("pick must be 'first', 'sharpest' or 'motion'")
+    if pick not in ("sharpest", "motion"):
+        raise ValueError("pick must be 'sharpest' or 'motion'")
     video_list = [Path(video) for video in videos]
     if not video_list:
         raise CaptureValidationError(f"No {label.lower()} was found")
@@ -439,11 +461,11 @@ def extract_frames(
         raise CaptureValidationError("Video frame interval must be greater than zero")
     output_directory.mkdir(parents=True, exist_ok=True)
     expected_frames = 0
-    selected: dict[int, set[int]] = {}
+    selected: list[list[int]] = []
     if pick == "motion":
         runs = [motion_steps(video, interval_seconds, label) for video in video_list]
-        selected = {position: set(kept) for position, kept in enumerate(capped_motion_selection(runs, max_frames))}
-        expected_frames = sum(len(kept) for kept in selected.values())
+        selected = capped_motion_selection(runs, max_frames)
+        expected_frames = sum(len(kept) for kept in selected)
     elif progress_callback is not None:
         expected_frames = expected_frame_count(video_list, interval_seconds) or 0
 
@@ -475,48 +497,46 @@ def extract_frames(
         capture, fps = _open_video(video, label)
         try:
             window = max(1, round(fps * interval_seconds))
-            keep = selected.get(position, set())
+            targets = selected[position] if pick == "motion" else count(0, window)
+            ranges = pick_ranges(targets, int(fps * PICK_TOLERANCE_SECONDS))
+            current = next(ranges, None)
             frame_index = 0
             best: Any = None
             best_score = -1.0
             best_index = 0
-            window_scores: list[tuple[int, float]] = []
+            range_scores: list[tuple[int, float]] = []
 
             def note_discarded() -> None:
                 if discarded is None:
                     return
                 kept_name = f"frame_{len(extracted):06d}.jpg"
-                for other_index, other_score in window_scores:
+                for other_index, other_score in range_scores:
                     if other_index != best_index:
                         discarded.append({
                             "kept_frame": kept_name, "source_path": str(video),
                             "time_seconds": round(other_index / fps, 6), "sharpness": round(other_score, 3),
                             "kept_sharpness": round(best_score, 3),
                         })
-                window_scores.clear()
+                range_scores.clear()
 
-            while True:
+            while current is not None:
                 success, frame = capture.read()
                 if not success:
                     break
-                if pick == "first":
-                    if frame_index % window == 0:
-                        write(frame, video, frame_index, fps)
-                elif pick == "motion":
-                    if frame_index in keep:
-                        write(frame, video, frame_index, fps)
-                else:
-                    if frame_index % window == 0 and best is not None:
+                target, first, last = current
+                if frame_index >= first:
+                    score = frame_sharpness(frame)
+                    if discarded is not None:
+                        range_scores.append((frame_index, score))
+                    if best is None or score > best_score:
+                        best, best_score, best_index = frame.copy(), score, frame_index
+                    if frame_index == last:
                         note_discarded()
                         write(best, video, best_index, fps)
                         best = None
-                    score = frame_sharpness(frame)
-                    if discarded is not None:
-                        window_scores.append((frame_index, score))
-                    if best is None or score > best_score:
-                        best, best_score, best_index = frame.copy(), score, frame_index
+                        current = next(ranges, None)
                 frame_index += 1
-            if best is not None:
+            if best is not None and frame_index > target:  # the video ended inside the range, but after its target
                 note_discarded()
                 write(best, video, best_index, fps)
         finally:
@@ -537,7 +557,7 @@ def prepare_camera_video_frames(
     *,
     capture_type: str = "camera",
 ) -> PreparedVideoFrames:
-    """Extract the sharpest frame per interval, embedding SRT telemetry for drone videos.
+    """Extract the sharpest frame near each interval point, embedding SRT telemetry for drone videos.
 
     Stale ``frame_NNNNNN.jpg`` files directly in the folder are removed first, because COLMAP reads the
     whole folder and a re-run with another interval must not leave old frames behind. A manifest
