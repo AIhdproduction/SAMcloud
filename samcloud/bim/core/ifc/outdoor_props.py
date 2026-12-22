@@ -23,7 +23,7 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Polygon
 
-from samcloud.bim.core.ifc.shapes import _MIN_CROWN_CLEARANCE_M, crown_mesh
+from samcloud.bim.core.ifc.shapes import _MIN_CROWN_CLEARANCE_M, crown_mesh, crown_profile_mesh
 from samcloud.environment.ortho_markings import marking_type_label
 from samcloud.bim.core.model import (
     BuildingElement, CurbElement, FenceElement, ManholeElement, MarkingElement, ParamOrigin,
@@ -226,9 +226,13 @@ def _crown_extent(base_z: float, height: float, crown_diameter: float, crown_bas
     return crown_base, crown_height
 
 
-def crown_volume(shape: str, crown_diameter: float, crown_height: float) -> float:
-    """Volume of the stylised crown body (the closed lathe mesh of the IFC crown: sphere/ellipsoid, cone, umbrella, cylinder)."""
-    vertices, triangles = crown_mesh((0.0, 0.0), 0.0, crown_height, crown_diameter, shape)
+def crown_volume(shape: str, crown_diameter: float, crown_height: float, profile: Any = None) -> float:
+    """Volume of the crown body (the closed lathe mesh of the IFC crown: measured ``profile``, else the stylised
+    sphere/ellipsoid, cone, umbrella, cylinder)."""
+    if profile:
+        vertices, triangles = crown_profile_mesh((0.0, 0.0), 0.0, crown_height, profile)
+    else:
+        vertices, triangles = crown_mesh((0.0, 0.0), 0.0, crown_height, crown_diameter, shape)
     return _volume(np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64))
 
 
@@ -288,7 +292,7 @@ def tree_props(element: TreeElement, offset: Offset) -> Props:
     top = float(p.base_z) + float(p.height)
     pset = _common(element, "tree", offset, (cx, cy), [float(p.base_z), top])
     pset["Hoehe_mittel_LN02"] = _ln02((float(p.base_z) + top) / 2.0, offset)
-    volume = crown_volume(shape, float(p.crown_diameter), crown_height)
+    volume = crown_volume(shape, float(p.crown_diameter), crown_height, getattr(p, "crown_profile", None))
     trunk_source = value_source(element, "trunk_diameter")
     if not measured and trunk_source == "MEASURED":
         trunk_source = "ASSUMED"                      # legacy element: no circle fit and no origin recorded

@@ -23,6 +23,7 @@ from shapely.geometry import Polygon
 from samcloud.bim.core.model import (ParamOrigin, ShrubElement, ShrubParams, Status, TreeElement, TreeParams,
                                      VegetationAreaElement, VegetationAreaParams)
 from samcloud.outdoor_model.element_ids import tag_element
+from samcloud.outdoor_model.tree_fit import refine_trees
 from samcloud.drone.contracts import LocalFrame, QAEntry, ShrubInstance, TreeInstance, load_drone_config
 from samcloud.dxf.writer import outdoor_symbol_insert
 from samcloud.bim.core.ifc.outdoor_props import shrub_dimensions, tree_dimensions, value_source
@@ -151,9 +152,10 @@ def _build_tree(tree: TreeInstance, cfg: dict) -> TreeElement:
     offset = tuple(getattr(tree, "crown_offset_xy", (0.0, 0.0)) or (0.0, 0.0))
     notes: list[str] = []
     # The trunk must stand under the crown footprint: clamp a trunk outside it to the footprint edge minus its radius.
+    # A trunk base seen in the points is the tree position (a leaning tree stands outside its crown): never moved.
     reach = max(crown / 2.0 - trunk / 2.0, 0.0)
     off_len = math.hypot(offset[0], offset[1])               # trunk -> crown centre distance
-    if off_len > reach and off_len > 1e-9:
+    if off_len > reach and off_len > 1e-9 and (tree.evidence.notes or {}).get("trunk_xy") != "trunk_base":
         k = (off_len - reach) / off_len
         trunk_xy = (trunk_xy[0] + offset[0] * k, trunk_xy[1] + offset[1] * k)
         offset = (offset[0] * (1.0 - k), offset[1] * (1.0 - k))
@@ -163,14 +165,18 @@ def _build_tree(tree: TreeInstance, cfg: dict) -> TreeElement:
     if widths is not None and len(widths) == 2 and all(_finite(w) and float(w) > 0 for w in widths):
         width_x, width_y = float(widths[0]), float(widths[1])
         origin["crown_width_x"] = origin["crown_width_y"] = ParamOrigin.MEASURED
-    origin["trunk_xy"] = ParamOrigin.MEASURED if (tree.evidence.notes or {}).get("trunk_xy", "trunk_points") == "trunk_points" \
+    origin["trunk_xy"] = ParamOrigin.MEASURED if (tree.evidence.notes or {}).get("trunk_xy", "trunk_points") in ("trunk_points", "trunk_base") \
         else ParamOrigin.FITTED                                   # no trunk points: the crown centre stands in
-    origin["crown_base_z"] = ParamOrigin.MEASURED if crown_base is not None and shape_status == "measured" else ParamOrigin.ASSUMED
+    profile = getattr(tree, "crown_profile", None) or None
+    if profile:
+        origin["crown_profile"] = ParamOrigin.MEASURED
+    origin["crown_base_z"] = ParamOrigin.MEASURED if crown_base is not None and (shape_status == "measured" or profile) else ParamOrigin.ASSUMED
     params = TreeParams(trunk_xy=trunk_xy, base_z=float(tree.base_z),
                         height=float(tree.height_m), crown_diameter=crown, trunk_diameter=trunk,
                         crown_shape=shape, crown_base_z=None if crown_base is None else float(crown_base),
                         crown_offset=(float(offset[0]), float(offset[1])), trunk_measured=trunk_measured,
-                        crown_width_x=width_x, crown_width_y=width_y)
+                        crown_width_x=width_x, crown_width_y=width_y,
+                        crown_profile=[tuple(float(v) for v in row) for row in profile] if profile else None)
     # The crown shape is a stylisation choice, it does not downgrade the element status.
     assumed = [k for k, v in origin.items() if v is ParamOrigin.ASSUMED and k not in ("crown_shape", "crown_base_z")]
     status = _STATUS.get(tree.status, Status.UNSURE)
@@ -307,10 +313,16 @@ def lawn_elements(lawn_areas: Sequence[LawnArea]) -> list[VegetationAreaElement]
 
 def build_vegetation(
     trees: Sequence[TreeInstance], shrubs: Sequence[ShrubInstance], lawn_polygons: Sequence[Polygon] = (),
-    dtm_sampler: DtmSampler | None = None, *, config: dict | None = None,
+    dtm_sampler: DtmSampler | None = None, *, config: dict | None = None, points: np.ndarray | None = None,
 ) -> VegetationResult:
-    """Build tree and shrub elements, QA entries for rejected ones, and the lawn areas."""
+    """Build tree and shrub elements, QA entries for rejected ones, and the lawn areas.
+
+    ``points`` (the (N, 3) array the trees' ``point_indices`` refer to) puts every tree on its trunk base and gives it a
+    crown profile measured from its points (:mod:`samcloud.outdoor_model.tree_fit`); without it the detected geometry is used.
+    """
     cfg = _cfg(config)
+    if points is not None and cfg.get("tree_refine", True):
+        trees = refine_trees(trees, points, dtm_sampler)
     elements: list[TreeElement | ShrubElement] = []
     qa: list[QAEntry] = []
     for tree in trees:
@@ -397,14 +409,21 @@ def _tree_dxf_entities(element: TreeElement, frame: LocalFrame, text_height: flo
              "CROWN_W_X": getattr(p, "crown_width_x", None), "CROWN_W_Y": getattr(p, "crown_width_y", None), "SHAPE": shape,
              "TRUNK_SRC": trunk_src, "CROWN_SRC": value_source(element, "crown_diameter"), "CATEGORY": "TREE"}
     offset = p.crown_offset or (0.0, 0.0)
-    return [
-        tag_element(outdoor_symbol_insert(          # crown circle + labels at the crown centre
-            "TREE", _lv95(frame, p.trunk_xy[0] + offset[0], p.trunk_xy[1] + offset[1], p.base_z), attrs,
-            crown_radius=p.crown_diameter / 2.0 if crown_ok else None, text_height=text_height), element),
-        tag_element(outdoor_symbol_insert(
-            "TREE_STEM", _lv95(frame, p.trunk_xy[0], p.trunk_xy[1], p.base_z), None,
-            crown_radius=p.trunk_diameter / 2.0), element),
-    ]
+    # The tree stands at the bottom centre of its trunk: the TREE symbol (position + labels) sits there; the crown is its own TREE_CROWN circle
+    attrs["CROWN_DIA"] = attrs["CROWN_DIA"] if crown_ok else "n/a"       # the symbol is trunk sized, never derive the crown from it
+    symbol = outdoor_symbol_insert("TREE", _lv95(frame, p.trunk_xy[0], p.trunk_xy[1], p.base_z), attrs,
+                                   crown_radius=p.trunk_diameter / 2.0, text_height=text_height)
+    if "label_offset" in symbol:
+        symbol["label_offset"] = float(p.crown_diameter) / 2.0 if crown_ok else symbol["label_offset"]
+    entities = [tag_element(symbol, element)]
+    if crown_ok:
+        entities.append(tag_element(outdoor_symbol_insert(
+            "TREE_CROWN", _lv95(frame, p.trunk_xy[0] + offset[0], p.trunk_xy[1] + offset[1], p.base_z), None,
+            crown_radius=float(p.crown_diameter) / 2.0), element))
+    entities.append(tag_element(outdoor_symbol_insert(
+        "TREE_STEM", _lv95(frame, p.trunk_xy[0], p.trunk_xy[1], p.base_z), None,
+        crown_radius=p.trunk_diameter / 2.0), element))
+    return entities
 
 
 def to_dxf_entities(

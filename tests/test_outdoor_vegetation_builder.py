@@ -62,15 +62,16 @@ def test_two_trees_elements_and_dxf_inserts(tmp_path: Path) -> None:
     entities = veg.to_dxf_entities(elements, FRAME)
     all_inserts = entities["S-TREE"]
     inserts = [e for e in all_inserts if e["name"] == "TREE"]
-    assert len(inserts) == 2 and len(all_inserts) == 4  # each measured trunk adds one to-scale TREE_STEM circle
+    assert len(inserts) == 2 and len(all_inserts) == 6  # each tree adds a to-scale TREE_STEM and a TREE_CROWN circle
     assert inserts[0]["name"] == "TREE" and inserts[0]["point"] == pytest.approx([2_683_003.0, 1_248_004.0, 431.03])
-    assert inserts[0]["xscale"] == pytest.approx(2.5) and inserts[1]["xscale"] == pytest.approx(1.7)
+    assert [e["xscale"] for e in all_inserts if e["name"] == "TREE_CROWN"] == pytest.approx([2.5, 1.7])
+    assert inserts[0]["xscale"] == pytest.approx(0.175)                          # the TREE symbol is trunk sized, at the trunk base
     _, doc = _dxf(entities, tmp_path)
     found = sorted((e for e in doc.modelspace() if e.dxftype() == "INSERT" and e.dxf.name == "TREE"), key=lambda e: e.dxf.insert.x)
     first = _attrs(found[0])
     assert float(first["HEIGHT"]) == pytest.approx(8.4) and float(first["CROWN_DIA"]) == pytest.approx(5.0)
     assert float(first["TRUNK_DIA"]) == pytest.approx(0.35)
-    assert found[0].dxf.xscale == pytest.approx(2.5)
+    assert found[0].dxf.xscale == pytest.approx(0.175)
     assert float(_attrs(found[1])["TRUNK_DIA"]) == pytest.approx(0.22)
 
 
@@ -81,7 +82,7 @@ def test_tree_without_trunk_diameter_is_assumed_and_na(tmp_path: Path) -> None:
     entities = veg.to_dxf_entities([element], FRAME)
     _, doc = _dxf(entities, tmp_path)
     inserts = {e.dxf.name: e for e in doc.modelspace() if e.dxftype() == "INSERT"}
-    assert set(inserts) == {"TREE", "TREE_STEM"}                               # the trunk circle is always drawn
+    assert set(inserts) == {"TREE", "TREE_STEM", "TREE_CROWN"}                 # trunk and crown circle are always drawn
     insert = inserts["TREE"]
     assert float(_attrs(insert)["TRUNK_DIA"]) == pytest.approx(0.23, abs=0.005)
     assert _attrs(insert)["STAMM"] == "STAMM=~0.23 m" and _attrs(insert)["TRUNK_SRC"] == "ASSUMED"

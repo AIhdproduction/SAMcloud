@@ -35,6 +35,7 @@ from typing import Any, Callable
 import numpy as np
 
 from samcloud.buildings.roof_beams import _ground, main_direction
+from samcloud.drone.contracts import TREE, TREE_TRUNK
 
 DEFAULT_CHIMNEYS: dict[str, Any] = {
     "enabled": True,
@@ -62,7 +63,13 @@ DEFAULT_CHIMNEYS: dict[str, Any] = {
     "pipe_cover": 0.8,          # ... from pipe_start_m above the terrain up to its top
     "pipe_start_m": 2.0,
     "pipe_above_roof_m": 1.0,   # its top this far above the roof next to it (a parapet / pier stays lower)
+    "support_bin_m": 0.25,      # a roof chimney is carried by points along its body: 0.25 m height bins from the roof up ...
+    "min_support": 0.5,         # ... at least half of them hold a building / roof point (a DSM spike of a few stray points
+                                # floating metres above the roof leaves the bins in between empty: probe 1-2 of 4-12 vs >= 0.7)
 }
+
+
+TREE_BODY_SHARE = 0.5  # more than half of the points in the body are tree points: a tree crown, no chimney
 
 
 def chimney_settings(cfg: dict | None) -> dict[str, Any]:
@@ -296,4 +303,51 @@ def detect_facade_pipes(xyz: np.ndarray, classes: np.ndarray | None, footprint, 
     return pipes, report
 
 
-__all__ = ["DEFAULT_CHIMNEYS", "chimney_settings", "detect_facade_pipes", "detect_roof_chimneys"]
+def drop_floating_chimneys(chimneys: list[dict], xyz: np.ndarray, classes: np.ndarray | None, settings: dict | None = None, *,
+                           codes: tuple[int, ...] = (6, 144, 145)) -> tuple[list[dict], int]:
+    """Roof chimneys whose body is carried by points: the building / roof points (``codes``) inside the chimney outline
+    (+ 0.1 m) fill at least ``min_support`` of the ``support_bin_m`` height bins between the roof (``top_z - rise_m``)
+    and the top.  A DSM blob of a few stray points (noise, a bird, a cable) floating above the roof has empty bins
+    between roof and top and is dropped, and so is a body whose points are mostly (``TREE_BODY_SHARE``) tree points (a
+    crown over the roof).  Facade pipes (own vertical-cover gate) and chimneys without points to test
+    (no classes, or no cloud point above the roof in the outline) stay.  Returns ``(kept, dropped count)``."""
+    cfg = chimney_settings(settings)
+    xyz = np.asarray(xyz, dtype=float).reshape(-1, 3)
+    if classes is None or len(classes) != len(xyz) or not chimneys:
+        return list(chimneys), 0
+    centres = np.asarray([item["center"][:2] for item in chimneys], dtype=float)
+    lo, hi = centres.min(axis=0) - 3.0, centres.max(axis=0) + 3.0  # one crop of the (whole-scene) cloud for all chimneys
+    crop = np.flatnonzero((xyz[:, 0] >= lo[0]) & (xyz[:, 0] <= hi[0]) & (xyz[:, 1] >= lo[1]) & (xyz[:, 1] <= hi[1]))
+    xyz, classes = xyz[crop], np.asarray(classes)[crop]
+    bin_m = max(float(cfg["support_bin_m"]), 0.05)
+    kept: list[dict] = []
+    for item in chimneys:
+        if item.get("source") == "facade_pipe" or "rise_m" not in item or "top_z" not in item:
+            kept.append(item)
+            continue
+        cx, cy = map(float, item["center"][:2])
+        angle = math.radians(float(item.get("rotation", 0.0)))
+        half_w = 0.5 * float(item["width"]) + 0.1
+        half_d = 0.5 * float(item.get("depth") or item["width"]) + 0.1
+        top = float(item["top_z"])
+        roof = top - float(item["rise_m"])
+        reach = math.hypot(half_w, half_d)
+        near = np.flatnonzero((np.abs(xyz[:, 0] - cx) <= reach) & (np.abs(xyz[:, 1] - cy) <= reach)
+                              & (xyz[:, 2] > roof) & (xyz[:, 2] <= top + bin_m))
+        du = (xyz[near, 0] - cx) * math.cos(angle) + (xyz[near, 1] - cy) * math.sin(angle)
+        dv = -(xyz[near, 0] - cx) * math.sin(angle) + (xyz[near, 1] - cy) * math.cos(angle)
+        inside = near[(np.abs(du) <= half_w) & (np.abs(dv) <= half_d)] if item.get("profile") != "circle" else near[np.hypot(du, dv) <= half_w]
+        if len(inside) and np.isin(classes[inside], (TREE, TREE_TRUNK)).mean() > TREE_BODY_SHARE:
+            continue
+        inside = inside[np.isin(classes[inside], codes)]
+        if not len(inside):  # the cloud does not cover it (the DSM alone saw it): nothing to test, kept
+            kept.append(item)
+            continue
+        bins = max(1, int(math.ceil((top - roof) / bin_m)))
+        hit = np.unique(np.clip(np.floor((xyz[inside, 2] - roof) / bin_m).astype(int), 0, bins - 1))
+        if len(hit) / bins >= float(cfg["min_support"]):
+            kept.append({**item, "support": round(len(hit) / bins, 2)})
+    return kept, len(chimneys) - len(kept)
+
+
+__all__ = ["DEFAULT_CHIMNEYS", "chimney_settings", "detect_facade_pipes", "detect_roof_chimneys", "drop_floating_chimneys"]

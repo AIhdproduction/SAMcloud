@@ -33,7 +33,7 @@ BLOCK_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
     "S-MANH": ("MANHOLE", ("Z_DECKEL", "TYP")),
 }
 # Additional blocks that may sit on a block-rule layer (not counted as the main object): trunk circle of a tree.
-EXTRA_BLOCKS: dict[str, tuple[str, ...]] = {"S-TREE": ("TREE_STEM",)}
+EXTRA_BLOCKS: dict[str, tuple[str, ...]] = {"S-TREE": ("TREE_STEM", "TREE_CROWN")}
 # Owner rule "Busch: Block oder geschlossene Umrisslinie mit HEIGHT": closed outlines are also allowed on these layers.
 OUTLINE_ALLOWED_LAYERS = ("S-SHRUB",)
 AREA_LAYERS = ("S-PAVE", "S-WALK", "S-PATH", "S-VEG")
@@ -486,16 +486,22 @@ def _label_ifc(element) -> str:
 
 
 def _rule_trees(ifc, cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Rule 7: a tree body (trunk + crown) stays a light CAD mesh.  A stylised crown (3 rings, 72 triangles) + trunk (44) must
+    fit ``max``; a crown measured from its points (``Herkunft_crown_profile`` = measured, 4 rings = 96 triangles) + trunk
+    fits ``max_measured`` (140 = 44 + 96): the extra ring is what lets the crown follow its points."""
+    from ifcopenshell.util.element import get_psets
     budget = cfg.get("vegetation", {}).get("crown_triangles", {"min": 60, "max": 120})
     lo, hi = int(budget["min"]), int(budget["max"])
+    hi_measured = max(int(budget.get("max_measured", 140)), hi)
     offenders, counts = [], []
     for tree in _tree_elements(ifc):
         n = sum(_item_triangles(i) for i in _body_items(tree) if not i.is_a("IfcExtrudedAreaSolid"))
         counts.append(n)
-        if not lo <= n <= hi:
+        measured = str(get_psets(tree).get("SAMcloud_Herkunft", {}).get("Herkunft_crown_profile", "")).lower() == "measured"
+        if not lo <= n <= (hi_measured if measured else hi):
             offenders.append(f"{_label_ifc(tree)}: {n} crown triangles")
     return _result("7_tree_crown_triangles", not offenders, {"trees": len(counts), "min": min(counts, default=None),
-                   "max": max(counts, default=None)}, {"min": lo, "max": hi}, offenders)
+                   "max": max(counts, default=None)}, {"min": lo, "max": hi, "max_measured": hi_measured}, offenders)
 
 
 def _rule_curbs(ifc) -> dict[str, Any]:
@@ -980,7 +986,7 @@ def _count_dxf(msp, category: str) -> int | None:
         return sum(1 for e in entities if _is_closed(e))
     if category == "door":  # one door = leaf line + swing arc (outdoor_model.buildings.to_dxf_entities): count the leaves
         return sum(1 for e in entities if e.dxftype() != "ARC")
-    if category == "tree":  # TREE_STEM inserts (trunk circle) are no trees
+    if category == "tree":  # TREE_STEM / TREE_CROWN inserts (trunk and crown circle) are no trees
         return sum(1 for e in entities if not (e.dxftype() == "INSERT" and e.dxf.name in EXTRA_BLOCKS["S-TREE"]))
     if layer in AREA_LAYERS or category == "marking":
         rings = [e for e in entities if _is_closed(e)]

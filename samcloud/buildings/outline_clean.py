@@ -312,14 +312,15 @@ def chain_points(xy: np.ndarray, chain: dict) -> np.ndarray:
 
 
 def decide_corner(xy: np.ndarray, chain: dict, settings: Mapping[str, object] | None = None,
-                  evidence_xy: np.ndarray | None = None, photo_fn=None) -> dict:
+                  evidence_xy: np.ndarray | None = None, photo_fn=None, advisor=None) -> dict:
     """Sharp corner or arc for one chain: ``{"decision": "sharp" | "arc" | "keep", "corner", "arc", "rms_arc",
     "rms_sharp", "uncertain", "photo"}``.
 
     Evidence (brief 4b): the facade points (circle vs. corner fit) and, when ``photo_fn(corner, circle)`` is given, the SAM
     labels of >= 2 photo views (:mod:`samcloud.buildings.corner_photos`).  An arc needs points *or* photos supporting it
     and no photo contradiction; photos contradicting the points give a sharp corner marked uncertain (AI candidate).
-    Without photos the points decide (``photo: "none"``)."""
+    Without photos the points decide (``photo: "none"``).  An uncertain corner with a geometric arc is put to the run's AI
+    advisor (``advisor`` or :func:`samcloud.assistant.advisor.current`; ``info["ai"]``); no answer = the rule above."""
     cfg = outline_clean_settings(settings)
     count = len(xy)
     before_line = _line_through(xy[chain["before"]], xy[(chain["before"] + 1) % count])
@@ -378,6 +379,22 @@ def decide_corner(xy: np.ndarray, chain: dict, settings: Mapping[str, object] | 
             info["uncertain"] = False
             info["arc"] = {"centre": np.asarray(centre).tolist(), "radius": round(float(radius), 4),
                            "sweep_deg": round(abs(float(chain["turn_deg"])), 2), "evidence": "photo"}
+    if info["uncertain"] and circle is not None and float(circle[1]) >= float(cfg["arc_min_radius_m"]):
+        from samcloud.assistant.advisor import resolve
+
+        ai = resolve(advisor)
+        if ai is not None:
+            centre, radius, rms = circle
+            choice = ai.ask("corner_shape", "Is this building corner round (arc) or sharp in reality?", ["sharp", "arc"],
+                            photos=ai.site_photos(corner), default="sharp",
+                            context={"radius_m": round(float(radius), 2), "turn_deg": chain["turn_deg"], "rms_arc_m": round(float(rms), 3),
+                                     "rms_sharp_m": info["rms_sharp"], "facade_points_near": bool(evidenced), "photo_votes": info["photo"]})
+            if choice is not None:
+                info["ai"] = choice
+            if choice == "arc":
+                arc_ok, info["uncertain"] = True, False
+                info["arc"] = {"centre": np.asarray(centre).tolist(), "radius": round(float(radius), 4),
+                               "sweep_deg": round(abs(float(chain["turn_deg"])), 2), "evidence": "ai"}
     if arc_ok:
         info["decision"] = "arc"
     elif shift <= float(cfg["max_corner_shift_m"]):
@@ -871,6 +888,85 @@ def clean_outline(polygon: Polygon, settings: Mapping[str, object] | None = None
         return polygon, report
 
 
-__all__ = ["DEFAULT_OUTLINE_CLEAN", "chain_points", "clean_outline", "decide_corner", "detect_arc_runs", "drop_collinear", "edge_lengths",
+NOTCH_WIDTH_M = 0.6        # notches / spikes of the outline narrower than this ...
+NOTCH_MAX_AREA_M2 = 2.0    # ... and smaller than this are generalised away (straight facade, clear edges) ...
+NOTCH_POINT_SUPPORT = 15   # ... unless this many facade points lie in them, 0.15 m or more off the straightened outline (a measured jog)
+NOTCH_SPIKE_MAX_M = 1.0    # a spike (outward piece) is only cut when shorter than this: a longer narrow piece is a real annex / oriel
+NOTCH_COLLINEAR_M = 0.03   # new vertices of a closed notch this close to the line through their neighbours are dropped (original
+                           # vertices, e.g. of an arc, always stay)
+NOTCH_MAX_AREA_CHANGE = 0.03  # the cleaned outline may change the area by at most this share (else the outline stays)
+
+
+def remove_notches(polygon: Polygon, evidence_xy: np.ndarray | None = None) -> tuple[Polygon, dict]:
+    """Straight facades: notches and spikes narrower than ``NOTCH_WIDTH_M`` and smaller than ``NOTCH_MAX_AREA_M2`` are
+    closed / cut off (mitred morphological closing then opening, so right-angled corners stay sharp), unless facade points
+    (``evidence_xy``) back them; spikes only when shorter than ``NOTCH_SPIKE_MAX_M``.  Then, on the changed stretches only,
+    vertices within ``NOTCH_COLLINEAR_M`` of their neighbours' line are dropped (the rest, e.g. arc vertices, stays).
+    Without a notch the outline is returned unchanged.  Returns ``(polygon, report)``; the input
+    stays when the result is invalid or changes the area by more than ``NOTCH_MAX_AREA_CHANGE``."""
+    import shapely
+    from shapely.ops import unary_union
+
+    report: dict = {"notches": 0, "kept_by_points": 0, "vertices_before": max(len(polygon.exterior.coords) - 1, 0)}
+    if polygon.is_empty or not polygon.is_valid or polygon.area <= 1.0:
+        return polygon, report
+    half = 0.5 * NOTCH_WIDTH_M
+    closed = polygon.buffer(half, join_style=2, mitre_limit=5.0).buffer(-half, join_style=2, mitre_limit=5.0)
+    opened = closed.buffer(-half, join_style=2, mitre_limit=5.0).buffer(half, join_style=2, mitre_limit=5.0)
+    evidence = np.asarray(evidence_xy, dtype=float).reshape(-1, 2) if evidence_xy is not None and len(evidence_xy) else np.zeros((0, 2))
+    result = polygon  # only the notches found are changed, the rest of the outline stays exactly where it was
+    applied = []
+    diff = polygon.symmetric_difference(opened)
+    for piece in getattr(diff, "geoms", [diff]):
+        if not isinstance(piece, Polygon) or piece.area < 0.05 or piece.area >= NOTCH_MAX_AREA_M2:
+            continue  # buffer slivers along straight edges / real wings
+        spike = polygon.covers(piece.representative_point())
+        if spike:
+            box = np.asarray(piece.minimum_rotated_rectangle.exterior.coords)
+            if float(np.linalg.norm(np.diff(box, axis=0), axis=1).max()) >= NOTCH_SPIKE_MAX_M:
+                report["kept_long_spikes"] = report.get("kept_long_spikes", 0) + 1
+                continue
+        if len(evidence):
+            inside = shapely.contains_xy(piece.buffer(0.1), evidence[:, 0], evidence[:, 1])
+            backed = int((shapely.distance(opened.boundary, shapely.points(evidence[inside])) >= 0.15).sum()) if inside.any() else 0
+            if backed >= NOTCH_POINT_SUPPORT:
+                report["kept_by_points"] += 1
+                continue
+        report["notches"] += 1
+        applied.append(piece)
+        grown = piece.buffer(0.01, join_style=2)
+        result = result.difference(grown) if spike else unary_union([result, piece.buffer(0.005, join_style=2)])
+    if not report["notches"]:
+        return polygon, report  # nothing changed: the outline stays exactly as it was (a fine circle keeps all vertices)
+    parts = [part for part in getattr(result, "geoms", [result]) if isinstance(part, Polygon) and not part.is_empty]
+    if not parts:
+        return polygon, report
+    ring = np.asarray(Polygon(max(parts, key=lambda part: part.area).exterior).exterior.coords)[:-1]
+    stretch = unary_union(applied).buffer(0.05)  # the changed stretches; vertices elsewhere (e.g. of an arc) always stay
+    keep = [not stretch.covers(shapely.Point(point)) for point in ring]
+    points = [(point, kept) for point, kept in zip(ring, keep)]
+    changed = True
+    while changed and len(points) > 3:  # merge only the new (notch) vertices that lie on the line of their neighbours
+        changed = False
+        for index, (point, kept) in enumerate(points):
+            if kept:
+                continue
+            previous, following = points[index - 1][0], points[(index + 1) % len(points)][0]
+            chord = following - previous
+            length = float(np.linalg.norm(chord))
+            offset = abs(float(chord[0] * (point[1] - previous[1]) - chord[1] * (point[0] - previous[0]))) / length if length > 1e-9 else 0.0
+            if offset <= NOTCH_COLLINEAR_M:
+                points.pop(index)
+                changed = True
+                break
+    result = Polygon([point for point, _kept in points])
+    if not isinstance(result, Polygon) or not result.is_valid or abs(result.area - polygon.area) > NOTCH_MAX_AREA_CHANGE * polygon.area:
+        report["reason"] = "area changed too much: outline kept"
+        return polygon, report
+    report["vertices_after"] = len(result.exterior.coords) - 1
+    return result, report
+
+
+__all__ = ["DEFAULT_OUTLINE_CLEAN", "remove_notches", "chain_points", "clean_outline", "decide_corner", "detect_arc_runs", "drop_collinear", "edge_lengths",
            "find_corner_chains", "find_kinks", "fit_circle", "merge_kinks", "orthogonalize", "outline_clean_settings",
            "point_on_arcs", "rectangle_of", "resolve_corners", "ring_xy", "turn_angles"]

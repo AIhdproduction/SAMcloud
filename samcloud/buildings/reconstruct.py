@@ -6,10 +6,11 @@ from __future__ import annotations
 import logging
 import math
 import time
+from functools import partial
 
 import numpy as np
-from shapely.geometry import Point, Polygon
-from shapely.ops import unary_union
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import split, unary_union
 
 from samcloud.buildings.base import base_settings, make_ground_function
 from samcloud.buildings.extrude import extrude_lod1, extrude_lod13, extrude_lod22
@@ -22,14 +23,16 @@ from samcloud.buildings.overhang import (
     ccw_ring, extrude_overhang, facade_inset_settings, facade_polygon, measure_facade_offsets, offset_ring, plane_roof_function,
 )
 from samcloud.buildings.partition import Partition, partition_footprint, partition_from_raster, plane_lines
+from samcloud.buildings.straighten import UNREPAIRABLE, _cell_membership, _residuals, local_rises
 from samcloud.buildings.roof_closure import roof_closure_settings
-from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings
+from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings, remove_notches
 from samcloud.buildings.regularize import regularize_footprint, regularize_roof_planes, regularize_settings
-from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys
+from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
+from samcloud.assistant.advisor import resolve as resolve_advisor
 from samcloud.drone.contracts import BUILDING, BuildingModel, PointSet, ROOF_FLAT, ROOF_INCLINED, RoofPlane, WINDOW, load_drone_config
 
 
@@ -250,6 +253,7 @@ def _lod2_candidate_planes(
     outline_options: dict | None = None,
 ) -> tuple[Partition, object, list[RoofPlane], np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Build and validate one roof candidate without choosing a fallback."""
+    outline = footprint
     roof_xyz, label_planes = _roof_subset(points, planes)
     if raster_resolution is not None and len(roof_xyz):
         # 2.5D path: every DSM cell is labelled with its best-fitting plane, so
@@ -258,6 +262,10 @@ def _lod2_candidate_planes(
         footprint = partition.footprint or footprint
         # A cell whose plane misses its own DSM points (offset / steps) gets the plane its points lie in
         cell_labels, label_planes = refit_off_cells(partition, cell_labels, label_planes, roof_xyz, settings.get("roof") or {})
+        partition, cell_labels, label_planes, dormers = split_gable_dormers(partition, cell_labels, label_planes, roof_xyz)
+        partition, sheds = snap_shed_dormers(partition, cell_labels, label_planes)
+        if dormers or sheds:
+            partition.straighten = {**(partition.straighten or {}), "gable_dormers": dormers, "shed_dormers_snapped": sheds}
         labels = LabelResult(cell_labels, 0.0, 0, False, [], 0.0)
     else:
         partition = partition_footprint(footprint, plane_lines(planes, footprint))
@@ -284,7 +292,26 @@ def _lod2_candidate_planes(
     on_raster = raster_resolution is not None and len(roof_xyz) > 0
     exclude = partition.feature_geometry.buffer(0.3) if on_raster and getattr(partition, "feature_geometry", None) is not None else None
     report = validate_model(vertices, faces, check_xyz if on_raster and check_xyz is not None and len(check_xyz) else roof_xyz, footprint, vertical=on_raster, exclude=exclude)
-    return partition, labels, label_planes, roof_xyz, vertices, faces, roles, report
+    result = partition, labels, label_planes, roof_xyz, vertices, faces, roles, report
+    if (partition.straighten or {}).get("reason") == UNREPAIRABLE and not (settings.get("straighten") or {}).get("fine_noding"):
+        fine_settings = {**settings, "straighten": {**(settings.get("straighten") or {}), "fine_noding": True}}
+        report["finer"] = partial(_lod2_candidate_planes, points, outline, planes, fine_settings, ground=ground, ground_fn=ground_fn, max_edge_m=max_edge_m,
+                                  started=started, raster_resolution=raster_resolution, low_xyz=low_xyz, check_xyz=check_xyz, outline_options=outline_options)
+    return result
+
+
+def _finer_noding(selected: tuple, resolution: float) -> tuple:
+    """The chosen roof kept its raster teeth because the noding made cells overlap: the same roof straightened with finer
+    noding, when it is valid and no part of it gets a worse height.  After the choice on purpose - a variant that only
+    finer noding makes valid would displace the one with better planes."""
+    finer = selected[-1].pop("finer", None)
+    if finer is None or selected[-1]["status"] != "ok":
+        return selected
+    try:
+        fine = finer()
+    except ValueError:
+        return selected
+    return fine if fine[-1]["status"] == "ok" and not _rises_locally(selected, fine, resolution) else selected
 
 
 ROOF_MAX_SLOPE_DEG = 65.0       # Steeper DSM planes are walls (buildings.roof.max_slope_deg)
@@ -340,6 +367,203 @@ def refit_off_cells(partition: Partition, labels, planes: list[RoofPlane], xyz: 
                                 building_id=planes[0].building_id, slope_deg=round(math.degrees(math.atan(math.hypot(a, b))), 2)))
         labels[index] = len(planes)
     return labels, planes
+
+
+EAVES_MAX_M = 1.0  # roof overhang beyond the measured facade at most this (facade_inset.max_inset_m is clamped to it); an edge
+                  # without a measured facade has no overhang (ASSUMED 0: the wall stands under the measured roof edge)
+DORMER_AREA_M2 = (1.0, 20.0)   # plan area of a dormer cell: smaller is a detail, larger a roof part of its own
+DORMER_HOST_MIN_SLOPE_DEG = 10.0  # a dormer stands on a pitched roof
+DORMER_PITCH_DEG = (8.0, 60.0)  # the two faces of a gable dormer slope down away from its ridge within this range
+DORMER_GABLE_GAIN = 0.6        # the gable fit must cut the single-plane RMSE to this share at least ...
+DORMER_MIN_GAIN_M = 0.03       # ... and by this much (a flat-topped or shed dormer stays one plane)
+
+
+def split_gable_dormers(partition: Partition, labels, planes: list[RoofPlane], xyz: np.ndarray) -> tuple[Partition, np.ndarray, list[RoofPlane], int]:
+    """A gable dormer is two roof faces meeting in a ridge, not a block with one top plane.  A roof cell of plan area
+    ``DORMER_AREA_M2`` that stands on a pitched host cell (the roof neighbour with the longest shared edge, at least
+    ``DORMER_HOST_MIN_SLOPE_DEG``) and whose DSM points fit a symmetric gable ``z = c0 + c1 a + c2 |d - d0|`` (ridge along
+    the host's fall line ``a``) clearly better than one plane is split along its ridge into two cells with their own
+    planes; both planes give the same height on the ridge (one shared mesh edge).  Shed / flat dormers stay one plane
+    (the single plane fits them as well).  Returns ``(partition, labels, planes, split count)``."""
+    import shapely
+    from dataclasses import replace
+
+    from samcloud.buildings.partition import _adjacency
+
+    labels = np.asarray(labels, dtype=int).copy()
+    planes = list(planes)
+    xyz = np.asarray(xyz, dtype=float)
+    cells = list(partition.cells)
+    if not len(xyz) or not planes or len(cells) < 2:
+        return partition, labels, planes, 0
+    lo_pitch, hi_pitch = (math.tan(math.radians(value)) for value in DORMER_PITCH_DEG)
+    split_count = 0
+    for index in range(len(cells)):
+        cell = cells[index]
+        if not DORMER_AREA_M2[0] <= cell.area <= DORMER_AREA_M2[1] or not 0 < labels[index] <= len(planes):
+            continue
+        shared = [(cell.boundary.intersection(other.boundary).length, other_index) for other_index, other in enumerate(cells)
+                  if other_index != index and 0 < labels[other_index] <= len(planes) and labels[other_index] != labels[index]]
+        shared = [item for item in shared if item[0] > 1e-6]
+        if not shared:
+            continue
+        host = planes[labels[max(shared)[1]] - 1]
+        normal = np.asarray(host.normal, dtype=float)
+        normal = normal if normal[2] > 0 else -normal
+        fall = normal[:2]
+        if math.degrees(math.atan2(float(np.linalg.norm(fall)), float(normal[2]))) < DORMER_HOST_MIN_SLOPE_DEG:
+            continue
+        fall = fall / np.linalg.norm(fall)
+        across = np.array([-fall[1], fall[0]])
+        core = cell.buffer(-0.1)
+        if core.is_empty:
+            continue
+        x0, y0, x1, y1 = core.bounds
+        near = np.flatnonzero((xyz[:, 0] >= x0) & (xyz[:, 0] <= x1) & (xyz[:, 1] >= y0) & (xyz[:, 1] <= y1))
+        pts = xyz[near[np.asarray(shapely.contains_xy(core, xyz[near, 0], xyz[near, 1]))]] if len(near) else xyz[:0]
+        if len(pts) < 20:
+            continue
+        origin = np.asarray(cell.centroid.coords[0], dtype=float)
+        a, d = (pts[:, :2] - origin) @ fall, (pts[:, :2] - origin) @ across
+        single, *_ = np.linalg.lstsq(np.column_stack((np.ones(len(pts)), a, d)), pts[:, 2], rcond=None)
+        rmse_single = float(np.sqrt(np.mean((pts[:, 2] - np.column_stack((np.ones(len(pts)), a, d)) @ single) ** 2)))
+        width = float(np.ptp(d))
+        best = None
+        for d0 in np.linspace(-0.25 * width, 0.25 * width, 11):  # the ridge near the middle of the dormer
+            if min(int((d < d0).sum()), int((d > d0).sum())) < 8:
+                continue
+            design = np.column_stack((np.ones(len(pts)), a, np.abs(d - d0)))
+            coef, *_ = np.linalg.lstsq(design, pts[:, 2], rcond=None)
+            rmse = float(np.sqrt(np.mean((pts[:, 2] - design @ coef) ** 2)))
+            if best is None or rmse < best[0]:
+                best = (rmse, float(d0), coef)
+        if best is None:
+            continue
+        rmse_gable, d0, (c0, c1, c2) = best
+        if not (lo_pitch <= -c2 <= hi_pitch) or rmse_gable > DORMER_GABLE_GAIN * rmse_single or rmse_single - rmse_gable < DORMER_MIN_GAIN_M:
+            continue
+        reach = 2.0 * math.sqrt(cell.area) + 2.0 * float(np.linalg.norm(np.asarray(cell.bounds[2:]) - np.asarray(cell.bounds[:2])))
+        base = origin + d0 * across
+        halves = [part for part in split(cell, LineString([base - reach * fall, base + reach * fall])).geoms if isinstance(part, Polygon)]
+        if len(halves) != 2 or min(part.area for part in halves) < 0.3:
+            continue
+        new_labels = []
+        for part in halves:
+            side = 1.0 if float((np.asarray(part.centroid.coords[0]) - base) @ across) > 0 else -1.0
+            # z = c0 + c1 a + side c2 (d - d0) as z = A + B x + C y in the world frame
+            gradient = c1 * fall + side * c2 * across
+            const = c0 - float(gradient @ origin) - side * c2 * d0
+            plane_normal = np.array([-gradient[0], -gradient[1], 1.0]) / math.sqrt(float(gradient @ gradient) + 1.0)
+            planes.append(RoofPlane(plane_normal, float(-const * plane_normal[2]), np.zeros(0, dtype=int), rmse_gable,
+                                    building_id=planes[0].building_id, slope_deg=round(math.degrees(math.atan(float(np.linalg.norm(gradient)))), 2)))
+            new_labels.append(len(planes))
+        cells[index] = halves[0]
+        cells.append(halves[1])
+        labels[index] = new_labels[0]
+        labels = np.append(labels, new_labels[1])
+        split_count += 1
+    if not split_count:
+        return partition, labels, planes, 0
+    return replace(partition, cells=cells, adjacency=_adjacency(cells)), labels, planes, split_count
+
+
+SHED_MIN_PITCH_DIFF_DEG = 8.0  # a shed dormer is at least this much flatter than its host roof (same fall direction) ...
+SHED_SNAP_MAX_M = 1.5          # ... and its back edge moves at most this far (plan) onto the intersection line with the host
+
+
+def _height_fn(plane: RoofPlane):
+    n = np.asarray(plane.normal, dtype=float)
+    return np.array([-n[0] / n[2], -n[1] / n[2]]), -float(plane.d) / n[2]  # z = g . xy + c
+
+
+def snap_shed_dormers(partition: Partition, labels, planes: list[RoofPlane]) -> tuple[Partition, int]:
+    """The back edge of a shed dormer is where its roof meets the host roof: the intersection line of both planes.  A cell
+    of dormer size (``DORMER_AREA_M2``) whose plane falls the same way as its host (the roof neighbour behind it, uphill)
+    but at least ``SHED_MIN_PITCH_DIFF_DEG`` flatter gets the host area up to that line within its width
+    (at most ``SHED_SNAP_MAX_M`` uphill) and gives up the part beyond it; no step wall at the back.  Cells that would
+    not stay simple polygons are left as they are.  Returns ``(partition, snapped count)``."""
+    from dataclasses import replace
+
+    from samcloud.buildings.partition import _adjacency
+
+    labels = np.asarray(labels, dtype=int)
+    cells = list(partition.cells)
+    snapped = 0
+    for index in range(len(cells)):
+        cell = cells[index]
+        if not DORMER_AREA_M2[0] <= cell.area <= DORMER_AREA_M2[1] or not 0 < labels[index] <= len(planes):
+            continue
+        shared = [(cell.boundary.intersection(other.boundary).length, other_index) for other_index, other in enumerate(cells)
+                  if other_index != index and 0 < labels[other_index] <= len(planes) and labels[other_index] != labels[index]]
+        shared = [item for item in shared if item[0] > 1e-6]
+        if not shared:
+            continue
+
+        def uphill_of(other_index: int) -> float:
+            """How far uphill (on the neighbour's own slope) the shared edge lies from the cell centre."""
+            gradient, _c = _height_fn(planes[labels[other_index] - 1]) if abs(float(planes[labels[other_index] - 1].normal[2])) > 1e-6 else (np.zeros(2), 0.0)
+            edge = cell.boundary.intersection(cells[other_index].boundary)
+            if float(np.linalg.norm(gradient)) < 1e-6 or edge.is_empty:
+                return -np.inf
+            return float((np.asarray(edge.centroid.coords[0]) - np.asarray(cell.centroid.coords[0])) @ gradient / np.linalg.norm(gradient))
+
+        host_index = max((uphill_of(other), other) for _length, other in shared)[1]  # the roof piece behind the dormer
+        own, host = planes[labels[index] - 1], planes[labels[host_index] - 1]
+        if abs(float(own.normal[2])) < 1e-6 or abs(float(host.normal[2])) < 1e-6:
+            continue
+        g_own, c_own = _height_fn(own)
+        g_host, c_host = _height_fn(host)
+        slope_own, slope_host = (math.degrees(math.atan(float(np.linalg.norm(g)))) for g in (g_own, g_host))
+        if slope_host - slope_own < SHED_MIN_PITCH_DIFF_DEG or float(np.linalg.norm(g_own)) < 1e-6:
+            continue
+        uphill = g_host / np.linalg.norm(g_host)
+        if float(g_own @ uphill) / float(np.linalg.norm(g_own)) < 0.7:
+            continue  # not the host's fall direction: no shed dormer
+        diff_g, diff_c = g_own - g_host, c_own - c_host  # dormer above host where diff . xy + c >= 0
+        norm = float(np.linalg.norm(diff_g))
+        if norm < 1e-6:
+            continue
+        ring = np.asarray(cell.exterior.coords, dtype=float)[:, :2]
+        level = (ring @ diff_g + diff_c) / norm  # signed plan distance to the intersection line (+ = dormer above host)
+        if float(level.min()) > SHED_SNAP_MAX_M or float(level.max()) <= 0.0:
+            continue  # the line is too far behind the dormer, or the dormer lies under the host
+        across = np.array([-uphill[1], uphill[0]])
+        a, d = ring @ uphill, ring @ across
+        reach = SHED_SNAP_MAX_M + float(np.ptp(a)) + 1.0
+        strip = Polygon([across * d.min() + uphill * (a.min() - 0.01), across * d.max() + uphill * (a.min() - 0.01),
+                         across * d.max() + uphill * (a.max() + reach), across * d.min() + uphill * (a.max() + reach)])
+        normal = diff_g / norm
+        foot = -diff_c / norm * normal
+        tangent = np.array([-normal[1], normal[0]])
+        big = 4.0 * reach + float(np.linalg.norm(ring.mean(axis=0) - foot))
+        above = Polygon([foot + big * tangent, foot + big * tangent + big * normal, foot - big * tangent + big * normal, foot - big * tangent])
+        host_cell = cells[host_index]
+        dormer = unary_union([cell, strip.intersection(host_cell)]).intersection(above)
+        dormer = dormer.intersection(unary_union([cell, host_cell]))
+        rest = unary_union([cell, host_cell]).difference(dormer)
+        if not (isinstance(dormer, Polygon) and isinstance(rest, Polygon)) or dormer.interiors or len(rest.interiors) > len(host_cell.interiors) \
+                or dormer.area < 0.5 * cell.area or abs(dormer.area + rest.area - cell.area - host_cell.area) > 1e-6 * (cell.area + host_cell.area):
+            continue
+        if dormer.symmetric_difference(cell).area < 0.01:
+            continue  # already on the line
+        cells[index], cells[host_index] = dormer, rest
+        snapped += 1
+    if not snapped:
+        return partition, 0
+    return replace(partition, cells=cells, adjacency=_adjacency(cells)), snapped
+
+
+def _rises_locally(first: tuple, second: tuple, resolution: float) -> bool:
+    """The roof candidate ``second`` puts a patch of the roof at a clearly worse height than ``first`` (the whole-roof
+    RMSE hides it), and more of it than it improves elsewhere."""
+    if any(item[-1]["status"] != "ok" or not len(item[3]) for item in (first, second)):
+        return False
+    xyz = np.asarray(first[3], dtype=float)
+    (before, on_first), (after, on_second) = (
+        (_residuals(item[0].cells, item[1].labels, item[2], xyz, resolution)[1], _cell_membership(item[0].cells, xyz) >= 0) for item in (first, second))
+    covered = on_first & on_second
+    worse, better = (sum(map(len, local_rises(a, b, xyz, resolution, covered))) for a, b in ((before, after), (after, before)))
+    return worse > better
 
 
 def _robust_candidate(points, footprint, planes, settings, **kwargs):
@@ -950,12 +1174,33 @@ def _roof_fit(candidate: tuple, check: np.ndarray) -> dict:
     return mesh_fit_metrics(vertices, faces, roles, check, np.full(len(check), ROOF_FLAT, dtype=np.uint16), facade=False)
 
 
+ROOF_FORM_ASK_SHARE = 0.5   # the AI advisor is asked about a form down to this share of min_confidence (lower = noise)
+
+
+def _ask_roof_form(advisor, question: str, recognized: dict, report: dict, footprint: Polygon, ground: float, mesh) -> bool:
+    """True when the run's AI advisor picks the recognised form over the measured roof planes (None / no advisor = False)."""
+    ai = resolve_advisor(advisor)
+    if ai is None:
+        return False
+    form = str(recognized.get("form"))
+    top = float(np.max(np.asarray(mesh[0], float)[:, 2])) if len(mesh[0]) else ground + 10.0
+    context = {key: report.get(key) for key in ("confidence", "explained_share", "residual_m", "params", "fit_before", "fit_after", "reason")
+               if report.get(key) is not None}
+    choice = ai.ask("roof_form", question, [form, "measured_planes"], default="measured_planes", context=context,
+                    photos=ai.site_photos(np.asarray(footprint.exterior.coords)[:-1], (ground, top)))
+    if choice is not None:
+        report["ai"] = choice
+    return choice == form
+
+
 def _form_candidate(selected: tuple, roof_source: PointSet, planes: list[RoofPlane], footprint: Polygon, ground: float, mesh,
-                    form_cfg: dict, check: np.ndarray, build) -> tuple[tuple, dict]:
+                    form_cfg: dict, check: np.ndarray, build, advisor=None) -> tuple[tuple, dict]:
     """The roof form of the building mesh drives the roof.  A pitched / barrel form with confidence >= ``min_confidence``
     becomes idealised planes (:func:`samcloud.buildings.roof_form.form_planes`) built by the same candidate builder; it
     replaces ``selected`` only when its roof RMSE and p90 against the measured roof are not worse than ``fit_tolerance_m``
-    (or when ``selected`` is no valid LoD2 roof).  Flat roofs keep their levels.  Returns (candidate, report)."""
+    (or when ``selected`` is no valid LoD2 roof).  Flat roofs keep their levels.  A form with a confidence from
+    ``ROOF_FORM_ASK_SHARE`` x ``min_confidence`` goes to the run's AI advisor (:mod:`samcloud.assistant.advisor`); its
+    choice still passes the fit check (geometry guards are never overridden).  Returns (candidate, report)."""
     from samcloud.buildings.roof_form import form_planes, recognize_roof, summary
 
     recognized = recognize_roof(mesh[0], mesh[1], footprint, ground, form_cfg)
@@ -963,9 +1208,15 @@ def _form_candidate(selected: tuple, roof_source: PointSet, planes: list[RoofPla
     if recognized.get("form") in ("flat", "none", "complex"):
         report["reason"] = f"{recognized.get('form')}: existing roof route"
         return selected, report
-    if recognized.get("confidence", 0.0) < float(form_cfg["min_confidence"]):
+    minimum = float(form_cfg["min_confidence"])
+    if recognized.get("confidence", 0.0) < minimum:
         report["reason"] = f"confidence {recognized.get('confidence')} < {form_cfg['min_confidence']}: existing roof route"
-        return selected, report
+        if recognized.get("confidence", 0.0) < ROOF_FORM_ASK_SHARE * minimum or not _ask_roof_form(
+                advisor, f"The script is unsure whether this roof is a {recognized.get('form')} roof (confidence below "
+                f"{minimum}). Idealise it as {recognized.get('form')}, or keep the measured roof planes?",
+                recognized, report, footprint, ground, mesh):
+            return selected, report
+        report["reason"] = f"confidence {recognized.get('confidence')} < {minimum}: AI advisor chose the {recognized.get('form')} form"
     idealised = form_planes(recognized, np.asarray(roof_source.xyz, float), planes, form_cfg)
     if idealised is None:
         report["reason"] = "no form planes from the measured roof: existing roof route"
@@ -986,7 +1237,7 @@ def _form_candidate(selected: tuple, roof_source: PointSet, planes: list[RoofPla
     worse = [key for key in ("roof_rmse_m", "roof_p90_m") if before.get(key) is not None and (after.get(key) is None or after[key] > before[key] + tolerance)]
     if worse:
         report["reason"] = "form roof fits worse: " + ", ".join(f"{key} {after.get(key)} vs {before.get(key)}" for key in worse)
-        return selected, report
+        return selected, report  # geometry fit guards are never overridden by the AI advisor
     report.update(applied=True, reason="form roof fits as well")
     return candidate, report
 
@@ -1255,15 +1506,31 @@ CHOICE_ROOF_MISSING = 0.02  # ... and it may leave at most this much more of the
                             # arrangement keeps the overhang outside the roof: roof holes of a test project 0.73 -> 0.42 without this)
 
 
-def _choose_footprint(arranged: Polygon, instance_points: PointSet, settings: dict, report: dict, dtm_sampler) -> Polygon:
+FOOTPRINT_ASK_BAND = 0.1  # area / width within 10 % of the plausibility limit: the AI advisor may decide the outline
+
+
+def _choose_footprint(arranged: Polygon, instance_points: PointSet, settings: dict, report: dict, dtm_sampler, advisor=None) -> Polygon:
     """A facade-arrangement outline below the plausibility limits (area / width of ``buildings.plausibility``) gives
     way to the previous method (walls on the facade traces of a narrow annex or a shed lie inside its roof overhang: in
-    the A/B run 2.41 m < 2.5 m wide, 9.6 m2 < 10 m2 rejected four buildings the previous outline keeps).  Returns
-    ``arranged`` or an empty polygon (= previous method)."""
+    the A/B run 2.41 m < 2.5 m wide, 9.6 m2 < 10 m2 rejected four buildings the previous outline keeps).  Within
+    ``FOOTPRINT_ASK_BAND`` of a limit the run's AI advisor may decide.  Returns ``arranged`` or an empty polygon (= previous method)."""
     plausible = settings.get("plausibility") or {}
     ring = np.asarray(arranged.minimum_rotated_rectangle.exterior.coords[:-1], dtype=float)
     width = float(np.min(np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1))) if len(ring) else 0.0
-    if arranged.area < float(plausible.get("min_area_m2", 10.0)) or width < float(plausible.get("min_width_m", 2.5)):
+    min_area, min_width = float(plausible.get("min_area_m2", 10.0)), float(plausible.get("min_width_m", 2.5))
+    implausible = arranged.area < min_area or width < min_width
+    ai = resolve_advisor(advisor)
+    if ai is not None and (abs(arranged.area / min_area - 1.0) <= FOOTPRINT_ASK_BAND or abs(width / min_width - 1.0) <= FOOTPRINT_ASK_BAND):
+        xyz = np.asarray(instance_points.xyz, float)
+        choice = ai.ask("footprint_outline", "This building is close to the size limit of the facade-trace outline. Which outline "
+                        "is right: walls on the measured facade traces (facade_arrangement) or the previous facade-plane outline (previous)?",
+                        ["facade_arrangement", "previous"], default="previous" if implausible else "facade_arrangement",
+                        context={"area_m2": round(arranged.area, 2), "width_m": round(width, 2), "min_area_m2": min_area, "min_width_m": min_width},
+                        photos=ai.site_photos(np.asarray(arranged.exterior.coords)[:-1], (float(xyz[:, 2].min()), float(np.percentile(xyz[:, 2], 95)))))
+        if choice is not None:
+            report["ai"] = choice
+            implausible = choice == "previous"
+    if implausible:
         report["reason"] = f"facade outline implausible ({arranged.area:.1f} m2, {width:.2f} m wide): previous method"
         return Polygon()
     return arranged
@@ -1307,7 +1574,55 @@ def _closed_best(instance_points: PointSet, building_id, kwargs: dict, mesh) -> 
         return first
 
 
-def _choose_model(first: BuildingModel, instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
+CHOICE_ASK_BAND = 2 * CHOICE_FACADE_GAIN  # facade fits closer than this (roof guards passed): the AI advisor may pick the model
+CHOICE_TIE_RMSE_SHARE = 0.05  # roof RMSEs within 5 % (relative) ...
+CHOICE_TIE_RMSE_M = 0.01      # ... or 0.01 m of each other are a tie: the straighter outline wins (straight facades, clear edges)
+
+
+def _outline_corners(model: BuildingModel) -> int:
+    """Corners (turn > 3 degrees) of the wall-foot outline of a model; collinear wall-foot nodes do not count."""
+    try:
+        import shapely
+
+        v, f, r = np.asarray(model.vertices, float), np.asarray(model.faces, int), np.asarray(model.face_roles)
+        ground = f[r == 0]
+        union = shapely.union_all(shapely.polygons(np.concatenate([v[ground][:, :, :2], v[ground][:, :1, :2]], axis=1)), grid_size=1e-4)
+        ring = np.asarray(max(getattr(union, "geoms", [union]), key=lambda part: part.area).exterior.coords)[:-1, :2]
+        edge = np.roll(ring, -1, axis=0) - ring
+        angle = np.arctan2(edge[:, 1], edge[:, 0])
+        turn = np.abs((np.degrees(angle - np.roll(angle, 1)) + 180.0) % 360.0 - 180.0)
+        return int((turn > 3.0).sum())
+    except Exception:  # noqa: BLE001
+        return 10**6
+
+
+def straightness_tiebreak(first: BuildingModel, second: BuildingModel, fit_first: dict, fit_second: dict) -> str | None:
+    """``"first"`` / ``"second"`` when both models pass the roof guards against each other (p90 within
+    ``CHOICE_ROOF_LOSS_M``, uncovered roof within ``CHOICE_ROOF_MISSING``) and their roof RMSEs tie
+    (``CHOICE_TIE_RMSE_SHARE`` / ``CHOICE_TIE_RMSE_M``) and their facade fits differ by less than ``CHOICE_FACADE_GAIN``
+    (or one is unmeasured): the one with fewer outline defects (kinks, irregular corners),
+    then fewer corners, wins.  None = no tie (the fit decides)."""
+    def guard(a: dict, b: dict) -> bool:
+        return ((a.get("roof_p90_m") is None or b.get("roof_p90_m") is None or a["roof_p90_m"] <= b["roof_p90_m"] + CHOICE_ROOF_LOSS_M)
+                and (a.get("roof_missing") is None or b.get("roof_missing") is None or a["roof_missing"] <= b["roof_missing"] + CHOICE_ROOF_MISSING))
+
+    facade_first, facade_second = fit_first.get("facade"), fit_second.get("facade")
+    if facade_first is not None and facade_second is not None and abs(facade_first - facade_second) >= CHOICE_FACADE_GAIN:
+        return None  # a clear facade-fit advantage decides, not the straightness
+    rmse_first, rmse_second = getattr(first, "rmse", None), getattr(second, "rmse", None)
+    if rmse_first is None or rmse_second is None or not (guard(fit_first, fit_second) and guard(fit_second, fit_first)):
+        return None
+    low = min(float(rmse_first), float(rmse_second))
+    if abs(float(rmse_first) - float(rmse_second)) > max(CHOICE_TIE_RMSE_SHARE * low, CHOICE_TIE_RMSE_M):
+        return None
+    score_first = (_outline_defects(first), _outline_corners(first))
+    score_second = (_outline_defects(second), _outline_corners(second))
+    if score_first == score_second:
+        return None
+    return "first" if score_first < score_second else "second"
+
+
+def _choose_model(first: BuildingModel, instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict, advisor=None) -> BuildingModel:
     """The comparison of :func:`_closed_best` (the previous method's model built and measured against ``first``)."""
     import copy
 
@@ -1326,12 +1641,20 @@ def _choose_model(first: BuildingModel, instance_points: PointSet, building_id, 
     except Exception:  # noqa: BLE001
         outline = None
     fit_new, fit_old = _model_fit(first, context, instance_points, outline), _model_fit(second, context, instance_points, outline)
+    roof_ok = ((fit_new["roof_p90_m"] is None or fit_old["roof_p90_m"] is None
+                or fit_new["roof_p90_m"] <= fit_old["roof_p90_m"] + CHOICE_ROOF_LOSS_M)
+               and (fit_new.get("roof_missing") is None or fit_old.get("roof_missing") is None
+                    or fit_new["roof_missing"] <= fit_old["roof_missing"] + CHOICE_ROOF_MISSING))
     better = (fit_new["facade"] is not None and (fit_old["facade"] is None or fit_new["facade"] >= fit_old["facade"] + CHOICE_FACADE_GAIN)
-              and (fit_new["roof_p90_m"] is None or fit_old["roof_p90_m"] is None
-                   or fit_new["roof_p90_m"] <= fit_old["roof_p90_m"] + CHOICE_ROOF_LOSS_M)
-              and (fit_new.get("roof_missing") is None or fit_old.get("roof_missing") is None
-                   or fit_new["roof_missing"] <= fit_old["roof_missing"] + CHOICE_ROOF_MISSING))
-    if better and context is not None and kwargs.get("dtm_sampler") is not None:
+              and roof_ok)
+    tie = straightness_tiebreak(first, second, fit_new, fit_old)  # roof guards both ways + an RMSE tie: straight facades win
+    if tie is not None:
+        better = tie == "first"  # the canopy veto below still applies
+    ai = resolve_advisor(advisor)
+    close = (ai is not None and roof_ok and fit_new["facade"] is not None and fit_old["facade"] is not None
+             and abs(fit_new["facade"] - fit_old["facade"]) < CHOICE_ASK_BAND)  # the AI may pick: the canopy veto must run first
+    canopy_checked = False  # the AI may only pick when the canopy veto actually ran
+    if (better or close) and context is not None and kwargs.get("dtm_sampler") is not None:
         # the pipeline turns a building "open underneath" into a canopy afterwards: the arrangement walls may not turn a
         # building the previous outline keeps closed into one (A/B on a test project: building-1 became a canopy of building-10)
         try:
@@ -1343,11 +1666,32 @@ def _choose_model(first: BuildingModel, instance_points: PointSet, building_id, 
                     and open_below(second, xyz, classes, kwargs["dtm_sampler"], canopy_cfg) is None:
                 better = False
                 fit_new["open_below"] = True
+            canopy_checked = True
         except Exception:  # noqa: BLE001 - no canopy test: the fit decides
             pass
+    choice_ai = None
+    if close and canopy_checked and not fit_new.get("open_below"):
+        z = np.asarray(first.vertices, float)[:, 2]
+        rings = []
+        for item in (first, second):  # both outlines on the photo: magenta = facade_arrangement, cyan = facades
+            try:
+                shape = roof_footprint(item.vertices, item.faces, item.face_roles)
+                shape = max(getattr(shape, "geoms", [shape]), key=lambda part: part.area)
+                rings.append(np.asarray(shape.exterior.coords)[:-1])
+            except Exception:  # noqa: BLE001 - no outline: the vertices' hull
+                rings.append(np.asarray(item.vertices, float)[:, :2])
+        choice_ai = ai.ask("building_model", "Two models of this building fit the measured facades about equally. Which outline is right: "
+                           "walls on the facade traces (facade_arrangement, magenta in the photos) or the facade-plane outline "
+                           "(facades, cyan in the photos)?",
+                           ["facade_arrangement", "facades"], default="facade_arrangement" if better else "facades",
+                           context={"facade_arrangement": fit_new, "facades": fit_old},
+                           photos=ai.site_photos(rings[0], (float(z.min()), float(z.max())), alternatives=[rings[1]]))
+        if choice_ai is not None:
+            better = choice_ai == "facade_arrangement"
     chosen = first if better else second
     chosen.heights["footprint_choice"] = {"chosen": "facade_arrangement" if better else "facades",
-                                          "facade_arrangement": fit_new, "facades": fit_old}
+                                          "facade_arrangement": fit_new, "facades": fit_old, **({"ai": choice_ai} if choice_ai else {}),
+                                          **({"tie_break": "straighter outline"} if tie is not None else {})}
     return chosen
 
 
@@ -1418,6 +1762,9 @@ def _reconstruct_building(
         # Straight facades, sharp corners (or evidenced arcs), right angles before anything is built on it
         outline_cfg = outline_clean_settings(settings.get("outline_clean"))
         facade_xy = _vertical_xy(instance_points, dtm_sampler)
+        ai = resolve_advisor(None)
+        if ai is not None:  # height range for the AI advisor's photos of this building (corner questions know only plan points)
+            ai.z_hint = (float(xyz[:, 2].min()), float(np.percentile(xyz[:, 2], 95)))
         photo_fn = None
         if corner_photos is not None:
             from samcloud.buildings.corner_photos import photo_decider
@@ -1428,6 +1775,7 @@ def _reconstruct_building(
             footprint, outline_clean_report = clean_outline(footprint, outline_cfg, evidence_xy=facade_xy, photo_fn=photo_fn)
         else:
             outline_clean_report = {"applied": False, "reason": "source outline kept"}
+        footprint, outline_clean_report["notches"] = remove_notches(footprint, facade_xy)  # straight facades unless points back a jog
         green = _green_roof_of(footprint, context_points, instance_points, dtm_sampler, green_cfg)  # Green roof = roof
         green_xyz = green[1][green[0]["mask"]] if green is not None else np.empty((0, 3), dtype=float)
         green_record = green_roof_record(green[0]) if green is not None else None
@@ -1450,6 +1798,9 @@ def _reconstruct_building(
             chimneys, raster_xyz, chimney_report = detect_roof_chimneys(raster_xyz, footprint, dtm_sampler, chimney_settings(settings.get("chimneys")),
                                                                         resolution=float(np.sqrt(dsm_cell_area_m2)))
             pipe_source = context_points if context_points is not None else instance_points
+            # a DSM spike of a few stray points floating above the roof is no chimney (no points along its body)
+            chimneys, chimney_report["floating_dropped"] = drop_floating_chimneys(chimneys, pipe_source.xyz, pipe_source.classes,
+                                                                                  chimney_settings(settings.get("chimneys")))
             pipes, pipe_report = detect_facade_pipes(pipe_source.xyz, pipe_source.classes, footprint, dtm_sampler, raster_xyz,
                                                      chimney_settings(settings.get("chimneys")))
             chimneys = chimneys + pipes
@@ -1552,6 +1903,9 @@ def _reconstruct_building(
             if regular_rmse > baseline_rmse + reg_settings["max_rmse_increase_m"]:
                 use_regular = False
                 regular_reason = "roof RMSE guard retained original model"
+            elif on_raster and _rises_locally(baseline, regular, raster_res):
+                use_regular = False
+                regular_reason = "local roof height guard retained original model"
         elif not use_regular:
             regular_reason = f"regularized model invalid: {regular_report['reason']}"
         selected = regular if use_regular else baseline
@@ -1569,6 +1923,7 @@ def _reconstruct_building(
                                                           check_xyz=check_xyz, outline_options=outline_options))
             except Exception as exc:  # noqa: BLE001 - the existing roof route stays
                 form_report = {"applied": False, "reason": f"roof form failed: {type(exc).__name__}: {exc}"}
+        selected = _finer_noding(selected, raster_res)
         partition, labels, label_planes, roof_xyz, vertices, faces, roles, report = selected
         regularization_report = {
             "footprint_vertices_before": footprint_report["vertices_before"],
@@ -1637,6 +1992,7 @@ def _reconstruct_building(
             if squared[0] is not None:  # A rectangular outline is the rectangle before any mesh is built on it
                 partition, selected_footprint, vertices, faces, roles, report = squared[:6]
             inset_cfg = facade_inset_settings(settings.get("facade_inset"))
+            inset_cfg["max_inset_m"] = min(float(inset_cfg["max_inset_m"]), EAVES_MAX_M)  # eaves = facade + measured overhang, capped
             if inset_cfg["enabled"]:
                 stage = time.perf_counter()
                 inset_labels, frame_report = parapet_frame_labels(partition, labels.labels, label_planes, selected_footprint,
@@ -1650,6 +2006,10 @@ def _reconstruct_building(
                     eaves_cfg=eaves_settings(settings.get("eaves")), outline_cfg=outline_cfg, photo_fn=photo_fn,
                 )
                 height_info["facade_inset"] = {key: value for key, value in inset_report.items() if key != "parapets"}
+                edges = int(inset_report.get("edges") or 0)
+                measured = int(inset_report.get("inset_edges") or 0)
+                height_info["eaves"] = {"measured_edges": measured, "assumed_edges": max(edges - measured, 0), "max_overhang_m": EAVES_MAX_M,
+                                        "assumed_overhang_m": 0.0}  # unmeasured: the wall stands under the measured roof edge
                 height_info["parapets"] = list(inset_report.get("parapets") or [])
                 if inset_report.get("parapet_report") is not None:
                     height_info["parapet_report"] = inset_report["parapet_report"]

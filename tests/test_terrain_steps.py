@@ -222,3 +222,46 @@ def test_qa_rule_18_flags_a_lip_and_passes_when_flush(tmp_path) -> None:
     result = _ifc_rule_18(flush, tmp_path)["18_terrain_flush_at_pavement"]
     assert result["ok"], result
     assert result["value"]["samples"] > 20 and result["value"]["max_lip_m"] < 0.01
+
+
+def test_sloped_street_curb_keeps_its_step_with_unevenly_spaced_axis_vertices() -> None:
+    """R8: the foot height follows the axis vertex arc lengths. A thinned axis on a street falling 0.4 m over 20 m has
+    unevenly spaced vertices; mapping foot_z by vertex index put the foot of the low end under the high end and the
+    curb lost its TIN step (reveal 11 cm measured, 0 cm built)."""
+    fall = lambda xy: -0.02 * xy[:, 1]                                       # noqa: E731
+    height = lambda xy: fall(xy) + np.where(xy[:, 0] >= 10.0, 0.12, 0.0)    # noqa: E731
+    ys = np.array([0.0, 1.0, 2.0, 3.0, 20.0])                                # dense start, one long last segment
+    curb = SimpleNamespace(points=np.column_stack((np.full(5, 10.0), ys, -0.02 * ys + 0.12)), foot_z=-0.02 * ys, road_side=1)
+    runs = st.detect_steps(REGIONS, _sampler(height), curbs=[curb], config={})
+    length = sum(r.length for r in runs if r.source == "curb")
+    assert length > 18.0, [(r.length, r.mean_jump) for r in runs]
+    assert all(abs(r.mean_jump - 0.12) < 0.02 for r in runs if r.source == "curb")
+
+
+def test_free_standing_curb_away_from_every_outline_gets_its_own_step() -> None:
+    """R8 S1/S2: a measured curb 3 m away from the pavement outlines (a verge, a traffic island edge) keeps its TIN step
+    on its own axis; before, only curbs on an outline got one and the rest stood flat in the model."""
+    height = lambda xy: np.where(xy[:, 0] >= 13.0, 0.12, 0.0)               # noqa: E731
+    curb = SimpleNamespace(points=np.array([[13.0, 2.0, 0.12], [13.0, 18.0, 0.12]]), foot_z=np.zeros(2), road_side=1)
+    runs = st.detect_steps(REGIONS, _sampler(height), curbs=[curb], config={"terrain": {"step": {"curb_free_clear_m": 0.3}}})
+    free = [r for r in runs if r.source == "curb"]
+    assert len(free) == 1 and free[0].length > 15.0 and abs(free[0].mean_jump - 0.12) < 0.01
+    assert np.allclose(free[0].xy[:, 0], 13.0)
+    off = st.detect_steps(REGIONS, _sampler(height), curbs=[curb], config={})   # opt-in: by default no step off the outlines
+    assert [r for r in off if r.source == "curb"] == []
+    tin = build_labeled_tin(_ground(height), regions=REGIONS, dtm_sampler=_sampler(height), steps=runs,
+                            tolerance=0.02, initial_spacing=2.0, max_vertices=20000)
+    f = tin_sampler(tin)
+    y = np.arange(3.0, 17.0, 0.5)
+    assert np.all(f(np.column_stack((np.full(len(y), 13.05), y))) > 0.11) and np.all(f(np.column_stack((np.full(len(y), 12.95), y))) < 0.01)
+
+
+def test_curb_in_the_terrain_adds_no_step_by_default() -> None:
+    """R8 O1d regression: free-standing curb steps (``curb_free_clear_m`` > 0) re-shaped the TIN at curbs standing in the
+    terrain (garden edgings, short pieces), so QA 19 curb top vs surface got worse (0.09 -> 0.29 m on a drone site).
+    By default a curb away from every pavement outline must leave no step run and the terrain untouched."""
+    assert st.step_config(None)["curb_free_clear_m"] == 0.0
+    height = lambda xy: np.where(xy[:, 0] >= 13.0, 0.12, 0.0)               # noqa: E731
+    curb = SimpleNamespace(points=np.array([[13.0, 2.0, 0.30], [13.0, 18.0, 0.30]]), foot_z=np.zeros(2), road_side=1)
+    runs = st.detect_steps(REGIONS, _sampler(height), curbs=[curb], config={})
+    assert [r for r in runs if r.source == "curb"] == []

@@ -395,7 +395,7 @@ def test_09_tree_dxf_without_measured_trunk() -> None:
     entities = veg.to_dxf_entities([element], FRAME)
     inserts = {item["name"]: item for item in entities["S-TREE"]}
 
-    assert set(inserts) == {"TREE", "TREE_STEM"}
+    assert set(inserts) == {"TREE", "TREE_STEM", "TREE_CROWN"}
     attributes = inserts["TREE"]["attributes"]
     assert attributes["STAMM"] == "STAMM=~0.23 m"
     assert attributes["TRUNK_SRC"] == "ASSUMED"

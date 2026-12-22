@@ -8,7 +8,8 @@ partition by a few straight lines, in the spirit of swissBUILDINGS3D LoD2:
 
 * the partition is read as a planar graph: nodes are junctions of three or more regions
   (or where a region boundary meets the outline), chains are the boundaries between them;
-* a ridge, hip or valley chain becomes the exact plane-plane intersection line;
+* a ridge, hip or valley chain becomes the exact plane-plane intersection line (most of its raster vertices near that
+  line; single raster outliers up to ``ridge_max_outlier_m`` off it do not make it a step);
 * a step chain or an outline chain is split into straight pieces (Douglas-Peucker), each
   piece gets a least-squares line that snaps to the building's dominant directions (only
   when the snapped line still fits), short jogs between parallel lines stay as perpendicular
@@ -51,6 +52,10 @@ DEFAULT_STRAIGHTEN: dict[str, object] = {
     "max_mean_shift_m": 0.25,
     "outline_max_shift_m": 0.7,
     "ridge_max_offset_m": 0.5,
+    "ridge_share": 0.8,         # a ridge / hip / valley chain: this share of its raster vertices within ridge_max_offset_m of the
+                                # plane intersection line ...
+    "ridge_max_outlier_m": 1.5, # ... and none farther (raster label outliers in all directions: the line is the ridge)
+    "ridge_part_min_m": 6.0,    # a longer chain whose straight run of this length lies on the line: that run is the ridge part
     "direction_min_edge_m": 4.0,
     "direction_min_delta_deg": 10.0,
     "max_rmse_increase_m": 0.05,
@@ -58,6 +63,14 @@ DEFAULT_STRAIGHTEN: dict[str, object] = {
 }
 
 _KEY_SCALE = 1e5
+UNREPAIRABLE = "invalid result after reverting"
+# noding tolerances of the attempts: closing open T-junctions can itself make two cells overlap; no reverted chain repairs
+# that and the whole building would keep its raster teeth, so the next attempt nodes finer
+_NODE_TOLERANCES_M = ((0.05, 1e-6), (0.02, 1e-6), (1e-6,))
+# local guard: a connected patch of roof points whose height error grows by more than LOCAL_RISE_M is a wrong roof height,
+# not a moved raster tooth, from LOCAL_PATCH_M2 on (95 % of the straightened partitions of two drone sites stay below it)
+LOCAL_RISE_M = 0.6
+LOCAL_PATCH_M2 = 0.4
 # (tolerance, minimum segment, merge offset) factors of the fitting levels: a chain that cannot be
 # straightened coarsely (too far from its course, invalid cells) tries the finer levels first
 _LEVELS = ((1.0, 1.0, 1.0), (0.6, 0.6, 0.75), (0.35, 0.4, 0.5))
@@ -69,6 +82,8 @@ def straighten_settings(value: Mapping[str, object] | None) -> dict:
     for key, default in DEFAULT_STRAIGHTEN.items():
         if value and key in value and value[key] is not None:
             result[key] = bool(value[key]) if isinstance(default, bool) else float(value[key])
+    if value and value.get("fine_noding"):  # no user setting: buildings.reconstruct asks for it on an UNREPAIRABLE partition
+        result["fine_noding"] = True
     return result
 
 
@@ -106,6 +121,8 @@ class _Chain:
     xy: object = None
     refine: object = None
     ridge: object = None
+    off_ridge: bool = False  # not on the plane intersection line: a height step beside it
+    part: tuple | None = None  # (first, last) vertex index of the ridge part of a longer chain (curved building)
 
 
 # --------------------------------------------------------------------------- geometry helpers
@@ -546,6 +563,32 @@ def _chains(rings: list[list], pos: dict) -> tuple[list[_Chain], set] | None:
 # --------------------------------------------------------------------------- main entry
 
 
+def _ridge_part(xy: np.ndarray, offsets: np.ndarray, cfg: Mapping[str, object]) -> tuple[int, int] | None:
+    """(first, last) vertex index of the longest stretch of a chain that is a ridge on the plane intersection line: at
+    least ``ridge_share`` of its vertices within ``ridge_max_offset_m`` of the line, none beyond ``ridge_max_outlier_m``,
+    at least ``ridge_part_min_m`` long and 60 % of the chain; None otherwise (O(n^2) over the chain vertices)."""
+    near = np.abs(offsets) <= float(cfg["ridge_max_offset_m"])
+    ok = np.abs(offsets) <= float(cfg["ridge_max_outlier_m"])
+    along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))))
+    counts = np.concatenate(([0], np.cumsum(near)))
+    best = None
+    for first in range(len(xy)):
+        if not near[first]:
+            continue
+        last = first
+        while last + 1 < len(xy) and ok[last + 1]:
+            last += 1
+        for end in range(last, first, -1):  # the farthest end with enough vertices on the line
+            if near[end] and (counts[end + 1] - counts[first]) / (end - first + 1) >= float(cfg["ridge_share"]):
+                length = along[end] - along[first]
+                if best is None or length > best[0]:
+                    best = (length, first, end)
+                break
+    if best is None or best[0] < float(cfg["ridge_part_min_m"]) or best[0] < 0.6 * along[-1]:
+        return None
+    return best[1], best[2]
+
+
 def straighten_partition(
     cells: list[Polygon],
     labels,
@@ -574,13 +617,18 @@ def straighten_partition(
         report["reason"] = "no cells"
         return cells, report
     try:
-        return _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, resolution, report)
+        for tolerances in _NODE_TOLERANCES_M:
+            attempt = dict(report)
+            result = _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, resolution, attempt, tolerances)
+            if attempt["reason"] != UNREPAIRABLE or not cfg.get("fine_noding"):
+                break
+        return result
     except Exception as exc:  # noqa: BLE001 - straightening is cosmetic; the raster partition always remains usable
         report["reason"] = f"failed: {type(exc).__name__}: {exc}"
         return cells, report
 
 
-def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, resolution, report):
+def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, resolution, report, node_tolerances):
     pos: dict = {}
     rings: list[list] = []
     for cell in cells:
@@ -597,7 +645,7 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
     raw_rings = rings
     original_pos = {key: value.copy() for key, value in pos.items()}
     found = None
-    for tolerance in (0.05, 1e-6):
+    for tolerance in node_tolerances:
         rings = _node_rings(raw_rings, pos, tolerance)
         found = _chains(rings, pos)
         if found is not None:
@@ -626,6 +674,25 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
         scale_tolerance, scale_segment, scale_merge = _LEVELS[chain.level]
         if chain.kind == "ridge" and chain.level == 0:
             chain.lines, chain.inner_points = [chain.ridge], []
+            if chain.part is not None:  # the ridge part on the plane intersection, the rest of the chain as straight pieces
+                first, last = chain.part
+                ends = []
+                for piece in (chain.xy[:first + 1], chain.xy[last:]):
+                    ends.append(fit_straight_pieces(piece, tolerance=float(cfg["step_tolerance_m"]), min_segment=float(cfg["min_segment_m"]),
+                                                    directions=directions, snap_deg=float(cfg["snap_deg"]), merge_offset=float(cfg["merge_offset_m"]),
+                                                    max_shift=float(cfg["max_shift_m"])) if len(piece) >= 2 and _polyline_length(piece) > 1e-6 else ([], []))
+                (before, before_corners), (after, after_corners) = ends
+
+                def joint(other: _Line, near_point: np.ndarray) -> np.ndarray:
+                    hit = _intersect(other, chain.ridge) if _line_angle(other, chain.ridge) > math.radians(5.0) else None
+                    if hit is not None and float(np.linalg.norm(hit - near_point)) <= float(cfg["ridge_max_outlier_m"]):
+                        return hit
+                    return chain.ridge.project(near_point)
+
+                lines = [*before, chain.ridge, *after]
+                inner = [*before_corners, *([joint(before[-1], chain.xy[first])] if before else []),
+                         *([joint(after[0], chain.xy[last])] if after else []), *after_corners]
+                chain.lines, chain.inner_points = lines, inner
             return
         outline = chain.kind == "outline"
         lines, corners = fit_straight_pieces(
@@ -660,7 +727,8 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
         if line is not None and math.hypot(line[0], line[1]) >= 0.04:
             norm = math.hypot(line[0], line[1])
             offsets = (xy @ np.array(line[:2]) + line[2]) / norm
-            if float(np.max(np.abs(offsets))) <= float(cfg["ridge_max_offset_m"]):
+            near = np.abs(offsets) <= float(cfg["ridge_max_offset_m"])
+            if float(np.mean(near)) >= float(cfg["ridge_share"]) and float(np.max(np.abs(offsets))) <= float(cfg["ridge_max_outlier_m"]):
                 # ridge, hip or valley: the boundary is the plane intersection line
                 normal = np.array(line[:2]) / norm
                 direction = np.array((normal[1], -normal[0]))
@@ -674,11 +742,35 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
                 counts["ridge"] += 1
                 fit(chain)
                 continue
+            part = _ridge_part(xy, offsets, cfg)
+            if part is not None:
+                # a long ridge of a curved building: its straight part lies on this plane pair's intersection line, the
+                # ends that bend away follow their own course (ridge polyline per straight roof part)
+                normal = np.array(line[:2]) / norm
+                direction = np.array((normal[1], -normal[0]))
+                if float(direction @ (xy[part[1]] - xy[part[0]])) < 0:
+                    direction = -direction
+                ridge = _Line(direction, 0.0, _polyline_length(xy[part[0]:part[1] + 1]))
+                ridge.offset = float(-line[2] / norm) if float(ridge.normal @ normal) > 0 else float(line[2] / norm)
+                chain.ridge, chain.part, chain.kind = ridge, part, "ridge"
+                counts["ridge"] += 1
+                fit(chain)
+                continue
         fit(chain)
         counts["step"] += 1
 
     def degrade(chain: _Chain) -> None:
-        """Next finer fitting level; after the last one the chain keeps its original course."""
+        """Next finer fitting level; after the last one the chain keeps its original course.  A ridge that does not fit its
+        plane intersection line is a height step beside it: one straight line along its own course first, then the pieces
+        of the coarse level, not at once the finer levels that follow (and at last keep) the raster teeth."""
+        if chain.kind == "ridge" and chain.level == 0:
+            if chain.off_ridge:
+                chain.kind = "step"
+            else:
+                chain.off_ridge, chain.part = True, None
+                chain.ridge = _fit_line(chain.xy, directions, math.radians(float(cfg["snap_deg"])), fit_tolerance=float(cfg["step_tolerance_m"]))
+            fit(chain)
+            return
         chain.level += 1
         if chain.level >= len(_LEVELS):
             chain.reverted = True
@@ -833,7 +925,7 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
             refined[why] += 1
 
     # a chain that moved too far from its original course is fitted finer, at last reverted
-    for _level in range(len(_LEVELS)):
+    for _level in range(len(_LEVELS) + 2):  # + 2: a ridge is one line beside the intersection, then a step first
         probe = place_nodes()
         moved = False
         for chain in chains:
@@ -842,8 +934,13 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
             new = LineString(chain_points(chain, probe))
             old = LineString([original_pos[key] for key in chain.keys])
             limit = float(cfg["outline_max_shift_m"]) if chain.kind == "outline" else max_shift
+            if chain.kind == "ridge" and chain.level == 0:
+                limit = max(limit, float(cfg["ridge_max_outlier_m"]))  # the plane intersection is the ridge; raster outliers are not
+            mean_limit = float(cfg["max_mean_shift_m"])
+            if chain.kind == "ridge" and chain.off_ridge:
+                mean_limit = max(mean_limit, float(cfg["step_tolerance_m"]))  # one line instead of teeth: the step tolerance on average
             far, mean = _deviation(new, old)
-            if far > limit + 0.05 or mean > float(cfg["max_mean_shift_m"]) or not new.is_simple:
+            if far > limit + 0.05 or mean > mean_limit or not new.is_simple:
                 step_down(chain, "shift")
                 moved = True
         if not moved:
@@ -870,13 +967,13 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
         return not chain.reverted and not chain.fixed and chain.kind != "seam"
 
     def snapshot(chain: _Chain) -> tuple:
-        return chain.level, chain.reverted, chain.lines, chain.inner_points
+        return chain.kind, chain.ridge, chain.off_ridge, chain.part, chain.level, chain.reverted, chain.lines, chain.inner_points
 
     def restore(chain: _Chain, state: tuple) -> None:
-        chain.level, chain.reverted, chain.lines, chain.inner_points = state
+        chain.kind, chain.ridge, chain.off_ridge, chain.part, chain.level, chain.reverted, chain.lines, chain.inner_points = state
 
     shapes = members = None
-    for _round in range(len(chains) * len(_LEVELS) + 2):
+    for _round in range(len(chains) * (len(_LEVELS) + 2) + 2):
         shapes, members = polygons(place_nodes())
         if shapes is None:
             report["reason"] = "ring reconstruction failed"
@@ -890,7 +987,7 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
         if not candidates:
             candidates = [chain_id for index in bad for chain_id in dict.fromkeys(members[index]) if revertible(chain_id)]
             if not candidates:
-                report["reason"] = "invalid result after reverting"
+                report["reason"] = UNREPAIRABLE
                 return cells, report
             for chain_id in candidates:
                 step_down(chains[chain_id], "invalid")
@@ -926,7 +1023,50 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
 
     # ---- DSM residual guard
     if dsm is not None and len(dsm) and planes:
+        import shapely
+
         before = _residuals(cells, labels, planes, dsm, resolution)
+        after = _residuals(shapes, labels, planes, dsm, resolution)
+        covered = member >= 0
+
+        def rises(trial: list[Polygon]) -> list[np.ndarray]:
+            return local_rises(before[1], _residuals(trial, labels, planes, dsm, resolution)[1], dsm, resolution, covered)
+
+        # local first (the mean below hides a small part of the roof at a wrong height): a chain that raises a patch goes
+        # to its next safer level until the patch is gone
+        patches = rises(shapes)
+        report["local_patches"] = len(patches)
+        while patches:
+            area = sum(map(len, patches))
+            taken_back = None
+            for patch in patches:
+                near = []
+                for chain_id in range(len(chains)):
+                    if revertible(chain_id):
+                        old = LineString([original_pos[key] for key in chains[chain_id].keys])
+                        reach = float(cfg["ridge_max_outlier_m"]) if chains[chain_id].kind == "ridge" else max_shift + 0.1
+                        near.append((int(np.sum(shapely.distance(shapely.points(dsm[patch, :2]), old) <= reach)), chain_id))
+                for hits, chain_id in sorted(near, key=lambda item: (-item[0], item[1])):
+                    if not hits:
+                        break
+                    chain, state = chains[chain_id], snapshot(chains[chain_id])
+                    while not chain.reverted and taken_back is None:
+                        degrade(chain)
+                        trial, _members = polygons(place_nodes())
+                        if trial is not None and not find_bad(trial):
+                            left = rises(trial)
+                            if sum(map(len, left)) < area:
+                                taken_back = trial, left
+                    if taken_back is not None:
+                        (reverted_by if chain.reverted else refined)["guard"] += 1
+                        break
+                    restore(chain, state)
+                if taken_back is not None:
+                    break
+            if taken_back is None:
+                break  # not caused by one chain alone: the mean guard below still holds
+            shapes, patches = taken_back
+        report["local_patches_left"] = len(patches)
         after = _residuals(shapes, labels, planes, dsm, resolution)
         report["dsm_rmse_before"], report["dsm_rmse_after"] = before[0], after[0]
         limit = float(cfg["max_rmse_increase_m"])
@@ -941,8 +1081,6 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
                     continue
                 old = LineString([original_pos[key] for key in chain.keys])
                 region = old.buffer(max_shift + 0.1)
-                import shapely
-
                 inside = shapely.contains_xy(region, dsm[:, 0], dsm[:, 1])
                 scores.append((float(np.nansum(increase[inside])), chain_id))
             scores = [item for item in scores if item[0] > 0]
@@ -984,6 +1122,7 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
     report.update({
         "applied": True,
         "reverted": sum(1 for chain in chains if chain.reverted),
+        "ridges_as_steps": sum(1 for chain in chains if chain.off_ridge),
         "vertices_before": vertices_before,
         "vertices_after": len({_key(point) for shape in shapes for point in shape.exterior.coords[:-1]}),
         "max_shift_m": float(max((LineString(np.asarray(shape.exterior.coords)).hausdorff_distance(LineString(np.asarray(cell.exterior.coords))) for shape, cell in zip(shapes, cells, strict=True)), default=0.0)),
@@ -1129,6 +1268,22 @@ def _residuals(cells: list[Polygon], labels: np.ndarray, planes: list[RoofPlane]
     if not valid.any():
         return None, np.zeros(len(xyz))
     return float(math.sqrt(float(np.mean(squared[valid])))), np.where(valid, squared, 0.0)
+
+
+def local_rises(before: np.ndarray, after: np.ndarray, xyz: np.ndarray, resolution: float, covered: np.ndarray) -> list[np.ndarray]:
+    """Connected patches (point indices, largest first) of at least ``LOCAL_PATCH_M2`` where the roof height error grows by
+    more than ``LOCAL_RISE_M``; squared residuals of :func:`_residuals`, ``covered`` = points on the roof before and after."""
+    from scipy import ndimage
+
+    worse = np.flatnonzero(covered & (np.sqrt(after) - np.sqrt(before) > LOCAL_RISE_M))
+    if len(worse) * resolution ** 2 < LOCAL_PATCH_M2:
+        return []
+    cells = np.floor((xyz[worse, :2] - xyz[worse, :2].min(axis=0)) / resolution + 0.5).astype(int)
+    grid = np.zeros(cells.max(axis=0) + 1, dtype=bool)
+    grid[tuple(cells.T)] = True
+    patch = ndimage.label(grid, np.ones((3, 3)))[0][tuple(cells.T)]
+    patches = [worse[patch == number] for number in range(1, int(patch.max()) + 1)]
+    return sorted((item for item in patches if len(item) * resolution ** 2 >= LOCAL_PATCH_M2), key=len, reverse=True)
 
 
 def _drop_collinear(shapes: list[Polygon]) -> list[Polygon]:

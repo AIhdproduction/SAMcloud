@@ -265,6 +265,10 @@ class TreeInstance:
     # and the crown extent along local x / y (p2..p98 of the crown points).
     trunk_estimate_m: float | None = None
     crown_width_xy: tuple[float, float] | None = None
+    # Measured crown profile rows (height fraction above the crown base, rx, ry, dx, dy) in m, see tree_fit.crown_profile;
+    # trunk_base_n = trunk points of the lowest slice that placed trunk_xy (0 = not measured at the base).
+    crown_profile: list | None = None
+    trunk_base_n: int = 0
 
 
 @dataclass
@@ -389,6 +393,8 @@ _DEFAULT_CONFIG: dict = {
             "iterations": 3,
             "robust_scale_m": 0.08,
             "max_change_m": 0.06,
+            # roads (samcloud/terrain/clean.py ROAD_SMOOTH)
+            "road": {"window_m": 4.0, "iterations": 5, "robust_scale_m": 0.08, "max_change_m": 0.30},
         },
         "deviation": {
             "max_rms_pavement_m": 0.04,
@@ -424,6 +430,7 @@ _DEFAULT_CONFIG: dict = {
             "sample_m": 0.25,
             "dtm_features": True,
             "wall_min_jump_m": 0.25,
+            "curb_free_clear_m": 0.0,
         },
         "flush": {
             "enabled": True,
@@ -604,6 +611,39 @@ _DEFAULT_CONFIG: dict = {
             "direction_min_delta_deg": 10.0,
             "max_rmse_increase_m": 0.05,
             "straighten_outline": True,
+            "ridge_share": 0.8,
+            "ridge_max_outlier_m": 1.5,
+            "ridge_part_min_m": 6.0,
+        },
+        # chimneys / flue pipes (samcloud/buildings/chimneys.py, DEFAULT_CHIMNEYS)
+        "chimneys": {
+            "enabled": True,
+            "min_height_m": 0.5,
+            "min_body_height_m": 0.6,
+            "pipe_min_height_m": 1.0,
+            "max_height_m": 5.0,
+            "min_area_m2": 0.04,
+            "min_fill": 0.55,
+            "max_area_m2": 2.5,
+            "max_side_m": 1.8,
+            "max_aspect": 2.2,
+            "height_ratio": 0.55,
+            "pipe_max_m": 0.45,
+            "opening_m": 2.5,
+            "edge_m": 0.3,
+            "max_count": 4,
+            "foot_m": 0.2,
+            "max_foot_ratio": 2.0,
+            "min_roof_height_m": 1.5,
+            "facade_pipes": True,
+            "pipe_band_m": 0.8,
+            "pipe_cell_m": 0.1,
+            "pipe_bin_m": 0.25,
+            "pipe_cover": 0.8,
+            "pipe_start_m": 2.0,
+            "pipe_above_roof_m": 1.0,
+            "support_bin_m": 0.25,
+            "min_support": 0.5,
         },
         # beams on a roof (samcloud/buildings/roof_beams.py) and canopies beside the facades (samcloud/buildings/canopies.py)
         "beams": {
@@ -730,7 +770,7 @@ _DEFAULT_CONFIG: dict = {
     "vegetation": {
         "tree_min_height_m": 2.0,
         "tree_min_points": 200,
-        "crown_triangles": {"min": 60, "max": 120},
+        "crown_triangles": {"min": 60, "max": 120, "max_measured": 140},
         "default_trunk_diameter_m": 0.30,
         "trunk_fallback": "allometric",
         "crown_per_trunk": 22.0,
@@ -781,6 +821,16 @@ _DEFAULT_CONFIG: dict = {
             "min_area_m2": 2.0,
             "min_hole_m2": 1.0,
             "simplify_m": 0.05,
+        },
+        # road polygons split along a height break (samcloud/environment/pavement.py ROAD_BREAK_DEFAULTS)
+        "road_break": {"enabled": True, "cell_m": 0.5, "max_grade": 0.35, "min_drop_m": 0.25, "min_length_m": 3.0,
+                       "curb_clear_m": 1.0},
+        # path / sidewalk edges: geometric edge + smoothing (samcloud/environment/path_edges.py PATH_EDGE_DEFAULTS)
+        "path_edges": {
+            "enabled": True, "kinds": ["path", "sidewalk"], "station_m": 0.25, "band_m": 0.6, "along_m": 0.2, "bin_m": 0.1,
+            "min_bin_points": 4, "min_side_bins": 3, "rough_ratio": 2.0, "min_rough_m": 0.01, "step_m": [0.02, 0.15],
+            "step_noise": 3.0, "agree_window": 2, "agree_stations": 3, "agree_m": 0.15, "smooth_m": 0.6, "corner_deg": 35.0,
+            "corner_m": 1.0, "clear_m": 0.5, "simplify_m": 0.05, "max_area_change": 0.2, "max_fixed_share": 0.5,
         },
         "edge_clean": {
             "enabled": True,
@@ -876,6 +926,12 @@ _DEFAULT_CONFIG: dict = {
             "min_chain_m": 1.0,
             "side_offset_m": 0.15,
             "merge_gap_samples": 8,
+        },
+        # path / sidewalk edges re-assigned by ortho colour, off (samcloud/environment/image_edges.py COLOUR_DEFAULTS)
+        "colour": {
+            "enabled": False, "kinds": ["path", "sidewalk"], "band_m": 0.6, "core_inset_m": 0.2, "ring_m": 0.6, "work_m": 0.06,
+            "min_separation": 3.0, "local_m": 1.0, "lightness_weight": 0.1, "min_brightness": 25.0, "smooth_m": 0.12,
+            "keep_near_m": 0.3, "min_shift_m": 0.08, "max_area_change": 0.3,
         },
         "clean": {
             "enabled": True,

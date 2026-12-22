@@ -1,6 +1,6 @@
 {
  "counts": {
-  "dxf_entities": 585,
+  "dxf_entities": 587,
   "elements": 9,
   "ifc_lines": 1041,
   "layers": {
@@ -19,15 +19,15 @@
    "S-TOPO-MINR": 5,
    "S-TOPO-TEXT": 1,
    "S-TOPO-TIN": 560,
-   "S-TREE": 4,
+   "S-TREE": 6,
    "S-WALL": 1,
    "S-WALL-TEXT": 1
   }
  },
- "dxf_document_sha256": "d52264867d4f6d29a5155537169b1c4c6a3b9f9b1396673437344c9933cd9206",
- "dxf_entities_sha256": "ad5ef4a09d9e82d3d5d42a34a5a78d743072f77faf458bb170eb0545830d24a3",
- "dxf_styling_sha256": "ad4b65a884337a2c1fca9290def6eed8ea5d342e5a66836ec74a32c583a238e5",
+ "dxf_document_sha256": "ac41ed8abe5f7d40b9faf80cdf4b502be1acf4d2abd6c4ff39ca3db80426b20f",
+ "dxf_entities_sha256": "d087a3342e5a94f9ad66541f65545ae7424b9259918e8223f779035d63808074",
+ "dxf_styling_sha256": "6a83611a5d8b3119077873d42bba7850c2ee24e5600ccdb35c845d47c865ff34",
  "ifc_sha256": "bb33632e2c760be69426119a6aab84062da7a85225c164f749211a4c607de032",
- "scene_sha256": "6ac5263b5caa1b384c12d08de9ab1d20763ff970c1eb1c91e9785000c7fd4f00",
+ "scene_sha256": "037f4edd80b0291084fe962ef42dd28718e851f9975972a25aae6384629b5e2b",
  "source": "samcloud/drone/run_environment.py _step_scene with dxf.labels.enabled true (survey-plan labels, renewed 2026-11-29) on tests/assistant_outdoor_synthetic.write_checkpoints()"
 }

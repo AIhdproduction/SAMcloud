@@ -286,3 +286,28 @@ def test_lwpolyline_bulges_round_trip_through_dxf(tmp_path) -> None:
     mid = np.array(arc_centre) + radius * np.array([np.cos(mid_angle), np.sin(mid_angle)])
     expected = np.array([E0, N0]) + centre + radius * np.array([np.cos(-np.pi / 4), np.sin(-np.pi / 4)])
     assert np.hypot(*(mid - expected)) < 0.01
+
+
+def test_road_bumps_are_flattened_to_one_smooth_fall() -> None:
+    """R8: a road is a smooth surface with cross / longitudinal fall; 15 cm photogrammetric bumps are flattened on a road
+    (wide window, larger change limit) while the same bumps on a sidewalk stay limited to the small change."""
+    res = 0.25
+    axis = np.arange(0.0, 30.0 + res / 2, res)
+    gx, gy = np.meshgrid(axis, axis)
+    plane = 0.02 * gx + 0.025 * gy                                       # longitudinal + cross fall
+    bumps = sum(0.15 * np.exp(-((gx - x) ** 2 + (gy - y) ** 2) / (2 * 0.6 ** 2)) for x, y in ((8, 8), (15, 20), (22, 12)))
+    raster = (plane + bumps)[::-1]
+    bounds = (0.0, 0.0, 30.0, 30.0)
+    area = box(2.05, 2.05, 27.95, 27.95)
+    inside = np.array([area.contains(Point(a, b)) for a, b in zip(gx.ravel(), gy.ravel())]).reshape(gx.shape)
+
+    def smoothed(kind):
+        item = c.PavementPolygon(pavement_id="p1", kind=kind, polygon=area)
+        out, report = smooth_pavement_surfaces(raster, bounds, res, [item], config=CFG)
+        return out[::-1], report
+
+    road, report = smoothed("road")
+    assert report.get("road_elements") == 1
+    assert float(np.abs(road - plane)[inside].max()) < 0.03
+    sidewalk, _ = smoothed("sidewalk")
+    assert float(np.abs(sidewalk - plane)[inside].max()) > 0.06               # small change limit: bumps partly kept

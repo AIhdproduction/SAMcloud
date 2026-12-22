@@ -14,8 +14,9 @@ import numpy as np
 from rasterio import features
 from rasterio.transform import Affine
 from scipy import ndimage
+import shapely
 from shapely import contains_xy
-from shapely.geometry import Polygon, shape
+from shapely.geometry import LineString, Polygon, shape
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
@@ -31,6 +32,16 @@ KIND_CODES: dict[str, tuple[int, ...]] = {
     "path": (c.PATH,),
 }
 LAWN_CODES: tuple[int, ...] = (c.LOW_VEGETATION,)
+
+#: ``pavement.road_break``: a road polygon never spans an embankment or two height levels. Road cells steeper than
+#: ``max_grade`` (35 %: steeper than any drivable street, flatter than an embankment ~67 %) that also drop by
+#: ``min_drop_m`` within 1.5 m are cut out, so the road splits along the height break before it is smoothed.
+#: A break must run at least ``min_length_m`` and reach the road outline (a lone steep blob inside the road is a car or an
+#: object classified road, no level change; cutting it would punch a hole into the road).
+#: Cells within ``curb_clear_m`` of a curb axis are never cut: the drop there is the curb (its own TIN step); cutting the
+#: road away beside it moved the outline onto the embankment and the curb top off the surface (R8 O1d, QA 19 0.09 -> 0.26 m).
+ROAD_BREAK_DEFAULTS: dict = {"enabled": True, "cell_m": 0.5, "max_grade": 0.35, "min_drop_m": 0.25, "min_length_m": 3.0,
+                             "curb_clear_m": 1.0}
 
 #: Defaults of ``pavement.fill_under_objects`` (config/drone_outdoor.yaml); read defensively, the file may lack them.
 FILL_UNDER_OBJECTS_DEFAULTS: dict = {
@@ -185,6 +196,7 @@ def _kind_polygons(
     simplify: float,
     bounds: tuple[float, float, float, float] | None,
     extra: np.ndarray | None = None,
+    remove: np.ndarray | None = None,
 ) -> tuple[list[Polygon], list[dict]]:
     """Polygons for one class group; second result lists the dropped (too small) polygons.
 
@@ -196,6 +208,8 @@ def _kind_polygons(
     if extra is not None and extra.shape == mask.shape:
         mask |= extra
     mask = _clean_mask(mask, resolution, close_radius, open_r)
+    if remove is not None and remove.shape == mask.shape:
+        mask &= ~remove  # after the closing, which would bridge the cut again
     kept: list[Polygon] = []
     dropped: list[dict] = []
     for raw in _vectorise(mask, grid):
@@ -212,6 +226,57 @@ def _kind_polygons(
                 else:
                     kept.append(fixed)
     return kept, dropped
+
+
+def road_break_mask(ps: c.PointSet, grid_shape: tuple[int, int], resolution: float, bounds, config: dict | None = None,
+                    report: dict | None = None, curbs=None) -> np.ndarray | None:
+    """Fine-grid cells of the road class that lie on a height break (see :data:`ROAD_BREAK_DEFAULTS`), or None.
+
+    ``curbs``: curb axes ((N, 2+) arrays or objects with ``points``); cells near them are kept as road."""
+    cfg = {**ROAD_BREAK_DEFAULTS, **(((config or {}).get("pavement") or {}).get("road_break") or {})}
+    if not cfg["enabled"]:
+        return None
+    sel = np.isin(ps.classes, np.asarray(KIND_CODES["road"], dtype=ps.classes.dtype))
+    if not sel.any():
+        return None
+    f = max(int(round(float(cfg["cell_m"]) / resolution)), 1)
+    cell = f * resolution
+    x0 = math.floor(bounds[0] / resolution) * resolution
+    y0 = math.floor(bounds[1] / resolution) * resolution
+    ny, nx = (grid_shape[0] + f - 1) // f, (grid_shape[1] + f - 1) // f
+    xyz = ps.xyz[sel]
+    col = np.clip(np.floor((xyz[:, 0] - x0) / cell).astype(np.int64), 0, nx - 1)
+    row = np.clip(np.floor((xyz[:, 1] - y0) / cell).astype(np.int64), 0, ny - 1)
+    flat = row * nx + col
+    n = np.bincount(flat, minlength=nx * ny)
+    z = np.where(n >= 3, np.bincount(flat, xyz[:, 2], nx * ny) / np.maximum(n, 1), np.nan).reshape(ny, nx)
+    gy, gx = np.gradient(z, cell)  # NaN next to empty cells: no break there
+    grade = np.hypot(gx, gy)
+    hi = ndimage.maximum_filter(np.where(np.isfinite(z), z, -np.inf), size=3)
+    lo = ndimage.minimum_filter(np.where(np.isfinite(z), z, np.inf), size=3)
+    drop = np.where(np.isfinite(hi) & np.isfinite(lo), hi - lo, 0.0)
+    coarse = np.isfinite(grade) & (grade > float(cfg["max_grade"])) & (drop > float(cfg["min_drop_m"]))
+    axes = [np.asarray(getattr(cb, "points", cb), float) for cb in (curbs or ())]
+    axes = [LineString(a[:, :2]) for a in axes if a.ndim == 2 and len(a) >= 2]
+    if axes and coarse.any() and float(cfg["curb_clear_m"]) > 0:
+        rr, cc = np.nonzero(coarse)
+        near = shapely.dwithin(shapely.points(x0 + (cc + 0.5) * cell, y0 + (rr + 0.5) * cell), unary_union(axes), float(cfg["curb_clear_m"]))
+        coarse[rr[near], cc[near]] = False
+    labels, count = ndimage.label(coarse, structure=np.ones((3, 3), bool))
+    empty = np.pad((n < 3).reshape(ny, nx), 1, constant_values=True)  # beyond the grid is no road either
+    outline = ndimage.binary_dilation(empty, iterations=2)[1:-1, 1:-1]  # cells near the edge of the road points
+    for k, sl in enumerate(ndimage.find_objects(labels), start=1):
+        if sl is None:
+            continue
+        part = labels[sl] == k
+        if max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) * cell < float(cfg["min_length_m"]) or not outline[sl][part].any():
+            coarse[sl][part] = False
+    if report is not None:
+        report["road_break"] = {"cells": int(coarse.sum()), "area_m2": round(float(coarse.sum()) * cell * cell, 1)}
+    if not coarse.any():
+        return None
+    fine = np.repeat(np.repeat(coarse.astype(np.float32), f, axis=0), f, axis=1)[: grid_shape[0], : grid_shape[1]]
+    return ndimage.gaussian_filter(fine, f / 2.0) > 0.5  # rounded, not the blocks of the coarse grid
 
 
 def _points_inside(poly: Polygon, xy: np.ndarray) -> int:
@@ -265,11 +330,13 @@ def pavement_polygons(
         report["fill_under_objects"] = fill_report
     out: list[c.PavementPolygon] = []
     pid = 0
+    grid_shape = class_raster(ps, (), resolution, bounds)[0].shape
+    breaks = {"road": road_break_mask(ps, grid_shape, resolution, bounds, config, report, curbs=barriers)}
     for kind in c.PAVEMENT_KINDS:
         codes = KIND_CODES[kind]
         kept, drops = _kind_polygons(
             ps, codes, resolution=resolution, min_area=min_area, close_radius=close_radius,
-            open_radius=open_radius, simplify=simplify, bounds=bounds, extra=extras.get(kind),
+            open_radius=open_radius, simplify=simplify, bounds=bounds, extra=extras.get(kind), remove=breaks.get(kind),
         )
         for d in drops:
             d["kind"] = kind
@@ -311,6 +378,15 @@ def pavement_polygons(
         edge_report = {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
     if report is not None:
         report["edge_clean"] = edge_report
+    path_report: dict = {}
+    try:
+        from samcloud.environment.path_edges import snap_path_edges
+        out = snap_path_edges(out, ps, barriers, config=config, report=path_report)
+    except Exception as exc:  # noqa: BLE001 - an improvement; without it the cleaned polygons stay
+        LOGGER.warning("path edge snapping skipped: %s", exc)
+        path_report = {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
+    if report is not None:
+        report["path_edges"] = path_report
     return out
 
 

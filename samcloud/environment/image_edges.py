@@ -699,7 +699,182 @@ def _identity(regions: Mapping[str, Sequence[Polygon]], report: dict) -> ImageEd
     return ImageEdgeResult({n: [[p] if p is not None and not p.is_empty else [] for p in polys] for n, polys in regions.items()}, report)
 
 
+#: ``edges.colour`` defaults: path / sidewalk edges against the terrain re-assigned by colour (R8 P1). Off by default:
+#: on the r7 playground (shaded lawn beside gravel) and the r7 street it gave no cleaner edges (more vertices per metre:
+#: 2.29 -> 2.79 and 1.19 -> 2.47); it only helps where path and lawn differ clearly in hue. The chain
+#: refinement only searches +-``search_m`` for a sharp step; a gravel path in a lawn is often off by more and its edge
+#: is soft (shadows), so every cell near the edge joins the side (path interior / terrain beyond the edge) whose colour
+#: it matches better.
+COLOUR_DEFAULTS: dict = {
+    "enabled": False,
+    "kinds": ["path", "sidewalk"],  # surfaces whose edges against the terrain are re-assigned
+    "band_m": 0.6,                  # cells this far inside / outside the class-raster edge may change side
+    "core_inset_m": 0.2,            # the path colour comes from this far inside the polygon ...
+    "ring_m": 0.6,                  # ... the terrain colour from a ring this wide beyond the band
+    "work_m": 0.06,                 # working cell (ortho cells are averaged up to this)
+    "min_separation": 3.0,          # distance of the two local colour means (chromaticity x 100); below: no contrast, cell kept
+    "local_m": 1.0,                 # Gaussian radius of the local path / terrain colour means
+    "lightness_weight": 0.1,        # brightness (0..100) counts a tenth: shadows change the brightness, not the hue
+    "min_brightness": 25.0,         # darker cells (deep shadow, brightness 0..100) keep their side: their hue is noise
+    "smooth_m": 0.12,               # open / close radius and Gaussian edge smoothing of the new mask
+    "keep_near_m": 0.3,             # edges this close to another pavement or a curb are left alone (no gaps, no steps)
+    "min_shift_m": 0.08,            # only stretches where the colour edge lies at least this far off are moved
+    "max_area_change": 0.3,         # per polygon; above this the polygon is kept
+}
+
+
+def _chromaticity(rgb: np.ndarray, lightness_weight: float) -> np.ndarray:
+    """Shadow-robust colour features: r and g chromaticity (x 100) plus a little brightness. A lawn in the shade stays
+    green, a gravel path in the sun stays neutral (Lab separated a shaded lawn from a sunlit path by lightness)."""
+    rgb = np.asarray(rgb, dtype=np.float32)
+    total = np.maximum(rgb.sum(axis=-1, keepdims=True), 1.0)
+    return np.concatenate((100.0 * rgb[..., :2] / total, lightness_weight * total / 7.65), axis=-1)  # brightness 0..100
+
+
+def _local_mean(values: np.ndarray, mask: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian-weighted mean of ``values`` (H, W, C) over the ``mask`` cells around every cell (NaN where none near)."""
+    weight = ndimage.gaussian_filter(mask.astype(np.float32), sigma)
+    out = np.stack([ndimage.gaussian_filter(np.where(mask, values[..., k], 0.0).astype(np.float32), sigma)
+                    for k in range(values.shape[-1])], axis=-1)
+    return np.where((weight > 1e-3)[..., None], out / np.maximum(weight, 1e-6)[..., None], np.nan)
+
+
+def colour_settings(config: Mapping | None) -> dict:
+    """``edges.colour`` of the drone config merged over :data:`COLOUR_DEFAULTS`."""
+    node = (config or {}).get("edges", {}) if isinstance(config, Mapping) else {}
+    return {**COLOUR_DEFAULTS, **dict((node or {}).get("colour") or {})}
+
+
+def reassign_by_colour(regions: Mapping[str, Sequence[Polygon]], ortho: OrthoRGB | None, curbs: Sequence = (), *,
+                       config: Mapping | None = None) -> tuple[dict[str, list[Polygon]], dict]:
+    """Path / sidewalk outlines moved onto the colour boundary against the terrain (``edges.colour``).
+
+    For every polygon of ``kinds`` the median colour (chromaticity) of its interior (``core_inset_m`` inside) and of the terrain
+    ring beyond the band are compared; with enough contrast every working cell within ``band_m`` of the edge goes to
+    the side whose colour it matches better. The new mask is opened / closed and smoothed, so the edge is a calm line
+    where the image shows one. Edges near another pavement polygon or a curb stay where they are. Returns the new
+    regions (same structure) and a report."""
+    from rasterio import features
+    from rasterio.transform import Affine
+
+    cfg = colour_settings(config)
+    out = {name: list(polys) for name, polys in regions.items()}
+    report = {"polygons": 0, "changed": 0, "low_contrast": 0, "area_guard": 0, "added_m2": 0.0, "removed_m2": 0.0}
+    if not cfg["enabled"] or ortho is None or not ortho.valid.any():
+        return out, report
+    k = max(1, int(round(float(cfg["work_m"]) / ortho.cell)))
+    cell = ortho.cell * k
+    band, inset, ring_w = float(cfg["band_m"]), float(cfg["core_inset_m"]), float(cfg["ring_m"])
+    radius = max(1, int(round(float(cfg["smooth_m"]) / cell)))
+    disk = np.hypot(*np.mgrid[-radius:radius + 1, -radius:radius + 1]) <= radius
+    curb_lines = [LineString(_curb_xyz(cb)[:, :2]) for cb in curbs if len(_curb_xyz(cb)) >= 2]
+    for name in cfg["kinds"]:
+        for i, poly in enumerate(out.get(name, [])):
+            if poly is None or poly.is_empty or poly.area < 1.0:
+                continue
+            report["polygons"] += 1
+            others = [q for n, polys in out.items() for j, q in enumerate(polys) if q is not None and not q.is_empty and (n, j) != (name, i)]
+            keep_geom = shapely.union_all([*(q.buffer(float(cfg["keep_near_m"])) for q in others),
+                                           *(c.buffer(float(cfg["keep_near_m"])) for c in curb_lines)]) if (others or curb_lines) else None
+            other_geom = shapely.union_all(others) if others else None
+            x0, y0, x1, y1 = poly.buffer(band + ring_w + 2 * cell).bounds
+            c0, c1 = max(int((x0 - ortho.xmin) / ortho.cell) // k * k, 0), min(int((x1 - ortho.xmin) / ortho.cell) + k, ortho.shape[1])
+            r0, r1 = max(int((ortho.ymax - y1) / ortho.cell) // k * k, 0), min(int((ortho.ymax - y0) / ortho.cell) + k, ortho.shape[0])
+            h, w = (r1 - r0) // k, (c1 - c0) // k
+            if h < 3 or w < 3:
+                continue
+            r1, c1 = r0 + h * k, c0 + w * k
+            valid = ortho.valid[r0:r1, c0:c1].reshape(h, k, w, k).mean(axis=(1, 3)) >= 0.5
+            rgb = ortho.rgb[r0:r1, c0:c1].reshape(h, k, w, k, 3).mean(axis=(1, 3))
+            colour = _chromaticity(rgb, float(cfg["lightness_weight"]))
+            valid &= rgb.sum(axis=-1) / 7.65 >= float(cfg["min_brightness"])  # deep shadow: no reliable hue, the cell keeps its side
+            transform = Affine(cell, 0.0, ortho.xmin + c0 * ortho.cell, 0.0, -cell, ortho.ymax - r0 * ortho.cell)
+
+            def mask_of(geom) -> np.ndarray:
+                parts = [g for g in _explode(make_valid(geom))] if geom is not None and not geom.is_empty else []
+                return features.rasterize(parts, out_shape=(h, w), transform=transform, dtype=np.uint8).astype(bool) if parts else np.zeros((h, w), bool)
+
+            inside = mask_of(poly)
+            core = mask_of(poly.buffer(-inset)) & valid
+            outer = mask_of(poly.buffer(band + ring_w)) & ~mask_of(poly.buffer(band)) & valid
+            if other_geom is not None:
+                outer &= ~mask_of(other_geom)
+            if core.sum() < 20 or outer.sum() < 20:
+                report["low_contrast"] += 1
+                continue
+            # local colour models (Gaussian-weighted means of the nearby core / ring cells): the terrain beside a path
+            # changes (sunlit lawn on one side, a hedge or soil on the other), one global mean hides the contrast
+            sigma = float(cfg["local_m"]) / cell
+            m_path, m_terr = _local_mean(colour, core, sigma), _local_mean(colour, outer, sigma)
+            contrast = np.linalg.norm(m_path - m_terr, axis=2) >= float(cfg["min_separation"])
+            zone = mask_of(poly.buffer(band)) & ~mask_of(poly.buffer(-band))
+            fixed = mask_of(keep_geom) if keep_geom is not None else np.zeros((h, w), bool)
+            decide = zone & valid & ~fixed & contrast & np.isfinite(m_path).all(axis=2) & np.isfinite(m_terr).all(axis=2)
+            if not decide.any():
+                report["low_contrast"] += 1
+                continue
+            pathlike = np.linalg.norm(colour - m_path, axis=2) < np.linalg.norm(colour - m_terr, axis=2)
+            new = np.where(decide, pathlike, inside)
+            new = ndimage.binary_closing(ndimage.binary_opening(new, disk), disk) | (inside & fixed)
+            labels, count = ndimage.label(new)
+            touching = np.unique(labels[core & new])
+            new = np.isin(labels, touching[touching > 0]) if count else new
+            new = ndimage.binary_fill_holes(new) & (new | ~zone) if new.any() else new
+            new = ndimage.gaussian_filter(new.astype(np.float32), radius / 2.0) >= 0.5
+            new = np.where(ndimage.binary_dilation(decide, disk, iterations=2), new, inside)  # undecided cells keep their side
+            new |= inside & fixed
+            shapes = [shapely.geometry.shape(g) for g, v in features.shapes(new.astype(np.uint8), mask=new, transform=transform) if v]
+            if not shapes:
+                continue
+            geom = make_valid(shapely.union_all(shapes))
+            # only wide disagreements change the outline: an edge the colour confirms keeps its exact geometry
+            wide = float(cfg["min_shift_m"])
+            add = make_valid(geom.difference(poly)).buffer(-wide).buffer(wide)
+            cut = make_valid(poly.difference(geom)).buffer(-wide).buffer(wide)
+            if add.is_empty and cut.is_empty:
+                continue
+            geom = make_valid(make_valid(poly.union(add).difference(cut)).buffer(wide).buffer(-wide))  # no slits where pieces meet
+            if other_geom is not None:
+                geom = make_valid(geom.difference(other_geom))
+            parts = [g for g in _explode(geom) if g.area >= 0.05]
+            if not parts:
+                continue
+            geom = max(parts, key=lambda g: g.intersection(poly).area) if len(parts) > 1 else parts[0]
+            change = abs(geom.area - poly.area) / poly.area
+            if change > float(cfg["max_area_change"]) or geom.intersection(poly).area < 0.6 * poly.area:
+                report["area_guard"] += 1
+                continue
+            report["changed"] += 1
+            report["added_m2"] += float(geom.difference(poly).area)
+            report["removed_m2"] += float(poly.difference(geom).area)
+            out[name][i] = geom
+    report["added_m2"], report["removed_m2"] = round(report["added_m2"], 2), round(report["removed_m2"], 2)
+    return out, report
+
+
 def refine_partition(
+    regions: Mapping[str, Sequence[Polygon]],
+    ortho: OrthoRGB | None,
+    curbs: Sequence = (),
+    *,
+    config: Mapping | None = None,
+) -> ImageEdgeResult:
+    """:func:`reassign_by_colour` (path / sidewalk edges onto the colour boundary), then :func:`refine_chains`.
+
+    A chain refinement that keeps its input (``fallback``) still returns the colour-reassigned outlines; its reason is
+    then reported as ``chains_fallback``."""
+    if ortho is not None and bool(image_settings(config)["enabled"]):
+        regions, colour = reassign_by_colour(regions, ortho, curbs, config=config)
+    else:
+        colour = {"changed": 0}
+    result = refine_chains(regions, ortho, curbs, config=config)
+    result.report["colour_edges"] = colour
+    if colour.get("changed") and "fallback" in result.report:
+        result.report["chains_fallback"] = result.report.pop("fallback")
+    return result
+
+
+def refine_chains(
     regions: Mapping[str, Sequence[Polygon]],
     ortho: OrthoRGB | None,
     curbs: Sequence = (),

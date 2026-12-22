@@ -699,6 +699,31 @@ def prune_for_cad(line: BulgeLine, *, min_segment: float = 0.08, collinear: floa
     return BulgeLine(np.asarray(pts), np.asarray(bulges), dict(line.report))
 
 
+def prune_within(line: BulgeLine, samples: np.ndarray, limit: float, *, min_segment: float = 0.08,
+                 collinear: float = 0.015) -> BulgeLine:
+    """Drop the straight-straight vertices :func:`prune_for_cad` would drop, one at a time, keeping each removal only
+    while the line stays within ``limit`` of ``samples`` (when pruning the whole line at once leaves the tolerance)."""
+    pts, bulges = [p for p in line.pts], [float(b) for b in line.bulges]
+    changed = True
+    while changed and len(pts) > 2:
+        changed = False
+        for i in range(1, len(pts) - 1):
+            if bulges[i - 1] != 0.0 or bulges[i] != 0.0:
+                continue
+            a, b, cc = pts[i - 1], pts[i], pts[i + 1]
+            chord = cc - a
+            length = float(np.hypot(*chord))
+            dev = float(np.hypot(*(b - a))) if length < 1e-12 else abs(chord[0] * (b - a)[1] - chord[1] * (b - a)[0]) / length
+            if dev > collinear and min(float(np.hypot(*(b - a))), float(np.hypot(*(cc - b)))) >= min_segment:
+                continue
+            trial = BulgeLine(np.asarray(pts[:i] + pts[i + 1:]), np.asarray(bulges[:i] + bulges[i + 1:]), dict(line.report))
+            if _dense_distance(trial, samples) <= limit + 1e-9:
+                del pts[i], bulges[i]
+                changed = True
+                break
+    return BulgeLine(np.asarray(pts), np.asarray(bulges), dict(line.report))
+
+
 def fit_surfaces(
     regions: Mapping[str, Sequence[Polygon]],
     curbs: Sequence = (),
@@ -807,9 +832,13 @@ def _fit_curbs(curbs: Sequence, chains: list[BulgeLine], dense: list[np.ndarray]
         else:
             line, shared = fit_chain(xyz[:, :2], config=config), False
         pruned = prune_for_cad(line)
-        if _dense_distance(pruned, _resample(xyz[:, :2], 0.1)) <= max(line.report.get("max_dev_m", 0.0), float(cfg["tolerance_m"])) + 1e-9:
+        samples = _resample(xyz[:, :2], 0.1)
+        limit = max(line.report.get("max_dev_m", 0.0), float(cfg["tolerance_m"]))
+        if _dense_distance(pruned, samples) <= limit + 1e-9:
             pruned.report = dict(line.report)
             line = pruned
+        else:  # the whole prune leaves the tolerance: still drop every collinear / short vertex that keeps it
+            line = prune_within(line, samples, limit)
         pts_dense, _seg = densify(line, sag)
         z = _interp_z(xyz, pts_dense)
         vz = _interp_z(xyz, line.pts)
@@ -818,5 +847,5 @@ def _fit_curbs(curbs: Sequence, chains: list[BulgeLine], dense: list[np.ndarray]
     return out
 
 
-__all__ = ["prune_for_cad", "BulgeLine", "EdgeFit", "FittedCurb", "arc_geometry", "bulge_for", "densify", "fit_chain",
+__all__ = ["prune_for_cad", "prune_within", "BulgeLine", "EdgeFit", "FittedCurb", "arc_geometry", "bulge_for", "densify", "fit_chain",
            "fit_settings", "fit_surfaces", "join_lines", "sub_line", "tangent_gap_deg"]

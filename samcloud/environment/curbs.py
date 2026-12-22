@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""3D curb axes from CURB points and a straight/arc splitter for the IFC writer."""
+"""3D curb axes from CURB points (and from the road edge where the curb class is missing) and a straight/arc splitter
+for the IFC writer."""
 from __future__ import annotations
 
 import logging
@@ -11,6 +12,7 @@ from scipy import ndimage, sparse
 from scipy.sparse import csgraph
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString
+from shapely.geometry.polygon import orient
 
 from samcloud.drone import contracts as c
 
@@ -194,6 +196,7 @@ def curb_axes(
         if report is not None:
             report["bridged_gaps"] = len(bridges)
             report["bridged_length_m"] = round(float(sum(b["gap_m"] for b in bridges)), 3)
+    kept = kept + road_edge_curbs(ps, kept, cfg, dp_tolerance=dp_tolerance, report=report)  # curbs the class missed
     kept = [replace(axis, curb_id=i) for i, axis in enumerate(kept)]
     if report is not None:
         report["duplicates_removed"] = len(removed)
@@ -202,6 +205,170 @@ def curb_axes(
     if sections and kept:
         kept = analyse_curb_sections(ps, kept, cfg, dp_tolerance=dp_tolerance, report=report)
     return kept
+
+
+#: Defaults of ``curb.from_road_edge`` (config/drone_outdoor.yaml may override): curbs the curb class missed, measured on
+#: the road edge. Every station looks across the edge of the road-class area: road level on the inside, a flat upper
+#: level on the outside, and a short rise between them (rectangular or sloped curb) gives a curb station.
+ROAD_EDGE_DEFAULTS: dict = {
+    "enabled": True,
+    "raster_m": 0.2,            # road-class occupancy raster that gives the road edge
+    "min_road_area_m2": 10.0,   # smaller road-class patches have no edge worth a curb
+    "station_m": 0.25,          # station spacing along the road edge
+    "road_band_m": [0.15, 0.6], # road level: points this far inside the edge
+    "upper_band_m": [0.25, 0.7],# upper level: points this far outside the edge
+    "along_m": 0.2,             # half length of a station along the edge
+    "min_points": 5,            # per band
+    "rise_m": [0.05, 0.30],     # curb reveal (lower: no curb, higher: wall / embankment)
+    "max_transition_m": 0.5,    # 20-80 % rise width: a rectangular face measures <= 0.05-0.1 m, a sloped curb up to this; wider = a slope
+    "sloped_from_m": 0.1,       # a transition wider than this is a sloped curb (noted per station; 0.3 m ramp: 0.125)
+    "max_upper_scatter_m": 0.05,# robust scatter of the upper band: a sidewalk or verge, not a hedge or a wall top
+    "min_length_m": 2.0,        # shortest curb run (shorter rises along a raster edge are mostly noise)
+    "max_gap_stations": 1,      # single missing stations inside a run are bridged
+    "existing_clear_m": 0.5,    # stations this close to a class-detected curb are left to it
+}
+
+
+def road_edge_settings(curb_cfg: dict | None) -> dict:
+    """``curb.from_road_edge`` over :data:`ROAD_EDGE_DEFAULTS`."""
+    node = (curb_cfg or {}).get("from_road_edge") or {}
+    return {**ROAD_EDGE_DEFAULTS, **{k: v for k, v in dict(node).items() if v is not None}}
+
+
+def _edge_profile(off: np.ndarray, z: np.ndarray, cfg: dict) -> tuple[float, float, float, float] | None:
+    """``(road z, top z, top-edge offset, transition width)`` of one cross-section across a road edge, else None.
+
+    ``off`` is the signed distance from the road edge (negative = road side)."""
+    r0, r1 = (float(v) for v in cfg["road_band_m"])
+    u0, u1 = (float(v) for v in cfg["upper_band_m"])
+    n_min = int(cfg["min_points"])
+    road, upper = (off <= -r0) & (off >= -r1), (off >= u0) & (off <= u1)
+    if road.sum() < n_min or upper.sum() < n_min:
+        return None
+    zr, zu = float(np.median(z[road])), float(np.median(z[upper]))
+    rise = zu - zr
+    lo, hi = (float(v) for v in cfg["rise_m"])
+    if not lo <= rise <= hi:
+        return None
+    scatter = 1.4826 * float(np.median(np.abs(z[upper] - zu)))
+    if scatter > float(cfg["max_upper_scatter_m"]):
+        return None
+    # transition: 5 cm bins between the bands; foot = last bin near the road level, top = first bin near the upper level
+    edges = np.arange(-r0, u0 + 1e-9, 0.05)
+    mid, level = [], []
+    for a, b in zip(edges[:-1], edges[1:]):
+        sel = (off >= a) & (off < b)
+        if sel.sum() >= 2:
+            mid.append(0.5 * (a + b))
+            level.append((float(np.median(z[sel])) - zr) / rise)
+    if len(mid) < 2:
+        return None
+    mid, level = np.asarray(mid), np.asarray(level)
+    above = np.flatnonzero(level >= 0.8)
+    if not len(above):
+        top_off = u0
+    else:
+        top_off = float(mid[above[0]])
+    below = np.flatnonzero((level <= 0.2) & (mid < top_off))
+    foot_off = float(mid[below[-1]]) if len(below) else -r0
+    width = top_off - foot_off
+    if width > float(cfg["max_transition_m"]):
+        return None
+    return zr, zu, top_off, width
+
+
+def road_edge_curbs(ps: c.PointSet, existing: list[c.CurbAxis], curb_cfg: dict | None = None, *,
+                    dp_tolerance: float = 0.015, report: dict | None = None) -> list[c.CurbAxis]:
+    """Curb axes measured on the edge of the road-class area where the curb class found none.
+
+    The road edge comes from the road-class occupancy raster; along it, every ``station_m`` a cross-section of the
+    surface points measures the road level inside, the upper level outside and the rise between them. Stations with a
+    curb-sized rise (``rise_m``), a short transition (rectangular or sloped curb, ``max_transition_m``) and a flat upper
+    side form runs; runs of at least ``min_length_m`` become curb axes on the top edge (z = upper level). Rectangular and
+    sloped stretches stay in one run, so a lowered (sloped) curb at a driveway continues the rectangular one.
+    """
+    from samcloud.environment.pavement import _kind_polygons
+
+    cfg = road_edge_settings(curb_cfg)
+    stats = {"stations": 0, "curb_stations": 0, "sloped_stations": 0, "axes": 0, "length_m": 0.0}
+    if not cfg["enabled"] or len(ps) == 0 or not (np.asarray(ps.classes) == c.ROAD).any():
+        if report is not None:
+            report["from_road_edge"] = stats
+        return []
+    roads, _dropped = _kind_polygons(ps, [c.ROAD], resolution=float(cfg["raster_m"]), min_area=float(cfg["min_road_area_m2"]),
+                                     close_radius=3 * float(cfg["raster_m"]), open_radius=float(cfg["raster_m"]),
+                                     simplify=0.5 * float(cfg["raster_m"]), bounds=None)
+    # a verge beside the curb is often grass: low vegetation gives the upper level too (its scatter gate still applies)
+    use = np.isin(np.asarray(ps.classes), (*_SURFACE_CLASSES, c.CURB, c.LOW_VEGETATION))
+    pts = np.asarray(ps.xyz, dtype=np.float64)[use]
+    if not roads or len(pts) < 10:
+        if report is not None:
+            report["from_road_edge"] = stats
+        return []
+    tree = cKDTree(pts[:, :2])
+    taken = shapely.union_all([LineString(np.asarray(a.points)[:, :2]) for a in existing if len(a.points) >= 2]) if existing else None
+    step, along_m = float(cfg["station_m"]), float(cfg["along_m"])
+    reach = max(float(cfg["road_band_m"][1]), float(cfg["upper_band_m"][1]))
+    radius = float(np.hypot(reach, along_m))
+    hw = 0.06  # half the default curb section width: the axis lies on the curb body, just outside the top edge
+    out: list[c.CurbAxis] = []
+    for poly in roads:
+        poly = orient(poly, 1.0)  # exterior counter-clockwise: outside is on the right
+        for ring in [poly.exterior, *poly.interiors]:
+            line = LineString(ring.coords)
+            if line.length < float(cfg["min_length_m"]):
+                continue
+            dist = np.arange(0.0, line.length, step)
+            sp = shapely.get_coordinates(shapely.line_interpolate_point(line, dist))
+            tang = _directions(line, dist)
+            outward = np.column_stack([tang[:, 1], -tang[:, 0]])  # right of the walking direction (holes run clockwise)
+            ok = np.zeros(len(sp), dtype=bool)
+            axis_xyz = np.full((len(sp), 3), np.nan)
+            foot = np.full(len(sp), np.nan)
+            sloped = np.zeros(len(sp), dtype=bool)
+            free = np.ones(len(sp), dtype=bool) if taken is None else ~np.asarray(
+                shapely.dwithin(shapely.points(sp[:, 0], sp[:, 1]), taken, float(cfg["existing_clear_m"])), dtype=bool)
+            for i, nb in enumerate(tree.query_ball_point(sp, radius)):
+                if not free[i] or len(nb) < 2 * int(cfg["min_points"]):
+                    continue
+                nb = np.asarray(nb)
+                rel = pts[nb, :2] - sp[i]
+                sel = np.abs(rel @ tang[i]) <= along_m
+                prof = _edge_profile(rel[sel] @ outward[i], pts[nb[sel], 2], cfg)
+                if prof is None:
+                    continue
+                zr, zu, top_off, width = prof
+                ok[i], foot[i], sloped[i] = True, zr, width > float(cfg["sloped_from_m"])
+                axis_xyz[i] = (*(sp[i] + outward[i] * (top_off + hw)), zu)
+            stats["stations"] += int(len(sp))
+            stats["curb_stations"] += int(ok.sum())
+            stats["sloped_stations"] += int(sloped.sum())
+            gap = int(cfg["max_gap_stations"])
+            filled = ok.copy()
+            if gap > 0:  # bridge short holes inside a run
+                filled = ndimage.binary_closing(ok, structure=np.ones(2 * gap + 1, dtype=bool)) | ok
+            labels, count = ndimage.label(filled)
+            for k in range(1, count + 1):
+                idx = np.flatnonzero(labels == k)
+                good = idx[ok[idx]]
+                if len(good) < 2 or (len(idx) - 1) * step < float(cfg["min_length_m"]):
+                    continue
+                xyz = axis_xyz[good]
+                if len(good) >= 5:  # the raster edge steps by a cell: a running mean (1 m) gives the calm curb line
+                    xyz[:, 2] = ndimage.median_filter(xyz[:, 2], size=5, mode="nearest")
+                    xyz[:, :2] = ndimage.uniform_filter1d(xyz[:, :2], size=5, axis=0, mode="nearest")
+                thin = douglas_peucker_3d(xyz, dp_tolerance)
+                out.append(c.CurbAxis(
+                    curb_id=-1, points=thin, status="ok",
+                    evidence=c.Evidence(points=int(len(good)), notes={
+                        "source": "road_edge", "stations": int(len(good)), "sloped_stations": int(sloped[good].sum()),
+                        "reveal_m": round(float(np.median(xyz[:, 2] - foot[good])), 3)})))
+                stats["axes"] += 1
+                stats["length_m"] += _xy_length(thin)
+    stats["length_m"] = round(stats["length_m"], 1)
+    if report is not None:
+        report["from_road_edge"] = stats
+    return out
 
 
 def _xy_length(points: np.ndarray) -> float:

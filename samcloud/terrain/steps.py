@@ -37,6 +37,11 @@ DEFAULTS: dict = {
     "enabled": True, "min_slope_deg": 60.0, "min_length_m": 1.0, "probe_m": 0.15, "min_jump_m": 0.04,
     "offset_m": 0.01, "min_run_m": 0.5, "sample_m": 0.25, "dtm_features": True, "wall_min_jump_m": 0.25,
     "curb_snap_m": 0.15, "curb_max_jump_m": 0.5, "pavement_jump_m": 0.08,
+    # curb stretches farther than this from every pavement outline get a step on their own axis (closer ones snap onto
+    # the outline; in between, two near-parallel breaklines would give sliver triangles, so no step); 0 = off.
+    # Off by default (R8 proof): the extra steps re-shaped the TIN at curbs standing in the terrain (garden edgings,
+    # walls classified curb), so the curb top no longer matched the surface (QA 19: 0.09 -> 0.29 m on a drone site)
+    "curb_free_clear_m": 0.0,
 }
 
 
@@ -275,25 +280,34 @@ def _order_pixels(rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     return np.asarray(nx.shortest_path(graph, far, other), dtype=float)
 
 
-def _resample_along(values, fractions: np.ndarray) -> np.ndarray | None:
-    """Per-vertex ``values`` resampled at arc-length ``fractions`` (0..1) of the same polyline."""
+def _resample_along(values, arc: np.ndarray, cum: np.ndarray) -> np.ndarray | None:
+    """Per-vertex ``values`` of a polyline (vertex arc lengths ``cum``) resampled at the arc lengths ``arc``.
+
+    The vertices of a thinned curb axis are unevenly spaced: the values follow the vertex arc lengths (an even spacing
+    put the foot height of one place under another and lost the step on a sloped street). Values that do not match
+    the vertex count are spread evenly over the length."""
     if values is None:
         return None
     values = np.asarray(values, dtype=float).reshape(-1)
+    cum = np.asarray(cum, dtype=float).reshape(-1)
     if len(values) < 2:
         return None
-    return np.interp(fractions, np.linspace(0.0, 1.0, len(values)), values)
+    if len(values) != len(cum) or cum[-1] <= 0:
+        cum = np.linspace(0.0, float(cum[-1]) if len(cum) else 1.0, len(values))
+    return np.interp(arc, cum, values)
 
 
 def _curb_xyz(curb) -> np.ndarray:
     return np.asarray(getattr(curb, "points", curb), dtype=float)
 
 
-def _curb_runs(curbs: Iterable, sampler: Callable, cfg: Mapping, boundary=None) -> list[StepRun]:
+def _curb_runs(curbs: Iterable, sampler: Callable, cfg: Mapping, boundary=None, free_clear: float | None = None) -> list[StepRun]:
     """Steps along curb axes: top = curb top (axis z), bottom = road-side surface (``foot_z`` or a probe).
 
     With ``boundary`` (pavement outlines) only the parts of an axis within ``curb_snap_m`` of an outline count, and they are
-    snapped onto it, so the step lies exactly on a TIN constraint; curbs that stand elsewhere get no step.
+    snapped onto it, so the step lies exactly on a TIN constraint; curbs that stand elsewhere get no step. With
+    ``free_clear`` as well, instead only the parts farther than that from every outline count, on the axis itself (a
+    free-standing curb: its own breakline, too far from an outline for sliver triangles between the two lines).
     """
     probe, spacing = float(cfg["probe_m"]), max(float(cfg["sample_m"]), 0.05)
     runs: list[StepRun] = []
@@ -308,7 +322,9 @@ def _curb_runs(curbs: Iterable, sampler: Callable, cfg: Mapping, boundary=None) 
         arc = _sample_positions(line, spacing)
         pts = np.asarray([line.interpolate(float(d)).coords[0][:2] for d in arc], dtype=float)
         near = np.ones(len(pts), dtype=bool)
-        if boundary is not None:
+        if boundary is not None and free_clear is not None:
+            near = np.asarray(shapely.distance(shapely.points(pts[:, 0], pts[:, 1]), boundary), dtype=float) > free_clear
+        elif boundary is not None:
             dist = np.asarray(shapely.distance(shapely.points(pts[:, 0], pts[:, 1]), boundary), dtype=float)
             near = dist <= float(cfg["curb_snap_m"])
             if near.any():
@@ -323,8 +339,10 @@ def _curb_runs(curbs: Iterable, sampler: Callable, cfg: Mapping, boundary=None) 
         probe_low = zl if lower > 0 else zr
         probe_up = zr if lower > 0 else zl
         top = np.interp(arc, cum, axis[:, 2])
+        if free_clear is not None:  # a free-standing curb: its top is the surface behind it (curb and verge stay flush)
+            top = np.where(np.isfinite(probe_up), probe_up, top)
         top = np.where(np.isfinite(top), top, probe_up)
-        foot = _resample_along(getattr(curb, "foot_z", None), arc / max(line.length, _EPS))
+        foot = _resample_along(getattr(curb, "foot_z", None), arc, cum)
         bottom = probe_low if foot is None else np.where(np.isfinite(foot), foot, probe_low)
         jump = _median3(top - bottom, False)
         sign = np.where((jump >= float(cfg["min_jump_m"])) & (jump <= float(cfg["curb_max_jump_m"])) & near, lower, 0).astype(int)
@@ -377,9 +395,9 @@ def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: C
             arc = axis.project(point)
             cum = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xyz[:, :2], axis=0), axis=1))]
             top[k] = np.interp(arc, cum, xyz[:, 2])
-            foot_all = getattr(curb, "foot_z", None)
-            if foot_all is not None and len(np.asarray(foot_all)) >= 2:
-                foot[k] = np.interp(arc / max(axis.length, _EPS), np.linspace(0.0, 1.0, len(np.asarray(foot_all))), np.asarray(foot_all, dtype=float))
+            at = _resample_along(getattr(curb, "foot_z", None), np.array([arc]), cum)
+            if at is not None:
+                foot[k] = float(at[0])
             side = int(getattr(curb, "road_side", 0) or 0)
             if side:
                 ahead = np.asarray(axis.interpolate(min(arc + 0.1, axis.length)).coords[0][:2]) - np.asarray(axis.interpolate(max(arc - 0.1, 0.0)).coords[0][:2])
@@ -426,7 +444,8 @@ def detect_steps(
     """Step runs, only where a real vertical object is: curb axes and clearly evidenced walls.
 
     * ``curbs`` (``CurbAxis`` or (N,3) arrays, z = curb top): top edge = curb top, bottom edge = road-side surface
-      (``foot_z`` / ``road_side`` when present, else the lower probe), kept where the jump is at least ``min_jump_m``.
+      (``foot_z`` / ``road_side`` when present, else the lower probe), kept where the jump is at least ``min_jump_m``;
+      on a pavement outline within ``curb_snap_m``, else on the axis itself when farther than ``curb_free_clear_m``.
     * Steep DTM lines (``terrain.step.dtm_features``, gradient over ``min_slope_deg`` and ``min_length_m`` long) and
       ``extra_lines`` count as retaining walls only when the jump is at least ``wall_min_jump_m`` (0.25 m) at both
       ``probe_m`` and twice that distance.
@@ -440,6 +459,8 @@ def detect_steps(
     probe = float(cfg["probe_m"])
     outlines = _region_lines({k: v for k, v in regions.items()}) if regions else []
     runs: list[StepRun] = _curb_runs_on_lines(outlines, curbs, dtm_sampler, cfg) if outlines else _curb_runs(curbs, dtm_sampler, cfg)
+    if outlines and float(cfg["curb_free_clear_m"]) > 0:  # a measured curb away from every outline keeps its step too
+        runs.extend(_curb_runs(curbs, dtm_sampler, cfg, boundary=unary_union(outlines), free_clear=float(cfg["curb_free_clear_m"])))
     if regions:   # a clear height jump between two pavements (a curb the curb detection missed) is a step too
         pave = [part for name in ("road", "sidewalk", "path") for value in regions.get(name, []) or [] for part in _polygon_parts(value)]
         if pave:

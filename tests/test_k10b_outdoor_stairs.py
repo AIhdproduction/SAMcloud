@@ -389,3 +389,25 @@ def test_one_stretched_tread_stays_a_single_flight():
     p = result.elements[0].params
     assert p.step_count == 8
     assert [flight.riser_count for flight in p.flights] == [8]
+
+
+# ------------------------------------------------------------------------------------------------ 6. riser evidence (R8)
+
+
+def test_terrain_stair_needs_riser_evidence():
+    """A terrain flight whose stepped profile explains the points no better than a ramp (noisy slope) is no stair."""
+    sharp, _ = stair_cloud(30.0, noise=0.01)
+    blurred, _ = stair_cloud(30.0, riser=0.14, noise=0.05, width=2.0)
+    found = stairs.detect_stairs(sharp, None, config={})
+    assert len(found.elements) == 1 and found.elements[0].evidence["source"] == "terrain"
+    loose = {"stairs": {"terrain": {"max_step_fit_ratio": 9.0}}}
+    assert len(stairs.detect_stairs(blurred, None, config=loose).elements) == 1  # the old gates alone accepted it
+    gated = stairs.detect_stairs(blurred, None, config={})
+    assert gated.elements == [] and gated.report["rejected"] >= 1
+
+
+def test_class_stairs_skip_the_terrain_riser_gate():
+    """Stairs-class clusters keep their semantic evidence; the ramp-ratio gate is for the terrain source only."""
+    xyz, classes = stair_cloud(30.0, riser=0.14, noise=0.05, width=2.0)
+    found = stairs.detect_stairs(xyz, classes, config={})
+    assert [e.evidence["source"] for e in found.elements] == ["points"]

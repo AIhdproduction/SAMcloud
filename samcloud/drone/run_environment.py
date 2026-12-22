@@ -301,7 +301,7 @@ def _step_vegetation(project, out, cfg, cache):
     from samcloud.environment.vegetation import shrubs_beside_trees
     trees, shrubs = detect_trees(ps, sample, config=cfg), detect_shrubs(ps, sample)
     shrubs = shrubs_beside_trees(shrubs, trees, sample)  # No shrub body under its own tree's crown
-    result = build_vegetation(trees, shrubs, (), sample, config=cfg)
+    result = build_vegetation(trees, shrubs, (), sample, config=cfg, points=ps.xyz)
     rejected = [{"shrub": s.shrub_id, "reason": s.reason} for s in shrubs if s.status != "ok"]
     _dump(cache / "vegetation.pkl", result); return {"trees": len(trees), "shrubs": len(shrubs), "shrubs_rejected": rejected}
 
@@ -336,6 +336,8 @@ def _step_pavement(project, out, cfg, cache):
     if ortho_info:
         counts["ortho"] = ortho_info
     counts["fill_under_objects"] = fill_report.get("fill_under_objects")
+    counts["road_break"] = fill_report.get("road_break")  # road cells cut out along a height break (R8)
+    counts["path_edges"] = fill_report.get("path_edges")  # path / sidewalk outlines snapped and smoothed (R8)
     if plugin_report:
         counts["slot_plugins"] = plugin_report
     return {**counts, **{f"curb_{k}": v for k, v in curb_report.items() if k != "removed_axes"}}
@@ -1477,6 +1479,29 @@ def _apply_boundary(name: str, out: Path, cache: Path) -> dict | None:
 
 def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
                     ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
+    """Run the resumable outdoor chain (:func:`_run_environment`) with the AI co-decision of the run
+    (:func:`samcloud.assistant.advisor.codecide_run`: on with the AI review, never for a ``cad_only`` rebuild unless
+    ``ai_review`` is True; the geometry scripts fall back to their own rules without it)."""
+    from samcloud.assistant.advisor import codecide_run
+
+    cache = (Path(out_dir) if out_dir else Path(project_dir) / "products" / "environment") / "cache"
+    frame: dict = {}
+
+    def load_frame():  # the photos need the load frame; read once, only when a question has photos
+        if "frame" not in frame:
+            frame["frame"] = (_load(cache / "load.pkl", None) or (None, None))[1]
+        return frame["frame"]
+
+    codecide = ai_review if (ai_review is not None or not cad_only) else False
+    if ai_review_fresh and codecide is None:
+        codecide = True
+    with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame):
+        return _run_environment(project_dir, out_dir=out_dir, config=config, steps=steps, resume=resume, cad_only=cad_only, ai_review=ai_review,
+                                ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh)
+
+
+def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
+                     ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
     """Run the resumable outdoor chain; failures are recorded and independent steps continue.
 
     ``cad_only`` (used after AI-assistant edits, typically with ``steps="scene,export,qa"``) makes the export step write

@@ -187,9 +187,34 @@ def _profile_pairs(curb, xy, tangent, normal, top, foot, index, cfg):
     return pair
 
 
-def replace_curb_axes(layers, elements, frame, lines, tin=None, config=None, points=None):
+CURB_DISAGREE_M = 0.05      # image edge and point cross-section further apart than this (median) disagree ...
+CURB_ASK_MIN_STATIONS = 5   # ... on at least this many stations (0.5 m): the run's AI advisor picks the source
+
+
+def _ask_curb_source(advisor, curb, axis, pair, cross, both):
+    """``image_edge`` / ``point_profile`` from the run's AI advisor where both sources measured the curb and disagree; else None."""
+    from samcloud.assistant.advisor import resolve
+
+    ai = resolve(advisor)
+    if ai is None or both.sum() < CURB_ASK_MIN_STATIONS:
+        return None
+    gap = float(np.median(np.linalg.norm(pair[both] - cross[both], axis=2).max(axis=1)))
+    if gap <= CURB_DISAGREE_M:
+        return None
+    ring = np.asarray(LineString(axis[both][:, :2]).buffer(0.4).exterior.coords)[:-1]
+    z = axis[both][:, 2]
+    return ai.ask("curb_edge", f"Curb {curb.id}: the edge lines from the photos (image_edge) and the step in the point cloud "
+                  "(point_profile) disagree. Which one follows the real top / bottom edge of the curb?",
+                  ["image_edge", "point_profile"], default="image_edge",
+                  context={"stations": int(both.sum()), "median_gap_m": round(gap, 3), "curb_height_m": round(float(np.median(pair[both, 0, 2] - pair[both, 1, 2])), 3),
+                           "profile_height_m": round(float(np.median(cross[both, 0, 2] - cross[both, 1, 2])), 3)},
+                  photos=ai.site_photos(ring, (float(z.min()) - 0.3, float(z.max()) + 0.3)))
+
+
+def replace_curb_axes(layers, elements, frame, lines, tin=None, config=None, points=None, advisor=None):
     """Replace matched lengths by OK/UK lines after the fitted-arc export, keeping the same element ids. Stations without
-    a 3D edge pair take their OK/UK from a cross-section of ``points`` (a PointSet); the axis stays where neither gives one."""
+    a 3D edge pair take their OK/UK from a cross-section of ``points`` (a PointSet); the axis stays where neither gives one.
+    Where both measured the curb and disagree, the run's AI advisor (``advisor`` or the current one) may pick the source."""
     if not layers.get("S-CURB"):
         return
     raw = np.asarray(lines, float).reshape(-1, 2, 3) if lines is not None else np.empty((0, 2, 3))
@@ -214,6 +239,10 @@ def replace_curb_axes(layers, elements, frame, lines, tin=None, config=None, poi
             cross = _profile_pairs(curb, axis[:, :2], tangent, normal, axis[:, 2], foot, index, (config or {}).get("curb", {}))
             profiled = ~measured & np.isfinite(cross[:, 0, 2])
             pair[profiled] = cross[profiled]
+            both = measured & np.isfinite(cross[:, 0, 2])
+            if _ask_curb_source(advisor, curb, axis, pair, cross, both) == "point_profile":
+                pair[both] = cross[both]
+                profiled = profiled | both
             # Cross-sections are noisier than measured edges: smooth them along the axis (running median of 0.9 m).
             rel = pair - axis[:, None, :]
             rel[~np.isfinite(pair[:, 0, 2])] = np.nan
@@ -246,17 +275,20 @@ def replace_curb_axes(layers, elements, frame, lines, tin=None, config=None, poi
                 rel = pair[run, k] - axis[run]
                 pair[span, k] = axis[span] + np.column_stack([np.interp(span, run, rel[:, d]) for d in range(3)])
 
-        def line(points):
+        def line(points, plan=False):
             thin = douglas_peucker_3d(points, 0.012)
+            if plan:  # an S-CURB axis: no vertex collinear in plan (qa_cad rule 5); 3D thinning keeps such z knees
+                from samcloud.outdoor_model.civil import thin_collinear_xy
+                thin = thin_collinear_xy(thin, float(cfg.get("dp_tolerance_m", 0.015)))
             return tag_element({"type": "polyline3d", "points": frame.to_lv95(thin).tolist(), "closed": False}, curb)
 
         start = 0
         for run in runs:
             if start < run[0]:
-                remaining.append(line(axis[start:run[0] + 1]))
+                remaining.append(line(axis[start:run[0] + 1], plan=True))
             for k, layer in enumerate(("S-CURB-OK", "S-CURB-UK")):
                 layers.setdefault(layer, []).append(line(pair[run[0]:run[-1] + 1, k]))
             start = run[-1]
         if start < len(axis) - 1:
-            remaining.append(line(axis[start:]))
+            remaining.append(line(axis[start:], plan=True))
     layers["S-CURB"] = remaining

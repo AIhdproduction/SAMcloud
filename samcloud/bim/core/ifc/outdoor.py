@@ -17,6 +17,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
+from samcloud.bim.core.ifc.railings import is_indoor_railing
 from samcloud.bim.core.ifc import outdoor_props, shapes
 from samcloud.bim.core.ifc.context import ExportContext
 from samcloud.bim.core.ifc.elements import element_name
@@ -698,7 +699,8 @@ def write_outdoor(ctx: ExportContext) -> None:
             product.PredefinedType, product.ObjectType = "USERDEFINED", "Baum"
             tp = element.params
             trunk, crown = shapes.stylised_tree(ctx.file, tp.trunk_xy, tp.base_z, tp.height, tp.crown_diameter, tp.trunk_diameter,
-                                                tp.crown_shape or "ellipsoid", tp.crown_base_z, tp.crown_offset or (0.0, 0.0))
+                                                tp.crown_shape or "ellipsoid", tp.crown_base_z, tp.crown_offset or (0.0, 0.0),
+                                                getattr(tp, "crown_profile", None))
             shapes.assign_representations(ctx, product, [shapes.tessellation_representation(ctx, [trunk, crown])])  # ONE Body: viewers use only the first
             tree_pset, tree_qto = outdoor_props.tree_props(element, offset)
             _pset(ctx, product, "Tree", element, tree_pset, tree_qto)
@@ -745,7 +747,7 @@ def write_outdoor(ctx: ExportContext) -> None:
                 shapes.assign_representations(ctx, product, [shapes.swept_solid_representation(ctx, [solid])])
             wall_pset, wall_qto = outdoor_props.site_wall_props(element, offset)
             _pset(ctx, product, "SiteWall", element, wall_pset, wall_qto)
-        elif isinstance(element, FenceElement):
+        elif isinstance(element, FenceElement) and not is_indoor_railing(element):  # indoor railings: samcloud.bim.core.ifc.railings
             product = _product(ctx, element, "IfcRailing", "Fence")
             product.ObjectType = "Zaun"
             fence_axis = np.asarray(element.params.axis, dtype=float)  # top edge; the body stays upright between top and bottom edge
@@ -863,7 +865,7 @@ def write_outdoor_attribute_supplement(ctx: ExportContext) -> int:
     walls, windows, doors and site furniture get ``SAMcloud_<Category>`` (all model values, units in the names) and
     ``SAMcloud_Herkunft`` (status, origins, evidence).  Indoor scenes are untouched.  Returns the products written."""
     elements = list(ctx.scene.elements.values())
-    if not any(isinstance(e, _OUTDOOR_ELEMENT_TYPES) for e in elements):
+    if not any(_is_outdoor(e) for e in elements):
         return 0
     written = 0
     for element in elements:
@@ -891,6 +893,11 @@ _OUTDOOR_ELEMENT_TYPES = (
     BuildingElement, CurbElement, FenceElement, ManholeElement, MarkingElement, PavementElement, ShrubElement,
     SiteWallElement, TerrainElement, TreeElement, VegetationAreaElement,
 )
+def _is_outdoor(element: object) -> bool:
+    """An outdoor survey element; a fence with a storey is an indoor railing (``samcloud.bim.core.ifc.railings``)."""
+    return isinstance(element, _OUTDOOR_ELEMENT_TYPES) and not is_indoor_railing(element)
+
+
 _PAVEMENT_CATEGORY = {"Strasse": "road", "Trottoir": "sidewalk", "Weg": "path", "Randstein": "curb", "Wasserstein": "gutter"}
 _GEOGRAPHIC_CATEGORY = {"Baum": "tree", "Busch": "shrub", "Vegetationsfläche": "lawn"}
 
@@ -951,7 +958,7 @@ def apply_custom_styles(ctx: ExportContext) -> int:
     """Style the custom / furniture products of an outdoor scene (written after :func:`write_outdoor`): category
     ``building_part`` or ``site_furniture`` of ``config/outdoor_style.yaml``, never the grey default."""
     custom = _custom_categories(ctx)
-    if not custom or not any(isinstance(element, _OUTDOOR_ELEMENT_TYPES) for element in ctx.scene.elements.values()):
+    if not custom or not any(_is_outdoor(element) for element in ctx.scene.elements.values()):
         return 0
     return apply_outdoor_styles(ctx, only=custom)
 
@@ -964,7 +971,7 @@ def apply_outdoor_styles(ctx: ExportContext, only: dict[str, str] | None = None)
     the DXF layer of its category. Scenes without outdoor elements (indoor export) are left untouched.
     Returns the number of styled products.
     """
-    if not any(isinstance(element, _OUTDOOR_ELEMENT_TYPES) for element in ctx.scene.elements.values()):
+    if not any(_is_outdoor(element) for element in ctx.scene.elements.values()):
         return 0
     f = ctx.file
     styles = load_outdoor_style()

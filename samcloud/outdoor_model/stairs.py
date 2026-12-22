@@ -6,7 +6,9 @@ A stair is only reported with evidence.  Two candidate sources feed one analysis
 * ``points``  - clusters of the point class ``stairs`` (LAS 105); the ground / pavement points around them give the
   level at the foot and on top,
 * ``terrain`` - ground points whose height raster has sharp edges of stair-riser height (a stepped slope without a
-  stairs class); curb stones, ramps and noise never pass the evidence gates below.
+  stairs class); curb stones, ramps and noise never pass the evidence gates below.  A terrain flight also needs riser
+  evidence: its stepped profile must explain the points clearly better than one straight ramp (``max_step_fit_ratio``),
+  so a noisy, terraced-looking grass slope gives no stair.
 
 The analysis of one candidate: the climbing direction is the gradient of the candidate surface (refined so the
 height profile has the least scatter per 2.5 cm bin), the median height profile along it is cut into plateaus
@@ -68,6 +70,10 @@ DEFAULTS: dict[str, Any] = {
         "edge_dz_m": [0.08, 0.30],   # height difference of neighbouring cells that marks a riser edge
         "grow_m": 0.3,
         "min_edge_cells": 6,
+        # riser evidence: scatter about the stepped profile / scatter about a straight ramp over the flight. Built stairs
+        # stay below (synthetic 16 / 14 cm risers with 3 cm noise: 0.49 / 0.55, 16 cm with 4 cm: 0.62); the
+        # terraced-looking grass slopes of a drone test site measured 0.67-1.9 (a stepped model no better than a ramp)
+        "max_step_fit_ratio": 0.65,
         "max_extent_m": 25.0,
         "max_candidates": 400,
         "max_cells": 40_000_000,
@@ -328,6 +334,24 @@ def _find_flight(s: np.ndarray, z: np.ndarray, cfg: dict) -> tuple[_Flight | Non
     return best, ""
 
 
+def _robust_sigma(values: np.ndarray) -> float:
+    return 1.4826 * float(np.median(np.abs(values - np.median(values)))) if len(values) else math.nan
+
+
+def _riser_evidence(s: np.ndarray, z: np.ndarray, flight: _Flight) -> float:
+    """Height scatter about the measured stepped profile / scatter about one straight slope over the flight.
+
+    A built stair is a step function (sharp risers between flat treads): the stepped model explains the points far
+    better than a ramp. A terraced-looking slope (noise, grass tufts, a smooth embankment) fits both about equally."""
+    positions, levels = np.asarray(flight.positions, float), np.asarray(flight.levels, float)
+    if len(s) < 10 or len(positions) < 2 or not np.isfinite(levels).all():
+        return math.nan
+    step = levels[np.searchsorted(positions, s)]  # positions ascend along s, levels[0] lies before the first riser
+    ramp = np.polyval(np.polyfit(s, z, 1), s)
+    lin = _robust_sigma(z - ramp)
+    return float(_robust_sigma(z - step) / lin) if lin > 1e-6 else math.nan
+
+
 # ----------------------------------------------------------------------------- one candidate
 
 
@@ -395,6 +419,9 @@ def _analyse(cand: np.ndarray, context: np.ndarray | None, cfg: dict) -> tuple[d
     support = int(footprint.sum())
     if support < int(cfg["min_points"]):
         return None, f"{support} points support the flight (< {cfg['min_points']})"
+    half = 0.5 * mean_tread
+    flight_zone = zone & (t >= t_min - 1e-9) & (t <= t_max + 1e-9) & (s >= s_first - half) & (s <= s_last + half)
+    step_ratio = _riser_evidence(s[flight_zone], z[flight_zone], flight)
     direction = angle + (math.pi if flight.descending else 0.0)
     if flight.descending:  # climb the other way: the foot is the last riser of the descending profile
         d_use, n_use = _frame_axes(direction)
@@ -428,6 +455,7 @@ def _analyse(cand: np.ndarray, context: np.ndarray | None, cfg: dict) -> tuple[d
         "points": support,
         "flights": flights or [len(risers)], "landings": landings or [],
         "run_length": float(abs(flight.positions[-1] - flight.positions[0])),
+        "step_fit_ratio": step_ratio,
         "d": d_use, "n": n_use,
     }, ""
 
@@ -626,6 +654,9 @@ def detect_stairs(xyz: np.ndarray, classes: np.ndarray | None = None, *, config:
         for cluster in _terrain_candidates(ground, cfg):
             result.report["candidates"] += 1
             item, reason = _analyse(cluster, ground, cfg)
+            limit = float(cfg["terrain"]["max_step_fit_ratio"])
+            if item is not None and not item["step_fit_ratio"] <= limit:  # NaN (no measurable profile) is no evidence either
+                item, reason = None, f"no riser evidence (step fit ratio {item['step_fit_ratio']:.2f} > {limit})"
             if item is None:
                 rejected.append(reason)
                 continue

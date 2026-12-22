@@ -68,6 +68,11 @@ terrain:
     iterations: 3            # robust reweighting rounds
     robust_scale_m: 0.08     # Tukey scale of the residuals
     max_change_m: 0.06       # a cell never moves further than this (larger jumps are real relief)
+    road:                    # roads: one smooth surface with cross / longitudinal fall (samcloud/terrain/clean.py ROAD_SMOOTH)
+      window_m: 4.0          # twice the bump size; a 2.5 % crown is flattened by at most 2.5 cm
+      iterations: 5
+      robust_scale_m: 0.08
+      max_change_m: 0.30     # above the photogrammetric bump size; higher jumps are misclassification, kept as relief
   deviation:
     max_rms_pavement_m: 0.04
     max_rms_terrain_m: 0.06
@@ -102,6 +107,7 @@ terrain:
     sample_m: 0.25               # spacing of the probes along a line
     dtm_features: true           # steep DTM lines count as walls ...
     wall_min_jump_m: 0.25        # ... when the jump is at least this at probe_m and at twice probe_m
+    curb_free_clear_m: 0.0       # >0: a curb this far from every pavement outline gets its own step (off: re-shaped the TIN at curbs in the terrain)
   flush:                         # pavement edges without a curb are flush with the terrain (samcloud/terrain/flush.py)
     enabled: true
     blend_m: 1.0                 # terrain vertices within this band outside the edge are blended to the edge height
@@ -269,10 +275,41 @@ buildings:
     outline_max_shift_m: 0.7 # the same for the outline
     max_mean_shift_m: 0.25   # area between the raster course and the straight line / length (a generalised spike or notch stays small)
     ridge_max_offset_m: 0.5  # a region boundary this close to the plane intersection line is a ridge/hip/valley on that line
+    ridge_share: 0.8         # ... for this share of its raster vertices (single raster outliers do not make it a step)
+    ridge_max_outlier_m: 1.5 # ... and no vertex farther off the line than this
+    ridge_part_min_m: 6.0    # longer chains (curved building): a straight run this long on the line is the ridge part, the bent ends follow their course
     direction_min_edge_m: 4.0     # outline edges this long in another direction add a snapping direction ...
     direction_min_delta_deg: 10   # ... when they differ this much from the main axes
     max_rmse_increase_m: 0.05     # DSM residual guard: chains that cost more accuracy fall back to finer fits
     straighten_outline: true # false: only roof steps and ridges are straightened, the outline stays as it is
+  chimneys:                  # chimneys / flue pipes on the roof DSM and outside facades (samcloud/buildings/chimneys.py; key meanings there)
+    enabled: true
+    min_height_m: 0.5
+    min_body_height_m: 0.6
+    pipe_min_height_m: 1.0
+    max_height_m: 5.0
+    min_area_m2: 0.04
+    min_fill: 0.55
+    max_area_m2: 2.5
+    max_side_m: 1.8
+    max_aspect: 2.2
+    height_ratio: 0.55
+    pipe_max_m: 0.45
+    opening_m: 2.5
+    edge_m: 0.3
+    max_count: 4
+    foot_m: 0.2
+    max_foot_ratio: 2.0
+    min_roof_height_m: 1.5
+    facade_pipes: true
+    pipe_band_m: 0.8
+    pipe_cell_m: 0.1
+    pipe_bin_m: 0.25
+    pipe_cover: 0.8
+    pipe_start_m: 2.0
+    pipe_above_roof_m: 1.0
+    support_bin_m: 0.25
+    min_support: 0.5
   beams:                     # beams on a roof (girders, purlins): own IfcBeam + DXF rectangle, lowered out of the roof (samcloud/buildings/roof_beams.py)
     enabled: true
     min_height_m: 0.25       # a beam stands at least this much above the roof below it ...
@@ -388,7 +425,10 @@ facade_ortho:                # Rectified facade orthophotos (samcloud/buildings/
 vegetation:
   tree_min_height_m: 2.0     # min height to count as tree
   tree_min_points: 200       # min points per tree
-  crown_triangles: {min: 60, max: 120}   # crown mesh triangle budget
+  crown_triangles:           # crown mesh triangle budget
+    min: 60
+    max: 120
+    max_measured: 140        # limit for trees with a measured crown profile: trunk 44 + 4 rings of 24
   default_trunk_diameter_m: 0.30     # used only with ParamOrigin.ASSUMED
   trunk_fallback: allometric # No trunk fit and no estimate from the trunk points -> crown / 22 (0.08..1 m, ASSUMED); 'default' = default_trunk_diameter_m
   crown_per_trunk: 22.0      # urban-tree allometry crown diameter / trunk diameter
@@ -435,6 +475,36 @@ pavement:
     min_area_m2: 2.0         # discard small disconnected footprint parts
     min_hole_m2: 1.0         # discard tiny footprint holes
     simplify_m: 0.05         # topology-preserving Douglas-Peucker tolerance
+  road_break:                # road polygons are split along a height break (samcloud/environment/pavement.py ROAD_BREAK_DEFAULTS)
+    enabled: true
+    cell_m: 0.5              # height raster of the road points
+    max_grade: 0.35          # steeper than any drivable street, flatter than an embankment (~67 %)
+    min_drop_m: 0.25         # ... and this drop within 1.5 m
+    min_length_m: 3.0        # a break this long that reaches the road outline (a lone blob is a car / object, no level change)
+    curb_clear_m: 1.0        # never cut within this distance of a curb: that drop is the curb's own step
+  path_edges:                # path / sidewalk edges against the terrain: geometric edge + smoothing (samcloud/environment/path_edges.py)
+    enabled: true
+    kinds: [path, sidewalk]
+    station_m: 0.25          # profile spacing along the outline
+    band_m: 0.6              # the real edge is searched this far inside / outside the class edge
+    along_m: 0.2             # half length of a profile along the outline
+    bin_m: 0.1               # profile bin across the outline
+    min_bin_points: 4
+    min_side_bins: 3         # bins needed on both sides of an edge candidate
+    rough_ratio: 2.0         # the terrain side this much rougher than the path side (grass beside gravel / asphalt)
+    min_rough_m: 0.01        # ... and at least this rough
+    step_m: [0.02, 0.15]     # a kerb-less path edge step; higher ones are walls / objects, lower ones noise
+    step_noise: 3.0          # the step must exceed this many times the profile scatter
+    agree_window: 2          # stations either side that vote
+    agree_stations: 3        # strong stations whose edges lie within agree_m
+    agree_m: 0.15
+    smooth_m: 0.6            # Gaussian sigma along the outline (corners and edges shared with other surfaces kept)
+    corner_deg: 35.0         # a sharper turn within corner_m is a corner
+    corner_m: 1.0
+    clear_m: 0.5             # outline this close to other pavements or curbs is left to the curb / road logic
+    simplify_m: 0.05         # straight stretches become one line
+    max_area_change: 0.2
+    max_fixed_share: 0.5       # outlines mostly along roads / curbs (street sidewalks) are not snapped
   edge_clean:                # conservative classified-boundary cleanup before later image/line fitting
     enabled: true
     sliver_area_m2: 0.25     # detached or protruding artefacts at or below this area are removed
@@ -726,6 +796,21 @@ edges:
     node_shift_m: 0.45       # junction nodes move at most this far
     min_chain_m: 1.0         # shorter edges stay as they are
     side_offset_m: 0.15      # probe distance that tells which surface lies on each side
+  colour:                    # path / sidewalk edges re-assigned by ortho colour (samcloud/environment/image_edges.py); off: no gain on r7 data
+    enabled: false
+    kinds: [path, sidewalk]
+    band_m: 0.6              # cells this far inside / outside the class-raster edge may change side
+    core_inset_m: 0.2        # the path colour comes from this far inside the polygon ...
+    ring_m: 0.6              # ... the terrain colour from a ring this wide beyond the band
+    work_m: 0.06             # working cell
+    min_separation: 3.0      # distance of the two local colour means (chromaticity x 100); below: cell kept
+    local_m: 1.0             # Gaussian radius of the local colour means
+    lightness_weight: 0.1    # brightness counts a tenth: shadows change brightness, not hue
+    min_brightness: 25.0     # darker cells keep their side
+    smooth_m: 0.12           # open / close radius and edge smoothing of the new mask
+    keep_near_m: 0.3         # edges this close to another pavement or a curb are left alone
+    min_shift_m: 0.08        # only stretches where the colour edge lies at least this far off are moved
+    max_area_change: 0.3     # per polygon; above this the polygon is kept
   clean:                     # geometric clean-up of boundaries without image support (cars, shadows, trees)
     enabled: true
     spike_m: 0.25            # spikes narrower than this at their base ...

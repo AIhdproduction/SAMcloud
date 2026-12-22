@@ -221,8 +221,11 @@ def test_off_centre_trunk_under_crown_dxf_and_ifc(tmp_path: Path) -> None:
     (element,), _ = veg.build_vegetation_elements([inst], [])
     assert element.params.trunk_xy == pytest.approx((3.0, 4.0)) and element.params.crown_offset == pytest.approx((0.6, -0.4))
     assert not any("clamped" in n for n in element.notes)
-    crown_insert, stem = veg.to_dxf_entities([element], FRAME)["S-TREE"]
-    assert crown_insert["name"] == "TREE" and crown_insert["point"][:2] == pytest.approx([2_683_003.6, 1_248_003.6])
+    tree_insert, crown_circle, stem = veg.to_dxf_entities([element], FRAME)["S-TREE"]
+    # the tree is at the bottom centre of its trunk; the crown is its own circle at the crown centre
+    assert tree_insert["name"] == "TREE" and tree_insert["point"][:2] == pytest.approx([2_683_003.0, 1_248_004.0])
+    assert crown_circle["name"] == "TREE_CROWN" and crown_circle["point"][:2] == pytest.approx([2_683_003.6, 1_248_003.6])
+    assert crown_circle["xscale"] == pytest.approx(2.5)
     assert stem["name"] == "TREE_STEM" and stem["point"][:2] == pytest.approx([2_683_003.0, 1_248_004.0])
     ifc = _ifc(tmp_path, [inst])
     trunk, crown = _tree_items(ifc)

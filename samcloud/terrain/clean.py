@@ -226,6 +226,12 @@ def _robust_plane(z: np.ndarray, weight: np.ndarray, window: int, iterations: in
     return value, ok
 
 
+#: Road smoothing (``terrain.smooth.road`` overrides): a road is a smooth surface with cross / longitudinal fall, so a
+#: wide window (4 m: twice the bump size, while a 2.5 % crown is flattened by at most 2.5 cm) and a change limit above
+#: the photogrammetric bump size (0.30 m; a higher jump inside a road polygon is a misclassification, kept as relief).
+ROAD_SMOOTH: dict = {"window_m": 4.0, "iterations": 5, "robust_scale_m": 0.08, "max_change_m": 0.30}
+
+
 def smooth_pavement_surfaces(
     dtm: np.ndarray,
     bounds,
@@ -237,7 +243,9 @@ def smooth_pavement_surfaces(
     """Robust local-plane smoothing of every pavement polygon (road/sidewalk/path elements).
 
     Each polygon is smoothed on its own cells only, so the curb step between neighbouring elements
-    is kept.  Returns ``(dtm, report)``.
+    is kept.  A road is one smooth surface with a cross and a longitudinal fall: it uses the wider window and the larger
+    change limit of :data:`ROAD_SMOOTH` (``terrain.smooth.road`` overrides them), so local bumps of the photogrammetric
+    DTM are flattened instead of kept as relief.  Returns ``(dtm, report)``.
     """
     cfg = _cfg(config, "terrain", "smooth")
     z = np.asarray(dtm, dtype=np.float64).copy()
@@ -246,15 +254,17 @@ def smooth_pavement_surfaces(
         return z, report
     res = float(resolution)
     xmin, _ymin, _xmax, ymax = bounds
-    window = _odd(float(cfg.get("window_m", 2.0)) / res)
-    iterations = int(cfg.get("iterations", 3))
-    scale = float(cfg.get("robust_scale_m", 0.08))
-    max_change = float(cfg.get("max_change_m", 0.06))
+    road_cfg = {**ROAD_SMOOTH, **(cfg.get("road") or {})}
     changes: list[np.ndarray] = []
     for item in polygons:
         poly = getattr(item, "polygon", item)
         if poly is None or poly.is_empty:
             continue
+        kc = road_cfg if getattr(item, "kind", None) == "road" else cfg
+        window = _odd(float(kc.get("window_m", 2.0)) / res)
+        iterations = int(kc.get("iterations", 3))
+        scale = float(kc.get("robust_scale_m", 0.08))
+        max_change = float(kc.get("max_change_m", 0.06))
         x0, y0, x1, y1 = poly.bounds
         c0 = max(int(np.floor((x0 - xmin) / res)) - 1, 0)
         c1 = min(int(np.ceil((x1 - xmin) / res)) + 1, z.shape[1])
@@ -275,6 +285,8 @@ def smooth_pavement_surfaces(
         sub[use] = value[use]
         report["elements"] += 1
         report["cells"] += int(use.sum())
+        if kc is road_cfg:
+            report["road_elements"] = report.get("road_elements", 0) + 1
     if changes:
         report["rms_change_m"] = round(float(np.sqrt(np.mean(np.concatenate(changes) ** 2))), 4)
     return z, report

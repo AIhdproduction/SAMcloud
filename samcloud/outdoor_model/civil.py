@@ -166,6 +166,60 @@ def manhole_detections(
     return out
 
 
+#: Road paint has fixed shapes (stripes / blocks, give-way triangles, dots): a measured paint area whose IoU with the
+#: best rectangle, circle or triangle reaches this becomes that shape (a worn or raster-stepped edge must not survive as
+#: an edge-following polygon); below it the measured outline is only simplified (arrows, letters, L-corners).
+PAINT_SHAPE_IOU = {"rectangle": 0.80, "circle": 0.85, "triangle": 0.80}
+PAINT_TRIANGLE_MAX_M2 = 6.0     # larger paint areas are no give-way triangles
+PAINT_LINE_TOL_M = 0.03         # centre line of a painted stroke: Douglas-Peucker tolerance (a straight stroke = 2 points)
+
+
+def _paint_shape(poly: Polygon) -> tuple[Polygon, str]:
+    """``(outline, shape)``: the best fixed shape of a paint area (``rectangle`` / ``circle`` / ``triangle``) when its IoU
+    reaches :data:`PAINT_SHAPE_IOU`, else :func:`_fit_paint` (``polygon``)."""
+    from samcloud.environment.ortho_markings import _iou, _triangle
+
+    if poly.interiors or poly.area <= 0:
+        return _fit_paint(poly), "polygon"
+    candidates = [("rectangle", _paint_rectangle(poly))]
+    centre = poly.centroid
+    candidates.append(("circle", centre.buffer(math.sqrt(poly.area / math.pi), quad_segs=8)))
+    if poly.area <= PAINT_TRIANGLE_MAX_M2:
+        tri, _ = _triangle(np.asarray(poly.exterior.coords)[:-1], poly)
+        if tri is not None and Polygon(tri).is_valid and Polygon(tri).area > 0:
+            candidates.append(("triangle", Polygon(tri)))
+    scored = [(_iou(shape_, poly) - PAINT_SHAPE_IOU[name], name, shape_) for name, shape_ in candidates if shape_.area > 0]
+    best = max(scored, key=lambda item: item[0], default=None)
+    if best is not None and best[0] >= 0.0:
+        return best[2], best[1]
+    return _fit_paint(poly), "polygon"
+
+
+def _paint_rectangle(poly: Polygon) -> Polygon:
+    """Rectangle of the paint: orientation of the minimum rotated rectangle, the size of the paint area (the enclosing
+    rectangle is too big by every outward bump of a worn or raster-stepped edge). A stroke (length >= 3 x width) keeps its
+    length and gets the mean width; a block shrinks evenly."""
+    rect = np.asarray(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    a, b = rect[1] - rect[0], rect[3] - rect[0]
+    la, lb = float(np.hypot(*a)), float(np.hypot(*b))
+    if la <= 0 or lb <= 0:
+        return poly.minimum_rotated_rectangle
+    if max(la, lb) >= 3.0 * min(la, lb):
+        fa, fb = (1.0, poly.area / (la * lb)) if la >= lb else (poly.area / (la * lb), 1.0)
+    else:
+        fa = fb = math.sqrt(poly.area / (la * lb))
+    centre = rect.mean(axis=0)
+    ha, hb = 0.5 * fa * a, 0.5 * fb * b
+    return Polygon([centre - ha - hb, centre + ha - hb, centre + ha + hb, centre - ha + hb])
+
+
+def _stroke(axis: np.ndarray, width: float) -> Polygon | None:
+    """Clean band of a painted line: its straightened centre line buffered by half the width (flat ends)."""
+    pts = douglas_peucker_3d(np.asarray(axis, float), PAINT_LINE_TOL_M)
+    band = LineString(pts[:, :2]).buffer(width / 2.0, cap_style="flat", join_style="mitre", mitre_limit=2.0)
+    return band if band.geom_type == "Polygon" and band.is_valid and not band.is_empty else None
+
+
 def _fit_paint(poly: Polygon) -> Polygon:
     """Prefer a simple outline only if it preserves both coverage and the measured edges."""
     from samcloud.environment.ortho_markings import _clean_ring, _triangle
@@ -454,7 +508,11 @@ def build_civil_elements(
         if footprint is None or footprint.geom_type != "Polygon" or footprint.is_empty or not footprint.is_valid:
             qa.append(c.QAEntry("marking", eid, "No valid paint footprint"))
             continue
-        footprint = _fit_paint(footprint)
+        stroke = _stroke(mk.points, float(mk.width)) if mk.kind == "line" and not mk.closed and mk.width and len(mk.points) >= 2 else None
+        if stroke is not None and stroke.intersection(footprint).area >= 0.6 * footprint.area:
+            footprint, shape_kind = stroke, "line"   # a painted stroke: straight / smoothly bent band of constant width
+        else:
+            footprint, shape_kind = _paint_shape(footprint)
         tree = cKDTree(mk.points[:, :2])
 
         def drape(ring):
@@ -469,7 +527,7 @@ def build_civil_elements(
             params=MarkingParams(points=points, holes=holes, closed=True),
             param_origin={"points": ParamOrigin.FITTED, "closed": ParamOrigin.MEASURED},
             source_instance_ids=[str(mk.marking_id)],
-            evidence={"kind": "polygon", **({"width_m": round(mk.width, 3)} if mk.width is not None else {}),
+            evidence={"kind": "polygon", "shape": shape_kind, **({"width_m": round(mk.width, 3)} if mk.width is not None else {}),
                       **({"marking_type": str(mk.evidence.notes["type"])} if (mk.evidence.notes or {}).get("type") else {})},  # TerraMark type
             status=_status(mk.status), notes=[mk.reason] if mk.reason else [],
         )
