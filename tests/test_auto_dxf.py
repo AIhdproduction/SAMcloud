@@ -874,3 +874,29 @@ def test_the_extra_pass_keeps_the_room_type_the_ai_chose(tmp_path: Path, monkeyp
     assert report.is_file() is ai
     if ai:
         assert [entry["choice"] for entry in json.loads(report.read_text(encoding="utf-8"))["entries"]] == ["Büro"]
+
+
+def test_automatic_opus_is_pinned_before_storey_jobs(tmp_path, monkeypatch) -> None:
+    from samcloud.assistant import settings
+    from samcloud.assistant.providers.base import ModelInfo
+    from samcloud.dxf import ai_review
+
+    project = _project(tmp_path, mode="indoor", levels=_levels("level_1", "level_2"))
+    selected, discoveries = [], []
+
+    def discover(*args):
+        discoveries.append(True)
+        return [ModelInfo(f"claude-opus-{len(discoveries) + 5}", created=100)]
+
+    class Jobs(_FakeJobs):
+        def start(self, runner, action, las, level=None, **options):
+            selected.append((options.pop("ai_provider"), options.pop("ai_model")))
+            assert options.pop("ai_review") is True
+            return super().start(runner, action, las, level, **options)
+
+    _install(monkeypatch, Jobs(project))
+    monkeypatch.setattr(ai_review, "check_active", lambda *_: (True, ""))
+    monkeypatch.setattr(settings, "_fetch_models", discover)
+    result = auto_dxf.run_auto_dxf(project, ai_review=True, ai_provider="anthropic", ai_model=settings.AUTO_OPUS)
+    assert result["status"] == "completed"
+    assert len(discoveries) == 1 and selected == [("anthropic", "claude-opus-6")] * 2

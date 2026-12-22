@@ -87,15 +87,14 @@ def _key(project: Path, level_id: str) -> tuple[str, str]:
 
 
 def _with_model(settings: Any) -> Any:
-    """``settings`` with an empty model replaced by the provider's recommended one when it is known without a server
-    request (the Claude providers: Opus 5.5)."""
-    from samcloud.assistant.settings import CLAUDE_PROVIDERS, effective_model
+    """Keep the Claude selection unresolved until a chat turn actually starts."""
+    from samcloud.assistant.settings import CLAUDE_PROVIDERS, provider_default_model
 
     if (
         not str(getattr(settings, "model", "") or "").strip()
         and getattr(settings, "provider", "") in (*CLAUDE_PROVIDERS, "other")
     ):
-        settings.model = effective_model(settings)
+        settings.model = provider_default_model(settings.provider, settings)
     return settings
 
 
@@ -450,6 +449,11 @@ class AssistantService:
                 settings.text_only = not photos_wanted(settings, "chat_photos")
             mode = normalize_apply_mode(getattr(settings, "apply_mode", ""))
             creds = load_ai_credentials()
+            from samcloud.assistant.settings import automatic_opus, effective_model
+
+            if automatic_opus(settings.provider, settings.model):
+                settings = copy.copy(settings)
+                settings.model = effective_model(settings, creds, network=True)
             store = ChatStore(self.project, self.level_id)
             previous = store.load()[-HISTORY_FOR_MODEL:]
             domain = self._work_domain()

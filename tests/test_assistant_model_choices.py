@@ -35,11 +35,11 @@ def _ollama_models() -> list[ModelInfo]:
 @pytest.mark.parametrize("provider", ["claude_code", "anthropic"])
 def test_claude_models_best_first_with_recommended_label(provider: str) -> None:
     rows = ai_settings.model_choices(provider, lang="de")
-    assert [row["id"] for row in rows] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-    assert rows[0]["recommended"] and rows[0]["label"].endswith(" (empfohlen)")
+    assert [row["id"] for row in rows] == [ai_settings.AUTO_OPUS, "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert rows[0]["recommended"] and rows[0]["label"] == "Automatisch – neustes Opus (claude-opus-5-5)"
     assert not any(row["recommended"] for row in rows[1:])
     english = ai_settings.model_choices(provider, lang="en")
-    assert english[0]["label"] == "Claude Opus 5.5 (recommended)"
+    assert english[0]["label"] == "Automatic – newest Opus (claude-opus-5-5)"
 
 
 def test_ollama_ranking_vision_models_first_non_vision_marked_remote_last() -> None:
@@ -153,3 +153,71 @@ def test_review_switch_by_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ai_settings.review_enabled_by_env() is False
     monkeypatch.setenv(ai_settings.REVIEW_ENV, "1")
     assert ai_settings.review_enabled_by_env() is True
+
+
+def test_live_opus_uses_release_date_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.providers.anthropic import AnthropicProvider
+
+    settings = ai_settings.AssistantSettings(provider="anthropic", model=ai_settings.AUTO_OPUS)
+    pages = [
+        {"data": [{"id": "claude-opus-9", "created_at": "2026-12-01T00:00:00Z"},
+                  {"id": "claude-haiku-8", "created_at": "2027-02-01T00:00:00Z"}], "has_more": True},
+        {"data": [{"id": "claude-opus-6", "created_at": "2026-12-01T01:30:00+01:00"},
+                  {"id": "claude-opus-10", "created_at": "invalid"}]},
+    ]
+    calls = []
+
+    def request(self, method, path, **kwargs):
+        calls.append((method, path))
+        return pages.pop(0)
+
+    monkeypatch.setattr(AnthropicProvider, "_request", request)
+    assert ai_settings.effective_model(settings, {"anthropic_api_key": "dummy"}, network=True) == "claude-opus-6"
+    assert len(calls) == 2 and "after_id=claude-haiku-8" in calls[1][1]
+    rows = ai_settings.model_choices("anthropic", settings, lang="en")
+    assert rows[0]["label"] == "Automatic – newest Opus (claude-opus-6)"
+    assert "claude-opus-6" in [row["id"] for row in rows[1:]]
+
+
+@pytest.mark.parametrize("provider", ai_settings.CLAUDE_PROVIDERS)
+def test_stored_fixed_claude_model_skips_discovery(provider, monkeypatch) -> None:
+    from samcloud.app.pages.projects import creation_ai_defaults
+
+    monkeypatch.setattr(ai_settings, "_fetch_models", lambda *_: pytest.fail("unexpected discovery"))
+    settings = ai_settings.AssistantSettings(provider=provider, model="claude-sonnet-5-5")
+    ai_settings.save_settings(settings)
+    loaded = ai_settings.load_settings()
+    assert ai_settings.effective_model(loaded, {}, network=True) == settings.model
+    assert creation_ai_defaults()["model"] == settings.model
+    settings.model = ""
+    ai_settings.save_settings(settings)
+    assert creation_ai_defaults()["model"] == ai_settings.AUTO_OPUS
+
+
+def test_offline_opus_falls_back_per_provider(monkeypatch) -> None:
+    def offline(*args):
+        raise OSError("offline")
+
+    monkeypatch.setattr("samcloud.assistant.providers.base.get_provider", offline)
+    settings = ai_settings.AssistantSettings(provider="anthropic")
+    assert ai_settings.effective_model(settings, {}, network=True) == "claude-opus-5-5"
+    ai_settings.newest_opus("anthropic", [ModelInfo("claude-opus-6", created=123)])
+    assert ai_settings.effective_model(settings, {}, network=True) == "claude-opus-6"
+    assert ai_settings.newest_opus("anthropic", [ModelInfo("claude-opus-7")]) == "claude-opus-6"
+    settings.provider = "claude_code"
+    assert ai_settings.effective_model(settings, {}, network=True) == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("provider", ai_settings.CLAUDE_PROVIDERS)
+def test_unknown_opus_inherits_context_and_effort_but_no_price(provider) -> None:
+    from samcloud.assistant import costs, review_profiles
+    from samcloud.assistant.providers.base import CLAUDE_EFFORT_LEVELS, claude_context_length
+
+    settings = ai_settings.load_settings()
+    settings.provider, settings.model = provider, "claude-opus-6-1"
+    info = ModelInfo(settings.model, effort_levels=CLAUDE_EFFORT_LEVELS)
+    assert claude_context_length(info.id) == 1_000_000
+    assert review_profiles.review_effort(review_profiles.profile_for(settings), settings, info) == "xhigh"
+    assert costs.describe_price(costs.price_for(info, settings)) == "Price unknown"
+    assert costs.price_for("claude-opus-5-50", settings) is None
+    assert costs.price_for("claude-opus-5-5-20260101", settings) == costs.price_for("claude-opus-5-5", settings)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import logging
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Any
 
 from samcloud.assistant.review_budget import model_window
@@ -19,6 +20,7 @@ from samcloud.assistant.providers.base import (
     BaseProvider,
     ChatMessage,
     ChatResponse,
+    ConnectionResult,
     ModelInfo,
     ToolCall,
     ToolSpec,
@@ -37,6 +39,17 @@ STATIC_CONTEXT_MIN_CHARS = 2000
 THINKING_TYPES = ("thinking", "redacted_thinking")
 # sampling parameters the current Claude models refuse (400): never sent by this adapter
 FORBIDDEN_BODY_KEYS = ("temperature", "top_p", "top_k")
+
+
+def _created_at(value: Any) -> int | None:
+    """Anthropic reports release dates in ISO 8601, sometimes with a UTC offset."""
+    try:
+        if isinstance(value, (int, float)):
+            return int(value)
+        date = datetime.fromisoformat(str(value))
+        return int((date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class AnthropicProvider(BaseProvider):
@@ -112,6 +125,7 @@ class AnthropicProvider(BaseProvider):
                     result.append(
                         ModelInfo(
                             id=model_id,
+                            created=_created_at(entry.get("created_at")),
                             supports_tools=True,
                             supports_images=True,
                             context_length=model_window(entry) or (None if self.name == "other" else claude_context_length(model_id)),
@@ -129,6 +143,17 @@ class AnthropicProvider(BaseProvider):
             if not data.get("has_more") or not after:
                 break
         return result
+
+    def _probe(self, model: str | None) -> ConnectionResult:
+        from samcloud.assistant.settings import AUTO_OPUS, newest_opus
+
+        if self.name == "anthropic" and model == AUTO_OPUS:
+            try:
+                models = self.list_models()
+            except Exception:
+                models = []
+            model = newest_opus(self.name, models)
+        return super()._probe(model)
 
     def model_info(self, model: str) -> ModelInfo:
         if self.name == "other":

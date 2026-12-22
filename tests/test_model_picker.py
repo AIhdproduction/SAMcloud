@@ -260,7 +260,7 @@ def test_provider_default_model_never_invents_ids() -> None:
     assert ai_settings.provider_default_model("openrouter", configured) == ""
     assert (
         ai_settings.provider_default_model("anthropic", configured)
-        == ai_settings.CLAUDE_MODELS[0][0]
+        == ai_settings.AUTO_OPUS
     )
     assert (
         ai_settings.provider_default_model("ollama", configured)
@@ -271,3 +271,14 @@ def test_provider_default_model_never_invents_ids() -> None:
         ai_settings.provider_default_model("openai", ai_settings.AssistantSettings())
         == ""
     )
+
+
+@pytest.mark.parametrize("provider", ai_settings.CLAUDE_PROVIDERS)
+def test_benchmarks_use_fixed_opus(tmp_path, provider) -> None:
+    from samcloud.bench.measure import build_auto_dxf_command, build_drone_cad_command
+
+    for builder in (build_auto_dxf_command, build_drone_cad_command):
+        for model in ("", ai_settings.AUTO_OPUS, "claude-haiku-5-5"):
+            command = builder(tmp_path, "ai", project_override={"provider": provider, "model": model})
+            expected = model if model == "claude-haiku-5-5" else ai_settings.CLAUDE_MODELS[0][0]
+            assert command[command.index("--ai-model") + 1] == expected

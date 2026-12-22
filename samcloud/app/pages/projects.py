@@ -10,9 +10,9 @@ from typing import Any
 from nicegui import events, ui
 
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import provider_options
+from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
 from samcloud.app.components.model_picker import (
-    effort_options,
+    bind_effort,
     provider_notice,
     resolve_provider_default,
     save_project_ai,
@@ -26,7 +26,10 @@ from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant.providers import get_provider
 from samcloud.assistant.settings import (
+    AUTO_OPUS,
+    CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
+    AssistantSettings,
     effective_model,
     load_settings,
     normalize_apply_mode,
@@ -38,7 +41,7 @@ from samcloud.app.state import state
 from samcloud.classification.custom import standard_classes
 from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
-from samcloud.core.project_manager import PROJECT_FILENAME
+from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 
 
@@ -235,6 +238,30 @@ class _ClassEditor:
         return {"prompts": prompts, "added": added} if prompts or added else None
 
 
+def _bind_tag_default(capture_type: Any, class_set: Any, apriltag_switch: Any) -> None:
+    tags_changed = False
+    updating_tags = False
+
+    def remember_tag_choice() -> None:
+        nonlocal tags_changed
+        if not updating_tags:
+            tags_changed = True
+
+    def update_tag_default() -> None:
+        nonlocal updating_tags
+        if tags_changed:
+            return
+        updating_tags = True
+        try:
+            apriltag_switch.value = default_apriltags(capture_type.value)
+        finally:
+            updating_tags = False
+
+    apriltag_switch.on_value_change(remember_tag_choice)
+    capture_type.on_value_change(update_tag_default)
+    class_set.on_value_change(update_tag_default)
+
+
 def creation_engine_and_auto_dxf(
     class_set: str | None, engine: str | None, auto_dxf: bool = True
 ) -> tuple[str, bool]:
@@ -250,10 +277,9 @@ def creation_ai_defaults() -> dict[str, Any]:
     """Default AI choice of a new project: the global settings (provider, model, effort). No network."""
     try:
         saved = load_settings()
-        creds = ai_creds.load_ai_credentials()
         return {
             "provider": str(saved.provider or "ollama"),
-            "model": effective_model(saved, creds) or str(saved.model or ""),
+            "model": (saved.model or AUTO_OPUS) if saved.provider in CLAUDE_PROVIDERS else effective_model(saved),
             "effort": normalize_effort(getattr(saved, "effort", "")),
         }
     except Exception:  # noqa: BLE001 - a broken settings file must not block the page
@@ -333,16 +359,14 @@ def render() -> None:
                 )
             )
             apriltag_switch = ui.switch(
-                t("projects.create.apriltags"), value=class_set.value == "indoor"
+                t("projects.create.apriltags"), value=default_apriltags(capture_type.value)
             ).mark("apriltag-switch")
             capture_type.on_value_change(
                 lambda event: setattr(class_set, "value", "indoor")
                 if event.value == "panorama_360"
                 else None
             )
-            class_set.on_value_change(
-                lambda event: setattr(apriltag_switch, "value", event.value == "indoor")
-            )
+            _bind_tag_default(capture_type, class_set, apriltag_switch)
             camera_outdoor_hint = (
                 ui.label(t("projects.create.camera_outdoor_hint"))
                 .classes("sam-muted text-sm")
@@ -446,7 +470,7 @@ def render() -> None:
             try:
                 ai_settings: Any = load_settings()
             except Exception:  # noqa: BLE001 - the defaults still let the project be created
-                ai_settings = None
+                ai_settings = AssistantSettings()
             try:
                 ai_credentials = ai_creds.load_ai_credentials()
             except Exception:  # noqa: BLE001
@@ -464,14 +488,33 @@ def render() -> None:
                     .classes("min-w-[16rem]")
                     .mark("create-ai-provider")
                 )
+                claude_select = ui.select({}, label=t("assistant.model_picker.model"), with_input=True).classes(
+                    "w-full max-w-[32rem]"
+                ).mark("create-claude-model")
                 create_ai_model = (
                     ui.input(
                         t("assistant.model_picker.model_text"),
-                        value=ai_defaults["model"],
+                        value="" if ai_defaults["provider"] in CLAUDE_PROVIDERS else ai_defaults["model"],
                     )
                     .classes("w-full max-w-[32rem]")
                     .mark("create-ai-model")
                 )
+                def selected_model() -> str:
+                    return str(create_ai_model.value or "").strip() or str(claude_select.value or "")
+
+                def fill_claude_select(value: str) -> None:
+                    name = create_ai_provider.value
+                    claude_select.set_visibility(name in CLAUDE_PROVIDERS)
+                    if name in CLAUDE_PROVIDERS:
+                        choices = choice_options(name, ai_settings, ai_credentials)
+                        if choices:
+                            claude_select.set_options(choices[0], value=value or AUTO_OPUS)
+                    else:
+                        claude_select.set_options({}, value=None)
+
+                fill_claude_select(ai_defaults["model"])
+                update_claude = claude_controls(create_ai_provider, claude_select, create_ai_model, ai_settings,
+                                                 lambda: ai_credentials, lambda: on_create_ai_change())
                 create_ai_model_hint = (
                     ui.label("")
                     .classes("text-sm text-warning")
@@ -504,31 +547,18 @@ def render() -> None:
                     ).mark("create-ai-notice-setup")
                 create_ai_notice.set_visibility(False)
 
-                create_ai_effort_state = {
-                    "default": ai_defaults["effort"]
-                    or ("high" if ai_defaults["provider"] in CLOUD_PROVIDERS else "")
-                }
+                update_effort = bind_effort(create_ai_effort, ai_defaults["provider"], ai_defaults["effort"])
 
                 def refresh_create_ai_effort() -> None:
-                    provider = str(create_ai_provider.value or "")
-                    model = str(create_ai_model.value or "").strip()
-                    options = effort_options(provider, model)
-                    value = (
-                        create_ai_effort_state["default"]
-                        if create_ai_effort_state["default"] in options
-                        else None
-                    )
-                    if create_ai_effort.value in options:
-                        value = create_ai_effort.value
-                    create_ai_effort.set_options(options, value=value)
-                    create_ai_effort_box.set_visibility(bool(options))
-                    create_ai_effort.set_visibility(bool(options))
+                    visible = update_effort(create_ai_provider.value, selected_model())
+                    create_ai_effort_box.set_visibility(visible)
+                    create_ai_effort.set_visibility(visible)
 
                 def refresh_create_ai_hint() -> None:
                     """A cloud provider with no model known stays empty and says so (no id is invented)."""
                     missing = (
                         str(create_ai_provider.value or "") in CLOUD_PROVIDERS
-                        and not str(create_ai_model.value or "").strip()
+                        and not selected_model()
                     )
                     create_ai_model_hint.set_text(
                         t("assistant.model_picker.model_unknown") if missing else ""
@@ -546,6 +576,7 @@ def render() -> None:
                     create_ai_notice.set_visibility(True)
 
                 def on_create_ai_change(*_: Any) -> None:
+                    update_claude()
                     refresh_create_ai_effort()
                     refresh_create_ai_hint()
                     refresh_create_ai_notice()
@@ -553,16 +584,11 @@ def render() -> None:
                 def on_create_ai_provider_change(*_: Any) -> None:
                     # Switching the provider must not keep another provider's model name.
                     name = str(create_ai_provider.value or "")
-                    create_ai_effort_state["default"] = (
-                        "high" if name in CLOUD_PROVIDERS else ""
-                    )
                     create_ai_model.value = ""
-                    create_ai_effort.value = None
-                    refresh_create_ai_effort()
-                    refresh_create_ai_hint()
                     # Known default without a request (Claude / Ollama / configured default_models fallback).
                     fallback = provider_default_model(name, ai_settings)
-                    create_ai_model.value = fallback
+                    fill_claude_select(fallback)
+                    create_ai_model.value = "" if name in CLAUDE_PROVIDERS else fallback
                     on_create_ai_change()
                     if name in ("openai", "openrouter"):
 
@@ -586,6 +612,7 @@ def render() -> None:
 
                 create_ai_provider.on_value_change(on_create_ai_provider_change)
                 create_ai_model.on_value_change(on_create_ai_change)
+                claude_select.on_value_change(on_create_ai_change)
                 refresh_create_ai_effort()
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
@@ -780,7 +807,7 @@ def render() -> None:
                     )
                     ai_choice = {
                         "provider": str(create_ai_provider.value or "").strip(),
-                        "model": str(create_ai_model.value or "").strip(),
+                        "model": selected_model(),
                         "effort": normalize_effort(create_ai_effort.value)
                         if create_ai_effort_box.visible
                         else "",

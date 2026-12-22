@@ -3,7 +3,9 @@
 
 from pathlib import Path
 
-from samcloud.core.project_manager import PROJECT_FILENAME, ProjectManager
+import pytest
+
+from samcloud.core.project_manager import PROJECT_FILENAME, ProjectManager, apriltags_enabled, default_apriltags
 
 
 def test_create_project_writes_metadata(tmp_path: Path) -> None:
@@ -94,11 +96,23 @@ def test_indoor_project_enables_apriltags_by_default(tmp_path: Path) -> None:
     assert manager.load(directory)["settings"]["apriltags"]["enabled"] is True
 
 
-def test_outdoor_project_disables_apriltags_by_default(tmp_path: Path) -> None:
-    manager = ProjectManager(tmp_path / "projects")
-    directory = manager.create_project("outdoor site", "D:/images", capture_type="camera", class_set="outdoor")
+@pytest.mark.parametrize("class_set", ["indoor", "outdoor"])
+@pytest.mark.parametrize("capture,enabled", [("camera", True), ("panorama_360", True), ("drone_gps", False), ("scan", False)])
+def test_apriltag_defaults_by_capture(tmp_path: Path, class_set: str, capture: str, enabled: bool) -> None:
+    assert default_apriltags(capture) is enabled
+    if capture != "scan":  # Scan import is not available yet.
+        manager = ProjectManager(tmp_path / "projects")
+        sources = {"panorama_image_directory": "D:/panoramas"} if capture == "panorama_360" else {"image_directory": "D:/images"}
+        directory = manager.create_project("site", capture_type=capture, class_set=class_set, **sources)
+        assert apriltags_enabled(manager.load(directory)) is enabled
 
-    assert manager.load(directory)["settings"]["apriltags"]["enabled"] is False
+
+@pytest.mark.parametrize("capture,enabled", [("camera", False), ("drone_gps", True)])
+def test_reopening_preserves_apriltag_choice(tmp_path: Path, capture: str, enabled: bool) -> None:
+    manager = ProjectManager(tmp_path / "projects")
+    directory = manager.create_project("site", "D:/images", capture_type=capture, apriltags_enabled=enabled)
+    assert apriltags_enabled(ProjectManager(tmp_path / "projects").load(directory)) is enabled
+    assert not apriltags_enabled({"settings": {}})
 
 
 def test_indoor_project_can_opt_out_of_apriltags(tmp_path: Path) -> None:

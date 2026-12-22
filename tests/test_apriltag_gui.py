@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator
 
 import pytest
 import yaml
-from nicegui import ui
+from nicegui import Client, ui
 from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.testing.user import User
 from nicegui.testing.user_download import UserDownload
@@ -187,7 +187,7 @@ async def test_projects_page_shows_apriltag_switch_for_both_class_sets(tmp_path:
             class_set.value = "indoor"
         await asyncio.sleep(0.3)
         await user.should_see(marker="apriltag-switch")
-        assert _element(user, "apriltag-switch").value is True
+        assert _element(user, "apriltag-switch").value is False
 
         with user:
             class_set.value = "outdoor"
@@ -215,17 +215,19 @@ async def test_projects_page_panorama_selects_indoor_and_stays_manual(tmp_path: 
         await asyncio.sleep(0.3)
         assert class_set.value == "outdoor"
         assert capture_type.value == "panorama_360"
-        assert _element(user, "apriltag-switch").value is False
-
+        switch = _element(user, "apriltag-switch")
+        assert switch.value is True
         with user:
-            _element(user, "apriltag-switch").value = True
-        await asyncio.sleep(0.3)
-        assert class_set.value == "outdoor"
-        assert _element(user, "apriltag-switch").value is True
-
-        with user:
+            capture_type.value = "drone_gps"
+            assert switch.value is False
             capture_type.value = "camera"
-        await asyncio.sleep(0.3)
+            assert switch.value is True
+            switch.value = False
+            class_set.value = "indoor"
+            assert switch.value is False
+            capture_type.value = "panorama_360"
+            class_set.value = "outdoor"
+        assert switch.value is False
         assert class_set.value == "outdoor"
 
 
@@ -326,6 +328,7 @@ async def test_projects_page_tag_crs_select_offers_local_and_shows_hint_only_for
         class_set = _select_by_label(user, "Semantischer Klassensatz")
         await asyncio.sleep(0.3)
         with user:
+            _element(user, "apriltag-switch").value = True
             class_set.value = "indoor"
         await asyncio.sleep(0.3)
         crs = _element(user, "apriltag-crs")
@@ -360,3 +363,21 @@ async def test_control_points_page_crs_select_offers_local_and_hint_follows_sele
         await user.should_not_see(marker="control-points-crs-local-hint")
     document = yaml.safe_load((project / "project.samcloud.yml").read_text(encoding="utf-8"))
     assert document["settings"]["control_points"]["crs"] == "EPSG:4979"
+
+
+def test_manual_tag_choice_survives_capture_and_class_changes() -> None:
+    with Client(ui.page("/_tag_default")):
+        capture = ui.select(["camera", "drone_gps", "panorama_360"], value="drone_gps")
+        classes = ui.select(["indoor", "outdoor"], value="outdoor")
+        switch = ui.switch(value=False)
+        projects_page._bind_tag_default(capture, classes, switch)
+    capture.value = "camera"
+    assert switch.value is True
+    capture.value = "drone_gps"
+    assert switch.value is False
+    switch.value = True
+    classes.value = "indoor"
+    assert switch.value is True
+    capture.value = "panorama_360"
+    capture.value = "drone_gps"
+    assert switch.value is True

@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from nicegui import run, ui
 
@@ -45,6 +45,8 @@ from samcloud.assistant.providers.ollama import (
     recommended_model,
 )
 from samcloud.assistant.settings import (
+    AUTO_OPUS,
+    CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
     NO_IMAGES_SUFFIX,
     OLLAMA_DEFAULT_MODEL,
@@ -52,6 +54,7 @@ from samcloud.assistant.settings import (
     PROVIDERS,
     AssistantSettings,
     effective_full_control,
+    newest_opus,
     is_active,
     load_settings,
     normalize_apply_mode,
@@ -173,8 +176,64 @@ def provider_setup_hint(settings: Any, creds: dict[str, Any]) -> str | None:
 
 
 def static_choice_provider(provider_name: str) -> bool:
-    """Providers whose model list needs no server request (both Claude providers)."""
-    return provider_name in (CLAUDE_CODE, "anthropic")
+    """Providers that can display a full selection before discovery finishes."""
+    return provider_name in CLAUDE_PROVIDERS
+
+
+def claude_controls(provider: Any, select: Any, text: Any, settings: AssistantSettings,
+                    stored_creds: Callable[[], dict[str, Any]], refresh: Callable[[], None]) -> Callable[..., str]:
+    """Shared automatic selection, migration action and price warning in all three forms."""
+    def switch() -> None:
+        text.value = ""
+        select.value = AUTO_OPUS
+
+    with ui.row().classes("items-center gap-2") as fixed:
+        ui.label(t("assistant.model_picker.fixed_claude")).classes("text-sm")
+        ui.button(t("assistant.model_picker.switch_auto"), on_click=switch).props("outline no-caps").mark("switch-auto-opus")
+    warning = ui.label("").classes("text-sm text-warning").mark("claude-model-warning")
+    stale_cli = False
+
+    def update(models: list[ModelInfo] | None = None) -> str:
+        nonlocal stale_cli
+        name = provider.value
+        model = str(text.value or "").strip() or select.value
+        auto = name in CLAUDE_PROVIDERS and model == AUTO_OPUS
+        fixed.set_visibility(name in CLAUDE_PROVIDERS and bool(model) and not auto)
+        if models is not None and name == CLAUDE_CODE:
+            stale_cli = not any(getattr(info, "alias", None) == "opus" for info in models)
+        resolved = newest_opus(name) if auto else model
+        message = ""
+        if name == "anthropic" and resolved and price_for(resolved, replace(settings, provider=name)) is None:
+            message = t("assistant.model_picker.unknown_cost")
+        elif name == CLAUDE_CODE and auto and stale_cli:
+            message = t("assistant.model_picker.update_cli")
+        warning.set_text(message)
+        warning.set_visibility(bool(message))
+        return resolved
+
+    async def discover() -> None:
+        name = provider.value
+        if name not in CLAUDE_PROVIDERS:
+            return
+        candidate = replace(settings, provider=name, model=select.value or "")
+        stored = stored_creds()
+        try:
+            adapter = get_provider(name, candidate, stored)
+            adapter.timeout = 5.0
+            models = await run.io_bound(adapter.list_models)
+        except Exception:  # The cached selection stays available offline.
+            return
+        if provider.value != name:
+            return
+        choices = choice_options(name, replace(candidate, model=select.value or ""), stored, models)
+        if choices:
+            select.set_options(choices[0], value=select.value)
+            update(models)
+            refresh()
+
+    select.on("popup-show", discover)
+    update()
+    return update
 
 
 def _settings_with(settings: Any, **values: Any) -> Any:
@@ -511,6 +570,9 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             .classes("w-full max-w-[32rem]")
             .mark("assistant-model")
         )
+        update_claude = claude_controls(
+            provider, model_select, model_text, saved, lambda: form["creds"], lambda: refresh_model_capabilities()
+        )
         model_hint = (
             ui.label("").classes("text-sm text-warning").mark("assistant-model-hint")
         )
@@ -719,7 +781,8 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             delete_key.set_enabled(bool(masked))
 
         def refresh_model_capabilities(*_: Any) -> None:
-            info = infos.get(effective_model())
+            resolved = update_claude()
+            info = infos.get(resolved)
             forced = info is not None and info.supports_images is False
             if forced and not text_state["forced"]:
                 text_state["user"] = bool(
@@ -742,7 +805,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             if current_provider() in CLOUD_PROVIDERS and effective_model():
                 price_label.set_text(
                     describe_price(
-                        price_for(info or effective_model(), form_settings())
+                        price_for(info or resolved, form_settings())
                     )
                 )
             else:
@@ -916,7 +979,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             ui.timer(0.05, refresh_setup_hint, once=True)
 
         def fill_static_choices() -> None:
-            """Claude providers: the fixed model list (best first, recommended marked) without a server request."""
+            """Show cached Claude choices immediately, then refresh when opened."""
             name = current_provider()
             if not static_choice_provider(name):
                 return
@@ -942,6 +1005,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
         # ------------------------------------------------------------------ actions
 
         async def load_models() -> None:
+            name = current_provider()
             show(models_status, t("assistant.settings.loading_models"))
             try:
                 adapter = build_provider()
@@ -959,6 +1023,9 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
                     "negative",
                 )
                 return
+            if current_provider() != name:
+                return
+            update_claude(models)
             recommended = None
             hidden = 0
             fetched = list(models)
@@ -1003,7 +1070,8 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
                         f"{text} {t('assistant.settings.models_hidden', count=hidden)}"
                     )
                 if recommended:
-                    text = f"{text} {t('assistant.settings.models_recommended', model=recommended)}"
+                    label = options[recommended] if recommended == AUTO_OPUS else recommended
+                    text = f"{text} {t('assistant.settings.models_recommended', model=label)}"
                 show(models_status, text, "positive")
             elif hidden:
                 show(

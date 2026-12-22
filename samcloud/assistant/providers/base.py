@@ -55,11 +55,13 @@ def claude_context_length(model: str) -> int:
     """Context window of ``model``: longest matching prefix of :data:`CLAUDE_CONTEXT_TOKENS`, else the default.
 
     Longest-prefix matching makes dated ids such as ``claude-opus-5-5-20260101`` resolve to their family."""
+    from samcloud.assistant.settings import CLAUDE_MODELS, is_opus
+
     name = str(model or "")
     best = max(
         (prefix for prefix in CLAUDE_CONTEXT_TOKENS if name.startswith(prefix)),
         key=len,
-        default=None,
+        default=CLAUDE_MODELS[0][0] if is_opus(name) else None,
     )
     return (
         CLAUDE_CONTEXT_TOKENS[best]
@@ -156,6 +158,7 @@ class ModelInfo:
     effort_levels: tuple[str, ...] = ()
     # unix timestamp the provider reports for the model (OpenAI / OpenRouter ``created``); None when unknown
     created: int | None = None
+    alias: str | None = None
 
 
 @dataclass

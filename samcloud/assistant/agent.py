@@ -869,6 +869,15 @@ def _run(
             provider = get_provider(result.provider, settings, creds)
         except ValueError:
             raise _Stop(t("assistant.agent.not_configured"), "not_configured") from None
+    from samcloud.assistant.settings import automatic_opus, newest_opus
+
+    if automatic_opus(result.provider, model):
+        try:
+            models = provider.list_models()
+        except Exception as error:
+            LOGGER.info("Claude model discovery failed (%s)", type(error).__name__)
+            models = []
+        result.model = model = newest_opus(result.provider, models)
     if not model:
         raise _Stop(t("assistant.agent.no_model"), "no_model")
 
@@ -883,6 +892,8 @@ def _run(
     # text_only auto (default) / false: a model that sees images gets them; explicit text_only true: never
     images_allowed = _images_allowed(settings, info.supports_images)
     price = price_for(info, settings)
+    if not review and result.provider == "anthropic" and price is None:
+        LOGGER.warning("Price unknown for %s. The cost limit does not apply.", model)
 
     # the domain and the model this turn works on (read only)
     if domain is None:

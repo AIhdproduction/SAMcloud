@@ -336,14 +336,15 @@ async def test_claude_subscription_has_token_field_instead_of_api_key(
         assert "No token stored" in _element(user, "assistant-oauth-status").text
         assert not _element(user, "assistant-oauth-clear").enabled
         select = _element(user, "assistant-model-select")
-        assert list(select.options)[:3] == [
+        assert list(select.options)[:4] == [
+            "auto-opus",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
         ]
         assert (
-            select.options["claude-opus-5-5"].endswith("(recommended)")
-            and select.value == "claude-opus-5-5"
+            select.options["auto-opus"] == "Automatic – newest Opus (claude-opus-5-5)"
+            and select.value == "auto-opus"
         )
         _set(user, "assistant-oauth-token", token)
         user.find(marker="assistant-oauth-save").click()
@@ -597,3 +598,29 @@ async def test_other_settings_save_local_endpoint_without_key(tmp_path, monkeypa
     assert (saved.other_base_url, saved.other_api_kind, saved.other_context_window) == (
         "http://127.0.0.1", "anthropic", 64000)
     assert not (home / "ai_credentials.yaml").exists()
+
+
+def test_fixed_model_switch_and_unknown_cost_warning(tmp_path, monkeypatch) -> None:
+    from nicegui import Client, ui
+
+    _config_home(tmp_path, monkeypatch)
+    settings = ai_settings.AssistantSettings(provider="anthropic", model="claude-sonnet-5-5")
+    ai_settings.save_settings(settings)
+    ai_settings.newest_opus("anthropic", [ModelInfo("claude-opus-6", created=123)])
+    with Client(ui.page("/_assistant_settings")).content as form:
+        card.render_assistant_settings_card()
+
+    def element(marker):
+        return next(item for item in form.descendants() if marker in item._markers)
+
+    select = element("assistant-model-select")
+    button = element("switch-auto-opus")
+    warning = element("claude-model-warning")
+    assert select.value == settings.model and _shown(button) and not _shown(warning)
+    listener = next(item for item in button._event_listeners.values() if item.type == "click")
+    listener.handler(None)
+    assert select.value == ai_settings.AUTO_OPUS and not _shown(button)
+    assert "claude-opus-6" in select.options[select.value]
+    assert _shown(warning) and "cost limit does not apply" in warning.text
+    assert element("assistant-price").text == "Price unknown"
+    assert ai_settings.load_settings().model == settings.model

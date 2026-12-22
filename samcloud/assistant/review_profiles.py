@@ -79,6 +79,11 @@ def profile_for(settings: Any, provider: str | None = None, model: str | None = 
         data = _merge(DEFAULT_PROFILES["default"], shared if isinstance(shared, dict) else None)
         models = data.pop("models", None) or {}
         best = max((prefix for prefix in models if model_id.startswith(str(prefix))), key=len, default=None)
+        if best is None:
+            from samcloud.assistant.settings import CLAUDE_MODELS, is_opus
+
+            if is_opus(model_id):
+                best = CLAUDE_MODELS[0][0]
         if best is not None and isinstance(models.get(best), dict):
             data.update(models[best])
         profile = ReviewProfile(provider=name)

@@ -135,6 +135,10 @@ def run_drone_cad(
     from samcloud.drone.run_environment import run_environment
 
     project = Path(project)
+    if ai_review:
+        from samcloud.bench.settings import fixed_benchmark_model
+
+        ai_provider, ai_model = fixed_benchmark_model(ai_provider, ai_model, project)
     config = load_bench_drone_config(project)
     result = run_environment(
         project,

@@ -9,6 +9,7 @@ API keys are not part of the settings; they live in :mod:`samcloud.assistant.cre
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,9 @@ PROVIDER_LABELS: dict[str, str] = {
     "openrouter": "OpenRouter",
     "other": "Other",
 }
-# Claude models offered for both Claude providers, best first (the first one is the recommended one)
+# Stored selection only. Providers must receive a concrete model ID.
+AUTO_OPUS = "auto-opus"
+# The first fixed model is also the offline fallback for a first run.
 CLAUDE_MODELS: tuple[tuple[str, str], ...] = (
     ("claude-opus-5-5", "Claude Opus 5.5"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -633,8 +636,12 @@ def load_settings() -> AssistantSettings:
     user = secretfile.read_yaml(user_settings_path())
     if user:
         _apply(settings, user)
+        if settings.provider in CLAUDE_PROVIDERS and "model" not in user:
+            settings.model = AUTO_OPUS
         if settings.provider == "other":
             settings.model = str(user.get("model") or settings.other_model).strip()
+    if automatic_opus(settings.provider, settings.model):
+        settings.model = AUTO_OPUS
     return settings
 
 
@@ -695,7 +702,7 @@ def is_configured(settings: AssistantSettings, creds: dict[str, Any]) -> bool:
 def is_active(settings: AssistantSettings, creds: dict[str, Any]) -> bool:
     """True when the assistant is enabled, its provider is configured and a model is chosen."""
     model = settings.model.strip() or (settings.other_model.strip() if settings.provider == "other" else "")
-    return bool(settings.enabled and model and is_configured(settings, creds))
+    return bool(settings.enabled and (model or settings.provider in CLAUDE_PROVIDERS) and is_configured(settings, creds))
 
 
 # -------------------------------------------------------------------------------------------------------- model lists
@@ -718,10 +725,42 @@ def _language(lang: str | None) -> str:
     return code if code in RECOMMENDED_SUFFIX else "en"
 
 
+def is_opus(model: str) -> bool:
+    return bool(re.fullmatch(r"claude-(?:opus-[a-z0-9.-]+|[0-9.-]+-opus(?:-[0-9]+)?)", model))
+
+
+def automatic_opus(provider: str, model: str) -> bool:
+    return provider in CLAUDE_PROVIDERS and model in ("", AUTO_OPUS)
+
+
+def newest_opus(provider: str, models: list[Any] | None = None) -> str:
+    """Use the CLI alias or API release date, keeping the last successful ID across restarts."""
+    if provider not in CLAUDE_PROVIDERS:
+        raise ValueError("Expected a Claude provider")
+    candidates = [m for m in models or [] if is_opus(str(getattr(m, "id", "")))]
+    if provider == "claude_code":
+        latest = next((m for m in candidates if getattr(m, "alias", None) == "opus"), None)
+    else:
+        latest = max((m for m in candidates if isinstance(getattr(m, "created", None), int) and m.created > 0),
+                     key=lambda m: m.created, default=None)
+    try:
+        path = secretfile.config_dir() / f"latest_opus_{provider}.txt"
+        if latest:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(latest.id, encoding="ascii")
+        else:
+            cached = path.read_text(encoding="ascii").strip()
+            if is_opus(cached):
+                return cached
+    except (OSError, UnicodeError):
+        pass  # Missing or read-only cache must never block a run.
+    return latest.id if latest else CLAUDE_MODELS[0][0]
+
+
 def default_model(provider: str) -> str:
     """The recommended model of a provider that is known without asking a server ("" when it needs a model list)."""
     if provider in CLAUDE_PROVIDERS:
-        return CLAUDE_MODELS[0][0]
+        return AUTO_OPUS
     if provider == "ollama":
         return OLLAMA_DEFAULT_MODEL
     return ""
@@ -963,7 +1002,7 @@ def model_choices(
     """Models of ``provider`` for the settings dropdown, best first: ``[{"id", "label", "recommended"}]``.
 
     The recommended model comes first and its label ends with " (empfohlen)" / " (recommended)".  Claude (both ways):
-    Opus 5.5 (recommended), Sonnet 5.5, Haiku 5.5.  Ollama: the installed models ranked by tool support, context window
+    automatic Opus with its current ID, then fixed models.  Ollama: the installed models ranked by tool support, context window
     and size (local models first).  OpenAI / OpenRouter: the fetched list with a sensible recommended model on top.
     ``models`` (:class:`~samcloud.assistant.providers.base.ModelInfo` list) skips the server request; without it the
     provider is asked (an error gives an empty list).  A chosen model of ``settings`` that is not listed is kept at the
@@ -978,7 +1017,14 @@ def model_choices(
     ):
         current = str(getattr(settings, "model", "") or "")
     if provider in CLAUDE_PROVIDERS:
-        rows = _choices(list(CLAUDE_MODELS), CLAUDE_MODELS[0][0], language, current)
+        from samcloud.app.i18n import catalogue
+
+        resolved = newest_opus(provider, models)
+        label = catalogue(language)["assistant.model_picker.auto_opus"].format(model=resolved)
+        entries = [(AUTO_OPUS, label), *CLAUDE_MODELS, (resolved, resolved)]
+        entries.extend((info.id, info.id) for info in models or [] if getattr(info, "id", ""))
+        rows = _choices(entries, AUTO_OPUS, language, current)
+        rows[0]["label"] = label
         for row in rows:  # every Claude model sees images
             row["vision"], row["remote"] = True, True
         return rows
@@ -1056,7 +1102,10 @@ def _fetch_models(
             from samcloud.assistant.credentials import load_ai_credentials
 
             creds = load_ai_credentials()
-        return list(get_provider(provider, settings, creds).list_models())
+        adapter = get_provider(provider, settings, creds)
+        if provider in CLAUDE_PROVIDERS and hasattr(adapter, "timeout"):
+            adapter.timeout = 5.0
+        return list(adapter.list_models())
     except Exception as error:  # noqa: BLE001 - a dropdown without a server shows the current model only
         LOGGER.info(
             "assistant: model list of %s unavailable (%s)",
@@ -1069,16 +1118,19 @@ def _fetch_models(
 def effective_model(
     settings: Any, creds: dict[str, Any] | None = None, *, network: bool = False
 ) -> str:
-    """The model a run uses: the chosen one, else the recommended one of the provider (Claude: Opus 5.5; Ollama /
+    """The model a run uses: the chosen one, else the recommended one of the provider (Claude: newest Opus; Ollama /
     OpenAI / OpenRouter only with ``network=True``, from the provider's model list).  "" when none is known."""
     chosen = str(getattr(settings, "model", "") or "").strip()
+    provider = str(getattr(settings, "provider", "") or "")
+    if automatic_opus(provider, chosen):
+        models = _fetch_models(provider, settings, creds) if network else None
+        return newest_opus(provider, models)
     if chosen:
         return chosen
-    provider = str(getattr(settings, "provider", "") or "")
     static = provider_default_model(provider, settings) if provider == "other" else default_model(provider)
     if static and provider == "other":
         return static
-    if provider in CLAUDE_PROVIDERS or not network:
+    if not network:
         return static
     rows = model_choices(provider, settings, creds)
     if static and any(row["id"] == static for row in rows):

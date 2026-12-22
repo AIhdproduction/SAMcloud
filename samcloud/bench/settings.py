@@ -92,6 +92,25 @@ def settings_for(ctx: Any) -> dict[str, Any]:
 
 __all__ = [
     "DEFAULTS",
+    "fixed_benchmark_model",
     "load_bench_settings",
     "settings_for",
 ]
+
+
+def fixed_benchmark_model(provider: str | None, model: str | None, project: Path | str | None = None
+                          ) -> tuple[str | None, str | None]:
+    """Freeze automatic Claude choices at the shipped reference model for reproducible measurements."""
+    from samcloud.assistant.settings import AUTO_OPUS, CLAUDE_MODELS, CLAUDE_PROVIDERS, automatic_opus
+
+    if model and model != AUTO_OPUS:
+        return provider, model
+    if not provider:
+        from samcloud.dxf.ai_review import resolve_settings
+
+        settings = resolve_settings(project_dir=project, model=model)
+        if settings and settings.provider in CLAUDE_PROVIDERS:
+            provider, model = settings.provider, settings.model
+    if automatic_opus(provider, model or ""):
+        return provider, CLAUDE_MODELS[0][0]
+    return provider, model

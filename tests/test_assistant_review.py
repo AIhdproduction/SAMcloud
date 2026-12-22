@@ -802,3 +802,29 @@ def test_openai_compat_sends_jpeg_images_as_data_urls() -> None:
     )
     url = wire[0]["content"][1]["image_url"]["url"]
     assert url.startswith("data:image/jpeg;base64,")
+
+
+def test_automatic_opus_stays_fixed_and_is_logged_and_reported(tmp_path, monkeypatch) -> None:
+    project = make_project(tmp_path, with_cloud=True)
+    choices, calls, logs = [], [], []
+
+    class ChangingModels(FakeProvider):
+        def list_models(self):
+            choices.append(f"claude-opus-{6 + len(choices)}")
+            return [ModelInfo(choices[-1], created=100)]
+
+        def chat(self, messages, tools, **kwargs):
+            calls.append(kwargs["model"])
+            return super().chat(messages, tools, **kwargs)
+
+    _use(monkeypatch, ChangingModels([verdict() for _ in range(12)], price=None))
+    settings = _settings(provider="anthropic", model=ai_settings.AUTO_OPUS)
+    report = review.run_review(project, LEVEL_ID, kind="indoor", settings=settings,
+                               creds={"anthropic_api_key": DUMMY_KEY}, logger=logs.append)
+    assert report.status == "no_changes", report.reason
+    assert len(calls) > 1 and set(calls) == {"claude-opus-6"}
+    assert choices == ["claude-opus-6"] and settings.model == ai_settings.AUTO_OPUS
+    assert any("model=claude-opus-6" in line for line in logs)
+    assert any("cost limit does not apply" in line for line in logs)
+    saved = json.loads(review.report_path(project, LEVEL_ID).read_text(encoding="utf-8"))[-1]
+    assert saved["model"] == report.model == "claude-opus-6" and report.cost_usd is None

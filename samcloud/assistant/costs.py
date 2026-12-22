@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 import threading
 from datetime import date
@@ -66,6 +67,8 @@ def price_for(
         if (
             prefix
             and model_id.startswith(prefix)
+            # A new version such as 5-50 must never inherit the price of 5-5.
+            and (not prefix.startswith("claude-opus-") or re.fullmatch(r"(-[0-9]{8})?", model_id[len(prefix):]))
             and (best is None or len(prefix) > len(best))
         ):
             best = prefix

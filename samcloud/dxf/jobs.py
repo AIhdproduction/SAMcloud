@@ -1108,6 +1108,10 @@ def run_all(
     try:
         from samcloud.assistant.advisor import codecide_run
 
+        from samcloud.dxf.ai_review import pin_run_model
+
+        ai_provider, ai_model = pin_run_model(project_dir, True if ai_review_fresh and ai_review is None else ai_review,
+                                              ai_provider, ai_model)
         # AI co-decision inside the geometry scripts of this run (on with the AI review; the scripts' rules are the fallback)
         with codecide_run(project_dir, str(level_id or "site"), ai_review=True if ai_review_fresh and ai_review is None else ai_review,
                           provider=ai_provider, model=ai_model, log=logger.info) as advisor:

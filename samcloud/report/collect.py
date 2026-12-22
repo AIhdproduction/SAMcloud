@@ -727,14 +727,23 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
     warnings = _list(processing.get("warnings"))
+    reviews = []
     for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
         data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
         runs = data if isinstance(data, list) else _list(_dict(data).get("runs"))
         latest = _dict(runs[-1]) if runs else {}
+        scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
+        if latest.get("model") and latest.get("status") != "skipped":
+            reviews.append({"scope": scope, "provider": latest.get("provider"), "model": latest["model"]})
         if latest.get("status") == "incomplete":
-            scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
             reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
             warnings.append(f"AI review incomplete ({scope}): {reason}")
+    for path in sorted((b.project_dir / "reports").glob("ai_advisor_*.json")):
+        advisor = _dict(b.json(str(path.relative_to(b.project_dir))))
+        if advisor.get("model"):
+            entry = {key: advisor.get(key) for key in ("scope", "provider", "model")}
+            if entry not in reviews:
+                reviews.append(entry)
     if warnings:
         b.run = True
     else:
@@ -757,6 +766,9 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
             agreement.append({key: data.get(key) for key in ("scope", "elements", "agreement", "on_photo_share",
                                                              "median_offset_cm", "realism_photo", "worst")})
     b.data = {"cameras_per_image": images, "warnings": [str(w) for w in warnings]}
+    if reviews:
+        b.data["ai_reviews"] = reviews
+        b.run = True
     if agreement:
         b.data["photo_agreement"] = agreement
         b.run = True
