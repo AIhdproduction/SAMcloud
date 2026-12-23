@@ -420,14 +420,13 @@ def ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], int]:
     return rows, len(model.by_type("IfcBuildingStorey"))
 
 
-def _insert_points(path: Path) -> dict[str, list[float]]:
+def _insert_points(path: Path, plan: Any) -> dict[str, list[float]]:
     """Element id (XDATA) -> insert point of the block references of a DXF."""
-    import ezdxf
-
+    from samcloud.assistant.quality.common import plan_modelspace
     from samcloud.assistant.quality.indoor_layout import _xdata_id
 
     points: dict[str, list[float]] = {}
-    for entity in ezdxf.readfile(str(path)).modelspace().query("INSERT"):
+    for entity in plan_modelspace(path, plan).query("INSERT"):
         element = _xdata_id(entity)
         if element:
             points.setdefault(element, [float(v) for v in tuple(entity.dxf.insert)[:2]])
@@ -508,8 +507,8 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
         try:
             from samcloud.assistant.quality.indoor_layout import read_dxf_objects
 
-            dxf = read_dxf_objects(Path(dxf_path))
-            inserts = _insert_points(Path(dxf_path))
+            dxf = read_dxf_objects(Path(dxf_path), plan)
+            inserts = _insert_points(Path(dxf_path), plan)
             drawn: dict[str, dict[str, Any]] = {}
             for shape in dxf["shapes"]:  # per element its outline: a closed polygon before lines and block symbols
                 rank = (shape["type"] != "INSERT", shape["geometry"].geom_type == "Polygon", shape["geometry"].area)

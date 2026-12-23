@@ -4,6 +4,7 @@ time budget, small geometry helpers and the knowledge-directory rule."""
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -156,6 +157,46 @@ def knowledge_dir() -> Path:
         from samcloud.core import secretfile
 
         return secretfile.config_dir() / "ai_knowledge"
+
+
+def export_to_plan(path: Path | str, plan: Any) -> Any:
+    """``ezdxf`` matrix that moves an exported 2D DXF in original coordinates back to the plan; None for a local one.
+
+    A plan lies in one height, so the move is a turn, a scale and a shift in the drawing plane."""
+    path = Path(path)
+    try:
+        info = json.loads((path.parent / "last_export.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if str(info.get("coordinates") or "local") != "original":
+        return None
+    from ezdxf.math import Matrix44
+
+    from samcloud.dxf.las_source import Frame
+    from samcloud.dxf.writer import frame_scale_and_yaw
+    from samcloud.pointcloud.georeference import local_scan_origin
+
+    frame = Frame(np.asarray(plan.frame["origin"], float), float(plan.frame.get("scale_factor", 1.0)),
+                  np.asarray(plan.frame["rotation"], float))
+    scale, yaw = frame_scale_and_yaw(frame, "original")
+    anchor = frame.to_original(np.array([[0.0, 0.0, float(plan.floor_z)]]))[0]
+    scan_origin = local_scan_origin(path.parents[3])
+    if scan_origin is not None:  # laser scan in a local system: the file has the coordinates of the scan
+        anchor = anchor + scan_origin
+    return Matrix44.chain(Matrix44.translate(-anchor[0], -anchor[1], 0.0), Matrix44.z_rotate(-math.radians(yaw)),
+                          Matrix44.scale(scale, scale, scale))
+
+
+def plan_modelspace(path: Path | str, plan: Any) -> Any:
+    """Model space of an exported 2D DXF in plan coordinates."""
+    import ezdxf
+    from ezdxf import transform
+
+    space, matrix = ezdxf.readfile(str(path)).modelspace(), export_to_plan(path, plan)
+    log = transform.inplace(space, matrix) if matrix is not None else []
+    if len(log):
+        raise ValueError(f"the DXF cannot be read in plan coordinates: {log.messages()[0]}")
+    return space
 
 
 def project_hash(project_dir: Path | str) -> str:

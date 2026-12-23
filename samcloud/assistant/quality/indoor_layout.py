@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from samcloud.assistant.quality.common import Skip, mtime, polygon_of, ratio_score, result
+from samcloud.assistant.quality.common import Skip, mtime, plan_modelspace, polygon_of, ratio_score, result
 from samcloud.assistant.quality.model import Check
 
 # ----------------------------------------------------------------------------------------------- object roles
@@ -256,8 +256,6 @@ def _dxf_path(ctx: Any) -> tuple[Path, dict[str, Any]]:
         raise Skip("no DXF export yet") from None
     if str(info.get("level") or ctx.scope) != str(ctx.scope):
         raise Skip(f"the last DXF export is of level {info.get('level')}")
-    if str(info.get("coordinates") or "local") != "local":
-        raise Skip("the DXF export is not in local plan coordinates")
     files = [Path(item) for item in info.get("files") or []]
     files = [item if item.is_absolute() else export_dir / item for item in files]
     files = [item for item in files if item.is_file()]
@@ -277,17 +275,15 @@ def _xdata_id(entity: Any) -> str | None:
     return None
 
 
-def read_dxf_objects(path: Path) -> dict[str, list[dict[str, Any]]]:
+def read_dxf_objects(path: Path, plan: Any) -> dict[str, list[dict[str, Any]]]:
     """Furniture outlines (closed / open polylines, block extents), furniture texts and opening blocks of a 2D DXF."""
-    import ezdxf
     from ezdxf import bbox as ezbbox
     from shapely.geometry import LineString, Polygon, box
 
-    document = ezdxf.readfile(str(path))
     shapes: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
     openings: list[dict[str, Any]] = []
-    for entity in document.modelspace():
+    for entity in plan_modelspace(path, plan):
         kind = entity.dxftype()
         layer = str(entity.dxf.get("layer", "0")).upper()
         try:
@@ -390,7 +386,7 @@ def check_dxf_ifc_match(ctx: Any) -> Check:
         raise Skip("the IFC export was made from another plan_model.json: measured again after the next export")
     if ctx.plan_file is not None and (mtime(path) or 0.0) < (mtime(ctx.plan_file) or 0.0) - 1.0:
         ctx.notes.append("the DXF export is older than plan_model.json: dxf_ifc_match compares the last exports")
-    dxf = read_dxf_objects(path)
+    dxf = read_dxf_objects(path, ctx.plan)
     ifc = _ifc_furniture(ctx)
     if not ifc and not dxf["shapes"]:
         raise Skip("neither the IFC nor the DXF has furniture")

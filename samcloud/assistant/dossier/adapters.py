@@ -658,8 +658,11 @@ class IndoorAdapter(Adapter):
         return _compact_ifc(entry, gid)
 
     def dxf_path(self) -> Path | None:
-        """The clean 2D DXF of THIS level (``<name>_<level number>_clean.dxf``), the newest one."""
+        """The clean 2D DXF of THIS level (``<name>_<level name or number>_clean.dxf``), the newest one."""
         import re
+
+        from samcloud.dxf.state import load_state
+        from samcloud.dxf.writer import sanitize_dxf_name
 
         folder = self.project / "products" / "dxf" / "export"
         if not folder.is_dir():
@@ -667,6 +670,10 @@ class IndoorAdapter(Adapter):
         found = sorted(
             folder.glob("*_clean.dxf"), key=lambda p: p.stat().st_mtime, reverse=True
         )
+        name = next((level.get("name") for level in load_state(self.project).levels if level.get("id") == self.scope), None)
+        named = [path for path in found if name and path.name.endswith(f"_{sanitize_dxf_name(name)}_clean.dxf")]
+        if named:
+            return named[0]
         number = re.search(r"(\d+)$", self.scope)
         if number:
             own = [
@@ -679,7 +686,13 @@ class IndoorAdapter(Adapter):
         return found[0] if len(found) == 1 or not number else None
 
     def dxf_to_domain(self, xy: np.ndarray) -> np.ndarray:
-        return np.asarray(xy, dtype=float) / self.upm
+        from samcloud.assistant.quality.common import export_to_plan
+
+        xy, path = np.asarray(xy, dtype=float), self.dxf_path()
+        matrix = None if path is None else export_to_plan(path, self.model)
+        if matrix is not None and len(xy):  # drawn in real coordinates
+            xy = np.array([tuple(point)[:2] for point in matrix.transform_vertices([(x, y, 0.0) for x, y in xy])])
+        return xy / self.upm
 
     def _load_lines(self) -> dict[str, Any] | None:
         from samcloud.cad_snap.indoor import indoor_frame_ok

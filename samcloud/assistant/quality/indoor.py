@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 
 from samcloud.assistant.quality.common import (
-    Skip, cross2, finite_points, id_list, mtime, polygon_of, ratio_score, result, turn_deg,
+    Skip, cross2, finite_points, id_list, mtime, plan_modelspace, polygon_of, ratio_score, result, turn_deg,
 )
 from samcloud.assistant.quality.model import Check
 
@@ -924,13 +924,10 @@ def check_walls_no_stubs(ctx: IndoorContext) -> Check:
 
 # ------------------------------------------------------------------------------------------------- export checks
 
-def _dxf_texts(path: Path) -> list[tuple[str, str, np.ndarray]]:
+def _dxf_texts(path: Path, plan: Any) -> list[tuple[str, str, np.ndarray]]:
     """(layer, text, point) of every TEXT / MTEXT and every INSERT attribute (``LABEL`` first) in model space."""
-    import ezdxf
-
-    document = ezdxf.readfile(str(path))
     rows: list[tuple[str, str, np.ndarray]] = []
-    for entity in document.modelspace():
+    for entity in plan_modelspace(path, plan):
         kind = entity.dxftype()
         try:
             if kind == "TEXT":
@@ -991,8 +988,7 @@ def check_dxf_labels(ctx: IndoorContext) -> Check:
     if not files:
         raise Skip("the exported DXF file is missing")
     path = next((item for item in files if item.name.endswith("_clean.dxf")), files[0])
-    rows = _dxf_texts(path)
-    local = str(info.get("coordinates") or "local") == "local"
+    rows = _dxf_texts(path, ctx.plan)
     if ctx.plan_file is not None and (mtime(path) or 0.0) < (mtime(ctx.plan_file) or 0.0):
         ctx.notes.append("the DXF export is older than plan_model.json: the label check reads the last export")
     from shapely.geometry import Point
@@ -1003,7 +999,7 @@ def check_dxf_labels(ctx: IndoorContext) -> Check:
         names = {str(room.name or "").strip().casefold(), str(getattr(room, "name_en", "") or "").strip().casefold()} - {""}
         zone = polygon.buffer(ctx.m(0.3))
         found = any(
-            (("m²" in text or "m2" in text) or any(n and n in text.casefold() for n in names)) and (not local or zone.contains(Point(*point)))
+            (("m²" in text or "m2" in text) or any(n and n in text.casefold() for n in names)) and zone.contains(Point(*point))
             for _layer, text, point in rows
         )
         room_hits += int(found)
@@ -1017,7 +1013,7 @@ def check_dxf_labels(ctx: IndoorContext) -> Check:
             reach = ctx.m(max(float(opening.width_m or 0.0), 0.5) / 2.0 + 0.8)
             found = any(
                 layer_word in str(layer).upper() and re.search(r"[A-Za-zÄÖÜäöü]{2,}", text)
-                and (not local or len(centre) == 0 or float(np.linalg.norm(point - centre[0])) <= reach)
+                and (len(centre) == 0 or float(np.linalg.norm(point - centre[0])) <= reach)
                 for layer, text, point in rows
             )
             if layer_word == "DOOR":
