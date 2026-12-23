@@ -780,7 +780,8 @@ async def test_collected_request_eye_and_accept_in_the_preview_and_the_ifc_view(
         number = next(item for item in _last_overlay(js)["selection"] if item.get("label"))
         assert number["point"] == pytest.approx(list(lv95(*TREE_1["xy"])), abs=0.5)
         user.find(marker="assistant-queue-send").click()
-        await _eventually(lambda: _has(user, "assistant-queue-eye-1") and bool(_last_overlay(js)["preview"]))
+        await _eventually(lambda: _has(user, "assistant-queue-eye-1") and _element(user, "assistant-queue-eye-1").enabled
+                          and bool(_last_overlay(js)["preview"]))
         user.find(marker="assistant-queue-eye-1").click()
         await _eventually(lambda: _last_overlay(js)["preview"] == [])
         user.find(marker="assistant-queue-eye-1").click()

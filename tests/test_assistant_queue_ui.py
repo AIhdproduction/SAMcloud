@@ -78,7 +78,7 @@ async def test_collect_reload_send_compare_and_accept_all(
         assert numbers == ["1", "2", "3"]
 
         user.find(marker="assistant-queue-send").click()
-        await _eventually(lambda: _has(user, "assistant-queue-accept-all"))
+        await _eventually(lambda: _has(user, "assistant-queue-accept-all") and _element(user, "assistant-queue-eye-2").enabled)
         assert len(provider.requests) == 2 and jobs == []
         canvas = _element(user, "result-canvas")
         await _eventually(lambda: len(canvas.props["preview-overlay"]) == 3)  # all changes together
