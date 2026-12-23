@@ -752,3 +752,51 @@ async def test_mark_something_missing_in_the_preview_and_the_ifc_view(
     assert (preview["x"], preview["y"]) == (pytest.approx(x, abs=0.01), pytest.approx(y, abs=0.01))
     assert (ifc["view"], ifc["z_source"], ifc["x"]) == ("ifc", "clicked", pytest.approx(x + 1.0, abs=0.01))
     assert envjobs.calls == []
+
+
+@pytest.mark.anyio
+async def test_collected_request_eye_and_accept_in_the_preview_and_the_ifc_view(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    envjobs: EnvJobs,
+    js: list[str],
+) -> None:
+    from samcloud.app.components import assistant_queue as queue_ui
+
+    from test_assistant_queue import answer
+
+    _enable_assistant()
+    monkeypatch.setattr(queue_ui, "_HIDDEN", {})
+    _use(monkeypatch, FakeProvider([
+        answer((1, "set_tree", {"target": TREE_REF, "height_delta": 2.0, "crown_diameter": 6.5}), (1, "done", "")), say("ok")]))
+    before = _tree_height_in_dxf(project)
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="dxf-preview-svg", retries=100)
+        _click_svg(user, *lv95(*TREE_1["xy"]))
+        _set(user, "assistant-input", "make this tree 2 m taller")
+        user.find(marker="assistant-queue-add").click()
+        await _eventually(lambda: _has(user, "assistant-queue-item-1"))
+        await _eventually(lambda: any(item.get("label") == "1" for item in _last_overlay(js)["selection"]))
+        number = next(item for item in _last_overlay(js)["selection"] if item.get("label"))
+        assert number["point"] == pytest.approx(list(lv95(*TREE_1["xy"])), abs=0.5)
+        user.find(marker="assistant-queue-send").click()
+        await _eventually(lambda: _has(user, "assistant-queue-eye-1") and bool(_last_overlay(js)["preview"]))
+        user.find(marker="assistant-queue-eye-1").click()
+        await _eventually(lambda: _last_overlay(js)["preview"] == [])
+        user.find(marker="assistant-queue-eye-1").click()
+        await _eventually(lambda: bool(_last_overlay(js)["preview"]))
+        user.find(marker="assistant-queue-accept-1").click()
+        await _eventually(lambda: len(envjobs.calls) == 1)
+        await user.should_see("Done – DXF and IFC show the change.", retries=300)
+        assert _tree_height_in_dxf(project) == pytest.approx(before + 2.0, abs=0.05)
+        user.find(marker="assistant-queue-go-1").click()
+        await _eventually(lambda: any(code.startswith("samDxfpFocus(") for code in js))
+        user.find(marker="assistant-queue-eye-1").click()  # applied: the preview keeps the change and says so
+        await _eventually(lambda: _has(user, "assistant-queue-outline"))
+        assert [item["color"] for item in _last_overlay(js)["preview"]] == [panel_module.WITHOUT_COLOR]
+        await user.open("/dxf/ifc")
+        await _eventually(lambda: _has(user, "ifc-viewer") and _element(user, "ifc-viewer").props.get("hidden-nodes") == [TREE_GID])
+        solid = [box for box in _element(user, "ifc-viewer").props["boxes"] if box.get("solid")]
+        assert len(solid) == 1 and solid[0]["max"][1] - solid[0]["min"][1] == pytest.approx(before, abs=0.3)
+        assert len(envjobs.calls) == 1
+        assert _tree_height_in_dxf(project) == pytest.approx(before + 2.0, abs=0.05)

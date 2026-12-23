@@ -45,6 +45,7 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
 
+from samcloud.app.components.assistant_queue import QueueBox
 from samcloud.app.i18n import current_language, t, translate_or
 
 LOGGER = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ CHANGE_COLORS = {
 }
 MARK_COLOR = "#ff6ad5"  # "something is missing here" (every view)
 MARK_HALF_M = 0.15  # half size of the marker box of a single place in the IFC viewer
+WITHOUT_COLOR = "#d5dee6"  # the state without a change that is switched off in the view
 SELECT_COLOR = "#26b7ef"  # selection outline in the DXF preview (the accent colour)
 MAX_SELECTION = 20
 UNDO_CONFIRM_COUNT = (
@@ -667,6 +669,8 @@ class AssistantPanel:
         ):  # a proposal from an earlier visit of the page stays visible
             self.result = pending
         self.key = _level_key(service)
+        self.text_area: Any = None
+        self.queue = QueueBox(self)  # the collected requests, below the question
         _PANELS.setdefault(self.key, weakref.WeakSet()).add(self)
         kept = _KEPT.get(self.key, {})
         self.draft = kept.get("draft", "")
@@ -746,6 +750,7 @@ class AssistantPanel:
             self.units_per_metre = 1.0
         canvas.set_pick_enabled(True)
         canvas.on("pick", self.on_canvas_pick)
+        canvas.on("without_failed", lambda _event: self.queue.show_all_again())
         if self.mark_mode:
             canvas.set_mark_mode(True)
         self.sync_views()
@@ -846,7 +851,10 @@ class AssistantPanel:
 
     def _open_markings(self) -> list[dict[str, Any]]:
         markings = getattr(self.service, "markings", None)
-        return markings()[:MAX_SELECTION] if callable(markings) else []
+        if not callable(markings):
+            return []
+        collected = self.queue.marking_ids()
+        return [item for item in markings() if str(item.get("id")) not in collected][:MAX_SELECTION]
 
     def set_mark_mode(self, active: bool) -> None:
         """Clicks in every view mark something missing (True) or select elements (False)."""
@@ -969,6 +977,9 @@ class AssistantPanel:
                             **colour,
                         }
                     )
+            for number in self.queue.numbers:
+                x, y = number["point"]
+                items.append({**number, "point": [round(x * factor, 4), round(y * factor, 4)]})
             self.canvas.set_selection_overlay(items)
         if self.viewer is not None and not self.viewer.is_deleted:
             self.viewer.set_selected_many(global_ids)
@@ -998,11 +1009,15 @@ class AssistantPanel:
                             "width": 2.5,
                         }
                     )
+            for number in self.queue.numbers:
+                x, y = number["point"]
+                marks.append({**number, "point": [round(x + offset[0], 4), round(y + offset[1], 4)]})
             self.preview_view.set_overlay(selection=marks)
 
-    def _marking_boxes(self) -> list[dict[str, Any]]:
-        """The markings as boxes in the IFC viewer's model frame."""
-        markings = [item for item in self.selection if item.get("type") == "missing"]
+    def _marking_boxes(self, markings: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """The markings (those of the selection and of the collected requests) as boxes in the IFC viewer's model frame."""
+        if markings is None:
+            markings = [item for item in [*self.selection, *self.queue.markings] if item.get("type") == "missing"]
         if not markings:
             return []
         try:
@@ -1019,6 +1034,19 @@ class AssistantPanel:
             ring = item.get("ring") or [[x - half, y - half], [x + half, y + half]]
             boxes.append(model_box(ring, z - half, z + half, self.offset, MARK_COLOR))
         return boxes
+
+    def focus_on(self, spot: dict[str, Any]) -> None:
+        """Move the shown view to a place of the request list (``RequestQueue.spots``)."""
+        x0, y0, x1, y1 = spot["bounds"]
+        if self.canvas is not None and not self.canvas.is_deleted:
+            self.canvas.focus_on([value * self.units_per_metre for value in spot["bounds"]])
+        if self.preview_view is not None and not self.preview_view.is_deleted:
+            east, north, _height = self.frame_offset()
+            self.preview_view.focus_on([x0 + east, y0 + north, x1 + east, y1 + north])
+        if self.viewer is not None and not self.viewer.is_deleted:
+            box = self._marking_boxes([{"x": (x0 + x1) / 2, "y": (y0 + y1) / 2, "z": spot["z"], "ring": [[x0, y0], [x1, y1]]}])
+            if box:
+                self.viewer.focus_on(box[0], spot["global_id"])
 
     def _candidates(self) -> list[dict[str, Any]]:
         """The elements the assistant asks back about (guided question without a selection)."""
@@ -1043,6 +1071,8 @@ class AssistantPanel:
     def sync_preview(self) -> None:
         """Colour the pending proposal in both viewers (added green, removed red, moved / modified amber)."""
         preview = self.preview()
+        queued = self.queue.marks
+        preview = {bucket: [*preview.get(bucket, []), *queued.get(bucket, [])] for bucket in _EMPTY_PREVIEW}
         overlay: list[dict[str, Any]] = []
         highlight: dict[str, str] = {}
         boxes: list[dict[str, Any]] = []
@@ -1140,12 +1170,24 @@ class AssistantPanel:
                             color,
                         )
                     )
+        left_out: list[str] = []
+        for item in queued.get("without", []):  # an applied change is switched off: the state without it
+            if item.get("global_id"):
+                left_out.append(str(item["global_id"]))
+            for ring in rings_of(item.get("after")):
+                marks.append({"ring": shift_ring(ring, map_offset), "color": WITHOUT_COLOR, "width": 3.0})
+                if item.get("z_min") is not None and item.get("z_max") is not None:
+                    box = model_box(ring, float(item["z_min"]) - z_datum, float(item["z_max"]) - z_datum, self.offset, WITHOUT_COLOR)
+                    outline = [plan_to_model(point[0], point[1], 0.0, self.offset) for point in ring]
+                    boxes.append({**box, "ring": [[x, z] for x, _y, z in outline], "solid": True})
         if self.canvas is not None and not self.canvas.is_deleted:
+            self.canvas.set_without(self.queue.without)
             self.canvas.set_preview_overlay(overlay)
         if self.preview_view is not None and not self.preview_view.is_deleted:
             self.preview_view.set_overlay(preview=marks)
         if self.viewer is not None and not self.viewer.is_deleted:
             self.viewer.set_highlight(highlight)
+            self.viewer.set_hidden_nodes(left_out)
             self._preview_boxes = boxes
             self.viewer.set_boxes([*boxes, *self._marking_boxes()])
 
@@ -1300,13 +1342,14 @@ class AssistantPanel:
                     TURN_POLL_S, self.poll_turn
                 )  # picks up a turn this panel did not start (rebuilt meanwhile)
             self._header()
-            with ui.row().classes("w-full gap-5 no-wrap items-start"):
-                with ui.column().classes("gap-3").style("flex:1 1 0;min-width:0"):
+            with ui.row().classes("w-full gap-5 items-start"):  # wraps on a narrow page
+                with ui.column().classes("gap-3").style("flex:1 1 420px;min-width:0"):
                     self._chat_box()
                     self._answer_box()
                     self._update_box()
                     self._question_box()
-                with ui.column().classes("gap-2").style("flex:0 0 360px;min-width:0"):
+                    self.queue.render()
+                with ui.column().classes("gap-2").style("flex:0 1 360px;min-width:0"):
                     self._history_box()
         self.update_jobs(self._jobs_running_safe())
 
@@ -1822,9 +1865,10 @@ class AssistantPanel:
             self.chips()
         if not self.guided:
             self.photo_row()
-            with ui.row().classes("w-full items-end gap-2 no-wrap"):
+            with ui.row().classes("w-full items-end gap-2"):
                 self._text_field()
                 self._send_button()
+                self.queue.add_button()
             ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
             return
         with ui.column().classes(step):
@@ -1837,7 +1881,9 @@ class AssistantPanel:
             self.photo_row()
         with ui.column().classes(step):
             ui.label(t("assistant.adjust.step_send")).classes("sam-ai-section")
-            self._send_button()
+            with ui.row().classes("items-center gap-2"):
+                self._send_button()
+                self.queue.add_button()
 
     def _upload_field(self) -> None:
         """The hidden upload field behind the button, drag & drop on the card and paste in the text field."""
@@ -2065,10 +2111,10 @@ class AssistantPanel:
                 on_change=lambda event: self._set_draft(event.value),
             )
             .props("outlined dense autogrow rows=2")
-            .classes("flex-1")
+            .style("flex:1 1 240px")
             .mark("assistant-input")
-        )
-        area.set_enabled(not self.busy)
+        )  # stays usable while the assistant works: the next request can already be collected
+        self.text_area = area
         area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
         area.on("paste", js_handler=_FILES_JS % ("clipboardData", self._upload.id))
 
@@ -2254,7 +2300,8 @@ class AssistantPanel:
         extra: dict[str, Any] | None = None,
     ) -> None:
         """Ask the assistant (blocking call in a worker thread); shows the answer and the preview afterwards."""
-        if self.busy:
+        if self.busy or self.service.queue.sending is not None:
+            ui.notify(t("assistant.agent.busy"), type="warning")
             return
         if not prompt.strip():
             ui.notify(t("assistant.agent.empty_prompt"), type="warning")
@@ -2269,6 +2316,8 @@ class AssistantPanel:
         self.last_prompt = prompt
         self.last_selection = [dict(item) for item in selection]
         self.last_extra = dict(extra or {})
+        if clear_draft == "main":  # the field is free for the next request while the assistant works
+            self._set_draft("")
         self.manual_dismissed = False
         self.accept_notes = []
         for panel in live_panels(
@@ -2309,6 +2358,8 @@ class AssistantPanel:
         self.busy = False
         self.awaiting = None
         self.result = result
+        if result is not None and result.error_kind == "busy" and clear_draft == "main" and not self.draft:
+            self._set_draft(self.last_prompt)  # nothing was asked
         if result is not None and result.error_kind != "busy" and clear_draft == "main":
             if not result.error:
                 self.photos = []
@@ -2316,7 +2367,6 @@ class AssistantPanel:
                 self.mark_mode = False
                 if self.canvas is not None and not self.canvas.is_deleted:
                     self.canvas.set_mark_mode(False)
-            self._set_draft("")
         with self._context():
             if result is not None and getattr(result, "applied", False):
                 # full control: applied after the passed QA -- refresh like after an accept and start the automatic exports
@@ -2530,7 +2580,9 @@ class AssistantPanel:
     def _refresh_selection(self) -> None:
         """Bring the selection in line with the plan on disk (new labels, vanished elements dropped)."""
         try:
-            self.selection = self.service.refresh_selections(self.selection)
+            collected = self.queue.marking_ids()
+            self.selection = [item for item in self.service.refresh_selections(self.selection)
+                              if str(item.get("id")) not in collected]
         except Exception as error:  # noqa: BLE001
             LOGGER.warning(
                 "assistant panel: selection refresh failed (%s)", type(error).__name__
