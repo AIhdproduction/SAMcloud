@@ -168,6 +168,8 @@ def messages(report: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
             result.append(("layered", params))
         elif row["status"] == "partial":
             result.append(("partial", params))
+        if row["adopted"] and (row.get("sharpness") or {}).get("measured") is False:
+            result.append(("unchecked", {"name": params["name"]}))
     if report["parts"] > 1:
         result.append(("parts", {"parts": report["parts"]}))
     return result
@@ -180,6 +182,7 @@ LOG_TEXT = {
                              "aligned with them, {elsewhere} form a separate part. It is NOT part of the point cloud.",
     "partial": "Recording '{name}': only {registered} of {images} images could be aligned.",
     "layered": "Recording '{name}' creates several point layers at walls. It is NOT part of the point cloud.",
+    "unchecked": "Recording '{name}' is used, but it was not checked for double point layers: too few flat surfaces.",
     "parts": "The alignment fell apart into {parts} separate parts; only the largest one is used.",
 }
 

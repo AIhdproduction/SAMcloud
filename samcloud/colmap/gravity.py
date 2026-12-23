@@ -388,7 +388,9 @@ def _frame_pose_arrays(reconstruction) -> tuple[list[np.ndarray], np.ndarray]:
     rotations: list[np.ndarray] = []
     centres: list[np.ndarray] = []
     # Normal cameras next to a 360 rig (combined projects) are not levelled: only the rig tells where up is.
-    rigs = {rig_id for rig_id, rig in reconstruction.rigs.items() if rig.num_sensors() > 1}
+    # A rig stays in the model after its last frame was removed, so only rigs of posed frames count.
+    rigs = {frame.rig_id for frame in reconstruction.frames.values()
+            if frame.has_pose() and reconstruction.rigs[frame.rig_id].num_sensors() > 1}
     for frame in reconstruction.frames.values():
         if not frame.has_pose() or frame.rig_from_world is None:
             continue

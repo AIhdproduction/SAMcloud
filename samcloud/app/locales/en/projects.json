@@ -166,6 +166,7 @@
       "no_files": "No usable files were found here: {path}",
       "unreadable": "This file cannot be read: {path}",
       "panorama_format": "360 degree recordings must be MP4 videos or JPG photos: {path}",
+      "mixed": "This folder mixes 360 degree recordings (2:1) and normal ones: {panoramas} are 2:1, {others} are not, for example {example}. Please split them into two folders: {path}",
       "not_2to1": "This 360 degree recording is not 2:1 ({width}×{height}): {path}",
       "no_panorama": "A 360 degree project needs at least one 360 degree video or a folder of 360 degree photos (2:1)."
     },
@@ -178,6 +179,7 @@
       "not_aligned_elsewhere": "“{name}” does not fit the other recordings: only {registered} of {images} images could be aligned with them, {elsewhere} form a separate part. This recording is not in the point cloud.",
       "partial": "“{name}”: only {registered} of {images} images could be aligned.",
       "layered": "“{name}” creates several point layers at walls. This recording is not in the point cloud.",
+      "unchecked": "“{name}” is in the point cloud but was not checked for double point layers: there are too few flat surfaces. Please look at the walls in the point cloud.",
       "parts": "The alignment fell apart into {parts} separate parts. Only the largest one is used."
     }
   },

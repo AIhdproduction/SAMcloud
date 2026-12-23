@@ -166,6 +166,7 @@
       "no_files": "Hier wurden keine verwendbaren Dateien gefunden: {path}",
       "unreadable": "Diese Datei kann nicht gelesen werden: {path}",
       "panorama_format": "360°-Aufnahmen müssen MP4-Videos oder JPG-Fotos sein: {path}",
+      "mixed": "In diesem Ordner sind 360°-Aufnahmen (2:1) und normale Aufnahmen gemischt: {panoramas} mit 2:1, {others} ohne, zum Beispiel {example}. Bitte in zwei Ordner aufteilen: {path}",
       "not_2to1": "Diese 360°-Aufnahme ist nicht 2:1 ({width}×{height}): {path}",
       "no_panorama": "Ein 360°-Projekt braucht mindestens ein 360°-Video oder einen Ordner mit 360°-Fotos (2:1)."
     },
@@ -178,6 +179,7 @@
       "not_aligned_elsewhere": "«{name}» passt nicht zu den anderen Aufnahmen: Nur {registered} von {images} Bildern konnten mit ihnen ausgerichtet werden, {elsewhere} bilden einen eigenen Teil. Diese Aufnahme ist nicht in der Punktwolke.",
       "partial": "«{name}»: Nur {registered} von {images} Bildern konnten ausgerichtet werden.",
       "layered": "«{name}» erzeugt mehrere Punktlagen an Wänden. Diese Aufnahme ist nicht in der Punktwolke.",
+      "unchecked": "«{name}» ist in der Punktwolke, wurde aber nicht auf doppelte Punktlagen geprüft: Es gibt zu wenige ebene Flächen. Bitte die Wände in der Punktwolke ansehen.",
       "parts": "Die Ausrichtung ist in {parts} getrennte Teile zerfallen. Verwendet wird nur der grösste Teil."
     }
   },
