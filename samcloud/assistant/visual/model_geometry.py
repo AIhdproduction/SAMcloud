@@ -1490,6 +1490,8 @@ def to_camera_world(
                 ),
                 dtype=np.float64,
             )
+            if getattr(scene.settings.crs, "name", None) == "LOCAL":
+                offset = np.zeros(3, dtype=np.float64)  # the scene is on the axes of the cloud and the cameras
         except Exception:  # noqa: BLE001
             offset = np.zeros(3, dtype=np.float64)
         views = _load_views(project)

@@ -42,7 +42,7 @@ def frame_of(scene: Any) -> Any:
     crs = scene.settings.crs
     if crs is not None and crs.name == "LOCAL":
         source = scene.derived["samcloud_frame"]
-        return LocalFrame((0.0, 0.0, 0.0), epsg=None, vertical_datum="LOCAL",
+        return LocalFrame(tuple(float(v) for v in scene.settings.origin_offset), epsg=None, vertical_datum="LOCAL",
                           units_per_metre=source["UnitsPerMetre"], scale_source=source["ScaleSource"])
     epsg = int(crs.epsg) if crs is not None and crs.epsg else 2056
     datum = (crs.vertical_datum if crs is not None and crs.vertical_datum else "LN02")

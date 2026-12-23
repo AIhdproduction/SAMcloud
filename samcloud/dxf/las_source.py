@@ -101,6 +101,14 @@ class LasInfo:
         return self.bounds_max - self.bounds_min
 
 
+def _cloud_origin(las_path: Path) -> np.ndarray | None:
+    """Origin the LAS export added for a laser scan in a local system: every step works on the axes of classified.ply."""
+    from samcloud.pointcloud.georeference import local_scan_origin
+
+    folder = Path(las_path).resolve().parent
+    return local_scan_origin(folder.parents[1]) if folder.parts[-2:] == ("products", "classified") else None
+
+
 def iter_las_chunks(
     path: Path,
     chunk_size: int,
@@ -113,6 +121,7 @@ def iter_las_chunks(
     if chunk_size < 1:
         raise ValueError("Chunk size must be at least 1")
     source_path = Path(path)
+    origin = _cloud_origin(source_path)
     with laspy.open(source_path) as reader:
         total = int(reader.header.point_count)
         processed = 0
@@ -120,6 +129,8 @@ def iter_las_chunks(
             check_cancel(cancel)
             processed += len(chunk)
             report_progress(progress, processed / total if total else 1.0, stage)
+            if origin is not None:
+                chunk.offsets = np.asarray(chunk.offsets, dtype=np.float64) - origin
             yield chunk
     check_cancel(cancel)
 
@@ -442,6 +453,9 @@ def read_las_info(
         point_count = int(header.point_count)
         has_rgb = all(name in header.point_format.dimension_names for name in ("red", "green", "blue"))
         profile = _profile_from_header(source_path, header)
+    scan_origin = _cloud_origin(source_path)
+    if scan_origin is not None:
+        bounds_min, bounds_max = bounds_min - scan_origin, bounds_max - scan_origin
     histogram = np.zeros(256, dtype=np.int64)
     for chunk in iter_las_chunks(source_path, chosen_chunk_size, progress=progress, cancel=cancel, stage="Reading LAS classifications"):
         classes = np.asarray(chunk.classification, dtype=np.uint8)
@@ -489,7 +503,9 @@ def read_las_header_origin(path: Path) -> np.ndarray:
         cached = _read_ply_cache(source) or _scan_classified_ply(source, load_dxf_config().loading.chunk_size, None, None)
         return np.round(np.asarray(cached["bounds_min"], dtype=np.float64)).astype(np.float64)
     with laspy.open(source_path) as reader:
-        return np.round(np.asarray(reader.header.mins, dtype=np.float64)).astype(np.float64)
+        minimum = np.asarray(reader.header.mins, dtype=np.float64)
+    scan_origin = _cloud_origin(source_path)
+    return np.round(minimum if scan_origin is None else minimum - scan_origin).astype(np.float64)
 
 
 def plausibility_warnings(info: LasInfo, config: DxfExportConfig | None = None) -> list[str]:

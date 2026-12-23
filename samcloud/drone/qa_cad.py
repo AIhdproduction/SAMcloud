@@ -1085,11 +1085,18 @@ def _dxf_points_xyz(msp, layer: str) -> np.ndarray:
     return np.asarray(rows, dtype=float).reshape(-1, 3)
 
 
+def _local_origin(ifc) -> np.ndarray:
+    """``Origin`` of the ``SAMcloud_Frame`` property set: LOCAL IFC coordinates + origin = DXF coordinates."""
+    import ifcopenshell.util.element as element_util
+    frame = next((element_util.get_pset(p, "SAMcloud_Frame") for p in ifc.by_type("IfcProject")), None) or {}
+    return np.asarray(json.loads(frame.get("Origin") or "[0, 0, 0]"), dtype=float)
+
+
 def _ifc_to_lv95(ifc, verts: np.ndarray) -> np.ndarray:
-    """Local IFC coordinates -> LV95/LN02 with the first IfcMapConversion (identity without one)."""
+    """Local IFC coordinates -> LV95/LN02 with the first IfcMapConversion; a LOCAL model only adds its frame origin."""
     conv = ifc.by_type("IfcMapConversion") if "IFC4" in ifc.schema else []
     if not conv:
-        return verts
+        return verts + _local_origin(ifc)
     m = conv[0]
     a = float(m.XAxisAbscissa if m.XAxisAbscissa is not None else 1.0)
     b = float(m.XAxisOrdinate if m.XAxisOrdinate is not None else 0.0)
@@ -1251,7 +1258,7 @@ def _rule_gutter_curb_flush(msp, ifc) -> dict[str, Any] | None:
         if gutter_dev[-1] > SURFACE_FLUSH_TOLERANCE_M:
             offenders.append(f"{_label_ifc(element)}: gutter top differs from the surface by {gutter_dev[-1]:.3f} m (median; p90 {p90_gutter[-1]:.3f})")
     conv = ifc.by_type("IfcMapConversion") if "IFC4" in ifc.schema else []
-    shift = np.array([float(conv[0].Eastings), float(conv[0].Northings), float(conv[0].OrthogonalHeight)]) if conv else np.zeros(3)
+    shift = np.array([float(conv[0].Eastings), float(conv[0].Northings), float(conv[0].OrthogonalHeight)]) if conv else _local_origin(ifc)
     curb_dev: list[float] = []
     wall_geom = _site_wall_geometry(ifc)
     for number, poly in enumerate(curbs):

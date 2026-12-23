@@ -211,7 +211,12 @@ def ifc_to_cloud_matrix(project_dir: Path | str, ifc_path: Path | str | None) ->
     """IFC coordinates -> Potree cloud frame, and which frame rule was used ("local" | "lv95" | "identity")."""
     frame = read_ifc_frame(ifc_path) if ifc_path is not None else {"map_conversion": None, "samcloud_frame": None}
     if frame.get("samcloud_frame"):
-        return local_frame_matrix(frame["samcloud_frame"]), "local"
+        from samcloud.pointcloud.georeference import local_scan_origin
+
+        matrix, origin = local_frame_matrix(frame["samcloud_frame"]), local_scan_origin(project_dir)
+        if origin is not None:  # the IFC leads to the coordinates of the scan file, the viewer shows the reduced cloud
+            matrix[:3, 3] -= origin
+        return matrix, "local"
     conversion = frame.get("map_conversion")
     if conversion:
         from samcloud.app.potree_viewer import local_to_viewer_matrix

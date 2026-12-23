@@ -976,9 +976,9 @@ class OutdoorAdapter(Adapter):
 
     def dxf_to_domain(self, xy: np.ndarray) -> np.ndarray:
         array = np.asarray(xy, dtype=float)
-        if (
+        if getattr(self.model.settings.crs, "name", None) == "LOCAL" or (
             len(array) and float(np.nanmedian(np.abs(array[:, 0]))) > 100000.0
-        ):  # LV95 -> local
+        ):  # LV95 (or the coordinates of a local scan) -> scene
             return array - self.offset[:2]
         return array
 

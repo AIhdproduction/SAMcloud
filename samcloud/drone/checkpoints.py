@@ -323,7 +323,10 @@ def evaluate_checkpoints(
     from samcloud.control_points.repository import read_control_points
     from samcloud.core.sparse_model import resolve_sparse_model
     from samcloud.drone.frames import enu_to_lv95, project_georeference
+    from samcloud.pointcloud.georeference import SCAN_TRANSLATION, local_scan_origin
 
+    if local_scan_origin(project_dir) is not None:
+        raise ValueError("Checkpoints need a scan in LV95: this scan has local coordinates in an unknown coordinate system")
     project = Path(project_dir)
     products = project / "products"
     model_dir = resolve_sparse_model(products / "sparse")
@@ -340,6 +343,8 @@ def evaluate_checkpoints(
     survey = {str(r.name): np.array([r.x, r.y, r.z], dtype=float) for r in table.itertuples(index=False)}
 
     def to_model(xyz: np.ndarray) -> np.ndarray:
+        if georef.get("method") == SCAN_TRANSLATION:  # already in LV95/LN02, no ECEF step
+            return np.asarray(xyz, dtype=float) - translation - [0.0, 0.0, float(georef.get("height_offset_m", 0.0))]
         ecef = coordinates_to_ecef(xyz, SURVEY_CRS)
         return (rotation.T @ ((ecef - translation) / scale).T).T
 
