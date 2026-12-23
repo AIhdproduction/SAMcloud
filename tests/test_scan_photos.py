@@ -105,3 +105,34 @@ def test_scan_photo_without_mask_is_withheld_and_masks_are_shared_with_the_viewe
     result = photos.add_photos(project, tmp_path / "package", [], lambda *_: None, lambda: None)
     assert result == {"included": 1, "withheld": 1}
     assert len(list((tmp_path / "package").rglob("*.jpg"))) == 2
+
+
+def test_outdoor_zone_uses_the_photos_masks_and_ai_choice_of_the_scan(tmp_path, monkeypatch):
+    """The outdoor zone is a project of its own in the turned frame of the storey plans, without photos."""
+    import sys
+    from types import SimpleNamespace
+
+    from samcloud.dxf.ai_review import project_override
+    from samcloud.dxf.las_source import Frame
+    from samcloud.tools.class_audit.cameras import frame_transform
+    from samcloud.tools.class_audit.common import project_layout
+
+    site = tmp_path / "products" / "scan_cad" / "outdoor"
+    site.mkdir(parents=True)
+    (tmp_path / "products" / "dense" / "sparse").mkdir(parents=True)
+    assert project_layout(site).root == site.resolve()  # not in a scan: a project like any other
+    (tmp_path / "products" / "scan_views.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "project.samcloud.yml").write_text(
+        "settings: {workflow: {ai_review: {enabled: true, chat_photos: false}}}", encoding="utf-8")
+    assert project_layout(site).sparse_dir == project_layout(tmp_path).sparse_dir is not None
+    assert privacy_masks.cache_dir(site) == privacy_masks.cache_dir(tmp_path)
+    assert project_override(site) == project_override(tmp_path) != {}
+
+    rotation = np.array([[0., -1, 0], [1, 0, 0], [0, 0, 1]])
+    frame = Frame(np.array([5., 7., 1.]), 1., rotation)
+    monkeypatch.setitem(sys.modules, "samcloud.scan_cad", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "samcloud.scan_cad.run", SimpleNamespace(plan_frame=lambda _project, _source: frame))
+    original = np.array([[1., 2, 3], [4, 5, 6]])
+    views = [SimpleNamespace(center=np.zeros(3)), SimpleNamespace(center=np.ones(3))]
+    to_camera, _ = frame_transform(frame.to_local(original), views, site)
+    np.testing.assert_allclose(to_camera(frame.to_local(original)), original, atol=1e-9)

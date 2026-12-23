@@ -10,6 +10,7 @@ continues at the first unfinished stage, and a changed setting repeats only the 
 """
 
 import argparse
+from datetime import datetime, timezone
 import gc
 import hashlib
 import json
@@ -410,6 +411,10 @@ class ScanRun:
             runs.append(_read(dxf_run_metrics_path(self.project)))
             if code:
                 failed.append(level)
+        if site := self._site_review(provider, model):
+            levels, runs = [*levels, "site"], [*runs, site]
+            if not site["ai_review"]:
+                failed.append("site")
         _combine_metrics(self.project, runs, levels)
         result = {"status": "failed" if failed else "completed", "levels": levels, "failed_levels": failed,
                   "reason": f"AI review failed for: {', '.join(failed)}" if failed else ""}
@@ -420,6 +425,32 @@ class ScanRun:
         # a review that could not run or finish (GPU full, provider away) does not fail its job: try it again next time
         open_reviews = [item for item in result.get("ai_review", []) if item.get("status") in ("failed", "incomplete")]
         return bool(levels) and not failed and not open_reviews
+
+    def _site_review(self, provider, model) -> dict | None:
+        """The review of the outdoor zone, then the building IFC and the site plan with what it changed. None without
+        an outdoor zone; an empty ``ai_review`` when it failed."""
+        from samcloud.bim.building_export import export_building_ifc
+        from samcloud.scan_cad.project import activate_scan_profile
+
+        site = self.products / "scan_cad" / "outdoor"
+        environment, scene = site / "products" / "environment", site / "products" / "environment" / "cache" / "scene.pkl"
+        if not scene.is_file():
+            return None
+        activate_scan_profile(self.project)  # also for the process below
+        before, started = scene.stat().st_mtime_ns, datetime.now(timezone.utc)
+        command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(site), "--ai-review-fresh", "1"]
+        for option, value in (("--ai-provider", provider), ("--ai-model", model)):
+            command += [option, str(value)] if value else []
+        code = subprocess.run(command).returncode
+        steps = _read(environment / "state.json").get("steps", {})
+        if scene.stat().st_mtime_ns != before:
+            export_building_ifc(self.project)
+            self._site_drawing()
+        broken = code or any(steps.get(name, {}).get("status") == "failed" for name in ("ai_review", "scene", "export"))
+        finished = datetime.now(timezone.utc)
+        return {"level": "site", "status": "failed" if broken else "completed", "started_at": started.isoformat(),
+                "finished_at": finished.isoformat(), "total_seconds": round((finished - started).total_seconds(), 1),
+                "ai_review": {} if broken else steps.get("ai_review", {}).get("outputs") or {}}
 
     def _write_summary(self, crs: str, class_set: str) -> None:
         views = _read(self.products / "scan_views.json")

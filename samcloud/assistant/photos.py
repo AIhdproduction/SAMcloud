@@ -510,13 +510,16 @@ def site_element_photos(
     if model is None:
         return {"views": [], "images": [], "reason": NO_MODEL}
     from samcloud.drone.frames import has_project_reference, unreferenced_frame
+    from samcloud.tools.class_audit.common import photo_project
 
     def to_camera(rings: Any) -> np.ndarray:
         world = sample_points(rings, z_range_ln02[0], z_range_ln02[1])
         if has_project_reference(project):
             return _world_to_camera(model, project, world, "lv95")
         frame = unreferenced_frame(project)
-        return frame.from_lv95(world) * frame.units_per_metre
+        native = frame.from_lv95(world) * frame.units_per_metre
+        # the outdoor zone of a laser scan has the photos of the scan, in another frame
+        return native if photo_project(project) == project else _world_to_camera(model, project, native, "site")
 
     points = to_camera(rings_lv95)
     extra: dict[str, Any] = {}

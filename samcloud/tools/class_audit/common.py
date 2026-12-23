@@ -360,8 +360,17 @@ class ProjectLayout:
         return candidate if candidate.is_file() else None
 
 
-def project_layout(project: Path | str) -> ProjectLayout:
+def photo_project(project: Path | str) -> Path:
+    """The project that holds the photos (and their settings) of ``project``: itself, or for the outdoor zone of a
+    laser scan (``<scan>/products/scan_cad/outdoor``) the scan."""
     root = Path(project).resolve()
+    if root.parts[-3:] == ("products", "scan_cad", "outdoor") and (root.parents[1] / "scan_views.json").is_file():
+        return root.parents[2]
+    return Path(project)
+
+
+def project_layout(project: Path | str) -> ProjectLayout:
+    root = photo_project(project).resolve()
     cache_dense = root / "processing_cache" / "dense"
     product_dense = root / "products" / "dense"
     dense = None

@@ -116,7 +116,9 @@ _SCREEN_WORDS = ("screen", "monitor", "television", "tv", "laptop", "display")
 # ----------------------------------------------------------------------------------------------------------- cache paths
 def cache_dir(project: Path | str) -> Path:
     """Folder of the cached privacy masks of a project (``<project>/processing_cache/privacy_masks``)."""
-    return Path(project).joinpath(*CACHE_DIRECTORY)
+    from samcloud.tools.class_audit.common import photo_project
+
+    return photo_project(project).joinpath(*CACHE_DIRECTORY)
 
 
 def _index_path(project: Path | str) -> Path:
@@ -461,8 +463,10 @@ _HASHES: dict[tuple[str, int, int], str] = {}
 
 def _relative(project: Path | str, path: Path) -> str | None:
     """The image path relative to the project folder (POSIX), None outside it."""
+    from samcloud.tools.class_audit.common import photo_project
+
     try:
-        return path.resolve().relative_to(Path(project).resolve()).as_posix()
+        return path.resolve().relative_to(photo_project(project).resolve()).as_posix()
     except (OSError, ValueError):
         return None
 

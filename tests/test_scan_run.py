@@ -19,8 +19,6 @@ import scan_fixtures  # noqa: E402
 from samcloud.app.processing import ProcessingManager  # noqa: E402
 from samcloud.app.state import state  # noqa: E402
 from samcloud.assistant.visual import privacy_masks  # noqa: E402
-from samcloud.core.configuration import CONFIG_OVERLAY_ENV  # noqa: E402
-from samcloud.core.paths import CONFIG_DIRECTORY  # noqa: E402
 from samcloud.scan import run as scan_run  # noqa: E402
 from samcloud.scan.products import publish  # noqa: E402
 from samcloud.viewer import cameras  # noqa: E402
@@ -103,10 +101,12 @@ class ColourLabeler:
 
 
 class PersonLabeler:
-    class_names = ["person", "screen"]
+    def __init__(self, names, _prompts):
+        self.class_names = names
 
-    def label_image_scores(self, path, **_options):
-        labels = _person(cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)).astype(np.uint8)
+    def label_image_scores(self, image, **_options):
+        image = image[..., ::-1] if isinstance(image, np.ndarray) else cv2.imread(str(image))
+        labels = _person(image).astype(np.uint8) * (self.class_names[0] == "person")
         return labels, np.ones(labels.shape, np.float16)
 
 
@@ -119,16 +119,13 @@ def detectors(tmp_path, monkeypatch):
     monkeypatch.setitem(classify._INSTANCES, "min_points", 5)  # the marks are only 8 cm wide
     monkeypatch.setattr(ColourLabeler, "fail_after", None)
     monkeypatch.setattr(ColourLabeler, "calls", 0)
-    monkeypatch.setattr(privacy_masks, "build_privacy_masks", _with(privacy_masks.build_privacy_masks, PersonLabeler()))
+    monkeypatch.setattr(privacy_masks, "_make_labeler", PersonLabeler)
+    monkeypatch.setattr(privacy_masks, "gpu_free_gb", lambda: 99.)
     monkeypatch.setattr(scan_run, "RateStore", lambda path, profile: _RATES(tmp_path / "rates.json", profile=profile))
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # no real AI settings or keys
 
 
 _RATES = scan_run.RateStore
-
-
-def _with(build, labeler):
-    return lambda *args, **options: build(*args, **{**options, "labeler": labeler})
 
 
 def _project(folder, monkeypatch, *, slam=False, crs="auto", **scan):
@@ -161,11 +158,6 @@ def _corners(model):
 @pytest.mark.parametrize("slam", [False, True], ids=["tls", "slam"])
 def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam):
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
-    profile = yaml.safe_load((CONFIG_DIRECTORY / "scan_profile.yaml").read_text(encoding="utf-8"))
-    profile["dxf_export"]["levels"]["min_floor_area_m2"] = 5.  # the two rooms have 18 m2
-    overlay = tmp_path / "overlay.yaml"
-    overlay.write_text(yaml.safe_dump(profile), encoding="utf-8")
-    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(overlay))
     assert scan_run.main(["--project", str(project)]) == 0
     stages = _state(project)
     assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
@@ -207,6 +199,27 @@ def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam)
     assert report["settings"]["skipped_steps"]["dense reconstruction"] == "not needed (scan)"
     progress = json.loads((project / "reports" / "progress.json").read_text(encoding="utf-8"))
     assert progress["percent"] == 100
+
+
+def test_least_floor_of_a_storey_follows_the_size_of_the_scan():
+    from samcloud.scan_cad.levels import storey_area
+
+    def floors(*areas):  # one point per 10 cm square
+        return np.concatenate([np.full(round(area * 100), 3. * level) for level, area in enumerate(areas)])
+
+    assert storey_area(floors(12), .1, .05, 25.) == pytest.approx(3)  # one room
+    assert storey_area(floors(5), .1, .05, 25.) == 2  # never less than the absolute floor
+    assert storey_area(floors(80, 60, 5), .1, .05, 25.) == pytest.approx(20)  # a house: the landing is no storey
+    assert storey_area(floors(900, 40), .1, .05, 25.) == 25  # a school keeps the value of the profile
+    assert storey_area(np.empty(0), .1, .05, 25.) == 25
+
+
+def test_the_added_file_name_is_no_hint_for_the_scene():
+    from samcloud.scan.scene import decide
+
+    station = {"index": 0, "name": "Scan 1 (haus_aussen)", "label": "Scan 1", "position": None, "evidence": {}}
+    assert decide([station])[0]["name_hint"] is None
+    assert decide([{**station, "label": "Garten 1"}])[0]["name_hint"] == "outdoor"
 
 
 def test_every_interruption_continues_with_the_same_result(tmp_path, monkeypatch, detectors):
@@ -292,6 +305,19 @@ def test_two_zones_flags_and_ids_reach_the_final_cloud(tmp_path, monkeypatch, de
     assert np.abs(local + origin - las.xyz).max() < .001
 
 
+def test_persons_are_searched_with_the_coarse_tiling_too(tmp_path, monkeypatch, detectors):
+    from samcloud.scan.workspace import ScanWorkspace
+    from samcloud.scan.persons import shown_as_person
+
+    monkeypatch.setattr(scan_run, "TILING", "coarse")
+    monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda *_: None)
+    project = _project(tmp_path / "scan", monkeypatch)
+    assert scan_run.main(["--project", str(project)]) == 0
+    folder = project / "products" / "scan_classes" / "coarse"
+    cells = SimpleNamespace(**{name: np.load(folder / "cells" / f"{name}.npy") for name in ("xyz", "station")})
+    assert len(shown_as_person(cells, ScanWorkspace(project))) > 50
+
+
 def test_persons_stay_pixelated_and_missing_masks_hide_the_picture(tmp_path, monkeypatch, detectors):
     project = _project(tmp_path / "scan", monkeypatch)
     monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda *_: None)
@@ -348,8 +374,10 @@ def test_foreign_workspace_is_never_replaced(tmp_path, monkeypatch, detectors):
 
 
 
-@pytest.mark.parametrize("status, finished", [("completed", True), ("failed", False), ("incomplete", False)])
-def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, finished):
+@pytest.mark.parametrize("status, site, finished", [
+    ("completed", None, True), ("failed", None, False), ("incomplete", None, False),
+    ("completed", {"status": "completed"}, True), ("completed", {"status": "incomplete"}, False), ("completed", {}, False)])
+def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, site, finished):
     """The storey job succeeds although its review could not run (GPU full): the stage must not count as done."""
     from samcloud.app import dxf_controller
     from samcloud.dxf import ai_review
@@ -370,5 +398,6 @@ def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, f
         return 0
 
     monkeypatch.setattr(auto_dxf, "_run_job", job)
-    stage = SimpleNamespace(project=tmp_path, reports=tmp_path / "reports", progress_file=tmp_path / "reports" / "progress.json")
+    stage = SimpleNamespace(project=tmp_path, reports=tmp_path / "reports", progress_file=tmp_path / "reports" / "progress.json",
+                            _site_review=lambda *_: None if site is None else {"level": "site", "ai_review": site})
     assert scan_run.ScanRun._ai_review(stage) is finished

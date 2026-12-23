@@ -367,6 +367,20 @@ def frame_transform(
     georeference (ECEF similarity, with an LV95 -> ECEF step when the cloud looks like LV95). The LV95
     step uses the export's compound CRS (LV95 + LN02 geoid) so heights round-trip to the same frame.
     """
+    from samcloud.tools.class_audit.common import photo_project
+
+    scan = photo_project(project)
+    if scan != Path(project):  # outdoor zone of a laser scan: its cloud lies in the turned frame of the storey plans
+        from samcloud.scan_cad.run import plan_frame
+
+        frame = plan_frame(scan, scan / "products" / "classified" / "classified.las")
+        to_camera, description = frame_transform(frame.to_original(xyz_sample), views, scan, log)
+
+        def outdoor(points):
+            original = frame.to_original(np.asarray(points, dtype=float))
+            return original if to_camera is None else to_camera(original)
+
+        return outdoor, f"plan frame of the scan, {description}"
     centres = np.array([view.center for view in views])
     lo, hi = centres.min(axis=0), centres.max(axis=0)
     span = max(float(np.max(hi - lo)), 1.0)

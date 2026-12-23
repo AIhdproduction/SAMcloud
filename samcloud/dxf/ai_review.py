@@ -118,7 +118,9 @@ def project_override(project_dir: Path | str | None) -> dict[str, Any]:
         from samcloud.core.configuration import load_yaml
         from samcloud.core.project_manager import PROJECT_FILENAME
 
-        project = load_yaml(Path(project_dir) / PROJECT_FILENAME)
+        from samcloud.tools.class_audit.common import photo_project
+
+        project = load_yaml(photo_project(project_dir) / PROJECT_FILENAME)
     except Exception:  # noqa: BLE001 - no or unreadable project file: the global settings decide
         return {}
     settings = project.get("settings") if isinstance(project, dict) else None
