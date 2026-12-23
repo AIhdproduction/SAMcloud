@@ -148,7 +148,7 @@ class _PromptBatchingMixin:
         if self.model.names != text:
             self.model.set_classes(text=text)
         keys = ("pred_logits", "pred_masks", "semantic_seg", "presence_logit_dec", "pred_boxes")
-        chunks = []
+        merged = {}  # filled in place: joining the chunks afterwards needs the masks twice (2 x 6 GB for 212 prompts)
         for start in range(0, len(text), self.prompt_batch):
             stop = min(start + self.prompt_batch, len(text))
             outputs = self.model.forward_grounding(
@@ -156,14 +156,15 @@ class _PromptBatchingMixin:
                 text_ids=torch.arange(start, stop, device=self.device, dtype=torch.long),
                 geometric_prompt=self._get_dummy_prompt(stop - start),
             )
-            chunks.append({key: outputs[key] for key in keys if key in outputs})
-        merged = {}
-        for key in chunks[0]:
-            parts = [chunk[key] for chunk in chunks]
             # Standard SAM3 keeps presence logits as (classes, 1), while the
             # raw-head path accepts either shape via ``numel``. Preserve that
             # rank so the stock postprocessor can broadcast scores correctly.
-            merged[key] = torch.cat(parts, dim=0)
+            for key in keys:
+                if key not in outputs:
+                    continue
+                if start == 0:
+                    merged[key] = outputs[key].new_empty((len(text), *outputs[key].shape[1:]))
+                merged[key][start:stop] = outputs[key]
         return merged
 
 
