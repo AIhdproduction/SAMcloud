@@ -361,3 +361,21 @@ def test_both_languages_name_every_status() -> None:
 
     for status in ("draft", "sending", "proposed", "applied", "rejected", "undone", "question", "not_done", "failed", "lost", "stale"):
         assert translate_or(f"assistant.queue.status.{status}", "") != ""
+
+
+@pytest.mark.anyio
+async def test_an_answered_question_shows_its_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([answer((1, "answered", "It is 0.90 m wide.")), say("ok")]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "how wide?")
+    service.queue.send()
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-message-1"))
+        await user.should_see("Answered")
+        assert _element(user, "assistant-queue-message-1").text == "It is 0.90 m wide."
+        user.find(marker="assistant-queue-remove-finished").click()
+        await _eventually(lambda: service.queue.items() == [])
