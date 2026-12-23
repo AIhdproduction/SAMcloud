@@ -526,6 +526,9 @@ def test_front_with_a_frame_between_a_wall_end_and_the_crossing_wall_is_a_door()
     scan.frame_heads = np.column_stack((np.arange(3, 5, 0.02), np.full(100, 0.1)))
     found = scan_openings(scan, [], empty, door, empty, grid, 1.0)
     assert [(item.kind, item.width) for item in found] == [("DOOR", pytest.approx(2.0, abs=0.1))]
+    # one half of the glass above it is no door of its own
+    scan.fanlights = [SimpleNamespace(center=np.array([3.5, 0.1]), axis=np.array([1.0, 0.0]), width=1.0, thickness=0.2)]
+    assert [item.width for item in scan_openings(scan, [], empty, door, empty, grid, 1.0)] == [pytest.approx(2.0, abs=0.1)]
     # a door in the crossing wall right beside the corner is another opening
     door[24:56, 120:122] = True  # its leaf
     across = SimpleNamespace(kind="DOOR", center=(5.1, 1.0), width=1.6, axis_angle=np.pi / 2)

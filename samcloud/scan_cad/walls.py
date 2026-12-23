@@ -735,9 +735,9 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
                 middle = face.start + face.direction * ((first + (a + b) / 2) * ALONG_M) - face.facing * wall.thickness / 2
                 candidates.append((middle, face.direction, (b - a) * ALONG_M, wall.thickness))
     measured = len(candidates)
-    candidates += [(pane.center, pane.axis, pane.width, pane.thickness) for pane in scan.fanlights]
+    candidates += _corner_gaps(scan)  # before the fanlights: the glass above one door may have several panes
     corners = len(candidates)
-    candidates += _corner_gaps(scan)
+    candidates += [(pane.center, pane.axis, pane.width, pane.thickness) for pane in scan.fanlights]
 
     def overlaps(opening: Any, middle: np.ndarray, axis: np.ndarray, width: float) -> bool:
         centre, reach = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm / 2
@@ -782,8 +782,8 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
         doors, free = share(door, middle, axis, width, thickness + 0.10), share(floor, middle, axis, width, thickness)
         leaf = share(door, middle, axis, width + 0.20, 2 * width)  # an open leaf stands beside its opening
         is_door = width <= 2.60 and (doors >= 0.15 or free >= 0.2 and leaf >= 0.01 or index < gaps and leaf >= 0.05)
-        is_door = is_door or index < gaps and max(free, doors) >= 0.1 and framed(middle, axis, width, thickness) or index >= measured
-        if index >= corners:  # only a frame closes a corner
+        is_door = is_door or index < gaps and max(free, doors) >= 0.1 and framed(middle, axis, width, thickness) or index >= corners
+        if measured <= index < corners:  # only a frame closes a corner
             is_door = (doors + share(window, middle, axis, width, thickness + 0.10) >= 0.1 or free >= 0.2 and leaf >= 0.02) and framed(middle, axis, width, thickness)
             if not is_door:
                 continue
