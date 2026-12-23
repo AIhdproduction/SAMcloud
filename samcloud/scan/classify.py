@@ -40,7 +40,7 @@ from .visibility import TOLERANCE, DepthCube, depth_size
 from .votes import INDOOR, OUTDOOR, CellVotes, Cells, StationVote, assign_zones, build_cells, geometry_weight
 
 TILINGS = ("native", "coarse", "native+coarse")
-TILING = "native"  # the default
+TILING = "native+coarse"  # the default: 210 instead of 197 benchmark patches right on two scans, twice the time
 ZONES = {"indoor": INDOOR, "outdoor": OUTDOOR}
 THRESHOLD = .4  # background threshold of the pipeline
 TILE = 1008
