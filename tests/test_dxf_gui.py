@@ -171,15 +171,24 @@ def _dxf_route() -> None:
 _dxf_route.__module__ = "tests.dxf_gui_route"
 
 
+def _ifc_route() -> None:
+    dxf_page.render("ifc")
+
+
+_ifc_route.__module__ = "tests.dxf_gui_route"
+
+
 @asynccontextmanager
 async def _dxf_user(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, path: str = "/dxf"
 ) -> AsyncIterator[User]:
+    """The DXF view at ``/dxf`` or the IFC view at ``/dxf/ifc``."""
     monkeypatch.setattr(app_state, "active_project_directory", project)
     monkeypatch.setattr(dxf_page, "_RUNNERS", {})
     async with user_simulation(root=lambda: None) as user:
         ui.page("/dxf")(_dxf_route)
-        await user.open("/dxf")
+        ui.page("/dxf/ifc")(_ifc_route)
+        await user.open(path)
         yield user
 
 
@@ -1081,7 +1090,7 @@ async def test_dxf_page_renders(
     else:
         _generate(project, las, [None], "outdoor")
     async with _dxf_user(project, monkeypatch) as user:
-        await user.should_see("DXF/IFC export")
+        await user.should_see("DXF plan")
         await user.should_see("Preparation")
         await user.should_see(marker="review-canvas")
         if kind == "indoor":
@@ -1320,7 +1329,7 @@ async def test_ifc_card_shows_empty_state_and_disabled_download_without_files(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = _result_project(tmp_path, "IfcEmpty")
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see("IFC model")
         await user.should_see("No IFC yet", marker="ifc-empty")
         await user.should_not_see(marker="ifc-viewer")
@@ -1337,7 +1346,7 @@ async def test_ifc_card_with_files_lists_classes_and_toggles_hidden_classes(
 ) -> None:
     project = _result_project(tmp_path, "IfcFiles")
     _write_bim(project)
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(
             marker="ifc-viewer"
         )  # the IFC model loads in a worker thread
@@ -1380,7 +1389,7 @@ async def test_ifc_section_slider_and_pick_shows_properties(
 ) -> None:
     project = _result_project(tmp_path, "IfcSection")
     _write_bim(project)
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(
             marker="ifc-viewer"
         )  # the IFC model loads in a worker thread
@@ -1534,7 +1543,7 @@ async def test_ifc_panel_ceilings_hidden_slider_greyed_window_details_and_show_a
 ) -> None:
     project = _result_project(tmp_path, "IfcPolish")
     _write_opening_props(_write_bim(project))
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(
             marker="ifc-viewer"
         )  # the IFC model loads in a worker thread
@@ -1662,7 +1671,7 @@ async def test_ifc_card_storey_panel_hides_whole_storeys(
         storey="2", psets={"Raumlot_Location": {"StoreyElevation": 2.8}}
     )
     (folder / "props.json").write_text(json.dumps(props), encoding="utf-8")
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(
             marker="ifc-viewer"
         )  # the IFC model loads in a worker thread
@@ -1696,7 +1705,7 @@ async def test_ifc_card_single_storey_has_no_storey_panel(
 ) -> None:
     project = _result_project(tmp_path, "IfcOneStorey")
     _write_bim(project)
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(marker="ifc-viewer")
         await user.should_not_see(marker="ifc-storeys-all")
     _no_error_logs(caplog)

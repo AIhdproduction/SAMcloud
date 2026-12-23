@@ -344,6 +344,8 @@ def _op_add_opening(ctx: _Context, op: EditOp) -> list[Change]:
                           height_source="photo" if photo is not None else "assistant",
                           evidence="photo" if photo is not None else "assistant", leaf_detected=False if kind == "door" else None,
                           glazed=bool(op.params.get("glazed")) if kind != "passage" else False)
+    if op.params.get("_user_only"):
+        opening.evidence = "manual"
     if ctx.cloud is not None and not op.params.get("_checked"):
         from samcloud.assistant.review_tools import _opening_fit
 
@@ -352,7 +354,13 @@ def _op_add_opening(ctx: _Context, op: EditOp) -> list[Change]:
         except Exception:  # noqa: BLE001 - no measurement: the plan checks decide
             fit = {}
         if float(fit.get("wall_points_per_m2") or 0.0) > ADD_OPENING_MAX_WALL_POINTS_M2:
-            raise EditError(f"The wall is closed there ({fit['wall_points_per_m2']:.0f} wall points per m2 in the opening): "
+            # only a place the user marked AND confirmed may become an opening against the point cloud (flagged manual)
+            if (op.params.get("_marking") or {}).get("allowed"):
+                opening.evidence = "manual"
+                ctx.resolved["_user_only"] = True
+                ctx.notes.append(f"new {kind} in wall {wall.id}: specified by the user, the point cloud shows a closed wall")
+            else:
+                raise EditError(f"The wall is closed there ({fit['wall_points_per_m2']:.0f} wall points per m2 in the opening): "
                             "no evidence for an opening.", key="assistant.edit.no_evidence", params={"kind": kind})
     ctx.resolved["_checked"] = True
     plan.openings.append(opening)

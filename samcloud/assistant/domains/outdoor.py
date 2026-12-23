@@ -437,10 +437,11 @@ class OutdoorDomain(AssistantDomain):
         if self._scene is not None:
             return self._scene
         from samcloud.assistant.domains.outdoor_scene import (
-            edits_file, load_model_cached, load_pipeline_scene, model_path, raw_model_path, scene_pickle_path,
+            load_model_cached, load_pipeline_scene, model_path, raw_model_path, scene_pickle_path,
         )
+        from samcloud.dxf.assistant_hooks import has_edits
 
-        if edits_file(self.project, self.level_id).is_file():
+        if has_edits(self.project, self.level_id):
             path = model_path(self.project, self.level_id)
             if path.is_file():
                 return load_model_cached(path)

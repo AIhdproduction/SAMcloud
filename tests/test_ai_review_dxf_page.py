@@ -280,7 +280,7 @@ async def test_indoor_building_view_keeps_the_assistant_on_the_first_storey(
     for name in (bim_ui_data.GLB_NAME, bim_ui_data.PROPS_NAME):
         shutil.copyfile(level_dir / name, building_dir / name)
     assert bim_ui_data.has_building_viewer(project)
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(marker="assistant-panel")
         await user.should_see(
             marker="ifc-viewer"

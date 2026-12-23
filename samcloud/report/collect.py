@@ -760,7 +760,12 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     if agreement:
         b.data["photo_agreement"] = agreement
         b.run = True
-    b.has = bool(images) or bool(warnings) or b.run or b.derived
+    from samcloud.assistant import focus
+
+    project_focus = focus.load(b.project_dir)
+    if project_focus:
+        b.data["project_focus"] = project_focus
+    b.has = bool(images) or bool(warnings) or bool(project_focus) or b.run or b.derived
     if alignment.source:
         b.derived = b.derived or alignment.source in ("derived", "mixed")
         b.run = b.run or alignment.source in ("run", "mixed")

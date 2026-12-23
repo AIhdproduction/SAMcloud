@@ -40,11 +40,12 @@ from __future__ import annotations
 import copy
 import logging
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.assistant import user_photos
 from samcloud.assistant.agent import TurnResult, run_turn
 from samcloud.assistant.chat_store import ChatStore
 from samcloud.assistant.domains.base import (
@@ -71,6 +72,7 @@ class _Pending:
     prompt: str
     provider: str
     model: str
+    photos: list[str] = field(default_factory=list)
 
 
 _PENDING: dict[tuple[str, str], _Pending] = {}
@@ -356,6 +358,10 @@ class AssistantService:
         return self._work_domain().selection_from_global_id(str(global_id or ""), point)
 
     def chip_label(self, sel: dict[str, Any]) -> str:
+        if sel.get("type") == "missing":
+            from samcloud.assistant.markings import chip_label
+
+            return chip_label(sel, current_language(), self.view_frame().get("origin_offset"))
         return self._work_domain().chip_label(sel, current_language())
 
     def global_ids_for(self, selections: list[dict[str, Any]]) -> list[str]:
@@ -371,9 +377,13 @@ class AssistantService:
         for sel in selections or []:
             if not isinstance(sel, dict):
                 continue
-            if sel.get("type") == "point":
+            if sel.get("type") in ("point", "missing"):
+                missing = {"missing": True} if sel["type"] == "missing" else {}
                 try:
-                    items.append({"point": [_r(sel["x"]), _r(sel["y"])]})
+                    if sel.get("ring"):
+                        items.append({"ring": sel["ring"], **missing})
+                    else:
+                        items.append({"point": [_r(sel["x"]), _r(sel["y"])], **missing})
                 except (KeyError, TypeError, ValueError):
                     continue
             elif sel.get("type") == "element" and sel.get("id"):
@@ -405,7 +415,132 @@ class AssistantService:
                     fresh.append(updated)
             elif sel.get("type") == "point":
                 fresh.append(dict(sel))
-        return fresh
+        return [*fresh, *self.markings()]
+
+    # ----------------------------------------------------------------------------------- markings of missing things
+    def markings(self) -> list[dict[str, Any]]:
+        """The user's open markings of this level (stored in ``edits.json``, so they are there after a new run)."""
+        try:
+            return self._history().open_markings()
+        except (HistoryError, OSError, ValueError, NotImplementedError) as error:
+            LOGGER.info("assistant: markings unreadable (%s)", type(error).__name__)
+            return []
+
+    def _history(self) -> History:
+        return History.load(self.project, self.level_id, self._backend())
+
+    def add_marking(self, x: float, y: float, z: float | None = None, *, ring: Any = None, kind: str | None = None,
+                    what: str = "", view: str = "plan") -> dict[str, Any]:
+        """Store "something is missing here" at domain metres (x, y); ``z`` = the clicked absolute height in the same
+        frame, None = the click has no height (then the storey floor, outdoors the terrain).  Raises ``ValueError``."""
+        from samcloud.assistant.markings import new_marking
+
+        frame = self.view_frame()
+        offset = frame.get("origin_offset")
+        source = "clicked"
+        if offset is not None:  # outdoors: absolute heights (LN02)
+            if z is None:
+                source, z = "terrain", self._terrain(float(x), float(y))
+            height = float(z) + float(offset[2])
+        elif z is None:
+            source, height = "floor", 0.0
+        else:
+            height = float(z) - float(frame.get("floor_z") or 0.0)
+        return self._history().add_marking(
+            new_marking(x, y, height, z_source=source, ring=ring, kind=kind, what=what, view=view)
+        )
+
+    def _terrain(self, x: float, y: float) -> float:
+        import numpy as np
+
+        try:
+            from samcloud.assistant.domains.outdoor_edits import surface_heights
+
+            domain = self._work_domain()
+            height = float(surface_heights(domain.current_model(), domain.support(), np.asarray([[x, y]]))[0])
+        except Exception as error:  # noqa: BLE001 - a place without terrain keeps the height of the origin
+            LOGGER.info("assistant: terrain height unknown (%s)", type(error).__name__)
+            return 0.0
+        return height if np.isfinite(height) else 0.0
+
+    def remove_marking(self, marking_id: str) -> None:
+        self._history().remove_marking(marking_id)
+
+    def candidates(self, element_ids: list[str]) -> list[dict[str, Any]]:
+        """Selections of the elements the assistant asks back about (unknown ids are left out)."""
+        domain = self._work_domain()
+        kinds = {str(row.get("id")): str(row.get("kind") or row.get("type") or "") for row in domain.element_list()}
+        found = [domain.refresh_selection({"type": "element", "kind": kinds[item], "id": item}, None)
+                 for item in element_ids if item in kinds]
+        return [item for item in found if item is not None]
+
+    def place_photos(self, selection: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
+        """Project photos that see a marked place, a point or an element, best first: ``[{"view", "distance_m",
+        "jpeg"}]`` (persons pixelated)."""
+        marking = self._place_of(selection)
+        if marking is None:
+            return []
+        from samcloud.assistant.markings import rectangle
+        from samcloud.assistant.photos import area_photos, site_element_photos
+
+        x, y, z = float(marking["x"]), float(marking["y"]), float(marking["z"])
+        half = 0.5
+        ring = marking.get("ring") or rectangle(x - half, y - half, x + half, y + half)
+        z_range = (z - half, z + half) if marking.get("z_source") == "clicked" else (z, z + 2.2)
+        offset = self.view_frame().get("origin_offset")
+        if offset is None:
+            plan = self.model()
+            upm = float(plan.units_per_metre or 1.0)
+            found = area_photos(self.project, plan, [[px * upm, py * upm] for px, py in ring], z_range, max_images=limit)
+        else:
+            shifted = [[px + float(offset[0]), py + float(offset[1])] for px, py in ring]
+            found = site_element_photos(self.project, shifted, z_range, max_images=limit)
+        return [
+            {"view": str(view.get("view")), "distance_m": view.get("distance_m"), "jpeg": image}
+            for view, image in zip(found.get("views") or [], found.get("images") or [])
+        ]
+
+    def _place_of(self, selection: dict[str, Any]) -> dict[str, Any] | None:
+        """A selection as the place :meth:`place_photos` looks at."""
+        if selection.get("type") == "missing":
+            return selection
+        outdoor = self.view_frame().get("origin_offset") is not None
+        if selection.get("type") == "point":
+            x, y = float(selection["x"]), float(selection["y"])
+            ground = self._terrain(x, y) + float(self.view_frame()["origin_offset"][2]) if outdoor else 0.0
+            return {"x": x, "y": y, "z": ground, "z_source": "floor"}
+        shapes = self.outlines_for([selection])
+        if not shapes:
+            return None
+        ring = shapes[0]["ring"]
+        xs, ys = [float(p[0]) for p in ring], [float(p[1]) for p in ring]
+        x, y = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+        ground = self._terrain(x, y) + float(self.view_frame()["origin_offset"][2]) if outdoor else 0.0
+        return {"x": x, "y": y, "z": ground, "z_source": "floor", "ring": [[float(p[0]), float(p[1])] for p in ring]}
+
+    # ------------------------------------------------------------------------------------------------- own photos
+    def add_photo(self, data: bytes) -> str:
+        """Store one of the user's photos (small, without metadata); raises ``user_photos.PhotoError``."""
+        from samcloud.assistant import user_photos
+
+        return user_photos.add(self.project, data)
+
+    def photos_seen(self) -> bool:
+        """Whether the chosen model gets attached photos (its settings and what the provider says about the model)."""
+        from samcloud.assistant.credentials import load_ai_credentials
+        from samcloud.assistant.providers import get_provider
+        from samcloud.assistant.settings import images_allowed, photos_wanted
+
+        settings = _resolved_settings(self.project)
+        settings.text_only = not photos_wanted(settings, "chat_photos")
+        if settings.text_only:
+            return False
+        info = get_provider(settings.provider, settings, load_ai_credentials()).model_info(settings.model)
+        return bool(images_allowed(settings, getattr(info, "supports_images", None)))
+
+    def photos_leave_computer(self) -> bool:
+        """True when attached photos go to a cloud provider (everything but the local Ollama)."""
+        return str(getattr(_resolved_settings(self.project), "provider", "") or "") != "ollama"
 
     # -------------------------------------------------------------------------------------------------------- ask
     def _ask_lock(self) -> threading.Lock:
@@ -418,12 +553,16 @@ class AssistantService:
         selection: list[dict[str, Any]],
         *,
         allow_manual: bool = False,
+        photos: list[str] | None = None,
+        locate: bool = False,
     ) -> TurnResult:
         """Run one assistant turn; the question and the answer are appended to chat.json.  A new proposal replaces the
         pending one; a turn without proposal keeps nothing pending.
 
         Before the turn, when ``edits.json`` exists, the accepted edits are re-applied if the pipeline recomputed the plan
         (``ensure_applied``, may write ``plan_model.json``); the turn itself (``run_turn``) never writes the plan.
+        ``photos``: ids of own photos (:meth:`add_photo`) that go with the question.  ``locate``: guided question without a
+        selection; the assistant looks for the element itself and may ask back (``TurnResult.asked``).
         Returns ``error_kind="busy"`` (pending unchanged) while another question of this level is running."""
         from samcloud.assistant.credentials import load_ai_credentials, redact
         from samcloud.assistant.settings import normalize_apply_mode
@@ -468,15 +607,20 @@ class AssistantService:
             selection = [
                 dict(sel) for sel in (selection or []) if isinstance(sel, dict)
             ]
-            store.append(
-                "user",
-                prompt,
-                {
-                    "selection": [self.chip_label(sel) for sel in selection],
-                    "provider": settings.provider,
-                    "model": settings.model,
-                },
-            )
+            markings = [sel for sel in selection if sel.get("type") == "missing"]
+            elements = [sel for sel in selection if sel.get("type") != "missing"]
+            labels = [self.chip_label(sel) for sel in selection]
+            photo_ids = [item for item in photos or [] if user_photos.path_of(self.project, item)][: user_photos.MAX_PHOTOS]
+            question_meta: dict[str, Any] = {
+                "selection": labels,
+                "provider": settings.provider,
+                "model": settings.model,
+            }
+            if photo_ids:
+                question_meta["photos"] = photo_ids
+            store.append("user", prompt, question_meta)
+            asked: dict[str, Any] = {}
+            extra = self._question_extras(markings, photo_ids, labels, locate, asked, allow_manual)
             from samcloud.assistant.domains.registry import resolve_tier
 
             tier = resolve_tier(domain, settings)
@@ -485,7 +629,7 @@ class AssistantService:
                 project=self.project,
                 level_id=self.level_id,
                 prompt=prompt,
-                selection=selection,
+                selection=elements,
                 settings=settings,
                 creds=creds,
                 allow_manual=allow_manual,
@@ -493,15 +637,19 @@ class AssistantService:
                 domain=domain,
                 tier=tier,
                 session=session,
+                **extra,
             )
             result.tier = tier
+            result.asked = asked
+            if photo_ids and not result.images_seen and result.error is None:
+                result.notes = [t("assistant.photo.not_seen", model=settings.model), *result.notes]
             self._remember_session(settings, session, result)
             applied_directly = False
             if mode == "yes" or (not mode and tier == TIER_FULL):
-                self._apply_directly(result, prompt, domain)
+                self._apply_directly(result, prompt, domain, photo_ids)
                 applied_directly = bool(result.applied)
             elif mode == "auto" and result.proposal is not None and not result.applied:
-                self._apply_auto(result, prompt, domain)
+                self._apply_auto(result, prompt, domain, photo_ids)
                 applied_directly = bool(result.applied)
             meta = {
                 "tools": result.tool_log,
@@ -531,13 +679,39 @@ class AssistantService:
             with _STATE_LOCK:
                 if result.proposal is not None and not result.applied:
                     _PENDING[self._key] = _Pending(
-                        result, prompt, result.provider, result.model
+                        result, prompt, result.provider, result.model, photo_ids
                     )
                 else:
                     _PENDING.pop(self._key, None)
             return result
         finally:
             lock.release()
+
+    def _question_extras(
+        self, markings: list[dict[str, Any]], photo_ids: list[str], labels: list[str], locate: bool, asked: dict[str, Any],
+        confirmed: bool,
+    ) -> dict[str, Any]:
+        """Arguments of ``run_turn`` for markings, own photos and the guided question; ``{}`` without any of them (the
+        prompt is then exactly the normal one)."""
+        blocks: list[str] = []
+        extra: dict[str, Any] = {}
+        if markings:
+            from samcloud.assistant.markings import prompt_block
+
+            offset = self.view_frame().get("origin_offset")
+            extra["markings"] = markings
+            blocks.append(prompt_block(markings, offset or [0.0, 0.0, 0.0], offset is not None, confirmed))
+        if photo_ids:
+            extra["images"] = user_photos.load(self.project, photo_ids)
+            blocks.append(user_photos.prompt_note(len(photo_ids), labels))
+        if locate:
+            from samcloud.assistant import locate as locate_tool
+
+            extra["extra_tools"] = [locate_tool.ask_tool(asked)]
+            blocks.append(locate_tool.PROMPT)
+        if blocks:
+            extra["context_extra"] = "\n\n".join(blocks)
+        return extra
 
     # ------------------------------------------------------------------------------------------- review session
     def _chat_session(self, settings: Any) -> Any:
@@ -577,7 +751,9 @@ class AssistantService:
             )
 
     # ------------------------------------------------------------------------------------------------- auto apply
-    def _apply_auto(self, result: TurnResult, prompt: str, domain: AssistantDomain) -> None:
+    def _apply_auto(
+        self, result: TurnResult, prompt: str, domain: AssistantDomain, photos: list[str] | None = None
+    ) -> None:
         """Apply mode "Auto": measure the passed proposal (copy, nothing on disk changes) and apply it only when it is
         measurably better or an explicit cosmetic wish without regression; otherwise it stays pending with the reason
         and the numbers (``result.auto``)."""
@@ -590,7 +766,7 @@ class AssistantService:
         kind = str(getattr(domain, "kind", "") or self.domain_kind or "indoor")
         verdict = auto_apply.decide(self.project, self.level_id, kind, result.proposal)
         if verdict.apply:
-            self._apply_directly(result, prompt, domain)
+            self._apply_directly(result, prompt, domain, photos)
             verdict.applied = bool(result.applied)
             verdict.edit_id = result.edit_id
             if not result.applied:
@@ -609,7 +785,7 @@ class AssistantService:
                 LOGGER.info("assistant: auto verdict not stored (%s)", type(error).__name__)
 
     def _apply_directly(
-        self, result: TurnResult, prompt: str, domain: AssistantDomain
+        self, result: TurnResult, prompt: str, domain: AssistantDomain, photos: list[str] | None = None
     ) -> None:
         """Full control: a proposal that passed the domain's QA is stored in the history right away (exactly like an
         accept, without the confirmation for deletions / many elements).  A failing QA never reaches this point (the
@@ -649,6 +825,7 @@ class AssistantService:
                 prompt=prompt,
                 provider=result.provider,
                 model=result.model,
+                photos=photos,
             )
         except HistoryError as error:
             LOGGER.info("assistant: full-control change not applied (%s)", error.key)
@@ -726,7 +903,7 @@ class AssistantService:
         report = History.load(
             self.project, self.level_id, self._backend()
         ).accept_with_report(
-            proposal, prompt=entry.prompt, provider=entry.provider, model=entry.model
+            proposal, prompt=entry.prompt, provider=entry.provider, model=entry.model, photos=entry.photos
         )
         self.last_accept = report
         with _STATE_LOCK:

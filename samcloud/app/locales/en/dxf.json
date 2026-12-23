@@ -1,9 +1,17 @@
 {
   "page": {
-    "title": "DXF/IFC export",
+    "title_plan": "DXF plan",
+    "title_ifc": "IFC model",
     "no_project": "Open a project before exporting DXF plans.",
     "not_ready": "DXF export needs a classified point cloud, but this project has none yet. Classify the point cloud first, then open this page again.",
     "advanced": "Advanced"
+  },
+  "view_status": {
+    "updating_plan": "Updating the DXF plan …",
+    "updating_ifc": "Updating the IFC model …",
+    "outdated_plan": "The exported DXF plan is older than the model.",
+    "outdated_ifc": "The exported IFC model is older than the plan.",
+    "update_now": "Update now"
   },
   "action": {
     "preview": "Create preview",
@@ -164,6 +172,7 @@
     "save_snapshot": "Save snapshot PNG"
   },
   "result": {
+    "export_title": "Export",
     "title": "Result",
     "placeholder": "Press Compute everything to create the plan.",
     "open_dxf_folder": "Open DXF folder",

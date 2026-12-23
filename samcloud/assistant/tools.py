@@ -318,6 +318,9 @@ class ToolContext:
     # {element id: consistent views} of the photo_evidence measurements of this turn (server side, the only proof of
     # an edit's photo evidence besides a photo op's stored measurement; see samcloud.assistant.edit_evidence)
     photo_tool_views: dict[str, int] = field(default_factory=dict)
+    # places where the user says something is missing (samcloud.assistant.markings): the add_* tools take their id
+    markings: list[dict[str, Any]] = field(default_factory=list)
+    marking_offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     _cloud_error: str | None = None
 
     @classmethod
@@ -974,6 +977,22 @@ def _note_photo_measurement(ctx: ToolContext, arguments: dict[str, Any], result:
         LOGGER.info("assistant: photo measurement not noted (%s)", type(error).__name__)
 
 
+def _marking_of(ctx: ToolContext, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+    """The marking of an ``add_*`` call and whether the call names it (taken out of ``arguments``).  Without a name the
+    marking next to the element is linked, the element then stays where the model measured it."""
+    from samcloud.assistant.markings import MARKING_PARAM, nearby
+
+    if not ctx.markings or not name.startswith("add_"):
+        return None, False
+    marking_id = arguments.pop(MARKING_PARAM, None)
+    if marking_id is None:
+        return nearby(arguments, ctx.markings, ctx.marking_offset), False
+    for marking in ctx.markings:
+        if str(marking.get("id")) == str(marking_id):
+            return marking, True
+    raise EditError(f"There is no marking {marking_id!r}.", key="assistant.edit.bad_params", params={"param": MARKING_PARAM})
+
+
 def dispatch(ctx: ToolContext, call: ToolCall) -> ToolResult:
     """Run one tool call; every failure becomes an error result (``error=True``), never an exception."""
     name = str(call.name or "")
@@ -1020,7 +1039,19 @@ def dispatch(ctx: ToolContext, call: ToolCall) -> ToolResult:
                 "Repeat the call with the parameter reason. Without evidence do not change the element.",
             )
         elif tool is not None:
-            result = tool.handler(ctx, call, dict(arguments))
+            arguments = dict(arguments)
+            marking, named = _marking_of(ctx, name, arguments)
+            if marking is not None:
+                from samcloud.assistant.markings import anchor_arguments, provenance
+
+                if named:
+                    arguments = anchor_arguments(name, arguments, marking, plan=ctx.proposal.plan,
+                                                 offset=ctx.marking_offset, outdoor=_is_outdoor(ctx))
+                ctx.proposal.user_place = {**provenance(marking), "allowed": bool(ctx.allow_manual)}
+            try:
+                result = tool.handler(ctx, call, dict(arguments))
+            finally:
+                ctx.proposal.user_place = None
             if is_edit and reason and not result.error:
                 ctx.edit_reasons[str(arguments.get("target") or name)] = reason[:300]
             if is_edit and not result.error:  # evidence photo | points | mixed of every op this call added

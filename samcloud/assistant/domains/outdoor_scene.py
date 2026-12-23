@@ -234,10 +234,12 @@ def ensure_model_file(project: Path | str, level_id: str = SITE_LEVEL) -> Path:
     With ``edits.json`` the pipeline hook keeps it current; when it is missing there, the base snapshot is copied (the
     history then re-applies the edits on it), never the edited ``scene.pkl`` (that would apply them twice).
     """
+    from samcloud.dxf.assistant_hooks import has_edits
+
     path = raw_model_path(project, level_id)
     pickle_path = scene_pickle_path(project)
     try:
-        if edits_file(project, level_id).is_file():
+        if has_edits(project, level_id):
             if not path.is_file():
                 base = base_path(project, level_id)
                 if base.is_file():

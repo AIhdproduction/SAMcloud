@@ -10,6 +10,7 @@ import numpy as np
 from nicegui import app, ui
 from starlette.responses import FileResponse, JSONResponse, Response
 
+from samcloud.app import export_queue
 from samcloud.app.pages import control_points, dense_cloud, dxf, home, projects, settings, sparse_cloud, targets
 from samcloud.app.i18n import current_language, t
 from samcloud.app.state import state
@@ -546,5 +547,8 @@ def create_application() -> None:
     ui.page("/control-points")(control_points.render)
     ui.page("/targets")(targets.render)
     ui.page("/dense")(dense_cloud.render)
-    ui.page("/dxf")(dxf.render)
+    app.get("/dxf", include_in_schema=False)(dxf.redirect_to_plan)
+    ui.page("/dxf/plan")(dxf.render_plan)
+    ui.page("/dxf/ifc")(dxf.render_ifc)
     ui.page("/settings")(settings.render)
+    app.timer(1.0, export_queue.tick)  # exports go on whatever page is open

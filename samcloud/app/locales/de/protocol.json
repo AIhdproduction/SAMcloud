@@ -299,6 +299,7 @@
   "camera": "Kamera",
   "rms": "Fehler (px)",
   "warnings": "Warnungen aus dem Lauf",
+  "project_focus": "Schwerpunkt des Projekts",
   "photo_agreement": "Übereinstimmung Modell / Fotos (pro Element)",
   "photo_agreement_line": "{scope}: {elements} Elemente gemessen, mittlere Übereinstimmung {agreement}/100, {share} % auf dem Foto, mittlerer Versatz {offset} cm",
   "photo_agreement_worst": "Schwächste Elemente (Übereinstimmung)",

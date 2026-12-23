@@ -1506,6 +1506,7 @@ class Proposal:
         # signature of every op target as it was before this proposal touched it (re-resolved after a recompute)
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []  # ids this proposal added
+        self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
 
     def apply(self, op: EditOp | dict[str, Any], *, cloud: Any | None = None, replay: bool = False) -> list[Change]:
@@ -1518,6 +1519,8 @@ class Proposal:
             op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+            if self.user_place is not None:
+                op.params["_marking"] = dict(self.user_place)
         take_meta(op)  # Evidence / reason inside the params are the review's metadata
         spec = op_spec(op.op)
         if spec is None:

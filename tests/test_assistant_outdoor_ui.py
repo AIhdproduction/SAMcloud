@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 import yaml
 from nicegui import ElementFilter, ui
+from nicegui.testing.user import User
 
 from assistant_outdoor_synthetic import (
     EMPTY_POINT,
@@ -381,7 +382,6 @@ async def test_assistant_off_leaves_the_drone_page_unchanged(
     )  # AI is on by default now
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="dxf-preview-svg", retries=100)
-        await user.should_see(marker="ifc-viewer")
         assert not _has(user, "assistant-panel") and not _has(
             user, "assistant-unsupported-hint"
         )
@@ -389,6 +389,11 @@ async def test_assistant_off_leaves_the_drone_page_unchanged(
         listeners = [
             listener.type for listener in _viewport(user)._event_listeners.values()
         ]
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer", retries=50)
+        assert not _has(user, "assistant-panel") and not _has(
+            user, "assistant-unsupported-hint"
+        )
         viewer = dict(_element(user, "ifc-viewer").props)
     assert (
         not any(name.startswith("data-sam") for name in props)
@@ -439,7 +444,6 @@ async def test_picks_in_svg_preview_and_ifc_share_one_selection(
         assert _order(user, ("dxf-preview-card", "assistant-panel", "ifc-card")) == [
             "dxf-preview-card",
             "assistant-panel",
-            "ifc-card",
         ]
         await user.should_see(marker="assistant-outdoor-scope")
         meta = dxf_preview.load_svg_meta(
@@ -450,7 +454,6 @@ async def test_picks_in_svg_preview_and_ifc_share_one_selection(
         assert tuple(
             json.loads(viewport.props["data-sam-origin"])
         ) == dxf_preview.svg_origin(meta)
-        assert _element(user, "ifc-viewer").props["pick-enabled"] is True
 
         _click_svg(
             user, *lv95(TREE_1["xy"][0] + 0.4, TREE_1["xy"][1] - 0.3)
@@ -464,7 +467,18 @@ async def test_picks_in_svg_preview_and_ifc_share_one_selection(
         assert (cx, cy) == pytest.approx(
             lv95(*TREE_1["xy"]), abs=0.05
         )  # overlay in LV95
+        await user.open("/dxf/ifc")  # the selection goes along to the IFC view
+        await user.should_see(marker="ifc-viewer", retries=50)
+        assert _order(user, ("dxf-preview-card", "ifc-card", "assistant-panel")) == [
+            "ifc-card",
+            "assistant-panel",
+        ]
+        assert _element(user, "ifc-viewer").props["pick-enabled"] is True
         assert _element(user, "ifc-viewer").props["selected-many"] == [TREE_GID]
+        assert await _chips(user) == chips
+        await user.open("/dxf")
+        await user.should_see(marker="dxf-preview-svg", retries=100)
+        assert await _chips(user) == chips
 
         fence = FENCE_AXIS[1]
         _click_svg(
@@ -481,6 +495,8 @@ async def test_picks_in_svg_preview_and_ifc_share_one_selection(
         assert _last_overlay(js)["selection"][0]["point"] == pytest.approx(
             [e, n], abs=0.01
         )
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer", retries=50)
         assert _element(user, "ifc-viewer").props["selected-many"] == []
 
         _ifc_pick(
@@ -528,7 +544,10 @@ async def test_proposal_colours_accept_and_undo_refresh_both_viewers(
         assert any(item.get("dashed") for item in preview) and any(
             item.get("fill") for item in preview
         )
-        viewer = _element(user, "ifc-viewer")
+        other = User(user.http_client)  # a second tab shows the IFC view
+        await other.open("/dxf/ifc")
+        await other.should_see(marker="ifc-viewer", retries=50)
+        viewer = _element(other, "ifc-viewer")
         assert viewer.props["highlight"] == {TREE_GID: AMBER}
         box = viewer.props["boxes"][0]
         assert box["min"][1] < 2.0 and box["max"][1] == pytest.approx(
@@ -546,7 +565,8 @@ async def test_proposal_colours_accept_and_undo_refresh_both_viewers(
         assert envjobs.calls[0]["rerun_all"] is False
         await _eventually(
             lambda: page.dxfp_url != url
-            and _element(user, "ifc-viewer").props["src"] != src
+            and _has(other, "ifc-viewer")
+            and _element(other, "ifc-viewer").props["src"] != src
         )
         await user.should_see("Done – DXF and IFC show the change.", retries=50)
         assert _last_overlay(js)["preview"] == []
@@ -566,12 +586,13 @@ async def test_proposal_colours_accept_and_undo_refresh_both_viewers(
             and f"Height {before:.2f} → {before + 2.0:.2f} m" in text
             for text in texts
         ), texts
-        url, src = page.dxfp_url, _element(user, "ifc-viewer").props["src"]
+        url, src = page.dxfp_url, _element(other, "ifc-viewer").props["src"]
         user.find(marker=f"assistant-undo-{edit_id}").click()
         await _eventually(lambda: len(envjobs.calls) == 2, timeout=10)
         await _eventually(
             lambda: page.dxfp_url != url
-            and _element(user, "ifc-viewer").props["src"] != src
+            and _has(other, "ifc-viewer")
+            and _element(other, "ifc-viewer").props["src"] != src
         )
         await user.should_see("Done – DXF and IFC show the change.", retries=50)
     assert _tree_height_in_dxf(project) == pytest.approx(before, abs=0.05)
@@ -592,10 +613,10 @@ async def test_full_control_applies_directly_and_refreshes(
         await user.should_see(marker="assistant-full-mode")
         await user.should_see(marker="dxf-preview-svg", retries=100)
         page = pages[-1]
-        await user.should_see(
-            marker="ifc-viewer"
-        )  # the IFC model loads in a worker thread, after the panel
-        url, src = page.dxfp_url, _element(user, "ifc-viewer").props["src"]
+        other = User(user.http_client)  # a second tab shows the IFC view
+        await other.open("/dxf/ifc")
+        await other.should_see(marker="ifc-viewer", retries=50)
+        url, src = page.dxfp_url, _element(other, "ifc-viewer").props["src"]
         await _ask(user, "set the tree near the house to 11 m", "assistant-applied")
         assert not _has(user, "assistant-accept")
         await _eventually(lambda: len(envjobs.calls) == 1, timeout=10)
@@ -605,7 +626,8 @@ async def test_full_control_applies_directly_and_refreshes(
         )
         await _eventually(
             lambda: page.dxfp_url != url
-            and _element(user, "ifc-viewer").props["src"] != src
+            and _has(other, "ifc-viewer")
+            and _element(other, "ifc-viewer").props["src"] != src
         )
         await user.should_see("Done – DXF and IFC show the change.", retries=50)
     assert _tree_height_in_dxf(project) == pytest.approx(11.0, abs=0.05)

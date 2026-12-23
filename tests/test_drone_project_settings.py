@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from samcloud.app import export_queue
 from samcloud.drone import project_settings as settings
 
 
@@ -65,7 +66,7 @@ def _page(project: Path, *, running: bool = False):
     page = object.__new__(DxfPage)
     page.controller = SimpleNamespace(project_dir=project, uses_environment_chain=True, blocked_message=None,
                                       environment_running=lambda: running)
-    page.env_was_running = False
+    page.shared = export_queue.PageState(controller=page.controller)
     page.busy = []
     page.apply_busy = page.busy.append
     page.update_environment_status = lambda: None
@@ -87,7 +88,7 @@ def test_page_switch_stores_the_setting_and_rewrites_a_computed_plan(tmp_path: P
     (project / "products" / "environment" / "cache" / "scene.pkl").write_bytes(b"x")
     page.set_environment_labels(True)                        # computed scene: fast CAD-only rerun from the scene step
     assert jobs == [((project, False), {"steps": "scene", "cad_only": True})]
-    assert page.env_was_running is True and page.busy == [True]
+    assert page.shared.running is True and page.busy == [True]
     assert notes[-1] == dxf_page.t("dxf.compute.env_labels_applying")
     page.set_environment_labels(True)                        # unchanged: nothing happens
     assert len(jobs) == 1

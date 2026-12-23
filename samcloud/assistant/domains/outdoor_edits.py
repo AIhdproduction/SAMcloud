@@ -1668,6 +1668,7 @@ class OutdoorProposal:
         self.notes: list[str] = []
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []
+        self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []
         self._support = support
         self._project = project
@@ -1692,6 +1693,8 @@ class OutdoorProposal:
             op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+            if self.user_place is not None:
+                op.params["_marking"] = dict(self.user_place)
         from samcloud.assistant.edits import take_meta
 
         take_meta(op)  # Evidence / reason inside the params are the review's metadata, never unknown parameters

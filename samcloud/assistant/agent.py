@@ -43,6 +43,8 @@ from samcloud.assistant.costs import (
 from samcloud.assistant.credentials import KEY_FIELDS, redact
 from samcloud.assistant.domains.base import normalize_tier
 from samcloud.assistant.edits import Proposal
+from samcloud.assistant.focus import load as load_focus
+from samcloud.assistant.focus import prompt_block
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import (
     CHARS_PER_TOKEN,
@@ -192,6 +194,9 @@ class TurnResult:
     session_resumed: bool = False
     session_seeded: bool = False
     tool_names: list[str] = field(default_factory=list)
+    images_seen: bool = False  # the user's own photos went to the model with the question
+    # guided question without a selection: {"question", "candidates": [element ids]} when the assistant asks back
+    asked: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -756,6 +761,9 @@ def run_turn(
     review: bool = False,
     extra_tools: list[Any] | None = None,
     session: Any = None,
+    images: list[bytes] | None = None,
+    markings: list[dict[str, Any]] | None = None,
+    context_extra: str = "",
 ) -> TurnResult:
     """One assistant turn; never raises for provider / tool / QA problems and never writes ``plan_model.json``.
 
@@ -780,6 +788,10 @@ def run_turn(
 
     Agentic providers (``provider.agentic``, the Claude subscription) run the tool loop themselves through
     ``provider.run_agent``; the tools, the QA (with its one correction round) and the cost accounting stay the same.
+
+    ``images`` (the user's own photos) go with the question to a model that sees images; ``markings`` (places where the
+    user says something is missing) give the ``add_*`` tools a ``marking`` parameter; ``context_extra`` is appended to
+    the context message.  Without them prompt and tools are unchanged.
 
     ``session`` (:class:`samcloud.assistant.review_session.ChatSession`, optional): the stored provider session to
     continue (``resume_id``: only a provider whose ``run_agent`` takes ``resume`` and only when every tool of this turn
@@ -817,6 +829,9 @@ def run_turn(
             review=bool(review),
             extra_tools=list(extra_tools or []),
             session=session,
+            images=list(images or []),
+            markings=list(markings or []),
+            context_extra="\n\n".join(part for part in (prompt_block(load_focus(project)), str(context_extra or "")) if part),
         )
     except ProviderError as error:
         return _error_result(result, str(error), error.kind, secrets)
@@ -857,6 +872,9 @@ def _run(
     review: bool = False,
     extra_tools: list[Any] | None = None,
     session: Any = None,
+    images: list[bytes] | None = None,
+    markings: list[dict[str, Any]] | None = None,
+    context_extra: str = "",
 ) -> TurnResult:
     model = result.model
     secrets = _secrets(creds)
@@ -942,6 +960,9 @@ def _run(
         system_extra=system_extra,
         review=review,
         extra_tools=extra_tools,
+        images=images,
+        markings=markings,
+        context_extra=context_extra,
     )
     try:
         return _attempt(
@@ -1005,6 +1026,9 @@ def _attempt(
     review: bool = False,
     extra_tools: list[Any] | None = None,
     session: Any = None,
+    images: list[bytes] | None = None,
+    markings: list[dict[str, Any]] | None = None,
+    context_extra: str = "",
 ) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
     model = result.model
@@ -1031,6 +1055,13 @@ def _attempt(
         window=budget.window,
         extra_tools=extra_tools,
     )
+    if markings:
+        from samcloud.assistant.markings import with_marking_parameter
+
+        frame = domain.view_frame()
+        ctx.markings = [dict(item) for item in markings]
+        ctx.marking_offset = [float(value) for value in frame.get("origin_offset") or (0.0, 0.0, 0.0)]
+        tools = with_marking_parameter(tools, ctx.markings)
     result.tool_names = [spec.name for spec in tools]
     conv = _Conversation(
         prompts.system_prompt(
@@ -1048,6 +1079,13 @@ def _attempt(
         history,
         prompt,
     )
+    if images and images_allowed:
+        conv.prompt.images = list(images)
+        result.images_seen = True
+    if context_extra:
+        inner = conv._context_for
+        conv._context_for = lambda cap: f"{inner(cap)}\n\n{context_extra}"
+        conv.context.content = conv._context_for(conv.element_cap)
     if system_extra:
         # the automatic review brings its complete, self-contained system prompt (no chat rules about asking the user)
         conv.system.content = (
@@ -1475,7 +1513,7 @@ def _attempt_agentic(
 
     def run_once(resume_id: str) -> Any:
         def messages() -> list[ChatMessage]:
-            return [conv.system, ChatMessage("user", _agentic_prompt(conv, resumed=bool(resume_id)))]
+            return [conv.system, ChatMessage("user", _agentic_prompt(conv, resumed=bool(resume_id)), images=conv.prompt.images)]
 
         tokens = _fit(conv, tools, budget, messages)
         result.prompt_tokens = max(result.prompt_tokens, tokens)
@@ -1486,6 +1524,8 @@ def _attempt_agentic(
         if reason:
             raise _Stop(reason, "cost_limit")
         resume_kwargs = {"resume": resume_id} if resume_id else {}
+        if conv.prompt.images:
+            resume_kwargs["images"] = list(conv.prompt.images)
         with budget.request(chars):
             run = provider.run_agent(
                 system.content,

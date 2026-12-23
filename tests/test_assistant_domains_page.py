@@ -63,7 +63,7 @@ async def test_drone_project_without_site_model_shows_the_no_scene_hint(tmp_path
     project = _ortho_outdoor(tmp_path, "DroneHint")
     _make_drone(project)
     __import__('samcloud.assistant.settings', fromlist=['x']).save_settings(__import__('samcloud.assistant.settings', fromlist=['x']).AssistantSettings(enabled=False))  # AI is on by default now
-    async with _dxf_user(project, monkeypatch) as user:  # assistant off: no hint
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:  # assistant off: no hint
         await user.should_see(marker="ifc-card")
         assert not _has(user, HINT) and not _has(user, "assistant-panel")
     _enable_assistant()
@@ -72,8 +72,10 @@ async def test_drone_project_without_site_model_shows_the_no_scene_hint(tmp_path
             # the outdoor domain is registered, but without scene.pkl it has no site model to edit yet
             await user.should_see(t("assistant.agent.outdoor_no_scene"), marker=HINT)
             assert not _has(user, "assistant-panel") and not _has(user, "assistant-variant-hint")
-            order = _order(user, ("dxf-preview-card", HINT, "ifc-card"))
-            assert order[-2:] == [HINT, "ifc-card"]
+            assert _order(user, ("dxf-preview-card", HINT, "ifc-card")) == ["dxf-preview-card", HINT]
+            await user.open("/dxf/ifc")
+            await user.should_see(marker=HINT)
+            assert _order(user, ("dxf-preview-card", HINT, "ifc-card")) == ["ifc-card", HINT]
             with user:
                 assert len(list(ElementFilter(marker=HINT))) == 1
     assert jobs == []
@@ -88,4 +90,8 @@ async def test_ortho_outdoor_without_environment_chain_shows_its_hint(tmp_path: 
         await user.should_see("environment", marker=HINT)
         assert not _has(user, "assistant-panel") and not _has(user, "assistant-variant-hint")
         assert "pick-enabled" not in next(iter(user.find(marker="result-canvas").elements)).props
-        assert _order(user, ("result-canvas", HINT, "ifc-card")) == ["result-canvas", HINT, "ifc-card"]
+        assert _order(user, ("result-canvas", HINT, "ifc-card")) == ["result-canvas", HINT]
+        await user.open("/dxf/ifc")
+        await user.should_see("environment", marker=HINT)
+        assert not _has(user, "assistant-panel") and not _has(user, "assistant-variant-hint")
+        assert _order(user, ("result-canvas", HINT, "ifc-card")) == ["ifc-card", HINT]

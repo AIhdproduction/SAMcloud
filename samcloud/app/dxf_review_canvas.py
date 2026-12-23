@@ -155,8 +155,14 @@ class DxfReviewCanvas(ui.element, component="dxf_review_canvas.js"):
         self._props["pick-enabled"] = bool(enabled)
         self.update()
 
+    def set_mark_mode(self, enabled: bool) -> None:
+        """Mark mode: a drag draws a rectangle, ``pick`` then also carries ``x2`` / ``y2``; middle / right drag pans."""
+        self._props["mark-mode"] = bool(enabled)
+        self.update()
+
     def set_selection_overlay(self, items: list[dict[str, Any]]) -> None:
-        """Highlighted selection: ``{"ring": [[x, y], ...]}`` outlines and ``{"point": [x, y]}`` markers (world units)."""
+        """Highlighted selection: ``{"ring": [[x, y], ...]}`` outlines and ``{"point": [x, y]}`` markers (world units), optional ``"color"``
+        (``#rrggbb``)."""
         self._props["selection-overlay"] = [dict(item) for item in items or []]
         self.update()
 

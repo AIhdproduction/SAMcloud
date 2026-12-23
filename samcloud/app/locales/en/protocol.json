@@ -299,6 +299,7 @@
   "camera": "Camera",
   "rms": "Error (px)",
   "warnings": "Warnings from the run",
+  "project_focus": "Project focus",
   "photo_agreement": "Model / photo agreement (per element)",
   "photo_agreement_line": "{scope}: {elements} elements measured, mean agreement {agreement}/100, {share} % on the photo, median offset {offset} cm",
   "photo_agreement_worst": "Weakest elements (agreement)",

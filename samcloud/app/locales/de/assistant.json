@@ -476,5 +476,88 @@
     "saved_not_better": "Änderung {id} rückgängig gemacht und als nicht besser markiert; die KI lernt daraus.",
     "badge_better": "besser",
     "badge_not_better": "nicht besser"
+  },
+  "marking": {
+    "mode_select": "Auswählen",
+    "mode_missing": "Fehlendes markieren",
+    "kind_label": "Was fehlt?",
+    "any": "Nicht angegeben",
+    "what": "Genauer (z. B. Schrank)",
+    "kind": {
+      "door": "Tür",
+      "window": "Fenster",
+      "wall": "Wand",
+      "furniture": "Möbel",
+      "ceiling_object": "Deckenobjekt",
+      "room": "Raum",
+      "roof_part": "Dachteil",
+      "other": "Sonstiges"
+    },
+    "hint": "Klicke im 3D-Modell auf die Stelle, an der etwas fehlt.",
+    "hint_plan": "Klicke auf die Stelle, an der etwas fehlt, oder ziehe ein Rechteck auf. Verschieben: mittlere oder rechte Maustaste.",
+    "too_many": "Höchstens {count} Elemente und Markierungen auf einmal.",
+    "user_specified": "vom Benutzer angegeben",
+    "cloud_button": "Hier fehlt etwas",
+    "cloud_saved": "Markiert: {label}. Weiter unter «DXF» oder «IFC», Karte «KI-Assistent».",
+    "cloud_failed": "Die Markierung konnte nicht gespeichert werden.",
+    "no_storey": "An dieser Stelle gibt es kein Geschoss mit einem Plan."
+  },
+  "adjust": {
+    "open": "Anpassen",
+    "close": "Anpassen beenden",
+    "hint": "Schritt für Schritt etwas ändern oder ergänzen, oder unten frei schreiben.",
+    "step_goal": "1. Ziel",
+    "step_photo": "2. Bild (freiwillig)",
+    "step_text": "3. Beschreiben und senden",
+    "which": "Welches Element ist gemeint?",
+    "goal": {
+      "element": "Ein Element ändern: im Plan oder im 3D-Modell anklicken",
+      "missing": "Etwas fehlt: die leere Stelle markieren",
+      "nothing": "Nichts anklicken: die KI sucht das Element und fragt bei mehreren nach"
+    }
+  },
+  "photo": {
+    "attach": "Foto anhängen",
+    "project": "Projektfoto dieser Stelle",
+    "hint": "Höchstens {count} Fotos. Auch Hineinziehen oder Einfügen (Strg+V) geht.",
+    "alt": "Angehängtes Foto {index}",
+    "remove": "Foto {index} entfernen",
+    "use": "Projektfoto {index} verwenden",
+    "project_title": "Projektfotos: {place}",
+    "project_none": "Kein Projektfoto zeigt diese Stelle.",
+    "privacy_cloud": "Die Fotos gehen beim Senden an den gewählten KI-Anbieter. Personen darauf werden nicht verpixelt. Standort und andere Metadaten sind entfernt.",
+    "privacy_local": "Die Fotos bleiben auf diesem Computer (lokale KI). Personen darauf werden nicht verpixelt.",
+    "model_blind": "Das gewählte Modell bekommt keine Bilder (es kann keine sehen oder Fotos sind ausgeschaltet). Beim Senden zählt nur der Text.",
+    "not_seen": "Die Fotos wurden nicht verwendet: {model} bekommt keine Bilder.",
+    "unreadable": "Das Bild ist nicht lesbar. Möglich sind JPG, PNG und WebP.",
+    "heic": "HEIC-Fotos kann SAMcloud nicht lesen. Bitte als JPG speichern.",
+    "too_large": "Das Bild ist zu gross (höchstens {mb} MB).",
+    "rejected": "Datei abgelehnt: nur JPG, PNG oder WebP bis {mb} MB.",
+    "too_many": "Höchstens {count} Fotos je Nachricht."
+  },
+  "focus": {
+    "title": "Was ist in diesem Projekt am wichtigsten? (freiwillig)",
+    "text_label": "In eigenen Worten",
+    "hint": "Die KI prüft diese Bereiche zuerst und besonders genau. Gilt ab dem nächsten KI-Lauf, höchstens 500 Zeichen.",
+    "preset": {
+      "trees": "Bäume und Stämme",
+      "facade": "Fassade und Gebäude mit Gelände",
+      "roof": "Dach",
+      "roads": "Strassen, Randsteine, Beläge",
+      "walls": "Innenwände und Türen",
+      "fittings": "Einbauten und Möbel",
+      "windows": "Fenster und Öffnungen",
+      "stairs": "Treppen"
+    },
+    "text": {
+      "trees": "Bäume vollständig, mit richtigem Stamm, Höhe und Krone.",
+      "facade": "Fassaden und Gebäude genau, mit richtigem Anschluss an das Gelände.",
+      "roof": "Dachform, Kanten und Aufbauten genau.",
+      "roads": "Strassen, Randsteine und Beläge mit genauen Kanten.",
+      "walls": "Innenwände und Türen mit genauer Lage und Dicke.",
+      "fittings": "Einbauten und Möbel vollständig, mit richtiger Form und Lage.",
+      "windows": "Alle Fenster und Öffnungen mit genauer Grösse und Höhe.",
+      "stairs": "Treppen vollständig, mit richtigen Stufen und Höhen."
+    }
   }
 }

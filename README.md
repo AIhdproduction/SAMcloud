@@ -647,7 +647,13 @@ never uses approximate, ballpark transformations.
 
 ## DXF export
 
-The optional **DXF** page (`/dxf`, also reachable from the "DXF export (optional)"
+The sidebar entry **DXF/IFC** opens two views of the same model: **DXF**
+(`/dxf/plan`, the 2D plan) and **IFC** (`/dxf/ifc`, the 3D viewer). Compute, export,
+AI review and assistant are the same in both; `/dxf` leads to the DXF view.
+After an assistant edit, a new clean plan or a DXF export, both files are
+written again; a view shows "updating …" until its file is ready.
+
+The optional **DXF** view (also reachable from the "DXF export (optional)"
 step on the overview) turns a classified LAS file into 2D CAD plans: one DXF per
 storey for indoor projects, one site plan for outdoor projects. Nothing on this
 page runs by itself. Opening the page, switching level or changing a setting
@@ -813,7 +819,7 @@ lists as "Custom 82": rename that class to **Road marking** in Cyclone 3DR once.
 
 ## IFC export
 
-On indoor projects the DXF page is the **DXF/IFC** page. **Compute everything**
+On indoor projects **Compute everything** (in the DXF and the IFC view)
 runs: orthophoto, segmentation, clean plan, **Refine openings**, clean plan
 again (with the refined openings), DXF export and IFC export (with the 3D
 DXF). One button therefore produces a 2D DXF, a 3D DXF and an IFC4 file. All
@@ -859,7 +865,9 @@ local Ollama server unless you choose another provider; if the AI is off,
 unreachable or fails, DXF and IFC are written exactly as without it. Details:
 [docs/ai_review.md](docs/ai_review.md).
 
-- **Chat** beside the DXF page: ask for a change ("make this door 80 cm wide").
+- **Chat** on the DXF and IFC pages: ask for a change ("make this door 80 cm
+  wide"), mark a place where something is missing, or attach own photos.
+- **Project focus:** tell the review and the chat what matters most in a project.
 - **Automatic AI review** while DXF and IFC are generated: the AI goes through
   every element once (indoor: walls, doors, windows, furniture, ceiling objects,
   rooms; outdoor: buildings, fences, site walls, curbs, trees, manholes,
@@ -874,8 +882,9 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
 - **Photos are on by default** (`review_photos`): images go to every model that
   can see images and never to a text-only model (`text_only: auto`).
 - **Privacy blur is always on:** persons, faces and screens are pixelated in
-  every image sent to a model or stored with the review; a photo without a mask
-  is withheld. The setting cannot be switched off.
+  every project image sent to a model or stored with the review; a photo without
+  a mask is withheld. The setting cannot be switched off. Photos you attach to
+  the chat yourself are sent as they are, only without metadata.
 - **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
   final turn of `review_final_turn_s` (1800 s); with the automatic setting,
   failing checks add time and the limit is at most 8 hours
@@ -912,7 +921,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
-| DXF (indoor: DXF/IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
+| DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
 **Storage check.** The create-project form shows the images found (for 360

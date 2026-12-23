@@ -722,10 +722,11 @@ class DxfPageController:
     def assistant_edits_version(self, level_id: str | None) -> str:
         """'' without an assistant ``edits.json``; else a token of edits.json, the assistant state.json and the ortho
         plan_model.json (changes on accept, undo and when the pipeline re-applies the edits)."""
-        from samcloud.dxf.assistant_hooks import edits_path
+        from samcloud.dxf.assistant_hooks import edits_path, has_edits
 
-        edits = edits_path(self.project_dir, self.assistant_level_key(level_id))
-        if not edits.is_file():
+        key = self.assistant_level_key(level_id)
+        edits = edits_path(self.project_dir, key)
+        if not has_edits(self.project_dir, key):
             return ""
         paths = [edits, edits.with_name("state.json")]
         try:
@@ -980,6 +981,21 @@ class DxfPageController:
 
         exported = self.exported_clean_dxf(level_id)
         return exported.is_file() and edits_newer_than(self.project_dir, "site" if level_id is None else str(level_id), exported)
+
+    def export_outdated(self, level_id: str | None, view: str) -> bool:
+        """True when the level's written file of a view ("plan" = DXF, "ifc") misses the current plan or its edits (file
+        times and the IFC manifest only). Without a written file there is nothing outdated."""
+        from samcloud.bim import ui_data as bim_ui_data
+        from samcloud.dxf.assistant_hooks import edits_newer_than
+
+        key = self.assistant_level_key(level_id)
+        if view == "ifc":
+            exported = bim_ui_data.find_ifc(self.project_dir, key)
+            if exported is not None and not self.uses_environment_chain and self.ifc_export_status(key) == "stale":
+                return True
+        else:
+            exported = self.outdoor_export_files().get("dxf") or self.exported_clean_dxf(level_id)
+        return exported is not None and exported.is_file() and edits_newer_than(self.project_dir, key, exported)
 
     def export_language_outdated(self, level_id: str | None = None) -> bool:
         """True when the level's exported clean DXF was written in another (known) language than the current UI language."""
