@@ -91,7 +91,7 @@ from samcloud.scan_cad.glazing import window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside
 from samcloud.scan_cad.project import is_scan_project
-from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls
+from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
@@ -976,6 +976,8 @@ def _generate_indoor_clean_plan(
     scan = None
     if plan_settings.indoor_scan_walls.enabled:
         scan = scan_walls(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, project, plan_settings.indoor_scan_walls)
+        if scan is None:
+            _LOGGER.warning("clean plan: no scanner or camera position fits this storey (products/scan_views.json): the walls come from the photo detection, their thickness is less certain")
     if scan is None:
         faces = extract_axis_wall_faces(wall_points, grid, units_per_metre=units_per_metre, passable=free_space, extra_directions=plan_settings.indoor_wall_directions)
     else:
@@ -1079,6 +1081,8 @@ def _generate_indoor_clean_plan(
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
+    if scan is not None:
+        openings = without_free_standing_doors(scan, openings, units_per_metre)
     if opening_points and scan is None:
         recovered = facade_windows(np.vstack(opening_points), faces, openings, free_space, grid, units_per_metre)
         opening_points.clear()
@@ -1727,7 +1731,7 @@ def _generate_indoor_clean_plan(
         scale_factor=frame.scale_factor, frame=frame, settings_fingerprint=clean_plan_fingerprint(project, level, plan_settings),
         layers=output_layers, statuses=statuses, layer_colors=colors,
         background=BackgroundImage(None, None, (grid.min_x, grid.max_y - grid.height * grid.pixel_size, grid.min_x + grid.width * grid.pixel_size, grid.max_y)),
-        fingerprint_inputs={"indoor_floor_polygons": [_polygon_points(polygon) for polygon in floor_polygons], "units_per_metre": metric_units_per_metre, "detector_units_per_metre": units_per_metre, "scale_source": plan_scale_info.scale_source, "windows_on_interior_walls": 0, "wall_evidence_coverage": wall_evidence_coverage, "ceiling_coverage": float(np.mean(rooms_data.coverage_mask[free_space])) if free_space.any() else 0.0, "rooms": len(rooms_data.polygons), "rooms_skipped": rooms_data.skipped, "ceiling_wall_pieces": len(ceiling_faces), "ceiling_wall_length": float(sum(face.length for face in ceiling_faces) / max(units_per_metre, 1e-9)), "ceiling_edges_rejected": ceiling_edges_rejected, "fine_label_source": fine_label_source, "footprint_kinds": footprint_kinds, "footprint_dev90_max": footprint_dev90_max, "free_footprint_labels": free_footprint_labels, "fixtures_rejected": fixtures_rejected, "einb_rejected": einb_rejected, "doors_total": sum(item.kind == "DOOR" for item in openings), "doors_with_leaf": sum(item.kind == "DOOR" and item.hinge_side is not None for item in openings), "doors_with_leaf_flat": sum(item.kind == "DOOR" and item.leaf_mode == "flat" for item in openings), "doors_opening_only": sum(item.kind == "DOOR" and item.hinge_side is None for item in openings), "passages": sum(item.kind == "passage" for item in openings), "doors_deduplicated": doors_deduplicated, "windows_snapped": len(windows), "wall_extended_pieces": wall_extended_pieces, "wall_extended_length": wall_extended_length / max(units_per_metre, 1e-9), **footprint_metrics},
+        fingerprint_inputs={"indoor_floor_polygons": [_polygon_points(polygon) for polygon in floor_polygons], "units_per_metre": metric_units_per_metre, "detector_units_per_metre": units_per_metre, "scale_source": plan_scale_info.scale_source, "windows_on_interior_walls": 0, "wall_evidence_coverage": wall_evidence_coverage, "ceiling_coverage": float(np.mean(rooms_data.coverage_mask[free_space])) if free_space.any() else 0.0, "rooms": len(rooms_data.polygons), "rooms_skipped": rooms_data.skipped, "ceiling_wall_pieces": len(ceiling_faces), "ceiling_wall_length": float(sum(face.length for face in ceiling_faces) / max(units_per_metre, 1e-9)), "ceiling_edges_rejected": ceiling_edges_rejected, "fine_label_source": fine_label_source, "footprint_kinds": footprint_kinds, "footprint_dev90_max": footprint_dev90_max, "free_footprint_labels": free_footprint_labels, "fixtures_rejected": fixtures_rejected, "einb_rejected": einb_rejected, "doors_total": sum(item.kind == "DOOR" for item in openings), "doors_with_leaf": sum(item.kind == "DOOR" and item.hinge_side is not None for item in openings), "doors_with_leaf_flat": sum(item.kind == "DOOR" and item.leaf_mode == "flat" for item in openings), "doors_opening_only": sum(item.kind == "DOOR" and item.hinge_side is None for item in openings), "passages": sum(item.kind == "passage" for item in openings), "doors_deduplicated": doors_deduplicated, "windows_snapped": len(windows), "wall_extended_pieces": wall_extended_pieces, "wall_extended_length": wall_extended_length / max(units_per_metre, 1e-9), **({"scan_walls_missing": True} if scan is None and plan_settings.indoor_scan_walls.enabled else {}), **footprint_metrics},
         layer_linetypes=linetypes, layer_hatches=hatches, layer_styles=styles, blocks=blocks, variant="ortho",
     )
     metrics = indoor_wall_metrics(result)

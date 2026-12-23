@@ -31,8 +31,9 @@ def stations(project: Path | str) -> list[dict[str, Any]]:
     origin = _local_origin(project)
     if origin is not None:
         for item in items:
-            if item.get("scanner_position"):
-                item["scanner_position"] = [float(a - b) for a, b in zip(item["scanner_position"], origin)]
+            for name in ("scanner_position", "camera_position"):
+                if item.get(name):
+                    item[name] = [float(a - b) for a, b in zip(item[name], origin)]
     return items
 
 

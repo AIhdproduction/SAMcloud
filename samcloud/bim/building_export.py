@@ -609,6 +609,10 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     from samcloud.scan_cad.project import is_scan_project
 
     levels_config = load_dxf_config().levels
+    if is_scan_project(project_root):
+        from samcloud.scan_cad.walls import end_at_next_floor
+
+        plans = [end_at_next_floor(plan, above) for plan, above in zip(plans, [*plans[1:], None])]
     scenes = [build_scene(plan, arriving_stairs=stairs_arriving_at(plan, plans)) for plan in plans]
     combined = combine_level_scenes(scenes)
     measured = {storey_id for plan, scene in zip(plans, scenes) if plan.ceiling_z is not None and plan.ceiling_z > plan.floor_z

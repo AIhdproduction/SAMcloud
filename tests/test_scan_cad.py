@@ -532,3 +532,99 @@ def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
     source.write_bytes(b"another cloud")
     scan_run.run(tmp_path, source)
     assert jobs[0] == ("prepare_levels",) and len(jobs) == 3
+
+
+def test_unknown_storey_names_get_a_clear_message(tmp_path, capsys):
+    from samcloud.scan_cad import run as scan_run
+
+    source = tmp_path / "products" / "classified" / "classified.las"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"cloud")
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="without --levels"):
+        scan_run.run(tmp_path, source, ["level_1"])
+    clouds = tmp_path / "products" / "scan_cad"
+    clouds.mkdir()
+    (clouds / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"name": "EG"}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"unknown storey level_9; this project has level_1 \(EG\)"):
+        scan_run.run(tmp_path, source, ["level_1", "level_9"])
+
+
+def test_walls_from_the_photo_detection_are_reported(tmp_path):
+    from samcloud.scan_cad.run import photo_walls_warning
+
+    result = tmp_path / "products" / "dxf" / "level_1" / "ortho" / "result.json"
+    result.parent.mkdir(parents=True)
+    result.write_text('{"fingerprint_inputs": {"scan_walls_missing": true}}', encoding="utf-8")
+    assert "photo detection" in photo_walls_warning(tmp_path, "level_1")
+    result.write_text('{"fingerprint_inputs": {}}', encoding="utf-8")
+    assert photo_walls_warning(tmp_path, "level_1") is None
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_mobile_scan_gets_measured_walls_from_its_cameras(tmp_path, named):
+    """Two rooms with a 12 cm wall between them; the camera next to the wall stands behind it."""
+    from samcloud.scan_cad.walls import scan_walls
+
+    rooms = [_wall_surface(0, 0.0, 5, 0.0, (0, 0))[0], _wall_surface(0, 0.12, 5, 0.12, (0, 0), seed=1)[0]]
+    points = np.vstack(rooms)
+    header = laspy.LasHeader(point_format=7, version="1.4")
+    header.scales = [0.001] * 3
+    cloud = laspy.LasData(header)
+    cloud.x, cloud.y, cloud.z = points.T
+    cloud.classification = np.full(len(points), 100, dtype=np.uint8)
+    cloud.point_source_id = np.full(len(points), 3 if named else 0, dtype=np.uint16)
+    cloud.write(tmp_path / "level_1.las")
+    (tmp_path / "products").mkdir()
+    cameras = [{"index": 3 + i, "scene": "indoor", "scanner_position": None, "camera_position": [2.5, y, 1.5]} for i, y in enumerate((-3.0, 0.5))]
+    (tmp_path / "products" / "scan_views.json").write_text(json.dumps({"stations": cameras}), encoding="utf-8")
+    scan = scan_walls(tmp_path / "level_1.las", Frame(np.zeros(3)), 0.0, 3.0, tmp_path, ScanWallSettings(enabled=True))
+    assert [wall.evidence for wall in scan.walls] == ["two-sided"]
+    assert scan.walls[0].thickness == pytest.approx(0.12, abs=0.015)
+
+
+def test_door_without_a_wall_beside_it_is_no_door():
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty = np.zeros((80, 140), dtype=bool)
+    scan = _walls_of(_wall_surface(0, 0, 1.5, 0, (1, -3)))
+    beside, alone = (SimpleNamespace(kind="DOOR", center=(x, 0.1), width=0.9, axis_angle=0.0) for x in (2.0, 4.0))
+    assert scan_openings(scan, [beside, alone], empty, empty, empty, grid, 1.0) == [beside]
+    along = SimpleNamespace(kind="DOOR", center=(0.75, -0.25), width=0.9, axis_angle=0.0)
+    assert scan_openings(scan, [along], empty, empty, empty, grid, 1.0) == []
+
+
+def test_wall_no_longer_than_its_door_goes_into_the_wall_beside_it():
+    from samcloud.ortho.vector.double_walls import WallRun, _doors_into_neighbour_walls, _Face
+
+    face = lambda index, a, b: _Face(index, np.array([a, 0.0]), np.array([b, 0.0]), {}, 1)  # noqa: E731
+    faces = [face(0, 0, 3), face(1, 3, 4.1), face(2, 4.1, 5)]
+    runs = [WallRun(i, 0.0, f.length, t, "interior", "two-sided") for i, (f, t) in enumerate(zip(faces, (0.2, 0.05, 0.14)))]
+    door = SimpleNamespace(kind="DOOR", center=(3.55, 0.02), width=1.15, axis_angle=0.0)
+    assert _doors_into_neighbour_walls(runs, faces, [door], 1.0) == 1
+    assert [(run.face, run.start, run.end) for run in runs] == [(0, 0.0, pytest.approx(4.1)), (2, 0.0, pytest.approx(0.9))]
+    long = [WallRun(0, 0.0, 3.0, 0.2, "interior", "two-sided"), WallRun(1, 0.0, 1.1, 0.05, "interior", "two-sided")]
+    narrow = SimpleNamespace(kind="DOOR", center=(3.55, 0.02), width=0.8, axis_angle=0.0)
+    assert _doors_into_neighbour_walls(long, faces, [narrow], 1.0) == 0 and len(long) == 2
+
+
+def test_wall_of_a_hall_ends_under_the_floor_above_and_goes_on_beside_it():
+    from samcloud.bim.plan_model import BuildingPlan, PlanOpening, PlanRoom, PlanWall
+    from samcloud.bim.scene_builder import build_scene
+    from samcloud.scan_cad.walls import end_at_next_floor
+
+    def plan(name, floor, ceiling, x1, walls, openings=()):
+        ring = [[0, 0], [x1, 0], [x1, 5], [0, 5]]
+        room = PlanRoom(id=f"{name}R", name="Raum", polygon={"exterior": ring, "holes": []}, area_m2=5.0 * x1, label_point=(1, 1), floor_z=floor, ceiling_z=ceiling)
+        return BuildingPlan("p", name, name, 1.0, {"origin": [0, 0, 0], "scale_factor": 1.0, "rotation": np.eye(3).tolist()}, floor, floor + 3.6,
+                            walls=walls, rooms=[room], openings=list(openings))
+
+    door = PlanOpening(id="O1", kind="DOOR", center=(2.0, -0.1), width_m=0.9, wall_thickness_m=0.2, axis_angle=0.0, host_wall_id="W1")
+    hall = plan("level_1", 0.0, 7.6, 10, [PlanWall("W1", [(0, -0.1), (10, -0.1)], 0.2, height_m=7.0, height_source="points"),
+                                          PlanWall("W2", [(10.1, 0), (10.1, 5)], 0.2, height_m=3.6, height_source="room_ceiling")], [door])
+    above = plan("level_2", 4.6, 8.2, 6, [PlanWall("W1", [(0, -0.1), (6, -0.1)], 0.2)])
+    cut = end_at_next_floor(hall, above)
+    assert [(w.id, w.height_m) for w in cut.walls] == [("W1", None), ("W1_2", 7.0), ("W2", 3.6)]
+    assert cut.walls[0].centreline[1][0] == pytest.approx(6.1, abs=0.05) and cut.openings[0].host_wall_id == "W1"
+    assert end_at_next_floor(hall, None) is hall and hall.walls[0].height_m == 7.0
+    tops = sorted((round(float(e.params.start[0]), 1), round(float(e.params.height), 2)) for e in build_scene(cut).elements.values() if type(e).__name__ == "WallElement")
+    assert tops[0][1] == pytest.approx(3.6, abs=0.02) and max(top for _, top in tops) >= 7.0

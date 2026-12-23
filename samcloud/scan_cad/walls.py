@@ -17,8 +17,8 @@ from typing import Any
 
 import numpy as np
 from scipy.spatial import cKDTree
-from shapely import STRtree
-from shapely.geometry import LineString, Polygon
+from shapely import STRtree, contains_xy
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 WALL_CODE = 100
@@ -392,28 +392,34 @@ def wall_band(face: ScanFace, wall: ScanWall) -> Polygon:
 
 
 def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Thinned wall points of a storey cloud (x, y, height), the vector to their station and whether it stood outdoors;
+    """Thinned wall points of a storey cloud (x, y, height), the vector to where they were seen from and whether that was outdoors;
     last the wall, door and window points (x, y, height, class) for the glazing, the ceiling points (x, y, height) and the
     plan points at the height of door frame heads.
 
-    Points without a known station (``point_source_id`` missing or 0) are left out: their solid side is unknown."""
+    A tripod scan names the station of every point (``point_source_id``); points without one are left out, their solid side is
+    unknown.  A mobile scan has no stations, only the cameras along its way, and a cloud may name no station at all: then every
+    point is seen from the nearest position with a free line to it (:func:`seen_from`)."""
     from samcloud.dxf.las_source import iter_source_chunks
     from samcloud.scan_cad.project import stations
 
-    known = {int(item["index"]): item for item in stations(project) if item.get("scanner_position") and item.get("index") is not None}
+    items = stations(project)
+    known = {int(item["index"]): item for item in items if item.get("scanner_position") and item.get("index") is not None}
+    mobile = [int(item["index"]) for item in items if not item.get("scanner_position") and item.get("camera_position") and item.get("index") is not None]
+    views = [(item.get("scanner_position") or item.get("camera_position"), item.get("scene") == "outdoor") for item in items
+             if item.get("scanner_position") or item.get("camera_position")]
     empty = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool), np.zeros((0, 4)), np.zeros((0, 3)), np.zeros((0, 2))
-    if not known:
+    if not views:
         return empty
     position, outside = np.full((65536, 2), np.nan), np.zeros(65536, dtype=bool)
     for index, item in known.items():
         position[index] = frame.to_local(np.asarray([item["scanner_position"]], dtype=float))[0, :2]
         outside[index] = item.get("scene") == "outdoor"
     parts, ids, frames, low, heads = [], [], [], [], []
+    free, free_parts = np.ones(65536, dtype=bool), []  # points of no station
+    free[list(known)] = False
     grid = np.asarray((0.01, 0.01, 0.10))
     for chunk in iter_source_chunks(source, 5_000_000):
         names = {str(name).lower() for name in chunk.point_format.dimension_names}
-        if "point_source_id" not in names:
-            return empty
         codes = np.asarray(chunk.classification)
         head = np.column_stack((chunk.x, chunk.y, chunk.z))[np.isin(codes, HEAD_CODES)]
         head = frame.to_local(head)
@@ -429,23 +435,81 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
         ceiling = ceiling[ceiling[:, 2] >= LOWEST_CEILING_M]
         low.append(ceiling[np.unique(np.floor(ceiling / 0.05).astype(np.int64), axis=0, return_index=True)[1]])
         chosen = codes == WALL_CODE
-        station = np.asarray(chunk["point_source_id"])[chosen]
+        station = np.asarray(chunk["point_source_id"])[chosen] if "point_source_id" in names else np.zeros(int(chosen.sum()), dtype=np.uint16)
         local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[chosen])
         local[:, 2] -= floor_z
-        keep = (local[:, 2] >= 0.20) & (local[:, 2] <= top_m) & np.isfinite(position[station, 0])
+        high = (local[:, 2] >= 0.20) & (local[:, 2] <= top_m)
+        loose = local[high & (free[station] if "point_source_id" in names else True)]
+        named = station[high & (free[station] if "point_source_id" in names else True)]
+        first = np.unique(np.floor(loose / grid).astype(np.int64), axis=0, return_index=True)[1]
+        free_parts.append(np.column_stack((loose[first], named[first])))
+        keep = high & np.isfinite(position[station, 0]) & ("point_source_id" in names)
         local, station = local[keep], station[keep]
         if len(local):
             _, first = np.unique(np.column_stack((np.floor(local / grid).astype(np.int64), station)), axis=0, return_index=True)
             parts.append(local[first])
             ids.append(station[first])
-    if not parts:
+    if not frames:
         return empty
-    points, station = np.vstack(parts), np.concatenate(ids)
-    return points, position[station] - points[:, :2], outside[station], np.vstack(frames), np.vstack(low), np.vstack(heads)
+    loose, frames = np.vstack(free_parts), np.vstack(frames)
+    if parts:
+        loose = loose[np.isin(loose[:, 3], mobile)]
+        points, station = np.vstack(parts), np.concatenate(ids)
+        seen, outdoor = position[station] - points[:, :2], outside[station]
+    else:
+        points, seen, outdoor = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool)
+    if len(loose):
+        places = frame.to_local(np.asarray([place for place, _ in views], dtype=float))
+        outdoors = np.asarray([flag for _, flag in views])
+        here = (places[:, 2] - floor_z >= 0.0) & (places[:, 2] - floor_z <= top_m) | outdoors  # a front is seen from the street too
+        if here.any():
+            view = seen_from(loose[:, :3], frames, places[here, :2], outdoors[here])
+            points, seen = np.vstack((points, loose[:, :3])), np.vstack((seen, places[here][view, :2] - loose[:, :2]))
+            outdoor = np.concatenate((outdoor, outdoors[here][view]))
+    return points, seen, outdoor, frames, np.vstack(low), np.vstack(heads)
+
+
+VIEWS_TRIED = 10  # indoors and as many outdoors
+SIGHT_CELL_M = 0.05
+
+
+def seen_from(points: np.ndarray, blocking: np.ndarray, views: np.ndarray, outdoors: np.ndarray) -> np.ndarray:
+    """Index of the position (``views``, plan x, y) every point (x, y, height) was seen from: among the nearest ones the one with
+    the fewest cells of wall, door or window surface (``blocking``: x, y, height) on the plan line to it."""
+    low = np.minimum(blocking[:, :2].min(axis=0), views.min(axis=0)) - 1.0 if len(blocking) else views.min(axis=0) - 1.0
+    span = np.maximum(points[:, :2].max(axis=0), views.max(axis=0)) - low
+    solid = np.zeros(tuple(np.ceil(np.maximum(span, np.ptp(blocking[:, :2], axis=0) + 2.0 if len(blocking) else 0) / SIGHT_CELL_M).astype(int) + 2), dtype=bool)
+    if len(blocking):
+        bins = np.unique(np.column_stack((np.floor((blocking[:, :2] - low) / SIGHT_CELL_M), np.floor(blocking[:, 2] / HEIGHT_M))).astype(np.int64), axis=0)
+        cells, count = np.unique(bins[:, :2], axis=0, return_counts=True)
+        cells = cells[count >= 5]  # a surface, not a cable or a switch
+        solid[cells[:, 0], cells[:, 1]] = True
+    places, back = np.unique(np.floor(points[:, :2] / 0.02).astype(np.int64), axis=0, return_inverse=True)
+    places = (places + 0.5) * 0.02
+    near = np.column_stack([group[cKDTree(views[group]).query(places, k=min(VIEWS_TRIED, len(group)))[1].reshape(len(places), -1)]
+                            for group in (np.flatnonzero(~outdoors), np.flatnonzero(outdoors)) if len(group)])
+    around = places[cKDTree(places).query(places, k=min(16, len(places)))[1].reshape(len(places), -1)]
+    around -= around.mean(axis=1, keepdims=True)
+    xx, yy, xy = (around[..., 0] ** 2).sum(axis=1), (around[..., 1] ** 2).sum(axis=1), (around[..., 0] * around[..., 1]).sum(axis=1)
+    along = 0.5 * np.arctan2(2.0 * xy, xx - yy)
+    normal = np.column_stack((-np.sin(along), np.cos(along)))
+    best, chosen = np.full(len(places), np.inf), np.zeros(len(places), dtype=np.int64)
+    for column in range(near.shape[1]):
+        line = views[near[:, column]] - places
+        reach = np.maximum(np.hypot(*line.T), 1e-6)
+        hits = np.zeros(len(places))
+        leaves = 0.075 / np.maximum(np.abs((line * normal).sum(axis=1)) / reach, 0.1)  # where a slanting line has left the own surface, up to 5 cm thick
+        for step in np.arange(0.075, min(float(reach.max()), 15.0), SIGHT_CELL_M / 2):
+            on = np.flatnonzero((reach > step) & (leaves <= step))
+            ij = np.floor((places[on] + line[on] * (step / reach[on])[:, None] - low) / SIGHT_CELL_M).astype(np.int64)
+            hits[on] += solid[np.clip(ij[:, 0], 0, solid.shape[0] - 1), np.clip(ij[:, 1], 0, solid.shape[1] - 1)]
+        better = hits < best
+        best[better], chosen[better] = hits[better], near[better, column]
+    return chosen[back.reshape(-1)]
 
 
 def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str, settings: ScanWallSettings) -> ScanWalls | None:
-    """Faces and walls of a storey cloud, None when no point knows its station."""
+    """Faces and walls of a storey cloud, None when nothing tells which side of a wall was seen."""
     settings = replace(settings, tall_m=min(settings.tall_m, top_m - 0.25))
     points, seen, outdoor, framed, ceiling, heads = load_wall_points(source, frame, floor_z, top_m, project)
     if not len(points):
@@ -519,6 +583,22 @@ def _corner_gaps(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, f
     return found
 
 
+JAMB_REACH_M = 0.20
+
+
+def without_free_standing_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
+    """Without the doors no wall goes on from at either jamb (one alongside does not count): a frame, a cupboard or a shelf."""
+    bands = STRtree([wall_band(scan.faces[wall.face], wall) for wall in scan.walls])
+
+    def stands_free(opening: Any) -> bool:
+        middle, reach = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm / 2
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        return not any(len(bands.query(LineString([middle + axis * side * reach, middle + axis * side * (reach + JAMB_REACH_M)]), predicate="dwithin", distance=0.10))
+                       for side in (-1, 1))
+
+    return [opening for opening in openings if opening.kind != "DOOR" or not stands_free(opening)]
+
+
 def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np.ndarray, window: np.ndarray, grid: Any, upm: float) -> list[Any]:
     """``known`` (2D openings) with the doors and passages the walls themselves show: a stretch with surface only above it
     (lintel), or a gap in the line of a wall.
@@ -583,6 +663,7 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
         return False
 
     result = [opening for opening in known if opening.kind != "passage" and not (opening.kind == "DOOR" and on_closed_wall(opening))]
+    result = without_free_standing_doors(scan, result, upm)
     for index, (middle, axis, width, thickness) in enumerate(candidates):
         beside = [opening for opening in result if overlaps(opening, middle, axis, width)]
         if any(opening.kind != "WINDOW" for opening in beside):
@@ -601,6 +682,70 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
         result.append(Opening("DOOR" if is_door else "passage", (float(middle[0] * upm), float(middle[1] * upm)), width * upm,
                               math.atan2(axis[1], axis[0]) % math.pi, thickness * upm, evidence="scan-wall", class_evidence=doors))
     return result
+
+
+def end_at_next_floor(plan: Any, above: Any) -> Any:
+    """``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) with no wall reaching into the rooms and walls of the storey
+    ``above``.  Where a hall goes on beside that floor the wall keeps its height: it is split at the edge of the floor."""
+    from samcloud.bim.scene_builder import NEXT_STOREY
+
+    if above is None:
+        return plan
+    upm, storey = float(plan.units_per_metre), (float(above.floor_z) - float(plan.floor_z)) / float(plan.units_per_metre)
+    solids = [Polygon(room.polygon["exterior"], room.polygon.get("holes") or []).buffer(0) for room in above.rooms]
+    solids += [LineString(wall.centreline).buffer(wall.thickness_m * upm / 2, cap_style=2) for wall in above.walls]
+    floor = unary_union(solids).buffer(0.10 * upm)
+    # the IFC raises the walls of a room to its ceiling, so the measured height alone does not tell
+    halls = unary_union([Polygon(room.polygon["exterior"]).buffer(0.60 * upm) for room in plan.rooms
+                         if room.ceiling_z is not None and float(room.ceiling_z) > float(above.floor_z) + 0.05 * upm])
+    walls, openings = [], list(plan.openings)
+    for wall in plan.walls:
+        line = LineString(wall.centreline)
+        length = line.length / upm
+        high = bool(wall.height_m) and wall.height_m > storey + 0.05
+        if not (high or line.intersects(halls)) or length < 0.05:
+            walls.append(wall)
+            continue
+        count = max(1, int(round(length / ALONG_M)))
+        under = contains_xy(floor, np.asarray([line.interpolate((index + 0.5) / count, normalized=True).coords[0] for index in range(count)]))
+        own = [index for index, opening in enumerate(openings) if opening.host_wall_id == wall.id]
+        spans = {}
+        for index in own:  # no cut through an opening
+            at, reach = line.project(Point(openings[index].center)) / upm, openings[index].width_m / 2 + 0.05
+            first, last = max(int((at - reach) / ALONG_M), 0), min(int((at + reach) / ALONG_M) + 1, count)
+            spans[index] = min(max(int(at / ALONG_M), 0), count - 1)
+            under[first:last] = under[first:last].mean() >= 0.5 if last > first else False
+        pieces = [[0, count, bool(under[0])]]
+        for cut in (np.flatnonzero(np.diff(under)) + 1).tolist():
+            pieces[-1][1] = cut
+            pieces.append([cut, count, not pieces[-1][2]])
+        while len(pieces) > 1:  # a short piece joins its longer neighbour
+            short = min(range(len(pieces)), key=lambda index: pieces[index][1] - pieces[index][0])
+            if (pieces[short][1] - pieces[short][0]) * ALONG_M >= 0.5:
+                break
+            near = max((index for index in (short - 1, short + 1) if 0 <= index < len(pieces)), key=lambda index: pieces[index][1] - pieces[index][0])
+            pieces[short][2] = pieces[near][2]
+            joined = [pieces[0]]
+            for piece in pieces[1:]:
+                if piece[2] == joined[-1][2]:
+                    joined[-1][1] = piece[1]
+                else:
+                    joined.append(piece)
+            pieces = joined
+        for number, (first, last, low) in enumerate(pieces):
+            name = wall.id if number == 0 else f"{wall.id}_{number + 1}"
+            changes: dict[str, Any] = {"height_m": None if high else wall.height_m, "height_source": NEXT_STOREY} if low else {}
+            if len(pieces) > 1:
+                changes["id"] = name
+                for key in ("centreline", "face_a", "face_b"):
+                    if (ends := getattr(wall, key)) is not None:
+                        a, b = np.asarray(ends[0], dtype=float), np.asarray(ends[-1], dtype=float)
+                        changes[key] = [tuple((a + (b - a) * share).tolist()) for share in (first / count, last / count)]
+            walls.append(replace(wall, **changes))
+            for index in own:
+                if first <= spans[index] < last:
+                    openings[index] = replace(openings[index], host_wall_id=name)
+    return replace(plan, walls=walls, openings=openings)
 
 
 COLUMN_M = (0.25, 1.30)  # side of a column that stands in a wall

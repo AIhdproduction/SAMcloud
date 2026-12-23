@@ -431,16 +431,19 @@ def _pavement_mesh(element: PavementElement) -> tuple[list[Vec3], list[tuple[int
     count = len(top)
     bottom = [(x, y, z - element.params.thickness) for x, y, z in top]
     triangles: list[tuple[int, int, int]] = []
-    for a, b, c in element.params.triangles:
+    # the covering faces up whatever way round the terrain triangles are given
+    surface = [(a, b, c) if (top[b][0] - top[a][0]) * (top[c][1] - top[a][1]) >= (top[b][1] - top[a][1]) * (top[c][0] - top[a][0]) else (a, c, b)
+               for a, b, c in element.params.triangles]
+    for a, b, c in surface:
         triangles.extend(((a, b, c), (count + c, count + b, count + a)))
     edges: Counter[tuple[int, int]] = Counter()
-    for a, b, c in element.params.triangles:
+    for a, b, c in surface:
         for edge in ((a, b), (b, c), (c, a)):
             edges[tuple(sorted(edge))] += 1
-    for a, b, c in element.params.triangles:
+    for a, b, c in surface:
         for first, second in ((a, b), (b, c), (c, a)):
             if edges[tuple(sorted((first, second)))] == 1:
-                triangles.extend(((first, second, count + second), (first, count + second, count + first)))
+                triangles.extend(((second, first, count + first), (second, count + first, count + second)))
     return top + bottom, triangles
 
 
