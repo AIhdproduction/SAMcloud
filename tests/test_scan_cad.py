@@ -302,6 +302,35 @@ def test_wall_surface_another_scan_looked_through_is_a_closed_door():
     assert looked_through(0.0, replace(scan, walls=[replace(scan.walls[0], exterior=True)])) == []  # the glass of a front
 
 
+def _rays_through(x, at_y):
+    """Rays that pass the plane y = ``at_y`` at ``x`` from floor to head height."""
+    x, z = (values.ravel() for values in np.meshgrid(x, np.arange(0.0, 2.0, 0.04)))
+    through, scanner = np.column_stack((x, np.full(x.size, at_y), z)), np.tile((2.5, at_y + 1.4, 1.6), (x.size, 1))
+    return np.hstack((scanner, scanner + 1.2 * (through - scanner)))  # ends before the front beside
+
+
+def test_leaf_that_stands_open_in_the_room_is_no_door_and_no_wall():
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.indoor import Opening
+    from samcloud.scan_cad.walls import without_open_leaves
+
+    grid, empty = RasterGrid(min_x=-1, max_y=4, pixel_size=0.05, width=140, height=120), np.zeros((120, 140), dtype=bool)
+    openings = lambda scan, known=(): scan_openings(scan, list(known), empty, empty if not known else ~empty, empty, grid, 1.0)
+    leaf = _wall_surface(2.0, 0, 3.05, 0, (2, -3), high=2.3)
+    front = _wall_surface(3.1, -1.5, 3.1, -0.05, (2, -1)), _wall_surface(3.1, 0.95, 3.1, 3.0, (2, 2))  # a wall with a gap of 1 m, the leaf hangs at its end
+    scan = replace(_walls_of(leaf, *front), rays=_rays_through(np.arange(2.05, 3.0, 0.01), 0.1))
+    points = np.vstack([part[0] for part in (leaf, *front)])
+    assert len(scan.walls) == 3 and openings(scan) == []  # closed in another scan: rays pass where it stands now
+    assert len(without_open_leaves(scan, points).walls) == 2
+    short = _wall_surface(2.0, 0, 3.05, 0, (2, -3))  # the same piece up to the ceiling is wall
+    assert len(without_open_leaves(scan, np.vstack((points, short[0]))).walls) == 3
+
+    rays = _rays_through(np.arange(-0.05, 0.95, 0.01), 3.2)[:, (1, 0, 2, 4, 3, 5)]  # through the gap itself
+    (door,) = openings(replace(without_open_leaves(scan, points), rays=rays), [Opening("DOOR", (3.2, 0.7), 0.7, np.pi / 2, 0.2)])
+    assert door.evidence == "scan-ray" and door.center == pytest.approx((3.2, 0.45), abs=0.06) and door.width == pytest.approx(1.0, abs=0.11)
+
+
 def test_door_on_a_closed_wall_is_dropped_unless_its_leaf_was_seen():
     scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)))
     grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
