@@ -127,9 +127,10 @@ def test_panoramas_and_a_photo_in_one_file(project, tmp_path, tiling):
         assert near.any() and (cells["class"][near] == WINDOW).all()
 
 
-def test_a_person_in_the_picture_does_not_vote(project):
-    _run(project)
-    before = _cells(project)
+@pytest.mark.parametrize("tiling", classify.TILINGS)  # the search for people runs with every tiling
+def test_a_person_in_the_picture_does_not_vote(project, tiling):
+    _run(project, tiling)
+    before = _cells(project, tiling)
     workspace = classify.ScanWorkspace(project)
     panorama = workspace.panoramas[0]
     path = workspace.image_path(panorama.images[0])
@@ -137,8 +138,8 @@ def test_a_person_in_the_picture_does_not_vote(project):
     size = len(image)
     image[size // 4:size * 3 // 4, size // 4:size * 3 // 4] = PERSON
     path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
-    _run(project)
-    after = _cells(project)
+    assert _run(project, tiling)["movers"]["tiles"]
+    after = _cells(project, tiling)
     uv, _, inside = panorama.views[0].project(panorama.to_image(before["xyz"]))
     behind = inside & (np.abs(uv / size - .5) < .24).all(axis=1)
     lost = before["seen"].astype(int) - after["seen"]

@@ -36,6 +36,7 @@ from .visibility import TOLERANCE, DepthCube, depth_size
 from .votes import INDOOR, OUTDOOR, CellVotes, Cells, StationVote, assign_zones, build_cells, geometry_weight
 
 TILINGS = ("native", "coarse", "native+coarse")
+TILING = "native"  # the default
 ZONES = {"indoor": INDOOR, "outdoor": OUTDOOR}
 THRESHOLD = .4  # background threshold of the pipeline
 TILE = 1008
@@ -466,7 +467,7 @@ def _view_cosine(depth_map: np.ndarray, view: View, uv: np.ndarray) -> np.ndarra
 class Classifier:
     """Votes of one tiling plan over the cells of a workspace."""
 
-    def __init__(self, project: Path | str, tiling: str = "native", *, weights: bool | None = None,
+    def __init__(self, project: Path | str, tiling: str = TILING, *, weights: bool | None = None,
                  tolerance: tuple[float, float] = TOLERANCE, progress=print):
         from samcloud.classification.custom import load_project_classes
 
@@ -803,7 +804,7 @@ def _save(path: Path, values: np.ndarray) -> None:
 def main(arguments=None) -> int:
     parser = argparse.ArgumentParser(description="Classify an imported laser scan with SAM3.")
     parser.add_argument("--project", type=Path, required=True)
-    parser.add_argument("--tiling", choices=TILINGS, default="native")
+    parser.add_argument("--tiling", choices=TILINGS, default=TILING)
     parser.add_argument("--weights", choices=("auto", "on", "off"), default="auto",
                         help="weigh votes by distance and angle (auto: only for mobile scans)")
     parser.add_argument("--tolerance", type=float, nargs=2, default=TOLERANCE, metavar=("METRES", "SHARE"),
