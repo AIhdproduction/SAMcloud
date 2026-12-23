@@ -51,6 +51,9 @@ wider.
 
 ## 1. Input
 
+Camera settings, heights, speed and spacing for your own recording:
+[capture guide for the 360 degree camera](../capture/360_camera.md).
+
 <img src="../../assets/workflow_input_frame.jpg" alt="Crop of one equirectangular frame" width="800">
 
 Crop of one equirectangular frame from the Insta360 video (the person who

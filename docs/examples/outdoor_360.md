@@ -15,6 +15,9 @@ courtyard or around a building. SAMcloud treats it as the capture type
 
 ## Capturing and preparing the footage
 
+Camera settings, speed and spacing: [capture guide for the 360 degree
+camera](../capture/360_camera.md) (its heights are for rooms).
+
 - **Export from Insta360 Studio first.** SAMcloud accepts stitched 2:1
   equirectangular `.mp4` videos and `.jpg`/`.jpeg` panoramas, or both together.
   Raw `.insv` files are not supported, and a panorama whose aspect ratio is not

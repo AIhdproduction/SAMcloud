@@ -15,12 +15,12 @@ project was developed for the Digital Twin Programming module at HSLU.
 
 Worked examples per capture type, each on its own page:
 
-| Capture type | Example | Status |
-|---|---|---|
-| 360 degree camera, indoor | [360 degree indoor](docs/examples/indoor_360.md) | complete: apartment `test_home_v13_tag` (AprilTag scale), from input to DXF and IFC, AI review score 86.31 to 87.49 - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html) |
-| 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | capture guide and results: playground `spielplatz_360_r7` (Insta360 video, estimated scale), point cloud, DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/outdoor-360-example/index.html) |
-| Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | capture guide and results: residential quarter `drohne_v7_quartier` (385 photos, standard GPS), point cloud, DXF and IFC; not yet optimised (roofs and dormers will improve) - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/drone-example/index.html) |
-| Standard camera | [Phone video and handheld photos](docs/examples/phone.md) | complete: bedroom `test_handy_video_1tag_v2` (phone video, one AprilTag), from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/phone-video-example/index.html) |
+| Capture type | Example | Capture guide | Status |
+|---|---|---|---|
+| 360 degree camera, indoor | [360 degree indoor](docs/examples/indoor_360.md) | [360 degree camera](docs/capture/360_camera.md) | complete: apartment `test_home_v13_tag` (AprilTag scale), from input to DXF and IFC, AI review score 86.31 to 87.49 - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html) |
+| 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | [360 degree camera](docs/capture/360_camera.md) | capture guide and results: playground `spielplatz_360_r7` (Insta360 video, estimated scale), point cloud, DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/outdoor-360-example/index.html) |
+| Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | [Drone](docs/capture/drone.md) | capture guide and results: residential quarter `drohne_v7_quartier` (385 photos, standard GPS), point cloud, DXF and IFC; not yet optimised (roofs and dormers will improve) - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/drone-example/index.html) |
+| Standard camera | [Phone video and handheld photos](docs/examples/phone.md) | [Phone](docs/capture/phone.md) | complete: bedroom `test_handy_video_1tag_v2` (phone video, one AprilTag), from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/phone-video-example/index.html) |
 
 Each page shows the full workflow for that capture type, from input to classified point cloud and DXF plan.
 
@@ -46,6 +46,7 @@ Each page shows the full workflow for that capture type, from input to classifie
 
 Further documentation in [`docs/`](docs/):
 
+- Capture guides: [360 degree camera](docs/capture/360_camera.md), [drone](docs/capture/drone.md), [phone](docs/capture/phone.md): settings, heights, speed and spacing on site
 - [Architecture](docs/architecture.md): packages, data flow, subprocess model
 - [Configuration reference](docs/configuration.md): every `config/` file
 - [AprilTag scale and georeferencing](docs/apriltag_scale.md)
@@ -1095,7 +1096,7 @@ samcloud/
 ├── report/                      processing protocol data layer (PDF report)
 ├── bench/                       benchmark harness for code and config states
 ├── share/                       sharing by QR code (point cloud, whole project)
-├── tools/                       command-line helpers (class import, gravity alignment, class audit)
+├── tools/                       command-line helpers (class import, gravity alignment, class audit, capture guide figures)
 └── engine/                      processing implementation (run as subprocesses)
     ├── pipeline.py              orchestrates all stages
     ├── sam_labeler.py           SAM3 tiling, raw heads, SegEarth-OV3 fusion
