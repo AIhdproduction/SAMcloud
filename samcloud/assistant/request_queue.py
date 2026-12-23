@@ -41,6 +41,7 @@ from samcloud.assistant.history import (
     _atomic_write,
     _locked,
     _now,
+    _read_text,
     _redact,
     _replay_with_mapping,
     _scrub,
@@ -56,6 +57,7 @@ QUEUE_VERSION = 1
 SENDABLE = ("draft", "question", "not_done", "failed", "rejected", "undone")
 EDITABLE = (*SENDABLE, "lost")
 WITH_CHANGE = ("proposed", "applied")
+FINISHED = ("applied", "rejected", "undone")
 TOOL_RESULTS_PER_REQUEST = 2  # tool results (and photos) of one request kept free in the context window
 PACKET_RESERVE_TOKENS = 1200  # room for the correction round and the answer of a packet
 
@@ -126,6 +128,13 @@ def error_text(error: Exception) -> str:
     return t("assistant.agent.unexpected", detail=type(error).__name__)
 
 
+def _summary(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the list says about a change: element, kind of change and reference of each entry."""
+    return [{**{key: entry.get(key) for key in ("element_id", "kind", "change")}, "ref": next(
+        (row["ref"] for row in (entry, entry.get("after") or {}, entry.get("before") or {}) if row.get("ref")), None)}
+            for entry in entries]
+
+
 class RequestQueue:
     """The request list of one :class:`~samcloud.assistant.service.AssistantService` (``service.queue``)."""
 
@@ -137,7 +146,7 @@ class RequestQueue:
     # -------------------------------------------------------------------------------------------------------- storage
     def _read(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(_read_text(self.path))
         except FileNotFoundError:
             return {"version": QUEUE_VERSION, "items": []}
         except (OSError, ValueError) as error:  # never overwritten: the requests may still be rescued from the file
@@ -167,9 +176,11 @@ class RequestQueue:
     def _history(self) -> History:
         return self.service._history()
 
-    def _reconcile(self, data: dict[str, Any], edits: list[dict[str, Any]]) -> bool:
-        """Bring the statuses in line with ``edits.json`` and with what is really running; True when one changed."""
-        latest = {str(edit["request_id"]): edit for edit in edits if edit.get("request_id")}
+    def _reconcile(self, data: dict[str, Any]) -> bool:
+        """Bring the statuses in line with ``edits.json`` and with what is really running; True when one changed.  The
+        edits are read here, after ``data``: a list newer than the edits would take an applied change for undone."""
+        history = self._history()
+        latest = {str(edit["request_id"]): edit for edit in history.edits() if edit.get("request_id")}
         changed = False
         for item in data["items"]:
             before = (item["status"], item.get("edit_id"))
@@ -184,16 +195,39 @@ class RequestQueue:
             elif item["status"] == "sending" and self.service._key not in _SENDS:
                 item["status"] = "draft"
             changed |= before != (item["status"], item.get("edit_id"))
+            if item["status"] == "applied" and not item.get("change"):
+                item["change"], changed = self._restored_change(history, edit, data["items"]), True
         return changed
+
+    def _restored_change(self, history: History, edit: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+        """The change of an applied request from its stored edit, for a list that lost it."""
+        preview: dict[str, Any] = {"added": [], "removed": [], "moved": []}
+        earlier: set[str] = set()
+        try:
+            model = history.base_plan()
+            for record in history.active_edits():
+                proposal = _replay_with_mapping(model, record, backend=history.backend)[0]
+                if record["id"] == edit["id"]:
+                    preview = self.service._work_domain().preview(proposal)
+                    break
+                model = proposal.plan
+                if {str(entry["element_id"]) for entry in record["changes"]} & set(edit["signatures"]):
+                    earlier.add(str(record.get("request_id")))
+        except Exception as error:  # noqa: BLE001 - the change is known without its outline too
+            LOGGER.warning("assistant: outline of edit %s not restored (%s)", edit["id"], type(error).__name__)
+        bases = [item for item in items if item["uid"] in earlier and item.get("change")]
+        return {"ops": edit["ops"], "signatures": edit["signatures"], "depends": sorted(item["uid"] for item in bases),
+                "confirm": False, "summary": _summary(edit["changes"]), "preview": preview, "provider": edit["provider"],
+                "model": edit["model"], "checked": None,
+                "seq": max((item["change"]["seq"] for item in bases), default=0) + 0.5}  # after its bases, before what follows
 
     def items(self) -> list[dict[str, Any]]:
         """Every request in list order, with its real state (see the module text).  Raises when the file is broken."""
         data = self._read()
         if not data["items"]:
             return []
-        edits = self._history().edits()
-        if self._reconcile(copy.deepcopy(data), edits):
-            self._update(lambda fresh: self._reconcile(fresh, edits))
+        if self._reconcile(copy.deepcopy(data)):
+            self._update(self._reconcile)
             data = self._read()
         return data["items"]
 
@@ -235,7 +269,8 @@ class RequestQueue:
         place, text = self._place(selections), self._text(text)
 
         def append(data: dict[str, Any]) -> dict[str, Any]:
-            number = max((int(item["number"]) for item in data["items"]), default=0) + 1
+            number = max([int(data.get("last_number") or 0), *(int(item["number"]) for item in data["items"])]) + 1
+            data["last_number"] = number  # also after a deletion: old messages name requests by their number
             item = {"uid": uuid.uuid4().hex, "number": number, "created": _now(), "text": text, "send": True,
                     "status": "draft", "message": "", "allow_manual": False, "edit_id": None, "change": None, **place}
             data["items"].append(item)
@@ -278,6 +313,21 @@ class RequestQueue:
         self._update(lambda data: data.update(items=[row for row in data["items"] if row["uid"] != uid]))
         if item["status"] not in ("applied", "stale"):
             self._drop_marking(item["selection"])
+
+    def remove_finished(self) -> int:
+        """Take the applied, rejected and undone requests off the list; the stored edits stay as they are."""
+        self.items()  # the statuses as they are now
+        gone: list[dict[str, Any]] = []
+
+        def drop(data: dict[str, Any]) -> None:
+            gone.extend(item for item in data["items"] if item["status"] in FINISHED)
+            data["items"] = [item for item in data["items"] if item["status"] not in FINISHED]
+
+        self._update(drop)
+        for item in gone:
+            if item["status"] != "applied":
+                self._drop_marking(item["selection"])
+        return len(gone)
 
     def _drop_marking(self, selection: dict[str, Any]) -> None:
         if selection.get("type") == "missing" and selection.get("id"):
@@ -708,9 +758,7 @@ class RequestQueue:
                 changes[uid] = {
                     "ops": [op.to_dict() for op in proposal.ops], "signatures": copy.deepcopy(proposal.signatures),
                     "depends": self._depends(item, view, uid_of), "confirm": bool(proposal.needs_confirmation()),
-                    "summary": [{**{key: entry.get(key) for key in ("element_id", "kind", "change")}, "ref": next(
-                        (row["ref"] for row in (entry, entry.get("after") or {}, entry.get("before") or {}) if row.get("ref")), None)}
-                                for entry in proposal.summary()],
+                    "summary": _summary(proposal.summary()),
                     "preview": domain.preview(proposal), "provider": result.provider, "model": result.model,
                     "checked": domain.history_backend().semantic_hash(proposal.base),
                 }
@@ -749,29 +797,24 @@ class RequestQueue:
         return sorted(depends)
 
     def _follow(self, batch: RequestBatch, view: QueueView, domain: Any) -> None:
-        """A request that waits for a later packet may point at an element this packet changed: remember how the same
-        element looks now, so it is found again (a new element that got its old id is not the same element)."""
-        kept = [item.proposal for item in batch.items.values() if item.proposal is not None]
-        if not kept:
-            return
-        changed = {element for proposal in kept for element in proposal.changed_ids()}
-        created = {element for proposal in kept for element in proposal.created}
-        after = self.view()
-        additions: dict[str, dict[str, Any]] = {}
+        """A request may point at an element this packet changed: remember how the same element looks after each change of
+        the packet, so it is found again whichever of them are accepted.  Also for the requests of the packet itself: a
+        rejected one is sent again.  A new element that got the old id is not the same element."""
+        steps = [item.proposal for item in sorted(batch.items.values(), key=lambda item: item.position) if item.proposal is not None]
+        created = {element for proposal in steps for element in proposal.created}
+        additions: dict[str, list[dict[str, Any]]] = {}
         for item in self.items():
-            if item["status"] not in EDITABLE and item["status"] != "sending" or item["selection"].get("type") != "element":
+            before = self._locate(item, domain, view.model) if item["selection"].get("type") == "element" else None
+            if before is None or before["id"] in created:
                 continue
-            before = self._locate(item, domain, view.model)
-            if before is None or before["id"] not in changed or before["id"] in created:
-                continue
-            signature = signature_of(domain, after.model, before["id"])
-            if signature is not None and signature not in item["signatures"]:
-                additions[item["uid"]] = signature
+            looks = [signature_of(domain, proposal.plan, before["id"]) for proposal in steps]
+            for look in looks:
+                if look is not None and look not in [*item["signatures"], *additions.get(item["uid"], [])]:
+                    additions.setdefault(item["uid"], []).append(look)
         if additions:
             def store(data: dict[str, Any]) -> None:
                 for item in data["items"]:
-                    if item["uid"] in additions:
-                        item["signatures"] = [item["signatures"][0], additions[item["uid"]]]
+                    item["signatures"] = [*item["signatures"], *additions.get(item["uid"], [])]
 
             self._update(store)
 
@@ -879,14 +922,19 @@ class RequestQueue:
         found = [item for item in self.items() if item["status"] == "proposed" and item.get("change")]
         return sorted(found, key=lambda item: item["change"]["seq"])
 
-    def accept_all(self) -> tuple[list[str], dict[int, str]]:
-        """Accept every open proposal as its own edit (the user confirmed removals and large changes before); returns
-        (edit ids, {request number: reason} of the ones that stay open)."""
+    def accept_all(self, uids: Iterable[str] | None = None, *, confirmed: Iterable[str] = ()) -> tuple[list[str], dict[int, str]]:
+        """Accept every open proposal (``uids``: only those the user saw) as its own edit; returns (edit ids, {request
+        number: reason} of the ones that stay open).  ``confirmed``: the ones whose removal or large change the user
+        confirmed."""
+        seen, sure = None if uids is None else set(uids), set(confirmed)
         applied: list[str] = []
         failed: dict[int, str] = {}
         for item in self.open_proposals():
+            if seen is not None and item["uid"] not in seen:
+                failed[int(item["number"])] = t("assistant.queue.arrived_later")
+                continue
             try:
-                applied.append(self.accept(item["uid"], confirmed=True))
+                applied.append(self.accept(item["uid"], confirmed=item["uid"] in sure))
             except (EditError, OSError, ValueError) as error:
                 failed[int(item["number"])] = error_text(error)
                 if self.item(item["uid"])["status"] == "proposed":
@@ -923,4 +971,4 @@ class RequestQueue:
         return report
 
 
-__all__ = ["EDITABLE", "SENDABLE", "WITH_CHANGE", "QueueView", "RequestQueue", "SendReport", "SendState", "error_text"]
+__all__ = ["EDITABLE", "FINISHED", "SENDABLE", "WITH_CHANGE", "QueueView", "RequestQueue", "SendReport", "SendState", "error_text"]

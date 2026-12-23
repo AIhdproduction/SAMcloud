@@ -580,6 +580,7 @@
     "no_text": "Die Anweisung fehlt. Bitte schreiben, was sich ändern soll.",
     "nothing": "Ort und Anweisung fehlen. Bitte eine Stelle in der Ansicht anklicken und schreiben, was sich ändern soll.",
     "location_lost": "Ort nicht mehr gefunden. Bitte den Ort neu auswählen.",
+    "arrived_later": "Kam erst nach der Übersicht dazu. Bitte ansehen und einzeln übernehmen.",
     "text_too_long": "Die Anweisung ist zu lang (höchstens {count} Zeichen).",
     "too_large": "Dieser Auftrag ist allein schon zu gross für das KI-Modell. Bitte kürzen oder ein Modell mit grösserem Kontext wählen.",
     "not_confirmed": "Die KI hat diese Änderung gemacht, aber nicht als fertig gemeldet. Bitte prüfen.",
@@ -644,6 +645,8 @@
       "not_accepted": "Auftrag {number} bleibt offen: {reason}",
       "hidden_too_one": "Auch 1 ausgeblendete Änderung wird übernommen.",
       "hidden_too": "Auch {count} ausgeblendete Änderungen werden übernommen.",
+      "remove_finished": "Erledigte entfernen",
+      "removed_finished": "{count} erledigte Aufträge aus der Liste entfernt. Übernommene Änderungen bleiben unter «Änderungen».",
       "confirm_body": "Diese Aufträge löschen Elemente oder ändern viel:",
       "more": "und {count} weitere"
     }

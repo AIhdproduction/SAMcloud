@@ -580,6 +580,7 @@
     "no_text": "The instruction is missing. Please write what should change.",
     "nothing": "Location and instruction are missing. Please click a place in the view and write what should change.",
     "location_lost": "Location no longer found. Please pick the location again.",
+    "arrived_later": "Arrived after the overview. Please look at it and accept it on its own.",
     "text_too_long": "The instruction is too long (at most {count} characters).",
     "too_large": "This request is too large for the AI model on its own. Shorten it or choose a model with a larger context.",
     "not_confirmed": "The AI made this change but did not report it as finished. Please check it.",
@@ -644,6 +645,8 @@
       "not_accepted": "Request {number} stays open: {reason}",
       "hidden_too_one": "1 hidden change is accepted too.",
       "hidden_too": "{count} hidden changes are accepted too.",
+      "remove_finished": "Remove finished",
+      "removed_finished": "{count} finished requests removed from the queue. Applied changes stay under \"Changes\".",
       "confirm_body": "These requests remove elements or change a lot:",
       "more": "and {count} more"
     }

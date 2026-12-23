@@ -500,13 +500,17 @@ class DxfPageController:
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
 
     def add_level(self, floor_z: float, ceiling_z: float | None = None, name: str | None = None) -> dict[str, Any]:
-        """Add a new indoor level to state with unique ID."""
+        """Add a new indoor level to state with unique ID; the id of a deleted level with plan files is not used again."""
+        from samcloud.assistant.paths import result_cache_dir
+
         existing_ids = {lvl["id"] for lvl in self.state.levels}
         idx = len(self.state.levels) + 1
         while f"level_{idx}" in existing_ids:
             idx += 1
-        new_id = f"level_{idx}"
         level_name = str(name) if name is not None else str(idx)
+        while f"level_{idx}" in existing_ids or result_cache_dir(self.project_dir, f"level_{idx}").exists():
+            idx += 1
+        new_id = f"level_{idx}"
         new_level = {
             "id": new_id,
             "name": level_name,
@@ -547,11 +551,18 @@ class DxfPageController:
         save_state(self.project_dir, self.state)
 
     def delete_level(self, level_id: str) -> None:
-        """Remove a level from state."""
-        orig_len = len(self.state.levels)
-        self.state.levels = [lvl for lvl in self.state.levels if lvl["id"] != level_id]
-        if len(self.state.levels) == orig_len:
+        """Remove a level from state; its AI edits, requests and chat are put aside (see ``retire_level``)."""
+        from samcloud.assistant.history import HistoryError
+        from samcloud.assistant.service import retire_level
+
+        remaining = [lvl for lvl in self.state.levels if lvl["id"] != level_id]
+        if len(remaining) == len(self.state.levels):
             raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
+        try:
+            retire_level(self.project_dir, level_id)
+        except HistoryError as error:
+            raise ValueError(str(error)) from error
+        self.state.levels = remaining
         mark_levels_edited(self.state)
         save_state(self.project_dir, self.state)
 

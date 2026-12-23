@@ -5,6 +5,7 @@ edit per request, dependencies, the eye view, accept / accept all / reject / und
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -544,3 +545,202 @@ def test_the_single_question_is_unchanged(service: AssistantService, monkeypatch
     assert "request_result" not in provider.tools_seen[0]
     assert service.accept() and status(service)[1] == "draft"
     assert "request_id" not in History.load(service.project, LEVEL_ID).edits()[0]
+
+
+# ----------------------------------------------------------------------------------------------- races, repair, numbers
+
+
+def _write(service: AssistantService, number: int, **values: Any) -> None:
+    data = json.loads(service.queue.path.read_text(encoding="utf-8"))
+    next(item for item in data["items"] if item["number"] == number).update(values)
+    service.queue.path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_poll_during_accept_never_takes_an_applied_change_for_undone(service: AssistantService,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = three(service)
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    service.queue.accept(uids[0])
+    _write(service, 1, status="proposed", edit_id=None)  # the edit is stored, the list does not know it yet
+    poll = AssistantService(service.project, LEVEL_ID).queue
+    update = poll._update
+
+    def late(change: Any) -> Any:  # the next request is accepted before the poll gets the lock
+        monkeypatch.setattr(poll, "_update", update)
+        service.queue.accept(uids[1])
+        return update(change)
+
+    monkeypatch.setattr(poll, "_update", late)
+    items = {item["number"]: item for item in poll.items()}
+    assert [items[number]["status"] for number in (1, 2, 3)] == ["applied", "applied", "proposed"]
+    assert items[2]["change"]["summary"] and by_number(service, 2)["change"]["summary"]
+
+
+def test_polling_and_accept_all_at_the_same_time(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(service)
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    stop, seen = threading.Event(), []
+
+    def poll() -> None:
+        queue = AssistantService(service.project, LEVEL_ID).queue
+        while not stop.is_set():
+            try:
+                seen.extend((item["status"], bool(item["change"])) for item in queue.items())
+            except HistoryError as error:
+                seen.append((str(error), False))
+
+    threads = [threading.Thread(target=poll, daemon=True) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        applied, failed = service.queue.accept_all()
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(20)
+    assert not any(thread.is_alive() for thread in threads)
+    assert len(applied) == 3 and not failed and set(seen) <= {("proposed", True), ("applied", True)}
+
+
+def test_an_applied_request_without_its_change_gets_it_back(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = _dependent(service, monkeypatch)
+    service.queue.accept_all()
+    before = by_number(service, 3)["change"]
+    _write(service, 3, change=None)
+    after = by_number(service, 3)["change"]
+    assert after["depends"] == before["depends"] == [uids[0]] and after["summary"] == before["summary"]
+    assert after["preview"] == before["preview"] and after["preview"]["moved"]
+    view = service.queue.view({uids[0]})
+    assert view.hidden == {uids[0], uids[2]} and view.follows == {uids[2]: 1}
+
+
+def test_a_rejected_request_finds_the_element_an_accepted_one_moved(service: AssistantService,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = [add(service, TABLE, "move it up"), add(service, TABLE, "move it right")]
+    first = {"target": "F001", "dx_m": 0.0, "dy_m": 0.5}
+    second = {"target": "F001", "dx_m": 0.3, "dy_m": 0.0}
+    use(monkeypatch, Model([answer((1, "move_furniture", first), (1, "done", ""), (2, "move_furniture", second), (2, "done", "")),
+                            say("ok"), answer((2, "move_furniture", second), (2, "done", "")), say("ok")]))
+    service.queue.send()
+    service.queue.reject(uids[1])
+    service.queue.accept(uids[0])
+    service.queue.choose(uids[1], True)
+    service.queue.send()
+    assert status(service) == {1: "applied", 2: "proposed"}
+
+
+def test_a_rejected_request_never_takes_the_new_owner_of_its_id(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = [add(service, TABLE, "move it up"), add(service, TABLE, "move it right")]
+    use(monkeypatch, Model([answer((1, "move_furniture", {"target": "F001", "dx_m": 0.0, "dy_m": 0.5}), (1, "done", ""),
+                                   (2, "move_furniture", {"target": "F001", "dx_m": 0.3, "dy_m": 0.0}), (2, "done", "")), say("ok")]))
+    service.queue.send()
+    service.queue.reject(uids[1])
+    service.queue.accept(uids[0])
+    domain = service._work_domain()
+    for op in ({"op": "delete_furniture", "target": "F001", "params": {}},
+               {"op": "add_furniture", "target": None, "params": {"box": CHAIR, "kind": "chair"}}):
+        proposal = domain.new_proposal(domain.current_model())
+        proposal.apply(op, cloud=domain.cloud_loader(proposal.base)())
+        service._history().accept(proposal, prompt="x", provider="p", model="m")
+    assert [f.id for f in service.model().furniture] == ["F001"]  # the id was given away again
+    provider = use(monkeypatch, Model([]))
+    service.queue.choose(uids[1], True)
+    service.queue.send()
+    assert provider.requests == [] and status(service)[2] == "lost"
+
+
+def test_a_number_is_never_given_twice(service: AssistantService) -> None:
+    uids = three(service)
+    service.queue.remove(uids[2])
+    add(service, TABLE, "again")
+    assert list(status(service)) == [1, 2, 4]
+    for item in service.queue.items():
+        service.queue.remove(item["uid"])
+    add(service, TABLE, "again")
+    assert list(status(service)) == [5]
+
+
+@pytest.mark.parametrize("number", ["²", "①", "9" * 5000, "", None, 1.5, [1]])
+def test_an_unusable_request_number_does_not_stop_the_packet(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                             number: Any) -> None:
+    add(service, DOOR, "make it 80 cm")
+    use(monkeypatch, Model([
+        call("set_opening", target="O001", width_m=0.7, request=number),
+        answer((1, "set_opening", {"target": "O001", "width_m": 0.8}), (1, "done", "")), say("ok")]))
+    report = service.queue.send()
+    assert report.error is None and status(service) == {1: "proposed"}
+    assert service.queue.view().model.openings[0].width_m == pytest.approx(0.8)
+
+
+def test_accept_all_confirms_only_what_was_listed(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = three(service)
+    use(monkeypatch, Model([
+        answer((1, "delete_opening", {"target": "O001"}), (1, "done", ""), (2, "delete_opening", {"target": "O002"}), (2, "done", ""),
+               (3, "move_furniture", {"target": "F001", "dx_m": 0.3, "dy_m": 0.0}), (3, "done", "")), say("ok")]))
+    service.queue.send()
+    applied, failed = service.queue.accept_all(uids[:2], confirmed=uids[:1])
+    assert len(applied) == 1 and list(failed) == [2, 3]
+    assert status(service) == {1: "applied", 2: "proposed", 3: "proposed"}
+    applied, failed = service.queue.accept_all(confirmed=uids)
+    assert len(applied) == 2 and not failed
+
+
+def test_remove_finished_keeps_everything_open(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = [add(service, DOOR, str(index)) for index in range(8)]
+    use(monkeypatch, Model([answer((1, "set_opening", {"target": "O001", "width_m": 0.8}), (1, "done", "")), say("ok"), say("ok")]))
+    for uid in uids[1:]:
+        service.queue.choose(uid, False)
+    service.queue.send()
+    edit = service.queue.accept(uids[0])
+    for number, state in enumerate(("rejected", "undone", "draft", "question", "failed", "lost", "not_done"), 2):
+        _write(service, number, status=state)
+    before = disk(service)
+    assert service.queue.remove_finished() == 3
+    assert list(status(service)) == [4, 5, 6, 7, 8] and disk(service) == before
+    assert [row["status"] for row in service.edits()] == ["active"]
+    service.undo(edit)
+    assert service.edits()[0]["status"] == "undone" and service.queue.remove_finished() == 0
+
+
+# ------------------------------------------------------------------------------------------------------ deleted storeys
+
+
+def _storey(service: AssistantService) -> Any:
+    from samcloud.app.dxf_controller import DxfPageController
+
+    controller = DxfPageController(service.project)
+    controller.state.levels = [{"id": LEVEL_ID, "name": "1", "floor_z": 0.0, "ceiling_z": 2.6, "checked": True}]
+    return controller
+
+
+@pytest.mark.parametrize("again", ["add", "detect"])
+def test_a_new_storey_never_gets_the_requests_of_a_deleted_one(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                               again: str) -> None:
+    from samcloud.dxf.assistant_hooks import levels_with_edits
+
+    uids = three(service)
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "a point has no signature")
+    service.queue.choose(service.queue.items()[-1]["uid"], False)
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    service.queue.accept(uids[0])
+    kept = service.queue.path.read_bytes()
+    controller = _storey(service)
+    controller.delete_level(LEVEL_ID)
+    assert levels_with_edits(service.project) == []
+    new_id = LEVEL_ID if again == "detect" else controller.add_level(3.0, 5.6)["id"]
+    if again == "add":
+        assert new_id != LEVEL_ID  # its plan files are those of the deleted storey
+    new = AssistantService(service.project, new_id)
+    assert new.queue.items() == [] and new.edits() == [] and new.pending() is None and new.chat() == []
+    assert kept in [path.read_bytes() for path in service.project.rglob("queue.json")]  # nothing is thrown away
+
+
+def test_a_storey_the_assistant_works_on_is_not_deleted(service: AssistantService) -> None:
+    add(service, DOOR, "wider")
+    controller = _storey(service)
+    with service._ask_lock(), pytest.raises(ValueError):
+        controller.delete_level(LEVEL_ID)
+    assert [level["id"] for level in controller.state.levels] == [LEVEL_ID] and len(service.queue.items()) == 1

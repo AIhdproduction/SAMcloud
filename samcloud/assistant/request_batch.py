@@ -123,8 +123,8 @@ class RequestBatch:
                            "description": "not_done: why. question: what you need to know. In the user's language."}}})]
 
     def _item(self, value: Any) -> BatchItem | None:
-        if isinstance(value, str) and value.strip().isdigit():
-            value = int(value)
+        if isinstance(value, str):  # everything but plain digits is an unknown number
+            value = int(value) if (value := value.strip()).isdecimal() and len(value) < 10 else None
         return self.items.get(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
     def dispatch(self, ctx: Any, call: ToolCall, run: Any) -> Any:

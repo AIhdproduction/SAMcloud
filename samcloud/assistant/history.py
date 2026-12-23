@@ -105,7 +105,19 @@ def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    from samcloud.dxf.jobs import replace_with_retry
+
+    replace_with_retry(temporary, path)  # Windows refuses it for the moment another page reads the file
+
+
+def _read_text(path: Path) -> str:
+    """The file; waits a moment when a writer is just replacing it (Windows refuses to open it then)."""
+    for _attempt in range(25):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.02)
+    return path.read_text(encoding="utf-8")
 
 
 def _secret_key(name: Any) -> bool:
@@ -232,7 +244,7 @@ class History:
         if not self.edits_path.is_file():
             self.data = {"version": EDITS_VERSION, "edits": []}
             return
-        data = json.loads(self.edits_path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(self.edits_path))
         if int(data.get("version", 0)) != EDITS_VERSION:
             raise HistoryError(f"Unsupported edits.json version {data.get('version')!r}.", key="assistant.history.version")
         self.data = {"version": EDITS_VERSION, "edits": list(data.get("edits") or [])}
@@ -277,7 +289,7 @@ class History:
 
     def _state(self) -> dict[str, Any] | None:
         try:
-            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            state = json.loads(_read_text(self.state_path))
         except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) and state.get("plan_model_sha256") else None

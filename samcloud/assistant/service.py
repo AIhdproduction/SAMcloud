@@ -40,6 +40,7 @@ from __future__ import annotations
 import copy
 import logging
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,11 +56,13 @@ from samcloud.assistant.domains.base import (
     UnavailableDomain,
 )
 from samcloud.assistant.history import (
+    _THREAD_LOCK,
     History,
     HistoryError,
     ensure_applied,
     history_locked,
 )
+from samcloud.assistant.paths import assistant_dir
 
 LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +89,36 @@ def _key(project: Path, level_id: str) -> tuple[str, str]:
     except OSError:
         resolved = str(project)
     return resolved, str(level_id)
+
+
+def _level_lock(key: tuple[str, str]) -> threading.Lock:
+    """Held while the assistant works on a level (a question or collected requests)."""
+    with _STATE_LOCK:
+        return _ASK_LOCKS.setdefault(key, threading.Lock())
+
+
+def retire_level(project: Path | str, level_id: str) -> None:
+    """Put the assistant files of a deleted storey (edits, requests, chat) aside: a later storey with the same id must not
+    get them.  They are kept in ``products/assistant/deleted/``.  Raises :class:`HistoryError` while they are in use."""
+    key = _key(Path(project), level_id)
+    lock = _level_lock(key)
+    if not lock.acquire(blocking=False):
+        raise HistoryError(t("assistant.agent.busy"), key="assistant.agent.busy")
+    try:
+        from samcloud.dxf.jobs import replace_with_retry
+
+        folder = assistant_dir(project, level_id)
+        with _THREAD_LOCK:  # no writer of this process is in there
+            if folder.is_dir():
+                target = folder.parent / "deleted" / f"{level_id}_{time.time_ns()}"
+                target.parent.mkdir(exist_ok=True)
+                try:
+                    replace_with_retry(folder, target)
+                except OSError as error:  # another process reads or writes a file in it
+                    raise HistoryError(t("assistant.history.locked"), key="assistant.history.locked") from error
+        _PENDING.pop(key, None)
+    finally:
+        lock.release()
 
 
 def _with_model(settings: Any) -> Any:
@@ -566,8 +599,7 @@ class AssistantService:
 
     # -------------------------------------------------------------------------------------------------------- ask
     def _ask_lock(self) -> threading.Lock:
-        with _STATE_LOCK:
-            return _ASK_LOCKS.setdefault(self._key, threading.Lock())
+        return _level_lock(self._key)
 
     def ask(
         self,
@@ -1122,4 +1154,4 @@ class AssistantService:
         ChatStore(self.project, self.level_id).clear()
 
 
-__all__ = ["AssistantService"]
+__all__ = ["AssistantService", "retire_level"]
