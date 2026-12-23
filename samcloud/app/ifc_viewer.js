@@ -478,6 +478,7 @@ export default {
           && !hiddenNodes.has(element.guid);
       }
       if (this.pickedElement && !this.pickedElement.root.visible) this.pickHighlight(null, true);
+      if (this.focused && !this.elements.some((element) => element.guid === this.focused && element.root.visible)) this.clearFocus();
       this.requestDraw();
     },
     applyClip() {

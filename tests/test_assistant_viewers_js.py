@@ -261,8 +261,21 @@ const outline = !!view.focusLines && !view.focusLines.material.depthTest;
 view.fit(true);  // a resize keeps it
 const kept = !!view.focusLines;
 view.clearFocus();
-console.log(JSON.stringify([shown, outline, kept, look(), view.scene.children.length]));
+const cleared = [look(), view.scene.children.length];
+view.focusOn([-0.5, 0, -0.1], [0.5, 2, 0.1], "door");
+view.hiddenClasses = ["other"];
+view.applyVisibility();
+const still = !!view.focusLines;
+door.category = "doors";
+view.hiddenClasses = ["doors"];
+view.applyVisibility();  // the layer of the place is switched off
+const hidden = [look(), view.scene.children.length];
+view.hiddenClasses = [];
+view.applyVisibility();
+view.focusOn([-0.5, 0, -0.1], [0.5, 2, 0.1], null);  // a place without an element
+view.applyVisibility();
+console.log(JSON.stringify([shown, outline, kept, ...cleared, still, ...hidden, !!view.focusLines]));
 """, encoding="utf-8")
     out = subprocess.run([node, str(tmp_path / "check.mjs")], check=True, capture_output=True, text=True, timeout=60).stdout
     plain = [[1, False]] * 3
-    assert json.loads(out) == [[[1, True], [0.15, False], [1, False]], True, True, plain, 0]
+    assert json.loads(out) == [[[1, True], [0.15, False], [1, False]], True, True, plain, 0, True, plain, 0, True]
