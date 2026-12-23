@@ -81,8 +81,9 @@ class ScanRun:
         self.state = {"stages": {}, **_read(self.products / STATE)}
         self.chain = ""
         self.progress_file = Path(progress_file or self.reports / "progress.json")
-        rates = RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile="scan")
-        self.estimator = ProgressEstimator([], rates)
+        rates = RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile="scan_tiles")
+        self.estimator = ProgressEstimator([], rates, own_speed=frozenset({"classification"}))
+        self.tiles, self.measured = 0, True  # False: a part of the running stage was done before, its time says nothing
         self.tracker = ProgressTracker(self.progress_file, self.estimator)
         self.progress_lock, self.drawing = threading.Lock(), False
         self.classified = self.products / "classified" / "classified.ply"
@@ -111,6 +112,7 @@ class ScanRun:
             self.summary.started_clock -= seconds
             self.state["stages"][name] = {"input": digest, "done": True, "seconds": seconds}
             self._save()
+            self.measured = False
             return False
         if not optional and entry.get("input") not in (None, digest, ADOPTED):  # what was made from it is outdated now
             names = list(self.state["stages"])
@@ -128,6 +130,7 @@ class ScanRun:
                 raise
             if not isinstance(error, StageError):
                 traceback.print_exc()
+            self.measured = False
             finished, problem = False, {"error": str(error) or type(error).__name__, **getattr(error, "details", {})}
             print(f"WARNING: {name}: {problem['error']}", flush=True)
         seconds = round(time.perf_counter() - started, 1)
@@ -150,8 +153,14 @@ class ScanRun:
         with self.progress_lock:
             self.tracker.report_prepare(share, 1, detail)
 
+    def _end(self) -> None:
+        self._share(1)  # also drops the detail of the stage
+        if self.estimator.current and not self.measured:  # neither learn from it nor derive the speed of the PC
+            self.estimator.set_units(self.estimator.current.name, 0)
+        self.measured = True
+
     def _begin(self, key: str) -> None:
-        self._share(1)  # also drops the detail of the stage before
+        self._end()
         with self.progress_lock:
             self.tracker.begin(key)
 
@@ -170,14 +179,11 @@ class ScanRun:
 
         while not stop.wait(BEAT):
             with self.progress_lock:
-                try:
-                    if self.drawing:
-                        now = _read(self.progress_file)
-                        _write_progress(self.progress_file, now.get("stage", ""), now.get("detail", ""))
-                    elif self.estimator.current:
-                        self.tracker.write(force=True)
-                except OSError:  # another program reads the file: next time
-                    pass
+                if self.drawing:
+                    now = _read(self.progress_file)
+                    _write_progress(self.progress_file, now.get("stage", ""), now.get("detail", ""))
+                elif self.estimator.current:
+                    self.tracker.write(force=True)
 
     # ------------------------------------------------------------------------------------------------ stages
 
@@ -193,15 +199,15 @@ class ScanRun:
 
     def _run(self) -> None:
         self.products.mkdir(parents=True, exist_ok=True)
-        inspection = inspect(self.files, self.scan["mode"])
+        inspection = inspect(self.files, self.scan["mode"], tiles=True)
         if not inspection["importable"]:
             raise ValueError("The scan cannot be imported: " + ", ".join(e["code"] for e in inspection["errors"]))
         self.state.update(scanner=self._scanner(), tiling=TILING)
         for entry in self.state["stages"].values():  # errors of the last run; they come back if the stage fails again
             entry.pop("error", None)
         points = sum(station["point_count"] for file in inspection["files"] for station in file["stations"]) / 1e6
-        images = inspection["precheck"]["images"]
-        self.estimator.replan([("scan_import", points), ("classification", images), ("scan_cloud", points),
+        images, self.tiles = inspection["precheck"]["images"], inspection["precheck"]["tiles"]
+        self.estimator.replan([("scan_import", points), ("classification", self.tiles), ("scan_cloud", points),
                                ("scan_images", images), ("scan_full", points)])
 
         self._begin("scan_import")
@@ -240,7 +246,7 @@ class ScanRun:
         self._begin("scan_full")
         self._stage("Full resolution cloud", None, [folder / "scan_full" / "scan_full.json"],
                     lambda: self._classifier().export_full(), optional=True)
-        self._share(1)
+        self._end()
         with self.progress_lock:
             self.tracker.finish()
 
@@ -371,6 +377,10 @@ class ScanRun:
             label, _, rest = str(text).removeprefix("[scan classes] ").partition(": ")
             if label in COUNTED and (match := re.match(r"(\d+)/(\d+)", rest)):
                 begin, end = COUNTED[label]
+                if label == "SAM3 tiles":  # after an interruption only the missing ones
+                    with self.progress_lock:
+                        self.estimator.set_units("classification", int(match[2]))
+                    self.measured = int(match[2]) == self.tiles
                 self._share(begin + (end - begin) * int(match[1]) / max(int(match[2]), 1), f"{label} {match[0]}")
             elif label in PHASES:
                 self._share(PHASES[label])
@@ -380,6 +390,7 @@ class ScanRun:
     def _classify(self) -> None:
         from .rules import apply_rules
 
+        self.measured = False  # until SAM3 reports that it labels every tile
         self._classifier().run(rules=apply_rules)
 
     def _viewer(self) -> None:

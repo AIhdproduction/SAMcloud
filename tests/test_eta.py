@@ -124,6 +124,23 @@ def test_eta_uses_live_rate_after_progress() -> None:
     assert snapshot["eta_seconds"] == snapshot["stage_eta_seconds"]
 
 
+def test_slow_import_does_not_slow_down_the_classification_of_a_scan() -> None:
+    now, clock = _create_clock(0.0)
+    plan = [("scan_import", 72.5), ("classification", 5254), ("scan_cloud", 72.5)]
+    estimator = ProgressEstimator(plan, RateStore(None, profile="scan_tiles"), clock=clock, own_speed=frozenset({"classification"}))
+    estimator.start_stage("scan_import")
+    now[0] = 290.0  # twice the expected time
+    estimator.finish_stage(learn=False)
+    estimator.start_stage("classification")
+    snapshot = estimator.snapshot()
+    seconds = {stage["key"]: stage["expected_seconds"] for stage in snapshot["stages"]}
+    assert snapshot["stage_eta_seconds"] == pytest.approx(5254 * 2.6) and seconds["classification"] == pytest.approx(5254 * 2.6)
+    assert snapshot["speed_factor"] == 2 and seconds["scan_cloud"] == pytest.approx(72.5 * .5 * 2, abs=.1)
+    now[0] += 5254 * 2.6 * 3  # a slow GPU says nothing about the CPU
+    estimator.finish_stage(learn=False)
+    assert estimator.snapshot()["speed_factor"] == 2
+
+
 def test_pending_stages_scaled_by_speed_factor() -> None:
     time_state, fake_clock = _create_clock(0.0)
     rates = RateStore(path=None)

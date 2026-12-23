@@ -39,6 +39,35 @@ def test_progress_tracker_writes_eta_snapshot(tmp_path: Path) -> None:
         assert stage["expected_seconds"] is not None
 
 
+def test_a_locked_progress_file_never_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    progress_file = tmp_path / "p.json"
+    rates = RateStore(tmp_path / "rates.json")
+    tracker = ProgressTracker(progress_file, ProgressEstimator([("mapping", 10)], rates))
+    tracker.begin("mapping")
+    before = progress_file.read_text(encoding="utf-8")
+
+    def locked(*_args, **_options):
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline.os, "replace", locked)
+        patch.setattr(rates, "save", locked)
+        tracker.finish()
+        assert progress_file.read_text(encoding="utf-8") == before  # the old file stays complete
+        patch.setattr(Path, "write_text", locked)
+        tracker.update(50, "Next")
+
+    replace, calls = pipeline.os.replace, []
+
+    def locked_once(*args):
+        calls.append(1)
+        return locked() if len(calls) == 1 else replace(*args)
+
+    monkeypatch.setattr(pipeline.os, "replace", locked_once)
+    tracker.update(100, "Complete")
+    assert json.loads(progress_file.read_text(encoding="utf-8"))["percent"] == 100
+
+
 def test_run_streams_lines_to_tracker(tmp_path: Path) -> None:
     tracker = ProgressTracker(
         tmp_path / "p.json",

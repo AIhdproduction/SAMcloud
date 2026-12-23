@@ -56,13 +56,13 @@ PANORAMA_RATES: dict[str, float] = {
 # Laser scans: measured on parts of two buildings (RTX 4090, 2026-12); panorama = six cube faces of 3-4k pixels.
 SCAN_RATES: dict[str, float] = {
     "scan_import": 2.0,            # per million points in the files
-    "classification": 440.0,       # per panorama: about 170 SAM tiles of 2-2.7 s, then 40 s for votes and rules
+    "classification": 2.6,         # per SAM tile (samcloud.scan.classify.tile_count), votes and rules included
     "scan_cloud": 0.5,             # per million points in the files
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
     "scan_full": 0.7,              # per million points in the files
 }
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
-    "scan": SCAN_RATES,
+    "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
     "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
     "camera": {**DEFAULT_RATES, "classification": 30.0},
     "panorama_360": PANORAMA_RATES,
@@ -195,6 +195,7 @@ class ProgressEstimator:
     plan: list[tuple[str, float]]
     rates: RateStore
     clock: Callable[[], float] = time.monotonic
+    own_speed: frozenset[str] = frozenset()  # stages whose speed says nothing about the others (GPU, not CPU)
     stages: list[_Stage] = field(init=False)
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
@@ -302,7 +303,7 @@ class ProgressEstimator:
     def _speed_factor(self) -> float:
         predicted = actual = 0.0
         for stage in self.stages:
-            if stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
+            if stage.name not in self.own_speed and stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
                 expected = self._expected(stage)
                 if expected >= 30.0:
                     predicted += expected
@@ -311,6 +312,9 @@ class ProgressEstimator:
             return 1.0
         return min(3.0, max(0.33, actual / predicted))
 
+    def _scaled(self, stage: _Stage, factor: float) -> float:
+        return self._expected(stage) * (1.0 if stage.name in self.own_speed else factor)
+
     def snapshot(self) -> dict:
         """Return a JSON-serialisable progress snapshot for the dashboard."""
         now = self.clock()
@@ -318,7 +322,7 @@ class ProgressEstimator:
         stage = self.current
         stage_eta = None
         if stage is not None:
-            prior_total = self._expected(stage) * factor
+            prior_total = self._scaled(stage, factor)
             prior_remaining = prior_total * (1.0 - stage.done_fraction)
             elapsed = now - stage.started_at if stage.started_at is not None else 0.0
             if stage.done_fraction > 0.02 and elapsed > 10.0:
@@ -327,7 +331,7 @@ class ProgressEstimator:
                 stage_eta = weight * live_remaining + (1.0 - weight) * prior_remaining
             else:
                 stage_eta = max(prior_remaining - elapsed, prior_total * 0.05)
-        pending = sum(self._expected(item) * factor for item in self.stages if item.status == "pending")
+        pending = sum(self._scaled(item, factor) for item in self.stages if item.status == "pending")
         eta = (stage_eta or 0.0) + pending
         done_seconds = now - self._run_started
         total = done_seconds + eta
@@ -345,7 +349,7 @@ class ProgressEstimator:
                     "label": STAGE_LABELS.get(item.name, item.name),
                     "status": item.status,
                     "percent": round(100.0 * item.done_fraction, 1),
-                    "expected_seconds": round(self._expected(item) * factor, 1),
+                    "expected_seconds": round(self._scaled(item, factor), 1),
                 }
                 for item in self.stages
             ],

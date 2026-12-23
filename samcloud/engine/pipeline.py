@@ -100,7 +100,10 @@ class ProgressTracker:
     def finish(self) -> None:
         if self.estimator is not None:
             self.estimator.finish_stage()
-            self.estimator.rates.save()
+            try:
+                self.estimator.rates.save()
+            except OSError:  # only the learned rates of this run are lost
+                pass
             self.write(force=True)
 
     def report_prepare(self, done: int, total: int, detail: str = "") -> None:
@@ -116,6 +119,7 @@ class ProgressTracker:
             self.write()
 
     def write(self, *, force: bool = False) -> None:
+        """Replace the file as a whole. A file that cannot be written (locked, disk full) never stops the run."""
         now = time.time()
         if not force and now - self._last_write < 2.0:
             return
@@ -142,8 +146,15 @@ class ProgressTracker:
                 payload["photo_total"] = total
                 payload["photo_processed"] = int(round(total * current["percent"] / 100.0))
                 payload["photo_percent"] = current["percent"]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(payload), encoding="utf-8")
+        temporary = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        for _ in range(5):  # Windows does not replace a file while another program reads it
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                temporary.write_text(json.dumps(payload), encoding="utf-8")
+                os.replace(temporary, self.path)
+                return
+            except OSError:
+                time.sleep(.05)
 
 
 _ACTIVE_PROGRESS: ProgressTracker | None = None

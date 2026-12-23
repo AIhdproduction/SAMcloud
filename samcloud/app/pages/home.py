@@ -864,7 +864,7 @@ def _render_processing_progress(project: dict) -> None:
             stage_label.set_text(t("home.progress.stage_percent", stage=stage_text, percent=f"{percent:.0f}"))
         if snapshot.get("detail") and (snapshot.get("stage_key") == "prepare_images" or is_scan(current_project)):
             stage_label.set_text(f"{stage_label.text} · {display_progress_text(snapshot['detail'])}")
-        if snapshot.get("photo_total"):
+        if snapshot.get("photo_total") and not is_scan(current_project):  # a scan counts tiles, see the detail
             photo_label.set_text(t(
                 "home.progress.photos",
                 processed=snapshot["photo_processed"],

@@ -176,10 +176,11 @@ def _corners(model):
 def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam):
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
     command = ProcessingManager(state)._pipeline_command(project, ProjectManager().load(project), "scan")
-    shown, report = [], scan_run.ScanRun._share
+    shown, planned, report = [], [], scan_run.ScanRun._share
 
     def share(run, value, detail=""):
         report(run, value, detail)
+        planned.append(run)
         shown.append((run.estimator.current.name if run.estimator.current else None, value, detail))
 
     monkeypatch.setattr(scan_run.ScanRun, "_share", share)
@@ -187,6 +188,10 @@ def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam)
     for stage in ("scan_import", "classification"):
         values = [round(value, 9) for name, value, _ in shown if name == stage]
         assert values == sorted(values) and values[-1] == 1
+    run, stored = planned[-1], json.loads((project / "products" / "scan_classes" / "native+coarse" / "report.json").read_text(encoding="utf-8"))
+    learned = run.estimator.rates.rates
+    assert run.tiles == stored["sam3"]["tiles_planned"] > 0  # counted from the headers, before the import
+    assert learned["classification"] != 2.6
     texts = [detail for _, _, detail in shown if detail]
     panoramas = [text for text in texts if text.startswith("Panorama ")]
     count = len(json.loads((project / "products" / "scan_views.json").read_text(encoding="utf-8"))["panoramas"])
@@ -506,13 +511,19 @@ def test_failed_side_stages_are_shown_and_new_rules_need_no_sam(tmp_path, monkey
     summary = (project / "reports" / "run_summary.txt").read_text(encoding="utf-8")
     assert "WARNING" in summary and "disk full" in summary and "no converter" in summary
 
+    def learned() -> dict:
+        rates = json.loads((tmp_path / "rates.json").read_text(encoding="utf-8"))["profiles"]["scan_tiles"]
+        return {name: rates[name] for name in ("scan_import", "classification", "scan_cloud")}
+
     survey.unlink()
+    rates = learned()
     calls, voted = ColourLabeler.calls, []
     original = classify.Classifier.vote
     monkeypatch.setattr(classify.Classifier, "vote", lambda *a, **k: voted.append(1) or original(*a, **k))
     assert scan_run.main(["--project", str(project)]) == 0  # only the failed stages
     assert not any(scan_status.problems(project, step) for step in scan_status.STEPS)
     assert ColourLabeler.calls == calls and not voted
+    assert learned() == rates  # finished stages take no time, that is no speed
     assert "disk full" not in (project / "reports" / "run_summary.txt").read_text(encoding="utf-8")
 
     before = _state(project)["Classified cloud"]["input"]

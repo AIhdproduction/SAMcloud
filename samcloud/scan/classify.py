@@ -26,6 +26,7 @@ import math
 import os
 from pathlib import Path
 import time
+from types import SimpleNamespace
 import zipfile
 import zlib
 
@@ -136,6 +137,13 @@ def panorama_views(panorama: Panorama, plan: str) -> list[View]:
         return [View(view.id, view.rotation, view.fov, min(round(COARSE_SIZE * scale), view.size))]
     rings = plan_views(panorama.camera, "rings")[:17]  # the wide rings; Nomivox used the same directions
     return [View(view.id, view.rotation, view.fov, min(COARSE_SIZE, view.size)) for view in rings]
+
+
+def tile_count(cameras) -> int:
+    """SAM3 tiles of one image per camera with the default tiling."""
+    images = [SimpleNamespace(camera=camera, views=plan_views(camera)) for camera in cameras]
+    return sum(len(_tile_plan(view, plan)) for image in images for plan in TILING.split("+")
+               for view in panorama_views(image, plan))
 
 
 def _from_faces(faces: list[np.ndarray], views: list[View], view: View) -> np.ndarray:

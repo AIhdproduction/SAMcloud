@@ -31,8 +31,9 @@ def picture_bytes(cameras) -> int:
     return int(total)
 
 
-def inspect(files, mode: str = "auto") -> dict:
-    """``inspect_files`` plus the stations of the import, the coordinate system and what the estimate needs."""
+def inspect(files, mode: str = "auto", *, tiles: bool = False) -> dict:
+    """``inspect_files`` plus the stations of the import, the coordinate system and what the estimate needs.
+    ``tiles`` adds the number of SAM3 tiles; it loads torch, so the check of the form leaves it out."""
     result = inspect_files(files, mode)
     result["precheck"] = None
     if not result["importable"]:
@@ -57,6 +58,10 @@ def inspect(files, mode: str = "auto") -> dict:
     crs = _detect_crs(result["coordinate_metadata"], centre, result["warnings"])
     result["precheck"] = {"stations": listed, "crs": crs, "images": len(pictures),
                           "picture_bytes": picture_bytes(picture["camera"] for picture in pictures)}
+    if tiles:
+        from .classify import tile_count
+
+        result["precheck"]["tiles"] = tile_count(picture["camera"] for picture in pictures)
     return result
 
 
