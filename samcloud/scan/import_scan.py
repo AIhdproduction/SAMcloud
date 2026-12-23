@@ -4,7 +4,7 @@
     python -m samcloud.scan.import_scan --project projects/house --scene indoor scan_1.e57 [scan_2.e57 ...]
 
 Everything is built in ``products/dense.importing``. Renaming it to ``products/dense`` is the last step, so an
-interrupted import never looks finished; the next run starts over.
+interrupted import never looks finished; the next run starts over. If only the renaming failed, it just renames.
 """
 
 import argparse
@@ -39,6 +39,7 @@ MEMORY_SHARE = .75  # of the installed RAM that classification may use for its p
 STATIONS_PER_POINT = 6  # assumed for the memory estimate; the report holds the measured value
 WORKERS = max(1, min(14, (os.cpu_count() or 2) // 2))
 MARKER = "scan_import_unfinished"
+PUBLISH_WAIT = 600  # seconds to wait for other programs that still read the new files
 # Written to scan_views.json: which files (relative to products/dense) later steps need for an image. The storage
 # clean-up may only drop what none of the steps still to come lists here.
 USED_BY = {
@@ -270,35 +271,61 @@ def _write_json(path: Path, value) -> None:
 
 
 def _publish(source: Path, target: Path) -> None:
-    for attempt in range(20):  # a virus scanner may hold a new file for a moment
+    """Windows refuses to rename a folder while any program has one of its files open (virus scanner, backup, ...)."""
+    started = shown = time.perf_counter()
+    while True:
         try:
             source.rename(target)
             return
-        except PermissionError:
-            if attempt == 19:
-                raise
+        except PermissionError as error:
+            now = time.perf_counter()
+            if now - started >= PUBLISH_WAIT:
+                raise PermissionError(f"The import is complete, but another program still uses its files, so {source} "
+                                      f"cannot be renamed to {target.name}. Close that program and start the same "
+                                      "import again: it only finishes this step.") from error
+            if now - shown >= 10:
+                shown = now
+                print(f"[scan import] waiting for another program that uses the new files: {now - started:.0f} of "
+                      f"at most {PUBLISH_WAIT} s", flush=True)
             time.sleep(1)
 
 
+def _finished_import(work: Path, report: Path, request: dict) -> dict | None:
+    """The report of an import of the same files with the same settings that only lacks the renaming."""
+    if (work / MARKER).exists() or not (work / "fused.ply.vis").is_file():
+        return None
+    try:
+        stored = json.loads(report.read_text(encoding="utf-8"))
+        return stored if stored["request"] == json.loads(json.dumps(request)) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+@contextmanager
+def project_lock(project: Path | str):
+    """One import or classification per project. The system releases the lock when a process ends, also by a crash."""
+    from samcloud.assistant.history import _try_lock, _unlock
+
+    path = Path(project).absolute() / "products" / "scan_import.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b", buffering=0) as handle:
+        if not _try_lock(handle):
+            handle.seek(1)  # Windows does not let others read the locked first byte
+            raise FileExistsError("Another scan import or classification of this project is running (process "
+                                  f"{handle.read().decode(errors='replace').strip()}): {project}")
+        try:
+            handle.truncate(0)
+            handle.write(f" {os.getpid()}\n".encode())
+            yield
+        finally:
+            _unlock(handle)
+
+
 def _locked(function):
-    """One import per project. The system releases the lock when a process ends, so a crashed import leaves none."""
     @wraps(function)
     def run(files, project, **options):
-        from samcloud.assistant.history import _try_lock, _unlock
-
-        path = Path(project).absolute() / "products" / "scan_import.lock"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a+b", buffering=0) as handle:
-            if not _try_lock(handle):
-                handle.seek(1)  # Windows does not let others read the locked first byte
-                raise FileExistsError("Another scan import of this project is running (process "
-                                      f"{handle.read().decode(errors='replace').strip()}): {project}")
-            try:
-                handle.truncate(0)
-                handle.write(f" {os.getpid()}\n".encode())
-                return function(files, project, **options)
-            finally:
-                _unlock(handle)
+        with project_lock(project):
+            return function(files, project, **options)
     return run
 
 
@@ -346,7 +373,18 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
     if dense.exists():
         raise FileExistsError(f"The project already has a dense workspace: {dense}")
     _check_side_files(products)
+    report_path = project / "reports" / "scan_import_report.json"
+    sources = [Path(path).absolute() for path in files]
+    request = {"files": [[str(path), path.stat().st_size, path.stat().st_mtime_ns] for path in sources if path.is_file()],
+               "scene": scene if isinstance(scene, str) else {str(key): value for key, value in scene.items()},
+               "mode": mode, "view_plan": view_plan, "grids": wanted, "max_points": max_points,
+               "stations": None if stations is None else sorted(stations)}
     if work.exists():
+        report = _finished_import(work, report_path, request)
+        if report:
+            print("[scan import] an earlier run finished everything but the last renaming", flush=True)
+            _publish(work, dense)
+            return report
         # the marker is gone if only the last rename failed
         if any(work.iterdir()) and not ((work / MARKER).is_file() or (work / "scan" / "points").is_dir()):
             raise FileExistsError(f"Not an unfinished scan import: {work}")
@@ -463,7 +501,7 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
         station["local_position"] = None if position is None else (np.array(position) - origin).tolist()
     imported = {scan["number"] for scan in scans}
     report = {
-        "files": [str(Path(path).absolute()) for path in files], "mode": inspection["mode"], "view_plan": view_plan,
+        "request": request, "files": [str(path) for path in sources], "mode": inspection["mode"], "view_plan": view_plan,
         "stations": len(station_list) if slam else len(imported),
         "stations_without_image": [] if slam else [
             {"station": s["index"], "name": s["name"]} for s in station_list
@@ -487,7 +525,7 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
     shutil.rmtree(temporary)
     finished("closing")
     report["seconds"] = {**timings, "total": round(time.perf_counter() - started, 1)}
-    _write_json(project / "reports" / "scan_import_report.json", report)
+    _write_json(report_path, report)
     (work / MARKER).unlink()
     _publish(work, dense)
     print(f"[scan import] {kept:,} of {counts['read']:,} points, {len(records)} images, "

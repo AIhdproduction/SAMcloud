@@ -363,6 +363,35 @@ def test_an_interrupted_import_is_never_accepted(tmp_path, monkeypatch):
     assert (foreign / "notes.txt").is_file()
 
 
+def test_an_import_that_only_lacks_the_renaming_is_finished(tmp_path, monkeypatch, capsys):
+    source, project = write_rooms(tmp_path / "scan.e57"), tmp_path / "project"
+    dense, work = project / "products" / "dense", project / "products" / "dense.importing"
+    options = {"grids": GRID, "workers": 2}
+    if os.name == "nt":  # a file another program reads
+        publish = importer._publish
+        def blocked(*args):
+            with open(work / "fused.ply", "rb"):
+                publish(*args)
+        with monkeypatch.context() as patch:
+            patch.setattr(importer, "_publish", blocked)
+            patch.setattr(importer, "PUBLISH_WAIT", 0)
+            with pytest.raises(PermissionError, match="complete"):
+                importer.import_scan([source], project, **options)
+    else:
+        importer.import_scan([source], project, **options)
+        dense.rename(work)
+    assert work.is_dir() and not dense.exists()
+    before = (work / "fused.ply").stat().st_mtime_ns
+    with monkeypatch.context() as patch:  # nothing is computed again
+        patch.setattr(importer, "inspect_files", None)
+        report = importer.import_scan([source], project, **options)
+    assert (dense / "fused.ply").stat().st_mtime_ns == before and not work.exists() and report["points"]["kept"]
+    dense.rename(work)  # other settings: the folder must not pass for this import
+    capsys.readouterr()
+    importer.import_scan([source], project, scene="outdoor", **options)
+    assert "earlier run" not in capsys.readouterr().out and (dense / "fused.ply").stat().st_mtime_ns != before
+
+
 def test_files_of_another_workflow_are_never_replaced(tmp_path):
     source = write_rooms(tmp_path / "scan.e57", origin=(1200., 340., 20.))
     for name, text in (("georeference.json", '{"scale": 1.0}'), ("image_list.txt", "photo.jpg"),

@@ -12,8 +12,8 @@ from samcloud.scan import rules, terrain, windows
 from samcloud.scan.patches import Scene
 from samcloud.scan.persons import MOVED, find_persons
 from samcloud.scan.reflections import find_reflections, points_near
-from samcloud.scan.rules import (BUILDING, CEILING, DOOR, FLOOR, FURNITURE, GROUND, SIDEWALK, STAIRS, STEEL, WALL,
-                                 WINDOW)
+from samcloud.scan.rules import (BUILDING, CEILING, DOOR, FENCE, FLOOR, FURNITURE, GROUND, SIDEWALK, STAIRS, STEEL,
+                                 WALL, WINDOW)
 from samcloud.scan.transfer import NONE, REFLECTION, SUPPRESSED, VOTED
 from samcloud.scan.votes import INDOOR, OUTDOOR, Cells, cell_keys
 
@@ -114,10 +114,24 @@ def test_long_locker_front_becomes_furniture_and_a_double_door_stays(tables):
     assert share(scene, front, FURNITURE) == 1 and share(scene, door, DOOR) == 1
 
 
-def test_long_door_run_that_is_mostly_wall_follows_the_wall(tables):
-    scene, (front,) = build(tables, (box((0, 5), 0, (0, 2)), DOOR, {DOOR: .5, WALL: .4, FURNITURE: .1}))
+def test_long_door_run_in_a_larger_wall_becomes_wall(tables):
+    plane = box((0, 8), 0, (0, 2.6))
+    run = (plane[:, 0] > 2) & (plane[:, 0] < 6) & (plane[:, 2] < 2)
+    scene, (_, front) = build(tables, (plane[~run], WALL), (plane[run], DOOR, {DOOR: .5, WALL: .4, FURNITURE: .1}))
     rules.doors(scene)
     assert share(scene, front, WALL) == 1
+
+
+def test_leaf_inside_a_door_frame_becomes_door_and_the_wall_between_two_doors_stays(tables):
+    plane = box((0, 6), 0, (0, 2.6))
+    x, low = plane[:, 0], plane[:, 2] < 2.1
+    opening = low & (((x > .9) & (x < 2.1)) | ((x > 2.9) & (x < 4.1)))
+    post = opening & ((np.abs(x[:, None] - [1, 2, 3, 4]) < .1).any(axis=1) | (plane[:, 2] > 1.9))
+    leaf = opening & ~post
+    scene, (wall, _, inner) = build(tables, (plane[~post & ~leaf], WALL), (plane[post], DOOR),
+                                    (plane[leaf], WINDOW, {WINDOW: .6, FLOOR: .4}))
+    windows.door_leaves(scene)
+    assert share(scene, inner, DOOR) > .95 and share(scene, wall, WALL) > .95
 
 
 def test_two_doors_with_a_wall_between_stay(tables):
@@ -185,18 +199,13 @@ def test_segments_protect_a_door_in_the_wall(tables):
 
 # --------------------------------------------------------------------------- ground
 
-def test_ring_of_another_surface_follows_its_surroundings_and_a_table_does_not(tables):
+def test_building_votes_on_the_terrain_become_ground_and_a_table_does_not(tables):
     ground = box((0, 5), (0, 5), 0)
-    ring = np.abs(np.linalg.norm(ground[:, :2] - 2.5, axis=1) - .8) < .15
-    table = box((1, 2), (1, 2), .6)
     hole = (np.abs(ground[:, :2] - 4) < .4).all(axis=1)
-    scene, (_, r, h, t) = build(
-        tables, (ground[~ring & ~hole], SIDEWALK, {SIDEWALK: .8, ROAD: .2}), (ground[ring], ROAD, {ROAD: .5, SIDEWALK: .4}),
-        (ground[hole & ~ring], 1, {GROUND: 0.}), (table, 1, {GROUND: 0.}), zone=OUTDOOR)
+    scene, (_, h, t) = build(tables, (ground[~hole], SIDEWALK), (ground[hole], BUILDING),
+                             (box((1, 2), (1, 2), .6), BUILDING), zone=OUTDOOR)
     terrain.ground(scene)
-    assert share(scene, r, SIDEWALK) > .95
-    assert share(scene, h, SIDEWALK) > .95  # next to known ground
-    assert share(scene, t, 1) == 1
+    assert share(scene, h, SIDEWALK) > .95 and share(scene, t, BUILDING) == 1
 
 
 def test_a_sure_road_beside_a_sidewalk_stays_and_indoor_floor_is_untouched(tables):
@@ -214,6 +223,54 @@ def test_facade_voted_as_ground_goes_to_its_second_class(tables):
     terrain.ground(scene)
     high = wall[scene.xyz[wall, 2] > .5]
     assert share(scene, high, BUILDING) == 1
+
+
+def garage(tables, ceiling):
+    """Floor and forecourt in one plane, the open door at x = 0; each station saw a strip of the other side."""
+    floor, strip = box((0, 4), (0, 3), 0), box((0, 1), (0, 3), 0)
+    yard, seen = box((-4, 0), (0, 3), 0), box((-1, 0), (0, 3), 0)
+    parts = [(floor[floor[:, 0] > 1], FLOOR), (strip, SIDEWALK), (yard[yard[:, 0] < -1], SIDEWALK), (seen, FLOOR)]
+    if ceiling:
+        parts.append((box((0, 4), (0, 3), 2.4), CEILING))
+    scene, rows = build(tables, *parts)
+    for part in rows[1:3]:
+        scene.zone[part] = OUTDOOR
+        scene.result["class"][part] = scene.number[OUTDOOR, SIDEWALK]
+    return scene, rows
+
+
+def test_floor_and_ground_meet_below_the_edge_of_the_ceiling(tables):
+    scene, (_, strip, _, seen, _) = garage(tables, ceiling=True)
+    curtain = strip[:50]
+    scene.result["evidence"][curtain] = SUPPRESSED
+    terrain.zones(scene)
+    assert (scene.zone[curtain] == OUTDOOR).all()
+    assert share(scene, strip, FLOOR) > .85 and share(scene, seen, SIDEWALK) > .85
+    assert (scene.result["class"] == scene.number[scene.zone, scene.code]).all()
+
+
+def test_floor_without_any_ceiling_in_the_scan_stays(tables):
+    scene, (floor, *_) = garage(tables, ceiling=False)
+    terrain.zones(scene)
+    assert share(scene, floor, FLOOR) == 1
+
+
+def test_steel_with_fence_votes_is_a_fence_and_a_steel_beam_stays(tables):
+    mesh, beam = box((0, 3), 0, (0, 1.5)), box((10, 13), 0, (3, 3.3))
+    hidden, ground = box((3, 3.15), 0, (.3, 1.5)), box((0, 3), (.02, 2), 0)
+    scene, (f, b, h, g) = build(tables, (mesh, STEEL, {STEEL: .6, FENCE: .4}), (beam, STEEL, {STEEL: .9, FENCE: .1}),
+                                (hidden, 1, {FLOOR: 0.}), (ground, SIDEWALK), zone=OUTDOOR)
+    rules.fences(scene)
+    assert share(scene, f, FENCE) == 1 and share(scene, h, FENCE) > .9
+    assert share(scene, b, STEEL) == 1 and share(scene, g, SIDEWALK) == 1
+
+
+def test_a_hedge_beside_a_fence_keeps_its_unseen_cells(tables):
+    hedge = 5
+    scene, (_, _, unseen) = build(tables, (box((0, 3), 0, (0, 1.5)), FENCE), (box((0, 3), .16, (0, 1.5)), hedge),
+                                  (box((0, 3), .12, (0, 1.5)), 1, {FLOOR: 0.}), zone=OUTDOOR)
+    rules.fences(scene)
+    assert share(scene, unseen, 1) == 1
 
 
 # --------------------------------------------------------------------------- reflections
@@ -256,8 +313,10 @@ def test_a_real_room_behind_the_glass_is_no_reflection(tables):
     assert not len(find_reflections(scene, SCANNERS, points_near(scene.cells, Points(scene.xyz, scene.cells.station))))
 
 
-def test_a_surface_another_station_measured_directly_is_real(tables):
+@pytest.mark.parametrize("part", [1., .3])
+def test_a_surface_another_station_measured_directly_is_real_as_a_whole(tables, part):
     scene, (*_, ghost) = mirror_scene(tables, mirrored)
+    ghost = ghost[scene.xyz[ghost, 2] <= np.quantile(scene.xyz[ghost, 2], part)]
     points = Points(np.concatenate((scene.xyz, scene.xyz[ghost])),
                     np.concatenate((scene.cells.station, np.ones(len(ghost), np.uint16))))
     assert not len(find_reflections(scene, SCANNERS, points_near(scene.cells, points)))

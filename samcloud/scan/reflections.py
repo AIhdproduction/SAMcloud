@@ -21,6 +21,7 @@ _AREA, _SEARCH = 1., 1.5  # m2 of the smallest wall with a pane; metres from an 
 _BEHIND, _SAME, _REAL = .1, .05, .03  # metres behind the pane; to the mirrored surface; to a point that proves reality
 _CELLS, _SYMMETRY, _HINTED = 60, .6, .4  # smallest group; share of mirrored cells, lower where images show a mirror
 _SAMPLE = 5_000
+_SEEN = .1  # share of a group that other stations measured, from which on it is real
 
 
 @dataclass
@@ -76,13 +77,11 @@ def _framed(occupied: np.ndarray) -> np.ndarray:
     return ~occupied & (sides >= 3)
 
 
-def find_panes(scene: Scene) -> list[Pane]:
-    """Vertical planes with openings or windows."""
-    from .rules import WINDOW
-
+def find_panes(scene: Scene, code: int = 104) -> list[Pane]:
+    """Vertical planes with openings or with patches of a class (window), which are the ``glass`` of the pane."""
     patches = scene.patches
     segment, planes = patches.planes
-    window = np.bincount(patches.of, scene.has(WINDOW), len(patches)) > np.bincount(patches.of, minlength=len(patches)) / 2
+    window = np.bincount(patches.of, scene.has(code), len(patches)) > np.bincount(patches.of, minlength=len(patches)) / 2
     rows = np.flatnonzero(patches.flat & (np.abs(patches.normal[:, 2]) < .2))
     rows = rows[np.bincount(segment[rows], minlength=planes)[segment[rows]] * PATCH ** 2 >= _AREA]
     rows, result = rows[np.argsort(segment[rows], kind="stable")], []
@@ -144,8 +143,12 @@ def find_reflections(scene: Scene, scanners: np.ndarray, measured_by) -> np.ndar
                     direct = points[~pane.crossing(scanners[other], others[points])]
                     close = np.linalg.norm(others[direct] - scene.xyz[rows[position[direct]]], axis=1) <= _REAL
                     real[position[direct[close]]] = True
-            if real.mean() < .5:
-                found.append(rows[~real])
+            # another station measures a real surface at least in part; a few cells prove nothing
+            patch, of = np.unique(patches.of[rows], return_inverse=True)
+            group = patches.groups(patch)[of]
+            size = np.bincount(group)
+            unreal = (size >= _CELLS) & (np.bincount(group, real) < _SEEN * size)
+            found.append(rows[~real & unreal[group]])
     return np.unique(np.concatenate(found)) if found else np.empty(0, np.int64)
 
 

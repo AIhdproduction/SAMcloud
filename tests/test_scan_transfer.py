@@ -3,8 +3,8 @@
 
 import numpy as np
 
-from samcloud.scan.transfer import (CONTINUED, NEIGHBOUR, NONE, SUPPRESSED, VOTED, _closest_per_cell,
-                                    continue_surfaces, fill_cells)
+from samcloud.scan.transfer import (CONTINUED, NEIGHBOUR, NONE, SUPPRESSED, VOTED, _as_uint16,
+                                    _closest_per_cell, continue_surfaces, fill_cells, intensity_scale)
 from samcloud.scan.votes import INDOOR, OUTDOOR, Cells, cell_keys
 
 
@@ -80,11 +80,43 @@ def test_an_unseen_floor_continues_but_nothing_else():
         weak = row[(away > .5) & (away < .6)]
         result["seen"][weak] = 1  # an image shows them, SAM3 gave no answer
         result["code"][result["class"] == 0] = 1
-        count = continue_surfaces(cells, result)
+        count = continue_surfaces(cells, result, np.array([True]))
         lid, disc = row[len(floor):], np.setdiff1d(row[:len(floor)][blind[:len(floor)]], weak)
         assert (result["class"][lid] == 0).all() and (result["class"][weak] == 0).all()
         assert count == (result["evidence"] == CONTINUED).sum() > share * .95 * len(disc)
         assert (result["code"][result["evidence"] == CONTINUED] == 104).all()
+
+
+def test_a_room_without_any_image_is_not_filled_from_the_next_one():
+    line = np.arange(-2, 2, .02) + .01
+    x, y = (axis.ravel() for axis in np.meshgrid(line, line))
+    floor = np.column_stack((x, y, np.full(len(x), .01)))
+    other = x > 0  # measured by a station without an image
+    cells, result, row = _scene(floor, np.where(other, 0, 4), np.where(other, NONE, VOTED))
+    cells.station[row] = other
+    continue_surfaces(cells, result, np.array([True, False]))
+    reached = result["class"][row] == 4
+    assert reached[other & (x < .2)].all() and not reached[x > .4].any()
+
+
+def test_a_mobile_scan_counts_the_distance_to_the_nearest_camera():
+    for cameras, expected in (([[0., 0., 9.]], NEIGHBOUR), ([[0., 0., 9.], [0., 0., 1.]], NONE)):
+        cells, result, row = _scene([[.01, .01, .01], [.045, .01, .01]], [2, 0], [VOTED, NONE])
+        fill_cells(cells, result, np.array(cameras), mobile=True)
+        assert result["evidence"][row[1]] == expected
+
+
+def test_the_brightest_point_sets_the_intensity_scale():
+    class Points:
+        intensity = np.full(5_000_001, 10., np.float32)
+
+        def chunks(self, size):
+            return (slice(start, start + size) for start in range(0, len(self.intensity), size))
+
+    points = Points()
+    points.intensity[[7, 9]] = 3000., np.nan
+    scale = intensity_scale(points)
+    assert scale == (0., 3000.) and _as_uint16(np.array([0., 10., 3000.]), scale).tolist() == [0, 218, 65535]
 
 
 def test_flagged_cells_fill_no_neighbour():

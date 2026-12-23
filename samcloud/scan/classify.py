@@ -11,7 +11,9 @@
 4. The hook ``rules`` for geometric corrections (see ``Classifier.run``), then object instances, then cells without a
    vote from their neighbours or along a smooth surface.
 5. The classes go to all points (``transfer``): ``products/scan_classes/<tiling>/scan_1cm.laz`` for DXF/IFC and
-   ``scan_delivery.laz`` with every point of the import.
+   ``scan_delivery.laz`` with every point of the import. ``--full`` or, later and without a new vote, ``--full-only``
+   writes every point of the source files to the folder ``scan_full``; ``scan_full.json`` there tells whether they are
+   complete and belong to the current result.
 """
 
 import argparse
@@ -24,18 +26,21 @@ import math
 import os
 from pathlib import Path
 import time
+import zipfile
+import zlib
 
 import cv2
 import numpy as np
 
 from .panoramas import Panorama, ScanWorkspace
-from .transfer import (NONE, SUPPRESSED, VOTED, continue_surfaces, fill_cells, write_clouds,
-                       write_full_cloud)
+from .transfer import (EXPORTED, NONE, SUPPRESSED, VOTED, continue_surfaces, fill_cells, intensity_scale,
+                       mark_full_outdated, write_clouds, write_full_cloud)
 from .views import View, plan_views
 from .visibility import TOLERANCE, DepthCube, depth_size
 from .votes import INDOOR, OUTDOOR, CellVotes, Cells, StationVote, assign_zones, build_cells, geometry_weight
 
 TILINGS = ("native", "coarse", "native+coarse")
+TILING = "native"  # the default
 ZONES = {"indoor": INDOOR, "outdoor": OUTDOOR}
 THRESHOLD = .4  # background threshold of the pipeline
 TILE = 1008
@@ -202,8 +207,11 @@ class SamEvidence:
             return False
         try:
             with np.load(path) as stored:
-                return str(stored["identity"]) == self.identity(panorama, plan, view)
-        except (OSError, ValueError, KeyError, EOFError):
+                if str(stored["identity"]) != self.identity(panorama, plan, view):
+                    return False
+            with zipfile.ZipFile(path) as stored:
+                return stored.testzip() is None  # a damaged file is computed again
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
             return False
 
     def load(self, panorama: Panorama, plan: str, view: View) -> tuple[np.ndarray, np.ndarray]:
@@ -220,9 +228,15 @@ class SamEvidence:
     def run(self, plans: list[str], progress) -> dict:
         """Label all missing views; ``progress(done, total, seconds per tile)``."""
         missing = {scene: [] for scene in self.vocabularies}
+        wanted = [(p, plan, view) for p in self.workspace.panoramas for plan in plans
+                  for view in panorama_views(p, plan)]
+        for panorama, plan, view in wanted:  # hashes the images once
+            self.identity(panorama, plan, view)
+        with ThreadPoolExecutor(8) as pool:
+            finished = iter(list(pool.map(lambda job: self.is_done(*job), wanted)))
         for panorama in self.workspace.panoramas:
             for plan in plans:
-                views = [view for view in panorama_views(panorama, plan) if not self.is_done(panorama, plan, view)]
+                views = [view for view in panorama_views(panorama, plan) if not next(finished)]
                 if views:
                     missing[self.scene(panorama)].append((panorama, plan, views))
         jobs = [(scene, job) for scene, items in missing.items() for job in items]
@@ -466,7 +480,7 @@ def _view_cosine(depth_map: np.ndarray, view: View, uv: np.ndarray) -> np.ndarra
 class Classifier:
     """Votes of one tiling plan over the cells of a workspace."""
 
-    def __init__(self, project: Path | str, tiling: str = "native", *, weights: bool | None = None,
+    def __init__(self, project: Path | str, tiling: str = TILING, *, weights: bool | None = None,
                  tolerance: tuple[float, float] = TOLERANCE, progress=print):
         from samcloud.classification.custom import load_project_classes
 
@@ -514,7 +528,7 @@ class Classifier:
                           panorama.max_range, movers, _MARGIN, _VEHICLE_LENGTH)
             path = self.folder / "seen" / f"panorama_{panorama.number:06d}_{key[:16]}.npy"
             paths.append(path)
-            if not path.is_file():
+            if not _readable(path):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 cube = panorama.depth_cube()
                 rows = cells.seen_by(panorama, cube, panorama.covers(), self.tolerance)
@@ -671,8 +685,38 @@ class Classifier:
             stations     uint8, voting stations; ``seen``: stations of the own scene whose image shows the cell
             mirror       uint8, stations whose image shows a mirror there
             instance_id  uint32, still 0: the objects are formed after the rules, from the corrected classes
-        What the hook returns is written to ``scan_classes.json`` as ``rules``.
+        What the hook returns is written to ``scan_classes.json`` as ``rules``. ``full`` adds ``export_full``.
         """
+        from .import_scan import project_lock
+
+        with project_lock(self.project):
+            return self._run(rules, full)
+
+    def export_full(self) -> dict:
+        """Every point of the source files with the classes of the finished run, without SAM3 or votes.
+
+        Continues after an interruption. Returns the content of ``scan_full/scan_full.json``.
+        """
+        from .import_scan import project_lock
+
+        with project_lock(self.project):
+            return self._export_full()
+
+    def _export_full(self) -> dict:
+        output, started = self.folder / self.tiling, time.perf_counter()
+        try:
+            report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+            stored = {name: np.load(output / "cells" / f"{name}.npy") for name in ("key", "code", *EXPORTED)}
+            result_id, scale = report["result_id"], report["intensity_scale"]
+        except (FileNotFoundError, KeyError) as error:
+            raise FileNotFoundError(f"The full export needs a finished classification: {output}") from error
+        return write_full_cloud(self.workspace, self._crs(), stored.pop("key"), stored, output, result_id,
+                                scale and tuple(scale), functools.partial(self._report, "full cloud", started=started))
+
+    def _crs(self) -> str:
+        return json.loads((self.project / "products" / "scan_origin.json").read_text(encoding="utf-8"))["crs"]
+
+    def _run(self, rules, full: bool) -> dict:
         started, output = time.perf_counter(), self.folder / self.tiling
 
         def finished(stage):
@@ -701,24 +745,32 @@ class Classifier:
             finished("rules")
         records = self.instances(cells, result, seen)
         finished("instances")
-        scanners = np.array([(np.subtract(s["scanner_position"] or s.get("camera_position") or self.workspace.origin,
-                                          self.workspace.origin)) for s in self.workspace.stations])
-        filled = {"nearest": fill_cells(cells, result, scanners), "surface": continue_surfaces(cells, result)}
+        mobile = self.workspace.mode == "slam"
+        scanners = np.array([p.centre for p in self.workspace.panoramas] if mobile else [
+            np.subtract(s["scanner_position"] or self.workspace.origin, self.workspace.origin)
+            for s in self.workspace.stations])
+        pictured = np.zeros(len(self.workspace.stations), bool)
+        pictured[[panorama.station for panorama in self.workspace.panoramas]] = True
+        filled = {"nearest": fill_cells(cells, result, scanners, mobile=mobile),
+                  "surface": continue_surfaces(cells, result, pictured)}
         finished("neighbours")
-        crs = json.loads((self.project / "products" / "scan_origin.json").read_text(encoding="utf-8"))["crs"]
         output.mkdir(parents=True, exist_ok=True)
+        (output / "report.json").unlink(missing_ok=True)  # written last: without it the result is unfinished
+        scale, digest = intensity_scale(self.workspace.points), hashlib.sha256(cells.key)
+        for name in ("code", *EXPORTED):
+            digest.update(result[name])
+        mark_full_outdated(output, digest.hexdigest())
         for name in ("key", "xyz", "station"):
             _save(output / "cells" / f"{name}.npy", getattr(cells, name))
         for name, values in result.items():
             _save(output / "cells" / f"{name}.npy", values)
-        counts = write_clouds(self.workspace, crs, cells, result, {
-            output / "scan_1cm.laz": .01, output / "scan_delivery.laz": None})
-        if full:
-            counts["scan_full.laz"] = write_full_cloud(self.workspace, crs, cells, result, output / "scan_full.laz",
-                                                       functools.partial(self._report, "full cloud", started=started))
+        counts = write_clouds(self.workspace, self._crs(), cells, result, {
+            output / "scan_1cm.laz": .01, output / "scan_delivery.laz": None}, scale)
         finished("clouds")
-        return self._write_report(output, {"sam3": sam, "movers": movers}, cells, result, records, counts, filled,
-                                  memory, applied)
+        identity = {"result_id": digest.hexdigest(), "intensity_scale": scale and list(scale)}
+        report = self._write_report(output, {**identity, "sam3": sam, "movers": movers}, cells, result, records,
+                                    counts, filled, memory, applied)
+        return {**report, "full_cloud": self._export_full()} if full else report
 
     def _write_report(self, output, sam, cells, result, records, counts, filled, memory, applied) -> dict:
         from samcloud.engine.instances import write_instances_json
@@ -752,6 +804,14 @@ class Classifier:
             "seconds": {**self.timings, "total": round(sum(self.timings.values()), 1)}}
         _write_json(output / "report.json", report)
         return report
+
+
+def _readable(path: Path) -> bool:
+    try:
+        np.load(path, mmap_mode="r")  # compares the size with the header
+        return True
+    except (OSError, ValueError, EOFError):
+        return False
 
 
 def _union(parts: list[np.ndarray]) -> np.ndarray:
@@ -803,20 +863,23 @@ def _save(path: Path, values: np.ndarray) -> None:
 def main(arguments=None) -> int:
     parser = argparse.ArgumentParser(description="Classify an imported laser scan with SAM3.")
     parser.add_argument("--project", type=Path, required=True)
-    parser.add_argument("--tiling", choices=TILINGS, default="native")
+    parser.add_argument("--tiling", choices=TILINGS, default=TILING)
     parser.add_argument("--weights", choices=("auto", "on", "off"), default="auto",
                         help="weigh votes by distance and angle (auto: only for mobile scans)")
     parser.add_argument("--tolerance", type=float, nargs=2, default=TOLERANCE, metavar=("METRES", "SHARE"),
                         help="visibility tolerance: metres plus a share of the depth")
     parser.add_argument("--no-rules", action="store_true", help=argparse.SUPPRESS)  # to measure their effect
     parser.add_argument("--full", action="store_true", help="also write every point of the source files")
+    parser.add_argument("--full-only", action="store_true",
+                        help="write every point of the source files with the classes of the finished run")
     args = parser.parse_args(arguments)
     from .rules import apply_rules
 
     try:
-        report = Classifier(args.project, args.tiling, tolerance=tuple(args.tolerance),
-                            weights={"auto": None, "on": True, "off": False}[args.weights]).run(
-                                rules=None if args.no_rules else apply_rules, full=args.full)
+        classifier = Classifier(args.project, args.tiling, tolerance=tuple(args.tolerance),
+                                weights={"auto": None, "on": True, "off": False}[args.weights])
+        report = classifier.export_full() if args.full_only else classifier.run(
+            rules=None if args.no_rules else apply_rules, full=args.full)
     except (ValueError, OSError) as error:
         print(f"[scan classes] ERROR: {error}")
         return 1

@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 # Terrain model (lowest heights on a 0.5 m grid, triangles, 3 cm band) from our own project Nomivox, commit 8ad43b41.
-"""Ground outdoors: one terrain surface, and one class where road, sidewalk and ground alternate at random."""
+"""Ground: one terrain surface outdoors, and its edge to the floor indoors."""
 
 import numpy as np
 from scipy.spatial import Delaunay, QhullError, cKDTree
 
-from .patches import Scene, patch_keys, step_key
-from .votes import OUTDOOR, find_keys
+from .patches import Scene
+from .transfer import SUPPRESSED
+from .votes import INDOOR, OUTDOOR
 
 GROUND = (2, 11, 73)  # ground, road, sidewalk: surfaces that differ only in their material
 _GROUND_LIKE = (*GROUND, 74, 75, 82)
 _CELL, _GAP, _NEAR, _SLOPE, _BAND = .5, 5., 1., .75, .03  # metres and rise per metre
-_MIXED, _ROUNDS = .1, 6  # metres, grid of the pooled votes
-_MARGIN = 64  # lead (0..255) that keeps the own class of a cell
 
 
 class Terrain:
@@ -74,7 +73,7 @@ def ground(scene: Scene) -> None:
     level = (patches.flat & (slope > .8))[patches.of]
     family = scene.has(*_GROUND_LIKE)
     terrain = Terrain(scene.xyz[outdoor & family & level])
-    rows = np.flatnonzero(outdoor & level & scene.has(1, 6, 72, 77, 100))
+    rows = np.flatnonzero(outdoor & level & scene.has(6, 72, 77))  # open cells follow their neighbours after the rules
     height = scene.xyz[rows, 2] - terrain.height(scene.xyz[rows, :2])
     rows = rows[np.abs(height) <= _BAND]
     source = np.flatnonzero(outdoor & scene.has(*GROUND) & level)
@@ -86,21 +85,74 @@ def ground(scene: Scene) -> None:
     rows = np.flatnonzero(outdoor & wall & scene.has(*GROUND))
     height = scene.xyz[rows, 2] - terrain.height(scene.xyz[rows, :2])
     scene.reject(rows[height > .3], *_GROUND_LIKE)
-    _harmonise(scene, np.flatnonzero(outdoor & scene.has(*GROUND)))
 
 
-def _harmonise(scene: Scene, rows: np.ndarray) -> None:
-    """Cells that are undecided between road, sidewalk and ground follow the pooled votes around them."""
+# --------------------------------------------------------------------------- the edge between floor and ground
+
+_COLUMN, _ROOM = .3, (1.8, 4.5)  # metres; height of a ceiling above the floor
+_COVERED, _AROUND = .5, .45  # share of the level patches within this distance in metres that lie below a ceiling
+
+
+def _covered(centre: np.ndarray, ceiling: np.ndarray, top: float) -> np.ndarray:
+    """True where a ceiling point lies in the column above, at least a room height and at most ``top`` higher."""
+    floor = min(centre[:, 2].min(), ceiling[:, 2].min())
+
+    def key(xyz, height):
+        index = np.floor(xyz[:, :2] / _COLUMN).astype(np.int64) + (1 << 18)
+        return (index[:, 0] << 41) + (index[:, 1] << 22) + ((height - floor) * 1000).astype(np.int64)
+
+    known = np.sort(key(ceiling, ceiling[:, 2]))
+    first = np.searchsorted(known, key(centre, centre[:, 2] + _ROOM[0]))
+    return known[np.minimum(first, len(known) - 1)] <= key(centre, centre[:, 2] + top)
+
+
+def _minority(patches, rows: np.ndarray, sure: np.ndarray) -> np.ndarray:
+    """Those of the ascending ``rows`` that are not ``sure`` in connected groups where most are."""
     if not len(rows):
+        return rows
+    group = patches.groups(rows)
+    share = np.bincount(group, sure) / np.bincount(group)
+    return rows[~sure & (share[group] >= .5)]
+
+
+def zones(scene: Scene) -> None:
+    """Floor below a ceiling is indoors, floor in the open is ground.
+
+    Through an open door an outdoor station sees the floor and an indoor station the forecourt, so the zone follows
+    the stations instead of the building. Has to run after the rules that read votes: those belong to the old zone.
+    """
+    from .rules import BUILDING, CEILING, FLOOR
+
+    patches = scene.patches
+    # one code and zone per patch is enough for surfaces
+    member = np.zeros(len(patches), np.int64)
+    member[patches.of] = np.arange(len(patches.of))
+    code, zone = scene.code[member], scene.zone[member]
+    level = patches.flat & (np.abs(patches.normal[:, 2]) > .9)
+    ceiling = scene.xyz[scene.has(CEILING) & (scene.zone == INDOOR)]
+    inside, outside = level & (zone == INDOOR) & (code == FLOOR), level & (zone == OUTDOOR) & np.isin(code, GROUND)
+    wrong = level & (zone == OUTDOOR) & np.isin(code, (1, BUILDING, *_GROUND_LIKE))
+    if not len(ceiling) or not inside.any() or not outside.any():
         return
-    votes = scene.votes(rows, GROUND)
-    places, place = np.unique(patch_keys(scene.xyz[rows], _MIXED), return_inverse=True)
-    pooled = np.stack([np.bincount(place, votes[:, column]) for column in range(len(GROUND))], axis=1)
-    around = [[find_keys(places, places + sign * step_key(*step)) for sign in (-1, 1)]
-              for step in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
-    for _ in range(_ROUNDS):  # axis by axis, together a smooth weight that falls off to 0 at 0.6 m
-        for before, after in around:
-            pooled = pooled + sum(np.where((other >= 0)[:, None], pooled[other], 0) for other in (before, after))
-    best = pooled.argmax(axis=1)[place]
-    undecided = votes.max(axis=1) - votes[np.arange(len(rows)), best] <= _MARGIN
-    scene.assign(rows[undecided], np.array(GROUND, np.uint8)[best[undecided]])
+    rows = np.flatnonzero(inside | wrong)  # wrong includes outside
+    centre = patches.centre[rows]
+    near, count = cKDTree(centre).query(centre, k=32, distance_upper_bound=_AROUND, workers=4)[1], len(rows)
+    room, any_ceiling = (np.append(_covered(centre, ceiling, top), False)[near].sum(axis=1)
+                         >= _COVERED * (near < count).sum(axis=1) for top in (_ROOM[1], 100.))
+    for area, target in ((room, inside), (~any_ceiling & (inside | outside)[rows], outside)):
+        moved = _minority(patches, rows[area], target[rows[area]])
+        if not len(moved):
+            continue
+        mark = np.zeros(len(patches), bool)
+        mark[moved] = True
+        # a suppressed cell keeps its class, so also its zone
+        cells = np.flatnonzero(mark[patches.of] & (scene.result["evidence"] != SUPPRESSED)
+                               & (scene.zone != (INDOOR if target is inside else OUTDOOR)))
+        if target is inside:
+            scene.zone[cells] = INDOOR
+            scene.assign(cells, FLOOR, 50)
+        else:
+            known = np.flatnonzero(outside)
+            nearest = cKDTree(patches.centre[known]).query(patches.centre[patches.of[cells]], workers=4)[1]
+            scene.zone[cells] = OUTDOOR
+            scene.assign(cells, code[known[nearest]], 50)
