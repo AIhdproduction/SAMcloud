@@ -136,3 +136,18 @@ def test_outdoor_zone_uses_the_photos_masks_and_ai_choice_of_the_scan(tmp_path, 
     views = [SimpleNamespace(center=np.zeros(3)), SimpleNamespace(center=np.ones(3))]
     to_camera, _ = frame_transform(frame.to_local(original), views, site)
     np.testing.assert_allclose(to_camera(frame.to_local(original)), original, atol=1e-9)
+
+
+@pytest.mark.parametrize("crs, plan_origin", [("EPSG:2056", (2693970., 1272950., 440.)), ("LOCAL", (3., 5., 2.))])
+def test_markings_lie_in_the_reduced_cloud_the_viewer_shows(tmp_path, crs, plan_origin):
+    from types import SimpleNamespace
+
+    from samcloud.app.cloud_markings import _viewer_transform
+    from samcloud.pointcloud.georeference import save_georeference, scan_georeference
+
+    scan_origin = np.array([2693967., 1272945., 438.])
+    (tmp_path / "products").mkdir()
+    save_georeference(tmp_path / "products" / "georeference.json", scan_georeference(scan_origin, crs, 5))
+    plan = SimpleNamespace(units_per_metre=1., frame={"origin": plan_origin, "scale_factor": 1., "rotation": np.eye(3).tolist()})
+    service = SimpleNamespace(project=tmp_path, view_frame=dict, model=lambda: plan)
+    np.testing.assert_allclose(_viewer_transform(service) @ [1, 1, 1, 1], [4, 6, 3, 1], atol=1e-6)

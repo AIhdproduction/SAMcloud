@@ -306,7 +306,7 @@ def test_two_zones_flags_and_ids_reach_the_final_cloud(tmp_path, monkeypatch, de
 
 
 def test_persons_are_searched_with_the_coarse_tiling_too(tmp_path, monkeypatch, detectors):
-    from samcloud.scan.workspace import ScanWorkspace
+    from samcloud.scan.panoramas import ScanWorkspace
     from samcloud.scan.persons import shown_as_person
 
     monkeypatch.setattr(scan_run, "TILING", "coarse")
