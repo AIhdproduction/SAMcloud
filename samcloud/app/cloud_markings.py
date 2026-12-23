@@ -38,6 +38,7 @@ def _viewer_transform(service: Any) -> np.ndarray:
     """4x4 from the service's metres (absolute heights) to the viewer frame."""
     from samcloud.app.potree_viewer import local_to_viewer_matrix
     from samcloud.drone import frames
+    from samcloud.pointcloud.georeference import SCAN_TRANSLATION, enu_to_target, load_georeference
 
     offset = service.view_frame().get("origin_offset")
     matrix = np.eye(4)
@@ -48,6 +49,11 @@ def _viewer_transform(service: Any) -> np.ndarray:
         corners = np.vstack([np.zeros(3), np.eye(3)]) * float(plan.units_per_metre or 1.0)
         mapped = np.asarray(_frame(plan).to_original(corners), dtype=float)
         matrix[:3, :3], matrix[:3, 3] = (mapped[1:] - mapped[0]).T, mapped[0]
+        georeference = Path(service.project) / "products" / "georeference.json"
+        if georeference.is_file():
+            data = load_georeference(georeference)
+            if data.get("method") == SCAN_TRANSLATION and data.get("crs") != "LOCAL":  # the viewer shows the reduced cloud
+                matrix[:3, 3] -= enu_to_target(np.zeros((1, 3)), data, data["crs"])[0]
         return matrix
     if not frames.has_project_reference(service.project):
         matrix[:3, :3] *= float(frames.unreferenced_frame(service.project).units_per_metre)

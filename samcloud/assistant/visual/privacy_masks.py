@@ -730,6 +730,7 @@ def build_privacy_masks(
     pending: list[tuple[str, Path, os.stat_result, str]] = []
     reused = 0
     upgraded = 0
+    by_place = {entry["rel_path"]: entry for entry in masks.values() if isinstance(entry, dict) and entry.get("rel_path")}
 
     for name in names:
         found = image_path(project, name)
@@ -743,6 +744,8 @@ def build_privacy_masks(
             continue
         key = _view_key(name)
         entry = masks.get(key)
+        if entry is None and Path(name).is_absolute():  # the same file, masked before under its view name
+            entry = by_place.get(_relative(project, found))
         if (
             not force
             and entry

@@ -19,7 +19,7 @@ CAMERA_KINDS = ("sphericalRepresentation", "pinholeRepresentation")
 # (pitch, number of views, field of view) in degrees. E57 yaw turns counter-clockwise around +z.
 _RINGS = ((0, 8, 95), (50, 4, 95), (-50, 4, 95), (90, 1, 95), (-10, 8, 50))
 # Spherical E57 image frame (x forward, y left, z up) from the cubemap rig frame (x right, y down, z forward).
-_E57_FROM_RIG = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
+E57_FROM_RIG = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ class View:
 
 def cube_rotations() -> dict[str, np.ndarray]:
     rotations = cubemap_rig_from_camera_rotations()
-    return {name: np.rint(_E57_FROM_RIG @ qvec2rotmat(rotations[name])) for name in CUBEMAP_FACE_NAMES}
+    return {name: np.rint(E57_FROM_RIG @ qvec2rotmat(rotations[name])) for name in CUBEMAP_FACE_NAMES}
 
 
 def plan_views(camera: Camera, plan: str = "cubemap") -> list[View]:

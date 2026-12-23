@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Stations and panoramas of a laser scan for the camera markers of the viewer.
 
-A panorama is only shown when every one of its views has a valid privacy mask: persons are pixelated, or there is no
-picture at all.
+A panorama is only shown when every one of its views has a valid privacy mask: persons, screens and licence plates are
+pixelated, or there is no picture at all.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
-import math
 from pathlib import Path
 
 import cv2
@@ -54,42 +54,27 @@ def station_payload(project: Path) -> dict[str, object]:
             "full_size": FULL_SIZE, "cameras": records}
 
 
-def panorama_picture(project: Path, camera_id: str, width: int) -> np.ndarray:
-    """BGR picture of a station with pixelated persons; ``FileNotFoundError`` when a view has no valid mask."""
-    from samcloud.assistant.visual.privacy_masks import privacy_image
-    from samcloud.scan.cameras import Camera
-    from samcloud.scan.views import plan_views
+@lru_cache(maxsize=2)
+def _renderer(width: int):
+    """Keeps the pixel map of the last widths (thumbnail and opened panorama)."""
+    from samcloud.share.photos import PhotoRenderer
 
-    project, views = Path(project), _views(Path(project))
-    entry = next((p for p in views["panoramas"] if f"panorama-{p['number']}" == camera_id), None)
-    if entry is None:
+    return PhotoRenderer(width)
+
+
+def panorama_picture(project: Path, camera_id: str, width: int) -> np.ndarray:
+    """BGR picture of a station, pixelated like a shared photo; ``FileNotFoundError`` when a view has no valid mask."""
+    from samcloud.share.photos import private_photo, scan_shots
+
+    shot = next((s for s in scan_shots(Path(project)) if f"panorama-{int(s.sort_key)}" == camera_id), None)
+    if shot is None:
         raise FileNotFoundError("Camera image not found")
     width = max(64, min(FULL_SIZE, int(width)))
-    faces = []
-    for name in entry["images"]:
-        path = project / "products" / "dense" / "images" / name
-        image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-        image = None if image is None else privacy_image(project, path, image)
-        if image is None:
-            raise FileNotFoundError("The scan image has no valid privacy mask")
-        side = min(len(image), width if len(entry["images"]) == 1 else math.ceil(width / 3))
-        faces.append(cv2.resize(image, (side, side), interpolation=cv2.INTER_AREA))
-    if len(faces) == 1:
-        return faces[0]
-    height = width // 2
-    longitude = np.pi * (1 - 2 * (np.arange(width) + .5) / width)
-    latitude = np.pi * (.5 - (np.arange(height) + .5) / height)[:, None]
-    rays = np.stack(np.broadcast_arrays(np.cos(latitude) * np.cos(longitude), np.cos(latitude) * np.sin(longitude),
-                                        np.sin(latitude)), axis=-1)
-    picture = np.zeros((height, width, 3), np.uint8)
-    camera = Camera(entry["camera"]["kind"], entry["camera"]["params"])
-    for view, face in zip(plan_views(camera, views["view_plan"]), faces):
-        x, y, z = np.moveaxis(rays @ view.rotation, -1, 0)  # right, down, forward
-        reach = math.tan(math.radians(view.fov) / 2) * z
-        inside = (z > 1e-6) & (np.abs(x) <= reach) & (np.abs(y) <= reach)
-        scale = np.divide(len(face) / 2, reach, out=np.zeros_like(z), where=inside)
-        part = cv2.remap(face, (x * scale + len(face) / 2 - .5).astype(np.float32),
-                         (y * scale + len(face) / 2 - .5).astype(np.float32), cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_REPLICATE)
-        picture[inside] = part[inside]
-    return picture
+    try:
+        picture = private_photo(Path(project), shot, _renderer(width))
+    except (OSError, ValueError) as error:
+        raise FileNotFoundError("The scan image cannot be shown safely") from error
+    if picture is None:
+        raise FileNotFoundError("The scan image has no valid privacy mask")
+    scale = min(1., width / picture.shape[1])
+    return picture if scale == 1 else cv2.resize(picture, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

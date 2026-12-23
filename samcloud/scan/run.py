@@ -158,8 +158,10 @@ class ScanRun:
                     lambda: publish(self.project, TILING, class_set, self._share))
         self._stage("Viewer cloud", None, [self.products / "viewer" / "potree" / "dense"], self._viewer, optional=True)
 
+        from samcloud.assistant.visual.privacy_masks import PRIVACY_VERSION
+
         self.tracker.begin("scan_images")
-        self._stage("Privacy masks", None, [], self._privacy, optional=True)
+        self._stage("Privacy masks", PRIVACY_VERSION, [], self._privacy, optional=True)
         survey = self.project / "control_points" / "control_points.csv"
         if survey.is_file():
             self._stage("Checkpoints", _stamp(survey), [], lambda: self._checkpoints(survey), optional=True)

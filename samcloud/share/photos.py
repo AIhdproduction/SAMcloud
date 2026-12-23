@@ -55,7 +55,7 @@ PixelMap = tuple[np.ndarray, np.ndarray, np.ndarray]  # face index, x, y (pixel 
 
 @dataclass(frozen=True)
 class Shot:
-    """One capture position: a single image, or the six cube faces of a spherical image."""
+    """One capture position: a single image, or the views (cube faces, rings) of a spherical image."""
 
     position: np.ndarray
     rotation: np.ndarray  # 3x3 camera -> cloud
@@ -76,9 +76,11 @@ def project_shots(project_dir: Path | str) -> list[Shot]:
     import pycolmap
 
     from samcloud.core.sparse_model import resolve_sparse_model
-    from samcloud.viewer import cameras
+    from samcloud.viewer import cameras, scan_stations
 
     directory = Path(project_dir).resolve()
+    if scan_stations.is_scan(directory):
+        return scan_shots(directory)
     model = resolve_sparse_model(directory / "products" / "sparse")
     if model is None:
         return []
@@ -112,6 +114,30 @@ def project_shots(project_dir: Path | str) -> list[Shot]:
         to_faces = [(faces[name].cam_from_world() * front.inverse()).rotation.matrix() for name in CUBEMAP_FACE_NAMES]
         shots.append(Shot(np.asarray(front.inverse().translation, float), front.inverse().rotation.matrix(), "panorama", "1", stem,
                           paths, tuple(reconstruction.camera(faces[name].camera_id) for name in CUBEMAP_FACE_NAMES), tuple(to_faces)))
+    return sorted(shots, key=lambda shot: (not shot.spherical, shot.sort_key))
+
+
+def scan_shots(directory: Path) -> list[Shot]:
+    """One shot per image of a laser scan, spherical ones first; ``sort_key`` is the number of the panorama."""
+    import pycolmap
+
+    from samcloud.scan.panoramas import ScanWorkspace
+    from samcloud.scan.views import E57_FROM_RIG
+
+    scan = ScanWorkspace(directory)
+    shots: list[Shot] = []
+    camera_ids: dict[bytes, int] = {}  # equal views share one id, so the renderer computes their pixel map once
+    for panorama in scan.panoramas:
+        cameras = []
+        for view in panorama.views:
+            number = camera_ids.setdefault(np.array([*view.rotation.flat, view.fov, view.size]).tobytes(), len(camera_ids) + 1)
+            cameras.append(pycolmap.Camera(camera_id=number, model="PINHOLE", width=view.size, height=view.size,
+                                           params=[view.focal, view.focal, view.size / 2, view.size / 2]))
+        spherical = panorama.camera.kind == "sphericalRepresentation"
+        axes = E57_FROM_RIG if spherical else panorama.views[0].rotation  # E57 image frame <- x right, y down, z forward
+        shots.append(Shot(panorama.centre, panorama.rotation @ axes, "tls" if scan.mode == "static" else "slam",
+                          str(panorama.station + 1), f"{panorama.number:06d}", tuple(scan.image_path(name) for name in panorama.images),
+                          tuple(cameras), tuple(view.rotation.T @ axes for view in panorama.views) if spherical else ()))
     return sorted(shots, key=lambda shot: (not shot.spherical, shot.sort_key))
 
 
@@ -197,23 +223,28 @@ def _perspective_map(camera: Any) -> tuple[PixelMap, list[float]]:
     return (np.zeros((height, width), np.uint8), pixels[:, 0].reshape(height, width), pixels[:, 1].reshape(height, width)), fov
 
 
-def _sphere_map(shot: Shot) -> PixelMap:
-    """Equirectangular output pixels -> cube face and pixel, with the calibration of every face from the bundle adjustment.
+def _sphere_map(shot: Shot, width: int) -> PixelMap:
+    """Equirectangular output pixels -> view and pixel, with the calibration of every cube face from the bundle adjustment.
+
+    A ray belongs to the view it hits farthest from the border, relative to the view's size (equal cube faces: the nearest one).
 
     The refined focal lengths differ from the ideal 90 degree faces (vertical stitching error of the 360 camera); using
     them is what makes the sphere match the model.
     """
-    width, height = SPHERE_WIDTH_PX, SPHERE_WIDTH_PX // 2
+    height = width // 2
     longitude = ((np.arange(width, dtype=np.float32) + 0.5) / width - 0.5) * 2 * np.pi
     latitude = (0.5 - (np.arange(height, dtype=np.float32) + 0.5) / height)[:, None] * np.pi
     rays = np.stack(np.broadcast_arrays(np.cos(latitude) * np.sin(longitude), -np.sin(latitude), np.cos(latitude) * np.cos(longitude)), axis=-1)
     face = np.zeros((height, width), np.uint8)
-    best = np.full((height, width), -np.inf, np.float32)
+    best = np.full((height, width), np.inf, np.float32)
     map_x, map_y = np.zeros_like(best), np.zeros_like(best)
     for index, (rotation, camera) in enumerate(zip(shot.face_rotations, shot.cameras, strict=True)):
         local = rays @ rotation.T.astype(np.float32)
-        take = local[..., 2] > best
-        best[take], face[take] = local[..., 2][take], index
+        half = np.array([camera.width / camera.focal_length_x, camera.height / camera.focal_length_y], np.float32) / 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            border = np.max(np.abs(local[..., :2]) / half, axis=-1) / local[..., 2]
+        take = (local[..., 2] > 0) & (border < best)
+        best[take], face[take] = border[take], index
         pixels = camera.img_from_cam(local[take].astype(np.float64)) - 0.5
         map_x[take], map_y[take] = pixels[:, 0], pixels[:, 1]
     return face, map_x, map_y
@@ -222,13 +253,14 @@ def _sphere_map(shot: Shot) -> PixelMap:
 class PhotoRenderer:
     """Renders shots as undistorted pictures; the pixel maps are kept per camera because all images share them."""
 
-    def __init__(self) -> None:
+    def __init__(self, sphere_width: int = SPHERE_WIDTH_PX) -> None:
+        self.sphere_width = sphere_width
         self._maps: dict[Any, tuple[PixelMap, list[float]]] = {}
 
     def pixel_map(self, shot: Shot) -> tuple[PixelMap, list[float]]:
         key = tuple(camera.camera_id for camera in shot.cameras)
         if key not in self._maps:
-            self._maps[key] = (_sphere_map(shot), [360.0, 180.0]) if shot.spherical else _perspective_map(shot.cameras[0])
+            self._maps[key] = (_sphere_map(shot, self.sphere_width), [360.0, 180.0]) if shot.spherical else _perspective_map(shot.cameras[0])
         return self._maps[key]
 
     def image(self, shot: Shot, sources: list[np.ndarray] | None = None) -> np.ndarray:
@@ -238,18 +270,20 @@ class PhotoRenderer:
         been replaced since. Rays outside a face take its border pixel, in the picture as well as in :meth:`mask`.
         """
         (face, x, y), _fov = self.pixel_map(shot)
-        size = (int(shot.cameras[0].width), int(shot.cameras[0].height))
         result = np.zeros((*face.shape, 3), np.uint8)
         for index, path in enumerate(shot.images):
             source = read_stored(path) if sources is None else sources[index]
             if source is None:
                 raise ValueError("image unreadable")
             _check_shape(source, shot.cameras[index])
-            if not shot.spherical and source.shape[1] > 1.5 * face.shape[1]:
-                small = cv2.resize(source, None, fx=face.shape[1] / source.shape[1], fy=face.shape[1] / source.shape[1], interpolation=cv2.INTER_AREA)
+            camera = shot.cameras[index]
+            # width of this source in output pixels
+            wanted = face.shape[1] * (camera.width / camera.focal_length_x / (2 * np.pi) if shot.spherical else 1)
+            if source.shape[1] > 1.5 * wanted:
+                small = cv2.resize(source, None, fx=wanted / source.shape[1], fy=wanted / source.shape[1], interpolation=cv2.INTER_AREA)
             else:
                 small = source
-            fx, fy = small.shape[1] / size[0], small.shape[0] / size[1]
+            fx, fy = small.shape[1] / camera.width, small.shape[0] / camera.height
             part = cv2.remap(small, (x + 0.5) * fx - 0.5, (y + 0.5) * fy - 0.5, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             result[face == index] = part[face == index]
         return result
