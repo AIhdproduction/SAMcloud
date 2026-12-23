@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
+import time
 from types import SimpleNamespace
 
 import cv2
@@ -18,10 +20,11 @@ pytest.importorskip("samcloud.scan_cad.run")
 torch = pytest.importorskip("torch")
 
 import scan_fixtures  # noqa: E402
+from conftest import use_language  # noqa: E402
 from samcloud.acquisition.scan import check_scan  # noqa: E402
 from samcloud.app.pages import home  # noqa: E402
 from samcloud.app.pages.projects import create_project_with_ai  # noqa: E402
-from samcloud.app.processing import ProcessingManager  # noqa: E402
+from samcloud.app.processing import ProcessingManager, display_progress_text  # noqa: E402
 from samcloud.app.state import state  # noqa: E402
 from samcloud.assistant.visual import privacy_masks  # noqa: E402
 from samcloud.core.project_manager import ProjectManager  # noqa: E402
@@ -173,7 +176,26 @@ def _corners(model):
 def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam):
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
     command = ProcessingManager(state)._pipeline_command(project, ProjectManager().load(project), "scan")
+    shown, report = [], scan_run.ScanRun._share
+
+    def share(run, value, detail=""):
+        report(run, value, detail)
+        shown.append((run.estimator.current.name if run.estimator.current else None, value, detail))
+
+    monkeypatch.setattr(scan_run.ScanRun, "_share", share)
     assert scan_run.main(command[3:]) == 0
+    for stage in ("scan_import", "classification"):
+        values = [round(value, 9) for name, value, _ in shown if name == stage]
+        assert values == sorted(values) and values[-1] == 1
+    texts = [detail for _, _, detail in shown if detail]
+    panoramas = [text for text in texts if text.startswith("Panorama ")]
+    count = len(json.loads((project / "products" / "scan_views.json").read_text(encoding="utf-8"))["panoramas"])
+    assert panoramas == [f"Panorama {done}/{count}" for done in range(count + 1)]
+    assert any(text.startswith("Million points read ") for text in texts)
+    assert {text.rpartition(" ")[0] for text in texts} >= {"SAM3 tiles", "visible cells", "votes, station", "full cloud"}
+    use_language(monkeypatch, "de")
+    assert not [text for text in set(texts) if text.split()[0] not in ("Station", "Panorama") and display_progress_text(text) == text]
+    use_language(monkeypatch, "en")
     stages = _state(project)
     assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
     folder, full = scan_status.full_cloud(project)
@@ -217,6 +239,35 @@ def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam)
     assert report["settings"]["skipped_steps"]["dense reconstruction"] == "not needed (scan)"
     progress = json.loads((project / "reports" / "progress.json").read_text(encoding="utf-8"))
     assert progress["percent"] == 100
+
+
+def test_progress_stays_current_in_steps_without_a_counter(tmp_path, monkeypatch, detectors):
+    run = scan_run.ScanRun(_project(tmp_path / "scan", monkeypatch))
+    monkeypatch.setattr(scan_run, "BEAT", .05)
+
+    def updates() -> dict:
+        before = scan_status.read_json(run.progress_file)
+        for _ in range(100):
+            time.sleep(.05)
+            now = scan_status.read_json(run.progress_file)
+            if now.get("updated_at", 0) > before["updated_at"]:
+                return now
+        raise AssertionError("progress.json was not updated")
+
+    def silent():
+        run._begin("scan_import")
+        run._share(.4, "Panorama 3/9")
+        assert updates()["stage_percent"] == 40
+        run._draw_progress("level_1 (1/2)")
+        assert updates()["detail"] == "level_1 (1/2)"
+        raise ValueError("stop")
+
+    monkeypatch.setattr(run, "_run", silent)
+    with pytest.raises(ValueError, match="stop"):
+        run.run()
+    last = run.progress_file.read_bytes()
+    time.sleep(.3)
+    assert run.progress_file.read_bytes() == last  # nothing is written after the end of the run
 
 
 def test_least_floor_of_a_storey_follows_the_size_of_the_scan():
@@ -570,7 +621,7 @@ def _review(tmp_path, monkeypatch, status, site_review):
 
     monkeypatch.setattr(auto_dxf, "_run_job", job)
     stage = SimpleNamespace(project=tmp_path, reports=tmp_path / "reports", progress_file=tmp_path / "reports" / "progress.json",
-                            _site_review=site_review)
+                            _site_review=site_review, _draw_progress=lambda _detail: None, progress_lock=threading.Lock())
     return scan_run.ScanRun._ai_review(stage)
 
 

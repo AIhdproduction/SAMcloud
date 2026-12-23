@@ -9,10 +9,11 @@ interrupted import never looks finished; the next run starts over. If only the r
 
 import argparse
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait
 from contextlib import contextmanager
 from functools import wraps
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import shutil
@@ -27,7 +28,7 @@ from .e57_reader import E57Reader
 from .inspector import _read_headers, inspect_files, write_inspection
 from .stations import cluster_stations, image_timestamp
 from .points import PointCloud, write_points
-from .thinning import coarser_grid, describe_part, merge_parts, point_count, read_scan, snap_grid
+from .thinning import coarser_grid, count_reading, describe_part, merge_parts, point_count, read_scan, snap_grid
 from .views import CAMERA_KINDS, VIEW_PLANS, image_covers, pad_image, plan_views, render_view, shrink_mask
 from .visibility import observe
 from .workspace import write_photo_cloud, write_sparse, write_visibility
@@ -118,6 +119,7 @@ def _collect(inspection: dict, selected, warnings: list) -> tuple[list[dict], li
                                  "detail": "invalid pose" if header["record_count"] else "no points"})
             elif selected is None or number in selected:
                 scans.append({"file": file["file"], "scan": header["index"], "number": number,
+                              "records": header["record_count"],
                               "positioned": header["pose_status"] == "valid",
                               "station": None if slam else number})
         for picture in pictures:
@@ -246,13 +248,13 @@ def _detect_crs(text: str, position: np.ndarray, warnings: list) -> str:
 
 
 @contextmanager
-def _worker_pool(workers: int):
-    """Worker processes with one numerics thread each."""
+def _worker_pool(workers: int, counter):
+    """Worker processes with one numerics thread each. ``counter`` collects the points they have read."""
     names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
     before = {name: os.environ.get(name) for name in names}
     os.environ.update({name: "1" for name in names})
     try:
-        with ProcessPoolExecutor(workers) as pool:
+        with ProcessPoolExecutor(workers, initializer=count_reading, initargs=(counter,)) as pool:
             try:
                 yield pool
             except BaseException:
@@ -360,11 +362,12 @@ def _check_side_files(products: Path) -> None:
 @_locked
 def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto", view_plan: str = "cubemap",
                 grids: dict[str, float] | None = None, max_points: int | None = None, stations=None,
-                workers: int = WORKERS) -> dict:
+                workers: int = WORKERS, progress=lambda share, detail: None) -> dict:
     """Build ``<project>/products/dense`` and return the import report.
 
     ``scene`` is one value or a mapping of station numbers (as text; ``default`` for the rest). ``max_points``
     replaces the limit derived from the RAM. ``stations`` restricts a static import to these station numbers.
+    ``progress`` gets the finished share (0 to 1) and an English text such as "Panorama 12/71".
     """
     if view_plan not in VIEW_PLANS:
         raise ValueError(f"Unknown view plan: {view_plan}")
@@ -421,13 +424,23 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
     temporary.mkdir(parents=True)
     (work / MARKER).write_text("Unfinished scan import; safe to replace.\n", encoding="utf-8")
     finished("inspection")
-    with _worker_pool(workers) as pool:
+    counter, millions = multiprocessing.Value("q", 0), sum(scan["records"] for scan in scans) / 1e6
+    with _worker_pool(workers, counter) as pool:
         used = {name: snap_grid(wanted[name]) for name in used_scenes}
         shared = {"origin": origin, "folder": str(temporary), "grids": used, "scenes": np.array(scenes),
                   "cameras": {"positions": centres - origin, "stations": np.array([i["station"] for i in images])}}
-        results = list(pool.map(read_scan, [{**scan, **shared} for scan in scans]))
+        reading = [pool.submit(read_scan, {**scan, **shared}) for scan in scans]
+        waiting = reading
+        while waiting:
+            ready, waiting = wait(waiting, timeout=1)
+            read = counter.value / 1e6
+            progress(.15 * min(read / millions, 1), f"Million points read {read:.0f}/{millions:.0f}")
+            for future in ready:
+                future.result()  # raises the error of a scan at once
+        results = [future.result() for future in reading]
         counts = {key: sum(result["counts"][key] for result in results) for key in results[0]["counts"]}
         finished("reading")
+        progress(.15, "Thinning the points")
 
         merged = {name: merge_parts(pool, [part for result in results for part in result["parts"].get(name, [])],
                                     used[name], temporary, f"merged_{name}") for name in used_scenes}
@@ -491,7 +504,11 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
             (work / "images" / folder).mkdir(parents=True)
             (work / "stereo" / "depth_maps" / folder).mkdir(parents=True)
         write_sparse(work, records)
-        observations = list(pool.map(_process_image, tasks))
+        observations = []
+        progress(.25, f"Panorama 0/{len(tasks)}")
+        for result in pool.map(_process_image, tasks):
+            observations.append(result)
+            progress(.25 + .7 * len(observations) / len(tasks), f"Panorama {len(observations)}/{len(tasks)}")
         for entry, task, result in zip(panoramas, tasks, observations):
             entry["mask"] = task["mask"] if result["mask"] else None
         finished("images and visibility")

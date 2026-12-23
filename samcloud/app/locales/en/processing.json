@@ -23,5 +23,16 @@
     "applying_control_points": "Applying control points",
     "complete": "Complete",
     "failed": "Failed"
+  },
+  "scan": {
+    "station": "Station {done}/{total}",
+    "points_read": "{done}/{total} million points read",
+    "thinning": "Thinning the points",
+    "panorama": "Panorama {done}/{total}",
+    "sam_tiles": "Image tile {done}/{total}",
+    "movers": "Persons and vehicles: tile {done}/{total}",
+    "visible": "Visible areas: panorama {done}/{total}",
+    "votes": "Votes: station {done}/{total}",
+    "full_cloud": "Scan {done}/{total}"
   }
 }

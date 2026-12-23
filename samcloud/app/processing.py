@@ -705,6 +705,7 @@ _PROGRESS_TEXT_KEYS = {
     "Exporting LAS": "processing.stage.exporting_las",
     "Improving and filtering": "processing.stage.improving_and_filtering",
     "Reclassifying": "processing.stage.reclassifying",
+    "Thinning the points": "processing.scan.thinning",
     "Applying control points": "processing.stage.applying_control_points",
     "Complete": "processing.stage.complete",
     "Failed": "processing.stage.failed",
@@ -714,6 +715,17 @@ _EXIT_MESSAGES = (
     (re.compile(r"LAS export ended with exit code (-?\d+)\. See reports/export\.log\."), "processing.error.export_exit"),
 )
 _KNOWN_TEXT_PREFIXES = ("workflow.stage.", "workflow.step.")
+_SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
+    "Station": "processing.scan.station",
+    "Million points read": "processing.scan.points_read",
+    "Panorama": "processing.scan.panorama",
+    "SAM3 tiles": "processing.scan.sam_tiles",
+    "persons and vehicles": "processing.scan.movers",
+    "visible cells": "processing.scan.visible",
+    "votes, station": "processing.scan.votes",
+    "full cloud": "processing.scan.full_cloud",
+}
+_SCAN_DETAIL = re.compile(r"(.+) (\d+)/(\d+)")
 _AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
 
 
@@ -731,6 +743,9 @@ def display_progress_text(text: object) -> object:
     review = _AI_REVIEW_DETAIL.fullmatch(text)
     if review is not None:  # automatic DXF/IFC stage while the AI review of a storey runs
         return t("ai_review.progress_level", level=review.group(1)) if review.group(1) else t("ai_review.progress")
+    counted = _SCAN_DETAIL.fullmatch(text)
+    if counted is not None and counted.group(1) in _SCAN_DETAIL_KEYS:
+        return t(_SCAN_DETAIL_KEYS[counted.group(1)], done=counted.group(2), total=counted.group(3))
     for pattern, message_key in _EXIT_MESSAGES:
         match = pattern.fullmatch(text)
         if match is not None:

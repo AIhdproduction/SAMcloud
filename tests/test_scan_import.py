@@ -2,6 +2,7 @@
 """E57 to dense workspace, checked with the functions that read the workspace later."""
 
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import subprocess
@@ -15,7 +16,7 @@ from samcloud.engine import classify
 from samcloud.engine.colmap_model import load_model, qvec2rotmat
 from samcloud.engine.ply_io import read_fused_points, read_vis_file
 from samcloud.pointcloud.georeference import enu_to_target, load_georeference, scan_georeference
-from samcloud.scan import Camera, E57Reader, Pose, import_scan as importer
+from samcloud.scan import Camera, E57Reader, Pose, import_scan as importer, thinning
 from samcloud.scan.stations import cluster_stations
 from samcloud.scan.thinning import RECORD, _save, describe_part, thin
 from samcloud.scan.views import pad_image, plan_views, render_view
@@ -356,6 +357,24 @@ def test_an_interrupted_import_is_never_accepted(tmp_path, monkeypatch):
                           "--grid-indoor", "0.02"]) == 0
     assert (products / "dense" / "fused.ply.vis").is_file() and not (products / "dense.importing").exists()
     assert importer.main([str(source), "--project", str(project), "--scene", "indoor"]) == 1  # keeps a finished one
+    counter, blocks = multiprocessing.Value("q", 0), E57Reader.chunks
+    seen = []
+
+    def chunks(reader, scan, _size, **options):
+        for chunk in blocks(reader, scan, 5000, **options):
+            seen.append(counter.value)
+            yield chunk
+
+    with monkeypatch.context() as patch:  # every block counts, not only the finished scan
+        patch.setattr(E57Reader, "chunks", chunks)
+        patch.setattr(thinning, "_read_points", counter)
+        folder = tmp_path / "parts"
+        folder.mkdir()
+        result = thinning.read_scan({
+            "file": str(source), "scan": 0, "number": 0, "station": 0, "positioned": True, "origin": LV95,
+            "folder": str(folder), "grids": GRID, "scenes": np.array(["indoor"]),
+            "cameras": {"positions": np.zeros((1, 3)), "stations": np.zeros(1, int)}})
+    assert seen[:3] == [0, 5000, 10000] and counter.value == result["counts"]["read"]
     foreign = tmp_path / "foreign" / "products" / "dense.importing"
     foreign.mkdir(parents=True)
     (foreign / "notes.txt").write_text("keep", encoding="utf-8")

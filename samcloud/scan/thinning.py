@@ -13,6 +13,7 @@ BLOCK = 4.  # metres; cells never cross a block, so every block is thinned on it
 RECORD = np.dtype([("xyz", "<f4", 3), ("rgb", "u1", 3), ("intensity", "<f4"), ("station", "<u2"), ("range", "<f4")])
 _BUFFER = 6_000_000  # points one reader collects before thinning (about 1 GB per process at the peak)
 _TASK = 12_000_000  # points one process merges at a time
+_read_points = None  # in a worker process: points read so far by all of them, see ``count_reading``
 _MIN_RANGE = .001  # metres; a shorter "measurement" is an empty record at the scanner origin
 
 
@@ -47,6 +48,12 @@ def _save(path: Path, records, key):
     return {"path": str(path), "blocks": blocks, "bounds": np.append(starts, len(key))}
 
 
+def count_reading(counter) -> None:
+    """Start of a worker process: a ``multiprocessing.Value`` that ``read_scan`` adds every block of points to."""
+    global _read_points
+    _read_points = counter
+
+
 def read_scan(task: dict) -> dict:
     """Read one scan: station pose, minus origin in float64, float32, thin. Runs in a worker process."""
     from scipy.spatial import cKDTree
@@ -69,6 +76,9 @@ def read_scan(task: dict) -> dict:
             distance = np.linalg.norm(chunk.xyz, axis=1)
             keep = chunk.valid & (distance >= _MIN_RANGE)
             counts["read"] += len(keep)
+            if _read_points is not None:
+                with _read_points.get_lock():
+                    _read_points.value += len(keep)
             counts["invalid"] += int((~chunk.valid).sum())
             counts["zero_range"] += int((chunk.valid & ~keep).sum())
             records = np.zeros(int(keep.sum()), RECORD)

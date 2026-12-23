@@ -23,5 +23,16 @@
     "applying_control_points": "Passpunkte werden angewendet",
     "complete": "Abgeschlossen",
     "failed": "Fehlgeschlagen"
+  },
+  "scan": {
+    "station": "Station {done}/{total}",
+    "points_read": "{done}/{total} Millionen Punkte gelesen",
+    "thinning": "Punkte werden ausgedünnt",
+    "panorama": "Panorama {done}/{total}",
+    "sam_tiles": "Bildkachel {done}/{total}",
+    "movers": "Personen und Fahrzeuge: Kachel {done}/{total}",
+    "visible": "Sichtbare Bereiche: Panorama {done}/{total}",
+    "votes": "Abstimmung: Station {done}/{total}",
+    "full_cloud": "Scan {done}/{total}"
   }
 }

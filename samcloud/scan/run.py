@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -39,6 +40,12 @@ from .status import STATE, read_json as _read
 # Raise it when the classifier, the rules or the transfer give other results: finished projects are then classified again
 # from the stored SAM evidence, which has its own version in ``classify``.
 RESULTS_VERSION = 1
+BEAT = 30  # seconds between two updates of progress.json while a step has nothing to count
+# Share of the classification at the end of its phases: SAM3 takes hours on the GPU, the rest is CPU time.
+PHASES = {"sam3": .9, "movers": .91, "cells": .92, "visibility and zones": .93, "votes": .975, "rules": .977,
+          "instances": .985, "neighbours": .99, "clouds": 1.}
+COUNTED = {"SAM3 tiles": (0., .9), "persons and vehicles": (.9, .91), "visible cells": (.92, .93),
+           "votes, station": (.93, .975), "full cloud": (0., 1.)}  # begin and end of the phases that count
 ADOPTED = "adopted"  # instead of the input of a stage: made by hand from the same files
 NOT_NEEDED = ("camera alignment", "dense reconstruction", "control point adjustment", "depth fill", "plane fill",
               "surface fusion", "point removal")  # photo steps; a scan is measured, registered and complete
@@ -77,6 +84,7 @@ class ScanRun:
         rates = RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile="scan")
         self.estimator = ProgressEstimator([], rates)
         self.tracker = ProgressTracker(self.progress_file, self.estimator)
+        self.progress_lock, self.drawing = threading.Lock(), False
         self.classified = self.products / "classified" / "classified.ply"
         self.summary = RunSummary(self.products, {
             "capture_type": "scan", "gpu": self._workflow().get("use_gpu", True), "geometry_refinement": False,
@@ -138,13 +146,52 @@ class ScanRun:
         if "torch" in sys.modules and sys.modules["torch"].cuda.is_available():
             sys.modules["torch"].cuda.empty_cache()
 
-    def _share(self, share: float) -> None:
-        self.estimator.update(share, 1)
-        self.tracker.write()
+    def _share(self, share: float, detail: str = "") -> None:
+        with self.progress_lock:
+            self.tracker.report_prepare(share, 1, detail)
+
+    def _begin(self, key: str) -> None:
+        self._share(1)  # also drops the detail of the stage before
+        with self.progress_lock:
+            self.tracker.begin(key)
+
+    def _draw_progress(self, detail: str = "") -> None:
+        """Progress of the steps after the estimated ones: only the texts change."""
+        from samcloud.engine.auto_dxf import STAGE_TEXT, _write_progress
+
+        with self.progress_lock:
+            self.drawing = True
+            _write_progress(self.progress_file, STAGE_TEXT, detail)
+
+    def _beat(self, stop: threading.Event) -> None:
+        """Keep the times in progress.json current during long steps without a counter (sorting, converters, DXF jobs).
+        It only shows that this process lives; the share and the detail show whether the work goes on."""
+        from samcloud.engine.auto_dxf import _write_progress
+
+        while not stop.wait(BEAT):
+            with self.progress_lock:
+                try:
+                    if self.drawing:
+                        now = _read(self.progress_file)
+                        _write_progress(self.progress_file, now.get("stage", ""), now.get("detail", ""))
+                    elif self.estimator.current:
+                        self.tracker.write(force=True)
+                except OSError:  # another program reads the file: next time
+                    pass
 
     # ------------------------------------------------------------------------------------------------ stages
 
     def run(self) -> None:
+        stop = threading.Event()
+        beat = threading.Thread(target=self._beat, args=(stop,), daemon=True)
+        beat.start()
+        try:
+            self._run()
+        finally:
+            stop.set()
+            beat.join()
+
+    def _run(self) -> None:
         self.products.mkdir(parents=True, exist_ok=True)
         inspection = inspect(self.files, self.scan["mode"])
         if not inspection["importable"]:
@@ -157,7 +204,7 @@ class ScanRun:
         self.estimator.replan([("scan_import", points), ("classification", images), ("scan_cloud", points),
                                ("scan_images", images), ("scan_full", points)])
 
-        self.tracker.begin("scan_import")
+        self._begin("scan_import")
         self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
                                     self.scan["stations"]],
                     [self.products / "scan_scene_map.json"], lambda: self._scenes(inspection["precheck"]["stations"]))
@@ -167,7 +214,7 @@ class ScanRun:
                     [self.products / "dense" / "scan" / "points", self.products / "scan_views.json"], lambda: self._import(scenes))
         crs, class_set = self._coordinates(), self._class_set()
 
-        self.tracker.begin("classification")
+        self._begin("classification")
         from samcloud.classification.custom import project_classes_path
 
         folder = result_folder(self.project, TILING)
@@ -175,14 +222,14 @@ class ScanRun:
                         project_classes_path(self.project).read_bytes()).hexdigest()],
                     [folder / name for name in ("scan_1cm.laz", "scan_delivery.laz", "report.json")], self._classify)
 
-        self.tracker.begin("scan_cloud")
+        self._begin("scan_cloud")
         self._stage("Classified cloud", class_set, [self.classified, self.classified.with_suffix(".las")],
                     lambda: publish(self.project, TILING, class_set, self._share))
         self._stage("Viewer cloud", None, [self.products / "viewer" / "potree" / "dense"], self._viewer, optional=True)
 
         from samcloud.assistant.visual.privacy_masks import PRIVACY_VERSION
 
-        self.tracker.begin("scan_images")
+        self._begin("scan_images")
         self._stage("Privacy masks", PRIVACY_VERSION, [], self._privacy, optional=True)
         survey = self.project / "control_points" / "control_points.csv"
         if survey.is_file():
@@ -190,10 +237,12 @@ class ScanRun:
         else:
             self.state["stages"].pop("Checkpoints", None)
         self._stage("3D lines", None, [], self._lines, optional=True)
-        self.tracker.begin("scan_full")
+        self._begin("scan_full")
         self._stage("Full resolution cloud", None, [folder / "scan_full" / "scan_full.json"],
                     lambda: self._classifier().export_full(), optional=True)
-        self.tracker.finish()
+        self._share(1)
+        with self.progress_lock:
+            self.tracker.finish()
 
         self._write_summary(crs, class_set)
         from samcloud.engine.auto_dxf import auto_dxf_enabled
@@ -202,7 +251,8 @@ class ScanRun:
             self._drawings(class_set)
         self._write_summary(crs, class_set)
         self._note_problems()
-        self.tracker.update(100, "Complete")
+        with self.progress_lock:
+            self.tracker.update(100, "Complete")
 
     def _scanner(self) -> str:
         """Maker and model of the scanners, as far as the files name them (for the report)."""
@@ -257,7 +307,7 @@ class ScanRun:
                 nonlocal done
                 done += 1
                 print(text, flush=True)
-                self._share(.2 * done / max(len(stations), 1))
+                self._share(.2 * done / max(len(stations), 1), f"Station {done}/{len(stations)}")
 
             found = detect(self.files, mode=self.scan["mode"], override=override, progress=progress)
             _write_json(self.products / "scan_scenes.json", {"stations": found})
@@ -278,7 +328,8 @@ class ScanRun:
         self.state["stages"]["Scan import"]["done"] = True
         self._save()
         import_scan(self.files, self.project, scene=scenes, mode=self.scan["mode"],
-                    grids={"indoor": self.scan["grid_indoor_m"], "outdoor": self.scan["grid_outdoor_m"]})
+                    grids={"indoor": self.scan["grid_indoor_m"], "outdoor": self.scan["grid_outdoor_m"]},
+                    progress=lambda share, detail: self._share(.2 + .8 * share, detail))
 
     def _coordinates(self) -> str:
         """Apply the chosen coordinate system. Only its name changes, the coordinates stay as measured."""
@@ -317,8 +368,12 @@ class ScanRun:
 
         def say(text, **_options) -> None:
             print(text, flush=True)
-            if match := re.search(r"(?:SAM3 tiles|full cloud): (\d+)/(\d+)", str(text)):
-                self._share(.9 * int(match[1]) / max(int(match[2]), 1))
+            label, _, rest = str(text).removeprefix("[scan classes] ").partition(": ")
+            if label in COUNTED and (match := re.match(r"(\d+)/(\d+)", rest)):
+                begin, end = COUNTED[label]
+                self._share(begin + (end - begin) * int(match[1]) / max(int(match[2]), 1), f"{label} {match[0]}")
+            elif label in PHASES:
+                self._share(PHASES[label])
 
         return Classifier(self.project, TILING, progress=say)
 
@@ -360,8 +415,6 @@ class ScanRun:
 
     def _drawings(self, class_set: str) -> None:
         """DXF/IFC and AI review. As for photo projects, a problem here does not undo the classified cloud."""
-        from samcloud.engine.auto_dxf import STAGE_TEXT, _write_progress
-
         report = self.reports / "scan_cad.json"
 
         def written() -> int | None:
@@ -370,7 +423,7 @@ class ScanRun:
         def cad() -> None:
             from samcloud.dxf.state import load_state, save_state, state_path
 
-            _write_progress(self.progress_file, STAGE_TEXT, "")
+            self._draw_progress()
             if not state_path(self.project).is_file():  # a scan is drawn in its own coordinates; the DXF page can change it
                 state = load_state(self.project)
                 state.view["coordinates"] = "original"
@@ -463,8 +516,7 @@ class ScanRun:
         from samcloud.app.dxf_controller import DxfPageController
         from samcloud.dxf.ai_review import check_active, pin_run_model, resolve_settings, run_override
         from samcloud.dxf.jobs import dxf_run_metrics_path
-        from samcloud.engine.auto_dxf import (STAGE_TEXT, _collect_reviews, _combine_metrics, _review_ticker, _run_job,
-                                              _write_progress, select_levels)
+        from samcloud.engine.auto_dxf import _collect_reviews, _combine_metrics, _review_ticker, _run_job, select_levels
 
         override = run_override(None, self.project)
         active, reason = check_active(override, resolve_settings(ai_review=override, project_dir=self.project))
@@ -474,11 +526,18 @@ class ScanRun:
         controller = DxfPageController(self.project)
         provider, model = pin_run_model(self.project, None, None, None)
         levels, runs, failed = select_levels(controller), [], []
+
+        def locked(tick):
+            def run(stage) -> None:
+                with self.progress_lock:
+                    tick(stage)
+            return run
+
         for number, level in enumerate(levels, 1):
             detail = f"{level} ({number}/{len(levels)})"
-            _write_progress(self.progress_file, STAGE_TEXT, detail)
+            self._draw_progress(detail)
             code = _run_job(controller.runner, "run_all", controller.las_path, "indoor", "pointcloud", level, force=False,
-                            on_tick=_review_ticker(self.progress_file, detail),
+                            on_tick=locked(_review_ticker(self.progress_file, detail)),
                             review={"ai_review": True, "ai_provider": provider, "ai_model": model})
             runs.append(_read(dxf_run_metrics_path(self.project)))
             if code:
