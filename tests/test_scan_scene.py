@@ -89,3 +89,9 @@ def test_a_photo_shows_its_part_of_the_upward_views():
     expected = (np.sin(tilt) - down * np.cos(tilt)) / np.sqrt(across ** 2 + down ** 2 + 1)
     picture, covered = views[1]
     assert np.abs(picture[..., 0].astype(float) - expected.clip(0) * 255)[covered].max() < 6
+
+
+def test_the_file_name_added_to_repeated_names_is_no_hint(tmp_path):
+    files = [write_rooms(tmp_path / f"{name}.e57") for name in ("haus_aussen", "haus")]
+    stations = scene.detect(files, images=False, workers=2, progress=lambda _text: None)
+    assert "haus_aussen" in stations[0]["name"] and all(station["name_hint"] is None for station in stations)

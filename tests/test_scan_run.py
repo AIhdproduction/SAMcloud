@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 import yaml
 
-classify = pytest.importorskip("samcloud.scan.classify")
 pytest.importorskip("samcloud.scan_cad.run")
 torch = pytest.importorskip("torch")
 
@@ -19,7 +18,7 @@ import scan_fixtures  # noqa: E402
 from samcloud.app.processing import ProcessingManager  # noqa: E402
 from samcloud.app.state import state  # noqa: E402
 from samcloud.assistant.visual import privacy_masks  # noqa: E402
-from samcloud.scan import run as scan_run  # noqa: E402
+from samcloud.scan import classify, run as scan_run  # noqa: E402
 from samcloud.scan.products import publish  # noqa: E402
 from samcloud.viewer import cameras  # noqa: E402
 
@@ -212,14 +211,6 @@ def test_least_floor_of_a_storey_follows_the_size_of_the_scan():
     assert storey_area(floors(80, 60, 5), .1, .05, 25.) == pytest.approx(20)  # a house: the landing is no storey
     assert storey_area(floors(900, 40), .1, .05, 25.) == 25  # a school keeps the value of the profile
     assert storey_area(np.empty(0), .1, .05, 25.) == 25
-
-
-def test_the_added_file_name_is_no_hint_for_the_scene():
-    from samcloud.scan.scene import decide
-
-    station = {"index": 0, "name": "Scan 1 (haus_aussen)", "label": "Scan 1", "position": None, "evidence": {}}
-    assert decide([station])[0]["name_hint"] is None
-    assert decide([{**station, "label": "Garten 1"}])[0]["name_hint"] == "outdoor"
 
 
 def test_every_interruption_continues_with_the_same_result(tmp_path, monkeypatch, detectors):

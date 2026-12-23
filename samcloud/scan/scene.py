@@ -96,7 +96,7 @@ def decide(stations: list[dict], *, use_names: bool = True, override: dict | Non
         raise ValueError(f"The override needs known station numbers and indoor or outdoor: {override}")
     result, unclear = [], []
     for station in stations:
-        entry = {**station, "score": score(station["evidence"]), "name_hint": name_hint(station["name"])}
+        entry = {**station, "score": score(station["evidence"]), "name_hint": name_hint(station.get("label") or station["name"])}
         value = entry["score"] or 0.
         if use_names and entry["name_hint"]:
             value += NAME_WEIGHT if entry["name_hint"] == "outdoor" else -NAME_WEIGHT
@@ -231,6 +231,8 @@ def detect(files, *, mode: str = "auto", images: bool = True, use_names: bool = 
             with E57Reader(scan["file"]) as reader:
                 offset = scan_pose(reader.scan_metadata(scan["scan"])).translation
                 clouds.setdefault(scan["file"], []).append(_slam_points(reader, scan["scan"]) + offset)
+    # the names in the files: the import adds the file name to names that repeat
+    original = [] if slam else [station["name"] for file in inspection["files"] for station in file["stations"]]
     clouds = {file: np.concatenate(parts) for file, parts in clouds.items()}
     detector = SkyDetector() if first_picture else None
     tasks = [{"scans": [] if slam else by_station.get(station["index"], []),
@@ -244,9 +246,10 @@ def detect(files, *, mode: str = "auto", images: bool = True, use_names: bool = 
             if views:
                 evidence.update(detector(views))
             name = station["name"]
+            own = name if slam else original[station["index"]]
             if label and label not in name:  # some programs keep the readable name only in the guid
-                name = f"{name} ({label})"
-            result.append({"index": station["index"], "name": name, "position": position, "evidence": evidence})
+                name, own = f"{name} ({label})", f"{own} ({label})"
+            result.append({"index": station["index"], "name": name, "label": own, "position": position, "evidence": evidence})
             progress(f"[scan scene] station {len(result)}/{len(stations)} {name}: {evidence}")
     return decide(result, use_names=use_names and not slam, override=override)
 
