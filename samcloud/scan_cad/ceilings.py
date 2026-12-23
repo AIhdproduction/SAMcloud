@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Ceilings in steps: the flat plateaus of a room ceiling (raked halls, lowered parts) as separate pieces of the room."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+from scipy import ndimage
+from shapely import contains_xy
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+from shapely.validation import make_valid
+
+CELL_M = 0.25
+SAME_M = 0.08  # half height of a plateau
+STEP_M = 0.30
+MIN_PLATEAU_M2 = 6.0  # beams, ducts and single tiles are smaller
+MIN_PIECE_M2 = 1.0
+MIN_COVERAGE = 0.5
+MIN_HEIGHT_M = 2.1  # lower is the underside of a stair landing or a duct
+
+
+def _plateaus(height: np.ndarray) -> list[float]:
+    """Heights (highest share first) that own a coherent part of the known cells."""
+    left, found = height.copy(), []
+    while np.isfinite(left).any():
+        values = left[np.isfinite(left)]
+        counts, edges = np.histogram(values, bins=np.arange(values.min() - 0.02, values.max() + 0.06, 0.04))
+        peak = float(edges[int(np.argmax(np.convolve(counts, np.ones(3), mode="same")))] + 0.02)
+        level = float(np.median(values[np.abs(values - peak) <= SAME_M])) if (np.abs(values - peak) <= SAME_M).any() else peak
+        member = np.isfinite(left) & (np.abs(left - level) <= SAME_M)
+        if member.sum() * CELL_M**2 < MIN_PLATEAU_M2:
+            break
+        solid = ndimage.binary_opening(np.pad(member, 1), np.ones((3, 3)))
+        if solid.sum() * CELL_M**2 >= MIN_PLATEAU_M2 and all(abs(level - other) >= STEP_M for other in found):
+            found.append(level)
+        left[member] = np.nan
+    return found
+
+
+def ceiling_steps(room: Polygon, points: np.ndarray) -> list[tuple[Polygon, float]]:
+    """``(outline, height)`` of every plateau, together the whole room; [] where too little ceiling was seen."""
+    x0, y0, x1, y1 = room.bounds
+    shape = (int(np.ceil((x1 - x0) / CELL_M)), int(np.ceil((y1 - y0) / CELL_M)))
+    centres = np.stack(np.meshgrid(x0 + (np.arange(shape[0]) + 0.5) * CELL_M, y0 + (np.arange(shape[1]) + 0.5) * CELL_M, indexing="ij"), axis=-1)
+    inside = contains_xy(room, centres[..., 0], centres[..., 1])
+    ij = np.floor((points[:, :2] - (x0, y0)) / CELL_M).astype(np.int64)
+    known = ((ij >= 0) & (ij < shape)).all(axis=1)
+    ij, z = ij[known], points[known, 2]
+    height = np.full(shape, np.nan)
+    if len(z):  # median per cell
+        key = ij[:, 0] * shape[1] + ij[:, 1]
+        order = np.lexsort((z, key))
+        cells, first, count = np.unique(key[order], return_index=True, return_counts=True)
+        height.ravel()[cells] = z[order][first + count // 2]
+    height[~inside] = np.nan
+    if not inside.any() or np.isfinite(height).sum() < MIN_COVERAGE * inside.sum():
+        return []
+    levels = _plateaus(height)
+    if not levels:
+        return []
+    owner = np.full(shape, -1)
+    distance = np.stack([np.abs(height - level) for level in levels])
+    near = np.isfinite(height) & (np.nanmin(np.where(np.isfinite(distance), distance, np.inf), axis=0) <= SAME_M)
+    owner[near] = distance[:, near].argmin(axis=0)
+    owner = owner[tuple(ndimage.distance_transform_edt(owner < 0, return_distances=False, return_indices=True))]
+    votes = np.stack([ndimage.uniform_filter((owner == index).astype(float), 5, mode="nearest") for index in range(len(levels))])
+    owner = votes.argmax(axis=0)  # straight borders, no single cells
+    pieces, rest = [], room
+    for index, level in enumerate(levels):
+        cells = [Polygon([(x - CELL_M / 2, y - CELL_M / 2), (x + CELL_M / 2, y - CELL_M / 2), (x + CELL_M / 2, y + CELL_M / 2), (x - CELL_M / 2, y + CELL_M / 2)])
+                 for x, y in centres[owner == index]]
+        area = make_valid(unary_union(cells).simplify(CELL_M * 0.9)).intersection(rest)
+        parts = [part for part in getattr(area, "geoms", [area]) if part.geom_type == "Polygon" and part.area >= MIN_PIECE_M2 and not part.buffer(-CELL_M).is_empty]
+        pieces += [[part, level] for part in parts]
+        rest = make_valid(rest.difference(unary_union(parts)))
+    if not pieces:
+        return []
+    for part in getattr(rest, "geoms", [rest]):  # strips and corners join the plateau they share the longest border with
+        if part.geom_type == "Polygon" and not part.is_empty:
+            nearest = min(pieces, key=lambda piece: (-piece[0].buffer(0.02).intersection(part).area, piece[0].distance(part)))
+            nearest[0] = nearest[0].union(part)
+    return [(part, level) for geometry, level in pieces for part in getattr(geometry.buffer(0), "geoms", [geometry.buffer(0)]) if part.area >= 0.05]
+
+
+def ceiling_mask(points: np.ndarray, grid: Any, upm: float) -> np.ndarray:
+    """Pixels of ``grid`` under a ceiling of any height (0.2 m cells)."""
+    step = max(1, int(round(0.2 * upm / grid.pixel_size)))
+    seen = np.zeros((grid.height // step + 1, grid.width // step + 1), dtype=bool)
+    rows, columns = np.floor((grid.max_y - points[:, 1] * upm) / grid.pixel_size / step).astype(int), np.floor((points[:, 0] * upm - grid.min_x) / grid.pixel_size / step).astype(int)
+    inside = (rows >= 0) & (rows < seen.shape[0]) & (columns >= 0) & (columns < seen.shape[1])
+    seen[rows[inside], columns[inside]] = True
+    return seen.repeat(step, axis=0).repeat(step, axis=1)[: grid.height, : grid.width]
+
+
+def apply_ceilings(plan: Any, points: np.ndarray, storey_m: float) -> None:
+    """Write the measured ceiling plateaus (``points``: x, y in metres, height above the floor) into the rooms of ``plan``.
+
+    ``storey_m``: height of the floor above; what is seen higher through a stairwell is the ceiling of another storey, unless
+    most of the room is that high."""
+    upm = float(plan.units_per_metre)
+    for room in plan.rooms:
+        outline = Polygon(np.asarray(room.polygon["exterior"], dtype=float) / upm).buffer(0)
+        if outline.geom_type != "Polygon" or room.ceiling_plane is not None or room.ceiling_planes:
+            continue
+        x0, y0, x1, y1 = outline.bounds
+        own = points[(points[:, 0] >= x0) & (points[:, 0] <= x1) & (points[:, 1] >= y0) & (points[:, 1] <= y1)]
+        own = own[contains_xy(outline, own[:, 0], own[:, 1]) & (own[:, 2] >= MIN_HEIGHT_M)]
+        if len(own) and np.mean(own[:, 2] > storey_m) < 0.5:
+            own = own[own[:, 2] <= storey_m]
+        steps = ceiling_steps(outline, own)
+        if not steps:
+            continue
+        if room.ceiling_source == "level":  # a hall through several storeys is higher than its storey
+            room.ceiling_z, room.ceiling_source = plan.floor_z + max(steps, key=lambda item: item[0].area)[1] * upm, "points"
+        if len({height for _, height in steps}) > 1:
+            room.ceiling_steps = [{"outline": (np.asarray(part.exterior.coords)[:-1] * upm).tolist(), "z": round(plan.floor_z + height * upm, 4)}
+                                  for part, height in sorted(steps, key=lambda item: Polygon(item[0].exterior).area)]  # islands before the plateau around them

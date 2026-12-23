@@ -51,6 +51,13 @@ class _ZBufferCache:
         return created
 
 
+def point_colours(dsm: DsmResult) -> ColourResult:
+    """Orthophoto colours straight from the topmost point of every cell (no photos)."""
+    seen = np.isfinite(dsm.dsm) & np.any(dsm.top_rgb > 0, axis=-1)
+    rgba = np.dstack((dsm.top_rgb, np.where(seen, 255, 0).astype(np.uint8)))
+    return ColourResult(rgba, np.zeros(seen.shape, dtype=np.uint8), np.where(seen, 2, 0).astype(np.uint8), [])
+
+
 def colorize(grid: OrthoGrid, dsm: DsmResult, cameras: list[OrthoCamera], config: OrthoConfig, *, indoor: bool, device: str, camera_local_centres: dict[str, np.ndarray] | None = None, progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> ColourResult:
     """Blend visible source-photo samples on independent north-up raster tiles."""
     target = torch.device(device)

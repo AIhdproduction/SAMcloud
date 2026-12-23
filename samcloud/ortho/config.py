@@ -87,6 +87,8 @@ class OrthoConfig:
     # shifts by a fraction of a pixel when the extent changes.  Use a multiple of both pixel sizes and DSM cells (0.06).
     # 0 = off (old behaviour).
     grid_align_m: float = 0.0
+    # Colours from the points instead of the photos (laser scans have no photo cameras of their own).
+    point_colours: bool = False
 
 
 def load_ortho_config(path: Path | None = None) -> OrthoConfig:
@@ -160,6 +162,7 @@ def load_ortho_config(path: Path | None = None) -> OrthoConfig:
         affine_max_residual=float(data.get("affine_max_residual", 0.002)),
         max_model_cloud_distance=float(data.get("max_model_cloud_distance", 0.10)),
         grid_align_m=float(data.get("grid_align_m", 0.0)),
+        point_colours=bool(data.get("point_colours", False)),
     )
     if (
         min(result.pixel_size_outdoor, result.pixel_size_indoor) <= 0

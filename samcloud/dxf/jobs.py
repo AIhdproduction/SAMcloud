@@ -305,8 +305,17 @@ def run_align(
 ) -> None:
     """Estimate gravity alignment on unrotated points and persist to project state."""
     xyz, cls = _load_points_for_analysis(project_dir, las_path, progress, cancel, logger)
-    logger.info("Estimating gravity alignment...")
-    alignment_result = estimate_alignment(xyz, cls, progress=progress, cancel=cancel)
+    from samcloud.scan_cad.project import is_scan_project
+
+    if is_scan_project(project_dir):  # the scanner is levelled: only the plan rotation is estimated
+        from samcloud.dxf.alignment import AlignmentResult, _rotation_z
+        from samcloud.scan_cad.levels import wall_yaw
+
+        yaw = wall_yaw(xyz[cls == 100, :2])
+        alignment_result = AlignmentResult(_rotation_z(yaw), 0.0, float(np.degrees(yaw)), "scan_levelled", 0)
+    else:
+        logger.info("Estimating gravity alignment...")
+        alignment_result = estimate_alignment(xyz, cls, progress=progress, cancel=cancel)
 
     state = load_state(project_dir)
     state.alignment = alignment_result.to_dict()
@@ -326,7 +335,14 @@ def run_levels(
     state = load_state(project_dir)
 
     logger.info("Detecting levels...")
-    state.levels = _detect_state_levels(state, xyz, cls, progress=progress, cancel=cancel)
+    from samcloud.scan_cad.project import is_scan_project
+
+    if is_scan_project(project_dir):
+        from samcloud.scan_cad.levels import detect_scan_levels
+
+        state.levels = detect_scan_levels(project_dir, state, xyz, cls, progress=progress, cancel=cancel)
+    else:
+        state.levels = _detect_state_levels(state, xyz, cls, progress=progress, cancel=cancel)
     mark_levels_detected(state, las_path)
     save_state(project_dir, state)
     logger.info(f"Detected {len(state.levels)} levels.")
@@ -398,6 +414,13 @@ def run_generate(
 
     save_cached_result(result, target_cache_dir)
     logger.info(f"Cached result saved to {target_cache_dir}")
+
+
+def _storey_source(project_dir: Path, las_path: Path, level_id: str | None) -> Path:
+    """The storey's own cloud of a scan split into storeys, else ``las_path``."""
+    from samcloud.scan_cad.project import storey_cloud
+
+    return storey_cloud(project_dir, level_id) or las_path
 
 
 def _resolve_job_level(state: Any, mode: str, level_id: str | None, action: str) -> Level | None:
@@ -761,6 +784,8 @@ def run_export_ifc(
     from samcloud.dxf.writer3d import export_level_3d_dxf
 
     export_level_3d_dxf(project_dir, level.id, level.name, logger)  # 3D DXF of the IFC; logs a warning on failure, never raises
+    if os.environ.get("SAMCLOUD_SCAN_RUN"):  # samcloud.scan_cad.run writes it once after all storeys
+        return
     for other_level in levels_with_edits(project_dir):  # the combined IFC reads every level's plan_model.json
         if other_level != level.id:
             ensure_applied_safely(project_dir, other_level, "building_ifc", logger)
@@ -1214,6 +1239,7 @@ def _run_all_steps(
     if refresh_levels and effective_mode == "indoor":
         refresh_stale_levels(project_dir, las_path, level_id, progress, cancel, logger, mode=effective_mode)
         state = load_state(project_dir)
+    las_path = _storey_source(project_dir, las_path, level_id)
     _resolve_job_level(state, effective_mode, level_id, "Compute everything")
     selected_source = str(source or state.segment_source or "combined")
 
@@ -1449,6 +1475,9 @@ def main() -> None:
     las_path = Path(args.las).resolve()
     action = args.action
     level_id = args.level
+    from samcloud.scan_cad.project import activate_scan_profile
+
+    activate_scan_profile(project_dir)
     mode = args.mode
     source = args.source
     variant = args.variant
@@ -1491,6 +1520,8 @@ def main() -> None:
             pass
 
     try:
+        if action != "run_all":  # run_all may detect the storeys again first and picks the storey cloud itself
+            las_path = _storey_source(project_dir, las_path, level_id)
         if action == "preview":
             run_preview(project_dir, las_path, progress, token, logger)
         elif action == "align":

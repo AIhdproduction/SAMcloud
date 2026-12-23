@@ -250,7 +250,8 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
     report: list[dict[str, Any]] = []
     for lower, upper in zip(storeys, storeys[1:]):
         layers = [(float(element.params.elevation), float(element.params.thickness)) for element in scene.elements.values()
-                  if isinstance(element, CeilingElement) and element.storey_id == lower.id]
+                  if isinstance(element, CeilingElement) and element.storey_id == lower.id
+                  and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
         underside, layer = max(layers, default=(lower.elevation + (lower.height or 0.0), 0.0))
         gap = upper.elevation - underside
         thickness = gap - layer
@@ -280,7 +281,7 @@ def _surface_share(void: Polygon, cells: np.ndarray, xyz: np.ndarray, hit: np.nd
     return float(len({tuple(cell) for cell in seen} & {tuple(cell) for cell in cells}) / max(len(cells), 1))
 
 
-def align_void_openings(scene: Scene, xyz: np.ndarray, classes: np.ndarray, floor_classes: tuple[int, ...]) -> list[dict[str, Any]]:
+def align_void_openings(scene: Scene, xyz: np.ndarray, classes: np.ndarray, floor_classes: tuple[int, ...], *, scanned: bool = False) -> list[dict[str, Any]]:
     """One aligned opening per void that crosses several storeys: the open shaft around the stairs.
 
     Candidates are the slab openings of all storeys and the pockets over stairs that ``build_scene`` recorded in
@@ -289,7 +290,8 @@ def align_void_openings(scene: Scene, xyz: np.ndarray, classes: np.ndarray, floo
     candidate. The void is open on a storey when the cloud shows neither its floor (``floor_classes`` at the storey elevation) nor the ceiling of the storey below in more than ``VOID_MAX_SURFACE_SHARE`` of the void cells. A void open
     on at least two consecutive storeys is cut with the same outline from the slab of each of them (a storey whose rooms
     cover the void got a filled slab before) except the lowest, where the void ends, and from the ceilings of every crossed
-    storey below the top one, so the void is open top to bottom. ``xyz`` are cloud points in the plan frame (metres)."""
+    storey below the top one, so the void is open top to bottom. ``xyz`` are cloud points in the plan frame (metres).
+    ``scanned``: a void is no void on a storey that does not reach there (the roof beside a small top storey)."""
     storeys = sorted(scene.storeys.values(), key=lambda storey: storey.elevation)
     if len(storeys) < 2 or len(xyz) == 0:
         return []
@@ -316,7 +318,8 @@ def align_void_openings(scene: Scene, xyz: np.ndarray, classes: np.ndarray, floo
             below = storeys[index - 1] if index else None
             ceiling_share = 0.0 if below is None or below.height is None else _surface_share(
                 void, cells, xyz, ceiling & (np.abs(xyz[:, 2] - (below.elevation + below.height)) <= VOID_BAND_M))
-            open_on.append(floor_share <= VOID_MAX_SURFACE_SHARE and ceiling_share <= VOID_MAX_SURFACE_SHARE)
+            reached = not scanned or any(Polygon(slab.params.outline).convex_hull.intersection(void).area >= 0.5 * void.area for _, slab in _storey_slabs(scene, storey.id))
+            open_on.append(reached and floor_share <= VOID_MAX_SURFACE_SHARE and ceiling_share <= VOID_MAX_SURFACE_SHARE)
         crossed = [storey for index, storey in enumerate(storeys) if open_on[index]
                    and ((index > 0 and open_on[index - 1]) or (index + 1 < len(storeys) and open_on[index + 1]))]
         if not crossed:
@@ -504,6 +507,25 @@ def _analysis_cloud(project_root: Path | str) -> tuple[np.ndarray, np.ndarray] |
     return np.asarray(xyz, dtype=np.float64), np.asarray(classes)
 
 
+def _stair_shaft(scene: Scene, stair: StairElement, elevation: float) -> Polygon:
+    """Footprint of the stair; of a scanned stair (evidence ``shaft``) with its landing and the flights below that arrive there."""
+    footprint = _stair_footprint(stair)
+    if not stair.evidence.get("shaft"):
+        return footprint
+    base = elevation + stair.params.base_offset
+    parts = [footprint]
+    for landing in scene.elements.values():
+        if isinstance(landing, SlabElement) and landing.predefined_type == "LANDING" and landing.storey_id == stair.storey_id and (
+            abs(landing.params.top_elevation - base) <= stair.params.riser_height) and Polygon(landing.params.outline).distance(footprint) <= 0.3:
+            parts.append(Polygon(landing.params.outline).buffer(0.0))
+            parts += [_stair_footprint(other) for other in scene.elements.values() if isinstance(other, StairElement) and other is not stair and other.storey_id == stair.storey_id
+                      and abs(elevation + other.params.base_offset + other.params.step_count * other.params.riser_height - base) <= stair.params.riser_height
+                      and _stair_footprint(other).distance(parts[-1]) <= 0.3]
+    if len(parts) == 1:
+        return footprint
+    return unary_union(parts).minimum_rotated_rectangle
+
+
 def slab_openings_at_stairs(scene: Scene, margin_m: float = 0.05) -> int:
     """Cut the floor slab of the storey a stair arrives at (stair top within tolerance of its elevation); returns the cut count."""
     storeys = sorted(scene.storeys.values(), key=lambda storey: storey.elevation)
@@ -518,7 +540,7 @@ def slab_openings_at_stairs(scene: Scene, margin_m: float = 0.05) -> int:
         upper = [storey for storey in storeys if storey.elevation > own.elevation + 0.5 and abs(storey.elevation - top) <= STAIR_ARRIVAL_TOLERANCE_M]
         if not upper:
             continue
-        hole = _stair_footprint(element).buffer(margin_m, join_style=2)
+        hole = _stair_shaft(scene, element, own.elevation).buffer(margin_m, join_style=2)
         for key, slab in _storey_slabs(scene, upper[0].id):
             cuts += _cut_slab(scene, key, slab, hole)
         _cut_ceilings(scene, own.id, hole)  # the flight passes the ceiling of its own storey too (not counted: slab cuts only)
@@ -561,12 +583,14 @@ def add_scan_origin(scene: Scene, project_root: Path | str) -> None:
 
 
 def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
-    """Write the combined IFC (more than one level) or the single-level building copy; None without any level IFC."""
+    """Write the combined IFC (more than one level, or one with the outdoor zone of a scan) or the single-level building copy; None without any level IFC."""
     from samcloud.bim.core.ifc import write_ifc
     from samcloud.bim.scene_builder import build_scene
 
     plans = level_plan_models(project_root)
-    if len(plans) < 2:
+    from samcloud.scan_cad.outdoor import has_site
+
+    if not plans or len(plans) == 1 and not has_site(project_root):
         return export_single_level_building(project_root)
     out_dir = building_output_dir(project_root)
     reason = _compatible(plans)
@@ -582,6 +606,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
         (out_dir / "building.json").write_text(json.dumps(stored, indent=2), encoding="utf-8")
         return summary
     from samcloud.dxf.config import load_dxf_config
+    from samcloud.scan_cad.project import is_scan_project
 
     levels_config = load_dxf_config().levels
     scenes = [build_scene(plan, arriving_stairs=stairs_arriving_at(plan, plans)) for plan in plans]
@@ -590,10 +615,18 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
                 for storey_id in scene.storeys}
     slabs = stack_storey_slabs(combined, measured, levels_config.max_slab_thickness_m)
     stairs_connected = connect_stairs_to_storeys(combined)
-    windows_merged = merge_storey_windows(combined)
+    scanned = is_scan_project(project_root)
+    windows_merged = [] if scanned else merge_storey_windows(combined)  # the scan measures the panes of every storey
     cloud = _analysis_cloud(project_root)
-    voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes))
+    voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes), scanned=scanned)
     cuts = slab_openings_at_stairs(combined)
+    site_elements: dict[str, int] = {}
+    if scanned:
+        from samcloud.scan_cad.outdoor import add_site_elements
+        from samcloud.scan_cad.project import set_map_reference
+
+        set_map_reference(combined, project_root, plans[0].frame)
+        site_elements = add_site_elements(combined, project_root, plans)
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
@@ -603,6 +636,8 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",
         "slab_openings_at_stairs": cuts, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
     }
+    if site_elements:
+        summary["site_elements"] = site_elements
     try:  # viewer assets of the combined file (model.glb + props.json); the IFC stays valid without them
         assets = export_building_viewer(project_root)
         if assets is not None:

@@ -142,10 +142,13 @@ def object_instances(
     }
     floor_view_median = float(np.median(view_count[free_floor])) if view_count is not None and free_floor is not None and np.any(free_floor) else 0.0
     metrics["footprints_floor_view_median"] = floor_view_median
-    for identifier in range(1, int(components.max()) + 1):
-        component = components == identifier
-        if int(component.sum()) < min_pixels:
+    sizes = np.bincount(components.ravel())
+    # High gradients form ridges; watershed assigns them to the object seeds.
+    gradient = cv2.magnitude(cv2.Sobel(hm, cv2.CV_32F, 1, 0), cv2.Sobel(hm, cv2.CV_32F, 0, 1))
+    for identifier in range(1, len(sizes)):
+        if sizes[identifier] < min_pixels:
             continue
+        component = components == identifier
         markers = np.zeros(component.shape, dtype=np.int32)
         marker_labels: dict[int, str | None] = {}
         marker_instance_ids: dict[int, int] = {}
@@ -186,8 +189,6 @@ def object_instances(
                 marker_labels[next_marker] = None
         if next_marker == 0:
             continue
-        # High gradients form ridges; watershed assigns them to the object seeds.
-        gradient = cv2.magnitude(cv2.Sobel(hm, cv2.CV_32F, 1, 0), cv2.Sobel(hm, cv2.CV_32F, 0, 1))
         labels = watershed(gradient, markers, mask=component)
         # Fine soft goods and bedside furniture must retain disconnected pieces:
         # their ownership is resolved below against nearby furniture.  Other
@@ -1339,16 +1340,22 @@ def wall_axis_rectangle(mask: np.ndarray, grid: RasterGrid, theta: float) -> Pol
 
 def _largest_mask_rectangle(mask: np.ndarray, grid: RasterGrid) -> Polygon | None:
     """Return the largest raster-supported rectangle, excluding a small appendage."""
-    heights = np.zeros(mask.shape[1], dtype=np.int32)
+    used_rows, used_columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if not len(used_rows):
+        return None
+    top, side = int(used_rows[0]), int(used_columns[0])  # the raster of a whole storey is mostly empty
+    mask = mask[top:used_rows[-1] + 1, side:used_columns[-1] + 1]
+    counts = np.zeros(mask.shape[1], dtype=np.int32)
     best: tuple[int, int, int, int] | None = None
     best_area = 0
     for row in range(mask.shape[0]):
-        heights = np.where(mask[row], heights + 1, 0)
+        counts = np.where(mask[row], counts + 1, 0)
+        heights = [*counts.tolist(), 0]
         stack: list[int] = []
         for column in range(mask.shape[1] + 1):
-            current = int(heights[column]) if column < mask.shape[1] else 0
-            while stack and current < int(heights[stack[-1]]):
-                height = int(heights[stack.pop()])
+            current = heights[column]
+            while stack and current < heights[stack[-1]]:
+                height = heights[stack.pop()]
                 left = stack[-1] + 1 if stack else 0
                 area = height * (column - left)
                 if area > best_area:
@@ -1358,7 +1365,7 @@ def _largest_mask_rectangle(mask: np.ndarray, grid: RasterGrid) -> Polygon | Non
     if best is None or best_area < 4:
         return None
     r0, r1, c0, c1 = best
-    corners = [grid.pixel_to_local(float(row), float(column)) for row, column in ((r0, c0), (r0, c1), (r1, c1), (r1, c0))]
+    corners = [grid.pixel_to_local(float(row + top), float(column + side)) for row, column in ((r0, c0), (r0, c1), (r1, c1), (r1, c0))]
     polygon = Polygon(corners)
     return polygon if polygon.is_valid and polygon.area > 0.0 else None
 

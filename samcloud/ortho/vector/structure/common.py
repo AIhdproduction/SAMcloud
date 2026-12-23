@@ -110,19 +110,25 @@ class StructureSettings:
     stair_min_risers: int = 3
     stair_min_r2: float = 0.70
     stair_min_level_share: float = 0.60  # share of tread levels that must carry points
+    stair_top_m: float | None = None  # laser scans: floor of the next storey above this floor; the stairs come from samcloud.scan_cad.stairs
 
 
 def load_structure_settings(path: Path | str | None = None) -> StructureSettings:
     """``structure:`` of ``config/ortho_plan.yaml`` over the defaults."""
     import yaml
 
+    from samcloud.core.configuration import apply_config_overlay
+
     if path is None:
         from samcloud.core.paths import CONFIG_DIRECTORY
 
-        path = Path(CONFIG_DIRECTORY) / "ortho_plan.yaml"
+        source = Path(CONFIG_DIRECTORY) / "ortho_plan.yaml"
+    else:
+        source = Path(path)
     section: dict[str, Any] = {}
-    if Path(path).is_file():
-        section = (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get("structure") or {}
+    if source.is_file():
+        data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+        section = (apply_config_overlay("ortho_plan.yaml", data) if path is None else data).get("structure") or {}
     names = {item.name for item in fields(StructureSettings)}
     values: dict[str, Any] = {}
     for key, value in section.items():
@@ -171,6 +177,8 @@ def load_level_points(
 
     upm = max(float(units_per_metre), 1e-9)
     low, high = -1.2 * storey_height_m, 1.6 * storey_height_m
+    if settings.stair_top_m is not None:  # a low room under a thick slab: the stairs go on to the next floor
+        high = max(high, settings.stair_top_m + 0.5)
     pieces: list[np.ndarray] = []
     code_pieces: list[np.ndarray] = []
     total = 0
@@ -190,7 +198,11 @@ def load_level_points(
     codes = np.concatenate(code_pieces)
     if total > settings.max_points:
         step = int(np.ceil(total / settings.max_points))
-        xyz, codes = xyz[::step], codes[::step]
+        keep = np.zeros(total, dtype=bool)
+        keep[::step] = True
+        if settings.stair_top_m is not None:
+            keep |= np.isin(codes, (FLOOR, STAIRS))  # hidden treads leave few points
+        xyz, codes = xyz[keep], codes[keep]
     return LevelPoints(xyz=xyz, codes=codes, storey_height_m=float(storey_height_m))
 
 

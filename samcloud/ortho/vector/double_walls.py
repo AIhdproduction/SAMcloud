@@ -40,6 +40,7 @@ from shapely.geometry import GeometryCollection, LineString, MultiPoint, Point, 
 from shapely.ops import unary_union
 
 from .wardrobe_fronts import WardrobeFrontSettings
+from .facade_windows import is_facade_window
 from .wall_sides import MeasuredWall, WallSideEvidence, apply_measured_bands, doorway_walls
 from .opening_bands import apply_lintel_bands, flush_interrupted_runs, host_run, run_band
 from .raster_grid import RasterGrid
@@ -344,6 +345,7 @@ class WallEvidence:
     wall_points: np.ndarray | None = None  # (N, 3) plan x, y and height above floor of the structural cloud points (wall band reaching above door heads)
     two_faced: list[MeasuredWall] = field(default_factory=list)  # walls seen from both sides (wall_sides.two_faced_walls)
     sides: WallSideEvidence | None = None  # rasters that tell a wall body from a room (wall_sides.doorway_walls)
+    scan: Any = None  # samcloud.scan_cad.walls.ScanWalls: faces and solid sides measured from the stations replace every rule
 
 
 @dataclass(slots=True)
@@ -454,6 +456,9 @@ def build_double_walls(
     upm = max(float(units_per_metre), 1e-9)
     room_list = [polygon for polygon in rooms if isinstance(polygon, Polygon) and not polygon.is_empty]
     faces, passthrough = _collect_faces(entities, upm, settings.min_face_m)
+    if evidence is not None and evidence.scan is not None:
+        roomish = np.asarray(free_floor, dtype=bool) | (_room_label_raster(room_list, grid) > 0)
+        return _build_scan_walls(evidence.scan, passthrough, list(openings), roomish, grid, upm, settings, close_spans)
     original_openings = list(openings)
     face_stats: dict[str, Any] = {}
     if evidence is not None:
@@ -589,6 +594,48 @@ def build_double_walls(
         stats["double_wall_lintel_bands"] = apply_lintel_bands(runs, faces, openings, evidence.wall_points, evidence.storey_height, upm, settings)
     stats["double_wall_jamb_runs_aligned"] = flush_interrupted_runs(runs, faces, openings, upm, settings)
 
+    return _double_wall_result(
+        runs, faces, openings, original_openings, passthrough, unit_shapes, detection, int(sum(len(items) for items in pairs.values()) // 2), stats, roomish, grid, upm, settings,
+    )
+
+
+def _build_scan_walls(
+    scan: Any, passthrough: list[tuple[int, dict[str, Any]]], openings: list[Any], roomish: np.ndarray, grid: RasterGrid, upm: float, settings: DoubleWallSettings,
+    close_spans: Iterable[dict[str, Any]],
+) -> DoubleWallResult:
+    """Wall bodies of a laser scan: ``scan`` (:class:`samcloud.scan_cad.walls.ScanWalls`) measured every face and its solid side.
+
+    Nothing is learned, snapped or completed; only the spans of openings are given their host wall."""
+    original_openings = list(openings)
+    openings = _resolve_overlapping_openings(openings, upm)
+    faces: list[_Face] = []
+    runs: list[WallRun] = []
+    for index, face in enumerate(scan.faces):
+        start, end = np.asarray(face.start) * upm, np.asarray(face.end) * upm
+        faces.append(_Face(index, start, end, {"type": "polyline", "points": [start.tolist(), end.tolist()], "closed": False, "_source": "scan"}))
+        faces[-1].side = -1 if float(faces[-1].normal @ face.facing) > 0.0 else 1
+    for wall in scan.walls:
+        run = WallRun(wall.face, wall.start * upm, wall.end * upm, wall.thickness * upm, "interior", wall.evidence)
+        face = faces[wall.face]
+        behind = [face.point(along, run.thickness + 0.30 * upm) for along in np.linspace(run.start, run.end, max(3, int((wall.end - wall.start) / 0.25)))]
+        if wall.exterior or float(np.mean(_lookup(roomish, grid, np.asarray(behind)))) < 0.2:  # seen from outdoors, or no room behind it
+            run.kind = "exterior"
+        runs.append(run)
+    keep_open = [opening for opening in openings if str(getattr(opening, "kind", "")).upper() in {"DOOR", "PASSAGE", "WINDOW"}]
+    windows = [{"center": tuple(opening.center), "axis_angle": float(opening.axis_angle), "width": float(opening.width), "bridge": True}
+               for opening in keep_open if opening.kind == "WINDOW" and not is_facade_window(opening)]
+    stats: dict[str, Any] = {"double_wall_faces": len(faces), "double_wall_spans_closed": _close_spans([*close_spans, *windows], runs, faces, upm, keep_open=keep_open),
+                             "double_wall_door_spans": _enforce_door_spans(runs, faces, openings, upm, settings)}
+    return _double_wall_result(runs, faces, openings, original_openings, passthrough, [], ([replace(run) for run in runs], list(faces)),
+                               sum(wall.evidence == "two-sided" for wall in scan.walls), stats, roomish, grid, upm, settings)
+
+
+def _double_wall_result(
+    runs: list[WallRun], faces: list[_Face], openings: list[Any], original_openings: list[Any], passthrough: list[tuple[int, dict[str, Any]]],
+    unit_shapes: list[tuple[Polygon, str]], detection: tuple[list[WallRun], list[_Face]], measured_pairs: int, stats: dict[str, Any], roomish: np.ndarray,
+    grid: RasterGrid, upm: float, settings: DoubleWallSettings,
+) -> DoubleWallResult:
+    """Wall bodies, outlines and pieces of the final runs."""
     bands_closed, opening_slabs, cut_shapes, jamb_lines = _wall_bodies(runs, faces, openings, upm, settings, roomish, grid)
     detected_lines: list[tuple[list[list[float]], float]] = []
     if any(run.detected is not None for run in runs):
@@ -637,7 +684,7 @@ def build_double_walls(
         "double_wall_partition_m": float(sum(length for _, length, _ in thicknesses.get("partition", []))),
         "double_wall_evidence_m": {key: float(sum((run.end - run.start) / upm for run in runs if run.evidence == key)) for key in sorted({run.evidence for run in runs})},
         "double_wall_thickness_by_kind": {kind: sorted({round(value, 3) for value, _, _ in items}) for kind, items in thicknesses.items() if items},
-        "double_wall_measured_pairs": int(sum(len(items) for items in pairs.values()) // 2),
+        "double_wall_measured_pairs": measured_pairs,
     })
     face_of = {face.index: face for face in faces}
     pieces = [

@@ -72,7 +72,7 @@ def create_preview(
         initial_voxel = _estimate_voxel_size(extent, point_count, limit, frame)
     if initial_voxel <= 0:
         raise ValueError("Preview voxel size must be positive")
-    capacity_voxel = _capacity_voxel_size(extent, limit, frame)
+    capacity_voxel = _capacity_voxel_size(extent, limit, frame) if settings.preview.fit_grid else 0.0
     current_voxel = max(float(initial_voxel), capacity_voxel)
     samples = _voxel_samples(source_path, frame, current_voxel, chosen_chunk_size, has_rgb, progress, cancel)
     if len(samples.keys) > limit:

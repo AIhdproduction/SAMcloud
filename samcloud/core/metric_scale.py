@@ -215,6 +215,8 @@ def metric_scale_decision(project_dir: Path | str | None, *, use_evidence: bool 
         return MetricScaleDecision(True, "project_setting", "project.samcloud.yml settings.scale.cloud_units = metric", evidence)
     if setting == "unscaled":
         return MetricScaleDecision(False, "project_setting", "project.samcloud.yml settings.scale.cloud_units = unscaled", evidence)
+    if (project / "products" / "scan_views.json").is_file():
+        return MetricScaleDecision(True, "laser_scan", "products/scan_views.json (laser scan, metres)", evidence)
     if evidence:
         if use_evidence is None:
             use_evidence = auto_metric_enabled()
