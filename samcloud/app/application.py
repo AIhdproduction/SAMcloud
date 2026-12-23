@@ -414,8 +414,9 @@ def continue_reviewed_control_points(payload: dict[str, object] | None = None):
 
 
 @app.get("/api/dxf/payload/{level_key}")
-def dxf_review_payload(level_key: str, variant: str = "pointcloud"):
-    """Serve the cached DXF vector payload of a level ('site' for outdoor); never generates."""
+def dxf_review_payload(level_key: str, variant: str = "pointcloud", without: str = ""):
+    """Serve the cached DXF vector payload of a level ('site' for outdoor); never generates.  ``without``: ids of
+    collected assistant requests whose changes the view leaves out (nothing on disk changes)."""
     project_directory = state.active_project_directory
     if project_directory is None:
         return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
@@ -423,7 +424,8 @@ def dxf_review_payload(level_key: str, variant: str = "pointcloud"):
         if variant not in {"pointcloud", "ortho"}:
             raise ValueError(t("app.errors.invalid_plan_variant"))
         # Same texts as the exported DXF: translated into the current UI language (the cache stays unchanged).
-        payload = review_payload(project_directory, level_key, variant, language=current_language())
+        payload = review_payload(project_directory, level_key, variant, language=current_language(),
+                                 without=[uid for uid in without.split(",") if uid])
     except ValueError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
     if payload is None:

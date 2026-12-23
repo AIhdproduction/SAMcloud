@@ -50,13 +50,14 @@ def ortho_preview_url(controller: DxfPageController, level_id: str | None) -> st
     return f"{ORTHO_ROUTE}/{quote(level_key(level_id))}/preview?v={controller.ortho_version(level_id)}"
 
 
-def review_payload(project_directory: Path, key: str, variant: str = "pointcloud", language: str | None = None) -> dict[str, Any] | None:
+def review_payload(project_directory: Path, key: str, variant: str = "pointcloud", language: str | None = None,
+                   without: list[str] | None = None) -> dict[str, Any] | None:
     """Vector payload for the HTTP route; reads only the cache (never generates).
 
     ``language`` ("de" / "en") shows the texts as the DXF export writes them; None keeps the cached texts.
     """
     controller = DxfPageController(project_directory)
-    return controller.plan_payload(level_from_key(key), variant, language=language)
+    return controller.plan_payload(level_from_key(key), variant, language=language, without=without)
 
 
 def review_background(project_directory: Path, key: str, source: str) -> Path | None:
@@ -87,6 +88,7 @@ class DxfReviewCanvas(ui.element, component="dxf_review_canvas.js"):
 
     def __init__(self) -> None:
         super().__init__()
+        self._without = ""  # collected assistant requests the drawing leaves out (query part of the payload URL)
         self._props["payload-url"] = ""
         self._props["compare-payload-url"] = ""
         self._props["image-url"] = ""
@@ -112,11 +114,27 @@ class DxfReviewCanvas(ui.element, component="dxf_review_canvas.js"):
         compare_payload: str | None = None,
     ) -> None:
         """Load a cached review target: vector payload URL, background URL and its world bounds."""
-        self._props["payload-url"] = payload
+        self._props["payload-url"] = self._drawn(payload)
         self._props["compare-payload-url"] = compare_payload or ""
         self._props["image-url"] = image or ""
         self._props["image-bounds"] = [float(value) for value in bounds]
         self.update()
+
+    def _drawn(self, payload: str) -> str:
+        return f"{payload}{self._without}" if "variant=ortho" in payload else payload
+
+    def set_payload(self, payload: str) -> None:
+        """Load another version of the drawing; nothing happens when it is the shown one."""
+        payload = self._drawn(payload)
+        if self._props["payload-url"] != payload:
+            self._props["payload-url"] = payload
+            self.update()
+
+    def set_without(self, request_ids: list[str]) -> None:
+        """Draw the plan without the stored changes of these assistant requests (view only; the zoom stays)."""
+        plain = str(self._props["payload-url"]).removesuffix(self._without) if self._without else self._props["payload-url"]
+        self._without = f"&without={','.join(sorted(request_ids))}" if request_ids else ""
+        self.set_payload(plain)
 
     def set_image(self, image: str | None) -> None:
         """Switch the background source (RGB or class colours)."""
@@ -150,6 +168,10 @@ class DxfReviewCanvas(ui.element, component="dxf_review_canvas.js"):
         """Fit the cached plan into the canvas."""
         self.run_method("fit")
 
+    def focus_on(self, bounds: list[float]) -> None:
+        """Move the view to ``[min_x, min_y, max_x, max_y]`` (world units) with some surroundings."""
+        self.run_method("focusOn", [float(value) for value in bounds])
+
     def set_pick_enabled(self, enabled: bool) -> None:
         """Emit ``pick`` {x, y, ctrl} (world units) on a short click without dragging (AI assistant selection)."""
         self._props["pick-enabled"] = bool(enabled)
@@ -162,7 +184,7 @@ class DxfReviewCanvas(ui.element, component="dxf_review_canvas.js"):
 
     def set_selection_overlay(self, items: list[dict[str, Any]]) -> None:
         """Highlighted selection: ``{"ring": [[x, y], ...]}`` outlines and ``{"point": [x, y]}`` markers (world units), optional ``"color"``
-        (``#rrggbb``)."""
+        (``#rrggbb``); ``label`` on a marker draws it as a small numbered disc."""
         self._props["selection-overlay"] = [dict(item) for item in items or []]
         self.update()
 

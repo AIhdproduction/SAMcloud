@@ -46,7 +46,7 @@ from typing import Any, Iterator
 
 from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import Change, EditError, EditOp, Proposal, diff_plans, resolve_signature
-from samcloud.assistant.paths import assistant_dir, plan_model_path
+from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
@@ -105,7 +105,19 @@ def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    from samcloud.dxf.jobs import replace_with_retry
+
+    replace_with_retry(temporary, path)  # Windows refuses it for the moment another page reads the file
+
+
+def _read_text(path: Path) -> str:
+    """The file; waits a moment when a writer is just replacing it (Windows refuses to open it then)."""
+    for _attempt in range(25):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.02)
+    return path.read_text(encoding="utf-8")
 
 
 def _secret_key(name: Any) -> bool:
@@ -171,11 +183,18 @@ def _unlock(handle: Any) -> None:
         pass
 
 
+def refuse_gone_storey(project: Path, level_id: str) -> None:
+    if storey_gone(project, level_id):
+        raise HistoryError("This storey was deleted or detected again.", key="assistant.history.level_gone")
+
+
 @contextmanager
 def _locked(directory: Path) -> Iterator[None]:
-    """Exclusive writer lock (OS file lock on ``.lock``: released by the OS when a writer crashes)."""
-    directory.mkdir(parents=True, exist_ok=True)
+    """Exclusive writer lock (OS file lock on ``.lock``: released by the OS when a writer crashes).  Refuses a deleted
+    storey: an old page or a running accept must not create its folder again."""
     with _THREAD_LOCK:
+        refuse_gone_storey(directory.parents[2], directory.name)
+        directory.mkdir(parents=True, exist_ok=True)
         with open(directory / LOCK_FILENAME, "a+b") as handle:
             started = time.monotonic()
             while not _try_lock(handle):
@@ -232,7 +251,7 @@ class History:
         if not self.edits_path.is_file():
             self.data = {"version": EDITS_VERSION, "edits": []}
             return
-        data = json.loads(self.edits_path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(self.edits_path))
         if int(data.get("version", 0)) != EDITS_VERSION:
             raise HistoryError(f"Unsupported edits.json version {data.get('version')!r}.", key="assistant.history.version")
         self.data = {"version": EDITS_VERSION, "edits": list(data.get("edits") or [])}
@@ -277,7 +296,7 @@ class History:
 
     def _state(self) -> dict[str, Any] | None:
         try:
-            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            state = json.loads(_read_text(self.state_path))
         except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) and state.get("plan_model_sha256") else None
@@ -288,6 +307,21 @@ class History:
 
     def base_plan(self) -> BuildingPlan | None:
         return self.backend.load(self.base_path) if self.base_path.is_file() else None
+
+    def give_back_base(self) -> None:
+        """Write the automatic plan back over the edited one, for a storey whose edits are put aside.  A plan that was
+        computed again since is automatic already and stays."""
+        if not self.base_path.is_file() or not self.plan_path.is_file():
+            return
+        with _locked(self.directory):
+            state, current = self._state() or {}, _sha256(self.plan_path)
+            edited = current in (state.get("plan_model_sha256"), state.get("pending_sha256"))
+            if not edited:
+                self._read()
+                expected = self._expected(self.base_plan())
+                edited = expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(self.current_plan())
+            if edited:
+                _atomic_write(self.plan_path, _read_text(self.base_path))
 
     def current_plan(self) -> BuildingPlan:
         return self.backend.load(self.plan_path)
@@ -307,6 +341,11 @@ class History:
             if edit.get("id") == edit_id:
                 return edit
         raise HistoryError(f"No assistant edit {edit_id!r}.", key="assistant.history.unknown_edit", params={"id": edit_id})
+
+    def live_request_edit(self, request_id: str | None) -> dict[str, Any] | None:
+        """The active or stale edit that was stored for a collected request, None without one (or when it was undone)."""
+        return next((edit for edit in self.data["edits"] if request_id and edit.get("request_id") == request_id
+                     and edit.get("status") in ("active", "stale")), None)
 
     # ----------------------------------------------------------------------------------------------------------- sync
     def _expected(self, base: BuildingPlan) -> BuildingPlan | None:
@@ -391,12 +430,15 @@ class History:
         return self.accept_with_report(proposal, prompt=prompt, provider=provider, model=model).edit_id
 
     def accept_with_report(self, proposal: Proposal, *, prompt: str, provider: str, model: str,
-                           source: str | None = None, photos: list[str] | None = None) -> AcceptReport:
+                           source: str | None = None, photos: list[str] | None = None,
+                           request_id: str | None = None) -> AcceptReport:
         """Like :meth:`accept`, returning ``AcceptReport(edit_id, rebased {old id: new id}, notes)`` for the UI.
 
         ``source`` (optional) tells who made the edit, e.g. ``"ai_review"`` for the automatic review; it is stored as
         ``"source"`` in the edit record (records without it come from the chat).  ``photos``: ids of the user's own
-        photos of that question (:mod:`samcloud.assistant.user_photos`), stored as ``"user_photos"``."""
+        photos of that question (:mod:`samcloud.assistant.user_photos`), stored as ``"user_photos"``.  ``request_id``: the
+        collected request (:mod:`samcloud.assistant.request_queue`) this edit belongs to, written with the edit itself;
+        a request whose edit is already stored is never applied a second time (its edit id is returned)."""
         self.last_rebase = {}
         self.last_notes = []
         if not proposal.ops:
@@ -407,6 +449,9 @@ class History:
                 raise HistoryError(f"{self.plan_path.name} of this level is missing.", key="assistant.history.no_plan")
             if self.edits_path.is_file():
                 self._sync()
+            done = self.live_request_edit(request_id)
+            if done is not None:
+                return AcceptReport(str(done["id"]))
             if not self.base_path.is_file() or not self.active_edits() and not self.stale_edits():
                 # no edit is applied: the current plan is the automatic base
                 _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
@@ -439,6 +484,8 @@ class History:
                 record["rebased"] = dict(rebase)
             if source:
                 record["source"] = str(source)[:40]
+            if request_id:
+                record["request_id"] = str(request_id)
             self._link_user_input(record, photos)
             self.data["edits"].append(record)
             self._commit(plan)
@@ -545,6 +592,17 @@ def _file_hash_of(plan: BuildingPlan) -> str:
     return hashlib.sha256(json.dumps(plan.to_dict(), separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def map_ids(value: Any, mapping: dict[str, str]) -> Any:
+    """``value`` with every string that is an id of ``mapping`` replaced (parameters like a host wall)."""
+    if isinstance(value, str):
+        return mapping.get(value, value)
+    if isinstance(value, dict):
+        return {key: item if str(key).startswith("_") else map_ids(item, mapping) for key, item in value.items()}
+    if isinstance(value, list):
+        return [map_ids(item, mapping) for item in value]
+    return value
+
+
 def _replay(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
             backend: HistoryBackend | None = None) -> Proposal:
     """A proposal with one stored edit replayed on ``plan`` (targets re-resolved by signature)."""
@@ -587,6 +645,7 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
         op = backend.op_from_dict(copy.deepcopy(data))
         if op.target is not None:
             op.target = mapping.get(op.target, op.target)
+        op.params = map_ids(op.params, mapping)
         created = list(op.params.pop("_created_ids", []) or [])
         changes = proposal.apply(op, cloud=cloud, replay=True)
         for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
@@ -688,4 +747,4 @@ def apply_to_result(result: Any, project: Path | str, level_id: str, language: s
 
 
 __all__ = ["AcceptReport", "History", "HistoryError", "ReapplyReport", "UndoReport", "apply_to_result", "edit_changes",
-           "ensure_applied", "history_locked", "indoor_backend", "reapply_edit"]
+           "ensure_applied", "history_locked", "indoor_backend", "map_ids", "reapply_edit"]

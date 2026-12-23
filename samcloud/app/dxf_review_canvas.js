@@ -79,8 +79,10 @@ export default {
     window.removeEventListener("blur", this.blur);
   },
   watch: {
-    payloadUrl() {
-      this.view.fitted = false;
+    payloadUrl(url, before) {
+      // the same plan with an assistant request switched off / on: the user compares, so the view must not move
+      const plan = (value) => (value || "").replace(/&without=[^&]*/, "");
+      if (plan(url) !== plan(before)) this.view.fitted = false;
       this.measurePoints = [];
       this.loadPayload();
     },
@@ -142,13 +144,15 @@ export default {
       this.img.src = this.absoluteUrl(this.imageUrl);
     },
     async loadPayload() {
-      this.layers = [];
+      // comparing with / without a request keeps the drawing until the other one is there
+      const compared = this.view.fitted && this.layers.length > 0 && /&without=/.test(`${this.payloadUrl}${this.shownUrl || ""}`);
+      if (!compared) this.layers = [];
       if (!this.payloadUrl) {
         this.message = (this.strings && this.strings.no_preview) || "No cached DXF preview.";
         this.requestDraw();
         return;
       }
-      this.message = (this.strings && this.strings.loading) || "Loading cached DXF preview...";
+      if (!compared) this.message = (this.strings && this.strings.loading) || "Loading cached DXF preview...";
       const url = this.payloadUrl;
       try {
         const response = await fetch(this.absoluteUrl(url), { cache: "no-store" });
@@ -156,12 +160,15 @@ export default {
         const payload = await response.json();
         if (url !== this.payloadUrl) return;
         this.prepare(payload, "layers");
+        this.shownUrl = url;
         this.message = "";
         let entities = 0;
         for (const layer of this.layers) entities += layer.entities.length;
         this.$emit("loaded", { entities, layers: this.layers.length });
       } catch (error) {
-        this.message = ((this.strings && this.strings.load_failed) || "Could not load the cached DXF preview ({error}).").replace("{error}", error.message);
+        if (url !== this.payloadUrl) return;
+        if (compared) this.$emit("without_failed", {});
+        else this.message = ((this.strings && this.strings.load_failed) || "Could not load the cached DXF preview ({error}).").replace("{error}", error.message);
       }
       if (!this.view.fitted) this.fit();
       this.requestDraw();
@@ -233,6 +240,16 @@ export default {
       this.view.oy = (this.cssHeight + spanY * k) / 2 + b[1] * k;
       this.view.fitted = true;
       this.view.userMoved = false;
+      this.requestDraw();
+    },
+    focusOn([x0, y0, x1, y1]) {
+      if (!this.cssWidth || !this.cssHeight) return;
+      const span = Math.max(4, 3 * Math.max(x1 - x0, y1 - y0)); // world units: the place with its surroundings
+      this.view.k = Math.min(this.cssWidth, this.cssHeight) / span;
+      this.view.ox = this.cssWidth / 2 - ((x0 + x1) / 2) * this.view.k;
+      this.view.oy = this.cssHeight / 2 + ((y0 + y1) / 2) * this.view.k;
+      this.view.fitted = true;
+      this.view.userMoved = true;
       this.requestDraw();
     },
     toWorld(x, y) {
@@ -423,6 +440,8 @@ export default {
           ctx.lineWidth = 3;
           ctx.strokeStyle = color;
           ctx.stroke();
+        } else if (item.label) {
+          continue; // numbers are drawn last, above every outline
         } else if (Array.isArray(item.point) && item.point.length >= 2) {
           const [sx, sy] = this.toScreen(Number(item.point[0]), Number(item.point[1]));
           ctx.lineWidth = 2;
@@ -463,6 +482,23 @@ export default {
         }
       }
       ctx.setLineDash([]);
+      for (const item of this.selectionOverlay || []) {
+        if (!item || !item.label) continue;
+        const [px, sy] = this.toScreen(Number(item.point[0]), Number(item.point[1]));
+        const sx = px + 22 * Number(item.shift || 0); // several requests at the same place stand side by side
+        ctx.beginPath();
+        ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+        ctx.fillStyle = "#07131d";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = item.color || "#26b7ef";
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(item.label), sx, sy);
+      }
       ctx.restore();
     },
     drawLayers(ctx, layers, opacity, hidden, viewport, ratio) {

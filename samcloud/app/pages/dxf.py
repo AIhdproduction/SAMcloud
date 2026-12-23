@@ -270,6 +270,11 @@ class DxfPreviewView:
             self.preview = list(preview)
         self.push()
 
+    def focus_on(self, bounds: list[float]) -> None:
+        """Move the view to ``[min_e, min_n, max_e, max_n]`` (LV95) with some surroundings."""
+        if not self.is_deleted:
+            _preview_js(f"samDxfpFocus('{self.page.dxfp_view_id}', {json.dumps(bounds)})", self.page.dxfp_card)
+
     def items(self) -> dict[str, list[dict[str, Any]]]:
         return {"selection": list(self.selection), "preview": list(self.preview)}
 
@@ -593,6 +598,7 @@ class DxfPage:
         self.shared.controller = controller
         self.shared.running = self.shared.running or export_queue.is_running(controller)
         self.seen_runs = self.shared.runs
+        self.seen_aside = (self.controller.state.levels_meta or {}).get("set_aside")
         self.job_buttons: list[tuple[ui.button, bool]] = []
         targets = controller.review_targets()
         self.review_level: str | None = targets[0] if targets else None
@@ -1103,6 +1109,15 @@ class DxfPage:
         )
         self.notify_failed_export()
 
+    def notify_storeys_set_aside(self, aside: dict[str, str]) -> None:
+        """A new detection replaced storeys with assistant files (:mod:`samcloud.assistant.storeys`)."""
+        from samcloud.app.components.assistant_panel import forget_level
+
+        for level_id in aside:
+            forget_level(self.controller.project_dir, level_id)
+        self.assistant = None  # the kept panel still holds them
+        ui.notify(t("assistant.panel.storeys_set_aside", names=", ".join(aside.values())), type="warning", timeout=0, close_button=True)
+
     def notify_failed_export(self) -> None:
         last = self.shared.last
         if last.get("ours") and last.get("state") != "done":
@@ -1111,8 +1126,10 @@ class DxfPage:
     def show_finished_run(self) -> None:
         """A run of the project ended since this page last looked (whoever started it): show the new files."""
         self.seen_runs = self.shared.runs
-        self.controller.refresh_state()
+        known, self.seen_aside = self.seen_aside, (self.controller.refresh_state().levels_meta or {}).get("set_aside")
         self.notify_finished_run()
+        if self.seen_aside and self.seen_aside != known:
+            self.notify_storeys_set_aside(self.seen_aside)
         if self.shared.job is not None:
             # the next assistant export step runs: rebuild the viewers once after the last step
             self.reload_viewers()
@@ -1321,10 +1338,7 @@ class DxfPage:
             and not canvas.is_deleted
             and self.controller.state.plan_variant == "ortho"
         ):
-            url = payload_url(self.controller, level, "ortho")
-            if canvas.props.get("payload-url") != url:
-                canvas.props["payload-url"] = url
-                canvas.update()
+            canvas.set_payload(payload_url(self.controller, level, "ortho"))
         viewer = getattr(self, "ifc_viewer", None)
         if viewer is None or viewer.is_deleted:
             return
@@ -2093,11 +2107,17 @@ class DxfPage:
                 ui.button(
                     icon="delete",
                     on_click=lambda lid=level_id: self.level_edit(
-                        self.controller.delete_level, lid
+                        self.delete_level, lid
                     ),
                 ).props("flat dense round color=negative").mark(
                     f"level-delete-{level_id}"
                 )
+
+    def delete_level(self, level_id: str) -> None:
+        from samcloud.app.components.assistant_panel import forget_level
+
+        self.controller.delete_level(level_id)
+        forget_level(self.controller.project_dir, level_id)
 
     def level_edit(self, action: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         try:

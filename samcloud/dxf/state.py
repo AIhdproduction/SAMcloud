@@ -73,6 +73,8 @@ class DxfProjectState:
     levels_meta: dict[str, Any] | None = None
     # The storeys an automatic re-detection replaced ({"levels", "levels_meta", "reason", "replaced_at"}), kept for recovery.
     previous_levels: dict[str, Any] | None = None
+    # Storeys whose assistant folder still has to be moved to products/assistant/deleted (see samcloud.assistant.storeys).
+    levels_aside: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a clean JSON-serializable dictionary."""
@@ -94,6 +96,8 @@ class DxfProjectState:
             data["levels_meta"] = dict(self.levels_meta)
         if self.previous_levels is not None:
             data["previous_levels"] = dict(self.previous_levels)
+        if self.levels_aside:
+            data["levels_aside"] = list(self.levels_aside)
         return data
 
     @classmethod
@@ -117,6 +121,7 @@ class DxfProjectState:
             frame_origin=_origin_list(data.get("frame_origin")),
             levels_meta=dict(data["levels_meta"]) if isinstance(data.get("levels_meta"), dict) else None,
             previous_levels=dict(data["previous_levels"]) if isinstance(data.get("previous_levels"), dict) else None,
+            levels_aside=[str(level) for level in data.get("levels_aside") or []],
         )
 
 

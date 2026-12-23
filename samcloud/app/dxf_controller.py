@@ -153,6 +153,10 @@ class DxfPageController:
         self._result_memo: dict[str, tuple[tuple[int, int], DxfPlanResult]] = {}
         self._ortho_result_memo: dict[str, tuple[tuple[int, int], OrthoResult]] = {}
         self.refresh_state()
+        if self.state.levels_aside:  # the app or a job stopped while it put a storey aside
+            from samcloud.assistant.storeys import finish_storeys
+
+            finish_storeys(self.project_dir, self.state)
         if self._las_path is None and self.state.view.get("las_path"):
             self._las_path = Path(str(self.state.view["las_path"])).resolve()
         # The interactive DXF page calls sync_export_language() itself once (DxfPage.build); constructing a controller
@@ -500,13 +504,20 @@ class DxfPageController:
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
 
     def add_level(self, floor_z: float, ceiling_z: float | None = None, name: str | None = None) -> dict[str, Any]:
-        """Add a new indoor level to state with unique ID."""
+        """Add a new indoor level to state with unique ID; an id that still has plan or assistant files is not used again."""
+        from samcloud.assistant.paths import assistant_dir, result_cache_dir
+
+        self.refresh_state()  # another page may have changed the storeys
         existing_ids = {lvl["id"] for lvl in self.state.levels}
         idx = len(self.state.levels) + 1
         while f"level_{idx}" in existing_ids:
             idx += 1
-        new_id = f"level_{idx}"
         level_name = str(name) if name is not None else str(idx)
+        while f"level_{idx}" in existing_ids or any(
+            folder(self.project_dir, f"level_{idx}").exists() for folder in (assistant_dir, result_cache_dir)
+        ):
+            idx += 1
+        new_id = f"level_{idx}"
         new_level = {
             "id": new_id,
             "name": level_name,
@@ -547,13 +558,20 @@ class DxfPageController:
         save_state(self.project_dir, self.state)
 
     def delete_level(self, level_id: str) -> None:
-        """Remove a level from state."""
-        orig_len = len(self.state.levels)
-        self.state.levels = [lvl for lvl in self.state.levels if lvl["id"] != level_id]
-        if len(self.state.levels) == orig_len:
+        """Remove a level from state; its AI edits, requests and chat are put aside (see :mod:`samcloud.assistant.storeys`)."""
+        from samcloud.assistant.history import HistoryError
+        from samcloud.assistant.storeys import save_storeys
+
+        before = self.refresh_state().levels  # another page may have changed the storeys
+        self.state.levels = [lvl for lvl in before if lvl["id"] != level_id]
+        if len(self.state.levels) == len(before):
             raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
         mark_levels_edited(self.state)
-        save_state(self.project_dir, self.state)
+        try:
+            save_storeys(self.project_dir, self.state, before)
+        except HistoryError as error:
+            self.refresh_state()
+            raise ValueError(str(error)) from error
 
     def set_view_option(self, key: str, value: Any) -> None:
         """Set a view configuration option in state."""
@@ -763,6 +781,24 @@ class DxfPageController:
             LOGGER.warning("assistant edits of level '%s' could not be drawn into the plan view (%s)", key, type(error).__name__)
             return result
 
+    def with_requests_hidden(self, result: DxfPlanResult, level_id: str | None, without: list[str]) -> DxfPlanResult:
+        """The cached ortho result drawn like :meth:`plan_payload` does, but without the stored changes of these collected
+        requests.  Only in memory: no edit, plan or export file changes.  Raises when that state cannot be drawn."""
+        from samcloud.assistant.dxf_patch import apply_dxf_patch
+        from samcloud.assistant.history import History
+        from samcloud.assistant.service import AssistantService
+        from samcloud.dxf.plan_sync import sync_enabled, sync_result_with_plan
+
+        key = self.assistant_level_key(level_id)
+        plan = AssistantService(self.project_dir, key, mode=self.mode).queue.view(without).stored
+        history = History.load(self.project_dir, key)
+        base = history.base_plan()
+        if base is not None:
+            result = apply_dxf_patch(result, base, plan, history.backend.diff(base, plan))
+        if getattr(result, "mode", None) == "indoor" and sync_enabled():
+            result, _report = sync_result_with_plan(result, plan)
+        return result
+
     def assistant_export_ready(self, level_id: str | None) -> bool:
         """True when the AI assistant's export can run on the existing result: the clean (ortho) plan of the level is
         cached and the point source exists. Otherwise the assistant runs the full computation ("Compute everything")."""
@@ -825,14 +861,17 @@ class DxfPageController:
         return vector_payload(result, grid_size=size, language=language)
 
     def plan_payload(self, level_id: str | None, variant: str = "pointcloud", grid_size: int | None = None, *,
-                     language: str | None = None) -> dict[str, Any] | None:
+                     language: str | None = None, without: list[str] | None = None) -> dict[str, Any] | None:
         """Return a browser payload for one cached plan variant without generating it (``language``: see cached_payload).
 
-        The ortho plan shows the level's active AI assistant edits (``with_assistant_edits``; unchanged without them)."""
+        The ortho plan shows the level's active AI assistant edits (``with_assistant_edits``; unchanged without them).
+        ``without``: collected requests whose changes the user switched off in the view (:meth:`with_requests_hidden`)."""
         result = self.plan_result(level_id, variant)
         if result is None:
             return None
-        if variant == "ortho":
+        if variant == "ortho" and without:
+            result = self.with_requests_hidden(result, level_id, without)
+        elif variant == "ortho":
             result = self.with_assistant_edits(result, level_id)
             try:  # the plan view shows what the DXF export writes: elements drawn from plan_model.json (DXF = IFC)
                 from samcloud.dxf.plan_sync import plan_synced_result
@@ -948,6 +987,11 @@ class DxfPageController:
 
         ``assistant`` (export only): the AI assistant's export after accept / undo - always the ortho plan, and a stale
         cached plan is exported as it is (``run_export(allow_stale_plan=True)``) instead of failing."""
+        if action in {"levels", "prepare_levels", "run_all"}:  # may give the id of a storey to another one
+            from samcloud.assistant.storeys import assistant_works
+
+            if assistant_works(self.project_dir, self.state.levels):
+                raise ValueError(t("assistant.agent.busy"))
         if self.blocked_message is not None:
             raise ValueError(self.blocked_message)
         if self.profile_required:

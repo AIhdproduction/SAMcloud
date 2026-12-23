@@ -60,6 +60,7 @@ from samcloud.assistant.history import (
     ensure_applied,
     history_locked,
 )
+from samcloud.assistant.paths import assistant_dir, storey_gone
 
 LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +87,12 @@ def _key(project: Path, level_id: str) -> tuple[str, str]:
     except OSError:
         resolved = str(project)
     return resolved, str(level_id)
+
+
+def _level_lock(key: tuple[str, str]) -> threading.Lock:
+    """Held while the assistant works on a level (a question or collected requests)."""
+    with _STATE_LOCK:
+        return _ASK_LOCKS.setdefault(key, threading.Lock())
 
 
 def _with_model(settings: Any) -> Any:
@@ -191,6 +198,7 @@ class AssistantService:
         )
         self._domain: AssistantDomain | None = None
         self._domain_resolved = False
+        self._queue: Any = None
 
     # ---------------------------------------------------------------------------------------------------- domain
     def _resolve_domain(self) -> AssistantDomain | None:
@@ -316,6 +324,8 @@ class AssistantService:
         reason = self.unsupported_reason
         if reason is not None:
             return False, reason
+        if storey_gone(self.project, self.level_id):
+            return False, "assistant.history.level_gone"
         return True, None
 
     def model_path(self) -> Path | None:
@@ -565,8 +575,7 @@ class AssistantService:
 
     # -------------------------------------------------------------------------------------------------------- ask
     def _ask_lock(self) -> threading.Lock:
-        with _STATE_LOCK:
-            return _ASK_LOCKS.setdefault(self._key, threading.Lock())
+        return _level_lock(self._key)
 
     def ask(
         self,
@@ -587,8 +596,7 @@ class AssistantService:
         those that are project photos the row of :meth:`place_photos` (``view``, ``distance_m``).  ``locate``: guided question without a
         selection; the assistant looks for the element itself and may ask back (``TurnResult.asked``).
         Returns ``error_kind="busy"`` (pending unchanged) while another question of this level is running."""
-        from samcloud.assistant.credentials import load_ai_credentials, redact
-        from samcloud.assistant.settings import normalize_apply_mode
+        from samcloud.assistant.credentials import redact
 
         prompt = redact(str(prompt or ""))
         available, reason = self.is_available()
@@ -605,33 +613,11 @@ class AssistantService:
             result.reply = result.error or ""
             return result
         try:
-            settings = _resolved_settings(self.project)
-            if hasattr(settings, "chat_photos"):  # photos unless the user switched them off (chat photos / text only)
-                from samcloud.assistant.settings import photos_wanted
-
-                settings.text_only = not photos_wanted(settings, "chat_photos")
-            mode = normalize_apply_mode(getattr(settings, "apply_mode", ""))
-            creds = load_ai_credentials()
-            from samcloud.assistant.settings import automatic_opus, effective_model
-
-            if automatic_opus(settings.provider, settings.model):
-                settings = copy.copy(settings)
-                settings.model = effective_model(settings, creds, network=True)
+            settings, mode, creds = self._turn_settings()
             store = ChatStore(self.project, self.level_id)
             previous = store.load()[-HISTORY_FOR_MODEL:]
             domain = self._work_domain()
-            try:  # the pipeline may have recomputed the plan: re-apply the accepted edits first (pipeline hook)
-                if not history_locked(
-                    self.project, self.level_id
-                ):  # a running job re-applies them itself
-                    ensure_applied(
-                        self.project, self.level_id, backend=domain.history_backend()
-                    )
-            except HistoryError as error:
-                LOGGER.info(
-                    "assistant: edits not re-applied before the question (%s)",
-                    error.key,
-                )
+            self._reapply_edits(domain)
             selection = [
                 dict(sel) for sel in (selection or []) if isinstance(sel, dict)
             ]
@@ -715,6 +701,29 @@ class AssistantService:
         finally:
             lock.release()
 
+    def _turn_settings(self) -> tuple[Any, str, dict[str, Any]]:
+        """(settings, apply mode, credentials) of a chat turn, with the model that really answers."""
+        from samcloud.assistant.credentials import load_ai_credentials
+        from samcloud.assistant.settings import automatic_opus, effective_model, normalize_apply_mode, photos_wanted
+
+        settings = _resolved_settings(self.project)
+        if hasattr(settings, "chat_photos"):  # photos unless the user switched them off (chat photos / text only)
+            settings.text_only = not photos_wanted(settings, "chat_photos")
+        mode = normalize_apply_mode(getattr(settings, "apply_mode", ""))
+        creds = load_ai_credentials()
+        if automatic_opus(settings.provider, settings.model):
+            settings = copy.copy(settings)
+            settings.model = effective_model(settings, creds, network=True)
+        return settings, mode, creds
+
+    def _reapply_edits(self, domain: AssistantDomain) -> None:
+        """The pipeline may have recomputed the plan: re-apply the accepted edits before a turn (pipeline hook)."""
+        try:
+            if not history_locked(self.project, self.level_id):  # a running job re-applies them itself
+                ensure_applied(self.project, self.level_id, backend=domain.history_backend())
+        except HistoryError as error:
+            LOGGER.info("assistant: edits not re-applied before the question (%s)", error.key)
+
     def _question_extras(
         self, markings: list[dict[str, Any]], photo_ids: list[str], photo_views: dict[str, dict[str, Any]], labels: list[str],
         locate: bool, asked: dict[str, Any], confirmed: bool,
@@ -740,6 +749,15 @@ class AssistantService:
         if blocks:
             extra["context_extra"] = "\n\n".join(blocks)
         return extra
+
+    @property
+    def queue(self) -> Any:
+        """The collected change requests of this level (:class:`samcloud.assistant.request_queue.RequestQueue`)."""
+        if self._queue is None:
+            from samcloud.assistant.request_queue import RequestQueue
+
+            self._queue = RequestQueue(self)
+        return self._queue
 
     # ------------------------------------------------------------------------------------------- review session
     def _chat_session(self, settings: Any) -> Any:

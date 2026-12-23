@@ -78,13 +78,13 @@ def level_plan_models(project_root: Path | str) -> list[BuildingPlan]:
 def stale_level_reasons(project_root: Path | str, level_keys: Iterable[str]) -> dict[str, str]:
     """The ``level_keys`` whose products (plan, DXF, IFC) show no stored storey of the project, each with the reason: left
     over from an earlier storey detection.  The one rule for the building IFC, the viewer overlay and the project share;
-    nothing is stale in a project without stored storeys, and never ``site`` or the building."""
+    nothing is stale in a project that never had stored storeys, and never ``site`` or the building."""
     from samcloud.dxf.jobs import LEVEL_RENUMBERED_M
     from samcloud.dxf.state import load_state
 
     state = load_state(project_root)
     stored = {str(level.get("id")): level for level in state.levels if isinstance(level, dict)}
-    if not stored:
+    if not stored and state.levels_meta is None:
         return {}
     reasons: dict[str, str] = {}
     for key in level_keys:

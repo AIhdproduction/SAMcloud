@@ -347,6 +347,24 @@ def test_steps_that_leave_the_model_alone_export_nothing(
     assert outdoor.follow_up_exports("export", None) == []
 
 
+def test_the_page_tells_that_a_detection_put_storeys_aside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs) -> None:
+    project = _project(tmp_path)
+    page, told = _page(project, monkeypatch), []
+    monkeypatch.setattr(dxf_page.ui, "notify", lambda text, **_values: told.append(text))
+    monkeypatch.setattr(dxf_page, "t", lambda key, **values: f"{key} {values.get('names', '')}")
+    for names in ({LEVEL_ID: "EG"}, None):
+        page.start("prepare_levels")
+        state = load_state(project)
+        state.levels_meta = {"source": "detected", **({"set_aside": names} if names else {})}
+        save_state(project, state)
+        page.assistant = object() if names else None
+        told.clear()
+        held.end()
+        page.poll()
+        assert ("assistant.panel.storeys_set_aside EG" in told) == bool(names)
+        assert page.assistant is None
+
+
 # ------------------------------------------------------------------------------------------------- export queue of the app
 
 

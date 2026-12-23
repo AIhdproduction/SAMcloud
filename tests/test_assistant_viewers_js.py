@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -223,3 +224,58 @@ def test_viewer_marks_clear_after_reindex_and_preview_colour_wins(tmp_path: Path
     result = json.loads(subprocess.run([node, str(script)], check=True, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout)
     assert result["selected"] == {"g1": 0x2A6BFF, "g2": 0xFFB74D}  # g2 is selected AND in the preview: amber wins
     assert result["cleared"] == {"g1": 0, "g2": 0}  # chip x / clear selection removes the tint after a re-index
+
+
+def test_going_to_a_place_marks_it_and_makes_what_hides_it_see_through(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    (tmp_path / "viewer.mjs").write_text(_source(VIEWER_JS), encoding="utf-8")
+    three = (APP.parents[1] / "assets" / "vendor" / "three" / "three.module.js").as_uri()
+    (tmp_path / "check.mjs").write_text(f"""
+import * as THREE from "{three}";
+import viewer from "./viewer.mjs";
+const view = {{ ...viewer.methods, THREE, scene: new THREE.Scene(), modelRoot: new THREE.Group(), raycaster: new THREE.Raycaster(),
+  camera: new THREE.PerspectiveCamera(45, 1, 0.1, 1000), controls: {{ target: new THREE.Vector3(), update() {{}} }},
+  selectedMany: [], highlight: {{}}, marked: new Set(), seeThrough: [], requestDraw() {{}} }};
+view.camera.position.set(0, 3, 12);
+const make = (guid, ifcClass, size, at) => {{
+  const material = new THREE.MeshStandardMaterial();
+  material.userData = {{ baseOpacity: 1, baseTransparent: false, baseEmissive: 0 }};
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
+  mesh.position.set(...at);
+  view.modelRoot.add(mesh);
+  const element = {{ root: mesh, guid, ifcClass, category: "", meshes: [mesh] }};
+  mesh.userData.__element = element;
+  return element;
+}};
+const door = make("door", "IfcDoor", [0.9, 2, 0.1], [0, 1, 0]);
+const front = make("front", "IfcWall", [8, 2.5, 0.2], [0, 1.25, 1]);
+const back = make("back", "IfcWall", [8, 2.5, 0.2], [0, 1.25, -3]);
+view.elements = [door, front, back];
+view.modelRoot.updateMatrixWorld(true);
+const look = () => [door, front, back].map((e) => [e.meshes[0].material.opacity, e.meshes[0].material.emissive.getHex() !== 0]);
+view.focusOn([-0.5, 0, -0.1], [0.5, 2, 0.1], "door");
+const shown = look();
+const outline = !!view.focusLines && !view.focusLines.material.depthTest;
+view.fit(true);  // a resize keeps it
+const kept = !!view.focusLines;
+view.clearFocus();
+const cleared = [look(), view.scene.children.length];
+view.focusOn([-0.5, 0, -0.1], [0.5, 2, 0.1], "door");
+view.hiddenClasses = ["other"];
+view.applyVisibility();
+const still = !!view.focusLines;
+door.category = "doors";
+view.hiddenClasses = ["doors"];
+view.applyVisibility();  // the layer of the place is switched off
+const hidden = [look(), view.scene.children.length];
+view.hiddenClasses = [];
+view.applyVisibility();
+view.focusOn([-0.5, 0, -0.1], [0.5, 2, 0.1], null);  // a place without an element
+view.applyVisibility();
+console.log(JSON.stringify([shown, outline, kept, ...cleared, still, ...hidden, !!view.focusLines]));
+""", encoding="utf-8")
+    out = subprocess.run([node, str(tmp_path / "check.mjs")], check=True, capture_output=True, text=True, timeout=60).stdout
+    plain = [[1, False]] * 3
+    assert json.loads(out) == [[[1, True], [0.15, False], [1, False]], True, True, plain, 0, True, plain, 0, True]

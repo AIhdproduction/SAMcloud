@@ -90,6 +90,7 @@ export default {
     selectedMany: Array,
     highlight: Object,
     boxes: Array,
+    hiddenNodes: Array,
   },
   data() {
     return { message: this.strings?.loading || "Loading 3D model...", loading: true, fraction: null };
@@ -158,6 +159,9 @@ export default {
     },
     boxes() {
       this.applyBoxes();
+    },
+    hiddenNodes() {
+      this.applyVisibility();
     },
   },
   methods: {
@@ -243,6 +247,7 @@ export default {
       this.scene = null;
     },
     disposeModel() {
+      this.clearFocus();
       this.elements = [];
       this.pickedElement = null;
       this.marked = new Set();
@@ -447,9 +452,10 @@ export default {
       }
       this.requestDraw();
     },
-    applyGlass(element) {
+    applyGlass(element, most = 1) {
       const cls = element.ifcClass || element.category;
-      const opacity = cls === "IfcSpace" || cls === "spaces" ? 0.22 : cls === "IfcWindow" || cls === "windows" ? 0.35 : 1;
+      const own = cls === "IfcSpace" || cls === "spaces" ? 0.22 : cls === "IfcWindow" || cls === "windows" ? 0.35 : 1;
+      const opacity = Math.min(own, most);
       for (const mesh of element.meshes) {
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const material of materials) {
@@ -458,6 +464,7 @@ export default {
           material.opacity = target;
           material.transparent = target < 1 || !!material.userData.baseTransparent;
           material.depthWrite = target >= 1;
+          material.needsUpdate = true;
         }
       }
     },
@@ -465,10 +472,13 @@ export default {
       // category and storey filters combine: hidden by either -> invisible (and therefore not pickable)
       const hidden = new Set(this.hiddenClasses || []);
       const hiddenStoreys = new Set(this.hiddenStoreys || []);
+      const hiddenNodes = new Set(this.hiddenNodes || []); // assistant request switched off in the view
       for (const element of this.elements) {
-        element.root.visible = !hidden.has(element.category) && !(element.storey !== null && hiddenStoreys.has(element.storey));
+        element.root.visible = !hidden.has(element.category) && !(element.storey !== null && hiddenStoreys.has(element.storey))
+          && !hiddenNodes.has(element.guid);
       }
       if (this.pickedElement && !this.pickedElement.root.visible) this.pickHighlight(null, true);
+      if (this.focused && !this.elements.some((element) => element.guid === this.focused && element.root.visible)) this.clearFocus();
       this.requestDraw();
     },
     applyClip() {
@@ -514,12 +524,63 @@ export default {
       }
       return robust;
     },
+    focusOn(min, max, guid) {
+      if (!this.THREE || !this.modelRoot) return;
+      const element = guid && this.elements.find((item) => item.guid === guid);
+      const box = new this.THREE.Box3(new this.THREE.Vector3(...min), new this.THREE.Vector3(...max));
+      if (element) box.setFromObject(element.root);
+      this.clearFocus();
+      this.userMoved = true; // a resize must not lead away again
+      this.frame(box.clone().expandByScalar(1.5), true);
+      this.showFocus(box, element);
+    },
+    showFocus(box, element) {
+      // The place stands out until the next click or "fit": tinted, outlined through everything, what hides it is see-through.
+      const THREE = this.THREE;
+      this.focused = element ? element.guid : null;
+      this.applyMarks();
+      this.focusLines = new THREE.Box3Helper(box.clone().expandByScalar(0.03), 0xffe14d);
+      this.focusLines.material.depthTest = false;
+      this.focusLines.material.transparent = true;
+      this.focusLines.renderOrder = 10;
+      this.scene.add(this.focusLines);
+      const points = [box.getCenter(new THREE.Vector3())];
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z).lerp(points[0], 0.1));
+        }
+      }
+      const meshes = this.pickables();
+      const from = this.camera.position;
+      const hiding = new Map(); // element -> how many of the 9 points it hides
+      for (const point of points) {
+        this.raycaster.set(from, point.clone().sub(from).normalize());
+        const reach = from.distanceTo(point) - 0.05;
+        const before = this.raycaster.intersectObjects(meshes, false).filter((hit) => hit.distance < reach);
+        for (const item of new Set(before.map((hit) => hit.object.userData.__element))) hiding.set(item, (hiding.get(item) || 0) + 1);
+      }
+      this.seeThrough = [...hiding.keys()].filter((item) => item && item !== element && hiding.get(item) > 2);
+      for (const item of this.seeThrough) this.applyGlass(item, 0.15);
+      this.requestDraw();
+    },
+    clearFocus() {
+      if (!this.focusLines) return;
+      this.scene.remove(this.focusLines);
+      this.focusLines.dispose();
+      this.focusLines = null;
+      this.focused = null;
+      for (const item of this.seeThrough) this.applyGlass(item);
+      this.applyMarks();
+    },
     fit(keepAngle) {
-      // Frame the bounding box of the visible elements: project its 8 corners and iteratively re-centre the
+      if (!keepAngle) this.clearFocus();
+      if (this.camera && this.modelRoot) this.frame(this.visibleBox(), keepAngle);
+    },
+    frame(box, keepAngle) {
+      // Frame a bounding box: project its 8 corners and iteratively re-centre the
       // projected extent and scale the distance, so wide, narrow or tall canvases all end up centred.
       if (!this.camera || !this.modelRoot) return;
       const THREE = this.THREE;
-      const box = this.visibleBox();
       if (!box) return;
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
@@ -595,6 +656,7 @@ export default {
     },
     pick(event) {
       if (!this.ready) return;
+      this.clearFocus();
       const THREE = this.THREE;
       const rect = this.renderer.domElement.getBoundingClientRect();
       const pointer = new THREE.Vector2(
@@ -675,7 +737,7 @@ export default {
         const parsed = parseInt(String(value).replace("#", ""), 16);
         if (Number.isFinite(parsed)) return parsed;
       }
-      if (this.selectedManySet && this.selectedManySet.has(element.guid)) return 0x2a6bff;
+      if (element.guid === this.focused || (this.selectedManySet && this.selectedManySet.has(element.guid))) return 0x2a6bff;
       return null;
     },
     applyMarks() {
@@ -712,10 +774,18 @@ export default {
         const high = item && Array.isArray(item.max) ? item.max.map(Number) : null;
         if (!low || !high || low.length < 3 || high.length < 3 || ![...low, ...high].every(Number.isFinite)) continue;
         const size = [0, 1, 2].map((axis) => Math.max(0.02, high[axis] - low[axis]));
-        const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
+        let geometry;
+        if (Array.isArray(item.ring) && item.ring.length > 2) {
+          // the outline itself (model x / -z) pulled up, relative to the middle of the box like a BoxGeometry
+          const middle = [(low[0] + high[0]) / 2, (low[2] + high[2]) / 2];
+          const shape = new THREE.Shape(item.ring.map(([x, z]) => new THREE.Vector2(x - middle[0], middle[1] - z)));
+          geometry = new THREE.ExtrudeGeometry(shape, { depth: size[1], bevelEnabled: false });
+          geometry.rotateX(-Math.PI / 2);
+          geometry.translate(0, -size[1] / 2, 0);
+        } else geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
         const color = new THREE.Color(item.color || "#4bc692");
         const holder = new THREE.Group();
-        holder.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, depthWrite: false })));
+        holder.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: item.solid ? 0.75 : 0.28, depthWrite: false })));
         holder.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color })));
         holder.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
         group.add(holder);
