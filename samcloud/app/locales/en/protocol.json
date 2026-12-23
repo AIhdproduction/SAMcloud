@@ -77,6 +77,7 @@
   "crs_local": "local (not georeferenced)"
  },
  "capture": {
+  "combined": "Several recordings",
   "drone_gps": "Drone with GPS",
   "panorama_360": "360° panorama",
   "camera": "Camera / video",
@@ -142,7 +143,20 @@
   "other": "Other parameters",
   "camera_map": "Camera positions (top view)",
   "overlap": "Image overlap",
-  "unregistered_list": "Unregistered images"
+  "unregistered_list": "Unregistered images",
+  "recordings": "Recordings",
+  "recording_type": "Type",
+  "recording": "Recording",
+  "recording_state": "Use",
+  "recording_video": "Video",
+  "recording_photos": "Photos",
+  "recording_used": "used",
+  "recording_not_used": "not used",
+  "recording_note_not_aligned": "“{name}” does not fit the other recordings: only {registered} of {images} images could be aligned. This recording is not in the point cloud.",
+  "recording_note_not_aligned_elsewhere": "“{name}” does not fit the other recordings: only {registered} of {images} images could be aligned with them, {elsewhere} form a separate part. This recording is not in the point cloud.",
+  "recording_note_partial": "“{name}”: only {registered} of {images} images could be aligned.",
+  "recording_note_layered": "“{name}” creates several point layers at walls. This recording is not in the point cloud.",
+  "recording_note_parts": "The alignment fell apart into {parts} separate parts. Only the largest one is used."
  },
  "cp": {
   "without": "This project was processed without control points. The georeference is not based on control points.",

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 import argparse
+import contextlib
 import copy
 import dataclasses
 import json
@@ -7,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -17,6 +19,10 @@ from typing import NamedTuple
 import numpy as np
 
 from samcloud.acquisition import CaptureValidationError, prepare_panorama_inputs
+from samcloud.acquisition.recordings import (
+    EQUIRECTANGULAR, MANIFEST_NAME, load_manifest, parse_recording_argument, prepare_recordings,
+)
+from samcloud.colmap import capture_sources
 from samcloud.colmap.alignment import (
     adaptive_dense_size,
     extract_features_by_group,
@@ -286,6 +292,16 @@ def _panorama_source_width(args) -> int | None:
 
 def _expected_input_long_side(args) -> int | None:
     """Long side of the images COLMAP will see, estimated before the inputs are prepared."""
+    if getattr(args, "recording", None):
+        from samcloud.acquisition.panorama import native_face_size
+        from samcloud.acquisition.recordings import check_recordings
+
+        try:
+            return max(native_face_size(item["width"]) if item["projection"] == EQUIRECTANGULAR
+                       else max(item["width"], item["height"])
+                       for item in check_recordings(args.capture_type, args.recording, args.frame_interval))
+        except CaptureValidationError:  # reported with its reason when the inputs are prepared
+            return None
     if getattr(args, "capture_type", None) == "panorama_360":
         from samcloud.acquisition.panorama import native_face_size
 
@@ -398,6 +414,18 @@ def _dense_size_from_inputs(
     names = [line.strip() for line in image_list.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not names:
         raise ValueError("Cannot choose automatic dense resolution without images")
+    options = dense_config.get("auto", {})
+    manifest = load_manifest(outdir)
+    if manifest is not None:
+        # the largest recording decides, so photos are never reduced to video size; smaller images keep their own size
+        sides = [max(image["width"], image["height"]) for source in manifest["sources"] for image in source["images"]]
+        longest = max(sides)
+        return adaptive_dense_size(
+            longest, math.ceil(sum((side / longest) ** 2 for side in sides)), shutil.disk_usage(outdir).free,
+            ratio=float(options.get("ratio", 0.55)),
+            minimum=int(options.get("minimum", 2000)),
+            maximum=int(options.get("maximum", 3200)),
+        )
     image_path = images_dir / names[0]
     try:
         from PIL import Image
@@ -415,7 +443,6 @@ def _dense_size_from_inputs(
         except (ImportError, ValueError):
             maximum = int(dense_config.get("auto", {}).get("maximum", 3200))
             return maximum, f"Dense size {maximum}px because the first image header could not be read."
-    options = dense_config.get("auto", {})
     size, reason = adaptive_dense_size(
         max(width, height), len(names), shutil.disk_usage(outdir).free,
         ratio=float(options.get("ratio", 0.55)),
@@ -463,7 +490,7 @@ def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
         return
     for path in sparse_dir.iterdir() if sparse_dir.is_dir() else ():
         is_intermediate = (
-            path.name in {"0", "0_geo"}
+            path.name in {"0", "0_geo", "0_accepted"}
             or "_filter_" in path.name
             or "_ba_" in path.name
         )
@@ -1059,8 +1086,12 @@ def _run_tiepoint_filtering(
     database_path: Path | None = None,
     prior_std_xy_m: float = 3.0,
     prior_std_z_m: float = 5.0,
+    fixed_camera_ids: set[int] | None = None,
 ) -> tuple[Path, list[dict[str, object]]]:
-    """Run guarded filtering and bundle adjustment passes in separate model folders."""
+    """Run guarded filtering and bundle adjustment passes in separate model folders.
+
+    ``fixed_camera_ids``: calibrated 360 cameras of a combined project; only the other cameras are refined.
+    """
     if not settings.get("enabled", True):
         return model_path, []
     passes = settings.get("passes", [])
@@ -1101,6 +1132,10 @@ def _run_tiepoint_filtering(
             _run_pose_prior_bundle_adjustment(
                 filtered_model, adjusted_model, database_path, prior_std_xy_m, prior_std_z_m,
             )
+            summary.record_stage(f"Bundle adjustment pass {index}", time.perf_counter() - started_at)
+        elif fixed_camera_ids:
+            started_at = time.perf_counter()
+            capture_sources.fixed_rig_bundle_adjustment(filtered_model, adjusted_model, fixed_camera_ids)
             summary.record_stage(f"Bundle adjustment pass {index}", time.perf_counter() - started_at)
         else:
             run(adjustment, summary=summary, stage=f"Bundle adjustment pass {index}")
@@ -1149,9 +1184,47 @@ def _run_pose_prior_bundle_adjustment(
     reconstruction.write(output_model)
 
 
+def _database_camera_ids(database: Path, folders: tuple[str, ...]) -> set[int]:
+    """Cameras of all images stored in ``folders`` of the image root."""
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        rows = connection.execute("SELECT name, camera_id FROM images").fetchall()
+    return {int(camera_id) for name, camera_id in rows if str(name).split("/")[0] in folders}
+
+
+def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, report_dir: Path) -> tuple[Path, int]:
+    """Report how many images of every recording were aligned and take out the recordings that do not fit.
+
+    Returns the model to continue with and the image count of the adopted recordings.
+    """
+    others = [path for path in sparse_dir.iterdir()
+              if path.is_dir() and path.name.isdigit() and path != model0 and (path / "images.bin").is_file()]
+    report = capture_sources.registration_report(manifest, model0, others)
+    capture_sources.save_report(report_dir, report)
+    capture_sources.print_report(report)
+    if not any(row["adopted"] for row in report["sources"]):
+        sys.exit("No recording could be aligned: each one has less than "
+                 f"{capture_sources.MIN_REGISTERED_SHARE:.0%} of its images in the largest part of the model.")
+    names = capture_sources.adopted_image_names(manifest, report)
+    if any(row["registered"] and not row["adopted"] for row in report["sources"]):
+        accepted_model = sparse_dir / "0_accepted"
+        capture_sources.keep_images(model0, accepted_model, names)
+        model0 = accepted_model
+    return model0, len(names)
+
+
 def _estimate_prepare_work(args) -> tuple[int, int]:
     """Expected (prepare-stage units, COLMAP image count) before the images are prepared."""
     sources = 0
+    if getattr(args, "recording", None):
+        from samcloud.acquisition.recordings import check_recordings
+
+        try:
+            checked = check_recordings(args.capture_type, args.recording, args.frame_interval)
+        except CaptureValidationError:  # reported with its reason when the inputs are prepared
+            return 1, 1
+        panoramas = sum(item["count"] or 0 for item in checked if item["projection"] == EQUIRECTANGULAR)
+        sources = max(sum(item["count"] or 0 for item in checked), 1)
+        return sources, max(sources + 5 * panoramas, 1)
     if args.capture_type == "panorama_360":
         from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images
 
@@ -1196,6 +1269,20 @@ def resolve_input_images(
     args, outdir: Path, parser: argparse.ArgumentParser, progress_callback=None,
 ) -> tuple[Path, bool, int | None]:
     """Resolve normal images or prepare virtual perspective images for 360 media."""
+    if getattr(args, "recording", None):
+        workdir = Path(args.panorama_workdir).resolve() if args.panorama_workdir else outdir / "inputs"
+        try:
+            root, manifest = prepare_recordings(
+                args.recording, args.capture_type, workdir, outdir / MANIFEST_NAME, args.frame_interval,
+                args.cubemap_face_size, progress_callback,
+            )
+        except CaptureValidationError as error:
+            parser.error(str(error))
+        for source in manifest["sources"]:
+            print(f"Prepared recording {capture_sources.source_label(source)}: {source['count']} "
+                  f"{'panoramas' if source['projection'] == EQUIRECTANGULAR else 'images'}, "
+                  f"{source['width']}x{source['height']}")
+        return root, args.capture_type == "panorama_360", manifest["face_size"]
     if args.capture_type != "panorama_360":
         if not args.images:
             parser.error("--images is required for drone_gps and camera capture types")
@@ -2426,14 +2513,97 @@ def _needs_depth_maps(args) -> bool:
     )
 
 
+def _cloud_units_per_metre(dense_dir: Path) -> float:
+    """Cloud units per metre for the layer check: known scale, else from the typical viewing distance."""
+    from samcloud.core.metric_scale import metric_scale_decision
+
+    decision = metric_scale_decision(dense_dir.parent.parent)
+    if decision.known_scale:
+        return float(decision.units_per_metre or 1.0)
+    import pycolmap
+
+    reconstruction = pycolmap.Reconstruction(dense_dir / "sparse")
+    centres = {image_id: reconstruction.image(image_id).projection_center() for image_id in reconstruction.reg_image_ids()}
+    distances = [float(np.linalg.norm(point.xyz - centres[element.image_id]))
+                 for point in reconstruction.points3D.values() for element in point.track.elements
+                 if element.image_id in centres]
+    # shortcut: 3 m median viewing distance, only sets patch and bin size; use a measured scale once one exists here
+    return float(np.median(distances)) / 3.0 if distances else 1.0
+
+
+def _fuse_recordings(colmap: str, dense_dir: Path, fusion: dict, summary: RunSummary) -> bool:
+    """Combined projects: fuse with and without every further recording and leave out those that double the walls.
+
+    Returns True when ``fused.ply`` was written from all images of the workspace; False = run the normal fusion.
+    """
+    outdir = dense_dir.parent
+    manifest = load_manifest(outdir)
+    report = capture_sources.load_report(outdir.parent) if manifest is not None else None
+    if manifest is None or report is None:
+        return False
+    config = dense_dir / "stereo" / "fusion.cfg"
+    original = config.read_text(encoding="utf-8")
+    present = {line.strip() for line in original.splitlines()}
+    images_of = {source["id"]: [image["name"] for image in source["images"]] for source in manifest["sources"]}
+    for row in report["sources"]:  # decided again when a resumed run still holds the images of a rejected recording
+        if row["status"] == "layered" and any(name in present for name in images_of[row["id"]]):
+            row.update(status="ok" if row["share"] >= capture_sources.COMPLETE_SHARE else "partial", adopted=True)
+    clouds: list[Path] = []
+
+    def fuse(names: set[str], label: str) -> Path:
+        cloud = dense_dir / f"fused_check_{label}.ply"
+        _filter_fusion_config(config, names, {}, False)
+        try:
+            run(stereo_fusion_command(colmap, dense_dir, cloud, fusion), summary=summary, stage="Dense fusion")
+        finally:
+            config.write_text(original, encoding="utf-8")
+        clouds.append(cloud)
+        return cloud
+
+    try:
+        accepted = capture_sources.check_layers(manifest, report, _cloud_units_per_metre(dense_dir), fuse)
+        capture_sources.save_report(outdir.parent / "reports", report)
+        capture_sources.print_report(report)
+        rejected = any(row["status"] == "layered" for row in report["sources"])
+        if rejected:
+            _drop_recordings(outdir, capture_sources.adopted_image_names(manifest, report))
+        if accepted is None or rejected:  # the visibility file counts the images of the reduced model
+            return False
+        for suffix in ("", ".vis"):
+            os.replace(f"{accepted}{suffix}", dense_dir / f"fused.ply{suffix}")
+        return True
+    finally:
+        for cloud in clouds:
+            for path in (cloud, Path(f"{cloud}.vis")):
+                path.unlink(missing_ok=True)
+
+
+def _drop_recordings(outdir: Path, names: set[str]) -> None:
+    """Take rejected recordings out of the dense workspace and of the final sparse model (viewer, plan, photos)."""
+    from samcloud.core.sparse_model import resolve_sparse_model
+
+    dense_dir = outdir / "dense"
+    capture_sources.keep_images(dense_dir / "sparse", dense_dir / "sparse", names)
+    final = resolve_sparse_model(outdir / "sparse")
+    if final is not None:
+        reduced = outdir / "sparse" / "0_accepted_sharp"
+        capture_sources.keep_images(final, reduced, names)
+        if final.name == "gcp_adjusted":  # always preferred by resolve_sparse_model
+            capture_sources.keep_images(final, final, names)
+        else:
+            _write_final_model(outdir / "sparse", reduced)
+    _filter_stereo_workspace(dense_dir)
+
+
 def _fuse_dense(
     colmap: str, dense_dir: Path, dense_config: dict, capture_type: str | None, summary: RunSummary,
     *, keep_depth_maps: bool = False,
 ) -> None:
     """Fuse depth maps, then release the stereo cache unless step 6 still needs it."""
     profile = dense_profile(dense_config, capture_type)
-    run(stereo_fusion_command(colmap, dense_dir, dense_dir / "fused.ply", profile["fusion"]),
-        summary=summary, stage="Dense fusion")
+    if not _fuse_recordings(colmap, dense_dir, profile["fusion"], summary):
+        run(stereo_fusion_command(colmap, dense_dir, dense_dir / "fused.ply", profile["fusion"]),
+            summary=summary, stage="Dense fusion")
     try:  # remembered for reports/processing_metrics.json: fused.ply is compressed away before the run ends
         from samcloud.report.metrics import ply_vertex_count
 
@@ -3493,6 +3663,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     ap.add_argument("--panorama-images", help="folder with exported 2:1 JPG panoramas")
     ap.add_argument("--video", help="camera video or DJI MP4 with SRT, or a folder of videos to extract into --images")
     ap.add_argument("--panorama-video", help="2:1 MP4 panorama video or folder of such videos")
+    ap.add_argument("--recording", action="append", type=parse_recording_argument, metavar="TYPE:PROJECTION:PATH",
+                    help="recording of a combined project, repeatable: video|photos : perspective|equirectangular : path")
     ap.add_argument("--panorama-workdir", help="project-owned directory for frames, cubemaps, and manifest")
     ap.add_argument("--frame-interval", type=float, default=1.0,
                     help="video frame interval in seconds")
@@ -3637,6 +3809,8 @@ def main():
         os.environ[CONFIG_OVERLAY_ENV] = str(overlay_path)  # subprocesses (classification, geometry) inherit it
     if args.video and args.capture_type == "panorama_360":
         ap.error("use --panorama-video with --capture-type panorama_360")
+    if args.recording and args.capture_type == "drone_gps":
+        ap.error("--recording cannot be used with --capture-type drone_gps")
     _request_auto_dxf(args)
 
     if args.control_points_mode == "after_alignment":
@@ -3796,7 +3970,18 @@ def main():
     dense_dir.mkdir(parents=True, exist_ok=True)
     image_list_path = outdir / "image_list.txt"
     panorama_face_roots = ("front", "right", "back", "left", "up", "down") if is_panorama else None
-    num_images = write_image_list(images_dir, image_list_path, include_roots=panorama_face_roots)
+    manifest = load_manifest(outdir) if args.recording else None
+    face_list_path = image_list_path
+    if manifest is None:
+        num_images = write_image_list(images_dir, image_list_path, include_roots=panorama_face_roots)
+    else:
+        names = sorted(image["name"] for source in manifest["sources"] for image in source["images"])
+        image_list_path.write_text("\n".join(names) + "\n", encoding="utf-8")
+        num_images = len(names)
+        if is_panorama:
+            face_list_path = outdir / "image_list_faces.txt"
+            faces = [name for name in names if name.split("/")[0] in panorama_face_roots]
+            face_list_path.write_text("\n".join(faces) + "\n", encoding="utf-8")
     dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, images_dir, getattr(args, "capture_type", None))
     if dense_reason:
         print(dense_reason)
@@ -3807,7 +3992,8 @@ def main():
     if progress:
         if progress.estimator is not None and progress.estimator.current is not None:
             # Learn the preparation rate from the real source count, then plan the rest with real image counts.
-            progress.estimator.set_units("prepare_images", num_images / 6 if is_panorama else num_images)
+            progress.estimator.set_units("prepare_images", sum(source["count"] for source in manifest["sources"])
+                                         if manifest is not None else num_images / 6 if is_panorama else num_images)
             progress.finish()
             progress.estimator.replan(_build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
@@ -3854,7 +4040,7 @@ def main():
             raise RuntimeError("Panorama cubemap face size is missing")
         cubemap_focal_length = cubemap_face_size / 2
         feature_command = feature_extractor_command(
-            colmap, db_path, images_dir, image_list_path,
+            colmap, db_path, images_dir, face_list_path,
             gpu=args.gpu == "1",
             camera_model=camera_model,
             max_image_size=max_image_size,
@@ -3885,10 +4071,13 @@ def main():
              "--rig_config_path", str(rig_config_path)],
             summary=summary, stage="Configuring panorama rig",
         )
-    else:
+    if not is_panorama or manifest is not None:
         grouping = str(camera_config.get("grouping", "sequence_number"))
         names = [line.strip() for line in image_list_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        groups = assign_camera_groups(names, grouping)
+        groups = (
+            capture_sources.recording_camera_groups(manifest, images_dir) if manifest is not None
+            else assign_camera_groups(names, grouping)
+        )
         group_counts = extract_features_by_group(
             lambda command: run(command, summary=summary, stage="Feature extraction"),
             colmap,
@@ -3898,7 +4087,7 @@ def main():
             groups,
             outdir,
             gpu=args.gpu == "1",
-            camera_model=camera_model,
+            camera_model=resolve_camera_model(camera_config.get("camera_model"), False),
             max_image_size=max_image_size,
             max_num_features=int(features_config.get("max_num_features", 16384)),
             estimate_affine_shape=bool(features_config.get("estimate_affine_shape", False)),
@@ -3926,7 +4115,20 @@ def main():
     # 2) Cubemap faces need matching across multiple neighbouring panoramas.
     if progress:
         progress.begin("matching")
-    if is_panorama:
+    if manifest is not None and num_images > capture_sources.EXHAUSTIVE_MAX_IMAGES:
+        if progress:
+            progress.update(18, "Matching images")
+        pairs = capture_sources.matching_pairs(manifest["sources"])
+        pairs_path = outdir / "match_pairs.txt"
+        pairs_path.write_text("".join(f"{first} {second}\n" for first, second in pairs), encoding="utf-8")
+        summary.settings["alignment_quality"]["matching_strategy"] = "recordings_pairs"
+        run([colmap, "matches_importer", "--database_path", str(db_path), "--match_list_path", str(pairs_path),
+             "--match_type", "pairs", "--FeatureMatching.use_gpu", "1" if args.gpu == "1" else "0",
+             *(["--FeatureMatching.rig_verification", "1"] if is_panorama else [])],
+            summary=summary, stage="Image matching")
+        if progress:
+            progress.update(32, "Matching images")
+    elif is_panorama:
         if progress:
             progress.update(18, "Matching images")
         panorama_strategy = select_panorama_matching_strategy(num_images)
@@ -3965,6 +4167,16 @@ def main():
         print("GPS pose-prior mapper is unavailable; falling back to the incremental mapper.")
     summary.settings["alignment_quality"]["mapper"] = "pose_prior" if use_pose_priors else "incremental"
     sparse_dir.mkdir(parents=True, exist_ok=True)
+    # 360 faces next to normal images: only the calibrated faces keep their intrinsics
+    fixed_camera_ids = (
+        _database_camera_ids(db_path, panorama_face_roots)
+        if is_panorama and manifest is not None and any(s["projection"] != EQUIRECTANGULAR for s in manifest["sources"])
+        else set()
+    )
+    constant_cameras = None
+    if fixed_camera_ids:
+        constant_cameras = outdir / "constant_cameras.txt"
+        constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
     run(mapper_command(
         colmap, db_path, images_dir, sparse_dir,
         use_pose_priors=use_pose_priors,
@@ -3976,9 +4188,10 @@ def main():
             "standard_gps_prior_std_z_m": float(georeferencing_config.get("standard_gps_prior_std_z_m", 5.0)),
         },
         per_image_covariances=pose_prior_covariance_count(db_path) == num_images,
-        fixed_intrinsics=is_panorama,
+        fixed_intrinsics=is_panorama and not fixed_camera_ids,
         fixed_rig_sensors=is_panorama,
         init_min_num_inliers=30 if is_panorama else None,
+        constant_cameras=constant_cameras,
     ), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
@@ -3988,7 +4201,10 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
-    _require_usable_sparse_model(model0, num_images)
+    usable_images = num_images
+    if manifest is not None:
+        model0, usable_images = _check_recordings_aligned(sparse_dir, model0, manifest, report_dir)
+    _require_usable_sparse_model(model0, usable_images)
 
     # Keep GPS priors active during every filtering-pass adjustment. Otherwise
     # ordinary BA can reintroduce the drift that the pose-prior mapper removed.
@@ -4048,7 +4264,7 @@ def main():
         if progress:
             progress.begin("tiepoint_filtering")
         model0, tiepoint_statistics = _run_tiepoint_filtering(
-            colmap, model0, tiepoint_config, summary
+            colmap, model0, tiepoint_config, summary, **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
         )
         summary.settings["alignment_quality"]["tiepoint_filter"]["passes"].extend(tiepoint_statistics)
 

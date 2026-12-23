@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from samcloud.acquisition.recordings import is_combined
 from samcloud.report import metrics
 
 LOGGER = logging.getLogger(__name__)
@@ -132,7 +133,9 @@ def import_block(project_dir: Path, run_metrics: dict[str, Any] | None) -> dict[
     sources = acquisition.get("sources") if isinstance(acquisition.get("sources"), dict) else {}
     settings = (run_metrics or {}).get("settings") if isinstance((run_metrics or {}).get("settings"), dict) else {}
     capture = settings.get("capture_type") or acquisition.get("type")
-    if capture == "panorama_360":
+    if is_combined(config):
+        source_type = "combined"
+    elif capture == "panorama_360":
         source_type = "panorama"
     elif capture == "camera" and sources.get("video_path") or (project_dir / "inputs" / "video_frames_manifest.json").is_file():
         source_type = "video"
@@ -143,7 +146,8 @@ def import_block(project_dir: Path, run_metrics: dict[str, Any] | None) -> dict[
     for key in ("video", "panorama"):
         block = acquisition.get(key)
         if isinstance(block, dict) and block.get("frame_interval_seconds") and (
-                (key == "video" and source_type == "video") or (key == "panorama" and source_type == "panorama")):
+                (key == "video" and source_type == "video") or (key == "panorama" and source_type == "panorama")
+                or source_type == "combined" and (key == "panorama") == (capture == "panorama_360")):
             interval = block["frame_interval_seconds"]
     discarded: list[Any] = []
     manifest = project_dir / "inputs" / "video_frames_manifest.json"

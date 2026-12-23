@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -15,7 +16,8 @@ from typing import Any, Iterable
 import yaml
 
 from samcloud.acquisition import validate_capture_configuration
-from samcloud.classification.custom import is_customized, normalize_customization, write_project_classes
+from samcloud.acquisition.recordings import apply_recordings, check_recordings, project_recordings, single_source_fields
+from samcloud.classification.custom import PROJECT_CLASSES_RELATIVE, is_customized, normalize_customization, write_project_classes
 from samcloud.core.configuration import load_global_config, load_yaml
 from samcloud.core.paths import PROJECTS_DIRECTORY, ensure_workspace_directories
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, read_apriltag_coordinates, write_apriltag_coordinates
@@ -66,13 +68,27 @@ class ProjectManager:
         apriltag_coordinates_csv: str | Path | None = None,
         apriltag_crs: str | None = None,
         auto_dxf: bool = True,
+        recordings: list[dict] | None = None,
     ) -> Path:
-        """Create a self-contained project folder without copying source images."""
+        """Create a self-contained project folder without copying source images.
+
+        ``recordings`` (camera and 360 degree projects) is the list of videos and photo folders that are aligned
+        together; it replaces the single source arguments.
+        """
         normalized_name = self._normalize_name(name)
         project_directory = self.projects_directory / normalized_name
         if project_directory.exists():
             raise FileExistsError(f"A project named '{normalized_name}' already exists")
 
+        if recordings is not None:
+            if frame_interval_seconds is None:
+                frame_interval_seconds = 1.0
+            recordings = check_recordings(capture_type, recordings, frame_interval_seconds)
+            fields = single_source_fields(capture_type, recordings)
+            if fields is not None:
+                image_directory, video_path = fields["image_directory"], fields["video_path"]
+                panorama_image_directory = fields["panorama_image_directory"]
+                panorama_video_path = fields["panorama_video_path"]
         tag_points = None
         if apriltag_coordinates_csv and str(apriltag_crs or "").upper() == "LOCAL" and capture_type == "drone_gps":
             raise ValueError(LOCAL_CRS_GPS_MESSAGE)
@@ -97,6 +113,7 @@ class ProjectManager:
             storage=storage,
             apriltags_enabled=apriltags_enabled,
             auto_dxf=auto_dxf,
+            recordings=recordings,
         )
 
         ensure_workspace_directories()
@@ -112,6 +129,46 @@ class ProjectManager:
             self.save(project_directory, project)
         mark_project_opened(project_directory)
         return project_directory
+
+    def extend_project(self, project_directory: Path, name: str, extra: list[dict]) -> Path:
+        """Create a new project from an existing one plus further recordings; the old project and its result stay.
+
+        Settings, classes and coordinate files are taken over. Everything is computed again, because all recordings
+        are aligned together.
+        """
+        project = self.load(project_directory)
+        acquisition = project["acquisition"]
+        capture_type = str(acquisition.get("type"))
+        interval = float((acquisition.get("panorama" if capture_type == "panorama_360" else "video") or {}).get(
+            "frame_interval_seconds", 1.0))
+        recordings = check_recordings(capture_type, [*project_recordings(project), *extra], interval)
+        normalized_name = self._normalize_name(name)
+        target = self.projects_directory / normalized_name
+        if target.exists():
+            raise FileExistsError(f"A project named '{normalized_name}' already exists")
+
+        now = datetime.now(timezone.utc).isoformat()
+        control_points_mode = (project.get("workflow") or {}).get("control_points_mode", "auto")
+        project = {key: project[key] for key in ("project", "paths", "acquisition", "settings")}
+        project["project"] = {**project["project"], "name": normalized_name, "created_at": now, "updated_at": now}
+        project["workflow"] = self._new_workflow(control_points_mode)
+        acquisition["locked"] = False
+        if "prepared" in (acquisition.get("panorama") or {}):
+            acquisition["panorama"]["prepared"] = dict.fromkeys(acquisition["panorama"]["prepared"], 0)
+        apply_recordings(project, recordings)
+
+        target.mkdir(parents=True)
+        for relative_directory in PROJECT_SUBDIRECTORIES:
+            (target / relative_directory).mkdir(parents=True, exist_ok=True)
+        classes = Path(project_directory) / PROJECT_CLASSES_RELATIVE
+        if classes.is_file():
+            (target / PROJECT_CLASSES_RELATIVE).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(classes, target / PROJECT_CLASSES_RELATIVE)
+        for coordinates in (Path(project_directory) / "control_points").glob("*.csv"):
+            shutil.copy2(coordinates, target / "control_points" / coordinates.name)
+        self.save(target, project)
+        mark_project_opened(target)
+        return target
 
     def discover_projects(self) -> list[Path]:
         """Return all valid project folders, most recently opened first.
@@ -176,6 +233,7 @@ class ProjectManager:
         apriltags_enabled: bool | None = None,
         auto_dxf: bool = True,
         video_path: str = "",
+        recordings: list[dict] | None = None,
     ) -> dict[str, Any]:
         defaults = deepcopy(load_global_config("defaults.yml"))
         panorama_defaults = defaults.get("acquisition", {}).get("panorama", {})
@@ -190,14 +248,15 @@ class ProjectManager:
             raise ValueError("Select the indoor or outdoor semantic class set")
         if control_points_mode not in {"none", "after_alignment", "automatic", "auto"}:
             raise ValueError("Select whether control points should be used after alignment")
-        validate_capture_configuration(
-            capture_type,
-            image_directory=image_directory,
-            panorama_image_directory=panorama_image_directory,
-            panorama_video_path=panorama_video_path,
-            frame_interval_seconds=frame_interval_seconds,
-            video_path=video_path,
-        )
+        if recordings is None or single_source_fields(capture_type, recordings) is not None:
+            validate_capture_configuration(
+                capture_type,
+                image_directory=image_directory,
+                panorama_image_directory=panorama_image_directory,
+                panorama_video_path=panorama_video_path,
+                frame_interval_seconds=frame_interval_seconds,
+                video_path=video_path,
+            )
         if classification_engine not in {"sam3", "flurseg"}:
             raise ValueError("Select a supported classification model")
         defaults["classification"]["class_set"] = class_set
@@ -221,7 +280,7 @@ class ProjectManager:
             coordinates["working_crs"] = "LOCAL"
             coordinates["export_crs"] = "LOCAL"
         now = datetime.now(timezone.utc).isoformat()
-        return {
+        project = {
             "project": {
                 "schema_version": 2,
                 "name": name,
@@ -263,15 +322,22 @@ class ProjectManager:
                 },
             },
             "settings": defaults,
-            "workflow": {
-                "alignment": "not_started",
-                "control_points": "not_started" if control_points_mode in {"after_alignment", "automatic", "auto"} else "skipped",
-                "dense_cloud": "not_started",
-                "classification": "not_started",
-                "refinement": "not_started",
-                "export": "not_started",
-                "control_points_mode": control_points_mode,
-            },
+            "workflow": ProjectManager._new_workflow(control_points_mode),
+        }
+        if recordings is not None:
+            apply_recordings(project, recordings)
+        return project
+
+    @staticmethod
+    def _new_workflow(control_points_mode: str) -> dict[str, str]:
+        return {
+            "alignment": "not_started",
+            "control_points": "not_started" if control_points_mode in {"after_alignment", "automatic", "auto"} else "skipped",
+            "dense_cloud": "not_started",
+            "classification": "not_started",
+            "refinement": "not_started",
+            "export": "not_started",
+            "control_points_mode": control_points_mode,
         }
 
 

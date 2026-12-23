@@ -92,6 +92,7 @@
   "saved": "Project settings saved",
   "panorama": {
     "prepare": "Prepare 360 degree inputs",
-    "prepared": "Prepared {panoramas} panoramas and {images} virtual camera images"
+    "prepared": "Prepared {panoramas} panoramas and {images} virtual camera images",
+    "combined": "Projects with several recordings are prepared when processing starts. Save the settings and start processing."
   }
 }

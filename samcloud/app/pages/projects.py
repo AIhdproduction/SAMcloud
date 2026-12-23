@@ -9,6 +9,7 @@ from typing import Any
 
 from nicegui import events, ui
 
+from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined, project_recordings
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
 from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
 from samcloud.app.components.model_picker import (
@@ -22,6 +23,7 @@ from samcloud.app.components.native_dialogs import (
     attach_folder_button,
 )
 from samcloud.app.components.preflight import PreflightPanel
+from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant.providers import get_provider
@@ -650,13 +652,13 @@ def render() -> None:
                 .bind_visibility_from(
                     capture_type,
                     "value",
-                    lambda value: value in {"drone_gps", "camera"},
+                    lambda value: value == "drone_gps",
                 )
             ):
                 drone_source = ui.toggle({
                     "photos": t("projects.create.drone_photos"),
                     "video": t("projects.create.drone_video"),
-                }, value="photos").bind_visibility_from(capture_type, "value", lambda value: value == "drone_gps")
+                }, value="photos")
 
                 def uses_drone_video() -> bool:
                     return capture_type.value == "drone_gps" and drone_source.value == "video"
@@ -700,44 +702,18 @@ def render() -> None:
                         "projects.create.select_video_folder",
                         "video_library",
                     )
-                    video_hint = ui.label().classes("sam-muted text-sm")
+                    ui.label(t("projects.create.drone_video_hint")).classes("sam-muted text-sm")
 
             with (
                 ui.column()
                 .classes("w-full gap-3")
                 .bind_visibility_from(
-                    capture_type, "value", lambda value: value == "panorama_360"
+                    capture_type, "value", lambda value: value != "drone_gps"
                 )
             ):
-                ui.label(t("projects.create.panorama_hint")).classes("text-sm")
-                panorama_video_path = (
-                    ui.input(
-                        t("projects.create.panorama_video"),
-                        placeholder="D:\\data\\tour.mp4",
-                    )
-                    .classes("w-full")
-                    .mark("panorama-video-input")
-                )
-                add_video_file_button(
-                    panorama_video_path,
-                    "projects.create.select_video_file",
-                    [("MP4", "*.mp4"), ("All files", "*.*")],
-                )
-                add_folder_button(
-                    panorama_video_path,
-                    "projects.create.select_video_folder",
-                    "video_library",
-                )
-                panorama_image_directory = (
-                    ui.input(
-                        t("projects.create.panorama_directory"),
-                        placeholder="D:\\data\\insta360-photos",
-                    )
-                    .classes("w-full")
-                    .mark("panorama-directory-input")
-                )
-                add_folder_button(
-                    panorama_image_directory, "projects.create.select_photo_folder"
+                source_hint = ui.label().classes("sam-muted text-sm")
+                recordings = RecordingsEditor(
+                    panorama=lambda: capture_type.value == "panorama_360"
                 )
 
             frame_interval_seconds = (
@@ -753,17 +729,19 @@ def render() -> None:
 
             def update_source_fields() -> None:
                 drone_video = uses_drone_video()
-                show_video = drone_video or capture_type.value == "camera"
-                image_directory.set_visibility(not drone_video)
-                video_fields.set_visibility(show_video)
-                video_path.set_visibility(show_video)
-                video_hint.text = t("projects.create.drone_video_hint" if drone_video else "projects.create.camera_video_hint")
+                drone = capture_type.value == "drone_gps"
+                image_directory.set_visibility(drone and not drone_video)
+                video_fields.set_visibility(drone_video)
+                video_path.set_visibility(drone_video)
+                recordings.set_visibility(not drone)
+                source_hint.text = t(
+                    "projects.create.panorama_hint"
+                    if capture_type.value == "panorama_360"
+                    else "projects.create.camera_video_hint"
+                )
                 frame_interval_seconds.set_visibility(
-                    capture_type.value == "panorama_360" or drone_video
-                    or (
-                        capture_type.value == "camera"
-                        and bool((video_path.value or "").strip())
-                    )
+                    drone_video
+                    or not drone and any(item["type"] == "video" for item in recordings.value)
                 )
 
             def set_interval_default(event: Any) -> None:
@@ -777,16 +755,16 @@ def render() -> None:
                     )
 
             capture_type.on_value_change(set_interval_default)
+            capture_type.on_value_change(lambda _: recordings.refresh())
             capture_type.on_value_change(lambda _: update_source_fields())
             drone_source.on_value_change(lambda _: update_source_fields())
-            video_path.on_value_change(lambda _: update_source_fields())
+            recordings.on_value_change(lambda _: update_source_fields())
             update_source_fields()
 
             preflight_panel = PreflightPanel(
                 capture_type=capture_type,
                 image_directory=image_directory,
-                panorama_video_path=panorama_video_path,
-                panorama_image_directory=panorama_image_directory,
+                recordings=recordings,
                 frame_interval=frame_interval_seconds,
                 storage_switches=storage_switches,
                 projects_directory=lambda: state.projects.projects_directory,
@@ -820,7 +798,7 @@ def render() -> None:
                         state.projects,
                         name.value,
                         ""
-                        if capture_type.value == "panorama_360" or uses_drone_video()
+                        if capture_type.value != "drone_gps" or uses_drone_video()
                         else (image_directory.value or ""),
                         ai_choice=ai_choice,
                         depth_model=depth_model.value,
@@ -828,10 +806,11 @@ def render() -> None:
                         class_set=class_set.value,
                         classification_engine=engine_value,
                         custom_classes=class_editor.customization(),
-                        panorama_image_directory=panorama_image_directory.value or "",
-                        panorama_video_path=panorama_video_path.value or "",
+                        recordings=None
+                        if capture_type.value == "drone_gps"
+                        else recordings.value,
                         video_path=(video_path.value or "").strip()
-                        if capture_type.value == "camera" or uses_drone_video()
+                        if uses_drone_video()
                         else "",
                         frame_interval_seconds=float(frame_interval_seconds.value or 0),
                         rtk_enabled=rtk_enabled.value,
@@ -851,7 +830,7 @@ def render() -> None:
                     ui.notify(t("projects.create.created", name=project_directory.name))
                     ui.navigate.to("/")
                 except (FileExistsError, ValueError) as error:
-                    ui.notify(str(error), type="negative")
+                    ui.notify(recording_error_text(error), type="negative")
 
             ui.button(t("projects.create.button"), on_click=create_project)
 
@@ -879,8 +858,10 @@ def render() -> None:
                                 if capture_type_value in CAPTURE_TYPE_OPTIONS
                                 else t("projects.capture_type.legacy")
                             )
+                            if is_combined(project):
+                                capture_label += f" · {recordings_summary(acquisition['recordings'])}"
                             ui.label(capture_label).classes("text-xs text-slate-500")
-                        with ui.row().classes("items-center gap-2 no-wrap"):
+                        with ui.row().classes("items-center gap-2"):
                             created_text = format_created(
                                 project, project_directory, current_language()
                             )
@@ -894,6 +875,12 @@ def render() -> None:
                                     path
                                 ),
                             )
+                            if capture_type_value in RECORDING_CAPTURE_TYPES:
+                                ui.button(
+                                    t("projects.extend.button"),
+                                    icon="add",
+                                    on_click=lambda path=project_directory: _extend_project(path),
+                                ).props("outline")
                             ui.button(
                                 t("common.delete"),
                                 icon="delete",
@@ -945,6 +932,38 @@ def format_created(
 def _open_project(project_directory: Path) -> None:
     state.open_project(project_directory)
     ui.navigate.to("/")
+
+
+def _extend_project(project_directory: Path) -> None:
+    """Dialog: a new project from this one plus further videos or photos; the existing result stays."""
+    project = state.projects.load(project_directory)
+    panorama = project["acquisition"].get("type") == "panorama_360"
+    with ui.dialog() as dialog, ui.card().classes("w-full"):
+        ui.label(t("projects.extend.title", name=project_directory.name)).classes("text-lg font-medium")
+        ui.label(t("projects.extend.message")).classes("text-sm")
+        for item in project_recordings(project):
+            ui.label(item["path"]).classes("sam-muted text-sm").style("overflow-wrap: anywhere")
+        name = ui.input(
+            t("projects.create.name"), value=t("projects.extend.new_name", name=project_directory.name)
+        ).classes("w-full")
+        extra = RecordingsEditor(panorama=lambda: panorama)
+        with ui.row().classes("justify-end w-full gap-2 q-mt-md"):
+            ui.button(t("common.cancel"), on_click=dialog.close).props("flat")
+
+            def create() -> None:
+                try:
+                    if not extra.value:
+                        raise ValueError(t("projects.recordings.error.empty"))
+                    created = state.projects.extend_project(project_directory, name.value, extra.value)
+                except (OSError, ValueError) as error:
+                    ui.notify(recording_error_text(error), type="negative")
+                    return
+                dialog.close()
+                ui.notify(t("projects.create.created", name=created.name))
+                _open_project(created)
+
+            ui.button(t("projects.extend.confirm"), on_click=create)
+    dialog.open()
 
 
 def _project_is_processing(project_directory: Path) -> bool:

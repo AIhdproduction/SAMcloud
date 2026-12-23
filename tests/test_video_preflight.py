@@ -162,8 +162,10 @@ async def test_form_shows_the_camera_video_and_its_frame_count(tmp_path: Path, m
         with user:
             capture = next(e for e in user.find(kind=ui.select).elements if e.props.get("label") == "Capture type")
             capture.value = "camera"
-        await user.should_not_see(marker="frame-interval-input")  # hidden until a video is entered
-        _element(user, "camera-video-input").value = str(clip)
+        await user.should_not_see(marker="frame-interval-input")  # hidden until a video is added
+        user.find(marker="add-video").click()
+        await asyncio.sleep(0.2)
+        _element(user, "recording-path-1").value = str(clip)
         await asyncio.sleep(0.8)
         assert _element(user, "frame-interval-input").visible
         assert _element(user, "preflight-headline").text.startswith("3 images, about ")

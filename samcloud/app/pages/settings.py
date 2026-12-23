@@ -11,6 +11,7 @@ from samcloud.acquisition import (
     prepare_project_panorama,
     validate_capture_configuration,
 )
+from samcloud.acquisition.recordings import apply_recordings, check_recordings, is_combined, project_recordings
 from samcloud.app.i18n import (
     DEFAULT_LANGUAGE,
     SUPPORTED_LANGUAGES,
@@ -26,6 +27,7 @@ from samcloud.app.components.native_dialogs import (
     attach_file_button,
     attach_folder_button,
 )
+from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text
 from samcloud.app.layout import render_page
 from samcloud.app.pages.projects import (
     CAPTURE_TYPE_OPTIONS,
@@ -275,7 +277,8 @@ def render() -> None:
             ui.label(t("settings.capture.type", type=capture_label))
             if acquisition_locked:
                 ui.label(t("settings.capture.locked")).classes("text-sm")
-            if capture_type in {"drone_gps", "camera"}:
+            if capture_type == "drone_gps":
+                recordings = None
                 image_directory = ui.input(
                     t("settings.capture.image_directory"),
                     value=sources.get("image_directory", ""),
@@ -288,14 +291,12 @@ def render() -> None:
                     t("settings.capture.rtk"),
                     value=bool(georeferencing.get("rtk_enabled", False)),
                 )
-                rtk_enabled.set_visibility(capture_type == "drone_gps" and not sources.get("video_path"))
+                rtk_enabled.set_visibility(not sources.get("video_path"))
                 rtk_enabled.set_enabled(not acquisition_locked)
-                panorama_video_path = None
-                panorama_image_directory = None
                 frame_interval_seconds = None
                 video_path = None
                 video_interval = None
-                if capture_type == "camera" or sources.get("video_path"):
+                if sources.get("video_path"):
                     video_path = (
                         ui.input(
                             t("settings.capture.camera_video"),
@@ -317,8 +318,7 @@ def render() -> None:
                         t("projects.create.select_video_folder"),
                         "video_library",
                     )
-                    hint = "drone_video_hint" if capture_type == "drone_gps" else "camera_video_hint"
-                    ui.label(t(f"projects.create.{hint}")).classes(
+                    ui.label(t("projects.create.drone_video_hint")).classes(
                         "sam-muted text-sm"
                     )
                     video_interval = (
@@ -337,39 +337,33 @@ def render() -> None:
                     for element in (video_path, video_interval):
                         element.set_enabled(not acquisition_locked)
             else:
-                panorama_video_path = ui.input(
-                    t("settings.capture.panorama_video"),
-                    value=sources.get("panorama_video_path", ""),
-                ).classes("w-full")
-                attach_file_button(
-                    panorama_video_path,
-                    t("projects.create.select_video_file"),
-                    [("MP4", "*.mp4"), ("All files", "*.*")],
+                recordings = RecordingsEditor(
+                    project_recordings(project),
+                    panorama=lambda: capture_type == "panorama_360",
+                    enabled=not acquisition_locked,
                 )
-                attach_folder_button(
-                    panorama_video_path,
-                    t("projects.create.select_video_folder"),
-                    "video_library",
+                interval_owner = panorama if capture_type == "panorama_360" else video_settings
+                frame_interval_seconds = (
+                    ui.number(
+                        t("settings.capture.frame_interval"),
+                        value=interval_owner.get("frame_interval_seconds", 1.0),
+                        min=0.1,
+                        step=0.1,
+                    )
+                    .classes("w-full")
+                    .mark("frame-interval-input")
                 )
-                panorama_image_directory = ui.input(
-                    t("settings.capture.panorama_directory"),
-                    value=sources.get("panorama_image_directory", ""),
-                ).classes("w-full")
-                attach_folder_button(
-                    panorama_image_directory, t("projects.create.select_photo_folder")
-                )
-                frame_interval_seconds = ui.number(
-                    t("settings.capture.frame_interval"),
-                    value=panorama.get("frame_interval_seconds", 1.0),
-                    min=0.1,
-                    step=0.1,
-                ).classes("w-full")
-                for element in (
-                    panorama_video_path,
-                    panorama_image_directory,
-                    frame_interval_seconds,
-                ):
-                    element.set_enabled(not acquisition_locked)
+                frame_interval_seconds.set_enabled(not acquisition_locked)
+
+                def show_interval(_: Any = None) -> None:
+                    frame_interval_seconds.set_visibility(
+                        any(item["type"] == "video" for item in recordings.value)
+                    )
+
+                recordings.on_value_change(show_interval)
+                show_interval()
+                if acquisition.get("recordings"):
+                    recordings.show_check(acquisition["recordings"])
                 image_directory = None
                 rtk_enabled = None
                 video_path = None
@@ -526,8 +520,7 @@ def render() -> None:
             {
                 "image_directory": image_directory,
                 "rtk_enabled": rtk_enabled,
-                "panorama_video_path": panorama_video_path,
-                "panorama_image_directory": panorama_image_directory,
+                "recordings": recordings,
                 "frame_interval_seconds": frame_interval_seconds,
                 "video_path": video_path,
                 "video_interval": video_interval,
@@ -570,10 +563,21 @@ def render() -> None:
 
         ui.timer(0, restore_draft, once=True)
 
+        def save_recordings() -> None:
+            interval = float(frame_interval_seconds.value or 0)
+            if interval <= 0:
+                raise ValueError(t("projects.preflight.note.interval_invalid"))
+            before = [(item["type"], item["projection"], item["path"]) for item in project_recordings(project)]
+            if [(item["type"], item["projection"], item["path"]) for item in recordings.value] != before:
+                apply_recordings(project, check_recordings(capture_type, recordings.value, interval))
+            interval_owner["frame_interval_seconds"] = interval
+
         def save_settings() -> None:
             try:
                 if not acquisition_locked:
-                    if capture_type in {"drone_gps", "camera"}:
+                    if recordings is not None:
+                        save_recordings()
+                    else:
                         sources["image_directory"] = image_directory.value or ""
                         project["paths"]["image_directory"] = sources["image_directory"]
                         georeferencing["rtk_enabled"] = bool(rtk_enabled.value)
@@ -582,30 +586,14 @@ def render() -> None:
                             video_settings["frame_interval_seconds"] = float(
                                 video_interval.value or 0
                             )
-                    else:
-                        sources["panorama_video_path"] = panorama_video_path.value or ""
-                        sources["panorama_image_directory"] = (
-                            panorama_image_directory.value or ""
+                        validate_capture_configuration(
+                            capture_type,
+                            image_directory=sources.get("image_directory", ""),
+                            frame_interval_seconds=float(
+                                video_settings.get("frame_interval_seconds", 1.0)
+                            ),
+                            video_path=sources.get("video_path", ""),
                         )
-                        panorama["frame_interval_seconds"] = float(
-                            frame_interval_seconds.value or 0
-                        )
-                    validate_capture_configuration(
-                        capture_type,
-                        image_directory=sources.get("image_directory", ""),
-                        panorama_image_directory=sources.get(
-                            "panorama_image_directory", ""
-                        ),
-                        panorama_video_path=sources.get("panorama_video_path", ""),
-                        frame_interval_seconds=float(
-                            (
-                                video_settings if capture_type != "panorama_360" else panorama
-                            ).get("frame_interval_seconds", 1.0)
-                        ),
-                        video_path=sources.get("video_path", "")
-                        if capture_type != "panorama_360"
-                        else "",
-                    )
                 coordinates["input_crs"] = input_crs.value
                 coordinates["working_crs"] = working_crs.value
                 coordinates["export_crs"] = export_crs.value
@@ -677,27 +665,17 @@ def render() -> None:
                 state.projects.save(project_directory, project)
                 ui.notify(t("settings.saved"))
             except (CaptureValidationError, ValueError) as error:
-                ui.notify(str(error), type="negative")
+                ui.notify(recording_error_text(error), type="negative")
 
         ui.button(t("settings.save"), on_click=save_settings)
 
-        if capture_type == "panorama_360" and not acquisition_locked:
+        if capture_type == "panorama_360" and not acquisition_locked and not is_combined(project):
 
             def prepare_inputs() -> None:
                 try:
-                    sources["panorama_video_path"] = panorama_video_path.value or ""
-                    sources["panorama_image_directory"] = (
-                        panorama_image_directory.value or ""
-                    )
-                    panorama["frame_interval_seconds"] = float(
-                        frame_interval_seconds.value or 0
-                    )
-                    validate_capture_configuration(
-                        capture_type,
-                        panorama_image_directory=sources["panorama_image_directory"],
-                        panorama_video_path=sources["panorama_video_path"],
-                        frame_interval_seconds=panorama["frame_interval_seconds"],
-                    )
+                    save_recordings()
+                    if is_combined(project):
+                        raise ValueError(t("settings.panorama.combined"))
                     prepared = prepare_project_panorama(project_directory, project)
                     state.projects.save(project_directory, project)
                     ui.notify(
@@ -709,7 +687,7 @@ def render() -> None:
                     )
                     ui.navigate.to("/")
                 except (CaptureValidationError, ValueError) as error:
-                    ui.notify(str(error), type="negative")
+                    ui.notify(recording_error_text(error), type="negative")
 
             ui.button(t("settings.panorama.prepare"), on_click=prepare_inputs).props(
                 "outline"

@@ -17,6 +17,7 @@ import pytest
 
 from samcloud.acquisition import preflight as pf
 from samcloud.acquisition.panorama import expected_video_frame_count
+from test_video_import import write_video
 
 GIB = pf.GIB
 DENSE = {"max_image_size": "auto", "auto": {"ratio": 0.55, "minimum": 2000, "maximum": 3200}}
@@ -301,21 +302,23 @@ async def test_panel_recomputes_on_interval_and_switch_change(tmp_path: Path, mo
 
     _element, _page_user, _projects_route = _gui()
     monkeypatch.setattr(panel, "DEBOUNCE_SECONDS", 0.05)
-    monkeypatch.setattr(pf, "read_video_info", lambda path: _video())
     monkeypatch.setattr(pf, "free_space", lambda path: (HUGE, "D:"))
+    clip = write_video(tmp_path / "tour.mp4", 100, width=128, height=64)
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
         with user:
             capture = next(e for e in user.find(kind=__import__("nicegui").ui.select).elements
                            if e.props.get("label") == "Capture type")
             capture.value = "panorama_360"
-        _element(user, "panorama-video-input").value = "C:/x/tour.mp4"
+        user.find(marker="add-video").click()
+        await asyncio.sleep(0.2)
+        _element(user, "recording-path-1").value = str(clip)
         await asyncio.sleep(0.8)
         first = _element(user, "preflight-headline").text
-        assert first.startswith("356 panoramas, 2,136 cube faces")
+        assert first.startswith("10 panoramas, 60 cube faces")
         _element(user, "frame-interval-input").value = 2.0
         await asyncio.sleep(0.8)
-        assert _element(user, "preflight-headline").text.startswith(f"{pf.kept_frame_count(10674, 29.97002997002997, 2.0)} panoramas")
+        assert _element(user, "preflight-headline").text.startswith("5 panoramas")
 
 
 @pytest.mark.anyio

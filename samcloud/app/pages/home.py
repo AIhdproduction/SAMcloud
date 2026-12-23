@@ -8,7 +8,9 @@ from pathlib import Path
 
 from nicegui import ui
 
+from samcloud.acquisition.recordings import is_combined
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
     apriltag_step_display,
@@ -309,9 +311,13 @@ def _render_project_workspace(project: dict | None) -> None:
             if capture_type == "panorama_360"
             else sources.get("video_path") or sources.get("image_directory", "")
         )
+        if is_combined(project):
+            source = recordings_summary(acquisition["recordings"])
         ui.icon("folder_open")
         ui.label(t("home.workspace.ready")).classes("sam-dropzone-title")
         ui.label(source or t("home.workspace.no_source")).classes("sam-muted text-sm q-mt-sm").style("max-width: 80%; overflow-wrap: anywhere")
+        if is_combined(project) and state.active_project_directory:
+            render_recordings_report(state.active_project_directory)
         workflow = _live_workflow(project)
         with ui.row().classes("q-mt-xl gap-3"):
             ui.button(t("home.workspace.review_settings"), icon="tune", on_click=lambda: ui.navigate.to("/settings")).classes("sam-button-primary")

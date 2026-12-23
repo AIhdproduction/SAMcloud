@@ -28,6 +28,7 @@ from reportlab.platypus import (BaseDocTemplate, Frame, Image, NextPageTemplate,
                                 Spacer, Table, TableStyle)
 from reportlab.platypus.tableofcontents import TableOfContents
 
+from samcloud.colmap.capture_sources import messages
 from samcloud.report.charts import CHART_FILES
 from samcloud.report.config import load_protocol_config
 from samcloud.report.i18n_text import Translator, fmt_duration, fmt_int, fmt_num
@@ -334,7 +335,7 @@ def sec_import(ctx: _Ctx, sec: Any) -> list[Any]:
         (tr("import.source"), ctx.value(data, "source", lambda v: ctx.lookup("capture", v)), None),
         (tr("import.images"), ctx.value(data, "image_count", ctx.i), None),
     ]
-    if data.get("frame_count") is not None or data.get("source") in ("video", "panorama"):
+    if data.get("frame_count") is not None or data.get("source") in ("video", "panorama", "combined"):
         rows.append((tr("import.frames"), ctx.value(data, "frame_count", ctx.i), None))
         rows.append((tr("import.interval"), ctx.value(data, "frame_interval_s", lambda v: ctx.n(v, 2)), None))
     cube = _d(data.get("panorama_to_cubemap"))
@@ -452,7 +453,21 @@ def sec_alignment(ctx: _Ctx, sec: Any) -> list[Any]:
             out.append(ctx.more(len(names) - MAX_LIST))
         return out
 
+    def recordings() -> list[Any]:
+        report = _d(data.get("recordings"))
+        rows = [[tr(f"align.recording_{row['type']}"), Path(str(row["path"])).name,
+                 f"{ctx.i(row['registered'])} / {ctx.i(row['images'])}", ctx.n(_num(row.get("reprojection_error_px"))),
+                 tr("align.recording_used" if row["adopted"] else "align.recording_not_used")]
+                for row in _l(report.get("sources"))]
+        if not rows:
+            return []
+        return [ctx.h2(tr("align.recordings")),
+                ctx.table([tr("align.recording_type"), tr("align.recording"), tr("align.registered"), tr("align.reproj"),
+                           tr("align.recording_state")], rows, [1.4, 3.4, 1.8, 1.6, 2.4], "llrrl"),
+                *(ctx.p(tr(f"align.recording_note_{key}", **params), "small") for key, params in messages(report))]
+
     story += _safe_block(ctx, "alignment.key", key_table)
+    story += _safe_block(ctx, "alignment.recordings", recordings)
     story += _safe_block(ctx, "alignment.passes", passes)
     story += _safe_block(ctx, "alignment.calibration", calibration)
     story += ctx.titled_chart(tr("align.camera_map"), "camera_map", 110)

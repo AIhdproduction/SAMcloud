@@ -26,7 +26,7 @@ title: project_name, date (ISO date of the run), samcloud_version, git_hash, cap
 summary: images_registered, images_total, reprojection_error_px, rms_pass_x_m, rms_pass_y_m, rms_pass_z_m,
     rms_pass_3d_m, rms_control_x_m, rms_control_y_m, rms_control_z_m, rms_control_3d_m, apriltag_scale_factor,
     apriltag_max_deviation_pct, dense_points, filtered_points (final classified cloud), total_seconds.
-import_: source ("photos" | "video" | "panorama"), image_count, frame_count, frame_interval_s,
+import_: source ("photos" | "video" | "panorama" | "combined"), image_count, frame_count, frame_interval_s,
     panorama_to_cubemap{panoramas, faces, face_size} (panorama only, else None), camera{make, model, focal_mm,
     focal_35mm, sensor{pixel_width, pixel_height}} or None, discarded_frames[{kept_frame, source_path,
     time_seconds, sharpness, kept_sharpness}] (at most 5000), discarded_count, gps{mode, rtk, max_error_m}.
@@ -70,6 +70,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from samcloud.acquisition.recordings import load_manifest
+from samcloud.colmap.capture_sources import load_report
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
 
@@ -290,8 +292,11 @@ def _import(b: _Builder) -> Section:
                 "face_size": pano.get("face_size")}
         frames = sum(1 for item in panoramas if _dict(item).get("source_kind") == "video_frame") or None
         b.derived = True
+    combined = load_manifest(b.project_dir / "products")
+    if combined is not None:
+        frames = sum(source["count"] for source in combined["sources"] if source["type"] == "video") or None
     frame_count = frames
-    if base.get("source_type") in ("video", "panorama") and base.get("camera") is None:
+    if base.get("source_type") in ("video", "panorama", "combined") and base.get("camera") is None:
         b.na["camera"] = "not_applicable"
     b.has = bool(base) and base.get("source_type") is not None
     b.data = {
@@ -364,6 +369,7 @@ def _alignment(b: _Builder) -> Section:
         "matching_strategy": quality.get("matching_strategy"), "camera_model": quality.get("camera_model"),
         "cameras": _list(align.get("cameras")), "images": _list(align.get("images")),
         "overlap": overlap, "tiepoint_filter_passes": passes,
+        "recordings": load_report(b.project_dir),
     }
     if align and total is not None and not _list(align.get("unregistered_images")) and align.get("total_images") is None:
         b.warnings.append("alignment: unregistered image names unknown (input list missing)")

@@ -8,7 +8,7 @@ input change starts a new run and a result of an older run is dropped (``version
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -34,10 +34,54 @@ class PreflightInputs:
     storage: tuple[tuple[str, bool], ...]
     projects_directory: str
     video_path: str = ""
+    recordings: tuple[tuple[str, str, str], ...] = ()  # (type, projection, path)
 
 
 def compute(inputs: PreflightInputs, cache: dict) -> preflight.PreflightResult:
     """Blocking part (disk access); the source probe is reused while the paths stay the same."""
+    if not inputs.recordings:
+        return _compute_sources(inputs, cache)
+    from samcloud.acquisition.recordings import (
+        EQUIRECTANGULAR, PERSPECTIVE, RecordingError, check_recordings, single_source_fields,
+    )
+
+    items = [{"type": kind, "projection": projection, "path": path} for kind, projection, path in inputs.recordings]
+    error = None
+    try:
+        items = check_recordings(inputs.capture_type, items, inputs.interval)
+    except RecordingError as reason:
+        error = reason
+        default = EQUIRECTANGULAR if inputs.capture_type == "panorama_360" else PERSPECTIVE
+        items = [{**item, "projection": default if item["projection"] == "auto" else item["projection"]} for item in items]
+    fields = single_source_fields(inputs.capture_type, items)
+    if fields is not None:
+        result = _compute_sources(replace(inputs, **fields), cache)
+        if error is None:
+            return replace(result, recordings=tuple(items))
+        if result.state != "ready":
+            return result
+    if error is not None:
+        return preflight.PreflightResult(
+            "unknown", (preflight.Note(f"recording.{error.key}", error.params),), inputs.capture_type)
+    free, drive = preflight.free_space(inputs.projects_directory)
+    return preflight.estimate_recordings(
+        items, inputs.capture_type, interval=inputs.interval, storage=dict(inputs.storage), free_bytes=free,
+        free_drive=drive, dense_config=preflight.load_dense_config(), requested_face_size=_requested_face_size(),
+    )
+
+
+def _requested_face_size() -> int:
+    try:
+        from samcloud.core.configuration import load_global_config
+
+        return int(
+            load_global_config("defaults.yml").get("acquisition", {}).get("panorama", {}).get("cubemap_face_size", 0)
+        )
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _compute_sources(inputs: PreflightInputs, cache: dict) -> preflight.PreflightResult:
     key = (inputs.capture_type, inputs.image_directory, inputs.panorama_video_path, inputs.panorama_image_directory,
            inputs.video_path)
     probe = cache.get("probe") if cache.get("key") == key else None
@@ -48,17 +92,9 @@ def compute(inputs: PreflightInputs, cache: dict) -> preflight.PreflightResult:
         )
         cache["key"], cache["probe"] = key, probe
     free, drive = preflight.free_space(inputs.projects_directory)
-    try:
-        from samcloud.core.configuration import load_global_config
-
-        requested = int(
-            load_global_config("defaults.yml").get("acquisition", {}).get("panorama", {}).get("cubemap_face_size", 0)
-        )
-    except Exception:  # noqa: BLE001
-        requested = 0
     return preflight.estimate(
         probe, interval=inputs.interval, storage=dict(inputs.storage), free_bytes=free, free_drive=drive,
-        dense_config=preflight.load_dense_config(), requested_face_size=requested,
+        dense_config=preflight.load_dense_config(), requested_face_size=_requested_face_size(),
     )
 
 
@@ -70,8 +106,7 @@ class PreflightPanel:
         *,
         capture_type: Any,
         image_directory: Any,
-        panorama_video_path: Any,
-        panorama_image_directory: Any,
+        recordings: Any,
         frame_interval: Any,
         storage_switches: dict[str, Any],
         projects_directory: Callable[[], Path | str],
@@ -80,15 +115,14 @@ class PreflightPanel:
         self._capture_type = capture_type
         self._image_directory = image_directory
         self._camera_video = video_path
-        self._video = panorama_video_path
-        self._photos = panorama_image_directory
+        self._recordings = recordings
         self._interval = frame_interval
         self._storage = storage_switches
         self._projects_directory = projects_directory
         self.version = 0
         self._cache: dict = {}
         self._build()
-        for control in (capture_type, image_directory, panorama_video_path, panorama_image_directory, frame_interval,
+        for control in (capture_type, image_directory, recordings, frame_interval,
                         *([video_path] if video_path is not None else []), *storage_switches.values()):
             control.on_value_change(lambda _event: self.schedule())
         self._render_empty()
@@ -136,13 +170,15 @@ class PreflightPanel:
         return PreflightInputs(
             capture_type=self._capture_type.value or "",
             image_directory=(self._image_directory.value or "").strip() if self._image_directory.visible else "",
-            panorama_video_path=(self._video.value or "").strip(),
-            panorama_image_directory=(self._photos.value or "").strip(),
+            panorama_video_path="",
+            panorama_image_directory="",
             interval=interval,
             storage=tuple((key, bool(control.value)) for key, control in self._storage.items()),
             projects_directory=str(self._projects_directory()),
             video_path=(self._camera_video.value or "").strip()
             if self._camera_video is not None and self._camera_video.visible else "",
+            recordings=tuple((item["type"], item["projection"], item["path"]) for item in self._recordings.value
+                             if item["path"]) if self._recordings.visible else (),
         )
 
     def schedule(self) -> None:
@@ -170,6 +206,8 @@ class PreflightPanel:
     def apply(self, result: preflight.PreflightResult) -> None:
         self.checking.set_visibility(False)
         self.root.classes(remove="opacity-60")
+        if result.recordings:
+            self._recordings.show_check(result.recordings)
         if result.state == "empty":
             self._render_empty()
         elif result.state == "unknown":
@@ -200,11 +238,13 @@ class PreflightPanel:
         self.notes.clear()
         with self.notes:
             for note in notes:
-                warning = note.key in _WARNING_NOTES
+                scope, _, recording_error = note.key.rpartition(".")
+                warning = bool(scope) or note.key in _WARNING_NOTES
+                key = f"projects.recordings.error.{recording_error}" if scope else f"projects.preflight.note.{note.key}"
                 with ui.row().classes("items-start gap-1 no-wrap"):
                     ui.icon("warning" if warning else "info").classes(
                         "text-base " + ("text-warning" if warning else "sam-muted"))
-                    ui.label(t(f"projects.preflight.note.{note.key}", **dict(note.params))).classes(
+                    ui.label(t(key, **dict(note.params))).classes(
                         "text-sm " + ("" if warning else "sam-muted"))
 
     def _render_ready(self, r: preflight.PreflightResult) -> None:
@@ -212,7 +252,7 @@ class PreflightPanel:
         count = lambda value: preflight.format_count(value, lang)  # noqa: E731
         size = lambda value: preflight.format_gb(value, lang)  # noqa: E731
         typical = size(r.peak_typical)
-        if r.capture_type == "panorama_360":
+        if r.capture_type == "panorama_360" and r.images == r.faces:
             self.headline.text = t(
                 "projects.preflight.headline_360", panoramas=count(r.panoramas), faces=count(r.faces), size=typical)
         else:

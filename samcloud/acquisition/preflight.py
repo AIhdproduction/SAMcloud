@@ -14,7 +14,7 @@ import os
 import shutil
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 GIB = 1024 ** 3
 
@@ -132,6 +132,7 @@ class PreflightResult:
     free_drive: str = ""
     status: str = "unknown"  # ok | tight | short | unknown
     advice_interval: float | None = None
+    recordings: tuple[Mapping[str, Any], ...] = ()  # checked list "Aufnahmen" (samcloud.acquisition.recordings)
 
 
 # --------------------------------------------------------------------------------------------- probing
@@ -522,3 +523,32 @@ def load_dense_config() -> dict:
         return dict(load_global_config("colmap.yml").get("dense_reconstruction") or {})
     except Exception:  # noqa: BLE001
         return {}
+
+
+def estimate_recordings(
+    recordings: Sequence[Mapping[str, Any]], capture_type: str, *, interval: float, storage: Mapping[str, bool],
+    free_bytes: int | None, free_drive: str = "", dense_config: Mapping | None = None, requested_face_size: int = 0,
+) -> PreflightResult:
+    """Sum of the estimates of all recordings of a combined project (``recordings`` as checked)."""
+    parts: list[PreflightResult] = []
+    for item in recordings:
+        path = str(item["path"])
+        panorama = item["projection"] == "equirectangular"
+        key = ("panorama_" if panorama else "") + ("video_path" if item["type"] == "video" else "image_directory")
+        parts.append(estimate(
+            probe_sources("panorama_360" if panorama else "camera", **{key: path}), interval=interval, storage=storage,
+            free_bytes=free_bytes, free_drive=free_drive, dense_config=dense_config,
+            requested_face_size=requested_face_size, _search_advice=False,
+        ))
+    notes = tuple(note for part in parts for note in part.notes)
+    if any(part.state != "ready" for part in parts):
+        return PreflightResult("unknown", notes, capture_type, recordings=tuple(recordings))
+    typical, upper = sum(part.peak_typical for part in parts), sum(part.peak_upper for part in parts)
+    return PreflightResult(
+        "ready", notes, capture_type,
+        panoramas=sum(part.panoramas for part in parts), faces=sum(part.faces for part in parts),
+        images=sum(part.images for part in parts), interval=interval,
+        source_bytes=sum(part.source_bytes for part in parts), peak_typical=typical, peak_upper=upper,
+        after=sum(part.after for part in parts), free=free_bytes, free_drive=free_drive,
+        status=storage_status(free_bytes, typical, upper), recordings=tuple(recordings),
+    )

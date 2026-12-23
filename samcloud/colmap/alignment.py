@@ -248,6 +248,7 @@ def mapper_command(
     fixed_intrinsics: bool = False,
     fixed_rig_sensors: bool = False,
     init_min_num_inliers: int | None = None,
+    constant_cameras: Path | None = None,
 ) -> list[str]:
     """Build an incremental mapper command, optionally constrained by GPS priors."""
     command = [
@@ -267,6 +268,8 @@ def mapper_command(
         command.extend(["--Mapper.ba_refine_sensor_from_rig", "0"])
     if init_min_num_inliers is not None:
         command.extend(["--Mapper.init_min_num_inliers", str(init_min_num_inliers)])
+    if constant_cameras is not None:  # file with the ids of the cameras whose intrinsics stay fixed
+        command.extend(["--Mapper.constant_camera_list_path", str(constant_cameras)])
     if use_pose_priors:
         prefix = "rtk" if rtk else "standard_gps"
         command.extend([

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import cv2
 import numpy as np
@@ -222,6 +222,122 @@ def native_face_size(panorama_width: int) -> int:
     return max(8, int(round(panorama_width / 4 / 8)) * 8)
 
 
+def _write_cubemap(
+    image_paths: list[Path], source_kind: dict[Path, str], cubemap_directory: Path, face_size: int,
+    progress_callback: ProgressCallback | None, *, cap_at_native: bool = True,
+) -> tuple[int, list[dict[str, object]]]:
+    """Render the six faces of every panorama; returns the face size used and the manifest entries."""
+    cubemap_directory.mkdir(parents=True, exist_ok=True)
+    # COLMAP groups matching image suffixes after an image prefix into one
+    # frame. The per-face folders provide those prefixes without touching a
+    # legacy flat cubemap that may still be present in an existing project.
+    for face_name in CUBEMAP_FACE_NAMES:
+        (cubemap_directory / face_name).mkdir(parents=True, exist_ok=True)
+    manifest_entries: list[dict[str, object]] = []
+    source_total = len(image_paths)
+    for source_index, image_path in enumerate(image_paths):
+        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise CaptureValidationError(f"Panorama image cannot be read: {image_path.name}")
+        if source_index == 0 and cap_at_native:
+            # 0 = native; larger requests are capped at native (upscaling adds no detail)
+            native = native_face_size(image.shape[1])
+            face_size = native if face_size <= 0 else min(face_size, native)
+        source_id = f"panorama_{source_index:06d}"
+        face_records = []
+        for face_name, face_image in equirectangular_to_cubemap(image, face_size).items():
+            face_path = cubemap_directory / face_name / f"{source_id}.jpg"
+            if not cv2.imwrite(str(face_path), face_image):
+                raise CaptureValidationError(f"Cubemap face could not be written: {face_path.name}")
+            face_records.append({
+                "name": face_name,
+                "path": face_path.relative_to(cubemap_directory).as_posix(),
+            })
+        manifest_entries.append(
+            {
+                "source_id": source_id,
+                "source_path": str(image_path),
+                "source_kind": source_kind[image_path],
+                "faces": face_records,
+            }
+        )
+        _notify(progress_callback, source_total + source_index + 1, 2 * source_total,
+                f"Würfelflächen {source_index + 1}/{source_total}")
+    return face_size, manifest_entries
+
+
+def _write_panorama_manifest(
+    manifest_path: Path, frame_interval_seconds: float, face_size: int, entries: list[dict[str, object]],
+) -> None:
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "cubemap_layout_version": CUBEMAP_LAYOUT_VERSION,
+                "cubemap_layout": "face_subdirectories",
+                "frame_interval_seconds": frame_interval_seconds,
+                "face_size": face_size,
+                "panoramas": entries,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+def prepare_combined_panoramas(
+    sources: list[dict[str, object]], project_inputs_directory: Path, frame_interval_seconds: float,
+    face_size: int, progress: Callable[[str], None],
+) -> int:
+    """Cube faces of all 360 degree recordings of a combined project (``samcloud.acquisition.recordings``).
+
+    Fills ``images`` of every equirectangular entry of ``sources`` (the normal recordings are already prepared) and
+    returns the face size: native for the widest recording, because all faces share one calibrated rig.
+    """
+    from samcloud.acquisition.recordings import EQUIRECTANGULAR, VIDEO, recording_files
+
+    panoramas = [source for source in sources if source["projection"] == EQUIRECTANGULAR]
+    budget = max_panorama_frames() - sum(len(source.get("images") or []) for source in sources) // len(CUBEMAP_FACE_NAMES)
+    files_of = {id(source): recording_files(source) for source in panoramas}
+    budget -= sum(len(files_of[id(source)]) for source in panoramas if source["type"] != VIDEO)
+    videos_left = sum(source["type"] == VIDEO for source in panoramas)
+    image_paths: list[Path] = []
+    source_kind: dict[Path, str] = {}
+    owner: list[dict[str, object]] = []
+    for source in panoramas:
+        files = files_of[id(source)]
+        if source["type"] == VIDEO:
+            frames = extract_frames(
+                files, project_inputs_directory / "panorama_frames" / str(source["id"]), frame_interval_seconds,
+                pick="motion", frame_check=_require_2to1, label="360 degree video",
+                max_frames=max(0, budget // videos_left), name_prefix=f"{source['id']}_frame_",
+                progress_callback=lambda _done, _total, detail: progress(detail),
+            )
+            files = [frame.path for frame in frames]
+            budget, videos_left = budget - len(files), videos_left - 1
+        else:
+            validate_panorama_images(files)
+        source["count"] = len(files)
+        image_paths.extend(files)
+        source_kind.update({path: "video_frame" if source["type"] == VIDEO else "photo" for path in files})
+        owner.extend([source] * len(files))
+    native = native_face_size(max(int(source["width"]) for source in panoramas))
+    size, entries = _write_cubemap(
+        image_paths, source_kind, project_inputs_directory / "cubemap", native if face_size <= 0 else min(face_size, native),
+        lambda _done, _total, detail: progress(detail), cap_at_native=False,
+    )
+    for source in panoramas:
+        source["images"] = []
+    for source, entry in zip(owner, entries):
+        entry["recording"] = source["id"]
+        source["images"].extend(  # type: ignore[attr-defined]
+            {"name": face["path"], "panorama": entry["source_id"], "source_path": entry["source_path"],
+             "width": size, "height": size}
+            for face in entry["faces"]  # type: ignore[attr-defined]
+        )
+    _write_panorama_manifest(project_inputs_directory / "panorama_manifest.json", frame_interval_seconds, size, entries)
+    return size
+
+
 def prepare_panorama_inputs(
     panorama_image_directory: str,
     panorama_video_path: str,
@@ -290,55 +406,8 @@ def prepare_panorama_inputs(
         image_paths.extend(extracted_frames)
         source_kind.update({path: "video_frame" for path in extracted_frames})
 
-    cubemap_directory.mkdir(parents=True, exist_ok=True)
-    # COLMAP groups matching image suffixes after an image prefix into one
-    # frame. The per-face folders provide those prefixes without touching a
-    # legacy flat cubemap that may still be present in an existing project.
-    for face_name in CUBEMAP_FACE_NAMES:
-        (cubemap_directory / face_name).mkdir(parents=True, exist_ok=True)
-    manifest_entries: list[dict[str, object]] = []
-    source_total = len(image_paths)
-    for source_index, image_path in enumerate(image_paths):
-        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-        if image is None:
-            raise CaptureValidationError(f"Panorama image cannot be read: {image_path.name}")
-        if source_index == 0:
-            # 0 = native; larger requests are capped at native (upscaling adds no detail)
-            native = native_face_size(image.shape[1])
-            face_size = native if face_size <= 0 else min(face_size, native)
-        source_id = f"panorama_{source_index:06d}"
-        face_records = []
-        for face_name, face_image in equirectangular_to_cubemap(image, face_size).items():
-            face_path = cubemap_directory / face_name / f"{source_id}.jpg"
-            if not cv2.imwrite(str(face_path), face_image):
-                raise CaptureValidationError(f"Cubemap face could not be written: {face_path.name}")
-            face_records.append({
-                "name": face_name,
-                "path": face_path.relative_to(cubemap_directory).as_posix(),
-            })
-        manifest_entries.append(
-            {
-                "source_id": source_id,
-                "source_path": str(image_path),
-                "source_kind": source_kind[image_path],
-                "faces": face_records,
-            }
-        )
-        _notify(progress_callback, source_total + source_index + 1, 2 * source_total,
-                f"Würfelflächen {source_index + 1}/{source_total}")
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "cubemap_layout_version": CUBEMAP_LAYOUT_VERSION,
-                "cubemap_layout": "face_subdirectories",
-                "frame_interval_seconds": frame_interval_seconds,
-                "face_size": face_size,
-                "panoramas": manifest_entries,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    face_size, manifest_entries = _write_cubemap(image_paths, source_kind, cubemap_directory, face_size, progress_callback)
+    _write_panorama_manifest(manifest_path, frame_interval_seconds, face_size, manifest_entries)
     return PreparedPanoramaInputs(
         cubemap_directory=cubemap_directory,
         manifest_path=manifest_path,

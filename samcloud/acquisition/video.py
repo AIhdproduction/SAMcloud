@@ -437,6 +437,7 @@ def extract_frames(
     discarded: list[dict[str, Any]] | None = None,
     frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
     max_frames: int | None = None,
+    name_prefix: str = "frame_",
 ) -> list[ExtractedFrame]:
     """Write the sharpest frame near every target time of every video, numbered continuously.
 
@@ -451,6 +452,7 @@ def extract_frames(
     every frame that lost against a sharper one of its range is appended as
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
     A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
+    ``name_prefix`` replaces ``frame_`` in the file names.
     """
     if pick not in ("sharpest", "motion"):
         raise ValueError("pick must be 'sharpest' or 'motion'")
@@ -474,7 +476,7 @@ def extract_frames(
     def write(frame: Any, source: Path, frame_index: int, fps: float) -> None:
         if frame_check is not None:
             frame_check(frame)
-        frame_path = output_directory / f"frame_{len(extracted):06d}.jpg"
+        frame_path = output_directory / f"{name_prefix}{len(extracted):06d}.jpg"
         if frame_exif is not None:
             metadata = frame_exif(source, frame_index / fps)
             if metadata is None:
@@ -509,7 +511,7 @@ def extract_frames(
             def note_discarded() -> None:
                 if discarded is None:
                     return
-                kept_name = f"frame_{len(extracted):06d}.jpg"
+                kept_name = f"{name_prefix}{len(extracted):06d}.jpg"
                 for other_index, other_score in range_scores:
                     if other_index != best_index:
                         discarded.append({
@@ -632,6 +634,10 @@ def effective_image_directory(project_directory: Path, project: Mapping[str, Any
     acquisition = project.get("acquisition") or {}
     sources = acquisition.get("sources") or {}
     capture_type = acquisition.get("capture_type") or acquisition.get("type")
+    from samcloud.acquisition.recordings import combined_directory, is_combined
+
+    if is_combined(project):
+        return Path(project_directory) / combined_directory(str(capture_type))
     if capture_type in {"camera", "drone_gps"} and sources.get("video_path"):
         return Path(project_directory) / VIDEO_FRAMES_RELATIVE_DIRECTORY
     configured = sources.get("image_directory") or (project.get("paths") or {}).get("image_directory")

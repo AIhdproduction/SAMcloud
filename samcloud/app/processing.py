@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import TYPE_CHECKING, Any
 
+from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
@@ -455,6 +456,10 @@ class ProcessingManager:
         if classification.get("depth_check_normals", False):
             command.extend(["--depth-check-normals", "1", "--depth-check-normal-tol",
                             str(float(classification.get("depth_check_normal_tol", 25.0)))])
+        combined = is_combined(project)
+        if combined:
+            for recording in acquisition["recordings"]:
+                command.extend(["--recording", recording_argument(recording)])
         if capture_type == "panorama_360":
             if sources.get("panorama_image_directory"):
                 command.extend(["--panorama-images", sources["panorama_image_directory"]])
@@ -473,7 +478,14 @@ class ProcessingManager:
                 image_directory = str(effective_image_directory(project_directory, project))
             else:
                 image_directory = sources.get("image_directory") or project.get("paths", {}).get("image_directory", "")
+            if combined:
+                image_directory = str(effective_image_directory(project_directory, project))
             command.extend(["--images", image_directory])
+            if combined:
+                command.extend([
+                    "--panorama-workdir", str(project_directory / "inputs"),
+                    "--frame-interval", str(acquisition.get("video", {}).get("frame_interval_seconds", 1.0)),
+                ])
             if video_source:
                 command.extend([
                     "--video", video_source,
