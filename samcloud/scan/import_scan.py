@@ -248,13 +248,14 @@ def _detect_crs(text: str, position: np.ndarray, warnings: list) -> str:
 
 
 @contextmanager
-def _worker_pool(workers: int, counter):
-    """Worker processes with one numerics thread each. ``counter`` collects the points they have read."""
+def _worker_pool(workers: int, counter=None):
+    """Worker processes with one numerics thread each. ``counter``, if given, collects the points they have read."""
     names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
     before = {name: os.environ.get(name) for name in names}
     os.environ.update({name: "1" for name in names})
     try:
-        with ProcessPoolExecutor(workers, initializer=count_reading, initargs=(counter,)) as pool:
+        with ProcessPoolExecutor(workers, initializer=None if counter is None else count_reading,
+                                 initargs=(counter,)) as pool:
             try:
                 yield pool
             except BaseException:
