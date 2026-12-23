@@ -11,7 +11,6 @@ import pytest
 
 from assistant_synthetic import LEVEL_ID, make_project
 from samcloud.app.i18n import catalogue
-from samcloud.app.pages import projects as projects_page
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant import focus, review
 from samcloud.assistant.review_priority import Priority
@@ -22,7 +21,7 @@ from samcloud.report.collect import collect_protocol_data as collect
 from samcloud.report.pdf import sec_appendix
 from test_ai_model_choice_project import _clear_ai_env, _picker_route, _write_project
 from test_assistant_agent import FakeProvider, call, say
-from test_apriltag_gui import _element, _page_user, _set
+from test_apriltag_gui import _element, _page_user, _projects_route, _set
 from test_assistant_panel import _has
 from test_assistant_review import CREDS, _quiet, _settings, _use, verdict
 from test_assistant_service import config, use  # noqa: F401 - fixture
@@ -133,7 +132,7 @@ async def test_create_form_offers_presets_only_while_the_assistant_is_on(tmp_pat
     _clear_ai_env(monkeypatch)
     for enabled in (False, True):
         ai_settings.save_settings(ai_settings.AssistantSettings(enabled=enabled, provider="ollama", model="m"))
-        async with _page_user("/projects", projects_page.render, None, monkeypatch) as user:
+        async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
             await asyncio.sleep(0.3)
             assert _has(user, "project-focus") is enabled
 
