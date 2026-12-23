@@ -72,7 +72,9 @@ class IfcViewer(ui.element, component="ifc_viewer.js"):
     also carries ``ctrl`` and ``point`` = hit point, or the intersection with the floor plane ``pick-floor``, in the
     model frame: glTF Y up, metres, ``origin_offset_yup`` subtracted; the page then leaves the highlight to Python),
     ``selected-many`` (GlobalIds highlighted like ``selected``), ``highlight`` ({GlobalId: "#rrggbb"} preview colours)
-    and ``boxes`` ([{min: [x, y, z], max: [x, y, z], color}] in the model frame).
+    ``boxes`` ([{min: [x, y, z], max: [x, y, z], color}] in the model frame; optional ``ring`` [[x, z], ...] = the real
+    outline, ``solid`` = less transparent) and ``hidden-nodes`` (GlobalIds left out while an assistant change is
+    switched off in the view).
     """
 
     def __init__(self) -> None:
@@ -141,10 +143,20 @@ class IfcViewer(ui.element, component="ifc_viewer.js"):
         self._props["highlight"] = {str(key): str(value) for key, value in (colors or {}).items() if key}
         self.update()
 
+    def set_hidden_nodes(self, global_ids: list[str]) -> None:
+        """Leave single elements out of the view (an assistant change that is switched off)."""
+        self._props["hidden-nodes"] = sorted(str(value) for value in global_ids)
+        self.update()
+
+    def focus_on(self, box: dict[str, Any], global_id: str = "") -> None:
+        """Move the camera to an element, or to a box ``{min, max}`` in the model frame when it is not in the model."""
+        self.run_method("focusOn", [float(value) for value in box["min"]], [float(value) for value in box["max"]], global_id)
+
     def set_boxes(self, boxes: list[dict[str, Any]]) -> None:
         """Translucent boxes ``{min, max, color}`` in the model frame (assistant preview of added / moved elements)."""
         self._props["boxes"] = [{"min": [float(v) for v in box["min"]], "max": [float(v) for v in box["max"]],
-                                 "color": str(box.get("color") or "#4bc692")} for box in boxes or []]
+                                 "color": str(box.get("color") or "#4bc692"),
+                                 **{name: box[name] for name in ("ring", "solid") if box.get(name)}} for box in boxes or []]
         self.update()
 
 

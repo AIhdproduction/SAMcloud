@@ -90,6 +90,7 @@ export default {
     selectedMany: Array,
     highlight: Object,
     boxes: Array,
+    hiddenNodes: Array,
   },
   data() {
     return { message: this.strings?.loading || "Loading 3D model...", loading: true, fraction: null };
@@ -158,6 +159,9 @@ export default {
     },
     boxes() {
       this.applyBoxes();
+    },
+    hiddenNodes() {
+      this.applyVisibility();
     },
   },
   methods: {
@@ -465,8 +469,10 @@ export default {
       // category and storey filters combine: hidden by either -> invisible (and therefore not pickable)
       const hidden = new Set(this.hiddenClasses || []);
       const hiddenStoreys = new Set(this.hiddenStoreys || []);
+      const hiddenNodes = new Set(this.hiddenNodes || []); // assistant request switched off in the view
       for (const element of this.elements) {
-        element.root.visible = !hidden.has(element.category) && !(element.storey !== null && hiddenStoreys.has(element.storey));
+        element.root.visible = !hidden.has(element.category) && !(element.storey !== null && hiddenStoreys.has(element.storey))
+          && !hiddenNodes.has(element.guid);
       }
       if (this.pickedElement && !this.pickedElement.root.visible) this.pickHighlight(null, true);
       this.requestDraw();
@@ -514,12 +520,19 @@ export default {
       }
       return robust;
     },
-    fit(keepAngle) {
+    focusOn(min, max, guid) {
+      if (!this.THREE || !this.modelRoot) return;
+      const element = guid && this.elements.find((item) => item.guid === guid);
+      const box = new this.THREE.Box3(new this.THREE.Vector3(...min), new this.THREE.Vector3(...max));
+      if (element) box.setFromObject(element.root);
+      this.fit(true, box.expandByScalar(1.5));
+    },
+    fit(keepAngle, target_box) {
       // Frame the bounding box of the visible elements: project its 8 corners and iteratively re-centre the
       // projected extent and scale the distance, so wide, narrow or tall canvases all end up centred.
       if (!this.camera || !this.modelRoot) return;
       const THREE = this.THREE;
-      const box = this.visibleBox();
+      const box = target_box && target_box.isBox3 ? target_box : this.visibleBox();
       if (!box) return;
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
@@ -712,10 +725,18 @@ export default {
         const high = item && Array.isArray(item.max) ? item.max.map(Number) : null;
         if (!low || !high || low.length < 3 || high.length < 3 || ![...low, ...high].every(Number.isFinite)) continue;
         const size = [0, 1, 2].map((axis) => Math.max(0.02, high[axis] - low[axis]));
-        const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
+        let geometry;
+        if (Array.isArray(item.ring) && item.ring.length > 2) {
+          // the outline itself (model x / -z) pulled up, relative to the middle of the box like a BoxGeometry
+          const middle = [(low[0] + high[0]) / 2, (low[2] + high[2]) / 2];
+          const shape = new THREE.Shape(item.ring.map(([x, z]) => new THREE.Vector2(x - middle[0], middle[1] - z)));
+          geometry = new THREE.ExtrudeGeometry(shape, { depth: size[1], bevelEnabled: false });
+          geometry.rotateX(-Math.PI / 2);
+          geometry.translate(0, -size[1] / 2, 0);
+        } else geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
         const color = new THREE.Color(item.color || "#4bc692");
         const holder = new THREE.Group();
-        holder.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, depthWrite: false })));
+        holder.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: item.solid ? 0.75 : 0.28, depthWrite: false })));
         holder.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color })));
         holder.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
         group.add(holder);

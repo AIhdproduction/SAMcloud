@@ -270,6 +270,11 @@ class DxfPreviewView:
             self.preview = list(preview)
         self.push()
 
+    def focus_on(self, bounds: list[float]) -> None:
+        """Move the view to ``[min_e, min_n, max_e, max_n]`` (LV95) with some surroundings."""
+        if not self.is_deleted:
+            _preview_js(f"samDxfpFocus('{self.page.dxfp_view_id}', {json.dumps(bounds)})", self.page.dxfp_card)
+
     def items(self) -> dict[str, list[dict[str, Any]]]:
         return {"selection": list(self.selection), "preview": list(self.preview)}
 
@@ -1321,10 +1326,7 @@ class DxfPage:
             and not canvas.is_deleted
             and self.controller.state.plan_variant == "ortho"
         ):
-            url = payload_url(self.controller, level, "ortho")
-            if canvas.props.get("payload-url") != url:
-                canvas.props["payload-url"] = url
-                canvas.update()
+            canvas.set_payload(payload_url(self.controller, level, "ortho"))
         viewer = getattr(self, "ifc_viewer", None)
         if viewer is None or viewer.is_deleted:
             return

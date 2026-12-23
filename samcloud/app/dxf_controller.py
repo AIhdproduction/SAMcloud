@@ -763,6 +763,24 @@ class DxfPageController:
             LOGGER.warning("assistant edits of level '%s' could not be drawn into the plan view (%s)", key, type(error).__name__)
             return result
 
+    def with_requests_hidden(self, result: DxfPlanResult, level_id: str | None, without: list[str]) -> DxfPlanResult:
+        """The cached ortho result drawn like :meth:`plan_payload` does, but without the stored changes of these collected
+        requests.  Only in memory: no edit, plan or export file changes.  Raises when that state cannot be drawn."""
+        from samcloud.assistant.dxf_patch import apply_dxf_patch
+        from samcloud.assistant.history import History
+        from samcloud.assistant.service import AssistantService
+        from samcloud.dxf.plan_sync import sync_enabled, sync_result_with_plan
+
+        key = self.assistant_level_key(level_id)
+        plan = AssistantService(self.project_dir, key, mode=self.mode).queue.view(without).stored
+        history = History.load(self.project_dir, key)
+        base = history.base_plan()
+        if base is not None:
+            result = apply_dxf_patch(result, base, plan, history.backend.diff(base, plan))
+        if getattr(result, "mode", None) == "indoor" and sync_enabled():
+            result, _report = sync_result_with_plan(result, plan)
+        return result
+
     def assistant_export_ready(self, level_id: str | None) -> bool:
         """True when the AI assistant's export can run on the existing result: the clean (ortho) plan of the level is
         cached and the point source exists. Otherwise the assistant runs the full computation ("Compute everything")."""
@@ -825,14 +843,17 @@ class DxfPageController:
         return vector_payload(result, grid_size=size, language=language)
 
     def plan_payload(self, level_id: str | None, variant: str = "pointcloud", grid_size: int | None = None, *,
-                     language: str | None = None) -> dict[str, Any] | None:
+                     language: str | None = None, without: list[str] | None = None) -> dict[str, Any] | None:
         """Return a browser payload for one cached plan variant without generating it (``language``: see cached_payload).
 
-        The ortho plan shows the level's active AI assistant edits (``with_assistant_edits``; unchanged without them)."""
+        The ortho plan shows the level's active AI assistant edits (``with_assistant_edits``; unchanged without them).
+        ``without``: collected requests whose changes the user switched off in the view (:meth:`with_requests_hidden`)."""
         result = self.plan_result(level_id, variant)
         if result is None:
             return None
-        if variant == "ortho":
+        if variant == "ortho" and without:
+            result = self.with_requests_hidden(result, level_id, without)
+        elif variant == "ortho":
             result = self.with_assistant_edits(result, level_id)
             try:  # the plan view shows what the DXF export writes: elements drawn from plan_model.json (DXF = IFC)
                 from samcloud.dxf.plan_sync import plan_synced_result

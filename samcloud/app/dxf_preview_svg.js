@@ -337,6 +337,8 @@
             ctx.fill(path);
             ctx.globalAlpha = 1;
           }
+        } else if (item.label) {
+          continue;                                       // numbers are drawn last, above every outline
         } else if (item.point && item.point.length >= 2) {
           const x = item.point[0] - origin[0], y = origin[1] - item.point[1], r = 0.35;
           path.moveTo(x - r, y);
@@ -353,7 +355,37 @@
       }
     }
     ctx.setLineDash([]);
+    for (const item of data.selection || []) {
+      if (!item.label) continue;
+      ctx.save();
+      ctx.translate(item.point[0] - origin[0], origin[1] - item.point[1]);
+      ctx.scale(unit, unit);
+      ctx.translate(22 * (item.shift || 0), 0);           // several requests at the same place stand side by side
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, 2 * Math.PI);
+      ctx.fillStyle = '#07131d';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = item.color || '#26b7ef';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(item.label), 0, 0);
+      ctx.restore();
+    }
   }
+
+  window.samDxfpFocus = function (id, bounds) {
+    const vp = document.getElementById(id), origin = vp && originOf(vp);
+    if (!vp || !vp._canvas || !origin) return;
+    const s = size(vp), span = Math.max(12, 3 * Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]));
+    const k = span / Math.min(s.w, s.h);
+    const x = (bounds[0] + bounds[2]) / 2 - origin[0], y = origin[1] - (bounds[1] + bounds[3]) / 2;
+    vp._box = {x: x - s.w * k / 2, y: y - s.h * k / 2, w: s.w * k, h: s.h * k};
+    setBox(vp);
+  };
 
   window.samDxfpOverlay = function (id, data) {
     OVERLAYS[id] = data || {};
