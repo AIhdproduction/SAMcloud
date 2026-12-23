@@ -176,8 +176,7 @@ def test_estimate_covers_the_measured_imports() -> None:
     # Mobile scan, 45.5 M points kept: 7.2 GB after the import; evidence, clouds and exports then need more than it did.
     walk = _estimate(72_467_646, 2.79e9, images=71, slam=True)
     assert walk.peak_typical == walk.after >= 7.2e9 + 71 * 24e6 + 45.5e6 * 88
-    # The cloud in full resolution belongs to the run of a static scan; for a mobile one it is an option.
-    assert walk.peak_upper - walk.peak_typical == 12 * 72_467_646 and house.peak_upper == house.peak_typical
+    assert walk.after >= 7.2e9 + 71 * 24e6 + 45.5e6 * 88 + 72_467_646 * 7.6  # with the cloud in full resolution
 
 
 def test_estimate_follows_grid_and_free_space() -> None:

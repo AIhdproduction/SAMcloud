@@ -4,10 +4,10 @@
     python -m samcloud.scan.run --project <project>
 
 Stages: indoor/outdoor per station, import, classification with rules, final cloud, viewer cloud, privacy masks of the
-scan images, checkpoints, 3D lines, for static scans the cloud in full resolution, DXF/IFC, AI review, report. The
-settings come from ``acquisition.scan`` in project.samcloud.yml. ``products/scan_run.json`` remembers what every finished
-stage was made from, so an interrupted run continues at the first unfinished stage, and a changed setting repeats only the
-stages that depend on it. It also holds the error of a stage whose failure does not undo the others (``status``).
+scan images, checkpoints, 3D lines, the cloud in full resolution, DXF/IFC, AI review, report. The settings come from
+``acquisition.scan`` in project.samcloud.yml. ``products/scan_run.json`` remembers what every finished stage was made from,
+so an interrupted run continues at the first unfinished stage, and a changed setting repeats only the stages that depend on
+it. It also holds the error of a stage whose failure does not undo the others (``status``).
 """
 
 import argparse
@@ -154,9 +154,8 @@ class ScanRun:
             entry.pop("error", None)
         points = sum(station["point_count"] for file in inspection["files"] for station in file["stations"]) / 1e6
         images = inspection["precheck"]["images"]
-        static = inspection["mode"] == "static"
         self.estimator.replan([("scan_import", points), ("classification", images), ("scan_cloud", points),
-                               ("scan_images", images), *([("scan_full", points)] if static else [])])
+                               ("scan_images", images), ("scan_full", points)])
 
         self.tracker.begin("scan_import")
         self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
@@ -191,10 +190,9 @@ class ScanRun:
         else:
             self.state["stages"].pop("Checkpoints", None)
         self._stage("3D lines", None, [], self._lines, optional=True)
-        if static:  # for a mobile scan only on request (LAS export of the start page)
-            self.tracker.begin("scan_full")
-            self._stage("Full resolution cloud", None, [folder / "scan_full" / "scan_full.json"],
-                        lambda: self._classifier().export_full(), optional=True)
+        self.tracker.begin("scan_full")
+        self._stage("Full resolution cloud", None, [folder / "scan_full" / "scan_full.json"],
+                    lambda: self._classifier().export_full(), optional=True)
         self.tracker.finish()
 
         self._write_summary(crs, class_set)

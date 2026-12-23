@@ -54,7 +54,7 @@ SCAN_IMPORT_BYTES = 145
 SCAN_RESULT_BYTES = 98
 SCAN_EVIDENCE_BYTES = 35e6  # per panorama: class evidence of the native and the coarse tiles (measured 25-28 MB)
 SCAN_EXPORT_BYTES = 1e9  # DXF, IFC, plan images (finished projects: up to 0.7 GB)
-SCAN_FULL_EXPORT_BYTES = 12  # per scanned point: LAZ in full resolution
+SCAN_FULL_EXPORT_BYTES = 8  # per scanned point: LAZ in full resolution (measured 4.8, 5.1 and 7.6)
 
 # Status thresholds: ok = free >= upper bound + 10 %, tight = free >= typical, otherwise short.
 UPPER_BOUND_MARGIN = 0.10
@@ -366,16 +366,13 @@ def estimate_scan(
     finer = max([1.0, *((defaults[name] / size) ** 2 for name, size in grids.items() if size > 0)])
     kept = point_count * min(1.0, share * finer)
     workspace = picture_bytes + SCAN_WORKSPACE_BYTES * kept
-    results = SCAN_RESULT_BYTES * kept + SCAN_EVIDENCE_BYTES * images + SCAN_EXPORT_BYTES
-    full = SCAN_FULL_EXPORT_BYTES * point_count
-    if not slam:  # part of the run; for a mobile scan only on request
-        results += full
+    results = (SCAN_RESULT_BYTES * kept + SCAN_EVIDENCE_BYTES * images + SCAN_EXPORT_BYTES
+               + SCAN_FULL_EXPORT_BYTES * point_count)
     typical = workspace + max(SCAN_IMPORT_BYTES * kept, results)
-    upper = typical + (full if slam else 0)
     return PreflightResult(
-        "ready", capture_type="scan", images=images, points=point_count, peak_typical=int(typical), peak_upper=int(upper),
+        "ready", capture_type="scan", images=images, points=point_count, peak_typical=int(typical), peak_upper=int(typical),
         after=int(workspace + results), free=free_bytes, free_drive=free_drive,
-        status=storage_status(free_bytes, typical, upper))
+        status=storage_status(free_bytes, typical, typical))
 
 
 def _face_size(width: int, requested: int) -> int:

@@ -163,11 +163,10 @@ def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam)
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
     assert scan_run.main(["--project", str(project)]) == 0
     stages = _state(project)
-    assert [name for name in STAGES if not stages.get(name, {}).get("done")] == ["Full resolution cloud"] * slam
-    if not slam:
-        folder, full = scan_status.full_cloud(project)
-        assert full["state"] == "complete" and full["points"] == sum(
-            len(laspy.read(path).points) for path in folder.glob("*.laz")) >= laspy.read(folder.parent / "scan_delivery.laz").header.point_count
+    assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
+    folder, full = scan_status.full_cloud(project)
+    assert full["state"] == "complete" and full["points"] == sum(
+        len(laspy.read(path).points) for path in folder.glob("*.laz")) >= laspy.read(folder.parent / "scan_delivery.laz").header.point_count
 
     las = laspy.read(project / "products" / "classified" / "classified.las")
     world = las.xyz - scan_fixtures.LV95
