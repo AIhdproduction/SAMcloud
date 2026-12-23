@@ -53,6 +53,7 @@ from samcloud.ortho.vector.indoor import (
     guess_fixture,
     opening_entities,
     snap_insert_to_wall,
+    flight_entities,
     stair_entities,
 )
 from samcloud.ortho.vector.facade_windows import facade_windows, host_walls, is_facade_window
@@ -71,7 +72,7 @@ from samcloud.ortho.vector.upper_cabinets import UpperCabinetSettings, detect_up
 from samcloud.bim.furniture_footprint import TightFootprintSettings, instance_point_sets
 from samcloud.ortho.vector.upper_points import UpperPointSettings, detect_upper_cabinets_from_points, load_class_points, measured_z_band
 from samcloud.bim.depth_evidence.plan_use import PlanDepth, open_plan_depth, plan_depth_fingerprint
-from samcloud.ortho.vector.room_names import RoomNameSettings, name_halls, name_rooms, room_label_text, tag_for_name
+from samcloud.ortho.vector.room_names import RoomNameSettings, kitchens_are_no_bathrooms, name_halls, name_rooms, room_label_text, tag_for_name
 from samcloud.ortho.vector.builtin_fronts import BuiltinFrontSettings, _absorb_einb, _absorb_furniture, _strip_label, resolve_builtin_fronts, tall_furniture_mask
 from samcloud.ortho.vector.niche import NicheSettings, content_mask, resolve_recessed_niches
 from samcloud.ortho.vector.wardrobe_fronts import WardrobeFrontSettings, add_wardrobe_fronts
@@ -1612,6 +1613,8 @@ def _generate_indoor_clean_plan(
 
     report_progress(progress, 0.72, "Labelling enclosed room areas")
     tagged_points = _collect_room_tags(output_layers, units_per_metre)
+    if scan is not None:
+        tagged_points = kitchens_are_no_bathrooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_rooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_halls(sorted_rooms, room_names, [(opening.center, opening.axis_angle) for opening in openings if opening.kind in {"DOOR", "passage"}], units_per_metre, plan_settings.indoor_room_names)
     generic_number = 0
@@ -1702,6 +1705,8 @@ def _generate_indoor_clean_plan(
         list(plan_wall_bodies) if plan_wall_bodies else list(structural_walls), output_layers, openings, cancel,
         settings=None if scan is None else replace(load_structure_settings(), stair_top_m=height_to_next_floor(project, level) / units_per_metre),
     )
+    if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
+        output_layers["A-STAI"] = flight_entities(structure.stairs, units_per_metre)
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.

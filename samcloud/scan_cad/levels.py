@@ -18,6 +18,10 @@ STOREY_NAME = re.compile(r"(?<![A-Za-z0-9])(\d{1,2}\.?\s?(?:UG|OG)|(?:UG|OG)\d{1
 SCANNER_HEIGHT_M = (0.8, 2.3)  # tripod range; outside it a station stands on another storey, a landing or a table
 SEARCH_M = 0.35  # a floor missed by the area threshold lies this close to scanner height below its stations
 MIN_STOREY_M = 2.0
+ROOF_CELL_M = 0.25
+CEILING_REACH_M = 9.0  # above a station: halls
+OPEN_AIR_SHARE = 0.15  # of the 2 x 2 m above a station; rooms measure 0.5 to 1, a porch 0.25, a terrace 0 to 0.02
+ROOFED_SHARE = 0.25  # of a storey's floor; storeys measure 0.56 (attic with sloped walls) to 1, a terrace 0.1
 STOREY_SHARE, SMALLEST_STOREY_M2 = 0.25, 2.0  # least floor of a storey against the largest one; a landing has less
 
 
@@ -93,6 +97,38 @@ def complete_levels(
     return result
 
 
+def roofed_share(floor_z: float, xyz: np.ndarray, classes: np.ndarray, reach: float) -> float:
+    """Share of the floor at ``floor_z`` with a ceiling over it.  A terrace, a yard or a flat roof has none, a split level its own."""
+    def cells(mask: np.ndarray) -> np.ndarray:
+        return np.unique(np.floor(xyz[mask, :2] / ROOF_CELL_M).astype(np.int64) @ np.array([1 << 32, 1]))
+
+    height = xyz[:, 2] - floor_z
+    floor = cells((classes == 102) & (np.abs(height) <= 0.15))
+    return float(np.isin(floor, cells((classes == 101) & (height > MIN_STOREY_M) & (height < reach))).mean()) if len(floor) else 1.0
+
+
+def open_air_stations(project: Path | str) -> list[int]:
+    """Indoor stations with no ceiling above them: a terrace or a yard the scene detection of the import took for a room.
+
+    A station whose name gives its storey is never doubted."""
+    preview = Path(project) / "products" / "dxf" / "preview.npz"
+    items = [item for item in stations(project) if item.get("scene") != "outdoor" and item.get("index") is not None and not storey_token(item.get("name") or "")
+             and (item.get("scanner_position") or item.get("camera_position"))]
+    if not items or not preview.is_file():
+        return []
+    with np.load(preview) as data:
+        above = np.isin(data["cls"], (101, 102))
+        xyz, origin, scale = data["xyz"][above], np.asarray(data["origin"], dtype=np.float64), float(data["scale_factor"])
+    result = []
+    for item in items:
+        place = (np.asarray(item.get("scanner_position") or item["camera_position"], dtype=np.float64) - origin) * scale
+        off = xyz - place
+        over = off[(np.abs(off[:, :2]) < 1.0).all(axis=1) & (off[:, 2] > 0.3) & (off[:, 2] < CEILING_REACH_M), :2]
+        if len(np.unique(np.floor(over / ROOF_CELL_M).astype(np.int64), axis=0)) * ROOF_CELL_M**2 / 4.0 < OPEN_AIR_SHARE:
+            result.append(int(item["index"]))
+    return result
+
+
 def storey_area(floor_z: np.ndarray, voxel: float, bin_size: float, limit_m2: float) -> float:
     """Least floor area of a storey: a share of the largest floor, at most the limit of the profile (one flat, one room)."""
     if not len(floor_z):
@@ -115,6 +151,8 @@ def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.n
         count = max(1, int(storey_area(floor_z, voxel, settings.bin_size, settings.min_floor_area_m2) / voxel**2))
         settings = replace(settings, min_point_count=count, min_prominence=count / 2.0)
     detected = _detect_state_levels(state, xyz, classes, config=settings, progress=progress, cancel=cancel)
+    upright = np.asarray(xyz, dtype=np.float64) @ np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64).T
+    detected = [level for level in detected if roofed_share(float(level["floor_z"]), upright, classes, settings.max_floor_to_ceiling) >= ROOFED_SHARE]
     frame = Frame(origin, float(state.scale.get("factor", 1.0)), np.asarray((state.alignment or {}).get("rotation", np.eye(3))))
     indoor = [{"name": item.get("label") or item.get("name") or "", "position": frame.to_local(np.asarray([item["scanner_position"]], dtype=np.float64))[0]}
               for item in stations(project) if item.get("scene") != "outdoor" and item.get("scanner_position")]

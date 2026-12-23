@@ -14,12 +14,18 @@ from scipy import ndimage
 
 from samcloud.dxf.cancel import CancelToken, ProgressCallback, check_cancel, report_progress
 from samcloud.dxf.las_source import Frame, iter_source_chunks
+from samcloud.scan_cad.levels import open_air_stations
 from samcloud.scan_cad.project import MANIFEST, OUTDOOR, clouds_dir, file_stamp
 
 CHUNK = 5_000_000
 CELL_M = 0.25  # plan raster of the storey footprint and of the slab evidence
 MARGIN_M = 0.30  # points kept below the floor and above the next floor (slab faces, stairs that arrive)
 FOOTPRINT_REACH_M = 1.0  # walls and window reveals lie outside the floor / ceiling cells of their room
+CLUTTER_REACH_M = 3.0  # a cluttered room or a stairwell shows its ceiling but no floor
+EAVES_CELLS = 5  # narrower ceilings away from a room are eaves and balcony slabs
+STRIP_CELLS = 8  # least size of a strip of floor or ceiling between two parts of a storey
+RECESS_M = 6.0  # longest stretch of a front that lies farther out than its neighbours in the same line, seen from the room
+CORNER_CELLS = 2  # the outside of a side wall, not the neighbour's facade
 MIN_FOOTPRINT_M2 = 4.0  # smaller islands are views through windows and reflections
 TOP_M = 1.5  # without a storey above and without a ceiling height
 # LAS codes that only exist outdoors: seen from inside through a window they are no part of a storey
@@ -31,6 +37,20 @@ FACADE_CODES = {6: 100, 100: 100, 103: 103, 104: 104}
 def _zone(chunk: Any) -> np.ndarray:
     names = {str(name).lower() for name in chunk.point_format.dimension_names}
     return np.asarray(chunk["zone"], dtype=np.uint8) if "zone" in names else np.zeros(len(chunk), dtype=np.uint8)
+
+
+OPEN_AIR_CODES = {102: 73, 107: 81}  # floor and railing of a terrace: paving and fence of the site
+
+
+def _open_air(chunk: Any, stations: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Zone and LAS codes of a chunk with the points of ``stations`` (indoor by mistake) moved to the outdoor zone."""
+    zone, codes = _zone(chunk), np.array(chunk.classification, dtype=np.uint8)
+    if stations and "point_source_id" in {str(name).lower() for name in chunk.point_format.dimension_names}:
+        moved = np.isin(np.asarray(chunk["point_source_id"]), stations)
+        zone = np.where(moved, 2, zone)
+        for indoor, site in OPEN_AIR_CODES.items():
+            codes[moved & (codes == indoor)] = site
+    return zone, codes
 
 
 def _record(chunk: Any, xyz: np.ndarray, mask: np.ndarray, header: laspy.LasHeader, classes: np.ndarray | None = None) -> laspy.ScaleAwarePointRecord:
@@ -69,6 +89,55 @@ def _footprint(cells: np.ndarray) -> np.ndarray:
     return ndimage.binary_fill_holes(closed)[4:-4, 4:-4]
 
 
+def _straight_out(cells: np.ndarray, metres: float) -> np.ndarray:
+    """``cells`` grown along the two plan axes only: nothing past a corner."""
+    size = 2 * int(round(metres / CELL_M)) + 1
+    return ndimage.binary_dilation(cells, np.ones((size, 1))) | ndimage.binary_dilation(cells, np.ones((1, size)))
+
+
+def _between(area: np.ndarray) -> np.ndarray:
+    """Cells with ``area`` on both sides along a plan axis."""
+    result = np.zeros_like(area)
+    for axis in (0, 1):
+        before = np.logical_or.accumulate(area, axis=axis)
+        after = np.flip(np.logical_or.accumulate(np.flip(area, axis), axis=axis), axis)
+        result |= before & after
+    return result
+
+
+def _interior(floor: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
+    """Plan area of a storey: floor with a ceiling over it, and what shows only one of them (stairs, furniture, sloped ceilings)
+    beside that or as wide as a room.  Eaves, balcony slabs and ground seen through a window are neither."""
+    roofed = np.pad(floor & ndimage.binary_dilation(ceiling), 4)
+    roofed = ndimage.binary_opening(ndimage.binary_closing(roofed, iterations=2))[4:-4, 4:-4]
+    seen = floor | ceiling
+    wide = ndimage.binary_opening(seen, np.ones((EAVES_CELLS, EAVES_CELLS)))
+    area = _footprint(roofed | wide | seen & _straight_out(roofed, CLUTTER_REACH_M))
+    area = ndimage.binary_opening(area, np.ones((EAVES_CELLS - 1, EAVES_CELLS - 1))) | roofed & area
+    # between two parts of the house a strip is what was seen of rooms nobody scanned, mostly along their windows
+    strips, _ = ndimage.label(ndimage.binary_closing(np.pad(seen & ~area & _between(area), 2), np.ones((3, 3)))[2:-2, 2:-2])
+    return area | (np.bincount(strips.ravel()) >= STRIP_CELLS)[strips] & (strips > 0)
+
+
+def _with_walls(interior: np.ndarray) -> np.ndarray:
+    """The interior and the walls around it: ``FOOTPRINT_REACH_M`` straight out from its sides, ``CORNER_CELLS`` near its corners.
+
+    Seen through a window or from the street the facade of a terraced house runs on along the neighbours."""
+    reach = int(round(FOOTPRINT_REACH_M / CELL_M))
+    out = np.zeros_like(interior)
+    for line in (np.ones((2 * reach + 1, 1)), np.ones((1, 2 * reach + 1))):
+        out |= ndimage.binary_dilation(ndimage.binary_erosion(interior, line.T), line)
+    narrow = interior & ~ndimage.binary_opening(interior)  # a niche or passage the core has lost
+    out |= ndimage.binary_dilation(interior, np.ones((3, 3)), iterations=CORNER_CELLS) | ndimage.binary_dilation(narrow, iterations=reach)
+    recesses = np.zeros_like(out)  # a front runs on past a cavity, a deep sill or clutter when it goes on in the same line on both sides
+    outwards, sideways = np.ones((4 * reach + 1, 1)), np.ones((1, int(RECESS_M / CELL_M)))
+    for front, line in ((outwards, sideways), (outwards.T, sideways.T)):
+        closed = ndimage.binary_closing(np.pad(out, line.size), line)[line.size:-line.size, line.size:-line.size]
+        recess = ndimage.binary_opening(ndimage.binary_dilation(interior, front) & closed & ~out, np.ones((1, reach)) if front is outwards else np.ones((reach, 1)))
+        recesses |= ndimage.binary_dilation(recess, np.ones((3, 1)) if front is outwards else np.ones((1, 3)))  # with the thickness of its wall
+    return out | recesses
+
+
 def split_storeys(
     project: Path, source: Path, frame: Frame, levels: list[dict[str, Any]], bounds: tuple[np.ndarray, np.ndarray], *,
     progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
@@ -85,27 +154,32 @@ def split_storeys(
     lo = local_corners.min(axis=0)[:2] - 2 * CELL_M
     shape = tuple(np.ceil((local_corners.max(axis=0)[:2] + 2 * CELL_M - lo) / CELL_M).astype(int))
     windows = storey_windows(levels)
-    rooms = [np.zeros(shape, dtype=bool) for _ in windows]
+    open_air = open_air_stations(project)
+    floors, ceilings, landings = ([np.zeros(shape, dtype=bool) for _ in windows] for _ in range(3))
     slabs = [np.zeros(shape, dtype=np.int32) for _ in windows]
 
     for chunk in iter_source_chunks(source, CHUNK, cancel=cancel):
         report_progress(progress, 0.0, "Measuring the storey footprints")
-        indoor = _zone(chunk) != 2
-        classes = np.asarray(chunk.classification, dtype=np.uint8)
-        use = indoor & ~np.isin(classes, OUTDOOR_CODES)
+        zone, classes = _open_air(chunk, open_air)
+        use = (zone != 2) & ~np.isin(classes, OUTDOOR_CODES)
         local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[use])
         classes, z = classes[use], local[:, 2]
         cells = np.floor((local[:, :2] - lo) / CELL_M).astype(np.int64)
         for index, window in enumerate(windows):
-            surface = ((classes == 102) & (np.abs(z - window["floor_z"]) <= 0.15)) | (
-                (classes == 101) & (z > window["floor_z"] + 2.0) & (z < window["z1"]))
-            rooms[index][cells[surface, 0], cells[surface, 1]] = True
+            for plan, surface in ((floors, (classes == 102) & (np.abs(z - window["floor_z"]) <= 0.15)),
+                                  (ceilings, (classes == 101) & (z > window["floor_z"] + 2.0) & (z < window["z1"])),
+                                  (landings, (classes == 102) & (z > window["floor_z"] + 0.3) & (z < window["z1"] - MARGIN_M - 0.3))):
+                plan[index][cells[surface, 0], cells[surface, 1]] = True
             if window["upper"] is not None:
                 low = window["ceiling_z"] if window["ceiling_z"] is not None else window["upper"] - 0.5
                 band = np.isin(classes, (101, 102)) & (z > min(low, window["upper"] - 0.2) - 0.1) & (z < window["upper"] + 0.1)
                 slabs[index] += np.bincount(cells[band, 0] * shape[1] + cells[band, 1], minlength=shape[0] * shape[1]).reshape(shape).astype(np.int32)
-    interiors = [_footprint(cells) for cells in rooms]
-    footprints = [ndimage.binary_dilation(cells, iterations=int(round(FOOTPRINT_REACH_M / CELL_M))) for cells in interiors]
+    interiors: list[np.ndarray] = []
+    for floor, ceiling, landing in zip(floors[::-1], ceilings[::-1], landings[::-1]):
+        if interiors:  # the landings of a stairwell lie below the next storey, a terrace beside it; a sill or step is no landing
+            floor = floor | ndimage.binary_opening(landing & interiors[0], np.ones((EAVES_CELLS, EAVES_CELLS)))
+        interiors.insert(0, _interior(floor, ceiling))
+    footprints = [_with_walls(cells) for cells in interiors]
     opened = []
     for index, window in enumerate(windows):  # large part of the storey without a slab above: a double-height room
         void = footprints[index] & ~ndimage.binary_closing(slabs[index] >= 3, iterations=2)
@@ -128,8 +202,8 @@ def split_storeys(
             local = frame.to_local(xyz)
             z = local[:, 2]
             cells = np.floor((local[:, :2] - lo) / CELL_M).astype(np.int64)
-            outdoor = _zone(chunk) == 2
-            codes = np.asarray(chunk.classification, dtype=np.uint8)
+            zone, codes = _open_air(chunk, open_air)
+            outdoor = zone == 2
             facade = outdoor & np.isin(codes, tuple(FACADE_CODES))
             inside = (~outdoor & ~np.isin(codes, OUTDOOR_CODES)) | facade
             storey_codes = codes.copy()
@@ -144,7 +218,7 @@ def split_storeys(
                     writers[str(window["id"])].write_points(_record(chunk, xyz, mask, header, storey_codes))
                     counts[str(window["id"])] += int(mask.sum())
             if outdoor.any():
-                writers[OUTDOOR].write_points(_record(chunk, xyz, outdoor, header))
+                writers[OUTDOOR].write_points(_record(chunk, xyz, outdoor, header, codes))
                 counts[OUTDOOR] += int(outdoor.sum())
     finally:
         for writer in writers.values():
@@ -152,7 +226,7 @@ def split_storeys(
     for name in names:
         os.replace(target / f".{name}.tmp.las", target / f"{name}.las")
     manifest = {
-        "source": str(Path(source).resolve()), "source_stamp": file_stamp(source),
+        "source": str(Path(source).resolve()), "source_stamp": file_stamp(source), "open_air_stations": open_air,
         "levels": {str(window["id"]): {"file": f"{window['id']}.las", "name": window["name"], "floor_z": window["floor_z"], "points": counts[str(window["id"])],
                                        "footprint_m2": round(float(interiors[index].sum()) * CELL_M**2, 1),
                                        "double_height_m2": round(float((opened[index] & interiors[index]).sum()) * CELL_M**2, 1)} for index, window in enumerate(windows)},

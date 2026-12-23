@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 from samcloud.core.paths import CONFIG_DIRECTORY
@@ -28,6 +31,10 @@ def stations(project: Path | str) -> list[dict[str, Any]]:
         items = [item for item in data["stations"] if isinstance(item, dict)]
     except (OSError, ValueError, KeyError, TypeError):
         return []
+    open_air = set(read_manifest(project).get("open_air_stations") or [])
+    for item in items:
+        if item.get("index") in open_air:
+            item["scene"] = "outdoor"
     origin = _local_origin(project)
     if origin is not None:
         for item in items:
@@ -44,6 +51,22 @@ def _local_origin(project: Path | str) -> Any:
     except ImportError:  # shortcut: a tree without the scan import has no reduced clouds, import directly once both are merged
         return None
     return local_scan_origin(project)
+
+
+def reduced_frame(project: Path | str, frame: Any) -> Any:
+    """Plan ``frame`` for the files that keep the reduced coordinates of the import (``classified.ply``, ``instances.json``).
+
+    The LAS of a scan in a known system has its real coordinates, and the plan is measured there."""
+    if not is_scan_project(project):
+        return frame
+    try:
+        georeference = json.loads((Path(project) / "products" / "georeference.json").read_text(encoding="utf-8"))
+        origin = np.asarray(georeference["translation"], dtype=float) + (0.0, 0.0, float(georeference.get("height_offset_m", 0.0)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return frame
+    if georeference.get("method") != "scan_translation" or np.abs(frame.origin[:2] - origin[:2]).max() >= np.abs(frame.origin[:2]).max():
+        return frame  # already reduced: a scan in an unknown system
+    return replace(frame, origin=frame.origin - origin)
 
 
 def activate_scan_profile(project: Path | str) -> bool:

@@ -219,3 +219,10 @@ def test_attributes_of_a_mirrored_door_lie_at_the_door() -> None:
             for name in ("insert", "align_point"):
                 if attrib.dxf.hasattr(name):
                     assert (attrib.dxf.get(name) - insert.dxf.insert).magnitude < 2.0
+
+
+def test_label_letters_keep_their_width_in_a_thin_wall() -> None:
+    window = {"type": "insert", "name": "WINDOW", "point": [2.0, 1.0], "rotation": 0.0, "xscale": 1.8, "yscale": 0.05, "attributes": {"LABEL": "Window 1.80 m"}}
+    document = build_dxf_document(_result({"A-GLAZ": [window], "A-DOOR": [_door((4.0, 1.0), 90.0, 0.9)]}))
+    widths = [attrib.dxf.width for insert in document.modelspace().query("INSERT") for attrib in insert.attribs]
+    assert len(widths) >= 2 and set(widths) == {1.0}

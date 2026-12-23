@@ -278,6 +278,36 @@ def test_door_on_a_closed_wall_is_dropped_unless_its_leaf_was_seen():
     assert scan_openings(scan, known, empty, leaf, empty, grid, 1.0) == known
 
 
+def test_door_guessed_between_the_cupboards_of_a_kitchen_is_wall():
+    scan = _walls_of(_wall_surface(0, 0, 2, 0, (2, -3)), _wall_surface(2, 0, 2.9, 0, (2, -3), low=2.0, seed=1), _wall_surface(2, -0.05, 2.9, -0.05, (2, -3), low=0.8, high=1.4, seed=3),
+                     _wall_surface(2.9, 0, 5, 0, (2, -3), seed=2))  # tiles before the plaster that shows above the cupboards
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty = np.zeros((80, 140), dtype=bool)
+    known = [SimpleNamespace(kind="DOOR", center=(2.45, 0.1), width=0.8, axis_angle=0.0)]
+    assert scan_openings(scan, known, empty, empty, empty, grid, 1.0) == []
+
+
+def test_door_guessed_in_a_window_pane_needs_door_points():
+    from dataclasses import replace
+
+    from samcloud.scan_cad.glazing import Pane
+
+    surfaces = [_wall_surface(x0, 0, x1, 0, (2, -3)) for x0, x1 in ((0, 2), (3.3, 5))]
+    scan = _walls_of(*surfaces)
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty, leaf = np.zeros((80, 140), dtype=bool), np.zeros((80, 140), dtype=bool)
+    leaf[36:41, 62:86] = True  # x 2.1-3.3 in the wall
+    known = [SimpleNamespace(kind="DOOR", center=(2.5, 0.1), width=0.7, axis_angle=0.0)]
+    assert scan_openings(scan, known, empty, empty, empty, grid, 1.0) == known
+    scan.windows = [Pane(**{**{name: 0.0 for name in Pane.__dataclass_fields__}, "center": np.array([2.65, 0.1]), "axis": np.array([1.0, 0.0]), "width": 1.25, "thickness": 0.2})]
+    assert scan_openings(scan, known, empty, empty, empty, grid, 1.0) == []
+    assert scan_openings(scan, known, empty, leaf, empty, grid, 1.0) == known
+    scan.windows = [replace(scan.windows[0], sill=0.9, window_frame=0.8)]  # door points on the parapet under a window
+    assert scan_openings(scan, known, empty, leaf, empty, grid, 1.0) == []
+    scan.windows = [replace(scan.windows[0], sill=2.0, leaf=False)]  # the glass above a door
+    assert scan_openings(scan, known, empty, leaf, empty, grid, 1.0) == known
+
+
 def test_small_storey_far_from_the_scan_origin_keeps_the_frame(tmp_path):
     state = DxfProjectState()
     state.frame_origin = [100.0, 200.0, 400.0]
@@ -337,6 +367,79 @@ def test_glazed_front_becomes_one_window_per_field_in_the_wall_axis():
         assert host.contains(Point(window.center)) and abs(host.centroid.y - window.center[1]) < 0.02
     door = SimpleNamespace(kind="DOOR", center=(2.25, windows[0].center[1]), width=1.0, axis_angle=0.0)
     assert len(window_openings(result, [door], 1.0)) == 4  # the fanlight belongs to the door
+
+
+def test_room_with_a_kitchen_unit_is_no_bathroom():
+    from shapely.geometry import box
+
+    from samcloud.ortho.vector.room_names import kitchens_are_no_bathrooms, name_rooms
+
+    rooms = [box(0, 0, 3, 2), box(4, 0, 7, 2)]
+    points = [((1, 1), "shower"), ((1.5, 1), "kitchen"), ((2, 1), "kitchen"), ((5, 1), "shower"), ((5.5, 1), "toilet"), ((6, 1), "kitchen"), ((6, 1.5), "kitchen")]
+    assert [room.name for room in name_rooms(rooms, points, 1.0)] == ["Bad", "Bad"]  # photo projects
+    assert [room.name for room in name_rooms(rooms, kitchens_are_no_bathrooms(rooms, points, 1.0), 1.0)] == ["Küche", "Bad"]
+
+
+def _window(*posts, sill=0.8, head=2.2, width=6.0):
+    """A wall along x with a window: window-class posts (start, end) with sill and head frames between the outer two."""
+    a, b = posts[0][0], posts[-1][1]
+    frame = [_panel(0, 0.0, x0, x1, sill, head, 104) for x0, x1 in posts] + [_panel(0, 0.0, a, b, z, z + 0.08, 104) for z in (sill, head - 0.08)]
+    return np.vstack([_panel(0, 0.0, 0, a, 0.0, 2.4, 100), _panel(0, 0.0, b, width, 0.0, 2.4, 100), _panel(0, 0.0, a, b, 0.0, sill, 100), _panel(0, 0.0, a, b, head, 2.4, 100), *frame])
+
+
+def _windows(points):
+    from samcloud.scan_cad.glazing import glaze
+
+    return glaze(_walls_of(_wall_surface(0, 0, 6, 0, (2, -3))), points, 2.4).windows
+
+
+def test_two_sashes_are_one_window():
+    window, = _windows(_window((2.0, 2.1), (2.5, 2.65), (3.05, 3.15)))
+    assert (window.center[0], window.width) == (pytest.approx(2.58, abs=0.06), pytest.approx(0.95, abs=0.12))
+
+
+def test_a_small_window_counts_on_its_own_with_a_complete_frame():
+    window, = _windows(_window((2.0, 2.18), (2.48, 2.66), sill=1.3))
+    assert window.width == pytest.approx(0.3, abs=0.06) and window.sill == pytest.approx(1.35, abs=0.1)
+
+
+def test_sill_is_the_foot_of_the_frame_and_not_a_stray_point_near_the_floor():
+    points = _window((2.0, 2.1), (2.95, 3.05), sill=0.6)
+    points = points[(points[:, 0] < 2.15) | (points[:, 0] > 2.9) | (points[:, 2] > 0.6)]  # the parapet is hidden behind a radiator
+    window, = _windows(np.vstack((points, _panel(0, 0.0, 2.0, 2.1, 0.05, 0.2, 104))))
+    assert window.sill == pytest.approx(0.65, abs=0.1)
+
+
+def test_sill_stays_below_a_transom_that_interrupts_the_frame():
+    points = _window((2.0, 2.1), (2.95, 3.05), sill=0.4)
+    points[(points[:, 2] > 1.05) & (points[:, 2] < 1.3), 3] = 107
+    window, = _windows(points)
+    assert window.sill == pytest.approx(0.45, abs=0.1)
+
+
+def test_pane_with_an_incomplete_frame_has_the_sill_of_its_row():
+    from samcloud.scan_cad.glazing import glaze
+
+    front = _glazed_front()
+    front[(front[:, 0] > 2.8) & (front[:, 0] < 4.7) & (front[:, 2] > 0.95) & (front[:, 2] < 1.75), 3] = 107
+    windows = glaze(_walls_of(_wall_surface(-3, 0, 0, 0, (2, 5)), _wall_surface(7.5, 0, 10, 0, (2, 5), seed=1)), front, 3.0).windows
+    assert len(windows) == 5 and [window.sill for window in windows] == pytest.approx([0.85] * 5, abs=0.12)
+
+
+def test_screen_in_front_of_the_glass_is_no_post():
+    from samcloud.scan_cad.glazing import glaze
+
+    walls = _walls_of(_wall_surface(-3, 0, 0, 0, (2, 5)), _wall_surface(7.5, 0, 10, 0, (2, 5), seed=1))
+    screen = np.vstack((_panel(0, 0.1, 1.8, 2.7, 0.9, 2.05, 104), _panel(0, 0.1, 2.24, 2.25, 2.05, 2.4, 104)))
+    windows = glaze(walls, np.vstack((_glazed_front(), screen)), 3.5).windows
+    assert sorted(window.center[0] for window in windows) == pytest.approx([0.75, 2.25, 3.75, 5.25, 6.75], abs=0.08)
+
+
+def test_door_points_on_the_parapet_make_no_door_of_a_window():
+    def leaf(top):
+        return _windows(np.vstack((_window((2.0, 2.1), (3.2, 3.3)), _panel(0, 0.0, 2.2, 3.1, 0.0, 0.8, 103), _panel(0, 0.0, 2.1, 2.15, 0.0, top, 103))))[0].leaf
+
+    assert not leaf(0.8) and leaf(2.1)  # a glazed door has a stile beside its glass
 
 
 def test_picture_on_a_wall_called_window_is_no_window():
@@ -423,6 +526,9 @@ def test_front_with_a_frame_between_a_wall_end_and_the_crossing_wall_is_a_door()
     scan.frame_heads = np.column_stack((np.arange(3, 5, 0.02), np.full(100, 0.1)))
     found = scan_openings(scan, [], empty, door, empty, grid, 1.0)
     assert [(item.kind, item.width) for item in found] == [("DOOR", pytest.approx(2.0, abs=0.1))]
+    # one half of the glass above it is no door of its own
+    scan.fanlights = [SimpleNamespace(center=np.array([3.5, 0.1]), axis=np.array([1.0, 0.0]), width=1.0, thickness=0.2)]
+    assert [item.width for item in scan_openings(scan, [], empty, door, empty, grid, 1.0)] == [pytest.approx(2.0, abs=0.1)]
     # a door in the crossing wall right beside the corner is another opening
     door[24:56, 120:122] = True  # its leaf
     across = SimpleNamespace(kind="DOOR", center=(5.1, 1.0), width=1.6, axis_angle=np.pi / 2)
@@ -514,7 +620,7 @@ def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
             raise subprocess.CalledProcessError(1, "job")
 
     def split(project, las):
-        (clouds / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"points": 5}, "level_2": {"points": 9}}}), encoding="utf-8")
+        (clouds / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"points": 5, "floor_z": 0.0}, "level_2": {"points": 9, "floor_z": 3.0}}}), encoding="utf-8")
 
     monkeypatch.setenv(CONFIG_OVERLAY_ENV, "x")
     for name, value in (("_job", job), ("split_project", split), ("plan_frame", lambda *_: None)):
@@ -532,6 +638,76 @@ def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
     source.write_bytes(b"another cloud")
     scan_run.run(tmp_path, source)
     assert jobs[0] == ("prepare_levels",) and len(jobs) == 3
+
+
+def _storeys(project, floors):
+    """The storeys ``floors`` (id: name, floor) as the last split left them."""
+    clouds = project / "products" / "scan_cad"
+    clouds.mkdir(parents=True, exist_ok=True)
+    (clouds / "clouds.json").write_text(json.dumps({"levels": {level: {"name": name, "floor_z": floor} for level, (name, floor) in floors.items()}}), encoding="utf-8")
+
+
+def test_edits_and_drawings_of_a_storey_whose_id_changed_are_set_aside(tmp_path):
+    from samcloud.dxf.state import DxfProjectState, save_state
+    from samcloud.scan_cad.run import set_aside_changed_storeys
+
+    project, products = tmp_path / "house", tmp_path / "house" / "products"
+    old = {"level_1": ("EG", 6.4), "level_2": ("1OG", 7.8), "level_3": ("2OG", 9.0), "level_4": ("3OG", 11.5)}
+    _storeys(project, old)
+    exports = products / "dxf" / "export"
+    exports.mkdir(parents=True)
+    for level, (name, _) in old.items():
+        for kind in ("assistant", "dxf", "bim"):
+            (products / kind / level).mkdir(parents=True)
+        (products / "assistant" / level / "edits.json").write_text(level, encoding="utf-8")
+        (products / "assistant" / level / "queue.json").write_text(level, encoding="utf-8")
+        (exports / f"house_{name}_clean.dxf").write_text(level, encoding="utf-8")
+    (exports / "house_Site_clean.dxf").write_text("site", encoding="utf-8")
+    (exports / "last_export.json").write_text(json.dumps({"files": [str(exports / "house_3OG_clean.dxf")]}), encoding="utf-8")
+    before = sorted(path.read_bytes() for path in products.rglob("*") if path.is_file())
+    save_state(project, DxfProjectState(levels=[{"id": "level_1", "name": "EG", "floor_z": 6.42}, {"id": "level_2", "name": "1OG", "floor_z": 9.0}, {"id": "level_3", "name": "2OG", "floor_z": 11.5}]))
+    aside = set_aside_changed_storeys(project)
+    assert sorted(aside["levels"]) == sorted(aside["edits_not_applied"]) == ["level_2", "level_3", "level_4"]
+    assert sorted(path.name for path in (products / "assistant").iterdir()) == ["deleted", "level_1"]
+    assert [path.name for path in (products / "bim").iterdir()] == ["level_1"] and (Path(aside["drawings"]) / "bim" / "level_3").is_dir()
+    assert sorted(path.name for path in exports.iterdir()) == ["house_EG_clean.dxf", "house_Site_clean.dxf"]
+    kept = Path(aside["edits_not_applied"]["level_3"])
+    assert kept.parent == products / "assistant" / "deleted" and kept.name.startswith("level_3_")  # as for a deleted storey
+    assert (kept / "edits.json").read_text() == (kept / "queue.json").read_text() == "level_3"
+    assert set(before) <= {path.read_bytes() for path in products.rglob("*") if path.is_file()}  # nothing is lost
+    assert set_aside_changed_storeys(project) is None  # an interrupted run asks again
+
+
+def test_storeys_that_stay_keep_their_edits_and_a_new_name_drops_the_old_export(tmp_path):
+    from samcloud.dxf.state import DxfProjectState, save_state
+    from samcloud.scan_cad.run import set_aside_changed_storeys
+
+    _storeys(tmp_path, {"level_1": ("EG", 0.0), "level_2": ("1OG", 3.0)})
+    (tmp_path / "products" / "assistant" / "level_2").mkdir(parents=True)
+    exports = tmp_path / "products" / "dxf" / "export"
+    exports.mkdir(parents=True)
+    for name in ("EG", "1OG"):
+        (exports / f"{tmp_path.name}_{name}_3d.dxf").write_text(name, encoding="utf-8")
+    save_state(tmp_path, DxfProjectState(levels=[{"id": "level_1", "name": "EG", "floor_z": 0.1}, {"id": "level_2", "name": "DG", "floor_z": 2.9}]))
+    aside = set_aside_changed_storeys(tmp_path)
+    assert aside["levels"] == {} and (tmp_path / "products" / "assistant" / "level_2").is_dir()
+    assert [path.name for path in exports.iterdir()] == [f"{tmp_path.name}_EG_3d.dxf"]
+
+
+def test_edits_in_use_stop_the_run_instead_of_acting_on_another_storey(tmp_path, monkeypatch):
+    from samcloud.dxf import jobs
+    from samcloud.dxf.state import DxfProjectState, save_state
+    from samcloud.scan_cad.run import set_aside_changed_storeys
+
+    def locked(*_):
+        raise PermissionError("in use")
+
+    _storeys(tmp_path, {"level_1": ("EG", 0.0)})
+    (tmp_path / "products" / "assistant" / "level_1").mkdir(parents=True)
+    save_state(tmp_path, DxfProjectState(levels=[{"id": "level_1", "name": "EG", "floor_z": 3.0}]))
+    monkeypatch.setattr(jobs, "replace_with_retry", locked)
+    with pytest.raises(RuntimeError, match="belongs to another storey now and is in use"):
+        set_aside_changed_storeys(tmp_path)
 
 
 def test_unknown_storey_names_get_a_clear_message(tmp_path, capsys):
@@ -628,3 +804,249 @@ def test_wall_of_a_hall_ends_under_the_floor_above_and_goes_on_beside_it():
     assert end_at_next_floor(hall, None) is hall and hall.walls[0].height_m == 7.0
     tops = sorted((round(float(e.params.start[0]), 1), round(float(e.params.height), 2)) for e in build_scene(cut).elements.values() if type(e).__name__ == "WallElement")
     assert tops[0][1] == pytest.approx(3.6, abs=0.02) and max(top for _, top in tops) >= 7.0
+
+
+def test_terrace_is_no_storey_but_a_split_level_is(scan_profile):
+    """A roofless floor of 32 m2 half a storey up; at the back of the house a split level with its own ceiling."""
+    parts = [_plate(0, 0, 8, 6, 0.0, 102), _plate(0, 0, 8, 6, 2.4, 101), _plate(0, -5, 8, -1, 1.4, 102),
+             _plate(9, 0, 14, 6, 1.4, 102), _plate(9, 0, 14, 6, 3.8, 101), _plate(0, 0, 8, 6, 2.7, 102), _plate(0, 0, 8, 6, 5.1, 101)]
+    xyz, classes = _join(parts)
+    _project(scan_profile, xyz, [])
+    floors = lambda xyz, classes: [level["floor_z"] for level in detect_scan_levels(scan_profile, DxfProjectState(), xyz, classes)]  # noqa: E731
+    assert floors(xyz, classes) == pytest.approx([0.0, 1.4, 2.7], abs=0.03)
+    without = ~((xyz[:, 0] > 8.5))
+    assert floors(xyz[without], classes[without]) == pytest.approx([0.0, 2.7], abs=0.03)
+
+
+def test_station_under_the_open_sky_goes_to_the_outdoor_zone(tmp_path):
+    from samcloud.scan_cad.levels import open_air_stations
+    from samcloud.scan_cad.project import stations
+    from samcloud.scan_cad.split import _open_air
+
+    xyz, classes = _join([_plate(0, 0, 5, 5, 0.0, 102), _plate(0, 0, 5, 5, 2.4, 101), _plate(0, -6, 5, -1, 0.0, 102)])
+    room, yard, named = ({"index": i, "name": name, "scene": "indoor", "scanner_position": [2.5, y, 1.5]} for i, name, y in ((1, "a", 2.5), (2, "b", -3.5), (3, "05_1OG 7", -3.5)))
+    _project(tmp_path, xyz, [room, yard, named])
+    with np.load(tmp_path / "products" / "dxf" / "preview.npz") as data:
+        np.savez(tmp_path / "products" / "dxf" / "preview.npz", **data, cls=classes)
+    assert open_air_stations(tmp_path) == [2]
+    folder = tmp_path / "products" / "scan_cad"
+    folder.mkdir()
+    (folder / "clouds.json").write_text('{"open_air_stations": [2]}', encoding="utf-8")
+    assert [item["scene"] for item in stations(tmp_path)] == ["indoor", "outdoor", "indoor"]
+    chunk = laspy.ScaleAwarePointRecord.zeros(4, point_format=laspy.PointFormat(7), scales=[1] * 3, offsets=[0] * 3)
+    chunk.classification, chunk.point_source_id = [102, 102, 107, 100], [1, 2, 2, 2]
+    zone, codes = _open_air(chunk, [2])
+    assert zone.tolist() == [0, 2, 2, 2] and codes.tolist() == [102, 73, 81, 100]
+
+
+def test_storey_area_ends_at_the_side_walls_of_a_terraced_house():
+    from samcloud.scan_cad.split import _interior, _with_walls
+
+    floor = np.zeros((60, 60), dtype=bool)  # 0.25 m cells: a house of 5 x 6 m, a wing, 0.5 m of eaves
+    floor[20:40, 20:44] = floor[40:52, 30:44] = True
+    ceiling = floor.copy()
+    ceiling[18:20, 5:55] = True
+    interior = _interior(floor, ceiling)
+    assert interior[21:39, 21:43].all() and interior[41:51, 31:43].all() and not interior[18:20, :17].any()
+    storey = _with_walls(interior)
+    assert storey[16:20, 24:40].all()  # the walls and reveals outside the room
+    assert not storey[16:20, :16].any() and not storey[16:20, 48:].any()  # the neighbours' front
+    wings = np.zeros((60, 60), dtype=bool)  # windows seen along rooms nobody scanned, between two wings and beside them
+    wings[10:40, 10:20] = wings[10:40, 40:50] = True
+    ceiling = wings.copy()
+    ceiling[10, 25:36] = ceiling[10, 52:60] = True
+    storey = _with_walls(_interior(wings, ceiling))
+    assert storey[8:12, 25:36].all() and not storey[8:12, 55:].any() and not storey[20:35, 25:35].any()
+
+
+def test_front_behind_a_cavity_stays_when_it_goes_on_on_both_sides():
+    from samcloud.scan_cad.split import _interior, _with_walls
+
+    floor = np.zeros((60, 60), dtype=bool)
+    floor[20:40, 10:50] = True
+    floor[35:40, 20:36] = False  # 0.25 m cells: a cavity 1.25 m deep in front of the glazing, 4 m long
+    storey = _with_walls(_interior(floor, floor))
+    assert storey[36:42, 10:50].all()
+    end = floor.copy()
+    end[35:40, 36:] = False  # the same place at the corner of the house: what lies there is not its front
+    assert not _with_walls(_interior(end, end))[41:, 44:].any()
+
+
+def test_landing_beside_the_rooms_stays_in_the_storey_but_not_a_terrace(tmp_path):
+    parts = [_plate(0, 0, 6, 8, 0.0, 102), _plate(0, 0, 6, 8, 3.6, 101), _plate(0, 0, 6, 8, 4.0, 102), _plate(0, 0, 6, 8, 7.6, 101),
+             _plate(6, 2, 10, 5, 2.0, 102), _plate(6, 2, 10, 5, 7.6, 101), _plate(-4, 2, 0, 5, 2.0, 102)]  # landing below the upper storey, terrace beside it
+    xyz, classes = _join(parts)
+    source = tmp_path / "products" / "classified" / "classified.las"
+    _write_scan(source, xyz, classes, np.ones(len(xyz), dtype=np.uint8))
+    levels = [{"id": "level_1", "name": "EG", "floor_z": 0.0, "ceiling_z": 3.6}, {"id": "level_2", "name": "1OG", "floor_z": 4.0, "ceiling_z": 7.6}]
+    save_state(tmp_path, DxfProjectState(levels=levels))
+    split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+    x = np.asarray(laspy.read(storey_cloud(tmp_path, "level_1")).x)
+    assert x.max() > 9.8 and x.min() > -1.5
+
+
+def test_shifted_raster_wins_only_with_a_clearly_larger_flight():
+    from shapely.geometry import Polygon
+
+    from samcloud.scan_cad.stairs import _without_doubles
+
+    def flight(length, **evidence):
+        return SimpleNamespace(footprint=Polygon([(0, 0), (length, 0), (length, 1), (0, 1)]), evidence=evidence)
+
+    plain, one_more, longer = flight(3.6), flight(3.9, shifted=True), flight(6.0, shifted=True)
+    assert _without_doubles([one_more, plain]) == [plain]
+    assert _without_doubles([plain, longer]) == [longer]
+
+
+def test_one_surface_seen_as_both_sides_does_not_beat_the_measured_wall():
+    """The rear face of a 0.2 m wall was given a viewer on the wrong side, too."""
+    ghost = _wall_surface(0, 0.2, 5, 0.2, (2, -3), seed=2)
+    scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)), _wall_surface(0, 0.2, 5, 0.2, (2, 4), seed=1), ghost)
+    assert [(wall.evidence, round(wall.thickness, 1)) for wall in scan.walls] == [("two-sided", 0.2)]
+    panel = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)), _wall_surface(0, 0, 5, 0, (2, 3), seed=1))
+    assert [(wall.evidence, wall.thickness) for wall in panel.walls] == [("sheet", ScanWallSettings().min_thickness_m)]
+
+
+def test_cut_through_sills_and_clutter_is_no_wall_face():
+    rng = np.random.default_rng(3)
+    points = np.column_stack((rng.uniform(0, 4, 60_000), rng.uniform(-0.3, 0.3, 60_000), rng.uniform(0.2, 2.5, 60_000)))
+    seen = np.tile((0.0, -3.0), (len(points), 1))
+    faces = extract_faces(points, seen, np.zeros(len(points), dtype=bool), ScanWallSettings())
+    assert not [face for face in faces if abs(face.start[1]) < 0.2]  # only where the points end is a surface
+
+
+def test_sloped_ceiling_keeps_the_knee_wall():
+    from samcloud.scan_cad.walls import LowCeilings
+
+    points, seen = _wall_surface(0, 0, 4, 0, (2, -3), low=0.1, high=0.93)
+    slope = np.vstack([_plate(-1, y, 5, y + 0.05, 0.95 - y, 101, 0.05)[0] for y in np.arange(-2.5, 0.3, 0.05)])
+    slope = slope[slope[:, 2] >= 0.6]
+    settings, outdoor = ScanWallSettings(), np.zeros(len(points), dtype=bool)
+    assert extract_faces(points, seen, outdoor, settings) == []
+    assert len(extract_faces(points, seen, outdoor, settings, LowCeilings.of(slope))) == 1
+    table = np.vstack((_plate(-1, -2, 5, 0.3, 0.95, 101)[0], _plate(-1, -2, 5, 0.3, 2.4, 101)[0]))  # something under the real ceiling
+    assert extract_faces(points, seen, outdoor, settings, LowCeilings.of(table)) == []
+
+
+def test_front_ends_with_the_rooms_behind_it():
+    from scipy.spatial import cKDTree
+
+    from samcloud.scan_cad.walls import part_in_storey
+
+    rooms = cKDTree(_plate(3, 0.2, 8, 5, 2.4, 101)[0][:, :2])
+    assert part_in_storey(np.zeros(2), np.array([12.0, 0.0]), rooms) == pytest.approx((3.0, 8.0), abs=0.3)
+    assert part_in_storey(np.zeros(2), np.array([12.0, 0.0]), None) == (0.0, 12.0)
+    assert part_in_storey(np.array([10.0, 0.0]), np.array([11.0, 0.0]), rooms) == (0.0, 0.0)
+
+
+def test_side_of_a_window_is_no_wall_but_a_partition_is():
+    from dataclasses import replace
+
+    from samcloud.scan_cad.walls import ScanFace, ScanWall, without_reveals
+
+    def wall(index, start, end, facing, exterior=False, evidence="two-sided"):
+        start, end = np.array(start, dtype=float), np.array(end, dtype=float)
+        return ScanFace(start, end, np.array(facing, dtype=float)), ScanWall(index, 0.0, float(np.linalg.norm(end - start)), 0.2, exterior, evidence)
+
+    items = [wall(0, (0, 0), (6, 0), (0, 1), True), wall(1, (2, 0), (2, 0.5), (1, 0), evidence="one-sided"), wall(2, (4, 0), (4, 3), (1, 0)), wall(3, (4, 3), (4.5, 3), (0, 1))]
+    kept = without_reveals(ScanWalls([face for face, _ in items], [item for _, item in items]))
+    assert [item.face for item in kept.walls] == [0, 2, 3]
+    glass = replace(items[0][1], evidence="glazing")
+    both_sides, before_door = wall(1, (2, 0), (2, 0.6), (1, 0)), wall(1, (2, 0), (2, 0.5), (1, 0), evidence="one-sided")
+    for face, stub in (both_sides, before_door):
+        others = [wall(2, (2, 1.4), (2, 4), (1, 0))] if stub is before_door[1] else []
+        faces = [items[0][0], face, *(other for other, _ in others)]
+        assert without_reveals(ScanWalls(faces, [glass, stub, *(other for _, other in others)])).walls[1:2] == [stub]
+    fin = wall(1, (2, 0), (2, 0.4), (1, 0))  # of a post of the glazing
+    assert without_reveals(ScanWalls([items[0][0], fin[0]], [glass, fin[1]])).walls == [glass]
+    apart = wall(1, (2, 3), (2, 3.6), (1, 0))
+    assert len(without_reveals(ScanWalls([items[0][0], apart[0]], [glass, apart[1]])).walls) == 2
+
+
+def test_short_face_between_a_front_and_a_door_is_wall():
+    stub = _wall_surface(0.2, 0.05, 0.95, 0.05, (0.5, -3), seed=1)  # it starts 0.2 m before the pier of the front
+    front = _wall_surface(0, 0, 0, -3, (3, -1))
+    assert len(_walls_of(front, stub).walls) == 2
+    assert len(_walls_of(front, _wall_surface(0.2, 0.25, 0.95, 0.25, (0.5, -3), seed=1)).walls) == 1  # beside it: equipment
+
+
+def test_planes_of_one_window_give_one_window_and_a_pier_none():
+    from samcloud.scan_cad.glazing import find_panes
+
+    front = _glazed_front()
+    outer = _panel(0, -0.25, 0.1, 2.9, 0.9, 0.96, 104), _panel(0, -0.25, 0.1, 2.9, 2.6, 2.66, 104), *(_panel(0, -0.25, x, x + 0.08, 0.9, 2.66, 104) for x in (0.1, 2.8))
+    bands = find_panes(np.vstack((front, *outer)), 3.5, [0.0, np.pi / 2])
+    assert sum(len(panes) for _, panes in bands) == 5
+    pier = _panel(0, 0.3, 3.05, 4.45, 0.0, 3.4, 100)  # wall behind the third field
+    centres = [pane.center[0] for _, panes in find_panes(np.vstack((front, pier)), 3.5, [0.0, np.pi / 2]) for pane in panes]
+    assert sorted(centres) == pytest.approx([0.75, 2.25, 5.25, 6.75], abs=0.1)
+    column = _panel(0, 0.3, 2.9, 3.4, 0.0, 3.4, 100)  # the end of a partition reaches past a post
+    assert sum(len(panes) for _, panes in find_panes(np.vstack((front, column)), 3.5, [0.0, np.pi / 2])) == 5
+    from scipy.spatial import cKDTree
+
+    rooms = cKDTree(_plate(0, 0.5, 8, 4, 3.4, 101)[0][:, :2])
+    blind, lining = _panel(0, -0.3, 0, 7.5, 0.0, 3.4, 100), _panel(0, 0.4, 0, 7.5, 0.0, 3.4, 100)  # in front of and behind clear panes
+    for wall in (blind, lining):
+        assert sum(len(panes) for _, panes in find_panes(np.vstack((front, wall)), 3.5, [0.0, np.pi / 2], rooms)) == 5
+
+
+def test_stair_with_treads_on_part_of_its_width_is_found_and_drawn_once():
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.indoor import flight_entities
+    from samcloud.ortho.vector.structure.common import LevelPoints, StructureSettings
+    from samcloud.scan_cad.stairs import detect_scan_stairs
+
+    flight = _treads(13, 2.55 / 13, 0.22, 1.13, 0.07, 0.55, 0.0)
+    stairs, _, _ = detect_scan_stairs(LevelPoints(flight, np.full(len(flight), 105, np.uint8), 2.4), replace(StructureSettings(), stair_top_m=2.55))
+    assert len(stairs) == 1 and stairs[0].width_m >= StructureSettings().stair_min_width_m
+    symbol = flight_entities(stairs, 1.0)
+    assert sum(item["type"] == "text" for item in symbol) == 1
+    assert sum(item["type"] == "line" for item in symbol) == stairs[0].riser_count
+
+
+def test_corner_door_is_known_by_its_leaf_and_frame():
+    scan = _walls_of(_wall_surface(0, 0, 3, 0, (2, -3)), _wall_surface(4, -4, 4, 2, (2, -1), seed=1))
+    grid = RasterGrid(min_x=-1, max_y=3, pixel_size=0.05, width=160, height=160)
+    empty, floor, leaf = (np.zeros((160, 160), dtype=bool) for _ in range(3))
+    floor[50:66, 80:100] = True  # x 3-4
+    leaf[44:46, 82:98] = True  # beside the opening
+    scan.frame_heads = np.column_stack((np.arange(3, 4, 0.02), np.full(50, 0.1)))
+    assert scan_openings(scan, [], floor, empty, empty, grid, 1.0) == []
+    assert [item.kind for item in scan_openings(scan, [], floor, leaf, empty, grid, 1.0)] == ["DOOR"]
+
+
+@pytest.mark.parametrize("evidence,origin", [("two-sided", "MEASURED"), ("one-sided", "ASSUMED"), ("sheet", "ASSUMED"), ("glazing-assumed", "ASSUMED")])
+def test_thickness_nobody_measured_is_marked_as_assumed(evidence, origin):
+    from samcloud.bim.plan_model import BuildingPlan, PlanWall
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = BuildingPlan("p", "level_1", "EG", 1.0, {"origin": [0, 0, 0], "scale_factor": 1.0, "rotation": np.eye(3).tolist()}, 0.0, 2.6,
+                        walls=[PlanWall("W1", [(0, 0), (4, 0)], 0.2, evidence=evidence)])
+    wall = next(e for e in build_scene(plan).elements.values() if type(e).__name__ == "WallElement")
+    assert wall.param_origin["thickness"].name == origin
+
+
+@pytest.mark.parametrize("beside,origin", [("two-sided", "ASSUMED"), ("face", "MEASURED")])
+def test_wall_added_at_a_door_is_marked_as_assumed_in_scans_only(beside, origin):
+    from samcloud.bim.plan_model import BuildingPlan, PlanWall
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = BuildingPlan("p", "level_1", "EG", 1.0, {"origin": [0, 0, 0], "scale_factor": 1.0, "rotation": np.eye(3).tolist()}, 0.0, 2.6,
+                        walls=[PlanWall("W1", [(0, 0), (4, 0)], 0.2, evidence="door-fill"), PlanWall("W2", [(0, 5), (7, 5)], 0.2, evidence=beside)])
+    wall = min((e for e in build_scene(plan).elements.values() if type(e).__name__ == "WallElement"), key=lambda e: abs(e.params.start[1]))
+    assert wall.param_origin["thickness"].name == origin
+
+
+def test_files_of_the_import_are_read_in_the_plan_frame(tmp_path):
+    from samcloud.scan_cad.project import reduced_frame
+
+    plan = Frame(np.array([2688006.0, 1282425.0, 454.0]))
+    assert reduced_frame(tmp_path, plan) is plan  # photo project
+    _project(tmp_path, np.zeros((1, 3)), [])
+    assert reduced_frame(tmp_path, plan) is plan
+    path = tmp_path / "products" / "georeference.json"
+    path.write_text(json.dumps({"method": "scan_translation", "crs": "EPSG:2056", "translation": [2688100, 1282510, 460]}), encoding="utf-8")
+    assert reduced_frame(tmp_path, plan).origin.tolist() == [-94.0, -85.0, -6.0]
+    local = Frame(np.array([-94.0, -85.0, -6.0]))
+    assert reduced_frame(tmp_path, local) is local  # unknown system: the plan is measured in the reduced coordinates

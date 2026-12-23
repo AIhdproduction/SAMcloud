@@ -194,7 +194,12 @@ def close_wall_slots(walls: Any, half_width: float, min_length: float) -> Any:
         sides = sorted(float(np.hypot(corners[k + 1][0] - corners[k][0], corners[k + 1][1] - corners[k][1])) for k in range(2))
         if sides[0] <= 2.0 * half_width * 1.05 and sides[1] >= min_length:
             slots.append(piece)
-    return unary_union([walls, *slots]) if slots else walls
+    if not slots:
+        return walls
+    try:
+        return unary_union([walls, *slots])
+    except GEOSException:  # edges a few micrometres apart; the snapped union always works
+        return shapely.union_all([walls, *slots], grid_size=1e-6)
 
 
 def rooms_from_wall_cells(

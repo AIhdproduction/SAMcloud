@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
+from typing import Any
 
 import cv2
 import numpy as np
@@ -366,6 +367,32 @@ def opening_entities(
     return entities
 
 
+def _stair_symbol(origin: np.ndarray, long_axis: np.ndarray, short_axis: np.ndarray, long_length: float, short_length: float, tread_depth: float, label: list[float]) -> list[dict[str, object]]:
+    """Tread lines, a travel arrow and a Stairs text; ``origin`` is the middle of the first tread line."""
+    output: list[dict[str, object]] = []
+    for distance in np.arange(0.0, long_length + 1e-9, tread_depth):
+        centre = origin + long_axis * min(distance, long_length)
+        start, end = centre - short_axis * short_length / 2.0, centre + short_axis * short_length / 2.0
+        output.append({"type": "line", "start": start.tolist(), "end": end.tolist(), "layer_role": "detail"})
+    middle = origin + long_axis * (long_length * 0.5)
+    arrow_end = middle + long_axis * (long_length * 0.3)
+    arrow_left = arrow_end - long_axis * 0.18 + short_axis * 0.12
+    arrow_right = arrow_end - long_axis * 0.18 - short_axis * 0.12
+    output.append({"type": "polyline", "points": [middle.tolist(), arrow_end.tolist(), arrow_left.tolist(), arrow_end.tolist(), arrow_right.tolist()], "closed": False, "layer_role": "detail"})
+    output.append({"type": "text", "text": "Stairs", "point": label, "height": 0.12, "rotation": math.degrees(math.atan2(long_axis[1], long_axis[0])), "layer_role": "label"})
+    return output
+
+
+def flight_entities(stairs: list[Any], units: float) -> list[dict[str, object]]:
+    """The stair symbol of every measured flight (metres), its arrow pointing up."""
+    output: list[dict[str, object]] = []
+    for stair in stairs:
+        angle, run = math.radians(stair.direction_deg), (stair.riser_count - 1) * stair.tread_depth_m
+        axis, start = np.asarray((math.cos(angle), math.sin(angle))), np.asarray(stair.start, dtype=float)
+        output += _stair_symbol(start * units, axis, np.asarray((-axis[1], axis[0])), run * units, stair.width_m * units, stair.tread_depth_m * units, ((start + axis * run / 2) * units).tolist())
+    return output
+
+
 def stair_entities(stair_mask: np.ndarray, grid: RasterGrid, *, tread_depth: float = 0.28, min_area: float) -> list[dict[str, object]]:
     """Return tread lines, a travel arrow, and a Stairs text label per stair component."""
     mask = np.asarray(stair_mask, dtype=bool)
@@ -382,16 +409,7 @@ def stair_entities(stair_mask: np.ndarray, grid: RasterGrid, *, tread_depth: flo
         long_axis = edges[long_index] / lengths[long_index]
         short_axis = edges[(long_index + 1) % 4] / lengths[(long_index + 1) % 4]
         long_length, short_length = lengths[long_index], lengths[(long_index + 1) % 4]
-        for distance in np.arange(0.0, long_length + 1e-9, tread_depth):
-            centre = origin + long_axis * min(distance, long_length)
-            start, end = centre - short_axis * short_length / 2.0, centre + short_axis * short_length / 2.0
-            output.append({"type": "line", "start": start.tolist(), "end": end.tolist(), "layer_role": "detail"})
-        middle = origin + long_axis * (long_length * 0.5)
-        arrow_end = middle + long_axis * (long_length * 0.3)
-        arrow_left = arrow_end - long_axis * 0.18 + short_axis * 0.12
-        arrow_right = arrow_end - long_axis * 0.18 - short_axis * 0.12
-        output.append({"type": "polyline", "points": [middle.tolist(), arrow_end.tolist(), arrow_left.tolist(), arrow_end.tolist(), arrow_right.tolist()], "closed": False, "layer_role": "detail"})
-        output.append({"type": "text", "text": "Stairs", "point": list(polygon.centroid.coords[0]), "height": 0.12, "rotation": math.degrees(math.atan2(long_axis[1], long_axis[0])), "layer_role": "label"})
+        output += _stair_symbol(origin, long_axis, short_axis, long_length, short_length, tread_depth, list(polygon.centroid.coords[0]))
     return output
 
 

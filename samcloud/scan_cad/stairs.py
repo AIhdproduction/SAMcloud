@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 import numpy as np
@@ -31,6 +32,8 @@ SAME_RISER_M = 0.02
 LANDING_REACH_M = 0.30
 LANDING_WINDOW_M = 4.0  # looked at around the end of a flight
 UNSEEN_AT_FLOOR = 3
+LONG_FLIGHT = 6  # treads in a row that nothing but a stair has ...
+PART_WIDTH_M = 0.40  # ... even where they show over no more than this
 MAX_UNSEEN = 10  # steps added up to a floor or landing that lies on the line of the flight
 LAYER_M = 0.80  # points of one cell this far apart belong to stacked parts
 
@@ -62,9 +65,9 @@ def _risers(treads: list[tuple[float, float, float]]) -> list[float]:
     return [float(rise) / _steps(float(rise)) for rise in rises]
 
 
-def _surface(points: np.ndarray, codes: np.ndarray, along: np.ndarray, across: np.ndarray, cells: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
+def _surface(points: np.ndarray, codes: np.ndarray, along: np.ndarray, across: np.ndarray, cells: tuple[float, float], shift: tuple[float, float] = (0.0, 0.0)) -> tuple[np.ndarray, np.ndarray]:
     """Top of the lowest walkable layer per cell (nan: none) and the lower corner; stair points win over floor points."""
-    low = np.asarray((along.min(), across.min()))
+    low = np.asarray((along.min(), across.min())) - np.asarray(shift) * cells
     ij = np.floor((np.column_stack((along, across)) - low) / cells).astype(np.int64)
     shape = tuple(ij.max(axis=0) + 1)
     top = np.full(shape, np.nan)
@@ -258,17 +261,20 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings) -> tupl
     stairs: list[Stair] = []
     rejected: list[dict[str, Any]] = []
     # shortcut: flights along the plan axes only (the storey frame lies on the main walls); add slanted wall directions when a building needs them
-    for angle in (0.0, 90.0, 180.0, 270.0):
+    # a worn or winding stair may show its steps with one position of the raster and not with another: a clearly larger flight counts
+    for angle, *shift in product((0.0, 90.0, 180.0, 270.0), (0.0, 0.5), (0.0, 0.5)):
         direction = np.asarray((math.cos(math.radians(angle)), math.sin(math.radians(angle))))
         normal = np.asarray((-direction[1], direction[0]))
         along, across = xyz[:, :2] @ direction, xyz[:, :2] @ normal
-        surface, low = _surface(xyz, codes, along, across, (CELL_M, STRIP_M))
+        surface, low = _surface(xyz, codes, along, across, (CELL_M, STRIP_M), shift)
         chains = [chain for strip in range(surface.shape[1]) for chain in _chains(surface[:, strip], strip, low[0], settings)]
         for strips, found in _merged(_flights(chains), settings, rejected):
             width = (max(strips) - min(strips) + 1) * STRIP_M
             riser, tread, treads, start, from_z = found["riser"], found["tread"], int(found["treads"]), found["start"], found["from_z"]
             middle = low[1] + (min(strips) + max(strips) + 1) / 2 * STRIP_M
-            info = {"direction_deg": angle, "strips": len(strips), "steps_seen": treads}
+            info = {"direction_deg": angle, "strips": len(strips), "steps_seen": treads, **({"shifted": True} if any(shift) else {})}
+            if treads >= LONG_FLIGHT and PART_WIDTH_M <= width:  # winding or cluttered: only a part of the width shows its steps
+                width = max(width, settings.stair_min_width_m)
             if not settings.stair_min_width_m <= width <= settings.stair_max_width_m or len(strips) < 0.5 * width / STRIP_M:
                 rejected.append({**info, "width_m": round(width, 2), "reason": "width"})
                 continue
@@ -356,7 +362,8 @@ def _occupied(stair_xyz: np.ndarray, all_xyz: np.ndarray) -> np.ndarray:
 def _without_doubles(stairs: list[Stair]) -> list[Stair]:
     """The larger of two flights in one place (a tier of seats next to an aisle, the same steps read twice)."""
     kept: list[Stair] = []
-    for stair in sorted(stairs, key=lambda item: -item.footprint.area):
+    # with a shifted raster the edge of a landing easily reads as one more step
+    for stair in sorted(stairs, key=lambda item: -item.footprint.area * (0.75 if item.evidence.get("shifted") else 1.0)):
         if all(stair.footprint.intersection(other.footprint).area < 0.3 * stair.footprint.area for other in kept):
             kept.append(stair)
     return kept

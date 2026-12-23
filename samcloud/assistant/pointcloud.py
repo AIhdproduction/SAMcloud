@@ -146,6 +146,7 @@ class ProjectCloud:
     def _read(cls, ply: Path, plan: Any) -> "ProjectCloud":
         from samcloud.dxf.las_source import Frame
         from samcloud.engine.ply_io import read_vertex_array
+        from samcloud.scan_cad.project import reduced_frame
 
         try:
             vertices = read_vertex_array(str(ply))
@@ -160,6 +161,7 @@ class ProjectCloud:
             scale_factor=float(frame_data.get("scale_factor", 1.0)),
             rotation=np.asarray(frame_data.get("rotation", np.eye(3).tolist()), dtype=float),
         )
+        frame = reduced_frame(ply.parent.parent.parent, frame)
         xyz = np.column_stack((vertices["x"], vertices["y"], vertices["z"])).astype(np.float64)
         local = np.asarray(frame.to_local(xyz), dtype=np.float64) if len(xyz) else xyz
         instance = np.asarray(vertices["instance_id"], dtype=np.int64) if "instance_id" in names else None
