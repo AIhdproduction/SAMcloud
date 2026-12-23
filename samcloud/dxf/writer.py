@@ -609,6 +609,7 @@ def _add_entity(
         )
         reference.add_auto_attribs(entity.get("attributes", {}))
         for attrib in reference.attribs:
+            attrib.dxf.width = 1.0  # else the letters are stretched like the block: a window in a thin wall 30 times
             if attrib.dxf.extrusion.z < 0:  # a mirrored block turns the plane of its attributes over: x was written with the wrong sign
                 for name in ("insert", "align_point"):
                     if attrib.dxf.hasattr(name):

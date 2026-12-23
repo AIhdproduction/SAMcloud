@@ -622,3 +622,18 @@ def test_a_narrow_slot_between_two_wall_bodies_closes_the_wall_cell() -> None:
     assert len(enclosed_cells(close_wall_slots(wide, 0.06, 0.30), 1.0, 1.0)) == 1
     notch = unary_union([ring, box(2.0, 0.0, 2.2, 0.5), box(2.29, 0.0, 2.49, 0.18)])  # 9 cm notch only 0.18 m long
     assert close_wall_slots(notch, 0.06, 0.30).area == pytest.approx(notch.area, abs=1e-9)
+
+
+def test_slots_close_where_the_exact_union_fails(monkeypatch) -> None:
+    from shapely.errors import GEOSException
+
+    from samcloud.ortho.vector import plan_polish
+
+    walls = unary_union([box(3.0, 0.0, 3.2, 2.613), box(3.291, 2.297, 3.49, 4.0)])
+    expected = plan_polish.close_wall_slots(walls, 0.06, 0.30)
+
+    def fails(_):
+        raise GEOSException("TopologyException: found non-noded intersection")
+
+    monkeypatch.setattr(plan_polish, "unary_union", fails)
+    assert plan_polish.close_wall_slots(walls, 0.06, 0.30).area == pytest.approx(expected.area, abs=1e-5)

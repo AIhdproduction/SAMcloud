@@ -53,6 +53,7 @@ from samcloud.ortho.vector.indoor import (
     guess_fixture,
     opening_entities,
     snap_insert_to_wall,
+    flight_entities,
     stair_entities,
 )
 from samcloud.ortho.vector.facade_windows import facade_windows, host_walls, is_facade_window
@@ -1702,6 +1703,8 @@ def _generate_indoor_clean_plan(
         list(plan_wall_bodies) if plan_wall_bodies else list(structural_walls), output_layers, openings, cancel,
         settings=None if scan is None else replace(load_structure_settings(), stair_top_m=height_to_next_floor(project, level) / units_per_metre),
     )
+    if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
+        output_layers["A-STAI"] = flight_entities(structure.stairs, units_per_metre)
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.

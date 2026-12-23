@@ -74,6 +74,7 @@ from samcloud.bim.furniture import FurnitureMapping, load_furniture_mapping
 from samcloud.bim.outline_guard import clean_outline, plan_bounds
 from samcloud.bim.ceiling_scene import add_ceiling_objects
 from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening
+from samcloud.scan_cad.walls import ASSUMED_THICKNESS
 from samcloud.bim.structure_scene import (
     add_structure_elements,
     room_ceiling_pieces,
@@ -2267,7 +2268,7 @@ def build_scene(
                     "start": ParamOrigin.FITTED,
                     "end": ParamOrigin.FITTED,
                     "thickness": ParamOrigin.ASSUMED
-                    if wall.single_line
+                    if wall.single_line or wall.evidence in ASSUMED_THICKNESS
                     else ParamOrigin.MEASURED,
                     "height": ParamOrigin.MEASURED
                     if wall.height and wall.height_source in _MEASURED_WALL_HEIGHTS

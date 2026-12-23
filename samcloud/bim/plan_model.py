@@ -27,6 +27,8 @@ import yaml
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
+from samcloud.scan_cad.project import reduced_frame
+
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 PLAN_MODEL_FILENAME = "plan_model.json"
@@ -2311,18 +2313,19 @@ def build_plan_model(
             tight_settings or TightFootprintSettings(),
         )
     depth_report: dict[str, Any] = {}
-    evidence, object_settings = _load_room_objects(instances_path, frame, level, upm)
+    sidecar_frame = frame if instances_path is None else reduced_frame(Path(instances_path).parent.parent.parent, frame)
+    evidence, object_settings = _load_room_objects(instances_path, sidecar_frame, level, upm)
     objects_report: dict[str, Any] = {}
     try:  # the scene cloud is loaded for _furniture and shared with the reconstruction; always release it
         furniture = _furniture(
             layers,
-            load_instance_z_ranges(instances_path, frame),
+            load_instance_z_ranges(instances_path, sidecar_frame),
             cfg,
-            load_instance_hulls(instances_path, frame),
+            load_instance_hulls(instances_path, sidecar_frame),
             float(level.floor_z),
             upm,
             footprints=footprints,
-            scene_cloud=_load_scene_cloud(instances_path, frame),
+            scene_cloud=_load_scene_cloud(instances_path, sidecar_frame),
             depth=depth,
             depth_report=depth_report,
             row_points=class_points,
@@ -2360,7 +2363,7 @@ def build_plan_model(
                 _window_lines(openings),
                 objects_report,
             )
-        recon_report = _reconstruct_furniture(furniture, frame, level, upm, instances_path, wall_lines)
+        recon_report = _reconstruct_furniture(furniture, sidecar_frame, level, upm, instances_path, wall_lines)
     finally:
         from samcloud.bim.furniture_recon.cloud import clear_scene_cloud_cache
 
@@ -2374,11 +2377,11 @@ def build_plan_model(
     # one board per bar, kitchen units out of the walls, desks under monitors (samcloud/ortho/vector/plan_furniture_tidy.py)
     tidy_settings = _configured_settings()
     evidence_reason = _attach_kitchen_scan_evidence(
-        furniture, instances_path, frame, float(level.floor_z), upm, tidy_settings
+        furniture, instances_path, sidecar_frame, float(level.floor_z), upm, tidy_settings
     )
     furniture, tidy_report = tidy_plan_furniture(
         furniture,
-        load_instance_hulls(instances_path, frame),
+        load_instance_hulls(instances_path, sidecar_frame),
         unary_union(bodies) if bodies else None,
         float(level.floor_z),
         upm,

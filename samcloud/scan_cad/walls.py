@@ -24,8 +24,14 @@ from shapely.ops import unary_union
 WALL_CODE = 100
 OFFSET_M, ALONG_M, HEIGHT_M = 0.01, 0.05, 0.20  # raster of one direction: across the wall, along it, height bins
 HALF_BAND = 2  # +-2 cm: scanner noise 1-1.5 cm plus registration
+MIN_CONTRAST = 2.0  # points on a face against the fewer of the points beside it; a surface measures 5 and more
+SHEET_M = 2 * HALF_BAND * OFFSET_M  # two faces of one plane
+HIDDEN_M = 0.30  # nobody stands in so narrow a space: a face looking into it was given the wrong viewer
 CEILING_CELL_M = 0.25
 LOWEST_CEILING_M = 1.9
+KNEE_M = 0.6  # a lower ceiling counts where nothing is above it: a sloped roof that comes down to a knee wall
+ASSUMED_THICKNESS = frozenset({"one-sided", "sheet", "glazing-assumed"})
+REVEAL_M = 0.65  # a shorter stub that stands on a front and ends free is the side of a window or of a radiator niche
 FRAME_HEAD_M = (1.95, 2.35)  # the head of a door frame or its transom
 HEAD_CODES = (1, WALL_CODE, 103, 104, 108, 109)
 CORNER_M = 0.30  # a door front may miss the end of the crossing wall by this much
@@ -79,7 +85,7 @@ class ScanWall:
     end: float
     thickness: float
     exterior: bool
-    evidence: str  # two-sided | one-sided | glazing | arc
+    evidence: str  # two-sided | one-sided | glazing | arc; thickness not measured: ASSUMED_THICKNESS
 
 
 @dataclass(slots=True)
@@ -114,7 +120,10 @@ class LowCeilings:
         corner = points[:, :2].min(axis=0)
         ij = np.floor((points[:, :2] - corner) / CEILING_CELL_M).astype(np.int64)
         height = np.full(tuple(ij.max(axis=0) + 1), np.inf)
-        np.minimum.at(height, (ij[:, 0], ij[:, 1]), points[:, 2])
+        high = np.zeros(height.shape, dtype=bool)
+        high[ij[points[:, 2] >= LOWEST_CEILING_M, 0], ij[points[:, 2] >= LOWEST_CEILING_M, 1]] = True
+        use = (points[:, 2] >= LOWEST_CEILING_M) | ~high[ij[:, 0], ij[:, 1]]
+        np.minimum.at(height, (ij[use, 0], ij[use, 1]), points[use, 2])
         height[np.isinf(height)] = np.nan
         return cls(corner, height)
 
@@ -161,6 +170,11 @@ def _faces_along(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, thet
             push(int(row), 0, shape[1])
         order = chosen[np.argsort(rows[chosen], kind="stable")]
         sorted_rows = rows[order]
+
+        def amount(row: int, first: int, last: int) -> int:
+            cells = columns[order[slice(*np.searchsorted(sorted_rows, (row - HALF_BAND, row + HALF_BAND + 1)))]]
+            return int(((cells >= first) & (cells < last)).sum())
+
         while heap:
             score, row, first, last = heapq.heappop(heap)
             if -score != int(weight[row, first:last].sum()):  # a stronger face took a part of it
@@ -180,6 +194,8 @@ def _faces_along(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, thet
             flags[max(row - CLEAR, 0):row + CLEAR + 1, first:last] = False
             if top.mean() < settings.min_tall_share:
                 continue
+            if len(own) < MIN_CONTRAST * min(amount(row + shift, first, last) for shift in (-CLEAR, CLEAR)):
+                continue  # as many points on both sides of the line: a cut across sills, lintels and frames, no surface
             offset, slope = float(np.median(across[own])), 0.0
             ends = np.quantile(along[own], (0.002, 0.998))
             if ends[1] - ends[0] < 0.8 * min_length:
@@ -302,6 +318,11 @@ def round_walls(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, faces
         # flat enough to be a straight wall that is only rough, or too short to be a wall
         if (last - first) * radius < settings.min_alone_m or radius * (1 - math.cos((last - first) / 2)) < 0.05:
             continue
+        way = points[:, :2] - centre
+        from_ring = np.hypot(*way.T)[np.abs((np.arctan2(way[:, 1], way[:, 0]) - reference - (first + last) / 2 + math.pi) % (2 * math.pi) - math.pi) <= (last - first) / 2] - radius
+        band, clear = (HALF_BAND + 0.5) * OFFSET_M, CLEAR * OFFSET_M
+        if (np.abs(from_ring) <= band).sum() < MIN_CONTRAST * min((np.abs(from_ring - shift) <= band).sum() for shift in (-clear, clear)):
+            continue  # clutter, as with the straight faces
         outwards = float(np.mean((seen[member == index] * away).sum(axis=1))) > 0
         arcs.append((centre, radius, reference + first, reference + last, outwards, bool(outdoor[member == index].mean() > 0.5)))
     new_faces: list[ScanFace] = []
@@ -331,6 +352,7 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
     counts = [max(1, int(round(face.length / step))) for face in faces]
     partner = [np.full(count, -1, dtype=np.int64) for count in counts]
     distance = [np.full(count, np.inf) for count in counts]
+    sheet = [np.full(count, -1, dtype=np.int64) for count in counts]
     for index, face in enumerate(faces):
         along = (np.arange(counts[index]) + 0.5) * step
         samples = face.start + np.outer(along, face.direction)
@@ -340,9 +362,12 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
             relative = samples - other.start
             thickness, position = relative @ -other.facing, relative @ other.direction
             # a sheet, a panel or a glazing frame seen from both sides: both faces within the noise of one plane
-            thickness = np.where(thickness >= -2 * HALF_BAND * OFFSET_M, np.maximum(thickness, settings.min_thickness_m), np.inf)
-            hit = (thickness <= settings.max_thickness_m) & (position >= 0) & (position <= other.length) & (thickness < distance[index])
-            distance[index][hit], partner[index][hit] = thickness[hit], other_index
+            beside = (position >= 0) & (position <= other.length)
+            sheet[index][beside & (np.abs(thickness) <= SHEET_M)] = other_index
+            hit = beside & (thickness > SHEET_M) & (thickness <= settings.max_thickness_m) & (thickness < distance[index])
+            distance[index][hit], partner[index][hit] = np.maximum(thickness[hit], settings.min_thickness_m), other_index
+        plane = (sheet[index] >= 0) & (distance[index] > HIDDEN_M)
+        distance[index][plane], partner[index][plane] = settings.min_thickness_m, sheet[index][plane]
     walls: list[tuple[float, ScanWall]] = []
     singles: list[ScanWall] = []
     for index, face in enumerate(faces):
@@ -361,11 +386,18 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
             for a, b in _runs(flags, 4):
                 if (b - a) * step >= settings.min_pair_m:
                     thickness = float(np.median(distance[index][a:b][flags[a:b]]))
-                    walls.append(((b - a) * step, ScanWall(index, a * step, min(b * step, face.length), thickness, face.outdoor or other.outdoor, "two-sided")))
+                    walls.append(((b - a) * step, ScanWall(index, a * step, min(b * step, face.length), thickness, face.outdoor or other.outdoor,
+                                                              "sheet" if np.median(sheet[index][a:b][flags[a:b]] == other_index) else "two-sided")))
+        hidden = np.zeros(counts[index], dtype=bool)
+        for other_index in np.unique(sheet[index][(sheet[index] >= 0) & ~mutual]).tolist():
+            cells = np.flatnonzero((sheet[index] == other_index) & ~mutual)
+            theirs = np.clip(((face.start + np.outer((cells + 0.5) * step, face.direction) - faces[other_index].start) @ faces[other_index].direction / step).astype(int), 0, counts[other_index] - 1)
+            hidden[cells] = (partner[other_index][theirs] >= 0) & (partner[other_index][theirs] != index)
         measured = distance[index][mutual] if mutual.mean() >= 0.5 else np.zeros(0)
-        for a, b in _runs(~mutual, 0):
+        for a, b in _runs(~mutual & ~hidden, 0):
             if (b - a) * step >= settings.min_length_m:
-                singles.append(ScanWall(index, a * step, min(b * step, face.length), float(np.median(measured)) if len(measured) else settings.default_thickness_m, face.outdoor, "one-sided"))
+                singles.append(ScanWall(index, a * step, min(b * step, face.length), float(np.median(measured)) if len(measured) else settings.default_thickness_m, face.outdoor,
+                                        "one-sided-measured" if len(measured) else "one-sided"))
     result: list[ScanWall] = []
     bands: list[Polygon] = []
     ordered = [wall for _, wall in sorted(walls, key=lambda item: -item[0])] + sorted(singles, key=lambda wall: wall.start - wall.end)
@@ -373,7 +405,7 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
         band = wall_band(faces[wall.face], wall)
         beside = [bands[i] for i in STRtree(bands).query(band)] if bands else []
         covered = unary_union(beside).intersection(band).area / max(band.area, 1e-12) if beside else 0.0
-        if wall.evidence == "one-sided":
+        if wall.evidence.startswith("one-sided"):
             length = wall.end - wall.start
             alone = length < settings.min_alone_m and not (bands and len(STRtree(bands).query(band.buffer(0.10), predicate="intersects")))
             if covered >= 0.5 or length < settings.min_single_m or alone:
@@ -432,7 +464,7 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
         frames.append(framed[np.unique(np.floor(framed / (0.015, 0.015, 0.025, 1.0)).astype(np.int64), axis=0, return_index=True)[1]])
         ceiling = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[codes == 101])
         ceiling[:, 2] -= floor_z
-        ceiling = ceiling[ceiling[:, 2] >= LOWEST_CEILING_M]
+        ceiling = ceiling[ceiling[:, 2] >= KNEE_M]
         low.append(ceiling[np.unique(np.floor(ceiling / 0.05).astype(np.int64), axis=0, return_index=True)[1]])
         chosen = codes == WALL_CODE
         station = np.asarray(chunk["point_source_id"])[chosen] if "point_source_id" in names else np.zeros(int(chosen.sum()), dtype=np.uint16)
@@ -519,7 +551,59 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     from samcloud.scan_cad.glazing import glaze
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
-    return glaze(ScanWalls(faces + arcs, pair_faces(faces, settings) + arc_walls, frame_heads=heads, ceiling=ceiling), framed, top_m)
+    rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
+    walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
+    return without_reveals(glaze(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling), framed, top_m))
+
+
+def part_in_storey(start: np.ndarray, end: np.ndarray, ceiling: cKDTree | None) -> tuple[float, float]:
+    """The part (metres from ``start``) of a front with rooms behind it: from the first to the last ceiling seen beside it.
+
+    The front of a terraced house runs on along the neighbours, whose rooms no station has seen."""
+    length = float(np.linalg.norm(end - start))
+    if ceiling is None or length < ALONG_M:
+        return 0.0, length
+    axis = (end - start) / length
+    at = np.arange(0.0, length + ALONG_M, ALONG_M)
+    near = np.zeros(len(at), dtype=bool)
+    for off in (-1.5, -1.0, 1.0, 1.5):  # beyond eaves and reveals
+        near |= np.isfinite(ceiling.query(start + at[:, None] * axis + off * np.asarray((-axis[1], axis[0])), distance_upper_bound=0.25)[0])
+    if not near.any():
+        return (0.0, 0.0) if length <= 1.5 else (0.0, length)  # the end of a front; a long one belongs to rooms without ceiling points
+    return float(at[near][0]), min(float(at[near][-1]), length)  # the reach of the query covers the side wall
+
+
+def _fronts_in_storey(faces: list[ScanFace], walls: list[ScanWall], ceiling: cKDTree | None) -> list[ScanWall]:
+    result = []
+    for wall in walls:
+        if wall.exterior:
+            face = faces[wall.face]
+            first, last = part_in_storey(face.start + face.direction * wall.start, face.start + face.direction * wall.end, ceiling)
+            wall = replace(wall, start=wall.start + first, end=wall.start + last)
+        if wall.end > wall.start:
+            result.append(wall)
+    return result
+
+
+def without_reveals(scan: ScanWalls) -> ScanWalls:
+    """Without the short stubs that stand square on a front and end free in the room, and those a cut front left alone."""
+    bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
+    tree = STRtree(bands) if bands else None
+
+    def reveal(index: int) -> bool:
+        wall, face = scan.walls[index], scan.faces[scan.walls[index].face]
+        if wall.end - wall.start > REVEAL_M or wall.thickness > 0.25 or wall.evidence.startswith("glazing"):
+            return False
+        if wall.evidence.startswith("one-sided") and len(tree.query(bands[index].buffer(0.10), predicate="intersects")) == 1:
+            return True
+        ends = []
+        for at in (wall.start, wall.end):
+            tip = face.start + face.direction * at - face.facing * wall.thickness / 2
+            ends.append([scan.walls[j] for j in tree.query(Point(tip).buffer(0.10), predicate="intersects") if j != index])
+        fronts = [any((other.exterior or other.evidence.startswith("glazing")) and abs(float(scan.faces[other.face].direction @ face.direction)) < 0.1 for other in end) for end in ends]
+        return any(fronts) and not all(ends)
+
+    return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if not reveal(index)])
 
 
 def scan_plan_faces(scan: ScanWalls) -> list[Any]:
@@ -662,18 +746,29 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
                 return True
         return False
 
-    result = [opening for opening in known if opening.kind != "passage" and not (opening.kind == "DOOR" and on_closed_wall(opening))]
+    def in_pane(middle: np.ndarray, axis: np.ndarray, width: float) -> bool:
+        """A window pane fills the place: its frame is window above a parapet, or next to no door point is in it."""
+        from samcloud.scan_cad.glazing import MIN_WINDOW_FRAME
+
+        for pane in scan.windows:
+            relative = middle - pane.center
+            if abs(float(pane.axis @ axis)) > 0.98 and abs(float(relative @ (-pane.axis[1], pane.axis[0]))) <= 0.40 and abs(float(relative @ pane.axis)) < pane.width / 2:
+                return pane.sill > 0.5 and pane.window_frame >= MIN_WINDOW_FRAME or share(door, middle, axis, width, pane.thickness + 0.10) < 0.15
+        return False
+
+    result = [opening for opening in known if opening.kind != "passage" and not (opening.kind == "DOOR" and (on_closed_wall(opening) or in_pane(
+        np.asarray(opening.center, dtype=float) / upm, np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)]), float(opening.width) / upm)))]
     result = without_free_standing_doors(scan, result, upm)
     for index, (middle, axis, width, thickness) in enumerate(candidates):
         beside = [opening for opening in result if overlaps(opening, middle, axis, width)]
-        if any(opening.kind != "WINDOW" for opening in beside):
+        if any(opening.kind != "WINDOW" for opening in beside) or in_pane(middle, axis, width):
             continue
         doors, free = share(door, middle, axis, width, thickness + 0.10), share(floor, middle, axis, width, thickness)
         leaf = share(door, middle, axis, width + 0.20, 2 * width)  # an open leaf stands beside its opening
         is_door = width <= 2.60 and (doors >= 0.15 or free >= 0.2 and leaf >= 0.01 or index < gaps and leaf >= 0.05)
         is_door = is_door or index < gaps and max(free, doors) >= 0.1 and framed(middle, axis, width, thickness) or index >= measured
         if index >= corners:  # only a frame closes a corner
-            is_door = max(doors, share(window, middle, axis, width, thickness + 0.10)) >= 0.1 and framed(middle, axis, width, thickness)
+            is_door = (doors + share(window, middle, axis, width, thickness + 0.10) >= 0.1 or free >= 0.2 and leaf >= 0.02) and framed(middle, axis, width, thickness)
             if not is_door:
                 continue
         if not is_door and (beside or free < 0.5 or share(window, middle, axis, width, thickness + 0.10) >= 0.2):
