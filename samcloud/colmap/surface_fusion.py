@@ -67,6 +67,7 @@ import numpy as np
 
 from samcloud.engine.ply_io import read_vertex_array
 from samcloud.colmap.plane_fill import View, read_colmap_array
+from samcloud.core.images import read_stored
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -1774,7 +1775,7 @@ def consolidate_classified_cloud(
         return cv2.imread(str(path), cv2.IMREAD_UNCHANGED) if path.is_file() else None
 
     def read_image(name: str) -> np.ndarray | None:
-        image = cv2.imread(str(dense_dir / "images" / name), cv2.IMREAD_COLOR)
+        image = read_stored(dense_dir / "images" / name)
         return None if image is None else image[:, :, ::-1].copy()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"

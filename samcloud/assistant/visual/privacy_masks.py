@@ -50,7 +50,8 @@ LOGGER = logging.getLogger(__name__)
 #    broad reused "television" polygons over a wardrobe and a window.
 # 3: masks are computed on the stored pixels (no EXIF orientation) of exactly the hashed file; licence plates added.
 # 4: SAM sees the photo upright (the mask is turned back to the stored pixels); large plate hits need a normal score.
-PRIVACY_VERSION = "4"
+# 5: size limit of plate hits per connected area; what touches a sure plate stays.
+PRIVACY_VERSION = "5"
 INDEX_SCHEMA = 1
 
 MASK_NONE = 0
@@ -551,14 +552,23 @@ def _label_classes(labeler: Any) -> tuple[int | None, int | None]:
 def _plausible_plates(found: np.ndarray, confidence: np.ndarray) -> np.ndarray:
     """``found`` without large uncertain hits (see :data:`PLATE_LARGE_SHARE`).
 
-    Every hit carries its own confidence, so a small plate inside a rejected large hit stays.
+    A hit is a connected area of one confidence, so a small plate inside a rejected large hit stays.  A large plate can
+    be split over SAM tiles with different scores: an area connected to a sure plate always stays.
     """
+    import cv2
+
+    sure = found & (confidence >= PLATE_LARGE_MIN_CONFIDENCE)
+    _count, areas = cv2.connectedComponents(found.astype(np.uint8))
+    unsure = found & ~np.isin(areas, np.unique(areas[sure]))
+    limit = PLATE_LARGE_SHARE * found.size
     keep = found.copy()
-    unsure = found & (confidence < PLATE_LARGE_MIN_CONFIDENCE)
     for value in np.unique(confidence[unsure]):
         hit = unsure & (confidence == value)
-        if hit.sum() > PLATE_LARGE_SHARE * found.size:
-            keep &= ~hit
+        if hit.sum() <= limit:
+            continue
+        _count, parts, stats, _centres = cv2.connectedComponentsWithStats(hit.astype(np.uint8))
+        large = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] > limit) + 1
+        keep &= ~np.isin(parts, large)
     return keep
 
 

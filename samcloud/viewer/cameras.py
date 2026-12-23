@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import yaml
 
+from samcloud.core.images import read_stored
 from samcloud.core.sparse_model import resolve_sparse_model
 
 
@@ -72,7 +73,7 @@ def camera_thumbnail(project_directory: Path, camera_id: str, size: object = 320
         encoded = _THUMBNAIL_CACHE.get(cache_key)
     if encoded is not None:
         return encoded
-    pixels = cv2.imread(str(source), cv2.IMREAD_COLOR)
+    pixels = read_stored(source)
     if pixels is None:
         raise FileNotFoundError("Camera image cannot be read")
     height, width = pixels.shape[:2]

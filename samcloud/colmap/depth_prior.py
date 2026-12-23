@@ -37,6 +37,7 @@ from typing import Any, Callable, Protocol
 import numpy as np
 
 from samcloud.colmap.plane_fill import View, read_colmap_array
+from samcloud.core.images import read_stored
 from samcloud.core.paths import MODELS_DIRECTORY, PROJECT_ROOT
 
 MODEL_CONFIGS: dict[str, dict[str, Any]] = {
@@ -641,8 +642,6 @@ def compute_depth_priors(
     (a MoGe-2 shadow of a Depth-Anything project kept 357 stale Depth-Anything priors, 2026-12-05).
     Providers with ``uses_intrinsics`` (MoGe-2) get the view's horizontal field of view.
     """
-    import cv2
-
     settings = {**DEFAULTS, **(settings or {})}
     dense_dir = Path(dense_dir)
     prior_dir = dense_dir / "depth_prior"
@@ -658,7 +657,7 @@ def compute_depth_priors(
         getattr(estimator, "supports_normals", False)
     )
     normals_dir = dense_dir / "depth_normals"
-    reader = image_reader or (lambda path: cv2.imread(str(path), cv2.IMREAD_COLOR))
+    reader = image_reader or read_stored
     total = 2 * len(views)
     fits, errors, retry = [], [], []
     skipped = 0

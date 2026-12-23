@@ -140,8 +140,11 @@ class PrivateSource:
         return self._cache[name]
 
     def render(self, frame: Frame, camera: Any) -> tuple[np.ndarray, np.ndarray] | None:
-        """(pixelated BGR render, privacy raster) of :func:`render`; ``None`` when a photo in it has no valid mask."""
-        from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, MASK_SCREEN, ensure_privacy_masks
+        """(pixelated BGR render, privacy raster) of :func:`render`; ``None`` when a photo in it has no valid mask.
+
+        The raster holds the widened regions of :func:`privacy_regions`, taken in the photo and not in the render:
+        exactly the pixels that are pixelated."""
+        from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, MASK_SCREEN, ensure_privacy_masks, privacy_regions
 
         faces: list[Any] = []
         render(frame, camera, faces.append)  # only the photos this view really shows
@@ -149,8 +152,13 @@ class PrivateSource:
         if not faces or any(self._read(face) is None for face in faces):
             return None
         raster = np.zeros((camera.height, camera.width), np.uint8)
+        regions = {str(face.name): privacy_regions(self._read(face)[1]) for face in faces}
         for value in (MASK_SCREEN, MASK_PLATE, MASK_PERSON):  # the person wins
-            layer, _valid = render(frame, camera, lambda face, value=value: np.dstack([(self._read(face)[1] == value) * np.uint8(255)] * 3))
+            def region(face: Any, value: int = value) -> np.ndarray:
+                found = regions[str(face.name)].get(value)
+                return np.zeros((*self._read(face)[1].shape, 3), np.uint8) if found is None else np.dstack([found * np.uint8(255)] * 3)
+
+            layer, _valid = render(frame, camera, region)
             raster[layer[..., 0] > 0] = value
         return render(frame, camera, lambda face: self._read(face)[0])[0], raster
 

@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, SCREEN_PROMPTS
+from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, SCREEN_PROMPTS, privacy_regions
 
 PERSON_PROMPTS = ("person", "face")
 MIN_OVERLAP = 0.3  # share of a SAM component that must lie on the projected object points
@@ -67,12 +67,15 @@ class SamMasker:
 
 def object_mask(labels: np.ndarray, points: np.ndarray, private: np.ndarray, *, is_screen: bool = False) -> tuple[np.ndarray, dict[str, Any]]:
     """(object mask, info) from the SAM raster (1 object, 2 person, 3 screen), the projected point mask and the
-    privacy raster ``private`` of the same view: its persons and plates are never part of the object."""
+    privacy raster ``private`` of the same view: its persons and plates (already widened there) are never part of the
+    object, nor is the widened person of the SAM raster."""
     import cv2
 
     info: dict[str, Any] = {}
     person = (labels == 2) | (private == MASK_PERSON)
     hidden = person | (private == MASK_PLATE)
+    for region in privacy_regions(np.where(labels == 2, MASK_PERSON, 0)).values():
+        hidden |= region > 0
     sam = ((labels == 1) | ((labels == 3) & is_screen)) & ~hidden
     count, components = cv2.connectedComponents(sam.astype(np.uint8))
     keep = np.zeros_like(sam)

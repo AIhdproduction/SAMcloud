@@ -252,6 +252,103 @@ def test_large_uncertain_plate_hits_are_dropped_but_a_close_up_plate_stays() -> 
     assert kept[20:26, 30:50].all() and kept[80:90, :30].all() and kept[:90, 110:].all()
 
 
+def test_plate_size_limit_counts_connected_areas() -> None:
+    found, sure = np.zeros((100, 200), bool), np.zeros((100, 200), np.float16)
+    for window, confidence in (((slice(0, 30), slice(0, 40)), 0.45), ((slice(0, 30), slice(40, 80)), 0.38),  # one plate over two tiles
+                               ((slice(60, 75), slice(0, 20)), 0.2), ((slice(60, 75), slice(40, 60)), 0.2),  # 1.5 % each, same score
+                               ((slice(50, 100), slice(100, 200)), 0.38)):  # alone and large: a wall
+        found[window], sure[window] = True, confidence
+    kept = pm._plausible_plates(found, sure)
+    assert kept[:30, :80].all() and kept[60:75, :20].all() and kept[60:75, 40:60].all()
+    assert not kept[:, 100:].any()
+
+
+def test_object_mask_leaves_out_the_widened_person_of_sam() -> None:
+    from samcloud.bim.furniture_helper.masks import object_mask
+
+    points, private = np.ones((100, 200), bool), np.zeros((100, 200), np.uint8)
+    for rest in (1, 0):  # SAM found the object / fallback to the points
+        labels = np.full((100, 200), rest, np.uint8)
+        labels[40:50, 60:70] = 2
+        mask, info = object_mask(labels, points, private)
+        assert info["source"] == ("sam" if rest else "points") and info["person_on_object"] == 0.005
+        around = np.zeros_like(points)
+        around[40 - pm.PERSON_DILATION_PX:50 + pm.PERSON_DILATION_PX, 60 - pm.PERSON_DILATION_PX:70 + pm.PERSON_DILATION_PX] = True
+        assert np.array_equal(mask, ~around)
+
+
+def test_private_render_marks_every_pixelated_pixel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The raster that is cut out of the TRELLIS crop covers the widened regions, also in a magnified render."""
+    from samcloud.bim.furniture_helper import views
+    from samcloud.tools.class_audit.cameras import look_at
+
+    face = look_at((0, 0, 0), (0, 1, 0), (0, 0, 1), 90.0, 200, 200, "v.jpg")
+    zoomed = look_at((0, 0, 0), (0, 1, 0), (0, 0, 1), 40.0, 400, 400, "zoom")
+    mask = np.zeros((200, 200), np.uint8)
+    mask[80:100, 80:95], mask[105:112, 105:125] = pm.MASK_PERSON, pm.MASK_PLATE
+    clear = np.random.default_rng(1).integers(0, 255, (200, 200, 3), np.uint8)
+    source = views.PrivateSource.__new__(views.PrivateSource)
+    source._project, source._cache = tmp_path, {"v.jpg": (pm.apply_privacy(clear, mask), mask)}
+    monkeypatch.setattr(pm, "ensure_privacy_masks", lambda *_a, **_k: None)
+    frame = SimpleNamespace(faces=[face])
+    private, raster = source.render(frame, zoomed)
+    changed = (private != views.render(frame, zoomed, lambda _face: clear)[0]).any(axis=2)
+    assert changed.sum() > 5000 and not (changed & (raster == 0)).any()
+    assert (raster == pm.MASK_PERSON).any() and (raster == pm.MASK_PLATE).any()
+
+
+@pytest.mark.parametrize("orientation", [1, 3, 6, 8])
+def test_photo_views_use_the_pixels_of_colmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, orientation: int) -> None:
+    """Camera thumbnail, control-point crop and checkpoint crop: the frame of u/v, with no EXIF left for the browser."""
+    from samcloud.app import gcp_review
+    from samcloud.drone import checkpoints
+    from samcloud.viewer import cameras
+
+    rgb = np.zeros((120, 200, 3), np.uint8)
+    rgb[20:28, 150:158] = 255  # the target at u=154, v=24
+    path = tmp_path / "inputs" / "images" / "p.jpg"
+    save_with_orientation(path, rgb, orientation)
+
+    data, size, origin_u, origin_v = gcp_review.image_crop(tmp_path, "p.jpg", 154, 24, 64, "original")
+    crop = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    v, u = (axis.mean() / 2 for axis in np.nonzero(crop > 128))
+    assert (origin_u + u, origin_v + v) == pytest.approx((154, 24), abs=1)
+
+    monkeypatch.setattr(cameras, "camera_payload", lambda _project: {})
+    monkeypatch.setitem(cameras._PAYLOAD_CACHE, tmp_path.resolve(), ("", {}, {"c": path.resolve()}))
+    encoded = cameras.camera_thumbnail(tmp_path, "c", 200)
+    shown = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert shown.shape == (120, 200) and shown[24, 154] > 200 and b"Exif" not in encoded
+
+    point = [{"name": "P1"}]
+    checkpoints._write_crops(tmp_path / "crops", point, {"P1": [{"image": "p.jpg", "u": 154, "v": 24, "reprojection_px": 0.1}]}, {}, {"p.jpg": path})
+    crop = cv2.imread(str(tmp_path / "crops" / "P1_p.png"), cv2.IMREAD_GRAYSCALE)
+    assert crop[crop.shape[0] // 2, crop.shape[1] // 2] > 200
+
+
+def test_undistorted_images_keep_the_exif_flag_and_the_dense_steps_ignore_it(tmp_path: Path) -> None:
+    """COLMAP copies the EXIF orientation into dense/images but works on the stored pixels, as its depth maps do."""
+    import pycolmap
+
+    from samcloud.colmap.plane_fill import _read_image
+
+    save_with_orientation(tmp_path / "images" / "p.jpg", textured(120, 160, (20, 20, 20), (230, 230, 230)), 6)
+    model = pycolmap.Reconstruction()
+    model.add_camera_with_trivial_rig(pycolmap.Camera(camera_id=1, model="SIMPLE_RADIAL", width=160, height=120, params=[150.0, 80.0, 60.0, 0.05]))
+    model.add_image_with_trivial_frame(pycolmap.Image(name="p.jpg", camera_id=1, image_id=1), pycolmap.Rigid3d())
+    (tmp_path / "sparse").mkdir()
+    model.write(tmp_path / "sparse")
+    pycolmap.undistort_images(tmp_path / "dense", tmp_path / "sparse", tmp_path / "images")
+    path = tmp_path / "dense" / "images" / "p.jpg"
+    camera = next(iter(pycolmap.Reconstruction(tmp_path / "dense" / "sparse").cameras.values()))
+    with Image.open(path) as image:
+        assert image.getexif().get(0x0112) == 6
+    assert cv2.imread(str(path)).shape[:2] == (camera.width, camera.height)  # what the plain reader makes of it
+    assert _read_image(path).shape[:2] == read_stored(path).shape[:2] == (camera.height, camera.width)
+    for name in ("depth_fill", "depth_prior", "plane_fill", "surface_fusion"):  # colour photos only via read_stored
+        assert "IMREAD_COLOR" not in (ROOT / "samcloud" / "colmap" / f"{name}.py").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(("module", "name"), [("sam_labeler", "HeadFusionLabeler"), ("flurseg_labeler", "FlurSegLabeler")])
 def test_classification_reads_the_frame_of_the_cameras(tmp_path: Path, module: str, name: str) -> None:
     import importlib

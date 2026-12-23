@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
+from samcloud.core.images import read_stored
 from samcloud.engine.ply_io import read_vertex_array
 
 DEFAULTS: dict[str, Any] = {
@@ -416,9 +417,7 @@ def verify_candidates(
 
 
 def _read_image(path: Path) -> np.ndarray | None:
-    import cv2
-
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    image = read_stored(path)
     return None if image is None else image[:, :, ::-1]
 
 
