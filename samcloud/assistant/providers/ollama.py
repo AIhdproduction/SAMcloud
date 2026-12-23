@@ -48,6 +48,7 @@ from samcloud.assistant.providers.base import (
 )
 
 LOGGER = logging.getLogger(__name__)
+_REMOTE: dict[tuple[str, str], bool] = {}  # (server, model) -> it runs at a remote service, as the server last said
 _STOP_REASONS = {"stop": "end_turn", "length": "max_tokens"}
 
 DEFAULT_NUM_CTX_MAX = (
@@ -344,6 +345,16 @@ def is_local_url(url: str) -> bool:
     )
 
 
+def _server(url: str | None) -> str:
+    return str(url or "http://localhost:11434").strip().rstrip("/")
+
+
+def known_remote(url: str, model: str) -> bool | None:
+    """Whether a model of this Ollama server runs at a remote service (also an alias without "cloud" in its name); None
+    when the server was not asked yet.  No request."""
+    return _REMOTE.get((_server(url), model))
+
+
 def is_instruct(model_id: str) -> bool:
     """True for instruction / chat tuned model names (``...-instruct``, ``...-chat``, ``...-it``)."""
     return bool(_INSTRUCT.search(str(model_id or "")))
@@ -458,7 +469,7 @@ class OllamaProvider(BaseProvider):
         num_ctx: Any = "auto",
         num_ctx_max: int | None = None,
     ) -> None:
-        self.base_url = str(base_url or "http://localhost:11434").strip().rstrip("/")
+        self.base_url = _server(base_url)
         self.timeout = timeout
         self.num_ctx = num_ctx
         self.num_ctx_max = _int_or_none(num_ctx_max) or DEFAULT_NUM_CTX_MAX
@@ -693,6 +704,7 @@ class OllamaProvider(BaseProvider):
                     info.context_length = info.context_length or shown.context_length
                     info.parameter_size = info.parameter_size or shown.parameter_size
                     info.effort_levels = info.effort_levels or shown.effort_levels
+            _REMOTE[self.base_url, info.id] = info.remote
             result.append(info)
         return result
 
@@ -723,6 +735,7 @@ class OllamaProvider(BaseProvider):
             )
             info.parameter_size = str(details.get("parameter_size") or "") or None
             info.remote = bool(data.get("remote_host") or data.get("remote_model"))
+            _REMOTE[self.base_url, model] = info.remote
         self._show_cache[model] = info
         return ModelInfo(**vars(info))
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from samcloud.assistant.service import AssistantService
 from test_assistant_agent import FakeProvider, call, say
 from test_assistant_markings import _jpeg
 from test_assistant_panel import (  # noqa: F401 - fixtures
-    _chips, _dxf_user, _element, _emit, _enable_assistant, _has, _pick, _private_config, _project, _set, _use, jobs,
+    _chips, _dxf_user, _element, _emit, _enable_assistant, _eventually, _has, _pick, _private_config, _project, _set, _use, jobs,
 )
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -173,3 +174,19 @@ async def test_project_photo_of_the_marked_place(tmp_path: Path, monkeypatch: py
         assert asked[0]["type"] == "missing" and len(_panel(project).photos) == 1
         assert _panel(project).photos[0]["view"] == {"view": "a.jpg", "distance_m": 2.0}
         assert not _has(user, "assistant-photo-blind")
+
+
+@pytest.mark.anyio
+async def test_chat_start_removes_old_unsent_photos_but_not_the_attached_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list  # noqa: F811
+) -> None:
+    project = _project(tmp_path)
+    _enable_assistant()
+    left, attached = (user_photos.add(project, _jpeg((40, 30))) for _ in range(2))
+    for path in user_photos.folder(project).iterdir():
+        os.utime(path, (1000, 1000))
+    monkeypatch.setitem(panel_module._KEPT, (str(project), "other storey"), {"photos": [{"id": attached, "thumb": "", "view": None}]})
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="assistant-panel")
+        await _eventually(lambda: user_photos.path_of(project, left) is None)
+    assert user_photos.path_of(project, attached) is not None

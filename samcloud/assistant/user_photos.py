@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 import uuid
 import warnings
 from pathlib import Path
@@ -24,6 +25,7 @@ MAX_PIXELS = 120_000_000
 JPEG_QUALITY = 88
 SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 FOLDER = "user_photos"
+UNSENT_KEPT_S = 24 * 3600  # an attached photo that was never sent stays this long
 _ID = re.compile(r"[0-9a-f]{12}")
 
 
@@ -100,13 +102,43 @@ def remove(project: Path | str, photo_id: Any) -> bool:
     if path is None:
         return False
     try:
-        for record in path.parent.parent.rglob("*.json"):
-            if str(photo_id) in record.read_text(encoding="utf-8", errors="replace"):
-                return False
+        if _referenced(project, {str(photo_id)}):
+            return False
         path.unlink()
     except OSError:
         return False  # unreadable history or a locked file: keep the photo
     return True
+
+
+def _referenced(project: Path | str, photo_ids: set[str]) -> set[str]:
+    """The ids that a chat, an edit or another JSON file of the assistant contains; ``OSError`` when one is unreadable."""
+    found: set[str] = set()
+    for record in folder(project).parent.rglob("*.json"):
+        text = record.read_text(encoding="utf-8", errors="replace")
+        found |= {photo_id for photo_id in photo_ids if photo_id in text}
+    return found
+
+
+def remove_unsent(project: Path | str, keep: set[str] | None = None) -> int:
+    """Delete stored photos older than :data:`UNSENT_KEPT_S` that nothing refers to and that are not in ``keep`` (still
+    attached to an unsent text); returns how many.  Other files of the folder are never touched."""
+    limit = time.time() - UNSENT_KEPT_S
+    try:
+        old = {path.stem: path for path in folder(project).glob("*.jpg")
+               if _ID.fullmatch(path.stem) and path.stem not in (keep or ()) and path.stat().st_mtime < limit}
+        if not old:
+            return 0
+        used = _referenced(project, set(old))
+    except OSError:
+        return 0  # unreadable history: keep every photo
+    count = 0
+    for photo_id in old.keys() - used:
+        try:
+            old[photo_id].unlink()
+            count += 1
+        except OSError:
+            pass  # locked: the next start tries again
+    return count
 
 
 def prompt_note(count: int, links: list[str], views: list[dict[str, Any] | None] | None = None) -> str:
@@ -129,4 +161,4 @@ def prompt_note(count: int, links: list[str], views: list[dict[str, Any] | None]
 
 
 __all__ = ["MAX_BYTES", "MAX_PHOTOS", "MAX_SIDE_PX", "SUFFIXES", "PhotoError", "add", "folder", "load", "normalize", "path_of",
-           "prompt_note", "remove"]
+           "prompt_note", "remove", "remove_unsent"]

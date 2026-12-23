@@ -166,8 +166,9 @@ _FILLED = {"add_furniture": ("box",), "add_custom_element": ("placement",), "add
 """Parameters SAMcloud can fill in from a marking, so the model may leave them out."""
 
 
-def _call_shape(arguments: dict[str, Any], offset: list[float]) -> Any:
-    """Where an ``add_*`` call puts its element (shapely, frame of the markings); None without a usable place."""
+def call_shape(arguments: dict[str, Any], offset: list[float], plan: Any = None) -> Any:
+    """Where an ``add_*`` call puts its element (shapely, frame of the markings); None without a usable place.  ``plan``
+    resolves the wall of an opening given by ``wall`` and ``position_m``."""
     from shapely.geometry import LineString, Point, Polygon
 
     def xy(value: Any) -> tuple[float, float]:
@@ -185,7 +186,14 @@ def _call_shape(arguments: dict[str, Any], offset: list[float]) -> Any:
             return LineString([xy(arguments["start"]), xy(arguments["end"])])
         if arguments.get("outline"):
             return Polygon([xy(point) for point in arguments["outline"]]).buffer(0)
-    except (KeyError, IndexError, TypeError, ValueError):
+        if arguments.get("position_m") is not None:
+            wall = next((wall for wall in getattr(plan, "walls", None) or [] if str(wall.id) == str(arguments.get("wall"))), None)
+            if wall is not None:
+                upm = float(plan.units_per_metre or 1.0)
+                (x0, y0), (x1, y1) = ([float(v) / upm for v in wall.centreline[end][:2]] for end in (0, -1))
+                share = _finite(arguments["position_m"]) / math.hypot(x1 - x0, y1 - y0)
+                return Point(x0 + (x1 - x0) * share, y0 + (y1 - y0) * share)
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
         pass
     return None
 
@@ -197,17 +205,47 @@ def _area(marking: dict[str, Any]) -> Any:
     return Polygon(marking["ring"]) if marking.get("ring") else Point(float(marking["x"]), float(marking["y"]))
 
 
-def nearby(arguments: dict[str, Any], markings: list[dict[str, Any]], offset: list[float]) -> dict[str, Any] | None:
+def nearby(arguments: dict[str, Any], markings: list[dict[str, Any]], offset: list[float],
+           plan: Any = None) -> dict[str, Any] | None:
     """The marking an ``add_*`` call lies at (nearest within ``NEARBY_M``) when the call does not name one."""
-    shape = _call_shape(arguments, offset)
+    shape = call_shape(arguments, offset, plan)
     if shape is None or shape.is_empty:
         return None
-    distance, index = min(((_area(item).distance(shape), index) for index, item in enumerate(markings)), default=(math.inf, 0))
+    return _nearest(markings, [shape])
+
+
+def _nearest(markings: list[dict[str, Any]], shapes: list[Any]) -> dict[str, Any] | None:
+    distance, index = min(((_area(item).distance(shape), index) for index, item in enumerate(markings) for shape in shapes),
+                          default=(math.inf, 0))
     return markings[index] if distance <= NEARBY_M else None
 
 
-def check_place(marking: dict[str, Any], shapes: list[Any]) -> None:
-    """Refuse a new element (its outlines in the frame of the markings) further than ``NEARBY_M`` from its marking."""
+def not_nearby(markings: list[dict[str, Any]]) -> Exception:
+    """The error for an ``add_*`` call away from every marking that does not say where it belongs."""
+    from samcloud.assistant.edits import EditError
+
+    ids = ", ".join(str(item.get("id")) for item in markings)
+    return EditError(
+        f"The element is not within {NEARBY_M:g} m of a marking of the user ({ids}). Pass {MARKING_PARAM} = the id of "
+        f"the marking it belongs to, or {MARKING_PARAM} = {NO_MARKING} if the user asked for it at another place.",
+        key="assistant.edit.bad_params", params={"param": MARKING_PARAM})
+
+
+def own_ids(changes: list[Any]) -> list[str]:
+    """Ids of the elements an op adds itself: those of the kind of its first added one.  What follows from them (the
+    rooms a new wall splits off) can lie anywhere."""
+    added = [change for change in changes if change.change == "added"]
+    return [change.element_id for change in added if change.kind == added[0].kind]
+
+
+def check_place(marking: dict[str, Any], shapes: list[Any]) -> dict[str, Any]:
+    """The marking of a new element (its outlines in the frame of the markings); one further than ``NEARBY_M`` from it is
+    refused.  ``{"any": [...]}`` = the call did not show its place: the marking the element turned out to lie at."""
+    if "any" in marking:
+        found = _nearest(marking["any"], [shape for shape in shapes if shape is not None and not shape.is_empty])
+        if found is None:
+            raise not_nearby(marking["any"])
+        return {**found, "allowed": marking["allowed"]}
     distance = min((_area(marking).distance(shape) for shape in shapes if shape is not None and not shape.is_empty), default=0.0)
     if distance > NEARBY_M:
         from samcloud.assistant.edits import EditError
@@ -216,11 +254,12 @@ def check_place(marking: dict[str, Any], shapes: list[Any]) -> None:
             f"The element would lie {distance:.2f} m away from marking {marking['id']}; at most {NEARBY_M:g} m are allowed. "
             "Measure at the marked place and call the tool again with a position there.",
             key="assistant.edit.off_marking", params={"id": marking["id"], "distance": f"{distance:.2f}", "max": f"{NEARBY_M:g}"})
+    return marking
 
 
 def _wall_at(start: Any, end: Any, thickness: Any, marking: dict[str, Any]) -> tuple[list[float], list[float]] | None:
     """Ends of a new wall at the marking: measured ends stay when the wall body covers the marked place, else the wall
-    moves onto it.  Without ends a marked rectangle is the wall (its long centre line).  None = nothing to move."""
+    moves sideways onto it and grows to a place beyond one of its ends.  Without ends a marked rectangle is the wall (its long centre line).  None = nothing to move."""
     from shapely.ops import nearest_points
 
     area = _area(marking)
@@ -228,7 +267,7 @@ def _wall_at(start: Any, end: Any, thickness: Any, marking: dict[str, Any]) -> t
         corners = list(area.minimum_rotated_rectangle.exterior.coords)[:4]
         middle = [[(corners[i][k] + corners[(i + 1) % 4][k]) / 2.0 for k in (0, 1)] for i in range(4)]
         return max(((middle[0], middle[2]), (middle[1], middle[3])), key=lambda ends: math.dist(*ends))
-    line = _call_shape({"start": start, "end": end}, [0.0, 0.0])
+    line = call_shape({"start": start, "end": end}, [0.0, 0.0])
     if line is None or line.length <= 0.0:
         return None  # the tool reports the wrong parameter itself
     try:
@@ -240,7 +279,13 @@ def _wall_at(start: Any, end: Any, thickness: Any, marking: dict[str, Any]) -> t
     on_line, target = nearest_points(line, area)
     dx, dy = target.x - on_line.x, target.y - on_line.y
     (x0, y0), (x1, y1) = line.coords
-    return [x0 + dx, y0 + dy], [x1 + dx, y1 + dy]
+    ux, uy = (x1 - x0) / line.length, (y1 - y0) / line.length
+    along = dx * ux + dy * uy  # not 0 only beyond an end: < 0 before the start, > 0 after the end
+    sx, sy = dx - along * ux, dy - along * uy
+    if math.hypot(sx, sy) <= half:
+        sx = sy = 0.0  # the longer wall covers the place already
+    first, last = min(along, 0.0), max(along, 0.0)
+    return [x0 + sx + first * ux, y0 + sy + first * uy], [x1 + sx + last * ux, y1 + sy + last * uy]
 
 
 def _nearest_wall(plan: Any, x: float, y: float) -> str | None:
@@ -321,6 +366,8 @@ def _box_at(box: Any, x: float, y: float, ring: Any, *, centred: bool) -> dict[s
 
 def provenance(marking: dict[str, Any]) -> dict[str, Any]:
     """What an op keeps of its marking (``params["_marking"]``)."""
+    if "any" in marking:
+        return {"any": [provenance(item) for item in marking["any"]]}
     return {key: marking[key] for key in ("id", "x", "y", "z", "kind", "view", "ring") if marking.get(key) not in (None, "")}
 
 
@@ -336,5 +383,5 @@ def only_from_user(op: dict[str, Any]) -> bool:
     return not checked or bool(params.get("manual") or params.get("_user_only"))
 
 
-__all__ = ["KINDS", "MARKING_PARAM", "NO_MARKING", "anchor_arguments", "check_place", "chip_label", "clean_text", "is_marking", "kind_label", "nearby", "new_marking", "only_from_user",
+__all__ = ["KINDS", "MARKING_PARAM", "NO_MARKING", "anchor_arguments", "call_shape", "check_place", "chip_label", "clean_text", "is_marking", "kind_label", "nearby", "new_marking", "not_nearby", "only_from_user", "own_ids",
            "prompt_block", "provenance", "rectangle", "with_marking_parameter"]

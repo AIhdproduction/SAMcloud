@@ -1563,9 +1563,9 @@ class Proposal:
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]
         if self.user_place is not None and not replay:
-            from samcloud.assistant.markings import check_place
+            from samcloud.assistant.markings import check_place, own_ids
 
-            check_place(self.user_place, [_shape_m(work, element_id) for element_id in created])
+            op.params["_marking"] = dict(check_place(self.user_place, [_shape_m(work, item) for item in own_ids(changes)]))
         if created:
             ctx.resolved["_created_ids"] = created
         op.params.update(ctx.resolved)

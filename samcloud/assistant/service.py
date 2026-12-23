@@ -528,6 +528,12 @@ class AssistantService:
         """Delete a photo that was attached but never sent; one that the history refers to stays."""
         return user_photos.remove(self.project, photo_id)
 
+    def remove_unsent_photos(self, keep: set[str]) -> int:
+        """Delete attached photos that were never sent (older than a day, not in ``keep``)."""
+        from samcloud.assistant import user_photos
+
+        return user_photos.remove_unsent(self.project, keep)
+
     def photos_seen(self) -> bool:
         """Whether the chosen model gets attached photos (its settings and what the provider says about the model)."""
         from samcloud.assistant.credentials import load_ai_credentials
@@ -544,8 +550,8 @@ class AssistantService:
     def photos_leave_computer(self) -> bool:
         """True unless the chosen AI runs on this computer (decided by the address it is asked at)."""
         from samcloud.assistant.credentials import load_ai_credentials
-        from samcloud.assistant.providers.ollama import is_local_url
-        from samcloud.assistant.settings import DEFAULT_OLLAMA_URL
+        from samcloud.assistant.providers.ollama import is_local_url, known_remote
+        from samcloud.assistant.settings import DEFAULT_OLLAMA_URL, effective_model
 
         settings = _resolved_settings(self.project)
         if settings is None:
@@ -553,8 +559,9 @@ class AssistantService:
         if settings.provider != "ollama":
             return bool(settings.is_cloud)
         url = load_ai_credentials().get("ollama_url") or settings.ollama_url_default or DEFAULT_OLLAMA_URL
-        # a local Ollama passes its "...:cloud" / "...-cloud" models on to a remote service
-        return not is_local_url(url) or str(settings.model or "").lower().endswith((":cloud", "-cloud"))
+        # a local Ollama passes its "...:cloud" / "...-cloud" models and their aliases on to a remote service
+        model = effective_model(settings)
+        return not is_local_url(url) or model.lower().endswith((":cloud", "-cloud")) or known_remote(url, model) is True
 
     # -------------------------------------------------------------------------------------------------------- ask
     def _ask_lock(self) -> threading.Lock:

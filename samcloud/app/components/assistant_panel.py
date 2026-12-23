@@ -676,6 +676,7 @@ class AssistantPanel:
         else:
             self.selection = self._open_markings()
         self.photos = list(kept.get("photos") or [])
+        ui.timer(1.0, self._remove_unsent_photos, once=True)
         turn = running_turn(service)
         if (
             turn is not None
@@ -1965,6 +1966,11 @@ class AssistantPanel:
         if self.photos_seen is None:
             await self._check_photos_seen()
         self.photo_row.refresh()
+
+    async def _remove_unsent_photos(self) -> None:
+        """Photos attached in an earlier visit and never sent; those still attached in any storey's chat stay."""
+        keep = {photo["id"] for state in _KEPT.values() for photo in state.get("photos") or []}
+        await run.io_bound(self.service.remove_unsent_photos, keep)
 
     async def _check_photos_seen(self) -> None:
         try:

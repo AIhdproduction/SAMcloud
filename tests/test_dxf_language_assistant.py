@@ -8,7 +8,6 @@ import json
 import logging
 import re
 import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -181,6 +180,7 @@ def test_recompute_reapplies_and_reports_stale_edits(tmp_path: Path, monkeypatch
 
 def test_refinement_reapplies_edits_through_the_clean_plan_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.assistant.edits import EditOp
+    from samcloud.bim import openings3d
     from samcloud.bim.plan_model import load_plan_model, save_plan_model
 
     project = make_project(tmp_path, with_cloud=False)
@@ -194,13 +194,10 @@ def test_refinement_reapplies_edits_through_the_clean_plan_rewrite(tmp_path: Pat
         save_plan_model(renumbered_recompute(base), _cache(project))
         return SimpleNamespace(project_name=project.name)
 
-    module = types.ModuleType("samcloud.bim.openings3d")
-    module.refine_level_openings = lambda *_a, **_k: (calls.append("refine"), SimpleNamespace(status="ok", mode="3d", openings=2, changed=True, seconds=0.1, message=""))[1]
-    module.plan_has_current_openings = lambda *_a, **_k: False
-    pipeline = types.ModuleType("samcloud.bim.openings3d.pipeline")
-    pipeline.refined_openings_applied = lambda *_a, **_k: (True, "")
-    monkeypatch.setitem(sys.modules, "samcloud.bim.openings3d", module)
-    monkeypatch.setitem(sys.modules, "samcloud.bim.openings3d.pipeline", pipeline)
+    # patched on the real package: the steps in between (storey windows) run as in production
+    monkeypatch.setattr(openings3d, "refine_level_openings", lambda *_a, **_k: (calls.append("refine"), SimpleNamespace(status="ok", mode="3d", openings=2, changed=True, seconds=0.1, message=""))[1])
+    monkeypatch.setattr(openings3d, "plan_has_current_openings", lambda *_a, **_k: False)
+    monkeypatch.setattr(openings3d.pipeline, "refined_openings_applied", lambda *_a, **_k: (True, ""))
     monkeypatch.setattr(jobs, "generate_clean_plan", regenerate)
     jobs.run_refine_openings(project, project / "cloud.ply", LEVEL_ID, lambda *_a: None, CancelToken(), LOGGER, mode="indoor")
     assert calls == ["refine", "clean_plan"]

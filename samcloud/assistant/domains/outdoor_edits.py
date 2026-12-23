@@ -1738,9 +1738,10 @@ class OutdoorProposal:
         _label_changes(changes, labels_before, display_labels(work))
         created = [change.element_id for change in changes if change.change == "added"]
         if self.user_place is not None and not replay:
-            from samcloud.assistant.markings import check_place
+            from samcloud.assistant.markings import check_place, own_ids
 
-            check_place(self.user_place, _new_shapes(work, created, ctx.resolved.get("_window")))
+            shapes = _new_shapes(work, own_ids(changes), ctx.resolved.get("_window"))
+            op.params["_marking"] = dict(check_place(self.user_place, shapes))
         if created:
             ctx.resolved["_created_ids"] = created
         op.params.update(ctx.resolved)
