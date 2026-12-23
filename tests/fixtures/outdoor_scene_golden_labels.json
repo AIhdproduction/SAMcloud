@@ -27,7 +27,7 @@
  "dxf_document_sha256": "ac41ed8abe5f7d40b9faf80cdf4b502be1acf4d2abd6c4ff39ca3db80426b20f",
  "dxf_entities_sha256": "d087a3342e5a94f9ad66541f65545ae7424b9259918e8223f779035d63808074",
  "dxf_styling_sha256": "6a83611a5d8b3119077873d42bba7850c2ee24e5600ccdb35c845d47c865ff34",
- "ifc_sha256": "bb33632e2c760be69426119a6aab84062da7a85225c164f749211a4c607de032",
+ "ifc_sha256": "2e004790786dae49317c39982871f35413491ff989b3609a2af4333570d514f3",
  "scene_sha256": "037f4edd80b0291084fe962ef42dd28718e851f9975972a25aae6384629b5e2b",
  "source": "samcloud/drone/run_environment.py _step_scene with dxf.labels.enabled true (survey-plan labels, renewed 2026-11-29) on tests/assistant_outdoor_synthetic.write_checkpoints()"
 }

@@ -431,19 +431,21 @@ def _pavement_mesh(element: PavementElement) -> tuple[list[Vec3], list[tuple[int
     count = len(top)
     bottom = [(x, y, z - element.params.thickness) for x, y, z in top]
     triangles: list[tuple[int, int, int]] = []
-    # the covering faces up whatever way round the terrain triangles are given
-    surface = [(a, b, c) if (top[b][0] - top[a][0]) * (top[c][1] - top[a][1]) >= (top[b][1] - top[a][1]) * (top[c][0] - top[a][0]) else (a, c, b)
-               for a, b, c in element.params.triangles]
-    for a, b, c in surface:
-        triangles.extend(((a, b, c), (count + c, count + b, count + a)))
+    # Terrain triangles come either way round.  Seen from above, counter-clockwise ones face up as they are and have their sides
+    # turned, clockwise ones the other way: every face of the solid looks outwards.
+    ccw = [(top[b][0] - top[a][0]) * (top[c][1] - top[a][1]) >= (top[b][1] - top[a][1]) * (top[c][0] - top[a][0]) for a, b, c in element.params.triangles]
+    for (a, b, c), up in zip(element.params.triangles, ccw):
+        faces = ((a, b, c), (count + c, count + b, count + a))
+        triangles.extend(faces if up else [face[::-1] for face in faces])
     edges: Counter[tuple[int, int]] = Counter()
-    for a, b, c in surface:
+    for a, b, c in element.params.triangles:
         for edge in ((a, b), (b, c), (c, a)):
             edges[tuple(sorted(edge))] += 1
-    for a, b, c in surface:
+    for (a, b, c), up in zip(element.params.triangles, ccw):
         for first, second in ((a, b), (b, c), (c, a)):
             if edges[tuple(sorted((first, second)))] == 1:
-                triangles.extend(((second, first, count + first), (second, count + first, count + second)))
+                faces = ((first, second, count + second), (first, count + second, count + first))
+                triangles.extend([face[::-1] for face in faces] if up else faces)
     return top + bottom, triangles
 
 
