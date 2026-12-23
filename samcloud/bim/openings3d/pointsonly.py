@@ -352,7 +352,10 @@ def points_only_detection(evidence: dict[str, LineEvidence], seeds: list[SeedLik
     for seed in seeds:
         if seed.kind not in ("door", "passage"):
             continue
-        near = [r for r in kept if np.hypot(r.center[0] - seed.center[0], r.center[1] - seed.center[1]) / upm < config.dedupe.plan_door_merge_distance_m]
+        proved = getattr(seed, "evidence", "") == "scan-ray"  # laser rays passed it: a hole measured in its closed leaf is no window
+        if proved:
+            kept = [r for r in kept if r.kind != "window" or not _spans_overlap(r, seed, upm)]
+        near = [r for r in kept if not (proved and r.kind == "window") and np.hypot(r.center[0] - seed.center[0], r.center[1] - seed.center[1]) / upm < config.dedupe.plan_door_merge_distance_m]
         if near:
             # The measured hole IS the plan's door / passage: it keeps the seed, so the classification knows the 2D plan saw an
             # opening there (weak door evidence then keeps the safe default, a door).

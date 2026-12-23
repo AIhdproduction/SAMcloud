@@ -131,6 +131,10 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     posts = ndimage.binary_closing(fill >= POST_SHARE)
     # a thin post stands out from what is beside it; a screen or a plant in front of the glass does not
     posts &= ndimage.binary_opening(posts, np.ones(2)) | (fill - ndimage.minimum_filter(fill, footprint=[1, 0, 0, 0, 1]) > 0.2)
+    for (part,) in ndimage.find_objects(ndimage.label(posts)[0]):
+        sides = [fill[max(part.start - 3, 0):part.start], fill[part.stop:part.stop + 3]]
+        if part.stop - part.start <= 3 and fill[part].mean() - min(float(side.mean()) if len(side) else 0.0 for side in sides) < 0.1:
+            posts[part] = False  # one of many columns of a dirty pane that just reached the share of a post
     # outside, a pier is often taken for window; its inner face shows wall over the whole height (a wall in front of the glass is a blind)
     beside = [0 if rooms is None else np.isfinite(rooms.query(band.start + np.outer(np.arange(0.0, band.length, 0.25), band.direction) + side * band.facing, distance_upper_bound=0.25)[0]).sum() for side in (-1, 1)]
     inwards = float(np.sign(beside[1] - beside[0]))
@@ -151,6 +155,9 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
                 continue
             inner, _ = ndimage.label(middle[part].mean(axis=1) >= 0.9)  # a blind or dirty glass: only its posts are full height
             inner_posts = [(part.start + item.start, part.start + item.stop) for (item,) in ndimage.find_objects(inner) if (item.stop - item.start) * CELL_M <= MAX_POST_M]
+            stops = [part.start, *(at for post in inner_posts for at in post), next((at.start for (at,) in ndimage.find_objects(labels) if at.start > part.stop), columns)]
+            if max(b - a for a, b in zip(stops[::2], stops[1::2])) * CELL_M < MIN_PANE_M:
+                inner_posts = []  # no pane fits between them: folds of a curtain
             edges += inner_posts or [(part.start, part.start), (part.stop, part.stop)]
         edges.sort()
         return [(a[1], b[0]) for a, b in zip([(0, 0), *edges], [*edges, (columns, columns)])]
@@ -169,6 +176,11 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
         starts = [(a + 0.05 * (b - a)) * CELL_M for a, b in (next((run for run in runs if (run[1] - run[0]) * CELL_M >= FRAME_RUN_M), (0, 0)) for runs in frames) if b > a]
         if starts and head - min(starts) >= MIN_PANE_HEIGHT_M:
             sill = max(sill, min(starts))
+        covered = np.flatnonzero(blind.mean(axis=0) >= SOLID_ROW)
+        if sill >= 0.5 and head >= rows * CELL_M and len(covered) * CELL_M >= MIN_PANE_HEIGHT_M:
+            above = slice(covered[-1] + 2, rows)
+            if not any(seen[part][:, above].any(axis=0).mean() >= 0.5 for part in (slice(max(first - 3, 0), first + 1), slice(last - 1, last + 3)) if covered[-1] + 2 < rows):
+                head = float(covered[-1] + 1) * CELL_M  # neither lintel nor posts above the curtain: it hangs from the lintel
         a, b = int(round(sill / CELL_M)), int(round(head / CELL_M))
 
         def frame(cells: np.ndarray) -> float:
@@ -182,14 +194,16 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
         leaf = door[max(first - 3, 0):last + 3, a + 2:b].any(axis=0).mean() >= 0.2
         return Pane(band.start + band.direction * (((first + last) / 2) * CELL_M - 0.3), band.direction, width, sill, head, window_frame, leaf=bool(leaf), open_from=heights[0])
 
-    panes: list[Pane] = []
     whole_fields = fields(np.zeros_like(piers))
-    for first, last in fields(piers):
-        pane = pane_of(first, last)
-        if pane is None:  # the end of a partition or a column stands behind the edge of a pane: the pane keeps its own frame
-            pane = next((pane_of(a, b) for a, b in whole_fields if a <= first and last <= b and last - first >= MIN_FREE_SHARE * (b - a)), None)
-        if pane is not None:
-            panes.append(pane)
+
+    def whole(first: int, last: int) -> Pane | None:
+        """The end of a partition, a column or an open sash stands behind the edge of a pane: the pane keeps its own frame."""
+        return next((pane_of(a, b) for a, b in whole_fields if a <= first and last <= b and last - first >= MIN_FREE_SHARE * (b - a)), None)
+
+    free = fields(piers)
+    panes = [pane for part in free if (pane := pane_of(*part) or whole(*part)) is not None]
+    if len(panes) >= ROW_OF_PANES:  # only in a row the posts are sure to be the frame, not the edge of a pier
+        panes = [pane for part in free if (pane := whole(*part) or pane_of(*part)) is not None]
     panes = _sashes(panes)
     panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
         other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
@@ -306,7 +320,7 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
         faces.append(ScanFace(front + band.direction * first, front + band.direction * last, band.facing, False, solid))
         walls.append(ScanWall(len(faces) - 1, 0.0, last - first, thickness, exterior, evidence))
         windows += [replace(pane, center=band.start + band.direction * at + band.facing * offset, thickness=thickness) for at, pane in zip(positions, panes)]
-    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling)
+    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays)
 
 
 def _open_below(points: np.ndarray, pane: Pane) -> bool:
