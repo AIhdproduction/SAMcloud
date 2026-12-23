@@ -247,6 +247,7 @@ export default {
       this.scene = null;
     },
     disposeModel() {
+      this.clearFocus();
       this.elements = [];
       this.pickedElement = null;
       this.marked = new Set();
@@ -451,9 +452,10 @@ export default {
       }
       this.requestDraw();
     },
-    applyGlass(element) {
+    applyGlass(element, most = 1) {
       const cls = element.ifcClass || element.category;
-      const opacity = cls === "IfcSpace" || cls === "spaces" ? 0.22 : cls === "IfcWindow" || cls === "windows" ? 0.35 : 1;
+      const own = cls === "IfcSpace" || cls === "spaces" ? 0.22 : cls === "IfcWindow" || cls === "windows" ? 0.35 : 1;
+      const opacity = Math.min(own, most);
       for (const mesh of element.meshes) {
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const material of materials) {
@@ -462,6 +464,7 @@ export default {
           material.opacity = target;
           material.transparent = target < 1 || !!material.userData.baseTransparent;
           material.depthWrite = target >= 1;
+          material.needsUpdate = true;
         }
       }
     },
@@ -525,9 +528,51 @@ export default {
       const element = guid && this.elements.find((item) => item.guid === guid);
       const box = new this.THREE.Box3(new this.THREE.Vector3(...min), new this.THREE.Vector3(...max));
       if (element) box.setFromObject(element.root);
-      this.frame(box.expandByScalar(1.5), true);
+      this.clearFocus();
+      this.userMoved = true; // a resize must not lead away again
+      this.frame(box.clone().expandByScalar(1.5), true);
+      this.showFocus(box, element);
+    },
+    showFocus(box, element) {
+      // The place stands out until the next click or "fit": tinted, outlined through everything, what hides it is see-through.
+      const THREE = this.THREE;
+      this.focused = element ? element.guid : null;
+      this.applyMarks();
+      this.focusLines = new THREE.Box3Helper(box.clone().expandByScalar(0.03), 0xffe14d);
+      this.focusLines.material.depthTest = false;
+      this.focusLines.material.transparent = true;
+      this.focusLines.renderOrder = 10;
+      this.scene.add(this.focusLines);
+      const points = [box.getCenter(new THREE.Vector3())];
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z).lerp(points[0], 0.1));
+        }
+      }
+      const meshes = this.pickables();
+      const from = this.camera.position;
+      const hiding = new Map(); // element -> how many of the 9 points it hides
+      for (const point of points) {
+        this.raycaster.set(from, point.clone().sub(from).normalize());
+        const reach = from.distanceTo(point) - 0.05;
+        const before = this.raycaster.intersectObjects(meshes, false).filter((hit) => hit.distance < reach);
+        for (const item of new Set(before.map((hit) => hit.object.userData.__element))) hiding.set(item, (hiding.get(item) || 0) + 1);
+      }
+      this.seeThrough = [...hiding.keys()].filter((item) => item && item !== element && hiding.get(item) > 2);
+      for (const item of this.seeThrough) this.applyGlass(item, 0.15);
+      this.requestDraw();
+    },
+    clearFocus() {
+      if (!this.focusLines) return;
+      this.scene.remove(this.focusLines);
+      this.focusLines.dispose();
+      this.focusLines = null;
+      this.focused = null;
+      for (const item of this.seeThrough) this.applyGlass(item);
+      this.applyMarks();
     },
     fit(keepAngle) {
+      if (!keepAngle) this.clearFocus();
       if (this.camera && this.modelRoot) this.frame(this.visibleBox(), keepAngle);
     },
     frame(box, keepAngle) {
@@ -610,6 +655,7 @@ export default {
     },
     pick(event) {
       if (!this.ready) return;
+      this.clearFocus();
       const THREE = this.THREE;
       const rect = this.renderer.domElement.getBoundingClientRect();
       const pointer = new THREE.Vector2(
@@ -690,7 +736,7 @@ export default {
         const parsed = parseInt(String(value).replace("#", ""), 16);
         if (Number.isFinite(parsed)) return parsed;
       }
-      if (this.selectedManySet && this.selectedManySet.has(element.guid)) return 0x2a6bff;
+      if (element.guid === this.focused || (this.selectedManySet && this.selectedManySet.has(element.guid))) return 0x2a6bff;
       return null;
     },
     applyMarks() {
