@@ -26,6 +26,7 @@ ortho_plan:
     stair_tread_m: [0.18, 0.65]
     stair_comfort_m: [0.50, 1.00]
 bim_scene:
+  openings: {max_join_shift_m: 0.30}              # a door never sticks out of its short wall piece
   walls: {standard_thickness: {enabled: false}}   # the scan measures both faces; keep the measured thickness
 plane_shell:
   walls: {standard_thickness: false}

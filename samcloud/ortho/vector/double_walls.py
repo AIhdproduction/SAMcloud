@@ -625,9 +625,44 @@ def _build_scan_walls(
     windows = [{"center": tuple(opening.center), "axis_angle": float(opening.axis_angle), "width": float(opening.width), "bridge": True}
                for opening in keep_open if opening.kind == "WINDOW" and not is_facade_window(opening)]
     stats: dict[str, Any] = {"double_wall_faces": len(faces), "double_wall_spans_closed": _close_spans([*close_spans, *windows], runs, faces, upm, keep_open=keep_open),
-                             "double_wall_door_spans": _enforce_door_spans(runs, faces, openings, upm, settings)}
+                             "double_wall_door_spans": _enforce_door_spans(runs, faces, openings, upm, settings),
+                             "double_wall_doors_in_neighbour": _doors_into_neighbour_walls(runs, faces, openings, upm)}
     return _double_wall_result(runs, faces, openings, original_openings, passthrough, [], ([replace(run) for run in runs], list(faces)),
                                sum(wall.evidence == "two-sided" for wall in scan.walls), stats, roomish, grid, upm, settings)
+
+
+def _doors_into_neighbour_walls(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float) -> int:
+    """A wall piece no longer than its door leaves only the lintel: the wall that touches it on the same line takes its span."""
+    face_of, moved = {face.index: face for face in faces}, 0
+    for opening in openings:
+        if str(getattr(opening, "kind", "")) != "DOOR":
+            continue
+        axis, centre, width = _axis_of(opening), np.asarray(opening.center, dtype=float)[:2], float(opening.width)
+        for run in list(runs):
+            face = face_of[run.face]
+            ends = np.asarray([_run_centre(run, face, run.start), _run_centre(run, face, run.end)])
+            if not _parallel(face.direction, axis, 10.0) or run.end - run.start > width + 0.10 * upm or (
+                    np.linalg.norm(ends.mean(axis=0) - centre) > 0.15 * upm):
+                continue
+            beside = []
+            for other in runs:
+                line = face_of[other.face]
+                if other is run or not _parallel(line.direction, axis, 3.0) or other.end - other.start < 0.20 * upm:
+                    continue
+                first = _run_centre(other, line, other.start)
+                if np.abs((ends - first) @ np.asarray((-line.direction[1], line.direction[0]))).max() > max(other.thickness, run.thickness) / 2:
+                    continue
+                span = np.sort((ends - line.start) @ line.direction)
+                gap = max(span[0] - other.end, other.start - span[1])
+                if -0.05 * upm <= gap <= 0.10 * upm:
+                    beside.append((other.start - other.end, gap, other, span))
+            if beside:
+                _, _, other, span = min(beside, key=lambda item: item[:2])  # the longest
+                other.start, other.end = min(other.start, float(span[0])), max(other.end, float(span[1]))
+                runs.remove(run)
+                moved += 1
+            break
+    return moved
 
 
 def _double_wall_result(

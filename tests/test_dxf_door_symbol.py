@@ -205,3 +205,17 @@ def test_pointcloud_variant_swing_gets_arc_and_leaf_rectangle() -> None:
     assert not [entity for entity in pointcloud_openings([spec], swing_arc=False) if entity["type"] in ("arc", "polyline")]
     line_leaf = pointcloud_openings([spec], swing_arc=True, leaf_thickness=0.0)
     assert [entity["type"] for entity in line_leaf].count("line") == 3  # two jambs + the leaf line
+
+
+def test_attributes_of_a_mirrored_door_lie_at_the_door() -> None:
+    doors = [_door((60.0, 30.0), 20.0, 0.9, -1.0), _door((60.0, 40.0), 20.0, 0.9)]
+    for door in doors:
+        door["attributes"]["H"] = "2.05"
+    document = build_dxf_document(_result({"A-DOOR": doors}))
+    for insert in document.modelspace().query("INSERT"):
+        assert insert.attribs
+        for attrib in insert.attribs:
+            assert attrib.dxf.extrusion.isclose((0, 0, 1))
+            for name in ("insert", "align_point"):
+                if attrib.dxf.hasattr(name):
+                    assert (attrib.dxf.get(name) - insert.dxf.insert).magnitude < 2.0

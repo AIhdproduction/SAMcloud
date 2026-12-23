@@ -70,12 +70,32 @@ def _read_report(target: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def unknown_storeys(project: Path, levels: list[str] | None) -> str | None:
+    """What is wrong with the chosen storeys, None when the last full run split all of them."""
+    stored = read_manifest(project).get("levels") or {}
+    unknown = [name for name in levels or () if name not in stored]
+    if not unknown:
+        return None
+    if not stored:
+        return "--levels needs the storeys of a complete run: start once without --levels"
+    return f"unknown storey {', '.join(unknown)}; this project has {', '.join(f'{name} ({entry.get("name")})' for name, entry in stored.items())}"
+
+
+def photo_walls_warning(project: Path, level: str) -> str | None:
+    result = _read_report(project / "products" / "dxf" / level / "ortho" / "result.json")
+    if not (result.get("fingerprint_inputs") or {}).get("scan_walls_missing"):
+        return None
+    return "walls from the photo detection: no scanner or camera position fits this storey"
+
+
 def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[str, Any]:
     from samcloud.bim.building_export import export_building_ifc
     from samcloud.scan_cad.outdoor import run_site, write_site_project
 
     if not is_scan_project(project):
         raise ValueError(f"{project} is no scan project (products/scan_views.json is missing)")
+    if problem := unknown_storeys(project, levels):
+        raise ValueError(problem)
     activate_scan_profile(project)
     target, key, lock = project / "reports" / "scan_cad.json", _run_key(project, source), threading.Lock()
     report = _read_report(target)
@@ -83,6 +103,7 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
         report = {"key": key}
     if levels:  # chosen storeys are always computed again, with the clouds of the last full run
         report["levels"] = {name: state for name, state in report.get("levels", {}).items() if name not in levels}
+        report["warnings"] = {name: text for name, text in report.get("warnings", {}).items() if name not in levels}
     report = {"levels": {}, "seconds": {}, **report}
 
     def note(name: str, started: float, **values: Any) -> None:
@@ -117,6 +138,8 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
             except subprocess.CalledProcessError:  # goes on after the last finished step: another storey's job may have held a shared file
                 _job(project, source, *arguments)
             state = "done"
+            if warning := photo_walls_warning(project, level):
+                note(level, started, warnings={level: warning})
         except subprocess.CalledProcessError as error:  # one failed storey must not cost the others
             state = f"failed (exit {error.returncode})"
         note(level, started, levels={level: state})
@@ -152,11 +175,14 @@ def main(argv: list[str] | None = None) -> int:
     source = args.las or args.project / "products" / "classified" / "classified.las"
     if not source.is_file():
         parser.error(f"{source} does not exist")
-    report = run(args.project, source, args.levels.split(",") if args.levels else None)
+    levels = [name.strip() for name in args.levels.split(",")] if args.levels else None
+    if problem := unknown_storeys(args.project, levels):
+        parser.error(problem)
+    report = run(args.project, source, levels)
     failed = [level for level, state in report["levels"].items() if state != "done"]
     if str(report.get("outdoor", "")).startswith("failed"):
         failed.append("outdoor")
-    print(json.dumps({"levels": report["levels"], "outdoor": report.get("outdoor"), "seconds": report["seconds"]}, default=str))
+    print(json.dumps({"levels": report["levels"], "warnings": report.get("warnings", {}), "outdoor": report.get("outdoor"), "seconds": report["seconds"]}, default=str))
     return 1 if failed else 0
 
 

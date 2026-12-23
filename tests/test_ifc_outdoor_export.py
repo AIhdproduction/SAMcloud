@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 import ifcopenshell
+import numpy as np
 import pytest
 
 from samcloud.bim.core.ifc import write_ifc
@@ -239,3 +240,13 @@ def test_outdoor_only_defaults_to_swiss_georeference(tmp_path: Path) -> None:
     assert projected.Name == "EPSG:2056"
     assert projected.VerticalDatum == "LN02"
     assert max(abs(value) for point in file.by_type("IfcCartesianPointList3D")[0].CoordList for value in point) < 10000
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_pavement_faces_look_outwards(turned: bool) -> None:
+    from samcloud.bim.core.ifc.outdoor import _pavement_mesh
+
+    triangles = [(0, 2, 1), (0, 3, 2)] if turned else [(0, 1, 2), (0, 2, 3)]
+    points, faces = _pavement_mesh(PavementElement(params=PavementParams(vertices=[(0, 0, 0), (2, 0, 0), (2, 3, 0), (0, 3, 0)], triangles=triangles, thickness=0.10)))
+    a, b, c = np.asarray(points, dtype=float)[np.asarray(faces)].transpose(1, 0, 2)
+    assert float((a * np.cross(b, c)).sum() / 6) == pytest.approx(0.6)

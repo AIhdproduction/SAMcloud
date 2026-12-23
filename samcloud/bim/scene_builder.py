@@ -891,6 +891,9 @@ def _band_difference(
     )
 
 
+NEXT_STOREY = "next_storey"  # the part of a scanned hall wall under the floor above (samcloud.scan_cad.walls.end_at_next_floor)
+
+
 def _dedup(
     walls: list[_Wall],
     cfg: dict[str, Any],
@@ -932,6 +935,7 @@ def _dedup(
                     report.duplicates_merged += 1
                 elif (
                     gap <= dcfg["chain_gap_m"]
+                    and (keep.height_source == NEXT_STOREY) == (other.height_source == NEXT_STOREY)
                     and abs(keep.thickness - other.thickness)
                     <= dcfg["chain_thickness_tol_m"]
                 ):
@@ -1905,7 +1909,7 @@ def _raise_to_ceiling(
         rooms.extend((polygon, height) for polygon in polygons)
     raised: list[dict[str, Any]] = []
     for wall in walls:
-        if not wall.height:
+        if not wall.height or wall.height_source == NEXT_STOREY:
             continue
         band = LineString([tuple(wall.p0), tuple(wall.p1)]).buffer(wall.thickness / 2.0 + 0.2, cap_style=2)
         # a room beside the wall runs along it (a room touching only a wall end does not count)
@@ -2235,6 +2239,8 @@ def build_scene(
     for wall in sorted(walls, key=lambda w: w.id):
         wall_id = _uid(plan, "wall", wall.id)
         wall_ids[wall.id] = wall_id
+        if wall.height_source == NEXT_STOREY:
+            wall_caps[wall_id] = float(wall.height or height)
         function = (
             WallFunction.EXTERIOR if wall.kind == "exterior" else WallFunction.INTERIOR
         )

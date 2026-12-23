@@ -607,6 +607,13 @@ def _add_entity(
             dxfattribs={**attributes, "rotation": rotation, "xscale": xscale, "yscale": yscale},
         )
         reference.add_auto_attribs(entity.get("attributes", {}))
+        for attrib in reference.attribs:
+            if attrib.dxf.extrusion.z < 0:  # a mirrored block turns the plane of its attributes over: x was written with the wrong sign
+                for name in ("insert", "align_point"):
+                    if attrib.dxf.hasattr(name):
+                        attrib.dxf.set(name, attrib.ocs().to_wcs(attrib.dxf.get(name)))
+                attrib.dxf.rotation = 180.0 - attrib.dxf.rotation
+                attrib.dxf.extrusion = (0.0, 0.0, 1.0)
         if source_name in {"DOOR", "WINDOW"}:
             _layout_opening_label(reference, rotation, xscale, yscale, scale_div,
                                   float(result.fingerprint_inputs.get("units_per_metre", 1.0) or 1.0))
