@@ -308,6 +308,11 @@ class History:
                 return edit
         raise HistoryError(f"No assistant edit {edit_id!r}.", key="assistant.history.unknown_edit", params={"id": edit_id})
 
+    def live_request_edit(self, request_id: str | None) -> dict[str, Any] | None:
+        """The active or stale edit that was stored for a collected request, None without one (or when it was undone)."""
+        return next((edit for edit in self.data["edits"] if request_id and edit.get("request_id") == request_id
+                     and edit.get("status") in ("active", "stale")), None)
+
     # ----------------------------------------------------------------------------------------------------------- sync
     def _expected(self, base: BuildingPlan) -> BuildingPlan | None:
         """base + the active edits (statuses untouched); None when one of them does not apply."""
@@ -391,12 +396,15 @@ class History:
         return self.accept_with_report(proposal, prompt=prompt, provider=provider, model=model).edit_id
 
     def accept_with_report(self, proposal: Proposal, *, prompt: str, provider: str, model: str,
-                           source: str | None = None, photos: list[str] | None = None) -> AcceptReport:
+                           source: str | None = None, photos: list[str] | None = None,
+                           request_id: str | None = None) -> AcceptReport:
         """Like :meth:`accept`, returning ``AcceptReport(edit_id, rebased {old id: new id}, notes)`` for the UI.
 
         ``source`` (optional) tells who made the edit, e.g. ``"ai_review"`` for the automatic review; it is stored as
         ``"source"`` in the edit record (records without it come from the chat).  ``photos``: ids of the user's own
-        photos of that question (:mod:`samcloud.assistant.user_photos`), stored as ``"user_photos"``."""
+        photos of that question (:mod:`samcloud.assistant.user_photos`), stored as ``"user_photos"``.  ``request_id``: the
+        collected request (:mod:`samcloud.assistant.request_queue`) this edit belongs to, written with the edit itself;
+        a request whose edit is already stored is never applied a second time (its edit id is returned)."""
         self.last_rebase = {}
         self.last_notes = []
         if not proposal.ops:
@@ -407,6 +415,9 @@ class History:
                 raise HistoryError(f"{self.plan_path.name} of this level is missing.", key="assistant.history.no_plan")
             if self.edits_path.is_file():
                 self._sync()
+            done = self.live_request_edit(request_id)
+            if done is not None:
+                return AcceptReport(str(done["id"]))
             if not self.base_path.is_file() or not self.active_edits() and not self.stale_edits():
                 # no edit is applied: the current plan is the automatic base
                 _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
@@ -439,6 +450,8 @@ class History:
                 record["rebased"] = dict(rebase)
             if source:
                 record["source"] = str(source)[:40]
+            if request_id:
+                record["request_id"] = str(request_id)
             self._link_user_input(record, photos)
             self.data["edits"].append(record)
             self._commit(plan)
@@ -545,6 +558,17 @@ def _file_hash_of(plan: BuildingPlan) -> str:
     return hashlib.sha256(json.dumps(plan.to_dict(), separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def map_ids(value: Any, mapping: dict[str, str]) -> Any:
+    """``value`` with every string that is an id of ``mapping`` replaced (parameters like a host wall)."""
+    if isinstance(value, str):
+        return mapping.get(value, value)
+    if isinstance(value, dict):
+        return {key: item if str(key).startswith("_") else map_ids(item, mapping) for key, item in value.items()}
+    if isinstance(value, list):
+        return [map_ids(item, mapping) for item in value]
+    return value
+
+
 def _replay(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
             backend: HistoryBackend | None = None) -> Proposal:
     """A proposal with one stored edit replayed on ``plan`` (targets re-resolved by signature)."""
@@ -587,6 +611,7 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
         op = backend.op_from_dict(copy.deepcopy(data))
         if op.target is not None:
             op.target = mapping.get(op.target, op.target)
+        op.params = map_ids(op.params, mapping)
         created = list(op.params.pop("_created_ids", []) or [])
         changes = proposal.apply(op, cloud=cloud, replay=True)
         for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
@@ -688,4 +713,4 @@ def apply_to_result(result: Any, project: Path | str, level_id: str, language: s
 
 
 __all__ = ["AcceptReport", "History", "HistoryError", "ReapplyReport", "UndoReport", "apply_to_result", "edit_changes",
-           "ensure_applied", "history_locked", "indoor_backend", "reapply_edit"]
+           "ensure_applied", "history_locked", "indoor_backend", "map_ids", "reapply_edit"]

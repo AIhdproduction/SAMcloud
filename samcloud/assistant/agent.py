@@ -764,6 +764,7 @@ def run_turn(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    requests: Any = None,
 ) -> TurnResult:
     """One assistant turn; never raises for provider / tool / QA problems and never writes ``plan_model.json``.
 
@@ -792,6 +793,9 @@ def run_turn(
     ``images`` (the user's own photos) go with the question to a model that sees images; ``markings`` (places where the
     user says something is missing) give the ``add_*`` tools a ``marking`` parameter; ``context_extra`` is appended to
     the context message.  Without them prompt and tools are unchanged.
+
+    ``requests`` (:class:`samcloud.assistant.request_batch.RequestBatch`, optional): the turn works on several collected
+    requests.  The edits stay in the batch, taken apart per request (``settle``); the result carries no proposal.
 
     ``session`` (:class:`samcloud.assistant.review_session.ChatSession`, optional): the stored provider session to
     continue (``resume_id``: only a provider whose ``run_agent`` takes ``resume`` and only when every tool of this turn
@@ -832,6 +836,7 @@ def run_turn(
             images=list(images or []),
             markings=list(markings or []),
             context_extra="\n\n".join(part for part in (prompt_block(load_focus(project)), str(context_extra or "")) if part),
+            requests=requests,
         )
     except ProviderError as error:
         return _error_result(result, str(error), error.kind, secrets)
@@ -875,6 +880,7 @@ def _run(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    requests: Any = None,
 ) -> TurnResult:
     model = result.model
     secrets = _secrets(creds)
@@ -974,6 +980,7 @@ def _run(
         images=images,
         markings=markings,
         context_extra=context_extra,
+        requests=requests,
     )
     try:
         return _attempt(
@@ -990,6 +997,9 @@ def _run(
             "assistant: context / repetition problem (%s); asking again in a fresh context",
             type(error).__name__,
         )
+
+    if requests is not None and len(requests.items) > 1:  # the queue sends fewer requests instead, finished ones are kept
+        raise _Stop(t("assistant.queue.packet_too_large"), "context")
 
     # the same question with the same selection once more: no chat history, short element list, no tool history
     result.retried_fresh = True
@@ -1040,6 +1050,7 @@ def _attempt(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    requests: Any = None,
 ) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
     model = result.model
@@ -1073,6 +1084,9 @@ def _attempt(
         ctx.markings = [dict(item) for item in markings]
         ctx.marking_offset = [float(value) for value in frame.get("origin_offset") or (0.0, 0.0, 0.0)]
         tools = with_marking_parameter(tools, ctx.markings)
+    if requests is not None:
+        requests.begin(ctx, domain, base, assistant_dir(project, level_id) / QA_DIRNAME)
+        tools = requests.tools(tools, {tool.name for tool in tool_defs(domain, tier) if tool.is_edit})
     result.tool_names = [spec.name for spec in tools]
     conv = _Conversation(
         prompts.system_prompt(
@@ -1134,6 +1148,7 @@ def _attempt(
             extra=extra,
             session=session,
             tool_budget=tool_budget,
+            requests=requests,
         )
     calls_used = 0
     refused = 0  # review: calls the tool budget refused in this turn
@@ -1224,7 +1239,7 @@ def _attempt(
                 if callable(started):
                     started(call)
                 try:
-                    outcome = _dispatch(ctx, call, extra)
+                    outcome = _dispatch(ctx, call, extra, requests)
                 finally:
                     finished_hook = getattr(provider, "tool_finished", None)
                     if callable(finished_hook):
@@ -1254,6 +1269,16 @@ def _attempt(
             continue
 
         reply = (answer.content or "").strip()
+        if requests is not None:
+            if not reply and response.stop_reason == "max_tokens":
+                raise _EmptyAnswer()
+            correction = requests.settle()
+            if correction and qa_corrections < MAX_QA_CORRECTIONS:
+                qa_corrections += 1
+                conv.loop.append(ChatMessage("user", correction))
+                continue
+            result.reply = redact(reply, secrets)
+            return result
         # an empty answer is a context problem (fresh retry), except in the review when edits are already made: they go
         # through the QA instead of being thrown away with a retry (e.g. an empty answer after the tool-call limit)
         if (
@@ -1320,9 +1345,12 @@ def _review_budget(settings: Any, max_calls: int, domain: Any, tier: str, extra:
     return ToolBudget.for_turn(settings, max_calls, edit_names=edit_names, script_names=list(extra or {}))
 
 
-def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolResult:
+def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: Any = None) -> ToolResult:
     """Run one tool call: a tool of ``extra`` (a run's own tools, also under a prefixed name) through its handler,
-    everything else through :func:`samcloud.assistant.tools.dispatch`.  Never raises."""
+    everything else through :func:`samcloud.assistant.tools.dispatch`.  Never raises.  ``requests``: the turn's
+    collected requests check and note first which request an edit belongs to."""
+    if requests is not None:
+        return requests.dispatch(ctx, call, lambda ctx, call: _dispatch(ctx, call, extra))
     name = str(call.name or "")
     tool = None
     if extra:
@@ -1423,6 +1451,7 @@ def _attempt_agentic(
     extra: dict[str, Any] | None = None,
     session: Any = None,
     tool_budget: ToolBudget | None = None,
+    requests: Any = None,
 ) -> TurnResult:
     """The turn with an agentic provider: one ``run_agent`` session; the tool calls go through :func:`dispatch` on the
     proposal, the QA runs after the answer and may send one correction message into the same session.
@@ -1472,7 +1501,7 @@ def _attempt_agentic(
                 True,
             )
         state["calls"] += 1
-        outcome = _dispatch(ctx, call, extra)
+        outcome = _dispatch(ctx, call, extra, requests)
         result.tool_log.append(
             {
                 "tool": call.name,
@@ -1490,6 +1519,12 @@ def _attempt_agentic(
         return outcome.content, bool(outcome.error)
 
     def followup(_text: str) -> str | None:
+        if requests is not None:
+            correction = requests.settle()
+            if correction and state["corrections"] < MAX_QA_CORRECTIONS:
+                state["corrections"] += 1
+                return correction
+            return None
         if not ctx.proposal.summary():
             state["qa"] = None
             return None
@@ -1578,6 +1613,11 @@ def _attempt_agentic(
     _add_cost(result, run.usage, price, ledger)
     result.model_turns += int(getattr(run, "num_turns", 0) or 0)
     reply = str(getattr(run, "text", "") or "").strip()
+    if requests is not None:
+        if requests.unsettled:
+            requests.settle()  # the session may end without the follow-up (e.g. its turn limit)
+        result.reply = redact(reply, secrets)
+        return result
     qa = state["qa"]
     if (
         ctx.proposal.summary() and qa is None
