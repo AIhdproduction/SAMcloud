@@ -22,12 +22,27 @@ def is_scan_project(project: Path | str) -> bool:
 
 
 def stations(project: Path | str) -> list[dict[str, Any]]:
-    """Stations of ``products/scan_views.json``, [] when it is missing or unreadable."""
+    """Stations of ``products/scan_views.json`` in the coordinates of the classified cloud, [] when it is missing or unreadable."""
     try:
         data = json.loads(Path(project).joinpath(*SCAN_VIEWS).read_text(encoding="utf-8"))
-        return [item for item in data["stations"] if isinstance(item, dict)]
+        items = [item for item in data["stations"] if isinstance(item, dict)]
     except (OSError, ValueError, KeyError, TypeError):
         return []
+    origin = _local_origin(project)
+    if origin is not None:
+        for item in items:
+            if item.get("scanner_position"):
+                item["scanner_position"] = [float(a - b) for a, b in zip(item["scanner_position"], origin)]
+    return items
+
+
+def _local_origin(project: Path | str) -> Any:
+    """What the scan import subtracted from a scan in an unknown local system; it is planned in the reduced coordinates."""
+    try:
+        from samcloud.pointcloud.georeference import local_scan_origin
+    except ImportError:  # shortcut: a tree without the scan import has no reduced clouds, import directly once both are merged
+        return None
+    return local_scan_origin(project)
 
 
 def activate_scan_profile(project: Path | str) -> bool:
@@ -78,21 +93,21 @@ def storey_cloud(project: Path | str, level_id: str | None) -> Path | None:
 
 
 def set_map_reference(scene: Any, project: Path | str, frame: dict[str, Any]) -> None:
-    """Real coordinates of the turned plan frame for the IfcMapConversion, from ``products/scan_origin.json``.
+    """Real coordinates of the turned plan frame for the IfcMapConversion; the system is named in ``products/scan_origin.json``.
 
     Without a known coordinate system the scene is marked LOCAL, never given an assumed one."""
     from samcloud.bim.core.model import CrsInfo
 
     try:
         data = json.loads((Path(project) / "products" / "scan_origin.json").read_text(encoding="utf-8"))
-        crs, shift = str(data["crs"]), [float(value) for value in data["origin"]]
+        crs = str(data["crs"])
     except (OSError, ValueError, KeyError, TypeError):
-        crs, shift = "LOCAL", [0.0, 0.0, 0.0]
+        crs = "LOCAL"
     code = crs.upper().removeprefix("EPSG:")
     if not code.isdigit():
         scene.settings.crs = CrsInfo(name="LOCAL")
         return
     scene.settings.crs = CrsInfo(epsg=int(code), vertical_datum="LN02" if code == "2056" else None, source="input")
-    scene.settings.origin_offset = tuple(a + float(b) for a, b in zip(shift, frame["origin"]))
+    scene.settings.origin_offset = tuple(float(value) for value in frame["origin"])  # the classified cloud has real coordinates
     rotation = frame["rotation"]
     scene.derived["samcloud_map_axis"] = [float(rotation[0][0]), float(rotation[0][1])]

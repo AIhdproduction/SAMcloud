@@ -3111,6 +3111,7 @@ def _add_room_ceilings(
                 storey_id=storey.id,
                 building_id=building.id,
                 space_ids=[space_id],
+                evidence={"steps": True} if room.ceiling_steps else {},
                 params=CeilingParams(
                     outline=_ring(ceiling_piece),
                     elevation=ceiling_elevation,

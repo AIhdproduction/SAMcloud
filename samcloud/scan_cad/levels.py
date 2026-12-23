@@ -18,6 +18,7 @@ STOREY_NAME = re.compile(r"(?<![A-Za-z0-9])(\d{1,2}\.?\s?(?:UG|OG)|(?:UG|OG)\d{1
 SCANNER_HEIGHT_M = (0.8, 2.3)  # tripod range; outside it a station stands on another storey, a landing or a table
 SEARCH_M = 0.35  # a floor missed by the area threshold lies this close to scanner height below its stations
 MIN_STOREY_M = 2.0
+STOREY_SHARE, SMALLEST_STOREY_M2 = 0.25, 2.0  # least floor of a storey against the largest one; a landing has less
 
 
 def storey_token(station_name: str) -> str | None:
@@ -92,6 +93,14 @@ def complete_levels(
     return result
 
 
+def storey_area(floor_z: np.ndarray, voxel: float, bin_size: float, limit_m2: float) -> float:
+    """Least floor area of a storey: a share of the largest floor, at most the limit of the profile (one flat, one room)."""
+    if not len(floor_z):
+        return limit_m2
+    largest = np.bincount(np.floor((floor_z - floor_z.min()) / bin_size).astype(np.int64)).max() * voxel**2
+    return min(limit_m2, max(SMALLEST_STOREY_M2, STOREY_SHARE * float(largest)))
+
+
 def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.ndarray, *, progress: Any = None, cancel: Any = None) -> list[dict[str, Any]]:
     """Storeys of the scan preview (its voxel gives the floor area of a peak), completed and named from the stations."""
     from samcloud.dxf.config import load_dxf_config
@@ -101,11 +110,13 @@ def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.n
     with np.load(Path(project) / "products" / "dxf" / "preview.npz") as data:
         voxel, origin = float(data["voxel_size"]), np.asarray(data["origin"], dtype=np.float64)
     if settings.min_floor_area_m2 > 0:
-        count = max(1, int(settings.min_floor_area_m2 / voxel**2))
+        turned = np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64)
+        floor_z = (np.asarray(xyz, dtype=np.float64) @ turned.T)[classes == 102, 2]
+        count = max(1, int(storey_area(floor_z, voxel, settings.bin_size, settings.min_floor_area_m2) / voxel**2))
         settings = replace(settings, min_point_count=count, min_prominence=count / 2.0)
     detected = _detect_state_levels(state, xyz, classes, config=settings, progress=progress, cancel=cancel)
     frame = Frame(origin, float(state.scale.get("factor", 1.0)), np.asarray((state.alignment or {}).get("rotation", np.eye(3))))
-    indoor = [{"name": item.get("name") or "", "position": frame.to_local(np.asarray([item["scanner_position"]], dtype=np.float64))[0]}
+    indoor = [{"name": item.get("label") or item.get("name") or "", "position": frame.to_local(np.asarray([item["scanner_position"]], dtype=np.float64))[0]}
               for item in stations(project) if item.get("scene") != "outdoor" and item.get("scanner_position")]
     local = np.asarray(xyz, dtype=np.float64) @ frame.rotation.T
     return complete_levels(detected, indoor, local, classes, terrain_z=terrain_height(local, classes), max_floor_to_ceiling=settings.max_floor_to_ceiling)
@@ -140,3 +151,72 @@ def wall_yaw(walls_xy: np.ndarray) -> float:
         angles = np.arange(best - reach, best + reach + 1e-12, np.radians(step))
         best, reach = float(angles[int(np.argmax([sharpness(a, cell) for a in angles]))]), np.radians(2.0 * step)
     return float((best + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+
+
+def height_to_next_floor(project: Path | str, level: Any) -> float:
+    """From the floor of ``level`` to the floor of the storey above, for the top storey to its ceiling (plan units)."""
+    from samcloud.dxf.state import load_state
+
+    floor = float(level.floor_z)
+    above = [float(item["floor_z"]) - floor for item in load_state(project).levels if float(item["floor_z"]) - floor > 0.5 * MIN_STOREY_M]
+    return min(above) if above else (float(level.ceiling_z) - floor if level.ceiling_z is not None else 3.0)
+
+
+SHADOW_MAX_M = 2.5  # largest radius of the unseen floor under a scanner
+
+
+def scanner_shadows(project: Path | str, frame: Frame, floor_z: float, floor: np.ndarray, grid: Any) -> np.ndarray:
+    """The round hole every scanner leaves in the floor it stands on: a disc up to the nearest measured floor (mask of ``grid``)."""
+    mask = np.zeros_like(floor, dtype=bool)
+    rows, columns = np.nonzero(floor)
+    for item in stations(project):
+        if item.get("scene") == "outdoor" or not item.get("scanner_position"):
+            continue
+        x, y, z = frame.to_local(np.asarray([item["scanner_position"]], dtype=np.float64))[0]
+        if not SCANNER_HEIGHT_M[0] <= z - floor_z <= SCANNER_HEIGHT_M[1]:
+            continue
+        row, column = grid.local_to_pixel(x, y)
+        near = (np.abs(rows - row) * grid.pixel_size <= SHADOW_MAX_M) & (np.abs(columns - column) * grid.pixel_size <= SHADOW_MAX_M)
+        if not near.any():
+            continue
+        # a few floor pixels may lie inside: strays
+        radius = float(np.quantile(np.hypot(rows[near] - row, columns[near] - column), 0.02)) + 2.0
+        if radius * grid.pixel_size > SHADOW_MAX_M:
+            continue
+        r0, r1 = max(int(row - radius), 0), min(int(row + radius) + 2, mask.shape[0])
+        c0, c1 = max(int(column - radius), 0), min(int(column + radius) + 2, mask.shape[1])
+        if r0 < r1 and c0 < c1:
+            mask[r0:r1, c0:c1] |= np.hypot(np.arange(r0, r1)[:, None] - row, np.arange(c0, c1)[None] - column) <= radius
+    return mask
+
+
+def seen_from_outside(project: Path | str, frame: Frame, floor_z: float, grid: Any) -> np.ndarray:
+    """Mask of ``grid``: ground at floor height that the outdoor scans show better than the scans of the storey."""
+    import laspy
+
+    from samcloud.scan_cad.project import OUTDOOR, clouds_dir, read_manifest
+
+    cell = 0.20
+    shape = (int(grid.height * grid.pixel_size / cell) + 1, int(grid.width * grid.pixel_size / cell) + 1)
+
+    def counts(path: Path) -> np.ndarray:
+        total = np.zeros(shape[0] * shape[1], dtype=np.int64)
+        if path.is_file():
+            with laspy.open(path) as reader:
+                for chunk in reader.chunk_iterator(5_000_000):
+                    xyz = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z)))
+                    xyz = xyz[(xyz[:, 2] >= floor_z - 0.6) & (xyz[:, 2] <= floor_z + 0.3)]
+                    rows, columns = np.floor((grid.max_y - xyz[:, 1]) / cell).astype(np.int64), np.floor((xyz[:, 0] - grid.min_x) / cell).astype(np.int64)
+                    inside = (rows >= 0) & (rows < shape[0]) & (columns >= 0) & (columns < shape[1])
+                    total += np.bincount(rows[inside] * shape[1] + columns[inside], minlength=len(total))
+        return total.reshape(shape)
+
+    folder = clouds_dir(project)
+    own = next((entry["file"] for entry in (read_manifest(project).get("levels") or {}).values() if abs(float(entry["floor_z"]) - floor_z) <= 0.01), None)
+    if own is None:
+        return np.zeros((grid.height, grid.width), dtype=bool)
+    outdoor, indoor = counts(folder / f"{OUTDOOR}.las"), counts(folder / own)
+    outside = (outdoor >= 3) & (outdoor > indoor)
+    rows = np.minimum((np.arange(grid.height) + 0.5) * grid.pixel_size / cell, shape[0] - 1).astype(int)
+    columns = np.minimum((np.arange(grid.width) + 0.5) * grid.pixel_size / cell, shape[1] - 1).astype(int)
+    return outside[rows[:, None], columns[None]]

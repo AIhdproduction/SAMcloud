@@ -20,7 +20,11 @@ ortho_plan:
   walls:
     max_thickness_m: 0.90                  # basement and stair core walls; the rules below need no photo walk
     room_edge_walls: false                 # no wall where only the data ends
-  structure: {column_max_section_m: 1.2}    # concrete columns of large buildings
+  structure:
+    column_max_section_m: 1.2              # concrete columns of large buildings
+    stair_max_width_m: 6.0                 # public stairs, aisles of a raked hall
+    stair_tread_m: [0.18, 0.65]
+    stair_comfort_m: [0.50, 1.00]
 bim_scene:
   walls: {standard_thickness: {enabled: false}}   # the scan measures both faces; keep the measured thickness
 plane_shell:

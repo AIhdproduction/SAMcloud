@@ -12,7 +12,7 @@ import pytest
 from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 from samcloud.dxf.las_source import Frame
 from samcloud.dxf.state import DxfProjectState, resolve_frame_origin, save_state
-from samcloud.scan_cad.levels import complete_levels, detect_scan_levels, storey_token, wall_yaw
+from samcloud.scan_cad.levels import complete_levels, detect_scan_levels, storey_area, storey_token, wall_yaw
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.scan_cad.project import activate_scan_profile, set_map_reference, storey_cloud
 from samcloud.scan_cad.split import split_storeys
@@ -77,6 +77,41 @@ def test_levels_by_area_with_station_names_and_a_small_top_storey(scan_profile):
     assert [level["floor_z"] for level in levels] == pytest.approx([0.0, 4.6, 9.2, 13.8], abs=0.03)
     assert [level["id"] for level in levels] == ["level_1", "level_2", "level_3", "level_4"]
     assert levels[-1]["ceiling_z"] == pytest.approx(16.2, abs=0.05)
+
+
+def test_small_scan_has_storeys_and_a_large_one_keeps_the_limit(scan_profile):
+    parts = [_plate(0, 0, 4, 3, 0.0, 102), _plate(0, 0, 4, 3, 2.5, 101), _plate(0, 0, 4, 3, 2.9, 102), _plate(0, 0, 4, 3, 5.4, 101)]
+    xyz, classes = _join(parts)
+    _project(scan_profile, xyz, [{**_scan("Scan_001", 1.5), "label": "02_EG 1"}, {**_scan("Scan_002", 4.4), "label": "03_1OG 2"}])
+    assert [level["name"] for level in detect_scan_levels(scan_profile, DxfProjectState(), xyz, classes)] == ["EG", "1OG"]
+    floor = np.concatenate([np.zeros(100_000), np.full(100, 3.0)])
+    assert storey_area(floor, 0.1, 0.05, 25.0) == 25.0 and storey_area(floor[:1200], 0.1, 0.05, 25.0) == pytest.approx(3.0)
+    assert storey_area(np.zeros(0), 0.1, 0.05, 25.0) == 25.0
+
+
+def test_stations_of_a_reduced_local_scan_lose_the_same_origin(tmp_path, monkeypatch):
+    from samcloud.pointcloud import georeference
+    from samcloud.scan_cad.project import stations
+
+    _project(tmp_path, np.zeros((1, 3)), [_scan("1", 1.5), {"name": "2"}])
+    monkeypatch.setattr(georeference, "local_scan_origin", lambda project: np.array([4.0, 3.0, 1.0]), raising=False)
+    assert [item.get("scanner_position") for item in stations(tmp_path)] == [[1.0, 2.0, 0.5], None]
+
+
+def test_one_storey_with_an_outdoor_zone_gets_the_combined_building(tmp_path, monkeypatch):
+    from samcloud.bim import building_export
+    from samcloud.scan_cad.outdoor import site_project
+
+    seen = []
+    monkeypatch.setattr(building_export, "level_plan_models", lambda _: [SimpleNamespace(level_id="level_1")])
+    monkeypatch.setattr(building_export, "export_single_level_building", lambda _: seen.append("single"))
+    monkeypatch.setattr(building_export, "_compatible", lambda _: seen.append("combined") or "stop here")
+    building_export.export_building_ifc(tmp_path)
+    scene = site_project(tmp_path) / "products" / "environment" / "cache" / "scene.pkl"
+    scene.parent.mkdir(parents=True)
+    scene.write_bytes(b"")
+    building_export.export_building_ifc(tmp_path)
+    assert seen == ["single", "combined"]
 
 
 def test_names_from_terrain_and_neutral_numbers():
@@ -233,6 +268,16 @@ def test_gap_between_walls_with_an_open_leaf_beside_it_is_a_door():
     assert scan_openings(scan, [], empty, empty, empty, grid, 1.0) == []
 
 
+def test_door_on_a_closed_wall_is_dropped_unless_its_leaf_was_seen():
+    scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)))
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty, leaf = np.zeros((80, 140), dtype=bool), np.zeros((80, 140), dtype=bool)
+    leaf[39:41, 60:80] = True  # x 2-3 on the wall
+    known = [SimpleNamespace(kind="DOOR", center=(2.5, 0.1), width=1.0, axis_angle=0.0)]
+    assert scan_openings(scan, known, empty, empty, empty, grid, 1.0) == []
+    assert scan_openings(scan, known, empty, leaf, empty, grid, 1.0) == known
+
+
 def test_small_storey_far_from_the_scan_origin_keeps_the_frame(tmp_path):
     state = DxfProjectState()
     state.frame_origin = [100.0, 200.0, 400.0]
@@ -254,6 +299,236 @@ def test_map_reference_needs_a_known_coordinate_system(tmp_path):
     assert unknown.settings.crs.name == "LOCAL" and not unknown.derived
     (tmp_path / "products" / "scan_origin.json").write_text(json.dumps({"origin": [2665000, 1207000, 400], "crs": "EPSG:2056"}), encoding="utf-8")
     known = scene()
-    set_map_reference(known, tmp_path, frame)
+    set_map_reference(known, tmp_path, {**frame, "origin": [2665010.0, 1207020.0, 400.0]})
     assert known.settings.crs.epsg == 2056 and known.settings.origin_offset == (2665010.0, 1207020.0, 400.0)
     assert known.derived["samcloud_map_axis"] == [0.8, 0.6]
+
+
+def _panel(axis, across, lo, hi, z0, z1, code, step=0.02):
+    """Class points of an upright strip at ``across`` along ``axis`` (0 = x, 1 = y): x, y, height, class."""
+    along, height = np.meshgrid(np.arange(lo, hi, step), np.arange(z0, z1, 0.03))
+    flat = np.column_stack((along.ravel(), np.full(along.size, across)))
+    return np.column_stack((flat if axis == 0 else flat[:, ::-1], height.ravel(), np.full(along.size, code)))
+
+
+def _glazed_front(length=7.5, field=1.5):
+    """Parapet (wall), a window-class post every ``field`` metres with its side faces, frames at sill and head."""
+    parts = [_panel(0, 0.0, 0, length, 0.0, 0.8, 100), _panel(0, 0.1, 0, length, 0.8, 0.86, 104), _panel(0, 0.1, 0, length, 2.94, 3.0, 104)]
+    for x in np.arange(0, length + 0.1, field):
+        parts += [_panel(0, 0.1, x - 0.04, x + 0.04, 0.8, 3.0, 104), _panel(1, x - 0.04, 0.1, 0.35, 0.8, 3.0, 104), _panel(1, x + 0.04, 0.1, 0.35, 0.8, 3.0, 104)]
+    return np.vstack(parts)
+
+
+def test_glazed_front_becomes_one_window_per_field_in_the_wall_axis():
+    from samcloud.scan_cad.glazing import glaze, window_openings
+
+    walls = _walls_of(_wall_surface(-3, 0, 0, 0, (2, 5)), _wall_surface(7.5, 0, 10, 0, (2, 5), seed=1))
+    result = glaze(walls, _glazed_front(), 3.5)
+    windows = window_openings(result, [], 1.0)
+    assert len(windows) == 5
+    assert sorted(w.center[0] for w in windows) == pytest.approx([0.75, 2.25, 3.75, 5.25, 6.75], abs=0.08)
+    assert all(abs(np.sin(w.axis_angle)) < 0.02 for w in windows)  # none across the front at the side faces of a post
+    assert [w.sill_m for w in windows] == pytest.approx([0.85] * 5, abs=0.12)
+    bands = [wall_band(result.faces[wall.face], wall) for wall in result.walls]
+    from shapely.geometry import Point
+
+    for window in windows:  # hosted: the opening lies on the middle line of a wall
+        host = min(bands, key=lambda band: band.distance(Point(window.center)))
+        assert host.contains(Point(window.center)) and abs(host.centroid.y - window.center[1]) < 0.02
+    door = SimpleNamespace(kind="DOOR", center=(2.25, windows[0].center[1]), width=1.0, axis_angle=0.0)
+    assert len(window_openings(result, [door], 1.0)) == 4  # the fanlight belongs to the door
+
+
+def test_picture_on_a_wall_called_window_is_no_window():
+    from samcloud.scan_cad.glazing import glaze
+
+    wall = np.vstack([_panel(0, 0.0, 0, 6, 0.0, 3.4, 100), _panel(0, -0.01, 2, 3.5, 1.0, 2.0, 104)])
+    assert glaze(_walls_of(_wall_surface(0, 0, 6, 0, (2, -3))), wall, 3.5).windows == []
+
+
+def _treads(count, riser, tread, x0, y0, y1, z0, hidden=(), sign=1):
+    parts = []
+    for step in range(count):
+        if step not in hidden:
+            a = x0 + sign * step * tread
+            parts.append(_plate(min(a, a + sign * tread), y0, max(a, a + sign * tread), y1, z0 + (step + 1) * riser, 105, 0.03)[0])
+    return np.vstack(parts)
+
+
+def test_scanned_stair_is_completed_to_the_next_floor_over_hidden_treads():
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.structure.common import LevelPoints, StructureSettings
+    from samcloud.scan_cad.stairs import detect_scan_stairs
+
+    settings = replace(StructureSettings(), stair_top_m=4.5, stair_max_width_m=6.0)
+    riser = 4.5 / 26
+    # the last three treads were not seen, one in the middle is hidden; the upper floor starts where the stair ends
+    flight = _treads(26, riser, 0.29, 1.0, 0.0, 1.6, 0.0, hidden=(9, 23, 24, 25))
+    floor = _plate(1.0 + 26 * 0.29, 0, 12, 1.6, 4.5, 102, 0.03)[0]
+    xyz = np.vstack((flight, floor))
+    codes = np.r_[np.full(len(flight), 105), np.full(len(floor), 102)].astype(np.uint8)
+    stairs, _, _ = detect_scan_stairs(LevelPoints(xyz, codes, 3.6), settings)
+    assert len(stairs) == 1
+    assert (stairs[0].from_z_m, stairs[0].to_z_m) == pytest.approx((0.0, 4.5), abs=0.05)
+    assert stairs[0].riser_count == 26 and stairs[0].width_m == pytest.approx(1.6, abs=0.15)
+    level = _plate(0, 0, 8, 1.6, 0.75, 105, 0.03)[0]
+    assert detect_scan_stairs(LevelPoints(level, np.full(len(level), 105, np.uint8), 3.6), settings)[0] == []
+
+
+def test_stair_points_reach_the_next_floor_undiluted(tmp_path):
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.structure.common import StructureSettings, load_level_points
+
+    xyz, classes = _join([_plate(0, 0, 5, 5, 0.0, 100), _plate(0, 0, 1, 1, 4.6, 105)])
+    _write_scan(tmp_path / "storey.las", xyz, classes, np.ones(len(xyz), np.uint8))
+    settings = replace(StructureSettings(), max_points=500)
+    frame = Frame(np.zeros(3))
+    photo = load_level_points(tmp_path / "storey.las", frame, 0.0, 1.0, 2.6, settings)
+    assert len(photo.xyz) == 500 and not (photo.codes == 105).any()
+    scan = load_level_points(tmp_path / "storey.las", frame, 0.0, 1.0, 2.6, replace(settings, stair_top_m=4.6))
+    assert (scan.codes == 105).sum() == 100 and (scan.codes == 100).sum() < 2500
+
+
+def test_curved_wall_becomes_short_pieces_on_the_arc():
+    from samcloud.scan_cad.walls import LowCeilings, round_walls
+
+    angle, height = np.meshgrid(np.linspace(0, np.pi / 2, 400), np.arange(0.2, 2.6, 0.05))
+    xy = 3.0 * np.column_stack((np.cos(angle.ravel()), np.sin(angle.ravel())))
+    points, seen = np.column_stack((xy, height.ravel())), 2.0 * xy / 3.0  # seen from outside the circle
+    faces, walls = round_walls(points, seen, np.zeros(len(points), dtype=bool), [], ScanWallSettings(), LowCeilings.of(np.zeros((0, 3))))
+    assert len(walls) >= 4
+    radii = [np.hypot(*wall_band(faces[wall.face - 0], wall).centroid.coords[0]) for wall in walls]
+    assert max(radii) < 3.0 and min(radii) > 2.75  # solid on the inner side
+
+
+def test_a_wall_only_has_to_reach_a_low_ceiling():
+    from samcloud.scan_cad.walls import LowCeilings
+
+    points, seen = _wall_surface(0, 0, 4, 0, (2, -3), high=2.05)
+    settings = ScanWallSettings(tall_m=2.4)
+    outdoor = np.zeros(len(points), dtype=bool)
+    ceiling = _plate(-1, -3, 5, 0.3, 2.1, 101)[0]
+    assert extract_faces(points, seen, outdoor, settings) == []
+    assert len(extract_faces(points, seen, outdoor, settings, LowCeilings.of(ceiling))) == 1
+
+
+def test_front_with_a_frame_between_a_wall_end_and_the_crossing_wall_is_a_door():
+    scan = _walls_of(_wall_surface(0, 0, 3, 0, (2, -3)), _wall_surface(5, -4, 5, 2, (2, -1), seed=1))
+    grid = RasterGrid(min_x=-1, max_y=3, pixel_size=0.05, width=160, height=160)
+    empty, door = np.zeros((160, 160), dtype=bool), np.zeros((160, 160), dtype=bool)
+    door[56:60, 80:120] = True  # x 3-5, y 0-0.2
+    assert scan_openings(scan, [], empty, door, empty, grid, 1.0) == []
+    scan.frame_heads = np.column_stack((np.arange(3, 5, 0.02), np.full(100, 0.1)))
+    found = scan_openings(scan, [], empty, door, empty, grid, 1.0)
+    assert [(item.kind, item.width) for item in found] == [("DOOR", pytest.approx(2.0, abs=0.1))]
+    # a door in the crossing wall right beside the corner is another opening
+    door[24:56, 120:122] = True  # its leaf
+    across = SimpleNamespace(kind="DOOR", center=(5.1, 1.0), width=1.6, axis_angle=np.pi / 2)
+    assert len(scan_openings(scan, [across], empty, door, empty, grid, 1.0)) == 2
+
+
+def test_ceiling_in_steps_covers_the_room_without_overlap():
+    from shapely.geometry import Polygon
+
+    from samcloud.bim.plan_model import PlanRoom
+    from samcloud.bim.structure_scene import room_ceiling_pieces
+    from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_steps
+
+    room = Polygon([(0, 0), (12, 0), (12, 6), (0, 6)])
+    points = np.vstack([_plate(0, 0, 4, 6, 3.6, 101)[0], _plate(4, 0, 8, 6, 5.6, 101)[0], _plate(8, 0, 12, 6, 7.0, 101)[0], _plate(5, 1, 5.5, 1.5, 3.0, 101)[0]])
+    steps = ceiling_steps(room, points)
+    assert sorted(z for _, z in steps) == pytest.approx([3.6, 5.6, 7.0], abs=0.02)
+    assert sum(part.area for part, _ in steps) == pytest.approx(72, abs=0.01)
+    assert ceiling_steps(room, points[points[:, 0] < 4]) == []  # a third of the ceiling is not enough
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=10.0, rooms=[PlanRoom("R1", "Saal", {"exterior": list(room.exterior.coords)}, 72.0, (6.0, 3.0))])
+    apply_ceilings(plan, points, 4.5)
+    pieces = room_ceiling_pieces(plan.rooms[0], 1.0, 13.0, room.buffer(0.2, join_style=2))
+    assert sorted({round(item[1], 1) for item in pieces}) == [13.6, 15.6, 17.0]
+    assert sum(item[0].area for item in pieces) == pytest.approx(12.4 * 6.4, abs=0.1)
+    # a stairwell shows the ceiling of the storey above in a small part of the room
+    plan.rooms[0].ceiling_steps, plan.rooms[0].ceiling_z = None, None
+    apply_ceilings(plan, np.vstack([_plate(0, 0, 9, 6, 3.6, 101)[0], _plate(9, 0, 12, 6, 8.2, 101)[0]]), 4.5)
+    assert plan.rooms[0].ceiling_steps is None
+    assert "ceiling_steps" not in plan.rooms[0].to_dict()  # photo plans keep their form
+
+
+def test_landing_underside_is_no_ceiling_and_a_ceiling_of_any_height_counts():
+    from samcloud.bim.plan_model import PlanRoom
+    from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
+
+    points = np.vstack([_plate(0, 0, 6, 6, 2.6, 101)[0], _plate(6, 0, 10, 6, 1.97, 101)[0]])
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=0.0, rooms=[PlanRoom("R1", "Raum", {"exterior": [(0, 0), (10, 0), (10, 6), (0, 6)]}, 60.0, (5.0, 3.0))])
+    apply_ceilings(plan, points, 4.6)
+    assert plan.rooms[0].ceiling_z == pytest.approx(2.6, abs=0.02) and plan.rooms[0].ceiling_steps is None
+    grid = RasterGrid(min_x=-1, max_y=7, pixel_size=0.05, width=240, height=160)
+    covered = ceiling_mask(_plate(0, 0, 6, 6, 7.5, 101)[0], grid, 1.0)
+    assert covered.shape == (160, 240) and covered[80, 80] and not covered[80, 200] and covered.sum() * 0.05**2 == pytest.approx(36, abs=3)
+
+
+def test_column_pieces_in_a_wall_line_become_one_column():
+    from samcloud.bim.plan_model import PlanWall
+    from samcloud.scan_cad.walls import columns_in_walls
+
+    walls = [PlanWall("W1", [(0, 0), (3, 0)], 0.15), PlanWall("W2", [(3, 0), (3.6, 0)], 0.85), PlanWall("W3", [(3.6, 0), (7, 0)], 0.15), PlanWall("W4", [(9, 0), (9.5, 0)], 0.2)]
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=0.0, ceiling_z=3.0, walls=walls, openings=[], columns=[])
+    assert columns_in_walls(plan) == 1
+    assert [wall.id for wall in plan.walls] == ["W1", "W3", "W4"]
+    assert sorted((plan.columns[0]["width_m"], plan.columns[0]["depth_m"])) == pytest.approx([0.6, 0.85], abs=0.01)
+
+
+def test_scanner_shadow_is_floor_and_the_ground_outside_is_not(tmp_path):
+    from samcloud.scan_cad.levels import scanner_shadows, seen_from_outside
+
+    _split_project(tmp_path)
+    grid = RasterGrid(min_x=-6, max_y=9, pixel_size=0.05, width=400, height=300)
+    outside = seen_from_outside(tmp_path, Frame(np.zeros(3)), 0.0, grid)
+    assert outside[180, 60] and not outside[100, 200]  # (-3, 0) outdoor strip, (4, 4) room
+    y, x = np.mgrid[0:300, 0:400]
+    floor = np.hypot(x - 200, y - 100) * 0.05 > 1.5
+    (tmp_path / "products" / "scan_views.json").write_text(json.dumps({"stations": [{"name": "1", "scanner_position": [4.0, 4.0, 1.6]},
+                                                                                    {"name": "2", "scanner_position": [9.0, 4.0, 6.0]}]}), encoding="utf-8")
+    shadow = scanner_shadows(tmp_path, Frame(np.zeros(3)), 0.0, floor, grid)
+    assert (floor | shadow).all() and shadow.sum() * 0.05**2 == pytest.approx(np.pi * 1.6**2, rel=0.15)
+
+
+def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
+    import subprocess
+
+    from samcloud.bim import building_export
+    from samcloud.scan_cad import outdoor
+    from samcloud.scan_cad import run as scan_run
+
+    source = tmp_path / "products" / "classified" / "classified.las"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"cloud")
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    clouds = tmp_path / "products" / "scan_cad"
+    clouds.mkdir()
+    jobs, broken = [], {"level_2"}
+
+    def job(project, las, action, *arguments):
+        jobs.append((action, *(item for item in arguments if item.startswith("level_") or item == "--force")))
+        if broken & set(arguments):
+            raise subprocess.CalledProcessError(1, "job")
+
+    def split(project, las):
+        (clouds / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"points": 5}, "level_2": {"points": 9}}}), encoding="utf-8")
+
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, "x")
+    for name, value in (("_job", job), ("split_project", split), ("plan_frame", lambda *_: None)):
+        monkeypatch.setattr(scan_run, name, value)
+    monkeypatch.setattr(outdoor, "write_site_project", lambda *_: None)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda *_: {"written": True})
+    first = scan_run.run(tmp_path, source)
+    assert first["levels"] == {"level_1": "done", "level_2": "failed (exit 1)"} and first["outdoor"] == "no outdoor zone"
+    assert ("prepare_levels",) in jobs and ("run_all", "level_1", "--force") in jobs
+    jobs.clear(), broken.clear()
+    assert scan_run.run(tmp_path, source)["levels"] == {"level_1": "done", "level_2": "done"}
+    assert jobs == [("run_all", "level_2", "--force")]
+    jobs.clear()
+    assert scan_run.run(tmp_path, source)["levels"]["level_1"] == "done" and jobs == []
+    source.write_bytes(b"another cloud")
+    scan_run.run(tmp_path, source)
+    assert jobs[0] == ("prepare_levels",) and len(jobs) == 3

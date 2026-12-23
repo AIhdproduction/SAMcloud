@@ -197,7 +197,12 @@ def analyse_structure(
         if below and min(below) < column.z_top_m:
             column.z_top_m = float(min(below))
             column.evidence["top"] = "beam_underside"
-    stairs, rejected_stairs = detect_stairs(points, furniture, settings)
+    if settings.stair_top_m is None:
+        stairs, rejected_stairs = detect_stairs(points, furniture, settings)
+    else:
+        from samcloud.scan_cad.stairs import detect_scan_stairs
+
+        stairs, _, rejected_stairs = detect_scan_stairs(points, settings)
     return StructureAnalysis(
         units_per_metre=float(units_per_metre), floor_z=float(floor_z), level_ceiling_m=float(level_ceiling_m), rooms=rooms, levels=levels,
         columns=columns, beams=beams, stairs=stairs, rejected={"columns": rejected_columns, "beams": rejected_beams, "stairs": rejected_stairs},

@@ -88,11 +88,16 @@ class PlanRoom:
     # Two-plane ceiling (gable / valley): both [a, b, c] (local units) and how they combine: min = ridge, max = valley.
     ceiling_planes: list[list[float]] | None = None
     ceiling_envelope: str = "min"
+    # Flat ceiling plateaus of a scanned room at different heights ({"outline": ring, "z"}, local units); None = one ceiling.
+    ceiling_steps: list[dict[str, Any]] | None = None
     # English display name set with ``name`` (the German one) by a rename; None = the DXF label tables translate ``name``.
     name_en: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return _to_dict(self)
+        values = _to_dict(self)
+        if not self.ceiling_steps:  # scans only
+            values.pop("ceiling_steps")
+        return values
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanRoom":

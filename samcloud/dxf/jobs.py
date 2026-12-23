@@ -778,6 +778,8 @@ def run_export_ifc(
     from samcloud.dxf.writer3d import export_level_3d_dxf
 
     export_level_3d_dxf(project_dir, level.id, level.name, logger)  # 3D DXF of the IFC; logs a warning on failure, never raises
+    if os.environ.get("SAMCLOUD_SCAN_RUN"):  # samcloud.scan_cad.run writes it once after all storeys
+        return
     for other_level in levels_with_edits(project_dir):  # the combined IFC reads every level's plan_model.json
         if other_level != level.id:
             ensure_applied_safely(project_dir, other_level, "building_ifc", logger)

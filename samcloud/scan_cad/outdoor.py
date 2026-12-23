@@ -19,6 +19,7 @@ import numpy as np
 
 from samcloud.core.paths import CONFIG_DIRECTORY
 from samcloud.dxf.las_source import Frame
+from samcloud.scan_cad.levels import terrain_height
 from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, clouds_dir
 
 SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "curb", "marking", "manhole", "vegetation_area")
@@ -26,14 +27,23 @@ SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "cur
 the outdoor zone would duplicate it; a roof the scanner never saw is left out."""
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
+FACADE_GREEN_M = 0.5  # climbing plants and scan noise on the outer face
 
 
 def site_project(project: Path | str) -> Path:
     return clouds_dir(project) / OUTDOOR
 
 
+def has_site(project: Path | str) -> bool:
+    """The outdoor chain has a result."""
+    return (site_project(project) / "products" / "environment" / "cache" / "scene.pkl").is_file()
+
+
 def write_site_project(project: Path, frame: Frame) -> Path | None:
     """Write the nested site project from ``outdoor.las``; None without an outdoor zone."""
+    from shapely import contains_xy, prepare
+
+    from samcloud.bim.building_export import level_plan_models
     from samcloud.engine.ply_io import write_classified_ply
 
     source = clouds_dir(project) / f"{OUTDOOR}.las"
@@ -51,6 +61,14 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
     for index in range(len(codes) - 1, 0, -1):
         internal[codes[index]] = index
     internal[[6, 100, 103, 104]] = 0  # the facade belongs to the storeys: no second building shell from its outer face
+    ground = terrain_height(xyz, np.asarray(cloud.classification))
+    house = _house(level_plan_models(project), -math.inf if ground is None else ground)
+    if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
+        near = house.buffer(FACADE_GREEN_M)
+        prepare([house, near])
+        plants = np.isin(np.asarray(cloud.classification)[keep], (3, 4, 5))
+        x, y = xyz[keep, 0], xyz[keep, 1]
+        keep = keep[~(contains_xy(house, x, y) | plants & contains_xy(near, x, y))]
     colour = np.column_stack((cloud.red, cloud.green, cloud.blue))[keep]
     target = site_project(project)
     (target / "products" / "classified").mkdir(parents=True, exist_ok=True)
@@ -60,13 +78,22 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
     return target
 
 
-def run_site(project: Path) -> dict[str, Any]:
+def _house(plans: list[Any], ground: float) -> Any:
+    """Outline of the storeys that do not lie below the ground."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    return unary_union([Polygon(np.asarray(room.polygon["exterior"]) / plan.units_per_metre).buffer(0.2, join_style=2) for plan in plans
+                        if plan.floor_z / plan.units_per_metre > ground - 2.0 for room in plan.rooms if len(room.polygon["exterior"]) >= 3])
+
+
+def run_site(project: Path, *, resume: bool = False) -> dict[str, Any]:
     """Run the outdoor chain on the site project in its own process (its memory is returned before the merge)."""
     from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 
     target = site_project(project)
     environment = {**os.environ, CONFIG_OVERLAY_ENV: str(CONFIG_DIRECTORY / "scan_profile.yaml")}
-    subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), "--ai-review", "0", "--no-resume"],
+    subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), "--ai-review", "0", *(() if resume else ("--no-resume",))],
                    check=True, env=environment)
     steps = json.loads((target / "products" / "environment" / "state.json").read_text(encoding="utf-8"))["steps"]
     failed = {name: step.get("error") for name, step in steps.items() if step.get("status") == "failed"}
@@ -78,21 +105,18 @@ def run_site(project: Path) -> dict[str, Any]:
 def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict[str, int]:
     """Add the site elements of the outdoor zone to the combined building ``scene``; {} without an outdoor result."""
     from shapely import contains_xy, prepare
-    from shapely.geometry import Polygon
-    from shapely.ops import unary_union
 
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
     from samcloud.bim.core.model import ElementKind, TerrainElement
 
-    if not (site_project(project) / "products" / "environment" / "cache" / "scene.pkl").is_file():
+    if not has_site(project):
         return {}
     outdoor = load_pipeline_scene(site_project(project))
     site = next(iter(scene.sites.values()))
     terrain_z = [np.asarray(e.params.vertices)[:, 2] for e in outdoor.elements.values() if isinstance(e, TerrainElement) and e.params.vertices]
     ground = float(np.median(np.concatenate(terrain_z))) if terrain_z else -math.inf
     # the ground ends at the house, but passes over basements that reach further
-    house = unary_union([Polygon(np.asarray(room.polygon["exterior"]) / plan.units_per_metre).buffer(0.2, join_style=2) for plan in plans
-                         if plan.floor_z / plan.units_per_metre > ground - 2.0 for room in plan.rooms if len(room.polygon["exterior"]) >= 3])
+    house = _house(plans, ground)
     prepare(house)
     counts: dict[str, int] = {}
     for element in outdoor.elements.values():

@@ -87,7 +87,11 @@ from samcloud.ortho.vector.wall_lines import (
     face_buffer_polygons,
     face_entities,
 )
-from samcloud.scan_cad.walls import ScanWallSettings, on_wall_line, scan_openings, scan_plan_faces, scan_walls
+from samcloud.scan_cad.glazing import window_openings
+from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
+from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside
+from samcloud.scan_cad.project import is_scan_project
+from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
@@ -105,6 +109,7 @@ from samcloud.ortho.vector.trees import TrunkCollector, TrunkSettings, detect_cr
 from samcloud.ortho.vector.vertical import VerticalEvidence, VerticalSettings, detect_door_leaf, extract_builtins, filter_builtins_to_rooms, tidy_builtins, vertical_evidence
 from samcloud.ortho.vector.ceiling import CeilingSettings, FluchtPointSideSettings, apply_point_side_moves, ceiling_rooms, ceiling_wall_pieces, snap_exterior_faces_to_flucht
 from samcloud.ortho.vector.structure import analyse_plan_structure, apply_plan_structure
+from samcloud.ortho.vector.structure.common import load_structure_settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -955,6 +960,8 @@ def _generate_indoor_clean_plan(
     free_space = np.isin(classes, (102,))
     if not free_space.any():
         free_space = ~section
+    elif is_scan_project(project):
+        free_space = free_space | scanner_shadows(project, frame, level.floor_z, free_space, grid)
     closed_floor = _closed_floor_mask(free_space, grid, units_per_metre)
     furniture_layers = [layer for layer in indoor_layers if layer.geometry == "furniture"]
     furniture_codes = tuple(code for layer in furniture_layers for code in layer.codes)
@@ -1072,13 +1079,14 @@ def _generate_indoor_clean_plan(
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
-    if opening_points:
+    if opening_points and scan is None:
         recovered = facade_windows(np.vstack(opening_points), faces, openings, free_space, grid, units_per_metre)
         opening_points.clear()
         openings.extend(recovered)
         openings_3d_info["class_windows_added"] = len(recovered)
-    if scan is not None:
-        openings = [opening for opening in openings if opening.kind != "WINDOW" or on_wall_line(scan, opening, units_per_metre)]
+    if scan is not None:  # windows of a scan are measured panes; the doors come from the walls and their 3D refinement
+        openings = [opening for opening in openings if opening.kind != "WINDOW"]
+        openings += window_openings(scan, openings, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
@@ -1575,8 +1583,11 @@ def _generate_indoor_clean_plan(
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
-            if scan is not None:  # a lift shaft or a strip under the roof edge: ceiling or wall, but no floor of this storey
-                sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.1]
+            if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no
+                # ceiling or it was scanned from outside; a stairwell has at least its landing
+                outside, covered = seen_from_outside(project, frame, level.floor_z, grid), ceiling_mask(scan.ceiling, grid, units_per_metre)
+                sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.05
+                                and mask_share(room, covered, grid) >= 0.3 and mask_share(room, outside, grid) <= 0.3]
             if polish.furniture:
                 footprint_metrics.update(regularize_furniture(
                     output_layers, list(sorted_rooms), polish_walls, theta, units_per_metre, polish, _insert_footprint,
@@ -1685,6 +1696,7 @@ def _generate_indoor_clean_plan(
         point_source or _find_point_source(project, ortho.stats), frame, level, metric_units_per_metre,
         [polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep],
         list(plan_wall_bodies) if plan_wall_bodies else list(structural_walls), output_layers, openings, cancel,
+        settings=None if scan is None else replace(load_structure_settings(), stair_top_m=height_to_next_floor(project, level) / units_per_metre),
     )
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
@@ -1737,6 +1749,9 @@ def _generate_indoor_clean_plan(
         )
         shell_points = structure.points if structure is not None else None  # apply_plan_structure releases them
         apply_plan_structure(plan_model, structure)  # wall heights, room floor / ceiling, columns, beams, stairs (never fatal)
+        if scan is not None:
+            columns_in_walls(plan_model)
+            apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and
         # thickness; writes the plan_model `plane_shell` block.  Disabled -> nothing changes; never fatal.
         _plane_shell_plan(project, plan_model, shell_points, frame, plan_depth, shell_walls_report)
