@@ -21,7 +21,7 @@ from samcloud.app.i18n import t
 LOGGER = logging.getLogger(__name__)
 
 NUMBER_COLORS = {"proposed": "#ffb74d", "applied": "#4bc692", "lost": "#ef6b73", "failed": "#ef6b73"}
-BADGES = {"proposed": "is-modified", "applied": "is-added", "question": "is-modified", "not_done": "is-modified",
+BADGES = {"proposed": "is-modified", "applied": "is-added", "answered": "is-added", "question": "is-modified", "not_done": "is-modified",
           "failed": "is-removed", "lost": "is-removed", "stale": "is-stale"}
 POLL_S = 1.0
 _HIDDEN: dict[tuple[str, str], set[str]] = {}
@@ -561,7 +561,8 @@ class QueueBox:
                 elif uid in self.view.blocked:
                     message = self.view.blocked[uid]
             if message:
-                ui.label(message).classes("text-xs").style("color:#ffb74d;white-space:pre-wrap;overflow-wrap:anywhere").mark(
+                colour = "" if status == "answered" else "color:#ffb74d;"
+                ui.label(message).classes("text-xs").style(f"{colour}white-space:pre-wrap;overflow-wrap:anywhere").mark(
                     f"assistant-queue-message-{number}")
             self._decisions(item, locked)
 

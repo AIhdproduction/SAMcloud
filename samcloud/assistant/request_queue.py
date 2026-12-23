@@ -4,7 +4,7 @@
 ``queue.json`` lies beside ``edits.json`` and is written with the same lock and the same atomic write, but it is no part
 of the edit history: no export counts as outdated because of it.  A request goes through
 
-``draft`` -> ``sending`` -> ``proposed`` | ``question`` | ``not_done`` | ``failed`` | ``lost`` (its location is gone),
+``draft`` -> ``sending`` -> ``proposed`` | ``question`` | ``not_done`` | ``answered`` | ``failed`` | ``lost`` (its location is gone),
 and a proposed one -> ``applied`` (its own edit in ``edits.json``) | ``rejected``; an applied one -> ``undone`` | ``stale``.
 
 An edit carries the id of its request, written in the same commit, so :meth:`RequestQueue.items` can always tell what
@@ -55,10 +55,10 @@ LOGGER = logging.getLogger(__name__)
 
 QUEUE_FILENAME = "queue.json"
 QUEUE_VERSION = 1
-SENDABLE = ("draft", "question", "not_done", "failed", "rejected", "undone")
+SENDABLE = ("draft", "question", "not_done", "answered", "failed", "rejected", "undone")
 EDITABLE = (*SENDABLE, "lost")
 WITH_CHANGE = ("proposed", "applied")
-FINISHED = ("applied", "rejected", "undone")
+FINISHED = ("applied", "answered", "rejected", "undone")
 TOOL_RESULTS_PER_REQUEST = 2  # tool results (and photos) of one request kept free in the context window
 PACKET_RESERVE_TOKENS = 1200  # room for the correction round and the answer of a packet
 
@@ -124,7 +124,7 @@ def _error(key: str, **params: Any) -> HistoryError:
 
 
 def removable(item: dict[str, Any]) -> bool:
-    """Finished; a rejected or undone request that is ticked again waits for sending."""
+    """Finished; an answered, rejected or undone request that is ticked again waits for sending."""
     return item["status"] in FINISHED and not (item["send"] and item["status"] in SENDABLE)
 
 
@@ -159,6 +159,10 @@ class RequestQueue:
             raise _error("assistant.queue.unreadable") from error
         if not isinstance(data, dict) or data.get("version") != QUEUE_VERSION or not isinstance(data.get("items"), list):
             raise _error("assistant.queue.unreadable")
+        for item in data["items"]:  # written by an earlier build
+            item.setdefault("signature", next(iter(item.pop("signatures", None) or []), None))
+            item.setdefault("looks", [])
+            item.setdefault("computed", None)
         return data
 
     def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
@@ -328,7 +332,7 @@ class RequestQueue:
             self._drop_marking(item["selection"])
 
     def remove_finished(self) -> int:
-        """Take the applied, rejected and undone requests off the list; the stored edits stay as they are."""
+        """Take the applied, answered, rejected and undone requests off the list; the stored edits stay as they are."""
         self.items()  # the statuses as they are now
         gone: list[dict[str, Any]] = []
 
@@ -376,7 +380,7 @@ class RequestQueue:
             if found is not None:
                 others.add(found)
         other = others.pop() if len(others) == 1 else None
-        if other is None or self._computed() == item["computed"]:  # another element, not a new id of this one
+        if other is None or item["computed"] in (None, self._computed()):  # another element, not a new id of this one
             return None
         return domain.refresh_selection({**selection, "id": other}, model)
 

@@ -52,7 +52,7 @@ def answer(*steps: tuple[Any, ...]) -> ChatMessage:
     """One message that edits and reports requests: (number, tool, arguments) or (number, "status", reason)."""
     items = []
     for number, name, value in steps:
-        if name in ("done", "not_done", "question"):
+        if name in ("done", "not_done", "question", "answered"):
             items.append(("request_result", {"request": number, "status": name, **({"reason": value} if value else {})}))
         else:
             items.append((name, {"request": number, **value}))
@@ -215,6 +215,23 @@ def test_results_per_request(service: AssistantService, monkeypatch: pytest.Monk
                                    (5, "done", "")), say("ok")]))
     service.queue.send()
     assert status(service)[5] == "proposed" and status(service)[3] == "proposed"
+
+
+def test_a_pure_question_is_answered(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(service)
+    add(service, WALL, "how thick?")
+    move = {"target": "F001", "dx_m": 0.3, "dy_m": 0.0}
+    use(monkeypatch, Model([
+        answer((1, "answered", "It is 0.90 m wide."), (2, "answered", ""), (3, "move_furniture", move), (3, "answered", "Moved."),
+               (4, "answered", "0.20 m"), (4, "set_wall_thickness", {"target": "W005", "thickness_m": 0.25})), say("ok"), say("ok")]))
+    service.queue.send()
+    assert status(service) == {1: "answered", 2: "failed", 3: "proposed", 4: "proposed"}  # with an edit it is no pure question
+    assert by_number(service, 1)["message"] == "It is 0.90 m wide." and by_number(service, 1)["send"] is False
+    assert by_number(service, 3)["message"] and by_number(service, 4)["message"]  # not reported as done
+    service.queue.choose(by_number(service, 1)["uid"], True)
+    assert service.queue.remove_finished() == 0
+    service.queue.choose(by_number(service, 1)["uid"], False)
+    assert service.queue.remove_finished() == 1 and 1 not in status(service)
 
 
 def test_a_failing_request_keeps_the_others(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -951,3 +968,18 @@ def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: Ass
     assert (state.levels_meta.get("set_aside") or {}) == {
         **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "2"} if len(floors) == 2 else {})}  # what the page tells the user
     assert (service.model().to_dict() == automatic) == (not kept)
+
+
+def test_a_list_of_an_earlier_build_is_still_read(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(service)
+    data = json.loads(service.queue.path.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        item["signatures"] = [item.pop("signature")]
+        del item["looks"], item["computed"]
+    service.queue.path.write_text(json.dumps(data), encoding="utf-8")
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    assert status(service) == {1: "proposed", 2: "proposed", 3: "proposed"}
+    model = service.model()
+    next(item for item in model.furniture if item.id == "F001").id = "F009"
+    assert service.queue._locate(by_number(service, 3), service._work_domain(), model) is None  # never a guess
