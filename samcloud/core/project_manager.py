@@ -212,7 +212,7 @@ class ProjectManager:
         tag_settings = defaults.setdefault("apriltags", {})
         tag_settings.setdefault("outlier_pct", 3.0)
         tag_settings.setdefault("last_printed_id", -1)
-        tag_settings["enabled"] = (class_set == "indoor") if apriltags_enabled is None else bool(apriltags_enabled)
+        tag_settings["enabled"] = default_apriltags(capture_type) if apriltags_enabled is None else bool(apriltags_enabled)
         defaults["storage"] = {**DEFAULT_STORAGE, **(storage or {})}
         coordinates = defaults["coordinate_systems"]
         is_gps_capture = capture_type == "drone_gps"
@@ -295,6 +295,11 @@ def set_apriltag_coordinates(project_directory: Path, project: dict, points: Any
     if georeferencing.get("mode") != "gps":
         settings.setdefault("coordinate_systems", {})["export_crs"] = control["crs"]
     ProjectManager().save(Path(project_directory), project)
+
+
+def default_apriltags(capture_type: str) -> bool:
+    """Camera captures can use tags for scale both indoors and outdoors."""
+    return capture_type not in {"drone_gps", "scan"}
 
 
 def apriltags_enabled(project: dict) -> bool:

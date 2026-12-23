@@ -91,7 +91,14 @@ def test_apriltag_step_scales_model_and_writes_report(tmp_path: Path) -> None:
     assert all(tag["size_mm_after"] == pytest.approx(150.0, rel=0.01) for tag in stored["tags"])
 
 
-def test_apriltag_step_without_tags_keeps_original_model(tmp_path: Path) -> None:
+@pytest.mark.parametrize("class_set", ["indoor", "outdoor"])
+def test_apriltag_step_without_tags_keeps_original_model(tmp_path: Path, class_set: str) -> None:
+    from samcloud.core.project_manager import ProjectManager
+    from samcloud.control_points.apriltags import WARNING_NO_TAGS
+
+    manager = ProjectManager(tmp_path / "projects")
+    site = manager.create_project("site", "D:/images", capture_type="camera", class_set=class_set)
+    assert "--apriltags" in _command(manager.load(site)["settings"])
     reconstruction, model_dir = _build_reconstruction(tmp_path)
     images_dir, control_dir, report_dir = tmp_path / "images", tmp_path / "control_points", tmp_path / "reports"
     sparse_dir = tmp_path / "sparse"
@@ -104,7 +111,7 @@ def test_apriltag_step_without_tags_keeps_original_model(tmp_path: Path) -> None
     assert not (sparse_dir / "0_tagscale").exists()
     assert report["mode"] == "none"
     assert report["scale_factor"] is None
-    assert report["warnings"]
+    assert WARNING_NO_TAGS in report["warnings"]
     assert json.loads((report_dir / "apriltag_report.json").read_text(encoding="utf-8"))["mode"] == "none"
 
 

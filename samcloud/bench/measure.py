@@ -894,10 +894,13 @@ def build_auto_dxf_command(
             if project_override is not None
             else _project_override(project)
         )
-        if override.get("provider"):
-            command += ["--ai-provider", str(override["provider"])]
-        if "model" in override:
-            command += ["--ai-model", str(override.get("model") or "")]
+        from samcloud.bench.settings import fixed_benchmark_model
+
+        provider, model = fixed_benchmark_model(override.get("provider"), override.get("model"), project)
+        if provider:
+            command += ["--ai-provider", provider]
+        if model is not None:
+            command += ["--ai-model", model]
     return command
 
 
@@ -933,10 +936,13 @@ def build_drone_cad_command(
             if project_override is not None
             else _project_override(project)
         )
-        if override.get("provider"):
-            command += ["--ai-provider", str(override["provider"])]
-        if "model" in override:
-            command += ["--ai-model", str(override.get("model") or "")]
+        from samcloud.bench.settings import fixed_benchmark_model
+
+        provider, model = fixed_benchmark_model(override.get("provider"), override.get("model"), project)
+        if provider:
+            command += ["--ai-provider", provider]
+        if model is not None:
+            command += ["--ai-model", model]
     return command
 
 

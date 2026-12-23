@@ -356,11 +356,12 @@ def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None
             return None, reason or "AI review not active"
         from samcloud.assistant.credentials import load_ai_credentials
         from samcloud.assistant.providers.base import get_provider
-        from samcloud.assistant.settings import default_model
+        from samcloud.assistant.settings import automatic_opus, effective_model
 
         name = str(settings.provider)
-        adapter = get_provider(name, settings, load_ai_credentials())
-        chosen = str(getattr(settings, "model", "") or "").strip() or default_model(name)
+        creds = load_ai_credentials()
+        chosen = effective_model(settings, creds, network=automatic_opus(name, settings.model))
+        adapter = get_provider(name, settings, creds)
         return Advisor(project_dir, scope, settings, adapter, model=chosen, log=log, frame=frame), ""
     except Exception as error:  # noqa: BLE001 - no advisor: every script decides as before
         return None, f"{type(error).__name__}: {error}"

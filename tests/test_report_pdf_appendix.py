@@ -38,3 +38,32 @@ def test_cli_camera_list_flag_and_no_camera_list(tmp_path: Path) -> None:
     assert cli_main([str(project), "--lang", "en", "--camera-list"]) == 0
     assert cli_main([str(project), "--lang", "en", "--no-camera-list"]) == 0
     assert len(list_protocols(project)) == 2
+
+
+def test_protocol_contains_resolved_review_model(tmp_path: Path) -> None:
+    from samcloud.assistant.review import ReviewReport, _write_report
+    from samcloud.report.collect import collect_protocol_data
+
+    project = make_project(tmp_path)
+    _write_report(project, ReviewReport(status="ok", scope="site", provider="anthropic", model="claude-opus-6"))
+    section = collect_protocol_data(project).sections["appendix"]
+    assert section.data["ai_reviews"] == [{"scope": "site", "provider": "anthropic", "model": "claude-opus-6"}]
+    for language in ("de", "en"):
+        text = texts(sec_appendix(make_ctx(language, False), section))
+        assert "claude-opus-6" in text and "auto-opus" not in text
+
+
+def test_protocol_contains_resolved_advisor_model_without_review(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from samcloud.assistant.advisor import Advisor
+    from samcloud.report.collect import collect_protocol_data
+
+    project = make_project(tmp_path)
+    advisor = Advisor(project, "site", None, SimpleNamespace(name="anthropic"), model="claude-opus-6")
+    advisor.write_report()
+    section = collect_protocol_data(project).sections["appendix"]
+    assert section.data["ai_reviews"] == [{"scope": "site", "provider": "anthropic", "model": "claude-opus-6"}]
+    for language in ("de", "en"):
+        text = texts(sec_appendix(make_ctx(language, False), section))
+        assert "claude-opus-6" in text and "auto-opus" not in text

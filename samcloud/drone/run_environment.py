@@ -1495,6 +1495,9 @@ def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resum
     codecide = ai_review if (ai_review is not None or not cad_only) else False
     if ai_review_fresh and codecide is None:
         codecide = True
+    from samcloud.dxf.ai_review import pin_run_model
+
+    ai_provider, ai_model = pin_run_model(project_dir, codecide, ai_provider, ai_model)
     with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame):
         return _run_environment(project_dir, out_dir=out_dir, config=config, steps=steps, resume=resume, cad_only=cad_only, ai_review=ai_review,
                                 ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh)

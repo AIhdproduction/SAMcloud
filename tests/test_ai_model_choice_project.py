@@ -366,7 +366,7 @@ async def test_create_dialog_title_and_provider_change_model_default(
         _set(user, "create-ai-provider", "claude_code")
         await asyncio.sleep(0.1)
         assert (
-            _element(user, "create-ai-model").value == ai_settings.CLAUDE_MODELS[0][0]
+            _element(user, "create-claude-model").value == ai_settings.AUTO_OPUS
         )
 
 
@@ -396,7 +396,7 @@ async def test_model_picker_provider_change_sets_default_model(
         await asyncio.sleep(0.1)
         assert (
             _element(user, "model-picker-model").value
-            == ai_settings.CLAUDE_MODELS[0][0]
+            == ai_settings.AUTO_OPUS
         )
 
 
@@ -438,7 +438,7 @@ async def test_create_dialog_provider_change_fills_effort_high(
         _set(user, "create-ai-provider", "anthropic")
         await asyncio.sleep(0.2)
         assert (
-            _element(user, "create-ai-model").value == ai_settings.CLAUDE_MODELS[0][0]
+            _element(user, "create-claude-model").value == ai_settings.AUTO_OPUS
         )
         assert _element(user, "create-ai-effort").value == "high"
 
@@ -458,7 +458,7 @@ async def test_model_picker_provider_change_fills_effort_high(
         await asyncio.sleep(0.2)
         assert (
             _element(user, "model-picker-model").value
-            == ai_settings.CLAUDE_MODELS[0][0]
+            == ai_settings.AUTO_OPUS
         )
         assert _element(user, "model-picker-effort").value == "high"
 
@@ -539,3 +539,40 @@ async def test_settings_page_provider_change_prefills_the_live_cloud_model(
         await asyncio.sleep(0.4)
         # The settings page has no effort widget; it fills the model, like the project dialogs.
         assert _element(user, "assistant-model-select").value == "gpt-5-new"
+
+
+def test_claude_defaults_in_project_forms(tmp_path, monkeypatch) -> None:
+    from nicegui import Client, ui
+
+    _clear_ai_env(monkeypatch)
+    _save_global("ollama", "local-model")
+    monkeypatch.setattr(projects_page, "render_page", lambda title, content, **kwargs: content())
+    monkeypatch.setattr(ProjectManager, "discover_projects", lambda self: [])
+    project = _write_project(tmp_path, "anthropic", "claude-sonnet-5-5")
+
+    with Client(ui.page("/_project_forms")) as client:
+        projects_page.render()
+        model_picker._build_dialog(project, on_saved=None)
+
+    def element(marker):
+        return next(item for item in client.elements.values() if marker in item._markers)
+
+    assert element("model-picker-model").value == "claude-sonnet-5-5"
+    element("model-picker-provider").value = "claude_code"
+    element("create-ai-provider").value = "anthropic"
+    for marker in ("model-picker-model", "create-claude-model"):
+        select = element(marker)
+        assert select.visible and select.value == ai_settings.AUTO_OPUS
+        assert list(select.options)[0] == ai_settings.AUTO_OPUS
+        assert "claude-opus-5-5" in select.options[select.value]
+    effort = element("create-ai-effort")
+    assert effort.value == "high"
+    select = element("create-claude-model")
+    select.value = "claude-sonnet-5-5"
+    assert effort.value == "high"
+    effort.value = "medium"
+    select.value = ai_settings.AUTO_OPUS
+    assert effort.value == "medium"
+    element("create-ai-provider").value = "ollama"
+    assert not element("create-claude-model").visible
+    assert element("create-ai-model").value == ai_settings.OLLAMA_DEFAULT_MODEL

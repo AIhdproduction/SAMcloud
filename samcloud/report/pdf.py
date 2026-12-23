@@ -806,6 +806,11 @@ def sec_appendix(ctx: _Ctx, sec: Any) -> list[Any]:
         from samcloud.assistant.focus import summary
 
         story += [ctx.h2(tr("app.project_focus")), ctx.p(summary(data["project_focus"], ctx.language))]
+    reviews = [_d(item) for item in _l(data.get("ai_reviews"))]
+    if reviews:
+        story.append(ctx.h2(tr("app.ai_models")))
+        for review in reviews:
+            story.append(ctx.p(" · ".join(str(review.get(key) or "-") for key in ("scope", "provider", "model"))))
     agreement = [_d(item) for item in _l(data.get("photo_agreement"))]
     if agreement:
         story.append(ctx.h2(tr("app.photo_agreement")))

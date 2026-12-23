@@ -269,6 +269,11 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                 if code != 0 or not levels:
                     result["reason"] = "detecting storeys failed" if code != 0 else "no storeys detected"
             if levels:
+                from samcloud.dxf.ai_review import pin_run_model
+
+                review["ai_provider"], review["ai_model"] = pin_run_model(
+                    project_dir, True if ai_review_fresh and ai_review is None else ai_review, ai_provider, ai_model
+                )
                 for index, level in enumerate(levels, start=1):
                     label = level if level is not None else "site"
                     detail = f"{label} ({index}/{len(levels)})"

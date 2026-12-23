@@ -2264,6 +2264,13 @@ def _review(
         return
     model = effective_model(settings, creds, network=True)
     report.model = model
+    log(f"provider={report.provider}, model={model}")
+    if report.provider == "anthropic":
+        from samcloud.app.i18n import t
+        from samcloud.assistant.costs import price_for
+
+        if price_for(model, settings) is None:
+            log(t("assistant.model_picker.unknown_cost"))
     if not model:
         report.status, report.reason = "failed", _text("no_model")
         return

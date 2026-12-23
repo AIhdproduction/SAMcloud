@@ -199,6 +199,23 @@ def resolve_settings(
     return settings
 
 
+def pin_run_model(project_dir: Path | str, ai_review: bool | None, provider: str | None,
+                  model: str | None) -> tuple[str | None, str | None]:
+    """Pass one concrete Claude ID to all workers, storeys and passes of an active run."""
+    from samcloud.assistant.settings import AUTO_OPUS, automatic_opus, effective_model
+
+    if model and model != AUTO_OPUS:
+        return provider, model
+    override = run_override(ai_review, project_dir)
+    if override is False:
+        return provider, model
+    settings = resolve_settings(ai_review=override, provider=provider, model=model, project_dir=project_dir)
+    if (settings and automatic_opus(settings.provider, settings.model)
+            and check_active(override, settings)[0]):
+        return settings.provider, effective_model(settings, network=True)
+    return provider, model
+
+
 def review_timeout(settings: Any) -> float | None:
     """The optional total limit of the review in seconds; None = unlimited (``review_timeout_s`` 0, missing or junk)."""
     try:
@@ -1305,6 +1322,11 @@ def run_review_step(
         ai_review=override, provider=provider, model=model, project_dir=project_dir
     )
     active, reason = check_active(override, settings)
+    if active:
+        from samcloud.assistant.settings import automatic_opus, effective_model
+
+        if automatic_opus(settings.provider, settings.model):
+            settings = _with(settings, model=effective_model(settings, network=True))
     extras: dict[str, Any] = {}
     if active and fresh:  # before the auto stage: a fresh review also runs the auto tools again
         undone = undo_review_edits(project_dir, scope, kind, logger=log)

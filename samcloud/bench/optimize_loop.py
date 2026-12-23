@@ -296,8 +296,11 @@ def review_settings(provider: str, model: str | None) -> tuple[Any, dict[str, An
         settings = replace(settings, enabled=True, auto_review=True, provider="openai", model=model or "fake-model",
                            cost_limit_request_usd=0.0, cost_limit_project_day_usd=0.0, review_photos=False)
         return settings, dict(FAKE_CREDS)
-    settings = replace(settings, enabled=True, auto_review=True, provider=provider,
-                       model=model if model is not None else settings.model)
+    from samcloud.bench.settings import fixed_benchmark_model
+
+    chosen = model if model is not None else settings.model if settings.provider == provider else ""
+    _, chosen = fixed_benchmark_model(provider, chosen)
+    settings = replace(settings, enabled=True, auto_review=True, provider=provider, model=chosen)
     return settings, load_ai_credentials()
 
 
@@ -435,6 +438,7 @@ def run_loop(projects: list[str], *, runs: int = 3, provider: str = "fake", mode
             refreshed = tournament.refresh_holdouts(paths, settings=settings_scripts, score=holdout_score, log=log)
             log(f"hold-out evidence cached for {', '.join(refreshed) or 'none'}")
         settings, creds = review_settings(provider, model)
+        model = settings.model
         fake_provider = fake or (FakeReviewProvider() if provider == "fake" else None)
         for number in range(1, max(1, int(runs)) + 1):
             if fake_provider is not None:

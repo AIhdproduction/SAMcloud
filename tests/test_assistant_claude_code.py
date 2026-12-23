@@ -370,3 +370,44 @@ def test_question_images_go_as_one_user_message(monkeypatch: pytest.MonkeyPatch)
     text, image = message["message"]["content"]
     assert message["type"] == "user" and text == {"type": "text", "text": "q"}
     assert image["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "/9j/LWpwZWc="}
+
+
+def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch, caplog) -> None:
+    provider, record = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path: "fake-cli")
+    alias = {"value": "opus", "resolvedModel": "claude-opus-6-1"}
+
+    async def server_info(self):
+        return {"models": [{"value": "default"}, alias]}
+
+    monkeypatch.setattr(provider._sdk().ClaudeSDKClient, "get_server_info", server_info, raising=False)
+    models = provider.list_models()
+    assert record["options"]["model"] == "opus" and "prompts" not in record
+    assert record["closed"] and ai_settings.newest_opus("claude_code", models) == "claude-opus-6-1"
+    alias["resolvedModel"] = "claude-opus-5-5"
+    assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
+    alias.pop("resolvedModel")
+    assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
+    assert "Update the Claude CLI" in caplog.text
+
+
+@pytest.mark.parametrize(("rows", "expected"), [
+    ([("opus", "claude-opus-6[1m]")], "claude-opus-6"),
+    ([("opus[1m]", "claude-opus-6[1m]")], "claude-opus-6"),
+    ([("default", "claude-opus-6")], "claude-opus-6"),
+    ([("default", "claude-opus-7"), ("opus[1m]", "claude-opus-7"), ("opus", "claude-opus-6")], "claude-opus-6"),
+    ([("opus", "claude-sonnet-6"), ("default", "claude-opus-6")], "claude-opus-6"),
+    ([("opus", "claude-sonnet-6"), ("opus[1m]", "claude-haiku-6[1m]"), ("default", "claude-sonnet-6")], None),
+])
+def test_cli_opus_alias_variants(monkeypatch, rows, expected) -> None:
+    provider, _ = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path: "fake-cli")
+
+    async def server_info(self):
+        return {"models": [{"value": alias, "resolvedModel": model} for alias, model in rows]}
+
+    monkeypatch.setattr(provider._sdk().ClaudeSDKClient, "get_server_info", server_info, raising=False)
+    models = provider.list_models()
+    assert [model.id for model in models if model.alias == "opus"] == ([expected] if expected else [])

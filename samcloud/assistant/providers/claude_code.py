@@ -131,6 +131,17 @@ def _text(key: str) -> str:
 # ------------------------------------------------------------------------------------------------- availability
 
 
+def _older_opus(model: str, previous: str) -> bool:
+    """Reject a stale CLI alias when a newer Opus version is already known."""
+    import re
+
+    def version(value: str) -> tuple[int, int]:
+        match = re.match(r"claude-opus-(\d+)(?:-(\d{1,3})(?:-|$))?", value)
+        return (int(match[1]), int(match[2] or 0)) if match else (0, 0)
+
+    return version(model) < version(previous)
+
+
 def sdk_available() -> bool:
     """True when the claude-agent-sdk can be imported (checked without importing it)."""
     try:
@@ -653,10 +664,38 @@ class ClaudeCodeProvider(BaseProvider):
         return AUTH_LABELS[self.auth_kind]
 
     # -------------------------------------------------------------------------------- models
-    def list_models(self) -> list[ModelInfo]:
-        from samcloud.assistant.settings import CLAUDE_MODELS
+    async def _opus_alias(self) -> str:
+        """Read the CLI's canonical wire ID at initialization, without sending a prompt."""
+        from samcloud.assistant.settings import is_opus
 
-        return [self.model_info(model_id) for model_id, _label in CLAUDE_MODELS]
+        sdk = self._sdk()
+        options = self._options(sdk, system="", model="opus", max_turns=1)
+        async with sdk.ClaudeSDKClient(options=options) as client:
+            info = await client.get_server_info()
+            for alias in ("opus", "opus[1m]", "default"):
+                for row in (info or {}).get("models", []):
+                    if row.get("value") == alias and not row.get("disabled"):
+                        model = str(row.get("resolvedModel") or "").removesuffix("[1m]")
+                        if is_opus(model):
+                            return model
+        return ""
+
+    def list_models(self) -> list[ModelInfo]:
+        from samcloud.assistant.settings import CLAUDE_MODELS, newest_opus
+
+        fixed = {model_id: self.model_info(model_id) for model_id, _label in CLAUDE_MODELS}
+        timeout = min(self.timeout, 5.0)
+        try:
+            if sdk_available() and find_cli(self.cli_path):
+                model = _run_coroutine(lambda: asyncio.wait_for(self._opus_alias(), timeout), timeout)
+                if model and not _older_opus(model, newest_opus(self.name)):
+                    info = fixed.setdefault(model, self.model_info(model))
+                    info.alias = "opus"
+                    return list(fixed.values())
+        except Exception as error:  # The cached model remains usable if initialization fails.
+            LOGGER.info("Claude CLI model discovery failed (%s)", type(error).__name__)
+        LOGGER.warning("Update the Claude CLI to resolve the latest Opus model")
+        return list(fixed.values())
 
     def model_info(self, model: str) -> ModelInfo:
         return ModelInfo(
@@ -1008,9 +1047,9 @@ class ClaudeCodeProvider(BaseProvider):
                     detail=_text("no_cli"),
                 ),
             )
-        from samcloud.assistant.settings import default_model
+        from samcloud.assistant.settings import AUTO_OPUS, newest_opus
 
-        model_id = model or default_model(self.name)
+        model_id = newest_opus(self.name, self.list_models()) if not model or model == AUTO_OPUS else model
         run = self.run_agent(
             "Answer with the single word OK.",
             "OK?",

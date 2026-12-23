@@ -3,8 +3,8 @@
 
 The project file keeps only the project's choice (provider, model, effort, chat photos, apply mode); API keys and the
 Claude subscription token are always written globally through :mod:`samcloud.assistant.credentials`, never into the
-project.  Opening the dialog performs no network request: the model list is loaded only when the user clicks "Load
-models" (and never in tests, where the provider is mocked).
+project. Opening the dialog performs no network request. Claude refreshes when the model list opens.
+The "Load models" button refreshes any provider.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from nicegui import run, ui
 
 from samcloud.app.components.assistant_settings import (
     choice_options,
+    claude_controls,
     mark_blind_models,
     model_sees_images,
     oauth_helpers,
@@ -254,6 +255,33 @@ def effort_options(provider: str, model: str, info: Any = None) -> dict[str, str
     }
 
 
+def bind_effort(select: Any, provider: str, chosen: str) -> Callable[..., bool]:
+    """Default to high for cloud providers until the user chooses a level."""
+    updating = False
+
+    def remember(event: Any) -> None:
+        nonlocal chosen
+        if not updating:
+            chosen = normalize_effort(event.value)
+
+    def refresh(name: str, model: str, info: Any = None) -> bool:
+        nonlocal provider, chosen, updating
+        if name != provider:
+            provider, chosen = name, ""
+        options = effort_options(name, model, info)
+        default = "high" if name in CLOUD_PROVIDERS else ""
+        value = chosen or default
+        updating = True
+        try:
+            select.set_options(options, value=value if value in options else None)
+        finally:
+            updating = False
+        return bool(options)
+
+    select.on_value_change(remember)
+    return refresh
+
+
 def apply_mode_options() -> dict[str, str]:
     """Select options of the apply mode: yes / no / auto."""
     return {
@@ -306,11 +334,7 @@ def _build_dialog(
     if provider not in PROVIDERS:
         provider = "ollama"
     # A project may set only a model (with the global provider) or only a provider; mirror resolve_settings.
-    model = (
-        str(project.get("model") or "")
-        if "model" in project
-        else str(saved.model or "")
-    )
+    model = str(project.get("model") or "") if project_provider or "model" in project else str(saved.model or "")
     if provider == "other" and "model" not in project:
         model = saved.other_model or (saved.model if saved.provider == "other" else "")
     effort = (
@@ -318,8 +342,6 @@ def _build_dialog(
         if "effort" in project
         else normalize_effort(getattr(saved, "effort", ""))
     )
-    if not effort and provider in CLOUD_PROVIDERS:
-        effort = "high"  # cloud providers start with the sensible default, like Claude already does
     chat_photos = (
         bool(project["chat_photos"])
         if "chat_photos" in project
@@ -338,7 +360,6 @@ def _build_dialog(
         "creds": dict(creds),
         "vision": {},
         "infos": {},
-        "effort": effort,
         "chat_forced_off": False,
     }
 
@@ -388,14 +409,7 @@ def _build_dialog(
     def refresh_effort() -> None:
         model_name = current_model()
         info = state["infos"].get(model_name)
-        options = effort_options(current_provider(), model_name, info)
-        value = state["effort"] if state["effort"] in options else None
-        if effort_select.value in options:
-            value = effort_select.value
-        effort_select.set_options(options, value=value)
-        if value:
-            state["effort"] = value
-        effort_box.set_visibility(bool(options))
+        effort_box.set_visibility(update_effort(current_provider(), model_name, info))
 
     def refresh_model_hint() -> None:
         """A cloud provider with no model known stays empty and says so (no id is ever invented)."""
@@ -406,6 +420,7 @@ def _build_dialog(
         model_hint.set_visibility(missing)
 
     def refresh_model_state(*_: Any) -> None:
+        update_claude()
         refresh_effort()
         refresh_vision()
         refresh_model_hint()
@@ -431,9 +446,6 @@ def _build_dialog(
         state["vision"] = {}
         model_select.set_options({})
         model_text.value = ""
-        effort_select.value = None
-        # effort defaults to High for every cloud provider that supports it (hidden otherwise)
-        state["effort"] = "high" if name in CLOUD_PROVIDERS else ""
         fill_static_choices()
         fallback = ""
         if not static_choice_provider(name):
@@ -478,7 +490,10 @@ def _build_dialog(
                 type="negative",
             )
             return
+        if name != current_provider():
+            return
         models = list(models or [])
+        update_claude(models)
         infos = {info.id: info for info in models if getattr(info, "id", "")}
         state["infos"] = infos
         choices = choice_options(name, form_settings(), state["creds"], models)
@@ -582,6 +597,7 @@ def _build_dialog(
             .classes("w-full max-w-[32rem]")
             .mark("model-picker-model-text")
         )
+        update_claude = claude_controls(provider_select, model_select, model_text, saved, lambda: state["creds"], refresh_model_state)
         model_hint = (
             ui.label("").classes("text-sm text-warning").mark("model-picker-model-hint")
         )
@@ -882,9 +898,7 @@ def _build_dialog(
     provider_select.on_value_change(provider_changed)
     model_select.on_value_change(refresh_model_state)
     model_text.on_value_change(refresh_model_state)
-    effort_select.on_value_change(
-        lambda event: state.__setitem__("effort", normalize_effort(event.value))
-    )
+    update_effort = bind_effort(effort_select, provider, effort)
     apply_mode_select.on_value_change(apply_mode_changed)
     oauth_save_button.on_click(save_oauth)
     oauth_clear_button.on_click(clear_oauth)
