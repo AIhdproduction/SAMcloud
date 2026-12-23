@@ -525,14 +525,16 @@ export default {
       const element = guid && this.elements.find((item) => item.guid === guid);
       const box = new this.THREE.Box3(new this.THREE.Vector3(...min), new this.THREE.Vector3(...max));
       if (element) box.setFromObject(element.root);
-      this.fit(true, box.expandByScalar(1.5));
+      this.frame(box.expandByScalar(1.5), true);
     },
-    fit(keepAngle, target_box) {
-      // Frame the bounding box of the visible elements: project its 8 corners and iteratively re-centre the
+    fit(keepAngle) {
+      if (this.camera && this.modelRoot) this.frame(this.visibleBox(), keepAngle);
+    },
+    frame(box, keepAngle) {
+      // Frame a bounding box: project its 8 corners and iteratively re-centre the
       // projected extent and scale the distance, so wide, narrow or tall canvases all end up centred.
       if (!this.camera || !this.modelRoot) return;
       const THREE = this.THREE;
-      const box = target_box && target_box.isBox3 ? target_box : this.visibleBox();
       if (!box) return;
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());

@@ -548,7 +548,7 @@ def test_review_payload_passes_the_language_through(tmp_path: Path, monkeypatch:
 
     seen: list[tuple[Any, ...]] = []
     monkeypatch.setattr(dxf_review_canvas.DxfPageController, "__init__", lambda self, *_a, **_k: None)
-    monkeypatch.setattr(dxf_review_canvas.DxfPageController, "plan_payload", lambda self, level, variant, language=None: seen.append((level, variant, language)) or {})
+    monkeypatch.setattr(dxf_review_canvas.DxfPageController, "plan_payload", lambda self, level, variant, language=None, without=None: seen.append((level, variant, language)) or {})
     dxf_review_canvas.review_payload(tmp_path, "site", "ortho", language="de")
     dxf_review_canvas.review_payload(tmp_path, "lvl_1")
     assert seen == [(None, "ortho", "de"), ("lvl_1", "pointcloud", None)]
