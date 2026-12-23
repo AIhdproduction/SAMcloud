@@ -16,6 +16,7 @@ from samcloud.app.components import assistant_panel as panel_module
 from samcloud.app.components import assistant_queue as queue_ui
 from samcloud.app.dxf_review_canvas import review_payload
 from samcloud.assistant.paths import assistant_dir
+from samcloud.assistant.providers.base import RateLimited
 from samcloud.assistant.selection import global_id_for
 from samcloud.assistant.service import AssistantService
 from test_assistant_agent import FakeProvider, say
@@ -34,6 +35,7 @@ def _fresh_memory() -> Any:
     yield
     queue_ui._HIDDEN.clear()
     panel_module._KEPT.clear()
+    panel_module._TURNS.clear()
 
 
 async def _eventually(check: Any) -> None:
@@ -201,6 +203,123 @@ async def test_removals_are_confirmed_once_and_cancel_keeps_them_open(
         await user.should_see(marker="assistant-queue-confirm-ok")
         user.find(marker="assistant-queue-confirm-ok").click()
         await _eventually(lambda: len(service.edits()) == 3)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("everything", [False, True])
+async def test_a_confirmation_the_proposal_did_not_announce_is_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list, everything: bool,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([answer((1, "delete_opening", {"target": "O001"}), (1, "done", "")), say("ok")]))
+    service = AssistantService(project, LEVEL_ID)
+    uid = service.queue.add([DOOR], "delete it")["uid"]
+    service.queue.send()
+    service.queue._change(uid, lambda item: item["change"].update(confirm=False))  # only the replay finds out
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-accept-1"))
+        if everything:  # nothing was listed for confirmation: it stays open, and the list says why
+            user.find(marker="assistant-queue-accept-all").click()
+            await _eventually(lambda: _has(user, "assistant-queue-note"))
+            assert "Request 1 stays open" in _element(user, "assistant-queue-note").text and service.edits() == []
+            await _eventually(lambda: _element(user, "assistant-queue-accept-1").enabled)
+        user.find(marker="assistant-queue-accept-1").click()
+        await _eventually(lambda: _has(user, "assistant-queue-confirm-ok"))
+        assert service.edits() == []
+        user.find(marker="assistant-queue-confirm-ok").click()
+        await _eventually(lambda: len(service.edits()) == 1)
+
+
+@pytest.mark.anyio
+async def test_a_proposal_that_came_after_the_dialog_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([answer((1, "delete_opening", {"target": "O001"}), (1, "done", "")), say("ok"),
+                                    answer((2, "delete_opening", {"target": "O002"}), (2, "done", "")), say("ok")]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "delete it")
+    service.queue.send()
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-accept-all"))
+        user.find(marker="assistant-queue-accept-all").click()
+        await _eventually(lambda: _has(user, "assistant-queue-confirm-ok"))
+        service.queue.add([WINDOW], "delete it too")
+        service.queue.send()  # another tab
+        await _eventually(lambda: _has(user, "assistant-queue-accept-2"))
+        user.find(marker="assistant-queue-confirm-ok").click()
+        await _eventually(lambda: _has(user, "assistant-queue-note"))
+        assert "Request 2 stays open" in _element(user, "assistant-queue-note").text
+        assert [item["status"] for item in service.queue.items()] == ["applied", "proposed"] and len(service.edits()) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("when", ["same page", "page rebuilt during the run", "page opened after the run", "new text"])
+async def test_a_failed_question_gives_its_text_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list, when: str,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    go_on = threading.Event()
+
+    class Failing(FakeProvider):
+        def chat(self, *args: Any, **kwargs: Any) -> Any:
+            go_on.wait(20)
+            raise RateLimited("too many requests")
+
+    _use(monkeypatch, Failing([]))
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="assistant-panel")
+        _set(user, "assistant-input", "make the door 80 cm wide")
+        user.find(marker="assistant-send").click()
+        await _eventually(lambda: _has(user, "assistant-busy"))
+        assert _element(user, "assistant-input").value == ""
+        if when == "page rebuilt during the run":
+            await user.open("/dxf/ifc")
+            await _eventually(lambda: _has(user, "assistant-busy"))
+        if when == "new text":
+            _set(user, "assistant-input", "something new")
+        if when == "page opened after the run":
+            await user.open("/")
+        go_on.set()
+        await _eventually(lambda: panel_module._TURNS and all(turn.done for turn in panel_module._TURNS.values()))
+        if when == "page opened after the run":
+            await user.open("/dxf")
+        await _eventually(lambda: _has(user, "assistant-input") and not _has(user, "assistant-busy"))
+        assert _element(user, "assistant-input").value == ("something new" if when == "new text" else "make the door 80 cm wide")
+
+
+@pytest.mark.anyio
+async def test_remove_finished_is_offered_only_for_finished_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider(list(THREE_DONE)))
+    service = AssistantService(project, LEVEL_ID)
+    uids = three(service)
+    service.queue.send()
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-accept-1"))
+        assert not _has(user, "assistant-queue-remove-finished")
+        service.queue.accept(uids[0])
+        service.queue.reject(uids[1])
+        await _eventually(lambda: _has(user, "assistant-queue-remove-finished"))
+        user.find(marker="assistant-queue-remove-finished").click()
+        await _eventually(lambda: not _has(user, "assistant-queue-item-1"))
+        assert [item["number"] for item in service.queue.items()] == [3] and not _has(user, "assistant-queue-remove-finished")
+        assert [edit["status"] for edit in service.edits()] == ["active"]
+        assert _has(user, "assistant-queue-item-3")
+
+
+def test_a_deleted_storey_leaves_no_unsent_text(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    key = panel_module._level_key(AssistantService(project, LEVEL_ID))
+    panel_module._KEPT[key] = {"draft": "make it wider", "selection": [DOOR]}
+    panel_module.forget_level(project, LEVEL_ID)
+    assert key not in panel_module._KEPT
 
 
 @pytest.mark.anyio

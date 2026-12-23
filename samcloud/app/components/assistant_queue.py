@@ -160,8 +160,10 @@ class QueueBox:
             self.items, self.error = [], error_text(error)
 
     # -------------------------------------------------------------------------------------------------------- actions
-    async def _work(self, action: Callable[..., Any], *args: Any, plan: bool = False, **kwargs: Any) -> tuple[bool, Any]:
-        """Run one change of the list in a worker thread: (True, result), or (False, None) with a message."""
+    async def _work(self, action: Callable[..., Any], *args: Any, plan: bool = False, ask: Callable[[], None] | None = None,
+                    **kwargs: Any) -> tuple[bool, Any]:
+        """Run one change of the list in a worker thread: (True, result), or (False, None) with a message.  ``ask`` is
+        called instead of the message when the change turns out to need the user's confirmation."""
         from samcloud.assistant.request_queue import error_text
 
         if self.working or (plan and self.queue.sending is not None):
@@ -176,7 +178,10 @@ class QueueBox:
             return True, await run.io_bound(action, *args, **kwargs)
         except Exception as error:  # noqa: BLE001 - never a stack trace in the UI
             LOGGER.info("assistant queue: %s refused (%s)", getattr(action, "__name__", "action"), type(error).__name__)
-            self._notify(error_text(error))
+            if ask is not None and getattr(error, "key", "") == "assistant.agent.confirm_required":
+                ask()
+            else:
+                self._notify(error_text(error))
             return False, None
         finally:
             self.working = False
@@ -258,8 +263,11 @@ class QueueBox:
         return [item for item in items if item["change"].get("confirm")]
 
     async def accept(self, item: dict[str, Any]) -> None:
-        async def confirmed(ok: bool = True) -> None:
-            done, _edit = await self._work(self.queue.accept, item["uid"], confirmed=ok, plan=True)
+        def ask() -> None:
+            self._confirm([item], confirmed)
+
+        async def confirmed(ok: bool = True) -> None:  # the replay can need it although the proposal did not
+            done, _edit = await self._work(self.queue.accept, item["uid"], confirmed=ok, plan=True, ask=None if ok else ask)
             if done:
                 self.hidden.discard(item["uid"])
                 self._plan_changed([self.panel])
@@ -268,14 +276,18 @@ class QueueBox:
                 self.box.refresh()
 
         if self._needs_confirmation([item]):
-            self._confirm([item], confirmed)
+            ask()
         else:
             await confirmed(False)
 
     async def accept_all(self) -> None:
-        """Every open proposal as its own edit; removals and large changes are confirmed once, together."""
+        """Every open proposal the user sees as its own edit; removals and large changes are confirmed once, together."""
+        seen = self._open()
+        waiting = self._needs_confirmation(seen)
+
         async def confirmed() -> None:
-            done, result = await self._work(self.queue.accept_all, plan=True)
+            done, result = await self._work(self.queue.accept_all, [item["uid"] for item in seen],
+                                            confirmed=[item["uid"] for item in waiting], plan=True)
             if not done:
                 self.box.refresh()
                 return
@@ -290,7 +302,6 @@ class QueueBox:
                 await self.sync()
             self._notify(lines[0], "warning" if failed else "positive")
 
-        waiting = self._needs_confirmation(self._open())
         if waiting:
             self._confirm(waiting, confirmed, note=self._hidden_note())
         else:
@@ -319,6 +330,12 @@ class QueueBox:
                 ui.button(t("assistant.panel.confirm_ok"), icon="check", on_click=go).props(
                     "unelevated no-caps color=positive").mark("assistant-queue-confirm-ok")
         dialog.open()
+
+    async def remove_finished(self) -> None:
+        done, count = await self._work(self.queue.remove_finished)
+        if done:
+            self._notify(t("assistant.queue.ui.removed_finished", count=count), "positive")
+        await self.sync()
 
     async def reject(self, item: dict[str, Any]) -> None:
         done, dropped = await self._work(self.queue.reject, item["uid"])
@@ -420,6 +437,8 @@ class QueueBox:
 
     @ui.refreshable_method
     def box(self) -> None:
+        from samcloud.assistant.request_queue import FINISHED
+
         self._read()
         if self.error:
             ui.label(self.error).classes("sam-dxf-banner is-warning w-full text-sm").mark("assistant-queue-error")
@@ -444,6 +463,9 @@ class QueueBox:
                     "assistant-queue-note")
             self._send_row(state, locked)
             self._accept_row(locked)
+            if any(item["status"] in FINISHED for item in self.items):
+                ui.button(t("assistant.queue.ui.remove_finished"), icon="playlist_remove", on_click=self.remove_finished).props(
+                    "flat dense no-caps size=sm").mark("assistant-queue-remove-finished").set_enabled(not locked)
 
     def _send_row(self, state: Any, locked: bool) -> None:
         from samcloud.assistant.request_queue import SENDABLE

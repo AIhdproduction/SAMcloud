@@ -2095,11 +2095,17 @@ class DxfPage:
                 ui.button(
                     icon="delete",
                     on_click=lambda lid=level_id: self.level_edit(
-                        self.controller.delete_level, lid
+                        self.delete_level, lid
                     ),
                 ).props("flat dense round color=negative").mark(
                     f"level-delete-{level_id}"
                 )
+
+    def delete_level(self, level_id: str) -> None:
+        from samcloud.app.components.assistant_panel import forget_level
+
+        self.controller.delete_level(level_id)
+        forget_level(self.controller.project_dir, level_id)
 
     def level_edit(self, action: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         try:

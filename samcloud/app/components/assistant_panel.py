@@ -41,6 +41,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
@@ -556,6 +557,22 @@ def live_panels(key: tuple[str, str]) -> list["AssistantPanel"]:
     return [panel for panel in list(_PANELS.get(key, ())) if panel.is_live()]
 
 
+def forget_level(project: Path | str, level_id: str) -> None:
+    """A storey was deleted: a later one with the same id must not start with its unsent text and selection."""
+    key = _level_key(SimpleNamespace(project=project, level_id=level_id))
+    _KEPT.pop(key, None)
+    _TURNS.pop(key, None)
+
+
+def _give_back(key: tuple[str, str], prompt: str) -> None:
+    """A question that failed: its text goes back into every empty field of the level, also of a page built meanwhile or
+    later.  Text typed since then stays."""
+    kept = _KEPT.setdefault(key, {})
+    for state in (kept, *(vars(panel) for panel in list(_PANELS.get(key, ())))):
+        if not str(state.get("draft") or "").strip():
+            state["draft"] = prompt
+
+
 async def _run_turn(
     service: Any,
     turn: _Turn,
@@ -578,6 +595,8 @@ async def _run_turn(
             error_kind="unexpected",
         )
     finally:  # also when the app shuts down mid-turn: waiting panels stop their spinner
+        if result is None or result.error:
+            _give_back(_level_key(service), prompt)
         turn.result = result
         turn.done = True
 
@@ -2358,8 +2377,6 @@ class AssistantPanel:
         self.busy = False
         self.awaiting = None
         self.result = result
-        if result is not None and result.error_kind == "busy" and clear_draft == "main" and not self.draft:
-            self._set_draft(self.last_prompt)  # nothing was asked
         if result is not None and result.error_kind != "busy" and clear_draft == "main":
             if not result.error:
                 self.photos = []
