@@ -538,6 +538,10 @@ GOLDEN_LABELS = Path(__file__).parent / "fixtures" / "outdoor_scene_golden_label
 # ``thickness_source`` evidence, so that property is not written (0 occurrences with and without the cut).  Checked
 # before renewing: with ``terrain.ground_under_objects.cut_site_walls: false`` counts, scene, DXF and IFC hashes are
 # exactly the old ones, and the line-by-line IFC diff (ids ignored) on vs. off is only the terrain product above.
+# Renewed on purpose (2026-12-23): ifc_sha256 of both snapshots only because the side faces of the road solid now look outwards
+# (samcloud.bim.core.ifc.outdoor._pavement_mesh; its volume was negative).  Checked before renewing, entity by entity against
+# the old code: only the CoordIndex of the road's IfcTriangulatedFaceSet differs, 184 of 524 triangles run the other way round,
+# the triangles themselves, vertices, GlobalIds, properties and all other entities are identical.
 _DIGEST_KEYS = (
     "scene_sha256",
     "dxf_entities_sha256",

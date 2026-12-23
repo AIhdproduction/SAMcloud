@@ -248,5 +248,7 @@ def test_pavement_faces_look_outwards(turned: bool) -> None:
 
     triangles = [(0, 2, 1), (0, 3, 2)] if turned else [(0, 1, 2), (0, 2, 3)]
     points, faces = _pavement_mesh(PavementElement(params=PavementParams(vertices=[(0, 0, 0), (2, 0, 0), (2, 3, 0), (0, 3, 0)], triangles=triangles, thickness=0.10)))
+    edges = [edge for x, y, z in faces for edge in ((x, y), (y, z), (z, x))]
+    assert len(set(edges)) == len(edges)  # neighbouring faces are turned the same way: every edge runs once in each direction
     a, b, c = np.asarray(points, dtype=float)[np.asarray(faces)].transpose(1, 0, 2)
     assert float((a * np.cross(b, c)).sum() / 6) == pytest.approx(0.6)

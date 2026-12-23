@@ -22,7 +22,7 @@
  "dxf_document_sha256": "33e0a476c8a045792b113b0632ba89b7a1e64a3a8ef1fd5c733069bf4bd38375",
  "dxf_entities_sha256": "ee55d496a72a7b7148e929fe930d990f4d80788091363470173ac6e2a14964a9",
  "dxf_styling_sha256": "6a83611a5d8b3119077873d42bba7850c2ee24e5600ccdb35c845d47c865ff34",
- "ifc_sha256": "caf3b75bed28e774b51f6115647c0441df7eb0c6d9e9e06a7b5c6d6cb12c3d60",
+ "ifc_sha256": "6e2e137b2b9df47d50ed1c569a70d0b7e52546bc1775b4af91e79c0623cc9078",
  "scene_sha256": "f9784c5f67e256a3e024ecc0c82c28e49f9c8fc2ad999c74cb7f46d18f5c62d3",
  "source": "HEAD samcloud/drone/run_environment.py _step_scene on tests/assistant_outdoor_synthetic.write_checkpoints()"
 }
