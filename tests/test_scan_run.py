@@ -2,6 +2,9 @@
 """One command from the E57 file to the finished products, with a colour detector in the place of SAM3."""
 
 import json
+import os
+from pathlib import Path
+import re
 import shutil
 from types import SimpleNamespace
 
@@ -15,10 +18,11 @@ pytest.importorskip("samcloud.scan_cad.run")
 torch = pytest.importorskip("torch")
 
 import scan_fixtures  # noqa: E402
+from samcloud.app.pages import home  # noqa: E402
 from samcloud.app.processing import ProcessingManager  # noqa: E402
 from samcloud.app.state import state  # noqa: E402
 from samcloud.assistant.visual import privacy_masks  # noqa: E402
-from samcloud.scan import classify, run as scan_run  # noqa: E402
+from samcloud.scan import classify, run as scan_run, status as scan_status  # noqa: E402
 from samcloud.scan.products import publish  # noqa: E402
 from samcloud.viewer import cameras  # noqa: E402
 
@@ -26,7 +30,7 @@ WALL, CEILING, FLOOR, WINDOW = 2, 3, 4, 6  # indoor class ids
 FLOOR_COLOUR, CEILING_COLOUR, PERSON = (90, 60, 60), (60, 90, 60), (40, 120, 220)  # BGR
 STRIPES = (40, 220, 120)  # second colour of the person: pixelating mixes the two
 STAGES = ["Scan scenes", "Scan import", "Scan classification", "Classified cloud", "Viewer cloud", "Privacy masks",
-          "3D lines", "DXF/IFC"]
+          "3D lines", "Full resolution cloud", "DXF/IFC"]
 
 
 def _painted(position, rotation, width=2048, camera=None):
@@ -159,7 +163,11 @@ def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam)
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
     assert scan_run.main(["--project", str(project)]) == 0
     stages = _state(project)
-    assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
+    assert [name for name in STAGES if not stages.get(name, {}).get("done")] == ["Full resolution cloud"] * slam
+    if not slam:
+        folder, full = scan_status.full_cloud(project)
+        assert full["state"] == "complete" and full["points"] == sum(
+            len(laspy.read(path).points) for path in folder.glob("*.laz")) >= laspy.read(folder.parent / "scan_delivery.laz").header.point_count
 
     las = laspy.read(project / "products" / "classified" / "classified.las")
     world = las.xyz - scan_fixtures.LV95
@@ -364,12 +372,170 @@ def test_foreign_workspace_is_never_replaced(tmp_path, monkeypatch, detectors):
     assert keep.read_bytes() == b"photos"
 
 
+def test_only_the_same_import_made_by_hand_is_used(tmp_path, monkeypatch, detectors):
+    project = _project(tmp_path / "scan", monkeypatch)
+    run = scan_run.ScanRun(project)
+    scan_run.import_scan(run.files, project, grids={"indoor": .02, "outdoor": .01})  # no station is outdoors
+    scenes, report_path = {"default": "indoor"}, project / "reports" / "scan_import_report.json"
+    stored = report_path.read_text(encoding="utf-8")
+
+    def refused(name, mode="static", scenes=scenes, **request):
+        report = json.loads(stored)
+        report["request"].update(request)
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        with pytest.raises(FileExistsError, match=re.escape(f"({name})")):
+            run._adopt_import(mode, scenes)
+        report_path.write_text(stored, encoding="utf-8")
+
+    refused("scan type", mode="slam")
+    refused("indoor/outdoor", scenes={"default": "indoor", "1": "outdoor"})
+    refused("partial import", stations=[0])
+    refused("view plan", view_plan="other")
+    run.scan["grid_indoor_m"] = .01
+    refused("grid")
+    run.scan["grid_indoor_m"] = .02
+    source = Path(run.files[0])
+    times = source.stat()
+    os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns + 10 ** 9))
+    refused("files")
+    assert "Scan import" not in run.state["stages"]
+    os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns))
+    run._adopt_import("static", scenes)
+    assert run.state["stages"]["Scan import"]["done"]
+
+
+def test_failed_side_stages_are_shown_and_new_rules_need_no_sam(tmp_path, monkeypatch, detectors):
+    from samcloud.assistant.visual import privacy_masks as masks
+    from samcloud.drone import checkpoints
+    from samcloud.engine import pipeline
+    from samcloud.viewer import potree
+
+    project = _project(tmp_path / "scan", monkeypatch)
+    monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda self, _set: self._stage(
+        "DXF/IFC", None, [], lambda: None, optional=True))
+    survey = project / "control_points" / "control_points.csv"
+    survey.parent.mkdir()
+    survey.write_text("P1,0,0,0\n", encoding="utf-8")
+
+    def broken(error):
+        def work(*_args, **_options):
+            raise error
+        return work
+
+    with monkeypatch.context() as patch:
+        patch.setattr(potree, "ensure_potree", broken(ModuleNotFoundError("no converter")))
+        patch.setattr(masks, "ensure_privacy_masks", lambda *_a, **_k: {
+            "built": 1, "reused": 0, "missing": ["a.jpg", "b.jpg"], "reason": "GPU full"})
+        patch.setattr(checkpoints, "evaluate_checkpoints", broken(KeyError("P1")))
+        patch.setattr(pipeline, "_lines3d_stage", lambda _args, _products, summary, *_: summary.settings.update(
+            lines3d={"error": "no lines"}))
+        patch.setattr(classify.Classifier, "export_full", broken(OSError("disk full")))
+        assert scan_run.main(["--project", str(project)]) == 0
+    assert (project / "products" / "classified" / "classified.las").is_file()
+    problems = scan_status.problems(project, "refinement")
+    assert {name: entry["error"] for name, entry in problems.items()} == {
+        "Viewer cloud": "no converter", "Privacy masks": "2 scan images have no privacy mask and are not shown: GPU full",
+        "Checkpoints": "'P1'", "3D lines": "no lines"}
+    assert scan_status.problems(project, "export")["Full resolution cloud"]["error"] == "disk full"
+    summary = (project / "reports" / "run_summary.txt").read_text(encoding="utf-8")
+    assert "WARNING" in summary and "disk full" in summary and "no converter" in summary
+
+    survey.unlink()
+    calls, voted = ColourLabeler.calls, []
+    original = classify.Classifier.vote
+    monkeypatch.setattr(classify.Classifier, "vote", lambda *a, **k: voted.append(1) or original(*a, **k))
+    assert scan_run.main(["--project", str(project)]) == 0  # only the failed stages
+    assert not any(scan_status.problems(project, step) for step in scan_status.STEPS)
+    assert ColourLabeler.calls == calls and not voted
+    assert "disk full" not in (project / "reports" / "run_summary.txt").read_text(encoding="utf-8")
+
+    before = _state(project)["Classified cloud"]["input"]
+    monkeypatch.setattr(scan_run, "RESULTS_VERSION", scan_run.RESULTS_VERSION + 1)
+    monkeypatch.setattr(scan_run, "publish", broken(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        scan_run.main(["--project", str(project)])
+    assert voted and ColourLabeler.calls == calls  # new votes and rules from the stored SAM evidence
+    assert not _state(project)["DXF/IFC"]["done"]  # the drawings of the old classes do not count as finished
+    monkeypatch.setattr(scan_run, "publish", publish)
+    assert scan_run.main(["--project", str(project)]) == 0
+    assert _state(project)["Classified cloud"]["input"] != before and _state(project)["DXF/IFC"]["done"]
+
+
+def test_failed_storeys_are_named_and_new_drawings_are_reviewed_again(tmp_path, monkeypatch, detectors):
+    project = _project(tmp_path / "scan", monkeypatch)
+    for old in ("dxf/export/old_clean.dxf", "bim/site/old.ifc"):  # drawings of an earlier run
+        (project / "products" / old).parent.mkdir(parents=True)
+        (project / "products" / old).write_text("old", encoding="utf-8")
+    (project / "reports").mkdir()
+    answer, reviews = {}, []
+
+    def command(*_args, **_options):
+        if "report" in answer:
+            (project / "reports" / "scan_cad.json").write_text(json.dumps(answer["report"]), encoding="utf-8")
+        return SimpleNamespace(returncode=answer["code"])
+
+    def review(_self):
+        reviews.append(1)
+        raise ModuleNotFoundError("no provider")
+
+    def draw(site, code, report=None):
+        answer.clear()
+        answer.update(code=code, **({} if report is None else {"report": report}))
+        monkeypatch.setattr(scan_run.ScanRun, "_site_drawing", site)
+        run = scan_run.ScanRun(project)
+        run._drawings("indoor")
+        run._note_problems()
+        return _state(project)
+
+    def broken(_self):
+        raise ModuleNotFoundError("samcloud.scan_cad")
+
+    monkeypatch.setattr(scan_run.subprocess, "run", command)
+    monkeypatch.setattr(scan_run.ScanRun, "_ai_review", review)
+    stages = draw(broken, 1, {"levels": {"level_1": "done", "level_2": "failed (exit 3)"}, "outdoor": "failed: no ground",
+                              "building": {"written": False, "reason": "no common frame"}})
+    assert stages["DXF/IFC"]["finished"] == ["level_1"]
+    assert stages["DXF/IFC"]["failed"] == ["level_2", "outdoor", "building", "site plan"]
+    assert stages["AI review"]["error"] == "no provider" and len(reviews) == 1
+    assert home._dxf_ifc_step(project)["status"] == "partial"
+
+    good = {"levels": {"level_1": "done", "level_2": "done"}, "outdoor": "no outdoor zone", "building": None}
+    monkeypatch.setattr(scan_run.ScanRun, "_ai_review", lambda _self: reviews.append(1))
+    stages = draw(lambda _self: None, 0, good)
+    assert stages["DXF/IFC"]["done"] and stages["AI review"]["done"] and len(reviews) == 2
+    assert home._dxf_ifc_step(project)["status"] == "completed"
+    draw(lambda _self: None, 0, good)
+    assert len(reviews) == 2  # nothing new
+    state = json.loads((project / "products" / "scan_run.json").read_text(encoding="utf-8"))
+    state["stages"]["DXF/IFC"]["done"] = False
+    (project / "products" / "scan_run.json").write_text(json.dumps(state), encoding="utf-8")
+    draw(lambda _self: None, 0, {**good, "seconds": {}})
+    assert len(reviews) == 3  # new drawings, new review
+
+    state["stages"]["DXF/IFC"]["done"] = False
+    (project / "products" / "scan_run.json").write_text(json.dumps(state), encoding="utf-8")
+    stages = draw(lambda _self: None, 1)  # the package is missing: the old scan_cad.json says nothing about this run
+    assert stages["DXF/IFC"]["error"] and stages["DXF/IFC"]["finished"] == [] and len(reviews) == 3
+    assert home._dxf_ifc_step(project)["status"] == "failed"
+
+
 
 @pytest.mark.parametrize("status, site, finished", [
     ("completed", None, True), ("failed", None, False), ("incomplete", None, False),
     ("completed", {"status": "completed"}, True), ("completed", {"status": "incomplete"}, False), ("completed", {}, False)])
 def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, site, finished):
     """The storey job succeeds although its review could not run (GPU full): the stage must not count as done."""
+    def review():
+        return _review(tmp_path, monkeypatch, status, lambda *_: None if site is None else {"level": "site", "ai_review": site})
+
+    if finished:
+        assert review()
+    else:
+        with pytest.raises(scan_run.StageError):
+            review()
+
+
+def _review(tmp_path, monkeypatch, status, site_review):
     from samcloud.app import dxf_controller
     from samcloud.dxf import ai_review
     from samcloud.engine import auto_dxf
@@ -390,5 +556,15 @@ def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, s
 
     monkeypatch.setattr(auto_dxf, "_run_job", job)
     stage = SimpleNamespace(project=tmp_path, reports=tmp_path / "reports", progress_file=tmp_path / "reports" / "progress.json",
-                            _site_review=lambda *_: None if site is None else {"level": "site", "ai_review": site})
-    assert scan_run.ScanRun._ai_review(stage) is finished
+                            _site_review=site_review)
+    return scan_run.ScanRun._ai_review(stage)
+
+
+def test_a_broken_site_review_keeps_the_reviews_of_the_storeys(tmp_path, monkeypatch):
+    def broken(*_args):
+        raise ModuleNotFoundError("samcloud.scan_cad")
+
+    with pytest.raises(scan_run.StageError, match="site"):
+        _review(tmp_path, monkeypatch, "completed", broken)
+    result = json.loads((tmp_path / "reports" / "auto_dxf.json").read_text(encoding="utf-8"))
+    assert result["failed_levels"] == ["site"] and [r["level"] for r in result["ai_review"]] == ["level_1"]

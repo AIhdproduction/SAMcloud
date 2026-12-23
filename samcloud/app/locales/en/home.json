@@ -61,6 +61,7 @@
     "running": "running",
     "completed": "completed",
     "failed": "failed",
+    "partial": "Partly finished",
     "skipped": "skipped",
     "skipped_no_control_points": "skipped (no control points)",
     "waiting": "waiting",
@@ -107,6 +108,28 @@
     "reclassify_started": "Classification is being recomputed.",
     "refine_started": "Step 6 is being recomputed from the intermediate state.",
     "las_export_started": "LAS export started. The result will be saved in products/classified.",
-    "scan_started": "Processing started. Keep SAMcloud open while the scan is imported and classified."
+    "scan_started": "Processing started. Keep SAMcloud open while the scan is imported and classified.",
+    "full_export_started": "Export in full resolution started."
+  },
+  "scan": {
+    "export_full": "Export LAS in full resolution",
+    "export_full_tooltip": "Transfers the classes to every point of the E57 files, one LAZ file per scan. It continues after an interruption.",
+    "full_ready": "LAZ in full resolution: {folder}",
+    "failed_parts": "Failed: {names}.",
+    "finished_parts": "Finished: {names}.",
+    "part": {
+      "outdoor": "Surroundings",
+      "site_plan": "Site plan",
+      "building": "Building IFC"
+    },
+    "stage": {
+      "viewer_cloud": "Point cloud in the viewer",
+      "privacy_masks": "Pixelating persons",
+      "checkpoints": "Checkpoints",
+      "3d_lines": "3D lines",
+      "full_resolution_cloud": "Point cloud in full resolution",
+      "dxf_ifc": "DXF/IFC",
+      "ai_review": "AI review"
+    }
   }
 }

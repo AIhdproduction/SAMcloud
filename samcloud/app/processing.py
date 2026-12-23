@@ -204,11 +204,15 @@ class ProcessingManager:
         classified = project_directory / "products" / "classified" / "classified.ply"
         if not classified.exists():
             raise ValueError(t("processing.error.classified_missing"))
-        if is_scan(project):  # written by the run itself, with intensity, station, zone and flags the PLY does not hold
-            if not classified.with_suffix(".las").is_file():
+        if is_scan(project):  # classified.las comes from the run itself; this adds every point of the source files
+            from samcloud.scan.status import full_cloud
+
+            folder, _state = full_cloud(project_directory)
+            if folder is None:
                 raise ValueError(t("processing.error.classified_missing"))
-            project.setdefault("workflow", {})["export"] = "completed"
-            self._state.projects.save(project_directory, project)
+            self._start_export(project_directory, project, [
+                sys.executable, "-m", "samcloud.scan.classify", "--project", str(project_directory),
+                "--tiling", folder.parent.name, "--full-only"])
             return
 
         settings = project.get("settings", {})
@@ -245,7 +249,9 @@ class ProcessingManager:
 
         if clip_polygon_lv95(project_directory) is not None or clip_polygon_local(project_directory) is not None:
             command.extend(["--clip-geojson", str(project_directory / BOUNDARY_GEOJSON)])
+        self._start_export(project_directory, project, command)
 
+    def _start_export(self, project_directory: Path, project: dict, command: list[str]) -> None:
         project.setdefault("workflow", {})["export"] = "running"
         project.setdefault("processing", {}).update({
             "last_error": "",

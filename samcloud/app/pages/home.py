@@ -3,6 +3,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from nicegui import ui
 
 from samcloud.acquisition.recordings import is_combined
 from samcloud.acquisition.scan import is_scan
+from samcloud.scan import status as scan_status
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.workflow_display import (
@@ -65,7 +67,7 @@ _PHASE_STAGES = {
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
     "classification": ("classification",),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
-                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images"),
+                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
 }
 
 # Order of the processing phases; the live status follows the estimator's running stage.
@@ -220,8 +222,13 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
     # A crashed job would leave "running" behind forever, so only a recently updated status counts.
     if isinstance(job, dict) and job.get("action") == "run_all" and job.get("state") == "running" and job_age < 1800:
         return {"status": "running", "percent": max(0.0, min(100.0, float(job.get("fraction") or 0.0) * 100.0))}
+    problems = scan_status.problems(project_directory, "dxf")
+    if drawing := problems.get("DXF/IFC"):  # drawings of an earlier run or of the other storeys do not hide it
+        return {"status": "partial" if drawing.get("finished") else "failed", "percent": 0.0}
+    if not scan_status.stages(project_directory).get("DXF/IFC", {}).get("done", True):  # interrupted, or outdated by the run
+        return {"status": "ready", "percent": 0.0}
     metrics = _dxf_ifc_metrics(project_directory)
-    if metrics is not None and metrics.get("status") == "failed":
+    if metrics is not None and metrics.get("status") == "failed" and "AI review" not in problems:
         return {"status": "failed", "percent": 0.0}
     has_dxf = any((project_directory / "products" / "dxf" / "export").glob("*_clean.dxf"))
     has_ifc = any((project_directory / "products" / "bim").glob("*/*.ifc"))
@@ -367,6 +374,14 @@ def _render_project_workspace(project: dict | None) -> None:
                 else t("home.workspace.start_automatic")
             )
             ui.button(action_label, icon="play_arrow", on_click=lambda: _start_processing()).classes("sam-button-primary q-mt-md")
+        elif is_scan(project):
+            folder, full = scan_status.full_cloud(state.active_project_directory)
+            if full.get("state") == "complete":
+                ui.label(t("home.scan.full_ready", folder=folder)).classes("sam-muted text-sm q-mt-md").style(
+                    "max-width: 80%; overflow-wrap: anywhere").mark("scan-full-ready")
+            elif folder is not None:
+                ui.button(t("home.scan.export_full"), icon="file_download", on_click=lambda: _export_las()).classes(
+                    "sam-button-primary q-mt-md").tooltip(t("home.scan.export_full_tooltip")).mark("scan-export-full")
         elif workflow.get("export") != "completed":
             ui.button(t("home.workspace.export_las"), icon="file_download", on_click=lambda: _export_las()).classes("sam-button-primary q-mt-md")
         if not processing_active and not _workflow_is_active(workflow) and _cache_available():
@@ -518,7 +533,30 @@ def _live_workflow(project: dict | None, snapshot: dict | None = None) -> dict:
         statuses["control_points"] = "skipped"
     if is_scan(project):
         statuses.update(dict.fromkeys(_SCAN_SKIPPED, "skipped"))
+        directory = state.active_project_directory
+        if directory is not None and statuses.get("refinement") == "completed" and scan_status.problems(directory, "refinement"):
+            statuses["refinement"] = "partial"
     return statuses
+
+
+def _scan_problem_text(project: dict | None, key: str | None) -> str:
+    """What a finished scan run could not make, for the workflow step ``key``: one line per stage."""
+    if not is_scan(project) or state.active_project_directory is None:
+        return ""
+
+    def parts(names: list[str]) -> str:
+        return ", ".join(translate_or(f"home.scan.part.{name.replace(' ', '_')}", name) for name in names)
+
+    lines = []
+    for stage, entry in scan_status.problems(state.active_project_directory, key or "").items():
+        text = entry["error"]
+        if entry.get("failed"):
+            text = t("home.scan.failed_parts", names=parts(entry["failed"]))
+            if entry.get("finished"):
+                text += " " + t("home.scan.finished_parts", names=parts(entry["finished"]))
+        name = re.sub("[^a-z0-9]+", "_", stage.lower())
+        lines.append(f"{translate_or(f'home.scan.stage.{name}', stage)}: {text}")
+    return "\n".join(lines)
 
 
 def _step_text(project: dict | None, key: str | None, status: str) -> str:
@@ -855,6 +893,7 @@ def _render_workflow(project: dict | None) -> None:
     phase_bars = {}
     phase_labels = {}
     status_labels = {}
+    problem_labels = {}
     step_elements = {}
     dxf_step_element = None
     dxf_reason = _dxf_unavailable_reason(project)
@@ -907,6 +946,9 @@ def _render_workflow(project: dict | None) -> None:
                 if key == "dxf":
                     status_label.mark("home-dxf-step-status")
                     dxf_status_label = status_label
+            if is_scan(project) and key in scan_status.STEPS:
+                problem_labels[key] = ui.label(_scan_problem_text(project, key)).classes("text-red-4 text-xs").style(
+                    "white-space: pre-line; overflow-wrap: anywhere").mark(f"scan-problem-{key}")
             if key == "dxf" and project is not None:
                 if dxf_reason is None:
                     ui.button(t("home.workflow.open_dxf"), icon="architecture", on_click=lambda: ui.navigate.to("/dxf")).props("flat dense no-caps").classes("text-cyan-4 text-xs q-mt-xs").mark("home-open-dxf")
@@ -1017,6 +1059,8 @@ def _render_workflow(project: dict | None) -> None:
                 return
             current_progress = _read_progress(current_project, state.active_project_directory)
             current_statuses = _live_workflow(current_project, current_progress)
+            for key, problem_label in problem_labels.items():
+                problem_label.set_text(_scan_problem_text(current_project, key))
             for stage, bar in phase_bars.items():
                 value = _phase_percent(stage, current_statuses, current_progress)
                 bar.set_value(value / 100.0)
@@ -1186,7 +1230,8 @@ def _export_las() -> None:
         return
     try:
         state.processing.export_las(state.active_project_directory)
-        ui.notify(t("home.notify.las_export_started"))
+        scan = is_scan(state.projects.load(state.active_project_directory))
+        ui.notify(t("home.notify.full_export_started" if scan else "home.notify.las_export_started"))
         ui.navigate.to("/")
     except (OSError, ValueError) as error:
         ui.notify(str(error), type="negative")

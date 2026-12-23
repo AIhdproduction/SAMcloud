@@ -149,8 +149,10 @@ def test_outdoor_chain_in_local_coordinates(tmp_path):
     with (out / "cache" / "scene.pkl").open("rb") as handle:
         scene = pickle.load(handle)["scene"]
     np.testing.assert_allclose(frame_of(scene).to_lv95(LOCAL), LOCAL + ORIGIN)
-    adapter = SimpleNamespace(model=scene, offset=np.array(scene.settings.origin_offset))
+    adapter = SimpleNamespace(project=project, model=scene, offset=np.array(scene.settings.origin_offset))
     np.testing.assert_allclose(OutdoorAdapter.dxf_to_domain(adapter, (LOCAL + ORIGIN)[:, :2]), LOCAL[:, :2])
+    adapter.project = tmp_path / "photos"  # a photo project with a local system (AprilTag) is drawn in that system
+    np.testing.assert_array_equal(OutdoorAdapter.dxf_to_domain(adapter, LOCAL[:, :2]), LOCAL[:, :2])
     rules = {row["rule"]: row for row in json.loads((out / "qa_cad_report.json").read_text(encoding="utf-8"))}
     assert rules["exports"]["ok"] and rules["11_georeferencing"]["ok"]
 

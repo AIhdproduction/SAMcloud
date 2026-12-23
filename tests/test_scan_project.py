@@ -176,6 +176,8 @@ def test_estimate_covers_the_measured_imports() -> None:
     # Mobile scan, 45.5 M points kept: 7.2 GB after the import; evidence, clouds and exports then need more than it did.
     walk = _estimate(72_467_646, 2.79e9, images=71, slam=True)
     assert walk.peak_typical == walk.after >= 7.2e9 + 71 * 24e6 + 45.5e6 * 88
+    # The cloud in full resolution belongs to the run of a static scan; for a mobile one it is an option.
+    assert walk.peak_upper - walk.peak_typical == 12 * 72_467_646 and house.peak_upper == house.peak_typical
 
 
 def test_estimate_follows_grid_and_free_space() -> None:
@@ -375,6 +377,41 @@ async def test_cancel_ends_the_process(tls: Path, forms, monkeypatch) -> None:
         user.find(marker="scan-cancel").click()
         await _wait(lambda: process.poll() is not None, 15)
         await user.should_see("The check was cancelled")
+
+
+@pytest.mark.anyio
+async def test_home_shows_failed_stages_and_offers_the_full_resolution(tls: Path, tmp_path: Path, forms, monkeypatch) -> None:
+    manager, project = _create(tmp_path, [tls])
+    data = manager.load(project)
+    data["workflow"].update(classification="completed", refinement="completed", export="completed")
+    manager.save(project, data)
+    products = project / "products"
+    for old in ("dxf/export/scan_1_clean.dxf", "bim/building/scan.ifc", "scan_classes/coarse/report.json",
+                "classified/classified.ply"):
+        (products / old).parent.mkdir(parents=True, exist_ok=True)
+        (products / old).write_text("{}", encoding="utf-8")
+    (products / "scan_run.json").write_text(json.dumps({"tiling": "coarse", "stages": {
+        "Scan classification": {"done": True}, "Privacy masks": {"done": False, "error": "2 images without a mask"},
+        "DXF/IFC": {"done": False, "error": "x", "finished": ["Ground floor"], "failed": ["Attic", "outdoor"]},
+        "AI review": {"done": False, "error": "no provider"}}}), encoding="utf-8")
+    launched = []
+    monkeypatch.setattr(app_state.processing, "_start_export", lambda folder, _project, command: launched.append(command))
+    async with _page_user("/", _home_route, project, monkeypatch) as user:
+        assert _element(user, "scan-problem-dxf").text.splitlines() == [
+            "DXF/IFC: Failed: Attic, Surroundings. Finished: Ground floor.", "AI review: no provider"]
+        assert _element(user, "scan-problem-refinement").text == "Pixelating persons: 2 images without a mask"
+        assert _element(user, "scan-problem-export").text == ""
+        assert _element(user, "home-dxf-step-status").text.lower() == "partly finished"
+        user.find(marker="scan-export-full").click()
+        await asyncio.sleep(.2)
+        assert launched[0][1:] == ["-m", "samcloud.scan.classify", "--project", str(project.resolve()), "--tiling", "coarse",
+                                   "--full-only"]
+    full = products / "scan_classes" / "coarse" / "scan_full"
+    full.mkdir()
+    for content, marker in (("complete", "scan-full-ready"), ("outdated", "scan-export-full"), ("unfinished", "scan-export-full")):
+        (full / "scan_full.json").write_text(json.dumps({"state": content}), encoding="utf-8")
+        async with _page_user("/", _home_route, project, monkeypatch) as user:
+            await user.should_see(marker=marker)
 
 
 @pytest.mark.anyio

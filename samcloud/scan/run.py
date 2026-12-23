@@ -4,9 +4,10 @@
     python -m samcloud.scan.run --project <project>
 
 Stages: indoor/outdoor per station, import, classification with rules, final cloud, viewer cloud, privacy masks of the
-scan images, checkpoints, 3D lines, DXF/IFC, AI review, report. The settings come from ``acquisition.scan`` in
-project.samcloud.yml. ``products/scan_run.json`` remembers what every finished stage was made from, so an interrupted run
-continues at the first unfinished stage, and a changed setting repeats only the stages that depend on it.
+scan images, checkpoints, 3D lines, for static scans the cloud in full resolution, DXF/IFC, AI review, report. The
+settings come from ``acquisition.scan`` in project.samcloud.yml. ``products/scan_run.json`` remembers what every finished
+stage was made from, so an interrupted run continues at the first unfinished stage, and a changed setting repeats only the
+stages that depend on it. It also holds the error of a stage whose failure does not undo the others (``status``).
 """
 
 import argparse
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 
 import numpy as np
 
@@ -28,12 +30,15 @@ from samcloud.acquisition.scan import check_scan, is_scan
 from samcloud.engine.eta import ProgressEstimator, RateStore
 from samcloud.engine.run_summary import RunSummary
 
-from .import_scan import _write_json, import_scan
+from .import_scan import _scene_list, _write_json, import_scan
 from .precheck import inspect
 from .products import publish, result_folder
+from .status import STATE, read_json as _read
 
 TILING = "native"
-STATE = "scan_run.json"
+# Raise it when the classifier, the rules or the transfer give other results: finished projects are then classified again
+# from the stored SAM evidence, which has its own version in ``classify``.
+RESULTS_VERSION = 1
 ADOPTED = "adopted"  # instead of the input of a stage: made by hand from the same files
 NOT_NEEDED = ("camera alignment", "dense reconstruction", "control point adjustment", "depth fill", "plane fill",
               "surface fusion", "point removal")  # photo steps; a scan is measured, registered and complete
@@ -44,12 +49,12 @@ def _stamp(path: Path | str) -> list:
     return [str(path), stat.st_size, stat.st_mtime_ns]
 
 
-def _read(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+class StageError(RuntimeError):
+    """An optional stage without its result. ``details`` go into scan_run.json: ``finished`` and ``failed`` parts."""
+
+    def __init__(self, message: str, **details):
+        super().__init__(message)
+        self.details = details
 
 
 class ScanRun:
@@ -85,7 +90,8 @@ class ScanRun:
 
     def _stage(self, name: str, inputs, outputs: list[Path], work, *, optional: bool = False) -> bool:
         """Run ``work`` unless the stage was finished from the same inputs. Later stages depend on this one, except
-        when it is ``optional``: its failure or repetition does not change them."""
+        when it is ``optional``: its failure or repetition does not change them, and the error is only recorded. An
+        optional stage that returns False has nothing to report but is tried again."""
         digest = hashlib.sha1(json.dumps([self.chain, inputs], sort_keys=True, default=str).encode()).hexdigest()
         if not optional:
             self.chain = digest
@@ -98,14 +104,27 @@ class ScanRun:
             self.state["stages"][name] = {"input": digest, "done": True, "seconds": seconds}
             self._save()
             return False
+        if not optional and entry.get("input") not in (None, digest, ADOPTED):  # what was made from it is outdated now
+            names = list(self.state["stages"])
+            for later in names[names.index(name) + 1:]:
+                self.state["stages"][later]["done"] = False
         print(f"\n[scan] {name}", flush=True)
         self.state["stages"][name] = {"input": digest, "done": False}
         self._save()
         started = time.perf_counter()
-        finished = work() is not False  # an optional stage returns False when it has to be tried again
+        problem = {}
+        try:
+            finished = work() is not False
+        except Exception as error:  # noqa: BLE001 - the results of the other stages stay
+            if not optional:
+                raise
+            if not isinstance(error, StageError):
+                traceback.print_exc()
+            finished, problem = False, {"error": str(error) or type(error).__name__, **getattr(error, "details", {})}
+            print(f"WARNING: {name}: {problem['error']}", flush=True)
         seconds = round(time.perf_counter() - started, 1)
         self.summary.record_stage(name, seconds)
-        self.state["stages"][name] = {"input": digest, "done": finished, "seconds": seconds}
+        self.state["stages"][name] = {"input": digest, "done": finished, "seconds": seconds, **problem}
         self._save()
         self._free_memory()
         return True
@@ -130,18 +149,21 @@ class ScanRun:
         inspection = inspect(self.files, self.scan["mode"])
         if not inspection["importable"]:
             raise ValueError("The scan cannot be imported: " + ", ".join(e["code"] for e in inspection["errors"]))
-        self.state["scanner"] = self._scanner()
+        self.state.update(scanner=self._scanner(), tiling=TILING)
+        for entry in self.state["stages"].values():  # errors of the last run; they come back if the stage fails again
+            entry.pop("error", None)
         points = sum(station["point_count"] for file in inspection["files"] for station in file["stations"]) / 1e6
         images = inspection["precheck"]["images"]
+        static = inspection["mode"] == "static"
         self.estimator.replan([("scan_import", points), ("classification", images), ("scan_cloud", points),
-                               ("scan_images", images)])
+                               ("scan_images", images), *([("scan_full", points)] if static else [])])
 
         self.tracker.begin("scan_import")
-        self._adopt_import()
         self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
                                     self.scan["stations"]],
                     [self.products / "scan_scene_map.json"], lambda: self._scenes(inspection["precheck"]["stations"]))
         scenes = _read(self.products / "scan_scene_map.json")
+        self._adopt_import(inspection["mode"], scenes)
         self._stage("Scan import", [scenes, self.scan["grid_indoor_m"], self.scan["grid_outdoor_m"]],
                     [self.products / "dense", self.products / "scan_views.json"], lambda: self._import(scenes))
         crs, class_set = self._coordinates(), self._class_set()
@@ -150,7 +172,7 @@ class ScanRun:
         from samcloud.classification.custom import project_classes_path
 
         folder = result_folder(self.project, TILING)
-        self._stage("Scan classification", [crs, TILING, hashlib.sha1(
+        self._stage("Scan classification", [RESULTS_VERSION, crs, TILING, hashlib.sha1(
                         project_classes_path(self.project).read_bytes()).hexdigest()],
                     [folder / name for name in ("scan_1cm.laz", "scan_delivery.laz", "report.json")], self._classify)
 
@@ -166,7 +188,13 @@ class ScanRun:
         survey = self.project / "control_points" / "control_points.csv"
         if survey.is_file():
             self._stage("Checkpoints", _stamp(survey), [], lambda: self._checkpoints(survey), optional=True)
+        else:
+            self.state["stages"].pop("Checkpoints", None)
         self._stage("3D lines", None, [], self._lines, optional=True)
+        if static:  # for a mobile scan only on request (LAS export of the start page)
+            self.tracker.begin("scan_full")
+            self._stage("Full resolution cloud", None, [folder / "scan_full" / "scan_full.json"],
+                        lambda: self._classifier().export_full(), optional=True)
         self.tracker.finish()
 
         self._write_summary(crs, class_set)
@@ -175,6 +203,7 @@ class ScanRun:
         if auto_dxf_enabled(self.config.get("settings")):
             self._drawings(class_set)
         self._write_summary(crs, class_set)
+        self._note_problems()
         self.tracker.update(100, "Complete")
 
     def _scanner(self) -> str:
@@ -188,19 +217,31 @@ class ScanRun:
             found[" ".join(str(item[k]) for k in ("sensorVendor", "sensorModel") if item.get(k))] = None
         return ", ".join(name for name in found if name)
 
-    def _adopt_import(self) -> None:
-        """Keep an import of the same files that was started by hand; refuse any other workspace this run did not make."""
+    def _adopt_import(self, mode: str, scenes: dict) -> None:
+        """Keep an import that was started by hand if it is what this run would make; refuse any other workspace this run
+        did not make."""
         if not (self.products / "dense").exists() or "Scan import" in self.state["stages"]:
             return
         report = _read(self.reports / "scan_import_report.json")
-        if [os.path.normcase(f) for f in report.get("files", [])] != [os.path.normcase(f) for f in self.files]:
-            raise FileExistsError(f"The project already has a dense workspace of other data: {self.products / 'dense'}")
+        made, stations = report.get("request") or {}, _read(self.products / "scan_views.json").get("stations", [])
+        used = report.get("grid", {}).get("wanted_m", {})  # the grid of a scene without a station does not matter
+
+        def files(stamps) -> list:
+            return [[os.path.normcase(path), size, changed] for path, size, changed in stamps]
+
+        same = {
+            "files": files(made.get("files", [])) == files(_stamp(path) for path in self.files),
+            "scan type": report.get("mode") == mode,
+            "indoor/outdoor": [s["scene"] for s in stations] == _scene_list(scenes, len(stations)),
+            "grid": bool(used) and all(self.scan[f"grid_{scene}_m"] == size for scene, size in used.items()),
+            "partial import": all(made.get(name, "") is None for name in ("stations", "max_points")),
+            "view plan": made.get("view_plan") == "cubemap"}
+        if different := [name for name, equal in same.items() if not equal]:
+            raise FileExistsError(f"The project already has a dense workspace of other data or settings "
+                                  f"({', '.join(different)}): {self.products / 'dense'}")
         print("[scan] using the existing import", flush=True)
-        stations = _read(self.products / "scan_views.json")["stations"]
-        _write_json(self.products / "scan_scene_map.json", {str(s["index"]): s["scene"] for s in stations})
-        for name in ("Scan scenes", "Scan import"):
-            self.state["stages"][name] = {"input": ADOPTED, "done": True,
-                                          "seconds": report.get("seconds", {}).get("total", 0) if name == "Scan import" else 0}
+        self.state["stages"]["Scan import"] = {"input": ADOPTED, "done": True,
+                                               "seconds": report.get("seconds", {}).get("total", 0)}
 
     def _scenes(self, stations: list[dict]) -> None:
         override = {str(station["index"]): self.scan["stations"][station["name"]] for station in stations
@@ -271,28 +312,27 @@ class ScanRun:
         self.config = config
         return class_set
 
-    def _classify(self) -> None:
+    def _classifier(self):
         from .classify import Classifier
-        from .rules import apply_rules
 
         def say(text, **_options) -> None:
             print(text, flush=True)
-            if match := re.search(r"SAM3 tiles: (\d+)/(\d+)", str(text)):
+            if match := re.search(r"(?:SAM3 tiles|full cloud): (\d+)/(\d+)", str(text)):
                 self._share(.9 * int(match[1]) / max(int(match[2]), 1))
 
-        Classifier(self.project, TILING, progress=say).run(rules=apply_rules)
+        return Classifier(self.project, TILING, progress=say)
 
-    def _viewer(self) -> bool:
+    def _classify(self) -> None:
+        from .rules import apply_rules
+
+        self._classifier().run(rules=apply_rules)
+
+    def _viewer(self) -> None:
         from samcloud.viewer.potree import ensure_potree
 
-        try:
-            ensure_potree(self.project, "dense")
-        except (OSError, RuntimeError, ValueError) as error:  # the page converts it when it is opened
-            print(f"WARNING: The viewer cloud was not prepared: {error}", flush=True)
-            return False
-        return True
+        ensure_potree(self.project, "dense")  # if it fails, the page converts it when it is opened
 
-    def _privacy(self) -> bool:
+    def _privacy(self) -> None:
         from samcloud.assistant.visual.privacy_masks import ensure_privacy_masks
 
         names = list(_read(self.products / "scan_views.json")["images"])
@@ -300,34 +340,34 @@ class ScanRun:
             .8 * done / max(total, 1)))
         print(f"[scan] privacy masks: {result['built']} built, {result['reused']} reused", flush=True)
         if result["missing"]:
-            print(f"WARNING: {len(result['missing'])} scan images have no privacy mask and are not shown: "
-                  f"{result['reason']}", flush=True)
-        return not result["missing"]
+            raise StageError(f"{len(result['missing'])} scan images have no privacy mask and are not shown: "
+                             f"{result['reason']}")
 
-    def _checkpoints(self, survey: Path) -> bool:
+    def _checkpoints(self, survey: Path) -> None:
         from samcloud.drone.checkpoints import evaluate_checkpoints
 
-        try:
-            evaluate_checkpoints(self.project, survey, name="scan")
-        except (OSError, RuntimeError, ValueError) as error:
-            print(f"WARNING: The checkpoints were not evaluated: {error}", flush=True)
-            return False
-        return True
+        evaluate_checkpoints(self.project, survey, name="scan")
 
-    def _lines(self) -> bool:
+    def _lines(self) -> None:
         from samcloud.engine.pipeline import _lines3d_stage
 
         summary = RunSummary(self.products, {})  # its stage time is recorded here
         _lines3d_stage(argparse.Namespace(gpu="1" if self._workflow().get("use_gpu", True) else "0"), self.products,
                        summary, self.reports, self.classified)
         self.summary.settings.update(summary.settings)
-        return "error" not in summary.settings.get("lines3d", {})
+        if error := summary.settings.get("lines3d", {}).get("error"):
+            raise StageError(str(error))
 
     def _drawings(self, class_set: str) -> None:
         """DXF/IFC and AI review. As for photo projects, a problem here does not undo the classified cloud."""
-        from samcloud.engine.auto_dxf import STAGE_TEXT, _add_warning, _write_progress
+        from samcloud.engine.auto_dxf import STAGE_TEXT, _write_progress
 
-        def cad() -> bool:
+        report = self.reports / "scan_cad.json"
+
+        def written() -> int | None:
+            return report.stat().st_mtime_ns if report.is_file() else None
+
+        def cad() -> None:
             from samcloud.dxf.state import load_state, save_state, state_path
 
             _write_progress(self.progress_file, STAGE_TEXT, "")
@@ -345,18 +385,50 @@ class ScanRun:
             else:
                 command = [sys.executable, "-m", "samcloud.scan_cad.run", "--project", str(self.project)]
                 environment = None
+            before = written()
             code = subprocess.run(command, env=environment).returncode
+            parts = {}
             if class_set == "indoor":
-                self._site_drawing()
-            message = f"DXF/IFC export incomplete (exit code {code}). See reports/scan_cad.json" if code else ""
-            _add_warning(self.project, message)
-            if message:
-                print(f"WARNING: {message}", flush=True)
-            return not code
+                parts = self._parts(_read(report) if written() != before else {})  # an old report says nothing
+                try:
+                    self._site_drawing()
+                except Exception:  # noqa: BLE001 - the storeys and the IFC are finished
+                    traceback.print_exc()
+                    parts["site plan"] = False
+            if code or not all(parts.values()):
+                raise StageError(f"DXF/IFC incomplete (exit code {code})",
+                                 finished=[name for name, done in parts.items() if done],
+                                 failed=[name for name, done in parts.items() if not done])
 
         self._stage("DXF/IFC", None, [], cad, optional=True)
-        if class_set == "indoor":
-            self._stage("AI review", self._workflow().get("ai_review"), [], self._ai_review, optional=True)
+        drawn = self.state["stages"]["DXF/IFC"]
+        if class_set == "indoor" and (drawn["done"] or drawn.get("finished")):  # never review only old drawings
+            self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True)
+
+    def _parts(self, report: dict) -> dict[str, bool]:
+        """Storeys by name, the outdoor zone and, if it failed, the building IFC of ``scan_cad.json``: finished or not."""
+        from samcloud.dxf.state import load_state
+
+        names = {level.get("id"): level.get("name") for level in load_state(self.project).levels}
+        parts = {names.get(level) or level: state == "done" for level, state in report.get("levels", {}).items()}
+        outdoor, building = report.get("outdoor"), report.get("building")
+        if outdoor not in (None, "no outdoor zone"):
+            parts["outdoor"] = not str(outdoor).startswith(("failed", "running"))
+        if isinstance(building, dict) and building.get("written") is False:
+            parts["building"] = False
+        return parts
+
+    def _note_problems(self) -> None:
+        """The last lines of run_summary.txt: the AI review and every stage without its result."""
+        from samcloud.dxf.ai_review import record_in_run_summary
+        from samcloud.engine.auto_dxf import _add_warning
+
+        review = self.state["stages"].get("AI review", {})
+        if review.get("done") or review.get("error"):
+            record_in_run_summary(self.project, _read(self.reports / "auto_dxf.json").get("ai_review_lines", []))
+        _add_warning(self.project, "; ".join(
+            f"{name}: {entry['error']}" + (f" ({', '.join(entry['failed'])})" if entry.get("failed") else "")
+            for name, entry in self.state["stages"].items() if entry.get("error")))
 
     def _site_drawing(self) -> None:
         """The site plan of the outdoor zone beside the storey plans. It is made in the turned frame of the storeys."""
@@ -387,7 +459,7 @@ class ScanRun:
         document.saveas(target)
 
     def _ai_review(self) -> bool:
-        """The review step of the normal storey job; its finished steps are not repeated."""
+        """The review step of the normal storey job; its finished steps are not repeated. False: switched off."""
         from samcloud.app.dxf_controller import DxfPageController
         from samcloud.dxf.ai_review import check_active, pin_run_model, resolve_settings, run_override
         from samcloud.dxf.jobs import dxf_run_metrics_path
@@ -411,7 +483,12 @@ class ScanRun:
             runs.append(_read(dxf_run_metrics_path(self.project)))
             if code:
                 failed.append(level)
-        if site := self._site_review(provider, model):
+        try:
+            site = self._site_review(provider, model)
+        except Exception:  # noqa: BLE001 - the reviews of the storeys stay
+            traceback.print_exc()
+            site = {"level": "site", "status": "failed", "ai_review": {}}
+        if site:
             levels, runs = [*levels, "site"], [*runs, site]
             if not site["ai_review"]:
                 failed.append("site")
@@ -424,7 +501,11 @@ class ScanRun:
             print(line, flush=True)
         # a review that could not run or finish (GPU full, provider away) does not fail its job: try it again next time
         open_reviews = [item for item in result.get("ai_review", []) if item.get("status") in ("failed", "incomplete")]
-        return bool(levels) and not failed and not open_reviews
+        if failed or open_reviews or not levels:
+            raise StageError(result["reason"] or "; ".join(
+                f"{item.get('level')}: {item.get('reason') or item.get('stop_reason') or item['status']}"
+                for item in open_reviews) or "no storey to review")
+        return True
 
     def _site_review(self, provider, model) -> dict | None:
         """The review of the outdoor zone, then the building IFC and the site plan with what it changed. None without

@@ -989,9 +989,11 @@ class OutdoorAdapter(Adapter):
 
     def dxf_to_domain(self, xy: np.ndarray) -> np.ndarray:
         array = np.asarray(xy, dtype=float)
-        if getattr(self.model.settings.crs, "name", None) == "LOCAL" or (
-            len(array) and float(np.nanmedian(np.abs(array[:, 0]))) > 100000.0
-        ):  # LV95 (or the coordinates of a local scan) -> scene
+        from samcloud.pointcloud.georeference import local_scan_origin
+
+        if (len(array) and float(np.nanmedian(np.abs(array[:, 0]))) > 100000.0) or (
+            local_scan_origin(self.project) is not None
+        ):  # LV95 or the coordinates of a local scan -> scene; photo projects with a local system are drawn in it
             return array - self.offset[:2]
         return array
 

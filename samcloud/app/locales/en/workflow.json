@@ -50,6 +50,7 @@
     "dxf_ifc": "DXF/IFC export",
     "scan_import": "Importing the scan",
     "scan_cloud": "Writing the point cloud",
-    "scan_images": "Preparing the scan images"
+    "scan_images": "Preparing the scan images",
+    "scan_full": "Writing the point cloud in full resolution"
   }
 }

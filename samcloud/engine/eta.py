@@ -59,6 +59,7 @@ SCAN_RATES: dict[str, float] = {
     "classification": 650.0,       # per panorama (about 216 SAM tiles)
     "scan_cloud": 0.5,             # per million points in the files
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
+    "scan_full": 1.0,              # per million points in the files, first guess
 }
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan": SCAN_RATES,
@@ -88,6 +89,7 @@ STAGE_LABELS: dict[str, str] = {
     "scan_import": "Scan importieren",
     "scan_cloud": "Punktwolke schreiben",
     "scan_images": "Scan-Bilder vorbereiten",
+    "scan_full": "Punktwolke in voller Auflösung",
 }
 
 _PATTERNS: dict[str, re.Pattern[str]] = {

@@ -61,6 +61,7 @@
     "running": "Läuft",
     "completed": "Abgeschlossen",
     "failed": "Fehlgeschlagen",
+    "partial": "Teilweise fertig",
     "skipped": "Übersprungen",
     "skipped_no_control_points": "übersprungen (keine Passpunkte)",
     "waiting": "Wartet",
@@ -107,6 +108,28 @@
     "reclassify_started": "Klassifizierung wird neu gerechnet.",
     "refine_started": "Schritt 6 wird aus dem Zwischenstand neu gerechnet.",
     "las_export_started": "LAS-Export gestartet. Das Ergebnis wird unter products/classified gespeichert.",
-    "scan_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während der Scan importiert und klassifiziert wird."
+    "scan_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während der Scan importiert und klassifiziert wird.",
+    "full_export_started": "Export in voller Auflösung gestartet."
+  },
+  "scan": {
+    "export_full": "LAS in voller Auflösung exportieren",
+    "export_full_tooltip": "Überträgt die Klassen auf alle Punkte der E57-Dateien, eine LAZ-Datei pro Scan. Nach einem Abbruch geht es dort weiter.",
+    "full_ready": "LAZ in voller Auflösung: {folder}",
+    "failed_parts": "Fehlgeschlagen: {names}.",
+    "finished_parts": "Fertig: {names}.",
+    "part": {
+      "outdoor": "Umgebung",
+      "site_plan": "Situationsplan",
+      "building": "Gebäude-IFC"
+    },
+    "stage": {
+      "viewer_cloud": "Punktwolke im Viewer",
+      "privacy_masks": "Personen verpixeln",
+      "checkpoints": "Kontrollpunkte",
+      "3d_lines": "3D-Linien",
+      "full_resolution_cloud": "Punktwolke in voller Auflösung",
+      "dxf_ifc": "DXF/IFC",
+      "ai_review": "KI-Prüfung"
+    }
   }
 }

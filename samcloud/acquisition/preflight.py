@@ -367,8 +367,11 @@ def estimate_scan(
     kept = point_count * min(1.0, share * finer)
     workspace = picture_bytes + SCAN_WORKSPACE_BYTES * kept
     results = SCAN_RESULT_BYTES * kept + SCAN_EVIDENCE_BYTES * images + SCAN_EXPORT_BYTES
+    full = SCAN_FULL_EXPORT_BYTES * point_count
+    if not slam:  # part of the run; for a mobile scan only on request
+        results += full
     typical = workspace + max(SCAN_IMPORT_BYTES * kept, results)
-    upper = typical + SCAN_FULL_EXPORT_BYTES * point_count
+    upper = typical + (full if slam else 0)
     return PreflightResult(
         "ready", capture_type="scan", images=images, points=point_count, peak_typical=int(typical), peak_upper=int(upper),
         after=int(workspace + results), free=free_bytes, free_drive=free_drive,
