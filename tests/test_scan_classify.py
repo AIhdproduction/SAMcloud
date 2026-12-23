@@ -268,7 +268,7 @@ def _full(project):
 
 def test_full_export_afterwards_continues_and_is_marked_outdated(project, monkeypatch):
     with pytest.raises(FileNotFoundError, match="finished classification"):
-        classify.Classifier(project).export_full()
+        classify.Classifier(project, "native").export_full()
     report = _run(project)
     written, original = [], transfer._write_source_scan
 
@@ -281,12 +281,12 @@ def test_full_export_afterwards_continues_and_is_marked_outdated(project, monkey
     monkeypatch.setattr(transfer, "_write_source_scan", write)
     calls = ColourLabeler.calls
     with pytest.raises(KeyboardInterrupt):
-        classify.Classifier(project).export_full()
+        classify.Classifier(project, "native").export_full()
     folder, state = _full(project)
     assert state["state"] == "unfinished" and list(state["files"]) == ["station_00000.laz"]
     first = (folder / "station_00000.laz").stat().st_mtime_ns
     monkeypatch.setattr(transfer, "_write_source_scan", original)
-    assert classify.main(["--project", str(project), "--full-only"]) == 0
+    assert classify.main(["--project", str(project), "--full-only", "--tiling", "native"]) == 0
     folder, state = _full(project)
     assert state["state"] == "complete" and (folder / "station_00000.laz").stat().st_mtime_ns == first
     assert ColourLabeler.calls == calls  # no SAM3
@@ -311,7 +311,7 @@ def test_full_export_afterwards_continues_and_is_marked_outdated(project, monkey
 
     _run(project, rules=rules)
     assert _full(project)[1]["state"] == "outdated"
-    assert classify.Classifier(project).export_full()["state"] == "complete"
+    assert classify.Classifier(project, "native").export_full()["state"] == "complete"
     assert (_full(project)[0] / "station_00000.laz").stat().st_mtime_ns != first
 
 
@@ -352,7 +352,7 @@ def test_only_one_run_per_project(project):
         with pytest.raises(FileExistsError, match="Another scan import or classification"):
             _run(project)
         with pytest.raises(FileExistsError):
-            classify.Classifier(project).export_full()
+            classify.Classifier(project, "native").export_full()
         assert classify.main(["--project", str(project)]) == 1
     assert _run(project)["cells"]
 
