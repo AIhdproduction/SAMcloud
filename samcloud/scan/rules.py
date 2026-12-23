@@ -11,10 +11,10 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .patches import PATCH, Scene, join
+from .patches import PATCH, Scene, join, patch_keys
 
 FLOOR, WALL, CEILING, DOOR, WINDOW, STAIRS, RAILING, ELECTRICAL, FURNITURE = 102, 100, 101, 103, 104, 105, 107, 113, 117
-GROUND, SIDEWALK, BUILDING, STEEL = 2, 73, 6, 110
+GROUND, SIDEWALK, BUILDING, STEEL, FENCE = 2, 73, 6, 110, 77
 
 
 # --------------------------------------------------------------------------- stairs
@@ -159,15 +159,48 @@ def doors(scene: Scene) -> None:
     if not len(chosen):
         return
     group = label[patches.of[chosen]]
-    votes = scene.votes(chosen, (FURNITURE, WALL))
-    total = np.stack([np.bincount(group, votes[:, column], number) for column in range(2)], axis=1)
-    scene.assign(chosen, np.where(total[group, 1] > total[group, 0], WALL, FURNITURE))
+    # a front of its own is furniture; where most of the same plane is wall, it was the wall
+    segment = patches.planes[0]
+    wall, door = (np.bincount(segment[patches.of[scene.has(code)]], minlength=segment.max() + 1) for code in (WALL, DOOR))
+    own = segment[patches.of[chosen]]
+    scene.assign(chosen, np.where(wall[own] > door[own], WALL, FURNITURE))
 
 
 def _split_runs(patches, patch: np.ndarray, group: np.ndarray) -> np.ndarray:
     """Parts of a group that touch each other."""
     touching = patches.groups(patch)
     return np.unique(group.astype(np.int64) * len(patches) + touching, return_inverse=True)[1]
+
+
+# --------------------------------------------------------------------------- fences
+
+_FENCE_CUBE, _FENCE_SHARE, _FENCE_REACH = 1., .5, .2  # metres; part of the steel votes; metres to a fence cell
+
+
+def fences(scene: Scene) -> None:
+    """The posts and the mesh of a fence are steel to the image model: steel with about as many fence votes is a fence."""
+    patches = scene.patches
+    upright = ~(patches.flat & (np.abs(patches.normal[:, 2]) > .8))[patches.of]  # not the ground below the fence
+    rows = np.flatnonzero((scene.zone == 2) & upright & (scene.result["stations"] > 0))
+    if not len(rows):
+        return
+    codes = np.flatnonzero(scene.number[2])
+    cube, of = np.unique(patch_keys(scene.xyz[rows], _FENCE_CUBE), return_inverse=True)
+    total = np.stack([np.bincount(of, scene.share(rows, code), len(cube)) for code in codes], axis=1)
+    fence, steel = (total[:, np.flatnonzero(codes == code)[0]] for code in (FENCE, STEEL))
+    rest = np.where(np.isin(codes, (FENCE, STEEL)), 0, total).max(axis=1)
+    mesh = (fence >= _FENCE_SHARE * steel) & (np.maximum(fence, steel) >= rest)
+    scene.assign(rows[mesh[of] & (scene.code[rows] == STEEL)], FENCE)
+    # an open mesh hides most of itself from the camera
+    fence = scene.has(FENCE)
+    unseen = np.flatnonzero((scene.zone == 2) & scene.has(1) & upright & (scene.result["stations"] == 0))
+    if fence.any() and len(unseen):
+        near = cKDTree(scene.xyz[fence]).query(scene.xyz[unseen], distance_upper_bound=_FENCE_REACH, workers=4)[0]
+        unseen, near = unseen[np.isfinite(near)], near[np.isfinite(near)]
+        other = np.flatnonzero((scene.zone == 2) & ~scene.has(1, FENCE))
+        # a hedge or a wall that is closer than the fence owns the cell
+        closer = cKDTree(scene.xyz[other]).query(scene.xyz[unseen], distance_upper_bound=_FENCE_REACH, workers=4)[0]
+        scene.assign(unseen[near <= closer], FENCE, 0)
 
 
 # --------------------------------------------------------------------------- segments
@@ -203,8 +236,10 @@ def segments(scene: Scene) -> None:
 
 # --------------------------------------------------------------------------- the hook
 
-RULES = ("reflections", "stairs", "doors", "windows", "behind_glass", "ground", "segments", "persons")
-DEFAULT = ("stairs", "doors", "ground")  # the others have shown no gain on the benchmark so far
+RULES = ("reflections", "stairs", "doors", "door_leaves", "windows", "behind_glass", "ground", "fences",
+         "segments", "persons", "zones")  # zones last: the votes belong to the old zone
+# The others showed no gain on the benchmark; for persons no labelled case was at hand.
+DEFAULT = ("reflections", "stairs", "doors", "door_leaves", "ground", "fences", "zones")
 
 
 def apply_rules(cells, result: dict[str, np.ndarray], workspace, *, only=DEFAULT) -> dict:
@@ -217,13 +252,14 @@ def apply_rules(cells, result: dict[str, np.ndarray], workspace, *, only=DEFAULT
 
     from .persons import persons
     from .reflections import reflections
-    from .terrain import ground
+    from .terrain import ground, zones
     from .votes import INDOOR, OUTDOOR
-    from .windows import behind_glass, windows
+    from .windows import behind_glass, door_leaves, windows
 
-    steps = {"reflections": lambda s: reflections(s, workspace), "stairs": stairs, "doors": doors, "windows": windows,
-             "behind_glass": lambda s: behind_glass(s, workspace), "ground": ground, "segments": segments,
-             "persons": lambda s: persons(s, workspace)}
+    steps = {"reflections": lambda s: reflections(s, workspace), "stairs": stairs, "doors": doors,
+             "door_leaves": door_leaves, "windows": windows,
+             "behind_glass": lambda s: behind_glass(s, workspace), "ground": ground, "fences": fences, "segments": segments,
+             "persons": lambda s: persons(s, workspace), "zones": zones}
     unknown = set(only) - set(RULES)
     if unknown:
         raise ValueError(f"Unknown scan rules: {sorted(unknown)}")
