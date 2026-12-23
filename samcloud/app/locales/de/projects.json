@@ -150,6 +150,7 @@
     "lens_360": "360° (2:1)",
     "lens_normal": "Normale Kamera",
     "info": "{images} Bilder, {width}×{height}",
+    "info_unused": "nicht verwendet: {count}, z. B. {example}",
     "info_360": "{images} Panoramen, {width}×{height}",
     "summary_video": "{videos} Video ({images} Bilder)",
     "summary_videos": "{videos} Videos ({images} Bilder)",
@@ -180,6 +181,7 @@
       "partial": "«{name}»: Nur {registered} von {images} Bildern konnten ausgerichtet werden.",
       "layered": "«{name}» erzeugt mehrere Punktlagen an Wänden. Diese Aufnahme ist nicht in der Punktwolke.",
       "unchecked": "«{name}» ist in der Punktwolke, wurde aber nicht auf doppelte Punktlagen geprüft: Es gibt zu wenige ebene Flächen. Bitte die Wände in der Punktwolke ansehen.",
+      "unused": "«{name}»: {count} Dateien werden nicht verwendet, zum Beispiel {example}. 360°-Aufnahmen müssen MP4 oder JPG sein.",
       "parts": "Die Ausrichtung ist in {parts} getrennte Teile zerfallen. Verwendet wird nur der grösste Teil."
     }
   },

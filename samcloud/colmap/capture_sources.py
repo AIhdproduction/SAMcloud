@@ -148,6 +148,7 @@ def registration_report(manifest: Mapping[str, Any], model: Path, other_models: 
             "images": len(units), "registered": registered, "elsewhere": elsewhere, "share": round(share, 4),
             "reprojection_error_px": round(sum(total for total, _ in sums) / observations, 4) if observations else None,
             "status": status, "adopted": status != "not_aligned",
+            **({"unused": source["unused"]} if source.get("unused") else {}),
         })
     return {"version": 1, "parts": 1 + len(parts), "sources": rows}
 
@@ -170,6 +171,8 @@ def messages(report: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
             result.append(("partial", params))
         if row["adopted"] and (row.get("sharpness") or {}).get("measured") is False:
             result.append(("unchecked", {"name": params["name"]}))
+        if row.get("unused"):
+            result.append(("unused", {"name": params["name"], **row["unused"]}))
     if report["parts"] > 1:
         result.append(("parts", {"parts": report["parts"]}))
     return result
@@ -183,6 +186,8 @@ LOG_TEXT = {
     "partial": "Recording '{name}': only {registered} of {images} images could be aligned.",
     "layered": "Recording '{name}' creates several point layers at walls. It is NOT part of the point cloud.",
     "unchecked": "Recording '{name}' is used, but it was not checked for double point layers: too few flat surfaces.",
+    "unused": "Recording '{name}': {count} files are not used, for example {example}. "
+              "360 degree recordings must be MP4 or JPG.",
     "parts": "The alignment fell apart into {parts} separate parts; only the largest one is used.",
 }
 

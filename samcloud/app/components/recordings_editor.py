@@ -198,5 +198,6 @@ class RecordingsEditor:
         for (_item, label), found in zip(filled, recordings):
             label.set_text(t(
                 "projects.recordings.info_360" if found["projection"] == EQUIRECTANGULAR else "projects.recordings.info",
-                images=format_count(int(found["count"] or 0), current_language()), width=found["width"], height=found["height"]))
+                images=format_count(int(found["count"] or 0), current_language()), width=found["width"], height=found["height"])
+                + (f" – {t('projects.recordings.info_unused', **found['unused'])}" if found.get("unused") else ""))
         self._summary.set_text(recordings_summary(recordings))

@@ -157,6 +157,7 @@
   "recording_note_partial": "“{name}”: only {registered} of {images} images could be aligned.",
   "recording_note_layered": "“{name}” creates several point layers at walls. This recording is not in the point cloud.",
   "recording_note_unchecked": "“{name}” is in the point cloud but was not checked for double point layers: there are too few flat surfaces. Please look at the walls in the point cloud.",
+  "recording_note_unused": "“{name}”: {count} files are not used, for example {example}. 360 degree recordings must be MP4 or JPG.",
   "recording_note_parts": "The alignment fell apart into {parts} separate parts. Only the largest one is used."
  },
  "cp": {

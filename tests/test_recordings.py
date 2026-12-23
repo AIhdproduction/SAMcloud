@@ -107,14 +107,27 @@ def test_360_folder_with_other_files_is_named(tmp_path: Path, projection: str) -
     _photo(folder / "b.jpg", 256, 128)
     item = _item("photos", folder, projection)
     assert rec.check_recordings("panorama_360", [item], 1.0)[0]["width"] == 256  # full resolution of the largest one
-    _photo(folder / "c.png", 128, 64)
-    with pytest.raises(rec.RecordingError, match="c.png") as error:
-        rec.check_recordings("panorama_360", [item], 1.0)
-    assert error.value.key == "panorama_format"
+    _photo(folder / "plan.png", 64, 48)  # not read by the 360 preparation: named, does not block
+    found = rec.check_recordings("panorama_360", [item], 1.0)[0]
+    assert (found["projection"], found["count"]) == ("equirectangular", 2)
+    assert found["unused"] == {"count": 1, "example": "plan.png"}
+    row = {**found, "registered": 2, "images": 2, "elsewhere": 0, "status": "ok", "adopted": True}
+    assert cs.messages({"sources": [row], "parts": 1}) == [("unused", {"name": "pano", "count": 1, "example": "plan.png"})]
     _photo(folder / "d.jpg", 64, 48)
-    with pytest.raises(rec.RecordingError, match="3 files are 360 degree .* 1 are not, for example d.jpg") as error:
+    with pytest.raises(rec.RecordingError, match="2 files are 360 degree .* 1 are not, for example d.jpg") as error:
         rec.check_recordings("panorama_360", [item], 1.0)
     assert error.value.key == "mixed"
+
+
+def test_360_video_folder_ignores_other_containers_and_png_only_is_refused(tmp_path: Path) -> None:
+    write_video(tmp_path / "tour" / "a.mp4", 25, width=128, height=64)
+    (tmp_path / "tour" / "b.avi").write_bytes(b"other container")
+    found = rec.check_recordings("panorama_360", [_item("video", tmp_path / "tour")], 1.0)[0]
+    assert (found["projection"], found["count"], found["unused"]["example"]) == ("equirectangular", 3, "b.avi")
+    _photo(tmp_path / "png" / "a.png", 128, 64)
+    with pytest.raises(rec.RecordingError) as error:
+        rec.check_recordings("panorama_360", [_item("photos", tmp_path / "png")], 1.0)
+    assert error.value.key == "panorama_format"
 
 
 @pytest.mark.parametrize(("acquisition", "expected"), [
@@ -306,12 +319,13 @@ def test_every_message_has_a_translation(german_ui: None) -> None:
 
     rows = [{"id": "a", "type": "photos", "path": "D:/x/photos", "registered": 1, "images": 8, "elsewhere": e, "status": s,
              "adopted": s in ("ok", "partial")} for s, e in
-            (("not_aligned", 0), ("not_aligned", 3), ("layered", 0), ("partial", 0), ("ok", 0))]
+            (("not_aligned", 0), ("not_aligned", 3), ("layered", 0), ("partial", 0), ("ok", 0), ("ok", 0))]
+    rows[-2]["unused"] = {"count": 1, "example": "plan.png"}
     rows[-1]["sharpness"] = {"measured": False, "layered": False, "patches": 4}
     lines, notes = report_lines({"sources": rows, "parts": 2})
-    assert lines[0] == (False, "Fotos photos: 1/8") and len(notes) == 6
+    assert lines[0] == (False, "Fotos photos: 1/8") and len(notes) == 7
     assert "passt nicht zu den anderen Aufnahmen" in notes[0] and "mehrere Punktlagen" in notes[2]
-    assert "nicht auf doppelte Punktlagen geprüft" in notes[4]
+    assert "nicht auf doppelte Punktlagen geprüft" in notes[5]
     for language in ("de", "en"):
         protocol = (Path(cs.__file__).parents[1] / "app" / "locales" / language / "protocol.json").read_text(encoding="utf-8")
         assert all(f'"recording_note_{key}"' in protocol for key in cs.LOG_TEXT)
@@ -515,6 +529,12 @@ def test_viewer_finds_external_panoramas_and_keeps_the_capture_order(tmp_path: P
     sources = viewer_cameras._panorama_sources(project)
     assert sources["panorama_000000"].path == pano.resolve()
     assert sources["panorama_000001"].path is None  # only folders of the project's own recordings
+
+    for path in ("", "relative", None):
+        data["acquisition"]["recordings"] = [{"type": "photos", "path": path}, {"type": "photos", "path": str(pano.parent)}]
+        (project / "project.samcloud.yml").write_text(json.dumps(data), encoding="utf-8")
+        roots = viewer_cameras._source_roots(project)
+        assert Path.cwd().resolve() not in roots and pano.parent.resolve() in roots
 
     paths = ["inputs/combined/photos_03/photos_03_IMG_1.jpg", "inputs/combined/video_02/video_02_frame_000000.jpg",
              "inputs/combined/video_01/video_01_frame_000010.jpg", "inputs/combined/video_01/video_01_frame_000002.jpg"]

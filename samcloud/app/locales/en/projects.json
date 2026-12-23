@@ -150,6 +150,7 @@
     "lens_360": "360 degree (2:1)",
     "lens_normal": "Normal camera",
     "info": "{images} images, {width}×{height}",
+    "info_unused": "not used: {count}, e.g. {example}",
     "info_360": "{images} panoramas, {width}×{height}",
     "summary_video": "{videos} video ({images} images)",
     "summary_videos": "{videos} videos ({images} images)",
@@ -180,6 +181,7 @@
       "partial": "“{name}”: only {registered} of {images} images could be aligned.",
       "layered": "“{name}” creates several point layers at walls. This recording is not in the point cloud.",
       "unchecked": "“{name}” is in the point cloud but was not checked for double point layers: there are too few flat surfaces. Please look at the walls in the point cloud.",
+      "unused": "“{name}”: {count} files are not used, for example {example}. 360 degree recordings must be MP4 or JPG.",
       "parts": "The alignment fell apart into {parts} separate parts. Only the largest one is used."
     }
   },

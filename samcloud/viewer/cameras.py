@@ -271,7 +271,8 @@ def _source_roots(project_directory: Path) -> list[Path]:
         ):
             if isinstance(value, str) and value:
                 roots.append(project_directory / value)
-        roots.extend(Path(item["path"]) for item in acquisition.get("recordings") or () if item["type"] == "photos")
+        roots.extend(path for item in acquisition.get("recordings") or () if item["type"] == "photos"
+                     and (path := Path(item["path"] or "")).is_absolute())  # "" would allow the working directory
     except (OSError, TypeError, ValueError, KeyError, AttributeError):
         pass
     return [path.resolve() for path in roots if path.is_dir()]

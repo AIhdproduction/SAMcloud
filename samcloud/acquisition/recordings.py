@@ -155,7 +155,7 @@ def check_recordings(capture_type: str, recordings: Sequence[Mapping[str, Any]],
     """Validate the list against the files on disk and complete it (id, projection, image count, resolution).
 
     ``projection`` may be missing or ``auto``: in a 360 project 2:1 sources are 360 degree, all others normal cameras.
-    Every file of a 360 degree recording is looked at: other sizes or formats in the same folder are an error.
+    Every JPG or MP4 of a 360 degree recording must be 2:1; other formats next to them are not used and named in ``unused``.
     Raises :class:`RecordingError` naming the recording that cannot be used.
     """
     if capture_type not in RECORDING_CAPTURE_TYPES:
@@ -185,27 +185,31 @@ def check_recordings(capture_type: str, recordings: Sequence[Mapping[str, Any]],
         files = recording_files({**entry, "projection": PERSPECTIVE})
         if not files:
             raise RecordingError("no_files", f"No usable files in: {path}", path=path)
-        if capture_type == "camera" or projection == PERSPECTIVE:
-            entry["projection"] = PERSPECTIVE
-            width, height = _pixel_size(entry, files[0])
-        else:
-            sizes = {file: _pixel_size(entry, file) for file in files}
+        if capture_type == "panorama_360" and projection != PERSPECTIVE:
+            usable = recording_files({**entry, "projection": EQUIRECTANGULAR})  # all that the 360 preparation reads
+            sizes = {file: _pixel_size(entry, file) for file in usable or files}
             normal = [file for file, size in sizes.items() if not is_equirectangular(*size)]
             width, height = max(sizes.values())
-            if normal and len(normal) < len(files):
+            if normal and len(normal) < len(sizes):
                 raise RecordingError(
-                    "mixed", f"{len(files) - len(normal)} files are 360 degree (2:1), {len(normal)} are not, for example "
-                    f"{normal[0].name}: {path}", path=path, panoramas=len(files) - len(normal), others=len(normal),
+                    "mixed", f"{len(sizes) - len(normal)} files are 360 degree (2:1), {len(normal)} are not, for example "
+                    f"{normal[0].name}: {path}", path=path, panoramas=len(sizes) - len(normal), others=len(normal),
                     example=normal[0].name)
             if normal and projection == EQUIRECTANGULAR:
                 raise RecordingError("not_2to1", f"360 degree recording is not 2:1 ({width}x{height}): {path}",
                                      path=path, width=width, height=height)
             if not normal:
+                if not usable:
+                    raise RecordingError("panorama_format", f"360 degree recordings must be MP4 or JPG: {files[0]}",
+                                         path=str(files[0]))
                 entry["projection"] = EQUIRECTANGULAR
-                unused = sorted(set(files) - set(recording_files(entry)))
+                unused = sorted(set(files) - set(usable))
                 if unused:
-                    raise RecordingError("panorama_format", f"360 degree recordings must be MP4 or JPG: {unused[0]}",
-                                         path=str(unused[0]))
+                    entry["unused"] = {"count": len(unused), "example": unused[0].name}
+                files = usable
+        if entry["projection"] == PERSPECTIVE or capture_type == "camera":
+            entry["projection"] = PERSPECTIVE
+            width, height = _pixel_size(entry, files[0])
         count = len(files) if entry["type"] == PHOTOS else expected_frame_count(files, interval_seconds)
         checked.append({**entry, "count": count, "width": width, "height": height})
     if capture_type == "panorama_360" and all(item["projection"] == PERSPECTIVE for item in checked):
