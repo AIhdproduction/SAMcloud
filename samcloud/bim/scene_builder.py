@@ -1665,7 +1665,7 @@ def _build_joins(
                 touching = (dist <= reach) if not inside else (dist <= end_zone)
                 info.append((touching, end, dist, inside))
             (ta, ea, dista, _), (tb, eb, distb, _) = info
-            corner_blocked = _inside_third_wall(point, a, b, walls)
+            corner_blocked = (ta or tb) and _inside_third_wall(point, a, b, walls)
             if ta and tb and not corner_blocked:
                 candidates.append((0, dista + distb, "L", a, ea, b, eb))
             # A T-join whose end must be EXTENDED to a corner inside a third wall would run through that wall: the decision
@@ -1820,6 +1820,7 @@ def _extend_free_ends(
     for _round in range(3):
         joins = _build_joins(walls, cfg)
         footprints = _preview_footprints(walls, joins)
+        grown = {key: footprint.buffer(2e-3, join_style=2) for key, footprint in footprints.items()}
         ended = {(a, end_a) for _, a, end_a, _, _ in joins} | {
             (b, end_b) for kind, _, _, b, end_b in joins if kind == "L"
         }
@@ -1835,7 +1836,7 @@ def _extend_free_ends(
                 cap = LineString([tuple(point + normal * half), tuple(point - normal * half)])
                 others = [(o, footprints[o.id]) for o in walls if o is not wall and o.id in footprints]
                 covered = sum(
-                    cap.intersection(fp.buffer(2e-3, join_style=2)).length for _, fp in others
+                    cap.intersection(grown[o.id]).length for o, _ in others
                 )
                 if covered >= 0.5 * cap.length:
                     continue  # the end face already meets another body

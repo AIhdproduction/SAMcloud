@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+# Scan profile: laid over the global configuration by scan jobs only (samcloud/scan_cad/project.py), photo projects never
+# read it. Top-level keys are config file stems. All lengths are real metres.
+dxf_export:
+  preview: {max_points: 20000000, voxel_size: 0.10, fit_grid: false}
+  levels:
+    min_floor_area_m2: 25.0       # measured: 20-40 m2 finds the storeys of a six-storey school, 5 m2 adds landings
+    max_floor_to_ceiling: 9.0     # double-height rooms
+    max_slab_thickness_m: 1.5     # slab with suspended ceiling below
+  geometry: {wall_max_thickness: 0.9}
+ortho:
+  point_colours: true
+  pixel_size_indoor: 0.02         # 1 cm points; a 100 m storey stays below 30 M pixels
+ortho_plan:
+  clean_plan: {nominal_storey_height: 0}   # detector thresholds in real metres instead of storey height / 2.5
+  indoor_vertical:
+    lowest_ceiling_m: 2.0                  # suspended ceilings and double-height rooms are ceilings of their storey too
+    wall_point_grid_m: 0.02                # dense scan walls: same faces from a twentieth of the points
+  indoor_scan_walls: {enabled: true, max_thickness_m: 0.90}  # measured faces and thicknesses (samcloud/scan_cad/walls.py)
+  walls:
+    max_thickness_m: 0.90                  # basement and stair core walls; the rules below need no photo walk
+    room_edge_walls: false                 # no wall where only the data ends
+  structure: {column_max_section_m: 1.2}    # concrete columns of large buildings
+bim_scene:
+  walls: {standard_thickness: {enabled: false}}   # the scan measures both faces; keep the measured thickness
+plane_shell:
+  walls: {standard_thickness: false}

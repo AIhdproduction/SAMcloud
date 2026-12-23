@@ -240,7 +240,7 @@ def rooms_from_wall_cells(
         cell = _clean_outline(cell, settings.room_jog_m * upm) or cell
         if cell.area < settings.room_min_area_m2 * upm * upm:
             continue
-        if floor is not None and grid is not None and _mask_share(cell, floor, grid) < settings.room_min_floor_share:
+        if floor is not None and grid is not None and mask_share(cell, floor, grid) < settings.room_min_floor_share:
             continue
         members = [index for index, room in enumerate(rooms) if room.intersection(cell).area >= 0.5 * room.area]
         used.update(members)
@@ -363,7 +363,7 @@ def _clean_outline(polygon: Polygon, jog: float) -> Polygon | None:
     return result.simplify(0.002 * jog, preserve_topology=True) if isinstance(result, Polygon) else polygon
 
 
-def _mask_share(polygon: Polygon, mask: np.ndarray, grid: RasterGrid) -> float:
+def mask_share(polygon: Polygon, mask: np.ndarray, grid: RasterGrid) -> float:
     inside = polygon_mask(polygon, grid)
     return float(np.mean(mask[inside])) if inside.any() else 0.0
 

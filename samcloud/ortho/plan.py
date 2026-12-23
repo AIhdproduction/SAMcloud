@@ -23,7 +23,7 @@ from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, P
 
 from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
-from samcloud.core.configuration import apply_config_overlay, load_yaml
+from samcloud.core.configuration import apply_config_overlay, load_config_overlay, load_yaml
 from samcloud.core.paths import CONFIG_DIRECTORY
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback, check_cancel, report_progress
 from samcloud.dxf.las_source import Frame, iter_source_chunks
@@ -87,6 +87,7 @@ from samcloud.ortho.vector.wall_lines import (
     face_buffer_polygons,
     face_entities,
 )
+from samcloud.scan_cad.walls import ScanWallSettings, on_wall_line, scan_openings, scan_plan_faces, scan_walls
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
@@ -96,7 +97,7 @@ from samcloud.ortho.vector.opening_bands import passage_reveals
 from samcloud.ortho.vector.door_leaf_faces import DoorLeafFaceSettings, drop_door_leaf_faces, leaf_face_mask
 from samcloud.ortho.vector.furniture_faces import FurnitureFaceSettings, drop_furniture_faces, furniture_evidence_mask
 from samcloud.ortho.vector.sanitary_facing import SanitaryFacingSettings, orient_sanitary_inserts
-from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, place_object_labels, regularize_furniture, rooms_from_wall_cells
+from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, mask_share, place_object_labels, regularize_furniture, rooms_from_wall_cells
 from samcloud.ortho.vector.lines import boundary_lines, trace_lines
 from samcloud.ortho.vector.raster_grid import RasterGrid, mask_to_polygons
 from samcloud.ortho.vector.regularize import regularize_polygons
@@ -156,6 +157,7 @@ class CleanPlanSettings:
     walls: DoubleWallSettings = DoubleWallSettings()
     indoor_wall_directions: DirectionSettings = DirectionSettings()
     indoor_unobserved_edges: UnobservedEdgeSettings = UnobservedEdgeSettings()
+    indoor_scan_walls: ScanWallSettings = ScanWallSettings()  # laser scans only (config/scan_profile.yaml)
     plan_polish: PlanPolishSettings = PlanPolishSettings()
     indoor_door_rooms: DoorRoomSettings = DoorRoomSettings()
     indoor_door_leaf_faces: DoorLeafFaceSettings = DoorLeafFaceSettings()
@@ -251,6 +253,7 @@ def load_clean_plan_settings(path: Path | str | None = None) -> CleanPlanSetting
         indoor_label_size=section_of("indoor_label_size", LabelSizeSettings),
         walls=section_of("walls", DoubleWallSettings),
         indoor_wall_directions=DirectionSettings.from_mapping(data.get("indoor_wall_directions", {})),
+        indoor_scan_walls=ScanWallSettings(**(data.get("indoor_scan_walls") or {})),
         indoor_unobserved_edges=UnobservedEdgeSettings.from_mapping(data.get("indoor_unobserved_edges", {})),
         plan_polish=section_of("plan_polish", PlanPolishSettings),
         indoor_door_rooms=section_of("indoor_door_rooms", DoorRoomSettings),
@@ -329,6 +332,8 @@ def clean_plan_fingerprint(
     depth_key = plan_depth_fingerprint(project)
     if depth_key is not None:  # only when depth is used: projects without a product keep their fingerprint
         payload["depth_in_plan"] = depth_key
+    if load_config_overlay():  # e.g. the scan profile: sections outside plan_settings change the plan too
+        payload["config_overlay"] = load_config_overlay()
     from samcloud.core.metric_scale import metric_scale_decision
 
     metric = metric_scale_decision(project)
@@ -359,7 +364,7 @@ def _wall_pipeline_code_fingerprint() -> str:
     based on that geometry.  Settings alone are therefore not a sufficient key.
     """
     package = Path(__file__).resolve().parents[1]
-    roots = (package / "ortho", package / "bim" / "openings3d")
+    roots = (package / "ortho", package / "bim" / "openings3d", package / "scan_cad")
     digest = hashlib.sha256()
     files = sorted(
         (path for root in roots if root.is_dir() for path in root.rglob("*.py") if path.is_file()),
@@ -961,9 +966,15 @@ def _generate_indoor_clean_plan(
         rows, cols = np.nonzero(wall_evidence)
         raster_points = np.asarray([grid.pixel_to_local(float(row), float(col)) for row, col in zip(rows, cols, strict=True)], dtype=float)
         wall_points = np.column_stack((np.repeat(raster_points, 3, axis=0), np.tile(np.asarray((0.30, 0.60, 0.90)) * units_per_metre, len(raster_points))))
-    faces = extract_axis_wall_faces(wall_points, grid, units_per_metre=units_per_metre, passable=free_space, extra_directions=plan_settings.indoor_wall_directions)
+    scan = None
+    if plan_settings.indoor_scan_walls.enabled:
+        scan = scan_walls(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, project, plan_settings.indoor_scan_walls)
+    if scan is None:
+        faces = extract_axis_wall_faces(wall_points, grid, units_per_metre=units_per_metre, passable=free_space, extra_directions=plan_settings.indoor_wall_directions)
+    else:
+        faces = scan_plan_faces(scan)
     # A door is never a wall: a face fitted along an open door leaf (door-class support ending below the ceiling) is dropped.
-    faces, door_leaf_faces = drop_door_leaf_faces(
+    faces, door_leaf_faces = (faces, []) if scan is not None else drop_door_leaf_faces(
         faces, wall_points, np.isin(classes, next((layer.codes for layer in indoor_layers if layer.name == "A-DOOR"), ())), grid, bands["wall"][1] / 0.94, units_per_metre,
         plan_settings.indoor_door_leaf_faces, free_space=free_space | closed_floor,
     )
@@ -973,7 +984,7 @@ def _generate_indoor_clean_plan(
         wall_evidence = wall_evidence & ~leaf_face_mask(door_leaf_faces, grid, units_per_metre, kept_faces=faces, settings=plan_settings.indoor_door_leaf_faces)
     # Furniture is never a wall: a free-standing face whose structural points end clearly below the ceiling (a desk, shelf
     # or cabinet the classification called wall) is dropped; parapets and half-height partitions attached to walls stay.
-    faces, furniture_faces = drop_furniture_faces(faces, wall_points, bands["wall"][1] / 0.94, units_per_metre, plan_settings.indoor_furniture_faces)
+    faces, furniture_faces = (faces, []) if scan is not None else drop_furniture_faces(faces, wall_points, bands["wall"][1] / 0.94, units_per_metre, plan_settings.indoor_furniture_faces)
     if furniture_faces:
         _LOGGER.info("clean plan: %d furniture-high wall face(s) dropped: %s", len(furniture_faces), furniture_faces)
         wall_evidence = wall_evidence & ~furniture_evidence_mask(
@@ -986,10 +997,15 @@ def _generate_indoor_clean_plan(
         vertical.ceiling_count if vertical.ceiling_count is not None else np.zeros_like(section),
         vertical.soffit if vertical.soffit is not None else np.zeros_like(section), wall_evidence, grid, theta, units_per_metre, plan_settings.indoor_ceiling,
     )
+    room_floor, support = free_space | closed_floor, classes != 0
+    if scan is not None:
+        # the scanner sees the ceiling over a cupboard or a table where it cannot see the floor: the room goes on there
+        room_floor = room_floor | (rooms_data.coverage_mask & ~wall_evidence)
+        support = support | rooms_data.coverage_mask
     # Grid-traced ceiling rooms end at measured slanted walls (no stair-step teeth beyond them).
     rooms_data = replace(rooms_data, polygons=trim_rooms_to_faces(list(rooms_data.polygons), faces, units_per_metre))
     ceiling_faces, ceiling_edges_rejected = ceiling_wall_pieces(
-        rooms_data.polygons, faces, free_space | closed_floor,
+        rooms_data.polygons if scan is None else [], faces, free_space | closed_floor,
         vertical.ceiling_count if vertical.ceiling_count is not None else np.zeros_like(section),
         vertical.ceiling_z if vertical.ceiling_z is not None else np.full(section.shape, -np.inf, dtype=np.float32),
         vertical.soffit if vertical.soffit is not None else np.zeros_like(section), wall_evidence,
@@ -997,10 +1013,12 @@ def _generate_indoor_clean_plan(
     )
     # The edge of an unscanned area is no wall: ceiling pieces without vertical point evidence facing unobserved space go.
     ceiling_faces, ceiling_unobserved_dropped = drop_unobserved_edge_pieces(ceiling_faces, vertical.bitmask, classes != 0, grid, units_per_metre, plan_settings.indoor_unobserved_edges)
+    if scan is not None:
+        ceiling_faces, ceiling_unobserved_dropped = [], 0  # a scan wall is measured, never completed
     if ceiling_unobserved_dropped:
         _LOGGER.info("clean plan: %d ceiling wall piece(s) on the edge of unscanned space dropped", ceiling_unobserved_dropped)
     faces.extend(ceiling_faces)
-    if plan_settings.indoor_unobserved_edges.enabled:
+    if plan_settings.indoor_unobserved_edges.enabled and scan is None:
         # Walls running into an unscanned corner meet there instead of the room cutting the corner off.
         faces, unobserved_corners = close_corners_through_unobserved(faces, classes != 0, grid, units_per_metre)
         if unobserved_corners:
@@ -1012,13 +1030,13 @@ def _generate_indoor_clean_plan(
     # The snap below cannot tell the two faces of a wall up to 0.25 m thick from two observations of one face (no floor
     # lies in a wall): the walls seen from both sides are recorded first, the wall stage builds them on both faces.
     side_evidence = wall_side_evidence(vertical, grid, units_per_metre, plan_settings.indoor_vertical.bins)
-    two_faced = two_faced_walls([face.line.coords for face in faces if face.kind == "line" and face.line is not None], side_evidence, wall_points)
+    two_faced = [] if scan is not None else two_faced_walls([face.line.coords for face in faces if face.kind == "line" and face.line is not None], side_evidence, wall_points)
     # ... but never off its own wall: a face that is mostly measured wall where it was fitted is not taken to a line without one.
     flucht_evidence = WallEvidence(wall_bits=vertical.wall_bits, all_bits=vertical.bitmask, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height)
     wall_only_evidence = WallEvidence(wall_bits=vertical.wall_only_bits, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height)
     point_side_groups: list[dict[str, object]] = []
     point_side_moves: list[dict[str, object]] = []  # applied once the openings are found on the fitted faces (window frames)
-    faces_kept_in_place = snap_exterior_faces_to_flucht(
+    faces_kept_in_place = [] if scan is not None else snap_exterior_faces_to_flucht(
         faces, free_space | closed_floor, grid, units_per_metre,
         wall_share=(lambda line, any_class: measured_wall_share(line, flucht_evidence, grid, units_per_metre, plan_settings.walls, any_class)) if vertical.wall_bits is not None else None,
         min_wall_share=plan_settings.walls.face_min_share, rooms=rooms_data.polygons, room_reach=plan_settings.walls.room_gap_m * units_per_metre,
@@ -1047,8 +1065,10 @@ def _generate_indoor_clean_plan(
     openings.extend(_collinear_face_gap_openings(faces, free_space | closed_floor, high, door_mask, classes != 0, grid, units_per_metre))
     openings = _snap_openings_to_faces(openings, faces, 0.30 * units_per_metre)
     openings = _normalise_door_openings(openings, door_mask, high, window_mask, free_space | closed_floor, grid, units_per_metre)
+    if scan is not None:
+        openings = scan_openings(scan, openings, free_space, door_mask, window_mask, grid, units_per_metre)
     opening_candidate_count = len(openings)
-    openings = _deduplicate_plan_openings(openings, 0.15 * units_per_metre, across_limit=0.45 * units_per_metre)  # 0.45 m: thickest wall
+    openings = _deduplicate_plan_openings(openings, 0.15 * units_per_metre, across_limit=plan_settings.walls.max_thickness_m * units_per_metre)
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
@@ -1057,6 +1077,8 @@ def _generate_indoor_clean_plan(
         opening_points.clear()
         openings.extend(recovered)
         openings_3d_info["class_windows_added"] = len(recovered)
+    if scan is not None:
+        openings = [opening for opening in openings if opening.kind != "WINDOW" or on_wall_line(scan, opening, units_per_metre)]
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
@@ -1083,7 +1105,7 @@ def _generate_indoor_clean_plan(
     # (semantic names such as Bad / Küche need them).
     sorted_rooms = sorted(rooms_data.polygons, key=lambda item: (-item.representative_point().y, item.representative_point().x))
     face_geometry_for_metrics = unary_union([face.geometry() for face in faces]) if faces else LineString()
-    wall_evidence_coverage = float(np.mean([face_geometry_for_metrics.distance(Point(point[:2])) <= 0.05 * units_per_metre for point in wall_points])) if len(wall_points) else 0.0
+    wall_evidence_coverage = float(np.mean(shapely.distance(face_geometry_for_metrics, shapely.points(wall_points[:, :2])) <= 0.05 * units_per_metre)) if len(wall_points) else 0.0
     opening_symbols = opening_entities(openings, free_space, grid=grid, **_opening_label_scales(units_per_metre, metric_units_per_metre))
     for entity in opening_symbols:
         if (entity.get("type") == "insert" and entity.get("name") == "WINDOW") or entity.get("_opening_kind") == "WINDOW":
@@ -1186,6 +1208,10 @@ def _generate_indoor_clean_plan(
         if depth_filled_cells:
             objects_dsm = dsm.copy()
             objects_dsm[unmeasured] = (depth_top[unmeasured] + level.floor_z).astype(np.float32)
+    if scan is not None:  # flights, landings and lowered ceilings carry their own class in a scan: no furniture
+        fixed = np.isin(classes, (101, 102, 105, 107)).astype(np.uint8)
+        fixed = cv2.morphologyEx(fixed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
+        objects_dsm = np.where(fixed, np.float32(level.floor_z), objects_dsm)
     instances, footprint_metrics, height_map = object_instances(
         objects_dsm, level.floor_z, classes, fine_classes, fine_confidence, fine_names, grid, units_per_metre, ceiling_height, wall_lines,
         free_space | closed_floor, outer_band | wall_evidence, view_count, instance_raster, instance_labels, plan_settings.indoor_label_size,
@@ -1501,10 +1527,10 @@ def _generate_indoor_clean_plan(
             wall_bits=vertical.wall_bits, all_bits=vertical.bitmask, bins=plan_settings.indoor_vertical.bins, storey_height=ceiling_height,
             section=section, low=low, floor=free_space, door=door_mask, cameras=_level_camera_centres(project, ortho.stats, frame, level, ceiling_height),
             depth_points=None if plan_depth is None else plan_depth.wall_points(0.30 * ceiling_height, 0.95 * ceiling_height),
-            wall_points=wall_points, two_faced=two_faced, sides=side_evidence,
+            wall_points=wall_points, two_faced=two_faced, sides=side_evidence, scan=scan,
         )
         double = build_double_walls(
-            output_layers["A-WALL"], openings, rooms_data.polygons, free_space | closed_floor, classes != 0, grid, units_per_metre,
+            output_layers["A-WALL"], openings, rooms_data.polygons, room_floor, classes != 0, grid, units_per_metre,
             _wall_settings_for_pass(plan_settings.walls, openings_3d_info),
             furniture=ceiling_furniture_mask | tall_mask, evidence=wall_evidence_rasters,
             builtins=[Polygon(entity["points"]) for entity in output_layers["A-EINB"] if entity.get("type") == "polyline" and entity.get("closed") and entity.get("_einb_kind") == "builtin_front" and len(entity.get("points", [])) >= 3],
@@ -1534,7 +1560,7 @@ def _generate_indoor_clean_plan(
             polish_walls = unary_union(list(double.closed_polygons)) if double.closed_polygons else None
             if polish.cell_rooms:
                 cell_rooms, cell_stats = rooms_from_wall_cells(
-                    list(sorted_rooms), double.closed_polygons, double.opening_cuts, free_space | closed_floor, grid, units_per_metre, theta, polish,
+                    list(sorted_rooms), double.closed_polygons, double.opening_cuts, room_floor, grid, units_per_metre, theta, polish,
                 )
                 if cell_rooms:
                     sorted_rooms = sorted(cell_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
@@ -1542,13 +1568,15 @@ def _generate_indoor_clean_plan(
                 # Rooms go from door to door: the floor no wall cell encloses (hall, strips, pockets behind furniture) is
                 # handed to the room it is open to; only walls and door lines split the interior.
                 door_rooms, door_stats = _plan_stage(plan_stage_failures, "door_bounded_rooms", lambda: door_bounded_rooms(
-                    list(sorted_rooms), double.closed_polygons, openings, free_space | closed_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
-                    furniture=ceiling_furniture_mask | tall_mask, support=classes != 0, wall_pieces=double.pieces, theta=theta,
+                    list(sorted_rooms), double.closed_polygons, openings, room_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
+                    furniture=ceiling_furniture_mask | tall_mask, support=support, wall_pieces=double.pieces, theta=theta,
                     passage_reveals=passage_reveals(openings, double.opening_slabs, double.opening_hosted),
                 ), default=([], {}))
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
+            if scan is not None:  # a lift shaft or a strip under the roof edge: ceiling or wall, but no floor of this storey
+                sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.1]
             if polish.furniture:
                 footprint_metrics.update(regularize_furniture(
                     output_layers, list(sorted_rooms), polish_walls, theta, units_per_metre, polish, _insert_footprint,
@@ -2105,6 +2133,9 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
     height = bands["wall"][1] / 0.94
     if source is None or not source.is_file():
         return section, section, low, high, np.empty((0, 2), dtype=float), _with_ceiling_evidence(vertical_bits, height, vertical_settings, ceiling_count, ceiling_z, soffit)
+    # A storey cloud of a scan holds one storey: every ceiling in it (suspended, double height) is a ceiling of that storey.
+    lowest_ceiling = vertical_settings.lowest_ceiling_m * units_per_metre
+    ceiling_band = (lowest_ceiling, np.inf) if lowest_ceiling > 0 else (0.95 * height, 1.08 * height)
     structural = np.asarray((100, 103, 104, 108), dtype=np.uint8)
     wall_low, wall_high = 0.30 * height, 0.95 * height
     for chunk in iter_source_chunks(source, 200_000, cancel=cancel, stage="Streaming indoor section points"):
@@ -2131,7 +2162,7 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
                 wall_class = classes[structural_range] == 100
                 if wall_class.any():
                     np.bitwise_or.at(wall_only_bits, (rows_all[structural_range][wall_class], cols_all[structural_range][wall_class]), (np.uint32(1) << wall_bin[wall_class].astype(np.uint32)))
-        ceiling_points = inside_all & (classes == 101) & (z_all >= 0.95 * height) & (z_all <= 1.08 * height)
+        ceiling_points = inside_all & (classes == 101) & (z_all >= ceiling_band[0]) & (z_all <= ceiling_band[1])
         if ceiling_points.any():
             np.add.at(ceiling_count, (rows_all[ceiling_points], cols_all[ceiling_points]), 1)
             np.maximum.at(ceiling_z, (rows_all[ceiling_points], cols_all[ceiling_points]), z_all[ceiling_points])
@@ -2146,7 +2177,10 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
         z = z_all[keep]
         wall_band = (z >= wall_low) & (z <= wall_high)
         if wall_band.any():
-            measured_points.append(np.column_stack((local[wall_band, :2], z[wall_band])))
+            band_points = np.column_stack((local[wall_band, :2], z[wall_band]))
+            if vertical_settings.wall_point_grid_m > 0:
+                band_points = band_points[_wall_point_cells(band_points, vertical_settings.wall_point_grid_m * units_per_metre)]
+            measured_points.append(band_points)
         rows = rows_all[keep]
         cols = cols_all[keep]
         inside = (rows >= 0) & (rows < grid.height) & (cols >= 0) & (cols < grid.width)
@@ -2165,8 +2199,19 @@ def _section_occupancy(project: Path, stats: dict[str, Any], point_source: Path 
     bin_counts = np.unpackbits(wall_height_bins.view(np.uint8).reshape(grid.height, grid.width, 2), axis=2).sum(axis=2)
     wall_cells = (wall_counts > 0) & ((spans >= 0.25 * height) | (bin_counts >= 3))
     points = np.vstack(measured_points) if measured_points else np.empty((0, 3), dtype=float)
+    if vertical_settings.wall_point_grid_m > 0 and len(points):
+        points = points[_wall_point_cells(points, vertical_settings.wall_point_grid_m * units_per_metre)]
     vertical = _with_ceiling_evidence(vertical_bits, height, vertical_settings, ceiling_count, ceiling_z, soffit, wall_bits)
     return wall_cells, section, low, high, points, replace(vertical, floor_points=floor_cells, wall_only_bits=wall_only_bits)
+
+
+def _wall_point_cells(points: np.ndarray, grid: float) -> np.ndarray:
+    """Index of one measured point per cell of ``grid`` in plan and 10 x ``grid`` in height (a face keeps its position)."""
+    cells = np.floor(points / (grid, grid, 10.0 * grid)).astype(np.int64)
+    cells -= cells.min(axis=0)
+    size = cells.max(axis=0) + 1
+    _, index = np.unique((cells[:, 0] * size[1] + cells[:, 1]) * size[2] + cells[:, 2], return_index=True)
+    return np.sort(index)
 
 
 def _with_ceiling_evidence(bits: np.ndarray, height: float, settings: VerticalSettings, ceiling_count: np.ndarray, ceiling_z: np.ndarray, soffit: np.ndarray, wall_bits: np.ndarray | None = None) -> VerticalEvidence:

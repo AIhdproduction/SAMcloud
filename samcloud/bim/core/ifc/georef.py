@@ -27,7 +27,7 @@ def write_georeferencing(ctx: ExportContext) -> None:
     """Write IfcProjectedCRS and IfcMapConversion when a CRS (EPSG or WKT) is set.
 
     The origin offset is the map position of the local origin: Eastings, Northings and
-    OrthogonalHeight. Rotation 0, scale 1, metre CRS unit. The geometric contexts must exist
+    OrthogonalHeight. Rotation 0 (or ``samcloud_map_axis``), scale 1, metre CRS unit. The geometric contexts must exist
     before this runs (otherwise ``add_georeferencing`` creates nothing).
     """
     crs = ctx.scene.settings.crs
@@ -57,6 +57,8 @@ def write_georeferencing(ctx: ExportContext) -> None:
     if crs.vertical_datum:
         projected["VerticalDatum"] = crs.vertical_datum
     offset = ctx.scene.settings.origin_offset
+    # map direction of the model x axis; (1, 0) unless the model is turned onto the walls (samcloud/scan_cad/project.py)
+    axis = ctx.scene.derived.get("samcloud_map_axis") or (1.0, 0.0)
     ifcopenshell.api.georeference.edit_georeferencing(
         f,
         projected_crs=projected,
@@ -64,8 +66,8 @@ def write_georeferencing(ctx: ExportContext) -> None:
             "Eastings": float(offset[0]),
             "Northings": float(offset[1]),
             "OrthogonalHeight": float(offset[2]),
-            "XAxisAbscissa": 1.0,
-            "XAxisOrdinate": 0.0,
+            "XAxisAbscissa": float(axis[0]),
+            "XAxisOrdinate": float(axis[1]),
             "Scale": 1.0,
         },
     )

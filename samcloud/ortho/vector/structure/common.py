@@ -116,13 +116,18 @@ def load_structure_settings(path: Path | str | None = None) -> StructureSettings
     """``structure:`` of ``config/ortho_plan.yaml`` over the defaults."""
     import yaml
 
+    from samcloud.core.configuration import apply_config_overlay
+
     if path is None:
         from samcloud.core.paths import CONFIG_DIRECTORY
 
-        path = Path(CONFIG_DIRECTORY) / "ortho_plan.yaml"
+        source = Path(CONFIG_DIRECTORY) / "ortho_plan.yaml"
+    else:
+        source = Path(path)
     section: dict[str, Any] = {}
-    if Path(path).is_file():
-        section = (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get("structure") or {}
+    if source.is_file():
+        data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+        section = (apply_config_overlay("ortho_plan.yaml", data) if path is None else data).get("structure") or {}
     names = {item.name for item in fields(StructureSettings)}
     values: dict[str, Any] = {}
     for key, value in section.items():

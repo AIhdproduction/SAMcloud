@@ -585,6 +585,15 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     cloud = _analysis_cloud(project_root)
     voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes))
     cuts = slab_openings_at_stairs(combined)
+    from samcloud.scan_cad.project import is_scan_project
+
+    site_elements: dict[str, int] = {}
+    if is_scan_project(project_root):
+        from samcloud.scan_cad.outdoor import add_site_elements
+        from samcloud.scan_cad.project import set_map_reference
+
+        set_map_reference(combined, project_root, plans[0].frame)
+        site_elements = add_site_elements(combined, project_root, plans)
     path = out_dir / f"{Path(project_root).name}.ifc"
     result = write_ifc(combined, path)
     summary = {
@@ -593,6 +602,8 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",
         "slab_openings_at_stairs": cuts, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
     }
+    if site_elements:
+        summary["site_elements"] = site_elements
     try:  # viewer assets of the combined file (model.glb + props.json); the IFC stays valid without them
         assets = export_building_viewer(project_root)
         if assets is not None:

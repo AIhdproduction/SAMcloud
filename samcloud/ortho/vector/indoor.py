@@ -188,9 +188,9 @@ def detect_openings(
     if doors is not None and doors.shape != section.shape:
         raise ValueError("door_mask must match RasterGrid")
     openings: list[Opening] = []
+    bridged = _bridge_axis_gaps(section, grid, max_gap=2.5) & ~section if walls else section
     for wall in walls:
-        candidate = _polygon_mask(wall, grid) & _bridge_axis_gaps(section, grid, max_gap=2.5)
-        gaps = candidate & ~section
+        gaps = _polygon_mask(wall, grid) & bridged
         _count, components, stats, _centroids = cv2.connectedComponentsWithStats(gaps.astype(np.uint8), connectivity=8)
         thickness = _wall_thickness(section, wall, grid)
         for identifier, component_slice in enumerate(ndimage.find_objects(components), start=1):
@@ -784,6 +784,11 @@ def _polygon_mask(polygon: Polygon, grid: RasterGrid) -> np.ndarray:
 
 def _wall_thickness(mask: np.ndarray, polygon: Polygon, grid: RasterGrid) -> float:
     raster = _polygon_mask(polygon, grid) & mask
+    window = ndimage.find_objects(raster.astype(np.uint8))
+    if not window:
+        return 0.0
+    # two empty pixels around the wall keep every distance; the rest of a large storey raster is only work
+    raster = raster[tuple(slice(max(side.start - 2, 0), side.stop + 2) for side in window[0])]
     distances = ndimage.distance_transform_edt(raster)
     skeleton = skeletonize(raster)
     values = distances[skeleton]

@@ -1,0 +1,426 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Walls of a laser scan: measured planes, the side the scanner saw them from, and wall bodies between two such planes.
+
+A station sees a wall face from its room, so the solid side of every face is known exactly and no thickness has to be
+learned: two parallel faces that look away from each other are the two faces of one wall.  The photogrammetry wall stage
+(``samcloud.ortho.vector.double_walls``) has to guess both from free space.
+
+Lengths are metres; ``height`` is metres above the storey floor."""
+
+from __future__ import annotations
+
+import heapq
+import math
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from scipy.spatial import cKDTree
+from shapely import STRtree
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
+
+WALL_CODE = 100
+OFFSET_M, ALONG_M, HEIGHT_M = 0.01, 0.05, 0.20  # raster of one direction: across the wall, along it, height bins
+HALF_BAND = 2  # +-2 cm: scanner noise 1-1.5 cm plus registration
+CLEAR = 2 * HALF_BAND + 2  # rows a face takes with it: its own noise tail must not make a second face
+
+
+@dataclass(frozen=True, slots=True)
+class ScanWallSettings:
+    """``scan_walls`` in ortho_plan.yaml; enabled by the scan profile only."""
+
+    enabled: bool = False
+    min_height_bins: int = 3  # 0.6 m of wall surface in a 5 cm column: a lintel or a parapet is enough
+    max_gap_m: float = 0.30
+    min_length_m: float = 0.25
+    min_tall_share: float = 0.30  # columns that reach tall_m; below it is a parapet-high object, no wall
+    tall_m: float = 2.20  # pin boards, lockers and shelves end below; a storey lower than that is tested below its ceiling
+    max_thickness_m: float = 0.90
+    min_thickness_m: float = 0.05
+    min_pair_m: float = 0.25  # shorter pairs are mullions and panel ribs
+    min_single_m: float = 0.40  # shorter faces without a second face are reveals and pilaster sides
+    min_alone_m: float = 1.0  # a shorter single face that touches no wall is furniture or equipment
+    default_thickness_m: float = 0.20  # one face seen and no measured thickness on the same face (evidence "one-sided")
+    max_directions: int = 8  # slanted wall directions besides the two main ones
+
+
+@dataclass(slots=True)
+class ScanFace:
+    start: np.ndarray
+    end: np.ndarray
+    facing: np.ndarray  # unit normal towards the scanner
+    outdoor: bool = False
+    # stretches (metres from the start) with surface between 0.5 m and 1.9 m; the rest is a lintel: a door or a passage
+    solid: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+
+    @property
+    def length(self) -> float:
+        return float(np.linalg.norm(self.end - self.start))
+
+    @property
+    def direction(self) -> np.ndarray:
+        return (self.end - self.start) / max(self.length, 1e-12)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanWall:
+    """One wall stretch on ``face``: solid from the face away from the scanner over ``thickness``."""
+
+    face: int
+    start: float
+    end: float
+    thickness: float
+    exterior: bool
+    evidence: str  # two-sided | one-sided
+
+
+@dataclass(slots=True)
+class ScanWalls:
+    faces: list[ScanFace]
+    walls: list[ScanWall]
+
+
+def _runs(flags: np.ndarray, gap: int) -> list[tuple[int, int]]:
+    hits = np.flatnonzero(flags)
+    if not len(hits):
+        return []
+    cuts = np.flatnonzero(np.diff(hits) > gap + 1)
+    return list(zip(hits[np.r_[0, cuts + 1]].tolist(), (hits[np.r_[cuts, len(hits) - 1]] + 1).tolist()))
+
+
+def _faces_along(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, theta: float, settings: ScanWallSettings, min_length: float) -> list[ScanFace]:
+    """Faces parallel to ``theta``, strongest first; a face takes its points away from the weaker ones beside it."""
+    direction = np.asarray((math.cos(theta), math.sin(theta)))
+    normal = np.asarray((-direction[1], direction[0]))
+    across, along, side = points[:, :2] @ normal, points[:, :2] @ direction, seen @ normal
+    low = np.asarray((across.min(), along.min())) - 0.1
+    rows = np.floor((across - low[0]) / OFFSET_M).astype(np.int64)
+    columns = np.floor((along - low[1]) / ALONG_M).astype(np.int64)
+    bins = np.clip(points[:, 2] / HEIGHT_M, 0, 31).astype(np.int64)
+    shape = (int(rows.max()) + 2 * HALF_BAND + 2, int(columns.max()) + 3)
+    gap, shortest = int(round(settings.max_gap_m / ALONG_M)), int(round(min_length / ALONG_M))
+    found: list[ScanFace] = []
+    for sign in (1.0, -1.0):
+        chosen = np.flatnonzero(side * sign > 0.0)
+        if not len(chosen):
+            continue
+        key = np.unique((rows[chosen] * shape[1] + columns[chosen]) * 32 + bins[chosen])
+        bits = np.zeros(shape, dtype=np.uint32)
+        np.bitwise_or.at(bits.reshape(-1), key >> 5, np.left_shift(np.uint32(1), (key & 31).astype(np.uint32)))
+        band = bits.copy()
+        for step in range(1, HALF_BAND + 1):
+            band[step:] |= bits[:-step]
+            band[:-step] |= bits[step:]
+        count = np.bitwise_count(band)
+        flags = count >= settings.min_height_bins
+        weight = np.where(flags, count, 0).astype(np.int32)
+        heap: list[tuple[int, int, int, int]] = []
+
+        def push(row: int, first: int, last: int) -> None:
+            for a, b in _runs(flags[row, first:last], gap):
+                if int(flags[row, first + a:first + b].sum()) >= max(shortest, 0.5 * (b - a)):
+                    heapq.heappush(heap, (-int(weight[row, first + a:first + b].sum()), row, first + a, first + b))
+
+        for row in np.flatnonzero(flags.sum(axis=1) >= shortest):
+            push(int(row), 0, shape[1])
+        order = chosen[np.argsort(rows[chosen], kind="stable")]
+        sorted_rows = rows[order]
+        while heap:
+            score, row, first, last = heapq.heappop(heap)
+            if -score != int(weight[row, first:last].sum()):  # a stronger face took a part of it
+                push(row, first, last)
+                continue
+            own = order[slice(*np.searchsorted(sorted_rows, (row - HALF_BAND, row + HALF_BAND + 1)))]
+            own = own[(columns[own] >= first) & (columns[own] < last)]
+            top = np.zeros(last - first, dtype=bool)
+            mask = band[row, first:last]
+            top |= (mask >> int(settings.tall_m / HEIGHT_M)) > 0
+            solid = np.bitwise_count(mask & np.uint32(0b1111111100)) >= 3  # 0.4-2.0 m
+            weight[max(row - CLEAR, 0):row + CLEAR + 1, first:last] = 0
+            flags[max(row - CLEAR, 0):row + CLEAR + 1, first:last] = False
+            if top.mean() < settings.min_tall_share:
+                continue
+            offset, slope = float(np.median(across[own])), 0.0
+            ends = np.quantile(along[own], (0.002, 0.998))
+            if ends[1] - ends[0] < 0.8 * min_length:
+                continue
+            slope, middle = np.polyfit(along[own] - ends.mean(), across[own], 1)
+            if ends[1] - ends[0] < 1.0:
+                if abs(slope) > math.tan(math.radians(8.0)):
+                    continue  # a slice of a slanted or round wall
+                slope = 0.0
+            elif abs(slope) > math.tan(math.radians(1.5)):
+                slope = 0.0
+            else:
+                offset = middle
+            a, b = (direction * value + normal * (offset + slope * (value - ends.mean())) for value in ends)
+            line = (b - a) / max(float(np.linalg.norm(b - a)), 1e-12)
+            found.append(ScanFace(a, b, np.asarray((-line[1], line[0])) * sign, bool(outdoor[own].mean() > 0.5), solid))
+    return found
+
+
+def _near_faces(points: np.ndarray, faces: list[ScanFace], reach: float) -> np.ndarray:
+    near = np.zeros(len(points), dtype=bool)
+    order = np.argsort(points[:, 0])
+    xs = points[order, 0]
+    for face in faces:
+        low, high = sorted((face.start[0], face.end[0]))
+        index = order[slice(*np.searchsorted(xs, (low - reach, high + reach)))]
+        relative = points[index, :2] - face.start
+        along = relative @ face.direction
+        near[index[(np.abs(relative @ face.facing) <= reach) & (along >= -reach) & (along <= face.length + reach)]] = True
+    return near
+
+
+def _other_directions(points: np.ndarray, known: list[float], limit: int) -> list[float]:
+    """Directions of wall surface no main direction explains, from the local direction of thinned points."""
+    cells = np.unique(np.floor(points[:, :2] / 0.05).astype(np.int64), axis=0) * 0.05
+    if len(cells) < 20:
+        return []
+    neighbours = cKDTree(cells).query_ball_point(cells, 0.25)
+    angles = []
+    for index in neighbours:
+        if len(index) < 5:
+            continue
+        values, vectors = np.linalg.eigh(np.cov(cells[index].T))
+        if values[0] <= 0.03 * values[1]:
+            angles.append(math.degrees(math.atan2(vectors[1, 1], vectors[0, 1])) % 180.0)
+    histogram = np.bincount(np.round(angles).astype(int) % 180, minlength=180).astype(float) if angles else np.zeros(180)
+    smooth = histogram + np.roll(histogram, 1) + np.roll(histogram, -1)
+    found: list[float] = []
+    while len(found) < limit and smooth.max() >= 12:
+        angle = float(np.argmax(smooth))
+        away = np.abs((np.arange(180) - angle + 90) % 180 - 90)
+        smooth[away <= 3] = 0
+        if all(abs((angle - math.degrees(value) + 90) % 180 - 90) > 3 for value in known):
+            found.append(math.radians(angle))
+    return found
+
+
+def extract_faces(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, settings: ScanWallSettings = ScanWallSettings()) -> list[ScanFace]:
+    """Wall faces of ``points`` (x, y, height); ``seen``: vector from each point to its station."""
+    if not len(points):
+        return []
+    faces: list[ScanFace] = []
+    for theta in (0.0, math.pi / 2):  # the storey frame is turned onto the main walls
+        faces += _faces_along(points, seen, outdoor, theta, settings, settings.min_length_m)
+    rest = ~_near_faces(points, faces, 0.05)
+    points, seen, outdoor = points[rest], seen[rest], outdoor[rest]
+    for theta in _other_directions(points, [0.0, math.pi / 2], settings.max_directions):
+        added = _faces_along(points, seen, outdoor, theta, settings, 2 * settings.min_length_m) if len(points) else []
+        faces += added
+        rest = ~_near_faces(points, added, 0.05)
+        points, seen, outdoor = points[rest], seen[rest], outdoor[rest]
+    return faces
+
+
+def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSettings()) -> list[ScanWall]:
+    """Wall stretches: between two faces that look away from each other, else behind one face."""
+    step = ALONG_M
+    counts = [max(1, int(round(face.length / step))) for face in faces]
+    partner = [np.full(count, -1, dtype=np.int64) for count in counts]
+    distance = [np.full(count, np.inf) for count in counts]
+    for index, face in enumerate(faces):
+        along = (np.arange(counts[index]) + 0.5) * step
+        samples = face.start + np.outer(along, face.direction)
+        for other_index, other in enumerate(faces):
+            if other_index == index or float(face.facing @ other.facing) > -0.9995:  # 1.8 degrees
+                continue
+            relative = samples - other.start
+            thickness, position = relative @ -other.facing, relative @ other.direction
+            # a sheet, a panel or a glazing frame seen from both sides: both faces within the noise of one plane
+            thickness = np.where(thickness >= -2 * HALF_BAND * OFFSET_M, np.maximum(thickness, settings.min_thickness_m), np.inf)
+            hit = (thickness <= settings.max_thickness_m) & (position >= 0) & (position <= other.length) & (thickness < distance[index])
+            distance[index][hit], partner[index][hit] = thickness[hit], other_index
+    walls: list[tuple[float, ScanWall]] = []
+    singles: list[ScanWall] = []
+    for index, face in enumerate(faces):
+        mutual = np.zeros(counts[index], dtype=bool)
+        for other_index in np.unique(partner[index][partner[index] >= 0]).tolist():
+            other = faces[other_index]
+            mine = np.flatnonzero(partner[index] == other_index)
+            points = face.start + np.outer((mine + 0.5) * step, face.direction)
+            theirs = np.clip(((points - other.start) @ other.direction / step).astype(int), 0, counts[other_index] - 1)
+            mine = mine[partner[other_index][theirs] == index]
+            mutual[mine] = True
+            if other_index < index:
+                continue  # built from the other face
+            flags = np.zeros(counts[index], dtype=bool)
+            flags[mine] = True
+            for a, b in _runs(flags, 4):
+                if (b - a) * step >= settings.min_pair_m:
+                    thickness = float(np.median(distance[index][a:b][flags[a:b]]))
+                    walls.append(((b - a) * step, ScanWall(index, a * step, min(b * step, face.length), thickness, face.outdoor or other.outdoor, "two-sided")))
+        measured = distance[index][mutual] if mutual.mean() >= 0.5 else np.zeros(0)
+        for a, b in _runs(~mutual, 0):
+            if (b - a) * step >= settings.min_length_m:
+                singles.append(ScanWall(index, a * step, min(b * step, face.length), float(np.median(measured)) if len(measured) else settings.default_thickness_m, face.outdoor, "one-sided"))
+    result: list[ScanWall] = []
+    bands: list[Polygon] = []
+    ordered = [wall for _, wall in sorted(walls, key=lambda item: -item[0])] + sorted(singles, key=lambda wall: wall.start - wall.end)
+    for wall in ordered:
+        band = wall_band(faces[wall.face], wall)
+        beside = [bands[i] for i in STRtree(bands).query(band)] if bands else []
+        covered = unary_union(beside).intersection(band).area / max(band.area, 1e-12) if beside else 0.0
+        if wall.evidence == "one-sided":
+            length = wall.end - wall.start
+            alone = length < settings.min_alone_m and not (bands and len(STRtree(bands).query(band.buffer(0.10), predicate="intersects")))
+            if covered >= 0.5 or length < settings.min_single_m or alone:
+                continue
+        elif covered >= 0.7:
+            continue
+        result.append(wall)
+        bands.append(band)
+    return result
+
+
+def wall_band(face: ScanFace, wall: ScanWall) -> Polygon:
+    a, b = face.start + face.direction * wall.start, face.start + face.direction * wall.end
+    back = -face.facing * wall.thickness
+    return Polygon([a, b, b + back, a + back])
+
+
+def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Thinned wall points of a storey cloud (x, y, height), the vector to their station and whether it stood outdoors.
+
+    Points without a known station (``point_source_id`` missing or 0) are left out: their solid side is unknown."""
+    from samcloud.dxf.las_source import iter_source_chunks
+    from samcloud.scan_cad.project import stations
+
+    known = {int(item["index"]): item for item in stations(project) if item.get("scanner_position") and item.get("index") is not None}
+    if not known:
+        return np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool)
+    position, outside = np.full((65536, 2), np.nan), np.zeros(65536, dtype=bool)
+    for index, item in known.items():
+        position[index] = frame.to_local(np.asarray([item["scanner_position"]], dtype=float))[0, :2]
+        outside[index] = item.get("scene") == "outdoor"
+    parts, ids = [], []
+    grid = np.asarray((0.01, 0.01, 0.10))
+    for chunk in iter_source_chunks(source, 5_000_000):
+        names = {str(name).lower() for name in chunk.point_format.dimension_names}
+        if "point_source_id" not in names:
+            return np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool)
+        chosen = np.asarray(chunk.classification) == WALL_CODE
+        station = np.asarray(chunk["point_source_id"])[chosen]
+        local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[chosen])
+        local[:, 2] -= floor_z
+        keep = (local[:, 2] >= 0.20) & (local[:, 2] <= top_m) & np.isfinite(position[station, 0])
+        local, station = local[keep], station[keep]
+        if len(local):
+            _, first = np.unique(np.column_stack((np.floor(local / grid).astype(np.int64), station)), axis=0, return_index=True)
+            parts.append(local[first])
+            ids.append(station[first])
+    if not parts:
+        return np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool)
+    points, station = np.vstack(parts), np.concatenate(ids)
+    return points, position[station] - points[:, :2], outside[station]
+
+
+def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str, settings: ScanWallSettings) -> ScanWalls | None:
+    """Faces and walls of a storey cloud, None when no point knows its station."""
+    settings = replace(settings, tall_m=min(settings.tall_m, top_m - 0.25))
+    points, seen, outdoor = load_wall_points(source, frame, floor_z, top_m, project)
+    if not len(points):
+        return None
+    faces = extract_faces(points, seen, outdoor, settings)
+    return ScanWalls(faces, pair_faces(faces, settings))
+
+
+def scan_plan_faces(scan: ScanWalls) -> list[Any]:
+    """The faces as :class:`samcloud.ortho.vector.wall_lines.WallFace` for the 2D opening detection and the room outlines."""
+    from samcloud.ortho.vector.wall_lines import WallFace
+
+    return [WallFace("line", np.vstack((face.start, face.end)), line=LineString([tuple(face.start), tuple(face.end)]),
+                     axis_snapped=bool(np.abs(face.direction).max() > 0.9998), facing=(float(face.facing[0]), float(face.facing[1]))) for face in scan.faces]
+
+
+def _gaps(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
+    """Free stretches (middle, axis, width, thickness) of 0.6-2.6 m between two walls of one line, no other wall in them."""
+    bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
+    tree = STRtree(bands) if bands else None
+    lines = []
+    for wall in scan.walls:
+        face = scan.faces[wall.face]
+        ends = [face.start + face.direction * at - face.facing * wall.thickness / 2 for at in (wall.start, wall.end)]
+        lines.append((ends[0], ends[1], face.direction))
+    found = []
+    for i, (start, end, axis) in enumerate(lines):
+        normal = np.asarray((-axis[1], axis[0]))
+        for j, (other_start, other_end, other_axis) in enumerate(lines):
+            if i == j or abs(float(axis @ other_axis)) < 0.9995:
+                continue
+            thickness = min(scan.walls[i].thickness, scan.walls[j].thickness)
+            if max(abs(float((other_start - end) @ normal)), abs(float((other_end - end) @ normal))) > 0.05 + abs(scan.walls[i].thickness - scan.walls[j].thickness) / 2:
+                continue
+            width = min(float((other_start - end) @ axis), float((other_end - end) @ axis))  # only forward: every gap once per direction
+            if not 0.60 <= width <= 2.60:
+                continue
+            if scan.walls[j].thickness < scan.walls[i].thickness:  # beside a column the opening lies in the line of the wall
+                middle = other_start if float((other_start - other_end) @ axis) < 0 else other_end
+                middle = middle - axis * width / 2
+            else:
+                middle = end + axis * width / 2
+            inside = Polygon([middle + axis * a * (width / 2 - 0.10) + normal * b * thickness / 2 for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+            if not len(tree.query(inside, predicate="intersects")):
+                found.append((middle, axis, width, thickness))
+    return found
+
+
+def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np.ndarray, window: np.ndarray, grid: Any, upm: float) -> list[Any]:
+    """``known`` (2D openings) with the doors and passages the walls themselves show: a stretch with surface only above it
+    (lintel), or a gap in the line of a wall.
+
+    A stretch hidden behind furniture has no floor and no door points in it and stays wall.  Passages come from the walls
+    only, and a glazed door called window becomes a door when its open leaf stands beside it."""
+    from samcloud.ortho.vector.indoor import Opening
+
+    def share(mask: np.ndarray, middle: np.ndarray, axis: np.ndarray, width: float, depth: float) -> float:
+        normal = np.asarray((-axis[1], axis[0]))
+        points = (middle + np.linspace(-0.45, 0.45, 61)[:, None, None] * width * axis + np.linspace(-0.5, 0.5, 61)[None, :, None] * depth * normal).reshape(-1, 2) * upm
+        columns = np.floor((points[:, 0] - grid.min_x) / grid.pixel_size).astype(int)
+        rows = np.floor((grid.max_y - points[:, 1]) / grid.pixel_size).astype(int)
+        inside = (rows >= 0) & (rows < grid.height) & (columns >= 0) & (columns < grid.width)
+        return float((mask[rows[inside], columns[inside]] > 0).sum() / len(points))
+
+    candidates = _gaps(scan)
+    gaps = len(candidates)
+    for wall in scan.walls:
+        face = scan.faces[wall.face]
+        first, last = int(round(wall.start / ALONG_M)), min(int(round(wall.end / ALONG_M)), len(face.solid))
+        for a, b in _runs(~face.solid[first:last], 1):
+            if 0.60 <= (b - a) * ALONG_M <= 6.0:
+                middle = face.start + face.direction * ((first + (a + b) / 2) * ALONG_M) - face.facing * wall.thickness / 2
+                candidates.append((middle, face.direction, (b - a) * ALONG_M, wall.thickness))
+    def overlaps(opening: Any, middle: np.ndarray, width: float) -> bool:
+        return float(np.linalg.norm(np.asarray(opening.center, dtype=float) / upm - middle)) < (width + float(opening.width) / upm) / 2
+
+    result = [opening for opening in known if opening.kind != "passage"]
+    for index, (middle, axis, width, thickness) in enumerate(candidates):
+        beside = [opening for opening in result if overlaps(opening, middle, width)]
+        if any(opening.kind != "WINDOW" for opening in beside):
+            continue
+        doors, free = share(door, middle, axis, width, thickness + 0.10), share(floor, middle, axis, width, thickness)
+        leaf = share(door, middle, axis, width + 0.20, 2 * width)  # an open leaf stands beside its opening
+        is_door = width <= 2.60 and (doors >= 0.15 or free >= 0.2 and leaf >= 0.01 or index < gaps and leaf >= 0.05)
+        if not is_door and (beside or free < 0.5 or share(window, middle, axis, width, thickness + 0.10) >= 0.2):
+            continue
+        result = [opening for opening in result if not any(opening is other for other in beside)]
+        result.append(Opening("DOOR" if is_door else "passage", (float(middle[0] * upm), float(middle[1] * upm)), width * upm,
+                              math.atan2(axis[1], axis[0]) % math.pi, thickness * upm, evidence="scan-wall", class_evidence=doors))
+    return result
+
+
+def on_wall_line(scan: ScanWalls, opening: Any, upm: float) -> bool:
+    """The opening lies in the line of at least 2 m of wall within 5 m, not across the side of a column or a mullion."""
+    centre = np.asarray(opening.center, dtype=float) / upm
+    axis = np.asarray((math.cos(opening.axis_angle), math.sin(opening.axis_angle)))
+    length = 0.0
+    for wall in scan.walls:
+        face = scan.faces[wall.face]
+        relative = centre - face.start
+        if abs(float(face.direction @ axis)) > 0.998 and abs(float(relative @ face.facing) + wall.thickness / 2) <= wall.thickness / 2 + 0.20:
+            at = float(relative @ face.direction)
+            length += max(0.0, min(wall.end, at + 5.0) - max(wall.start, at - 5.0))
+    return length >= 2.0

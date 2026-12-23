@@ -59,6 +59,10 @@ class VerticalSettings:
     max_gap_m: float = 0.15
     merge_offset_m: float = 0.03
     furniture_distance_m: float = 0.05
+    # Ceiling points count as room evidence from this height up; 0 = 0.95-1.08 of the storey height (one flat ceiling).
+    lowest_ceiling_m: float = 0.0
+    # One wall point per plan cell of this size (and 10 x in height) for the face detectors; 0 = every point.
+    wall_point_grid_m: float = 0.0
     isolation_distance_m: float = 0.60
 
 

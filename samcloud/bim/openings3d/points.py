@@ -115,19 +115,24 @@ def collect_point_evidence(
                 _, first = np.unique(keys, return_index=True)
                 leaf_xyz.append(chosen[first])
                 leaf_keys.append(keys[first])
+        order = np.argsort(local[:, 0])  # each line looks only at the points in its own x range (many lines, dense scans)
+        local, classes, height_m = local[order], classes[order], height_m[order]
         for line in lines:
             nv, nu = shapes[line.id]
-            relative = local[:, :2] - line.a
+            ends_x = line.a[0] + line.d[0] * np.asarray((0.0, nu * cell * upm))
+            margin = abs(line.n[0]) * half_band[line.id] * upm + 1e-6 * upm
+            window = slice(*np.searchsorted(local[:, 0], (ends_x.min() - margin, ends_x.max() + margin)))
+            relative = local[window, :2] - line.a
             along = (relative @ line.d) / upm
             across = np.abs(relative @ line.n) / upm
             mask = (across < half_band[line.id]) & (along > 0) & (along < nu * cell)
             if not mask.any():
                 continue
             iu = (along[mask] / cell).astype(np.int64)
-            iv = (height_m[mask] / cell).astype(np.int64)
+            iv = (height_m[window][mask] / cell).astype(np.int64)
             inside = (iv >= 0) & (iv < nv) & (iu >= 0) & (iu < nu)
             flat = (iv * nu + iu)[inside]
-            cls = classes[mask][inside]
+            cls = classes[window][mask][inside]
             targets = {name: cls == code for name, code in codes.items()}
             targets["other"] = ~np.isin(cls, structural)
             targets["any"] = np.ones(len(cls), dtype=bool)

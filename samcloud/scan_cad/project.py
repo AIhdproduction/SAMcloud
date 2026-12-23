@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Scan project marker, scan profile and the storey clouds every DXF/IFC step of a storey reads."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from samcloud.core.configuration import CONFIG_OVERLAY_ENV
+from samcloud.core.paths import CONFIG_DIRECTORY
+
+SCAN_VIEWS = ("products", "scan_views.json")
+CLOUDS = ("products", "scan_cad")
+MANIFEST = "clouds.json"
+OUTDOOR = "outdoor"  # manifest key and folder of the outdoor zone
+
+
+def is_scan_project(project: Path | str) -> bool:
+    return Path(project).joinpath(*SCAN_VIEWS).is_file()
+
+
+def stations(project: Path | str) -> list[dict[str, Any]]:
+    """Stations of ``products/scan_views.json``, [] when it is missing or unreadable."""
+    try:
+        data = json.loads(Path(project).joinpath(*SCAN_VIEWS).read_text(encoding="utf-8"))
+        return [item for item in data["stations"] if isinstance(item, dict)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def activate_scan_profile(project: Path | str) -> bool:
+    """Lay ``config/scan_profile.yaml`` over the global configuration of this process (a job process works on one project).
+
+    An overlay the caller set already wins."""
+    if not is_scan_project(project) or os.environ.get(CONFIG_OVERLAY_ENV):
+        return False
+    os.environ[CONFIG_OVERLAY_ENV] = str(CONFIG_DIRECTORY / "scan_profile.yaml")
+    return True
+
+
+def clouds_dir(project: Path | str) -> Path:
+    return Path(project).joinpath(*CLOUDS)
+
+
+def file_stamp(path: Path | str) -> list[int]:
+    stat = Path(path).stat()
+    return [int(stat.st_size), int(stat.st_mtime_ns)]
+
+
+def read_manifest(project: Path | str) -> dict[str, Any]:
+    try:
+        data = json.loads((clouds_dir(project) / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def storey_cloud(project: Path | str, level_id: str | None) -> Path | None:
+    """The cloud of one storey, None without one (photo projects, or storeys that were not split yet).
+
+    A cloud split from an older classified cloud or from another storey height is refused: a plan of mixed inputs would
+    look right and be wrong."""
+    manifest = read_manifest(project) if level_id else {}
+    entry = (manifest.get("levels") or {}).get(str(level_id))
+    if entry is None:
+        return None
+    from samcloud.dxf.state import load_state
+
+    source, path = Path(manifest["source"]), clouds_dir(project) / entry["file"]
+    level = next((item for item in load_state(project).levels if item.get("id") == level_id), None)
+    if not path.is_file() or not source.is_file() or file_stamp(source) != manifest["source_stamp"] or (
+        level is None or abs(float(level["floor_z"]) - float(entry["floor_z"])) > 0.01
+    ):
+        raise RuntimeError(f"The cloud of storey '{level_id}' is outdated; split the scan into storeys again.")
+    return path
+
+
+def set_map_reference(scene: Any, project: Path | str, frame: dict[str, Any]) -> None:
+    """Real coordinates of the turned plan frame for the IfcMapConversion, from ``products/scan_origin.json``.
+
+    Without a known coordinate system the scene is marked LOCAL, never given an assumed one."""
+    from samcloud.bim.core.model import CrsInfo
+
+    try:
+        data = json.loads((Path(project) / "products" / "scan_origin.json").read_text(encoding="utf-8"))
+        crs, shift = str(data["crs"]), [float(value) for value in data["origin"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        crs, shift = "LOCAL", [0.0, 0.0, 0.0]
+    code = crs.upper().removeprefix("EPSG:")
+    if not code.isdigit():
+        scene.settings.crs = CrsInfo(name="LOCAL")
+        return
+    scene.settings.crs = CrsInfo(epsg=int(code), vertical_datum="LN02" if code == "2056" else None, source="input")
+    scene.settings.origin_offset = tuple(a + float(b) for a, b in zip(shift, frame["origin"]))
+    rotation = frame["rotation"]
+    scene.derived["samcloud_map_axis"] = [float(rotation[0][0]), float(rotation[0][1])]

@@ -21,6 +21,8 @@ class LoadingConfig:
 class PreviewConfig:
     max_points: int = 5_000_000
     voxel_size: float | None = None
+    # Coarsen the voxel until its bounding grid fits max_points; false (scans of whole buildings) keeps voxel_size.
+    fit_grid: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,8 @@ class LevelsConfig:
     # below, or keeps a regular storey sequence (storey height of the two floors below +- this). The top storey of a
     # stairwell is a landing under the roof of the open shaft.
     storey_sequence_tolerance_m: float = 0.4
+    # Scans: a storey floor / ceiling peak needs this area (m2) instead of min_point_count points; 0 = off.
+    min_floor_area_m2: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "slab_floor_classes", tuple(int(value) for value in self.slab_floor_classes))
@@ -231,6 +235,8 @@ def _validate_section(name: str, value: object) -> None:
             raise ValueError("levels.max_slab_thickness_m must exceed fake_floor_above_ceiling_m")
         if not 0.0 <= value.slab_ceiling_overlap <= 1.0:
             raise ValueError("levels.slab_ceiling_overlap must be between 0 and 1")
+        if value.min_floor_area_m2 < 0:
+            raise ValueError("levels.min_floor_area_m2 must not be negative")
         if value.storey_sequence_tolerance_m < 0:
             raise ValueError("levels.storey_sequence_tolerance_m must not be negative")
     if name == "symbols" and not 0.0 <= value.door_leaf_thickness_m <= 0.2:

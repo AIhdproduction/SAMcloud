@@ -25,7 +25,7 @@ from samcloud.dxf.las_source import Frame, read_las_info
 from samcloud.dxf.levels import Level
 from samcloud.dxf.state import load_state, plan_settings_for
 from samcloud.ortho.cameras import load_cameras
-from samcloud.ortho.colorize import colorize
+from samcloud.ortho.colorize import colorize, point_colours
 from samcloud.ortho.config import OrthoConfig, load_ortho_config
 from samcloud.ortho.dsm import build_dsm, read_cloud
 from samcloud.ortho.grid import OrthoGrid, grid_for_bounds
@@ -70,7 +70,7 @@ def build_orthophoto(project_dir: Path, *, level: Level | None, crop: tuple[floa
     started = time.perf_counter()
     project = Path(project_dir)
     settings = config or load_ortho_config()
-    point_source = _point_source(project)
+    point_source = _point_source(project, level)
     if point_source is None or not point_source.is_file():
         raise OrthoError(f"Classified point cloud was not found under {project / 'products' / 'classified'}")
     info = read_las_info(point_source)
@@ -91,15 +91,18 @@ def build_orthophoto(project_dir: Path, *, level: Level | None, crop: tuple[floa
         raw_xyz, local_xyz, classes, rgb, voxel_xyz = cloud
         fine_terms = np.zeros(len(raw_xyz), dtype=np.uint8)
     check_cancel(cancel)
-    model_dir, model_distance = select_sparse_model(project, raw_xyz, settings)
-    check_cancel(cancel)
-    cameras = load_cameras(model_dir, project)
-    check_cancel(cancel)
-    missing_count = sum(camera.image_path is None for camera in cameras)
-    if not cameras:
-        raise OrthoError(f"No registered cameras were found in sparse model: {model_dir}")
-    if missing_count > len(cameras) / 2:
-        raise OrthoError(f"More than half of original photos are missing ({missing_count}/{len(cameras)})")
+    if settings.point_colours:  # scans: colours of the points, no photos and no sparse model
+        model_dir, model_distance, cameras, missing_count = None, 0.0, [], 0
+    else:
+        model_dir, model_distance = select_sparse_model(project, raw_xyz, settings)
+        check_cancel(cancel)
+        cameras = load_cameras(model_dir, project)
+        check_cancel(cancel)
+        missing_count = sum(camera.image_path is None for camera in cameras)
+        if not cameras:
+            raise OrthoError(f"No registered cameras were found in sparse model: {model_dir}")
+        if missing_count > len(cameras) / 2:
+            raise OrthoError(f"More than half of original photos are missing ({missing_count}/{len(cameras)})")
     mask = np.ones(len(local_xyz), dtype=bool)
     if level is not None:
         cut = level.ceiling_z - settings.indoor.cut_below_ceiling if level.ceiling_z is not None else level.floor_z + settings.indoor.cut_fallback_above_floor
@@ -124,7 +127,7 @@ def build_orthophoto(project_dir: Path, *, level: Level | None, crop: tuple[floa
     chosen_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     report_progress(progress, 0.25, "Preparing orthophoto colour reconstruction")
     local_centres = {camera.name: frame.to_local(np.asarray(camera.centre, dtype=np.float64)[None, :])[0] for camera in cameras}
-    colours = colorize(grid, dsm, cameras, settings, indoor=level is not None, device=chosen_device, camera_local_centres=local_centres, progress=progress, cancel=cancel)
+    colours = point_colours(dsm) if settings.point_colours else colorize(grid, dsm, cameras, settings, indoor=level is not None, device=chosen_device, camera_local_centres=local_centres, progress=progress, cancel=cancel)
     check_cancel(cancel)
     fine_labels_source = point_source.with_name("fine_labels.json")
     fingerprint = ortho_fingerprint(project, level=level, crop=crop, config=settings, frame=frame, point_source=point_source, sparse_model=model_dir)
@@ -134,7 +137,7 @@ def build_orthophoto(project_dir: Path, *, level: Level | None, crop: tuple[floa
         "bounds": list(grid.bounds), "pixel_size": grid.pixel_size, "width": grid.width, "height": grid.height,
         "crop": None if crop is None else list(crop),
         "frame": {"origin": frame.origin.tolist(), "scale": frame.scale_factor, "rotation": frame.rotation.tolist()}, "mode": "indoor" if level is not None else "outdoor", "level": None if level is None else asdict(level),
-        "source_paths": {"point_source": str(point_source), "fine_labels": str(fine_labels_source) if fine_labels_source.is_file() else None, "sparse_model": str(model_dir)}, "source_mtimes": _source_mtimes(point_source, model_dir), "sparse_model_used": str(model_dir), "model_cloud_distance": model_distance,
+        "source_paths": {"point_source": str(point_source), "fine_labels": str(fine_labels_source) if fine_labels_source.is_file() else None, "sparse_model": None if model_dir is None else str(model_dir)}, "source_mtimes": _source_mtimes(point_source, model_dir), "sparse_model_used": None if model_dir is None else str(model_dir), "model_cloud_distance": model_distance,
         "camera_counts": {"total": len(cameras), "available": len(cameras) - len(colours.missing_photos)}, "missing_photos": colours.missing_photos,
         "affine": {"method": dsm.xyz_method, "residual": dsm.affine_residual}, "settings_fingerprint": fingerprint, "timings": {"seconds": time.perf_counter() - started},
         "world_file_notes": "Written in original CRS with rotated affine terms." if original_world is not None else "Skipped because the DXF frame has non-z tilt.",
@@ -167,12 +170,15 @@ def load_ortho_result(directory: Path) -> OrthoResult | None:
 def ortho_fingerprint(project_dir: Path, *, level: Level | None, crop: tuple[float, float, float, float] | None = None, config: OrthoConfig | None = None, frame: Frame | None = None, point_source: Path | None = None, sparse_model: Path | None = None) -> str:
     """Fingerprint every input that can affect cached orthophoto pixels."""
     project = Path(project_dir)
-    source = point_source or _point_source(project)
+    source = point_source or _point_source(project, level)
     model = sparse_model or resolve_sparse_model(project / "products" / "sparse")
     if frame is None and source is not None:
         info = read_las_info(source)
         frame = plan_settings_for(load_state(project), level, base_frame=info.frame, project_directory=project).frame
-    payload = {"point_source": _stamp(source), "fine_terms": _fine_term_stamp(source), "sparse_model": _tree_stamps(model), "frame": None if frame is None else {"origin": frame.origin.tolist(), "scale": frame.scale_factor, "rotation": frame.rotation.tolist()}, "level": None if level is None else asdict(level), "crop": None if crop is None else list(_validated_crop(crop)), "config": asdict(config or load_ortho_config())}
+    values = asdict(config or load_ortho_config())
+    if not values["point_colours"]:  # photo projects keep the fingerprint of their finished orthophotos
+        del values["point_colours"]
+    payload = {"point_source": _stamp(source), "fine_terms": _fine_term_stamp(source), "sparse_model": _tree_stamps(model), "frame": None if frame is None else {"origin": frame.origin.tolist(), "scale": frame.scale_factor, "rotation": frame.rotation.tolist()}, "level": None if level is None else asdict(level), "crop": None if crop is None else list(_validated_crop(crop)), "config": values}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -212,7 +218,12 @@ def select_sparse_model(project_dir: Path, cloud_sample: np.ndarray, config: Ort
     return Path(chosen_path), chosen_distance
 
 
-def _point_source(project: Path) -> Path | None:
+def _point_source(project: Path, level: Level | None = None) -> Path | None:
+    from samcloud.scan_cad.project import storey_cloud
+
+    storey = storey_cloud(project, level.id) if level is not None else None
+    if storey is not None:
+        return storey
     classified = project / "products" / "classified"
     las = classified / "classified.las"
     ply = classified / "classified.ply"

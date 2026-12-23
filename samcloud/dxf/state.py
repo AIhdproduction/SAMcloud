@@ -198,8 +198,12 @@ def resolve_frame_origin(state: DxfProjectState, project_dir: Path | str | None,
     the floor rounds the minimum to the next metre and every stored floor / ceiling height would then be off by 1 m
     (the plan reads its wall, section and ceiling bands at the wrong heights). Order: the origin pinned in the state, the
     origin of the preview the levels were detected from, the fresh origin. A pinned or preview origin is only used while
-    it lies within FRAME_ORIGIN_MAX_SHIFT_M of the fresh one.
+    it lies within FRAME_ORIGIN_MAX_SHIFT_M of the fresh one; the storey clouds of a scan are pieces of one cloud and
+    start anywhere in it, so a scan project always keeps its frame.
     """
+    from samcloud.scan_cad.project import is_scan_project
+
+    reach = np.inf if project_dir is not None and is_scan_project(project_dir) else FRAME_ORIGIN_MAX_SHIFT_M
     fresh = None if fresh_origin is None else np.asarray(fresh_origin, dtype=np.float64)
     candidates: list[np.ndarray] = []
     if state.frame_origin is not None:
@@ -209,7 +213,7 @@ def resolve_frame_origin(state: DxfProjectState, project_dir: Path | str | None,
         if preview is not None:
             candidates.append(preview)
     for candidate in candidates:
-        if fresh is None or float(np.max(np.abs(candidate - fresh))) <= FRAME_ORIGIN_MAX_SHIFT_M:
+        if fresh is None or float(np.max(np.abs(candidate - fresh))) <= reach:
             return candidate
     return fresh
 
