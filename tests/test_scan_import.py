@@ -351,6 +351,7 @@ def test_an_interrupted_import_is_never_accepted(tmp_path, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             importer.import_scan([source], project, grids=GRID, workers=2)
     assert not (products / "dense").exists() and (products / "dense.importing" / importer.MARKER).is_file()
+    (products / "dense").mkdir()  # a new project of the app has empty product folders
     assert importer.main([str(source), "--project", str(project), "--scene", "indoor",
                           "--grid-indoor", "0.02"]) == 0
     assert (products / "dense" / "fused.ply.vis").is_file() and not (products / "dense.importing").exists()

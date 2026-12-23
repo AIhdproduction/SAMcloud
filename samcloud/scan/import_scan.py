@@ -270,11 +270,18 @@ def _write_json(path: Path, value) -> None:
     write_text_atomic(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
 
 
+def is_occupied(folder: Path) -> bool:
+    """A new project already has empty product folders; only a folder with content (or a file) is in the way."""
+    return folder.exists() and not (folder.is_dir() and next(folder.iterdir(), None) is None)
+
+
 def _publish(source: Path, target: Path) -> None:
     """Windows refuses to rename a folder while any program has one of its files open (virus scanner, backup, ...)."""
     started = shown = time.perf_counter()
     while True:
         try:
+            if target.is_dir():
+                target.rmdir()  # Windows does not rename onto an existing folder; fails if it is not empty
             source.rename(target)
             return
         except PermissionError as error:
@@ -370,7 +377,7 @@ def import_scan(files, project: Path | str, *, scene="indoor", mode: str = "auto
     project = Path(project).absolute()
     products = project / "products"
     dense, work = products / "dense", products / "dense.importing"
-    if dense.exists():
+    if is_occupied(dense):
         raise FileExistsError(f"The project already has a dense workspace: {dense}")
     _check_side_files(products)
     report_path = project / "reports" / "scan_import_report.json"

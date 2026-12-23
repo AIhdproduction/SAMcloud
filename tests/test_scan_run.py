@@ -18,11 +18,16 @@ pytest.importorskip("samcloud.scan_cad.run")
 torch = pytest.importorskip("torch")
 
 import scan_fixtures  # noqa: E402
+from samcloud.acquisition.scan import check_scan  # noqa: E402
 from samcloud.app.pages import home  # noqa: E402
+from samcloud.app.pages.projects import create_project_with_ai  # noqa: E402
 from samcloud.app.processing import ProcessingManager  # noqa: E402
 from samcloud.app.state import state  # noqa: E402
 from samcloud.assistant.visual import privacy_masks  # noqa: E402
+from samcloud.core.project_manager import ProjectManager  # noqa: E402
+from samcloud.core.storage import DEFAULT_STORAGE  # noqa: E402
 from samcloud.scan import classify, run as scan_run, status as scan_status  # noqa: E402
+from samcloud.scan.precheck import inspect  # noqa: E402
 from samcloud.scan.products import publish  # noqa: E402
 from samcloud.viewer import cameras  # noqa: E402
 
@@ -135,13 +140,19 @@ def _project(folder, monkeypatch, *, slam=False, crs="auto", **scan):
     monkeypatch.setattr(scan_fixtures, "_panorama", _painted)
     folder.mkdir(parents=True)
     source = scan_fixtures.write_rooms(folder / "rooms.e57", slam=slam)
-    project = folder / "project"
-    project.mkdir()
-    (project / "project.samcloud.yml").write_text(yaml.safe_dump({
-        "project": {"name": "Scan"}, "workflow": {},
-        "settings": {"workflow": {"use_gpu": False, "ai_review": False}},
-        "acquisition": {"type": "scan", "scan": {"files": [str(source)], "scene": "indoor", "grid_indoor_m": .02,
-                                                 "grid_outdoor_m": .02, "crs": crs, **scan}}}), encoding="utf-8")
+    manager = ProjectManager(folder)
+    settings = check_scan({"files": [str(source)], "scene": "indoor", "grid_indoor_m": .02, "grid_outdoor_m": .02, "crs": crs,
+                           **scan})
+    # as the create form does it, with its empty product folders and all default settings
+    project = create_project_with_ai(
+        manager, "Project", "", ai_choice={"provider": "", "model": "", "effort": "", "chat_photos": True, "apply_mode": ""},
+        capture_type="scan", class_set=settings["scene"], classification_engine="sam3", custom_classes=None, recordings=None,
+        scan=settings, scan_inspection=inspect([str(source)], settings["mode"]), frame_interval_seconds=1.0,
+        control_points_mode="auto", storage=dict(DEFAULT_STORAGE), auto_dxf=True, apriltags_enabled=False)
+    assert not list((project / "products" / "dense").iterdir())
+    data = manager.load(project)
+    data["settings"]["workflow"].update(use_gpu=False, ai_review=False)  # no real SAM3 or AI in the tests
+    manager.save(project, data)
     return project
 
 
@@ -161,7 +172,8 @@ def _corners(model):
 @pytest.mark.parametrize("slam", [False, True], ids=["tls", "slam"])
 def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam):
     project = _project(tmp_path / "scan", monkeypatch, slam=slam)
-    assert scan_run.main(["--project", str(project)]) == 0
+    command = ProcessingManager(state)._pipeline_command(project, ProjectManager().load(project), "scan")
+    assert scan_run.main(command[3:]) == 0
     stages = _state(project)
     assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
     folder, full = scan_status.full_cloud(project)
@@ -365,29 +377,33 @@ def test_scan_command_and_photo_command(tmp_path, monkeypatch):
 
 def test_foreign_workspace_is_never_replaced(tmp_path, monkeypatch, detectors):
     project = _project(tmp_path / "scan", monkeypatch)
-    (project / "products" / "dense").mkdir(parents=True)
     keep = project / "products" / "dense" / "fused.ply"
     keep.write_bytes(b"photos")
     assert scan_run.main(["--project", str(project)]) == 1
     assert keep.read_bytes() == b"photos"
 
 
-def test_only_the_same_import_made_by_hand_is_used(tmp_path, monkeypatch, detectors):
-    project = _project(tmp_path / "scan", monkeypatch)
+@pytest.mark.parametrize("slam", [False, True], ids=["tls", "slam"])
+def test_only_the_same_import_made_by_hand_is_used(tmp_path, monkeypatch, detectors, slam):
+    project = _project(tmp_path / "scan", monkeypatch, slam=slam)
     run = scan_run.ScanRun(project)
     scan_run.import_scan(run.files, project, grids={"indoor": .02, "outdoor": .01})  # no station is outdoors
     scenes, report_path = {"default": "indoor"}, project / "reports" / "scan_import_report.json"
     stored = report_path.read_text(encoding="utf-8")
 
-    def refused(name, mode="static", scenes=scenes, **request):
+    inspection = inspect(run.files)
+    fewer = {**inspection, "precheck": {"stations": inspection["precheck"]["stations"][:1]}}
+
+    def refused(name, scenes=scenes, inspection=inspection, **request):
         report = json.loads(stored)
         report["request"].update(request)
         report_path.write_text(json.dumps(report), encoding="utf-8")
         with pytest.raises(FileExistsError, match=re.escape(f"({name})")):
-            run._adopt_import(mode, scenes)
+            run._adopt_import(inspection, scenes)
         report_path.write_text(stored, encoding="utf-8")
 
-    refused("scan type", mode="slam")
+    refused("scan type", inspection={**inspection, "mode": "other"})
+    refused("2 instead of 1 stations", inspection=fewer)
     refused("indoor/outdoor", scenes={"default": "indoor", "1": "outdoor"})
     refused("partial import", stations=[0])
     refused("view plan", view_plan="other")
@@ -400,7 +416,7 @@ def test_only_the_same_import_made_by_hand_is_used(tmp_path, monkeypatch, detect
     refused("files")
     assert "Scan import" not in run.state["stages"]
     os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns))
-    run._adopt_import("static", scenes)
+    run._adopt_import(inspection, scenes)
     assert run.state["stages"]["Scan import"]["done"]
 
 
@@ -414,7 +430,6 @@ def test_failed_side_stages_are_shown_and_new_rules_need_no_sam(tmp_path, monkey
     monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda self, _set: self._stage(
         "DXF/IFC", None, [], lambda: None, optional=True))
     survey = project / "control_points" / "control_points.csv"
-    survey.parent.mkdir()
     survey.write_text("P1,0,0,0\n", encoding="utf-8")
 
     def broken(error):
@@ -464,9 +479,8 @@ def test_failed_side_stages_are_shown_and_new_rules_need_no_sam(tmp_path, monkey
 def test_failed_storeys_are_named_and_new_drawings_are_reviewed_again(tmp_path, monkeypatch, detectors):
     project = _project(tmp_path / "scan", monkeypatch)
     for old in ("dxf/export/old_clean.dxf", "bim/site/old.ifc"):  # drawings of an earlier run
-        (project / "products" / old).parent.mkdir(parents=True)
+        (project / "products" / old).parent.mkdir(parents=True, exist_ok=True)
         (project / "products" / old).write_text("old", encoding="utf-8")
-    (project / "reports").mkdir()
     answer, reviews = {}, []
 
     def command(*_args, **_options):

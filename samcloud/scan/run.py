@@ -31,7 +31,7 @@ from samcloud.engine.eta import ProgressEstimator, RateStore
 from samcloud.engine.run_summary import RunSummary
 
 from .classify import TILING
-from .import_scan import _scene_list, _write_json, import_scan
+from .import_scan import _scene_list, _write_json, import_scan, is_occupied
 from .precheck import inspect
 from .products import publish, result_folder
 from .status import STATE, read_json as _read
@@ -162,9 +162,9 @@ class ScanRun:
                                     self.scan["stations"]],
                     [self.products / "scan_scene_map.json"], lambda: self._scenes(inspection["precheck"]["stations"]))
         scenes = _read(self.products / "scan_scene_map.json")
-        self._adopt_import(inspection["mode"], scenes)
+        self._adopt_import(inspection, scenes)
         self._stage("Scan import", [scenes, self.scan["grid_indoor_m"], self.scan["grid_outdoor_m"]],
-                    [self.products / "dense", self.products / "scan_views.json"], lambda: self._import(scenes))
+                    [self.products / "dense" / "scan" / "points", self.products / "scan_views.json"], lambda: self._import(scenes))
         crs, class_set = self._coordinates(), self._class_set()
 
         self.tracker.begin("classification")
@@ -215,13 +215,14 @@ class ScanRun:
             found[" ".join(str(item[k]) for k in ("sensorVendor", "sensorModel") if item.get(k))] = None
         return ", ".join(name for name in found if name)
 
-    def _adopt_import(self, mode: str, scenes: dict) -> None:
+    def _adopt_import(self, inspection: dict, scenes: dict) -> None:
         """Keep an import that was started by hand if it is what this run would make; refuse any other workspace this run
         did not make."""
-        if not (self.products / "dense").exists() or "Scan import" in self.state["stages"]:
+        if not is_occupied(self.products / "dense") or "Scan import" in self.state["stages"]:
             return
         report = _read(self.reports / "scan_import_report.json")
         made, stations = report.get("request") or {}, _read(self.products / "scan_views.json").get("stations", [])
+        count = len(inspection["precheck"]["stations"])
         used = report.get("grid", {}).get("wanted_m", {})  # the grid of a scene without a station does not matter
 
         def files(stamps) -> list:
@@ -229,8 +230,9 @@ class ScanRun:
 
         same = {
             "files": files(made.get("files", [])) == files(_stamp(path) for path in self.files),
-            "scan type": report.get("mode") == mode,
-            "indoor/outdoor": [s["scene"] for s in stations] == _scene_list(scenes, len(stations)),
+            "scan type": report.get("mode") == inspection["mode"],
+            f"{len(stations)} instead of {count} stations": len(stations) == count,
+            "indoor/outdoor": len(stations) != count or [s["scene"] for s in stations] == _scene_list(scenes, count),
             "grid": bool(used) and all(self.scan[f"grid_{scene}_m"] == size for scene, size in used.items()),
             "partial import": all(made.get(name, "") is None for name in ("stations", "max_points")),
             "view plan": made.get("view_plan") == "cubemap"}
@@ -264,7 +266,7 @@ class ScanRun:
 
     def _import(self, scenes: dict) -> None:
         dense, old = self.products / "dense", self.products / "dense.replaced"
-        if dense.exists():  # made by an earlier run of this command with other settings
+        if is_occupied(dense):  # made by an earlier run of this command with other settings
             if not (dense / "scan" / "points").is_dir():
                 raise FileExistsError(f"Not a scan workspace: {dense}")
             if old.exists():
