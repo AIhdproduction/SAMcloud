@@ -983,8 +983,9 @@ class DxfPageController:
         return exported.is_file() and edits_newer_than(self.project_dir, "site" if level_id is None else str(level_id), exported)
 
     def export_outdated(self, level_id: str | None, view: str) -> bool:
-        """True when the level's written file of a view ("plan" = DXF, "ifc") misses the current plan or its edits (file
-        times and the IFC manifest only). Without a written file there is nothing outdated."""
+        """True when the level's written file of a view ("plan" = DXF, "ifc") misses the current plan (drone projects: the
+        computed scene) or its edits (file times and the IFC manifest only). Without a written file there is nothing
+        outdated."""
         from samcloud.bim import ui_data as bim_ui_data
         from samcloud.dxf.assistant_hooks import edits_newer_than
 
@@ -1000,6 +1001,11 @@ class DxfPageController:
                 plans = [path for name in ("result.json", "plan_model.json") if (path := cache / name).is_file()]
                 if any(path.stat().st_mtime_ns > exported.stat().st_mtime_ns for path in plans):
                     return True
+        if exported is not None and exported.is_file() and self.uses_environment_chain:
+            scene = self.project_dir / "products" / "environment" / "cache" / "scene.pkl"
+            # a running chain writes the scene minutes before it publishes the files
+            if scene.is_file() and scene.stat().st_mtime_ns > exported.stat().st_mtime_ns and not self.environment_running():
+                return True
         return exported is not None and exported.is_file() and edits_newer_than(self.project_dir, key, exported)
 
     def export_language_outdated(self, level_id: str | None = None) -> bool:

@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +21,7 @@ from samcloud.app import cloud_markings
 from samcloud.app.i18n import t
 from samcloud.assistant import markings as marks
 from samcloud.assistant import settings as ai_settings
-from samcloud.assistant import user_photos
+from samcloud.assistant import tools, user_photos
 from samcloud.assistant.edits import EditError, EditOp, Proposal
 from samcloud.assistant.locate import TOOL_NAME
 from samcloud.assistant.paths import plan_model_path
@@ -292,6 +295,9 @@ def _wall_call(start: list[float] | None, end: list[float] | None, **extra: Any)
 @pytest.mark.parametrize(("ring", "start", "end", "expected"), [
     (None, [5.0, 3.0], [7.0, 3.0], [[5.0, 3.5], [7.0, 3.5]]),  # 0.5 m beside the click: moved onto it
     (None, [5.0, 3.47], [7.0, 3.47], [[5.0, 3.47], [7.0, 3.47]]),  # the wall body covers the click: stays as measured
+    (None, [4.5, 3.5], [5.4, 3.5], [[4.5, 3.5], [6.0, 3.5]]),  # the click lies beyond the end: the wall gets longer
+    (None, [6.6, 3.45], [7.5, 3.45], [[6.0, 3.45], [7.5, 3.45]]),  # ... or before the start
+    (None, [4.5, 3.0], [5.4, 3.0], [[4.5, 3.5], [6.0, 3.5]]),  # beyond the end and beside: both
     (marks.rectangle(5.0, 3.4, 7.0, 3.6), None, None, [[5.0, 3.5], [7.0, 3.5]]),  # the rectangle is the wall
     (marks.rectangle(5.0, 3.4, 7.0, 3.6), [5.0, 3.0], [7.0, 3.0], [[5.0, 3.4], [7.0, 3.4]]),
 ])
@@ -316,6 +322,56 @@ def test_element_far_from_its_marking_is_refused(service: AssistantService, monk
     result = service.ask("something is missing", [marking], allow_manual=True)
     assert result.proposal is None and service.edits() == []
     assert "2.00 m away from marking M1; at most 1 m are allowed" in provider.requests[1][-1].content
+
+
+def test_wall_far_away_is_refused_although_it_splits_the_marked_room(service: AssistantService,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    _full_control()
+    marking = service.add_marking(6.0, 3.5)
+    provider = use(monkeypatch, FakeProvider([_wall_call([4.1, 1.86], [7.85, 1.86], marking="M1"), say("sorry")]))
+    result = service.ask("a wall is missing", [marking])
+    assert result.proposal is None and service.edits() == []
+    assert "1.64 m away from marking M1" in provider.requests[1][-1].content
+
+
+def test_only_elements_of_the_ops_own_kind_count() -> None:
+    from samcloud.assistant.edits import Change
+
+    changes = [Change(name, kind, change, None, None) for name, kind, change in (
+        ("B1", "building", "modified"), ("W9", "wall", "added"), ("R9", "room", "added"), ("W10", "wall", "added"))]
+    assert marks.own_ids(changes) == ["W9", "W10"] and marks.own_ids(changes[:1]) == []
+
+
+@pytest.mark.parametrize(("x", "accepted"), [(6.3, True), (3.0, False)])
+def test_opening_given_by_wall_and_position_is_compared_at_its_real_place(
+    service: AssistantService, monkeypatch: pytest.MonkeyPatch, x: float, accepted: bool
+) -> None:
+    _full_control()
+    marking = service.add_marking(x, 0.0, kind="window")
+    window = call("add_opening", wall="W001", kind="window", position_m=6.3, width_m=1.0, sill_m=0.9, head_m=2.1)
+    provider = use(monkeypatch, FakeProvider([window, say("done")]))
+    result = service.ask("a window is missing", [marking], allow_manual=True)
+    assert result.applied is accepted
+    assert ("not within 1 m of a marking" in provider.requests[1][-1].content) is not accepted
+    if accepted:
+        assert service.edits()[0]["markings"][0]["id"] == "M1"
+
+
+def test_call_without_a_derivable_place_is_checked_at_the_created_element() -> None:
+    marking = [{"id": "M1", "x": 1.0, "y": 0.0}, {"id": "M2", "x": 6.0, "y": 0.0}]
+    op = EditOp("add_opening", None, {"wall": "W001", "kind": "window", "position_m": 6.3, "width_m": 1.0, "sill_m": 0.9, "head_m": 2.1})
+    context = SimpleNamespace(markings=marking, marking_offset=[0.0, 0.0], proposal=Proposal(make_plan()))
+    place, named = tools._marking_of(context, "add_opening", {"wall": "W001", "evidence_id": "P1"})
+    assert not named and place == {"any": marking}
+    proposal = Proposal(make_plan())
+    proposal.user_place = {**marks.provenance(place), "allowed": False}
+    proposal.apply(op)
+    assert proposal.ops[0].params["_marking"] == {"id": "M2", "x": 6.0, "y": 0.0, "allowed": False}
+    proposal = Proposal(make_plan())
+    proposal.user_place = {"any": marking[:1], "allowed": False}
+    with pytest.raises(EditError, match="not within 1 m of a marking"):
+        proposal.apply(op)
+    assert proposal.ops == []
 
 
 def test_room_far_from_its_marking_is_refused_and_a_stored_one_still_replays() -> None:
@@ -369,6 +425,46 @@ def test_privacy_hint_follows_the_real_target(service: AssistantService, monkeyp
     monkeypatch.setattr(service_module, "_resolved_settings", lambda project: settings)
     monkeypatch.setattr(credentials, "load_ai_credentials", lambda: {"ollama_url": url if provider == "ollama" else ""})
     assert service.photos_leave_computer() is leaves
+
+
+def test_alias_of_a_cloud_model_leaves_the_computer(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant import credentials
+    from samcloud.assistant import service as service_module
+    from samcloud.assistant.providers import ollama
+
+    monkeypatch.setattr(ollama, "_REMOTE", {})
+    monkeypatch.setattr(ollama, "http_json", lambda _method, _url, body, **_k: {
+        "capabilities": ["vision"], **({"remote_host": "https://ollama.com"} if body["model"] == "mine" else {})})
+    settings = ai_settings.AssistantSettings(provider="ollama", model="mine")
+    monkeypatch.setattr(service_module, "_resolved_settings", lambda project: settings)
+    monkeypatch.setattr(credentials, "load_ai_credentials", lambda: {"ollama_url": "http://localhost:11434/"})
+    assert not service.photos_leave_computer()  # not known yet
+    service.photos_seen()  # asked when a photo is attached, before the hint is shown
+    assert service.photos_leave_computer()
+    settings.model = "local"
+    service.photos_seen()
+    assert not service.photos_leave_computer()
+
+
+def test_old_unsent_photos_are_removed(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent, unsent, attached, fresh = (service.add_photo(_jpeg((400, 300))) for _ in range(4))
+    use(monkeypatch, FakeProvider([say("ok")]))
+    service.ask("look", [], photos=[sent])
+    folder = user_photos.folder(service.project)
+    (folder / "holiday.jpg").write_bytes(b"x")
+    before = time.time() - user_photos.UNSENT_KEPT_S - 60
+    for path in folder.iterdir():
+        if path.stem != fresh:
+            os.utime(path, (before, before))
+
+    def locked(*_args: Any) -> set[str]:
+        raise OSError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(user_photos, "_referenced", locked)
+        assert service.remove_unsent_photos({attached}) == 0  # unreadable history: nothing goes
+    assert service.remove_unsent_photos({attached}) == 1
+    assert {path.stem for path in folder.iterdir()} == {sent, attached, fresh, "holiday"}
 
 
 def test_project_photo_is_announced_with_its_view(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -478,3 +478,23 @@ async def test_outdated_export_after_a_restart_is_shown_and_redone(
         assert not _shown(user, "view-outdated")
         held.end()
         await _eventually(lambda: held.calls == [("export", LEVEL_ID), ("export_ifc", LEVEL_ID)])
+
+
+def test_newer_scene_outdates_the_outdoor_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _result_project(tmp_path, "OutdoorScene")
+    environment = project / "products" / "environment"
+    (environment / "cache").mkdir(parents=True)
+    (environment / "state.json").write_text("{}", encoding="utf-8")
+    controller = _page(project, monkeypatch).controller
+    assert controller.uses_environment_chain
+    scene = environment / "cache" / "scene.pkl"
+    dxf, ifc = controller.exported_clean_dxf(None), project / "products" / "bim" / "site" / "site.ifc"
+    for path in (scene, dxf, ifc):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("0", encoding="utf-8")
+        os.utime(path, (1000, 1000 if path == scene else 1060))
+    assert not controller.export_outdated(None, "plan") and not controller.export_outdated(None, "ifc")
+    os.utime(scene, (1100, 1100))
+    assert controller.export_outdated(None, "plan") and controller.export_outdated(None, "ifc")
+    monkeypatch.setattr(type(controller), "environment_running", lambda self: True)
+    assert not controller.export_outdated(None, "plan")  # the running chain publishes them at its end
