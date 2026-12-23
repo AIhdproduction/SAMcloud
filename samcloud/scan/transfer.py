@@ -6,6 +6,7 @@ of the nearest classified cell of the same zone, if one is close enough. Smooth 
 the floor below the scanner, continue the class next to them. All other points stay unknown (LAS code 1).
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -21,17 +22,20 @@ EXPORTED = ("zone", "confidence", "evidence", "fine_term", "flags", "instance_id
 _CHUNK = 4_000_000
 _VOXEL = .1  # metres, patches of the surfaces that are continued
 _THICKNESS, _OFFSET, _COSINE = .01, .025, .95  # a patch is flat; the next one continues its plane
+_FOREIGN_REACH = .3  # metres into the points of a station without any image: its room can look different
 _REACH = 2.5  # metres; an image that ends 40 degrees below the horizon leaves a disc with a radius of 2.1 m
 
 
-def fill_cells(cells: Cells, result: dict[str, np.ndarray], scanners: np.ndarray, progress=None) -> int:
+def fill_cells(cells: Cells, result: dict[str, np.ndarray], scanners: np.ndarray, progress=None, *,
+               mobile: bool = False) -> int:
     """Give cells without evidence the class of the nearest voted cell of their zone, in place; returns their number.
 
     ``scanners`` are the positions of all stations: scan points get sparser and less precise with the distance.
+    For a ``mobile`` scan they are all camera positions and the nearest one counts.
     Suppressed cells (curtains) keep their unknown class. Runs block by block with a margin.
     """
     filled, margin = 0, TOLERANCE[2]
-    order = _block_grid(cells)
+    order, cameras = _block_grid(cells), cKDTree(scanners) if mobile else None
     for number in range(len(cells.starts) - 1):
         own = np.arange(cells.starts[number], cells.starts[number + 1])
         open_rows = own[result["evidence"][own] == NONE]
@@ -44,7 +48,10 @@ def fill_cells(cells: Cells, result: dict[str, np.ndarray], scanners: np.ndarray
             close &= (cells.xyz[rows] <= cells.high[number] + margin).all(axis=1)
             around.append(rows[close & (result["evidence"][rows] == VOTED) & (result["flags"][rows] == 0)])
         source = np.concatenate(around)
-        distance = np.linalg.norm(cells.xyz[open_rows] - scanners[cells.station[open_rows]], axis=1)
+        if mobile:
+            distance = cameras.query(cells.xyz[open_rows], workers=4)[0]
+        else:
+            distance = np.linalg.norm(cells.xyz[open_rows] - scanners[cells.station[open_rows]], axis=1)
         tolerance = np.minimum(TOLERANCE[0] + TOLERANCE[1] * distance, TOLERANCE[2])
         for zone in np.unique(result["zone"][open_rows]):
             target = result["zone"][open_rows] == zone
@@ -64,12 +71,13 @@ def fill_cells(cells: Cells, result: dict[str, np.ndarray], scanners: np.ndarray
     return filled
 
 
-def continue_surfaces(cells: Cells, result: dict[str, np.ndarray]) -> int:
+def continue_surfaces(cells: Cells, result: dict[str, np.ndarray], pictured: np.ndarray) -> int:
     """Give flat surfaces that no image shows the class of the surface they continue, in place; returns the cells.
 
     Panoramas can lack a strip at the top and bottom and people hide a part. Flat 10 cm patches take the class of the
-    adjacent patches in the same plane, ring by ring up to 2.5 m. Cells that an image shows without a clear answer
-    stay unknown. The confidence is 0, because no probability exists.
+    adjacent patches in the same plane, ring by ring up to 2.5 m. ``pictured`` tells per station whether it has an
+    image: into the room of a station without one, the class of the next room only reaches 30 cm. Cells that an
+    image shows without a clear answer stay unknown. The confidence is 0, because no probability exists.
     """
     open_cell = (result["evidence"] == NONE) & (result["seen"] == 0)
     known = np.isin(result["evidence"], (VOTED, NEIGHBOUR)) & (result["class"] > 0) & (result["flags"] == 0)
@@ -101,7 +109,11 @@ def continue_surfaces(cells: Cells, result: dict[str, np.ndarray]) -> int:
         same &= np.abs((normal[todo] * (centre[other] - centre[todo])).sum(axis=1)) <= _OFFSET
         same &= np.abs((normal[todo] * normal[other]).sum(axis=1)) >= _COSINE
         other[~same] = -1
-    for _ in range(round(_REACH / _VOXEL)):
+    foreign = np.bincount(patch, ~pictured[cells.station[rows]], len(voxels)) > .5 * np.bincount(patch)
+    for ring in range(round(_REACH / _VOXEL)):
+        if ring == round(_FOREIGN_REACH / _VOXEL):
+            own = ~foreign[todo]
+            todo, adjacent = todo[own], adjacent[own]
         votes = np.zeros((len(todo), 256), np.uint8)
         for other in adjacent.T:
             votes[np.arange(len(todo)), np.where(other >= 0, label[other], 0)] += 1
@@ -199,13 +211,14 @@ class LazWriter:
         self.count += len(xyz)
 
 
-def _intensity_scale(points) -> tuple[float, float] | None:
-    """Range of the intensity values, estimated from an even sample; None if the scan has none."""
-    sample = np.asarray(points.intensity[::max(1, len(points) // 1_000_000)])
-    sample = sample[np.isfinite(sample)]
-    if not len(sample):
-        return None
-    low, high = min(0., float(sample.min())), float(sample.max())
+def intensity_scale(points) -> tuple[float, float] | None:
+    """Range of all intensity values of the import; None if the scan has none."""
+    low, high = 0., -np.inf
+    for part in points.chunks(size=_CHUNK):
+        values = np.asarray(points.intensity[part])
+        values = values[np.isfinite(values)]
+        if len(values):
+            low, high = min(low, float(values.min())), max(high, float(values.max()))
     return (low, high) if high > low else None
 
 
@@ -217,10 +230,9 @@ def _as_uint16(intensity, scale) -> np.ndarray | None:
 
 
 def write_clouds(workspace, crs: str, cells: Cells, result: dict[str, np.ndarray], targets: dict[Path, float | None],
-                 progress=None) -> dict[str, int]:
+                 scale: tuple[float, float] | None, progress=None) -> dict[str, int]:
     """Write the point store once per target: ``None`` keeps all its points, a number is a coarser grid in metres."""
-    points = workspace.points
-    scale, counts = _intensity_scale(points), {}
+    points, counts = workspace.points, {}
     for path, grid in targets.items():
         with LazWriter(path, workspace.origin, crs) as writer:
             for part in _whole_blocks(points):
@@ -259,35 +271,104 @@ def _closest_per_cell(xyz: np.ndarray, grid: float) -> np.ndarray:
     return np.sort(order[np.append(True, np.diff(key[order]) != 0)])
 
 
-def write_full_cloud(workspace, crs: str, cells: Cells, result: dict[str, np.ndarray], path: Path,
-                     progress=None) -> int:
-    """All records of the source files. Their points share the 5 mm cells of the store, hence also its 2 cm cells."""
+FULL = "scan_full"  # folder with every point of the source files, one LAZ per scan of the source
+
+
+def read_full_state(output: Path) -> dict | None:
+    try:
+        return json.loads((output / FULL / "scan_full.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_full_state(output: Path, state: dict) -> None:
+    from .import_scan import _write_json
+
+    _write_json(output / FULL / "scan_full.json", state)
+
+
+def mark_full_outdated(output: Path, result_id: str) -> None:
+    """Files of another result must not pass for this one. They stay until the next full export replaces them."""
+    state = read_full_state(output)
+    if state and state["result"] != result_id:
+        _write_full_state(output, {**state, "state": "outdated"})
+
+
+def write_full_cloud(workspace, crs: str, key: np.ndarray, result: dict[str, np.ndarray], output: Path,
+                     result_id: str, scale: tuple[float, float] | None, progress=None) -> dict:
+    """All records of the source files with the class of their cell; continues after an interruption.
+
+    The points share the 5 mm cells of the store, hence also its 2 cm cells (``key``), so no search is needed. Points
+    of a mobile scan belong to the station of the nearest camera, as in the import. Returns ``scan_full.json``.
+    """
+    from .e57_reader import E57Reader
+    from .inspector import _read_headers
+
+    jobs = {}
+    if workspace.mode == "static":
+        imported = np.zeros(len(workspace.stations), bool)
+        for part in workspace.points.chunks(size=_CHUNK):
+            imported[np.asarray(workspace.points.station[part])] = True
+        for number in np.flatnonzero(imported).tolist():
+            station = workspace.stations[number]
+            jobs[f"station_{number:05d}.laz"] = (station["file"], station["scan"], number)
+    else:
+        for file in dict.fromkeys(station["file"] for station in workspace.stations):
+            with E57Reader(file) as reader:
+                scans = _read_headers(reader)[0]
+            for scan in scans:
+                if scan["record_count"] and scan["pose_status"] != "invalid":
+                    jobs[f"scan_{len(jobs):05d}.laz"] = (file, scan["index"], None)
+    sources = {file: [os.stat(file).st_size, os.stat(file).st_mtime_ns] for file, _, _ in jobs.values()}
+    head = {"result": result_id, "crs": crs, "intensity_scale": scale and list(scale), "sources": sources}
+    before = read_full_state(output) or {}
+    done = before["files"] if all(before.get(name) == value for name, value in head.items()) else {}
+    done = {name: entry for name, entry in done.items() if name in jobs and (output / FULL / name).is_file()
+            and (output / FULL / name).stat().st_size == entry["bytes"]}
+    state = {**head, "state": "unfinished", "files": done}
+    _write_full_state(output, state)
+    for path in (output / FULL).glob("*.laz"):
+        if path.name not in done:
+            path.unlink()  # another result or an interrupted file
+    for number, (name, job) in enumerate(jobs.items(), 1):
+        if name not in done:
+            done[name] = _write_source_scan(workspace, crs, key, result, output / FULL / name, job, scale)
+            _write_full_state(output, state)
+        if progress:
+            progress(number, len(jobs))
+    state["state"], state["points"] = "complete", sum(entry["points"] for entry in done.values())
+    _write_full_state(output, state)
+    return state
+
+
+def _write_source_scan(workspace, crs, key, result, path, job, scale) -> dict:
     from .cameras import scan_pose
     from .e57_reader import E57Reader
 
-    if workspace.mode != "static":
-        raise ValueError("Full resolution needs a static scan; a mobile scan has no stations in the file")
-    scale = _intensity_scale(workspace.points)
-    imported = np.zeros(len(workspace.stations), bool)
-    for part in workspace.points.chunks(size=_CHUNK):
-        imported[np.asarray(workspace.points.station[part])] = True
-    stations = [(int(number), workspace.stations[number]) for number in np.flatnonzero(imported)]
-    with LazWriter(path, workspace.origin, crs) as writer:
-        for done, (number, station) in enumerate(stations, 1):
-            with E57Reader(station["file"]) as reader:
-                pose = scan_pose(reader.scan_metadata(station["scan"]))
-                for chunk in reader.chunks(station["scan"], _CHUNK, fields=("xyz", "rgb", "intensity")):
-                    keep = chunk.valid
-                    xyz = chunk.xyz[keep] @ pose.rotation.T + (pose.translation - workspace.origin)
-                    rows = find_keys(cells.key, cell_keys(xyz.astype(np.float32)))
-                    known = rows >= 0  # rounding or a range limit of the import can leave single points without a cell
-                    unknown = result if known.all() else {
-                        name: np.append(result[name], result[name].dtype.type(name == "code"))
-                        for name in (*EXPORTED, "code")}
-                    rows[~known] = len(cells)
-                    writer.write(xyz, None if chunk.rgb is None else chunk.rgb[keep],
-                                 None if chunk.intensity is None else _as_uint16(chunk.intensity[keep], scale),
-                                 np.full(len(xyz), number, np.uint16), rows, unknown)
-            if progress:
-                progress(done, len(stations))
-    return writer.count
+    file, scan, station = job
+    outside = clipped = 0
+    if station is None:
+        cameras = cKDTree(np.array([panorama.centre for panorama in workspace.panoramas]))
+        owner = np.array([panorama.station for panorama in workspace.panoramas], np.uint16)
+    with LazWriter(path, workspace.origin, crs) as writer, E57Reader(file) as reader:
+        pose = scan_pose(reader.scan_metadata(scan))
+        for chunk in reader.chunks(scan, _CHUNK, fields=("xyz", "rgb", "intensity")):
+            keep = chunk.valid
+            xyz = chunk.xyz[keep] @ pose.rotation.T + (pose.translation - workspace.origin)
+            if not len(xyz):
+                continue
+            rows = find_keys(key, cell_keys(xyz.astype(np.float32)))
+            known = rows >= 0  # rounding or a point at the scanner itself can leave single points without a cell
+            values = {name: result[name][np.maximum(rows, 0)] for name in (*EXPORTED, "code")}
+            for name, column in values.items():
+                column[~known] = name == "code"
+            intensity = None if chunk.intensity is None else chunk.intensity[keep]
+            if scale and intensity is not None:  # the import keeps one point per 5 mm, a dropped one can be brighter
+                clipped += int((intensity > scale[1]).sum())
+            outside += int((~known).sum())
+            number = (np.full(len(xyz), station, np.uint16) if station is not None else
+                      owner[cameras.query(xyz, workers=4)[1]])
+            writer.write(xyz, None if chunk.rgb is None else chunk.rgb[keep], _as_uint16(intensity, scale), number,
+                         np.arange(len(xyz)), values)
+    return {"source": Path(file).name, "scan": scan, "station": station, "points": writer.count,
+            "points_without_cell": outside, "intensity_above_scale": clipped, "bytes": path.stat().st_size}

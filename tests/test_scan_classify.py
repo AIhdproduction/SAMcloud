@@ -4,6 +4,7 @@
 import json
 import shutil
 from types import SimpleNamespace
+import zipfile
 
 import cv2
 import laspy
@@ -12,8 +13,8 @@ import pytest
 import torch
 
 from samcloud.classification.custom import load_project_classes
-from samcloud.scan import classify
-from samcloud.scan.import_scan import import_scan
+from samcloud.scan import classify, transfer
+from samcloud.scan.import_scan import import_scan, project_lock
 from samcloud.scan.votes import build_cells
 from scan_fixtures import CAMERAS, LV95, MARKS, cast, write_rooms
 
@@ -236,9 +237,12 @@ def test_output_format_and_rules_hook(project):
     report = _run(project, rules=rules, full=True)
     folder = project / "products/scan_classes/native"
     codes = load_project_classes(project)["las_codes"]["indoor"]
-    clouds = {name: laspy.read(folder / name) for name in ("scan_1cm.laz", "scan_delivery.laz", "scan_full.laz")}
+    clouds = {name: laspy.read(folder / name) for name in ("scan_1cm.laz", "scan_delivery.laz")}
+    full = report["full_cloud"]
+    clouds |= {name: laspy.read(folder / "scan_full" / name) for name in full["files"]}
+    assert full["state"] == "complete" and len(full["files"]) == 2
     for name, cloud in clouds.items():
-        assert len(cloud.points) == report["points"][name]
+        assert len(cloud.points) == (report["points"].get(name) or full["files"][name]["points"])
         assert set(np.unique(cloud.classification)) <= {1, 103, codes[WALL], codes[WINDOW]}
         assert set(np.unique(cloud["zone"])) == {1} and cloud["confidence"].max() <= 100
         assert np.abs(cloud.xyz.mean(axis=0) - LV95).max() < 10
@@ -255,6 +259,102 @@ def test_output_format_and_rules_hook(project):
     assert (clouds["scan_delivery.laz"]["flags"] == 2).any()
     objects = json.loads((folder / "instances.json").read_text(encoding="utf-8"))["instances"]
     assert {item["id"] for item in objects} >= set(np.unique(clouds["scan_delivery.laz"]["instance_id"])) - {0}
+
+
+def _full(project):
+    folder = project / "products/scan_classes/native/scan_full"
+    return folder, json.loads((folder / "scan_full.json").read_text(encoding="utf-8"))
+
+
+def test_full_export_afterwards_continues_and_is_marked_outdated(project, monkeypatch):
+    with pytest.raises(FileNotFoundError, match="finished classification"):
+        classify.Classifier(project).export_full()
+    report = _run(project)
+    written, original = [], transfer._write_source_scan
+
+    def write(*args):
+        if len(written) == 1:
+            raise KeyboardInterrupt
+        written.append(args[4].name)
+        return original(*args)
+
+    monkeypatch.setattr(transfer, "_write_source_scan", write)
+    calls = ColourLabeler.calls
+    with pytest.raises(KeyboardInterrupt):
+        classify.Classifier(project).export_full()
+    folder, state = _full(project)
+    assert state["state"] == "unfinished" and list(state["files"]) == ["station_00000.laz"]
+    first = (folder / "station_00000.laz").stat().st_mtime_ns
+    monkeypatch.setattr(transfer, "_write_source_scan", original)
+    assert classify.main(["--project", str(project), "--full-only"]) == 0
+    folder, state = _full(project)
+    assert state["state"] == "complete" and (folder / "station_00000.laz").stat().st_mtime_ns == first
+    assert ColourLabeler.calls == calls  # no SAM3
+
+    # same classes and the same brightness as in the delivery cloud
+    cloud = laspy.read(project / "products/scan_classes/native/scan_delivery.laz")
+    values = {tuple(p): (c, i) for p, c, i in zip(np.stack([cloud.X, cloud.Y, cloud.Z], 1).tolist(),
+                                                  cloud.classification, cloud.intensity)}
+    for name in state["files"]:
+        whole = laspy.read(folder / name)
+        found = [(values[tuple(p)], (c, i)) for p, c, i in zip(
+            np.stack([whole.X, whole.Y, whole.Z], 1).tolist(), whole.classification, whole.intensity)
+            if tuple(p) in values]
+        assert len(found) > 1000 and np.mean([a == b for a, b in found]) > .999
+    assert state["intensity_scale"] == report["intensity_scale"]
+
+    _run(project)  # the same result again: still valid
+    assert _full(project)[1]["state"] == "complete"
+
+    def rules(cells, result, workspace):
+        result["class"][:50], result["code"][:50], result["evidence"][:50] = 4, 103, 1
+
+    _run(project, rules=rules)
+    assert _full(project)[1]["state"] == "outdated"
+    assert classify.Classifier(project).export_full()["state"] == "complete"
+    assert (_full(project)[0] / "station_00000.laz").stat().st_mtime_ns != first
+
+
+def test_full_export_of_a_mobile_scan(project, tmp_path):
+    source = write_rooms(tmp_path / "walk.e57", slam=True)
+    import_scan([source], tmp_path / "walk", grids=GRID, workers=2)
+    state = _run(tmp_path / "walk", full=True)["full_cloud"]
+    folder = tmp_path / "walk/products/scan_classes/native"
+    cloud = laspy.read(folder / "scan_full/scan_00000.laz")
+    read = json.loads((tmp_path / "walk/reports/scan_import_report.json").read_text(encoding="utf-8"))["points"]["read"]
+    assert state["state"] == "complete" and state["points"] == len(cloud.points) == read
+    assert state["files"]["scan_00000.laz"]["points_without_cell"] <= read * 1e-3
+    stations = np.unique(laspy.read(folder / "scan_delivery.laz").point_source_id)
+    assert set(np.unique(cloud.point_source_id)) == set(stations)
+
+
+@pytest.mark.parametrize("damage", ["cut", "inside"])
+def test_damaged_caches_are_computed_again(project, damage):
+    _run(project)
+    calls, before = ColourLabeler.calls, _cells(project)
+    folder = project / "products/scan_classes"
+    for path in (next((folder / "sam/native").glob("*.npz")), next((folder / "seen").glob("*.npy"))):
+        data = path.read_bytes()
+        if damage == "cut" or path.suffix == ".npy":
+            path.write_bytes(data[:len(data) // 2])
+        else:
+            with zipfile.ZipFile(path) as stored:  # the identity stays readable
+                start = stored.getinfo("scores.npy").header_offset + 60
+            path.write_bytes(data[:start] + bytes(byte ^ 255 for byte in data[start:start + 40]) + data[start + 40:])
+    _run(project)
+    after = _cells(project)
+    assert calls < ColourLabeler.calls <= calls + 4
+    assert all(np.array_equal(before[name], after[name]) for name in before)
+
+
+def test_only_one_run_per_project(project):
+    with project_lock(project):
+        with pytest.raises(FileExistsError, match="Another scan import or classification"):
+            _run(project)
+        with pytest.raises(FileExistsError):
+            classify.Classifier(project).export_full()
+        assert classify.main(["--project", str(project)]) == 1
+    assert _run(project)["cells"]
 
 
 def test_every_cell_holds_a_measured_point(project):

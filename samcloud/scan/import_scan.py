@@ -290,25 +290,31 @@ def _finished_import(work: Path, report: Path, request: dict) -> dict | None:
         return None
 
 
+@contextmanager
+def project_lock(project: Path | str):
+    """One import or classification per project. The system releases the lock when a process ends, also by a crash."""
+    from samcloud.assistant.history import _try_lock, _unlock
+
+    path = Path(project).absolute() / "products" / "scan_import.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b", buffering=0) as handle:
+        if not _try_lock(handle):
+            handle.seek(1)  # Windows does not let others read the locked first byte
+            raise FileExistsError("Another scan import or classification of this project is running (process "
+                                  f"{handle.read().decode(errors='replace').strip()}): {project}")
+        try:
+            handle.truncate(0)
+            handle.write(f" {os.getpid()}\n".encode())
+            yield
+        finally:
+            _unlock(handle)
+
+
 def _locked(function):
-    """One import per project. The system releases the lock when a process ends, so a crashed import leaves none."""
     @wraps(function)
     def run(files, project, **options):
-        from samcloud.assistant.history import _try_lock, _unlock
-
-        path = Path(project).absolute() / "products" / "scan_import.lock"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a+b", buffering=0) as handle:
-            if not _try_lock(handle):
-                handle.seek(1)  # Windows does not let others read the locked first byte
-                raise FileExistsError("Another scan import of this project is running (process "
-                                      f"{handle.read().decode(errors='replace').strip()}): {project}")
-            try:
-                handle.truncate(0)
-                handle.write(f" {os.getpid()}\n".encode())
-                return function(files, project, **options)
-            finally:
-                _unlock(handle)
+        with project_lock(project):
+            return function(files, project, **options)
     return run
 
 
