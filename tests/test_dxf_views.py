@@ -372,6 +372,40 @@ def test_queue_finishes_without_any_page_and_starts_each_export_once(
     assert page.shared.outcome["state"] == "done" and page.shared.runs == 2
 
 
+def test_unreadable_project_state_is_logged_once_and_the_queue_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, caplog: pytest.LogCaptureFixture
+) -> None:
+    page = _page(_project(tmp_path), monkeypatch)
+    page.request_assistant_exports()
+
+    def broken(*_args: Any) -> None:
+        raise ValueError("broken state file")
+
+    monkeypatch.setattr(page.controller, "refresh_state", broken)
+    held.end()
+    for _second in range(5):
+        export_queue.tick()
+    assert held.calls == [("export", LEVEL_ID), ("export_ifc", LEVEL_ID)]
+    assert len([record for record in caplog.records if record.levelname == "ERROR"]) == 1
+    monkeypatch.setattr(export_queue, "advance", broken)
+    for _second in range(5):  # any other lasting error: also once
+        export_queue.tick()
+    assert len([record for record in caplog.records if record.levelname == "ERROR"]) == 2
+
+
+def test_newer_plan_outdates_the_dxf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = _page(_project(tmp_path), monkeypatch).controller
+    dxf = controller.exported_clean_dxf(LEVEL_ID)
+    dxf.parent.mkdir(parents=True, exist_ok=True)
+    dxf.write_text("0", encoding="utf-8")
+    plan = controller.plan_cache_dir(LEVEL_ID, "ortho") / "plan_model.json"
+    stamp = plan.stat().st_mtime
+    os.utime(dxf, (stamp + 100, stamp + 100))
+    assert not controller.export_outdated(LEVEL_ID, "plan")
+    os.utime(plan, (stamp + 200, stamp + 200))
+    assert controller.export_outdated(LEVEL_ID, "plan")
+
+
 def test_second_tab_reloads_when_both_runs_ended_between_its_polls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs
 ) -> None:

@@ -119,6 +119,7 @@
   },
   "edit": {
     "not_found": "Im Plan gibt es kein Element {id}.",
+    "off_marking": "Das Element läge {distance} m neben der Markierung {id} (erlaubt sind {max} m).",
     "invalid_value": "{name} {value} liegt ausserhalb des erlaubten Bereichs {min} bis {max}.",
     "bad_params": "Fehlender oder ungültiger Wert: {param}.",
     "unknown_op": "Unbekannte Bearbeitung {op}.",
@@ -512,8 +513,9 @@
     "close": "Anpassen beenden",
     "hint": "Schritt für Schritt etwas ändern oder ergänzen, oder unten frei schreiben.",
     "step_goal": "1. Ziel",
-    "step_photo": "2. Bild (freiwillig)",
-    "step_text": "3. Beschreiben und senden",
+    "step_text": "2. Beschreiben",
+    "step_photo": "3. Bild (freiwillig)",
+    "step_send": "4. Senden",
     "which": "Welches Element ist gemeint?",
     "goal": {
       "element": "Ein Element ändern: im Plan oder im 3D-Modell anklicken",

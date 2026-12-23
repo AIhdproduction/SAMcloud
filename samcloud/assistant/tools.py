@@ -980,13 +980,22 @@ def _note_photo_measurement(ctx: ToolContext, arguments: dict[str, Any], result:
 def _marking_of(ctx: ToolContext, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """The marking of an ``add_*`` call and whether the call names it (taken out of ``arguments``).  Without a name the
     marking next to the element is linked, the element then stays where the model measured it."""
-    from samcloud.assistant.markings import MARKING_PARAM, nearby
+    from samcloud.assistant.markings import MARKING_PARAM, NEARBY_M, NO_MARKING, nearby
 
     if not ctx.markings or not name.startswith("add_"):
         return None, False
     marking_id = arguments.pop(MARKING_PARAM, None)
+    if marking_id == NO_MARKING:
+        return None, False
     if marking_id is None:
-        return nearby(arguments, ctx.markings, ctx.marking_offset), False
+        marking = nearby(arguments, ctx.markings, ctx.marking_offset)
+        if marking is None:
+            ids = ", ".join(str(item.get("id")) for item in ctx.markings)
+            raise EditError(
+                f"The element is not within {NEARBY_M:g} m of a marking of the user ({ids}). Pass {MARKING_PARAM} = the id of "
+                f"the marking it belongs to, or {MARKING_PARAM} = {NO_MARKING} if the user asked for it at another place.",
+                key="assistant.edit.bad_params", params={"param": MARKING_PARAM})
+        return marking, False
     for marking in ctx.markings:
         if str(marking.get("id")) == str(marking_id):
             return marking, True

@@ -300,6 +300,7 @@
   "rms": "Error (px)",
   "warnings": "Warnings from the run",
   "project_focus": "Project focus",
+  "user_specified": "Specified by the user (not confirmed by the scan)",
   "ai_models": "AI review models",
   "photo_agreement": "Model / photo agreement (per element)",
   "photo_agreement_line": "{scope}: {elements} elements measured, mean agreement {agreement}/100, {share} % on the photo, median offset {offset} cm",

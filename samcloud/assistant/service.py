@@ -524,22 +524,37 @@ class AssistantService:
 
         return user_photos.add(self.project, data)
 
+    def remove_photo(self, photo_id: str) -> bool:
+        """Delete a photo that was attached but never sent; one that the history refers to stays."""
+        return user_photos.remove(self.project, photo_id)
+
     def photos_seen(self) -> bool:
         """Whether the chosen model gets attached photos (its settings and what the provider says about the model)."""
         from samcloud.assistant.credentials import load_ai_credentials
         from samcloud.assistant.providers import get_provider
-        from samcloud.assistant.settings import images_allowed, photos_wanted
+        from samcloud.assistant.settings import effective_model, images_allowed, photos_wanted
 
         settings = _resolved_settings(self.project)
         settings.text_only = not photos_wanted(settings, "chat_photos")
         if settings.text_only:
             return False
-        info = get_provider(settings.provider, settings, load_ai_credentials()).model_info(settings.model)
+        info = get_provider(settings.provider, settings, load_ai_credentials()).model_info(effective_model(settings))
         return bool(images_allowed(settings, getattr(info, "supports_images", None)))
 
     def photos_leave_computer(self) -> bool:
-        """True when attached photos go to a cloud provider (everything but the local Ollama)."""
-        return str(getattr(_resolved_settings(self.project), "provider", "") or "") != "ollama"
+        """True unless the chosen AI runs on this computer (decided by the address it is asked at)."""
+        from samcloud.assistant.credentials import load_ai_credentials
+        from samcloud.assistant.providers.ollama import is_local_url
+        from samcloud.assistant.settings import DEFAULT_OLLAMA_URL
+
+        settings = _resolved_settings(self.project)
+        if settings is None:
+            return True
+        if settings.provider != "ollama":
+            return bool(settings.is_cloud)
+        url = load_ai_credentials().get("ollama_url") or settings.ollama_url_default or DEFAULT_OLLAMA_URL
+        # a local Ollama passes its "...:cloud" / "...-cloud" models on to a remote service
+        return not is_local_url(url) or str(settings.model or "").lower().endswith((":cloud", "-cloud"))
 
     # -------------------------------------------------------------------------------------------------------- ask
     def _ask_lock(self) -> threading.Lock:
@@ -553,6 +568,7 @@ class AssistantService:
         *,
         allow_manual: bool = False,
         photos: list[str] | None = None,
+        photo_views: dict[str, dict[str, Any]] | None = None,
         locate: bool = False,
     ) -> TurnResult:
         """Run one assistant turn; the question and the answer are appended to chat.json.  A new proposal replaces the
@@ -560,7 +576,8 @@ class AssistantService:
 
         Before the turn, when ``edits.json`` exists, the accepted edits are re-applied if the pipeline recomputed the plan
         (``ensure_applied``, may write ``plan_model.json``); the turn itself (``run_turn``) never writes the plan.
-        ``photos``: ids of own photos (:meth:`add_photo`) that go with the question.  ``locate``: guided question without a
+        ``photos``: ids of own photos (:meth:`add_photo`) that go with the question; ``photo_views``: for
+        those that are project photos the row of :meth:`place_photos` (``view``, ``distance_m``).  ``locate``: guided question without a
         selection; the assistant looks for the element itself and may ask back (``TurnResult.asked``).
         Returns ``error_kind="busy"`` (pending unchanged) while another question of this level is running."""
         from samcloud.assistant.credentials import load_ai_credentials, redact
@@ -624,7 +641,7 @@ class AssistantService:
                 question_meta["photos"] = photo_ids
             store.append("user", prompt, question_meta)
             asked: dict[str, Any] = {}
-            extra = self._question_extras(markings, photo_ids, labels, locate, asked, allow_manual)
+            extra = self._question_extras(markings, photo_ids, photo_views or {}, labels, locate, asked, allow_manual)
             from samcloud.assistant.domains.registry import resolve_tier
 
             tier = resolve_tier(domain, settings)
@@ -692,8 +709,8 @@ class AssistantService:
             lock.release()
 
     def _question_extras(
-        self, markings: list[dict[str, Any]], photo_ids: list[str], labels: list[str], locate: bool, asked: dict[str, Any],
-        confirmed: bool,
+        self, markings: list[dict[str, Any]], photo_ids: list[str], photo_views: dict[str, dict[str, Any]], labels: list[str],
+        locate: bool, asked: dict[str, Any], confirmed: bool,
     ) -> dict[str, Any]:
         """Arguments of ``run_turn`` for markings, own photos and the guided question; ``{}`` without any of them (the
         prompt is then exactly the normal one)."""
@@ -707,7 +724,7 @@ class AssistantService:
             blocks.append(prompt_block(markings, offset or [0.0, 0.0, 0.0], offset is not None, confirmed))
         if photo_ids:
             extra["images"] = user_photos.load(self.project, photo_ids)
-            blocks.append(user_photos.prompt_note(len(photo_ids), labels))
+            blocks.append(user_photos.prompt_note(len(photo_ids), labels, [photo_views.get(item) for item in photo_ids]))
         if locate:
             from samcloud.assistant import locate as locate_tool
 

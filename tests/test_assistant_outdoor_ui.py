@@ -723,3 +723,32 @@ async def test_turn_result_reaches_the_panel_after_a_rebuild(
         await _eventually(lambda: _has(user, "assistant-summary"), timeout=120)
         await user.should_see("Done, another metre.")
         assert len(pages) >= 3 and pages[-1].assistant is not pages[-2].assistant
+
+
+@pytest.mark.anyio
+async def test_mark_something_missing_in_the_preview_and_the_ifc_view(
+    project: Path, monkeypatch: pytest.MonkeyPatch, envjobs: EnvJobs, js: list[str], german_ui: None
+) -> None:
+    _enable_assistant()
+    from samcloud.assistant.service import AssistantService
+
+    x, y = EMPTY_POINT
+    async with _dxf_user(project, monkeypatch) as user:
+        await user.should_see(marker="dxf-preview-svg", retries=100)
+        _set(user, "assistant-mark-mode", True)
+        await asyncio.sleep(0.1)
+        _click_svg(user, *lv95(x, y))
+        chips = await _chips(user)
+        assert len(chips) == 1 and chips[0].startswith("Fehlt hier (")
+        assert _last_overlay(js)["selection"][0]["point"] == pytest.approx(lv95(x, y), abs=0.01)
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer", retries=50)
+        _set(user, "assistant-mark-mode", True)
+        await asyncio.sleep(0.1)
+        _ifc_pick(user, "", (x + 1.0, y, 4.0))
+        assert len(await _chips(user)) == 2
+    preview, ifc = AssistantService(project, "site").markings()
+    assert (preview["view"], preview["z_source"]) == ("preview", "terrain")
+    assert (preview["x"], preview["y"]) == (pytest.approx(x, abs=0.01), pytest.approx(y, abs=0.01))
+    assert (ifc["view"], ifc["z_source"], ifc["x"]) == ("ifc", "clicked", pytest.approx(x + 1.0, abs=0.01))
+    assert envjobs.calls == []

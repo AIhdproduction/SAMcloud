@@ -411,9 +411,10 @@ def ai_choice_text(project_dir: Path | str | None = None) -> tuple[str, bool]:
         return t("ai_review.page.choice_unavailable"), False
     if not active:
         return t("ai_review.page.choice_off"), False
-    model = str(getattr(settings, "model", "") or "") or t(
-        "ai_review.page.model_recommended"
-    )
+    from samcloud.assistant.settings import model_label
+
+    model = model_label(str(getattr(settings, "provider", "")), str(getattr(settings, "model", "") or ""))
+    model = model or t("ai_review.page.model_recommended")
     return t(
         "ai_review.page.choice",
         provider=ai_review.provider_label(str(getattr(settings, "provider", ""))),

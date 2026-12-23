@@ -119,6 +119,7 @@
   },
   "edit": {
     "not_found": "There is no element {id} in the plan.",
+    "off_marking": "The element would lie {distance} m away from marking {id} (at most {max} m).",
     "invalid_value": "{name} {value} is outside the allowed range {min} to {max}.",
     "bad_params": "Missing or invalid value: {param}.",
     "unknown_op": "Unknown edit operation {op}.",
@@ -512,8 +513,9 @@
     "close": "Close adjust",
     "hint": "Change or add something step by step, or just write below.",
     "step_goal": "1. Goal",
-    "step_photo": "2. Picture (optional)",
-    "step_text": "3. Describe and send",
+    "step_text": "2. Describe",
+    "step_photo": "3. Picture (optional)",
+    "step_send": "4. Send",
     "which": "Which element do you mean?",
     "goal": {
       "element": "Change an element: click it in the plan or the 3D model",

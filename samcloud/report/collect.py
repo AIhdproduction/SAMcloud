@@ -777,7 +777,12 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     project_focus = focus.load(b.project_dir)
     if project_focus:
         b.data["project_focus"] = project_focus
-    b.has = bool(images) or bool(warnings) or bool(project_focus) or b.run or b.derived
+    from samcloud.dxf.assistant_hooks import levels_with_edits, user_specified_elements
+
+    specified = [row for level in levels_with_edits(b.project_dir) for row in user_specified_elements(b.project_dir, level)]
+    if specified:
+        b.data["user_specified"] = specified
+    b.has = bool(images) or bool(warnings) or bool(project_focus) or bool(specified) or b.run or b.derived
     if alignment.source:
         b.derived = b.derived or alignment.source in ("derived", "mixed")
         b.run = b.run or alignment.source in ("run", "mixed")

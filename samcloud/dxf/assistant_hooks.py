@@ -141,6 +141,33 @@ def _info(level_key: str, step: str) -> dict[str, Any]:
             "changed": False, "error": None}
 
 
+def user_specified_elements(project_dir: Path | str, level_key: str) -> list[dict[str, str]]:
+    """``[{"level", "edit", "element"}]``: elements of active edits that rest on the user's marking only (the scan does
+    not confirm them); for the QA report and the protocol.  Never raises."""
+    rows: list[dict[str, str]] = []
+    try:
+        for edit in read_edits(project_dir, level_key):
+            if edit.get("status") != "active" or not edit.get("user_specified"):
+                continue
+            from samcloud.assistant.markings import only_from_user
+
+            names = {str(change.get("element_id")): change for change in edit.get("changes") or []}
+            for op in edit.get("ops") or []:
+                if not only_from_user(op):
+                    continue
+                params = op.get("params") or {}
+                window = params.get("_window") if isinstance(params.get("_window"), dict) else {}
+                ids = params.get("_created_ids") or [window.get("id") or op.get("target") or op.get("op")]
+                for element_id in map(str, ids):
+                    change = names.get(element_id) or {}
+                    after = change.get("after") or {}
+                    what = after.get("name") or after.get("label") or after.get("type") or change.get("kind") or ("window" if window else op.get("op"))
+                    rows.append({"level": str(level_key), "edit": str(edit.get("id")), "element": f"{what} {element_id}"})
+    except Exception as error:  # noqa: BLE001 - the reports stand without the note
+        LOGGER.warning("assistant: user-specified elements of '%s' unreadable (%s)", level_key, type(error).__name__)
+    return rows
+
+
 def _note_user_specified(project_dir: Path | str, level_key: str, info: dict[str, Any], log: logging.Logger) -> None:
     """Name the edits whose elements the scan does not confirm (placed where the user marked something missing) in the
     export report and the log; nothing is written without one."""

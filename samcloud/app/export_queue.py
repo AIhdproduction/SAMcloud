@@ -111,6 +111,7 @@ class PageState:
     manual: str | None = None  # manual step the queue waits for; the queue is dropped when it fails
     step: Step | None = None  # the running job when the app started it itself
     running: bool = False  # a job was running at the last look
+    tick_error: str = ""  # last error of ``tick``, logged once
     runs: int = 0  # finished runs; every page compares it with the number it last showed
     last: dict[str, Any] = field(default_factory=dict)  # the run that ended last: {"action", "state", "ours"}
     # result of the last automatic update: {"state": None | "done" | "failed", "error", "plan_stale"}
@@ -190,13 +191,19 @@ def tick() -> None:
         if state.running or state.queue or state.job is not None or state.manual is not None:
             try:
                 advance(state)
-            except Exception:  # noqa: BLE001 - one broken project never stops the queue of the others
-                LOGGER.exception("export queue: could not advance")
+                state.tick_error = ""
+            except Exception as error:  # noqa: BLE001 - one broken project never stops the queue of the others
+                if repr(error) != state.tick_error:  # every second the same one: log it once
+                    LOGGER.exception("export queue: could not advance")
+                state.tick_error = repr(error)
 
 
 def _finish_run(state: PageState) -> None:
     controller = state.controller
-    controller.refresh_state()
+    try:
+        controller.refresh_state()
+    except Exception:  # noqa: BLE001 - unreadable state file: the run still ends and the queue goes on with the old state
+        LOGGER.exception("export queue: project state not reloaded")
     step = running_step(state)
     ours, manual = state.job, state.manual
     state.step = state.job = state.manual = None

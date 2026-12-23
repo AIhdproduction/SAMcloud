@@ -706,7 +706,7 @@ Each run is appended to the file.
 
 The assistant card is on the DXF and the IFC view (`/dxf/plan`, `/dxf/ifc`) and always edits the shared plan.
 
-- **Adjust** leads through goal, element or place, photo, text. If nothing is clicked, the model looks for the element
+- **Adjust** leads through goal, element or place, text, photo, send. If nothing is clicked, the model looks for the element
   itself; when several fit, it asks back and the candidates are highlighted in the views.
 - **Mark something missing**: a click in the 2D plan (or a rectangle), the outdoor DXF preview, the IFC viewer or, on a
   picked point, the point cloud viewer. The place is stored with its height in `edits.json` and survives new runs. An

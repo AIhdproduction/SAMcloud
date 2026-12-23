@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from nicegui import ElementFilter
+
 from assistant_synthetic import FLOOR_Z, LEVEL_ID
 from samcloud.app.components import assistant_panel as panel_module
 from samcloud.assistant import user_photos
@@ -90,6 +92,10 @@ async def test_guided_question_highlights_candidates_and_goes_on_with_the_choice
         await user.should_see(marker="assistant-adjust")
         user.find(marker="assistant-adjust").click()
         await user.should_see("1. Goal")
+        with user:
+            order = [marker for element in ElementFilter() for marker in element._markers
+                     if marker in ("assistant-goal", "assistant-input", "assistant-photo-attach", "assistant-send")]
+        assert order == ["assistant-goal", "assistant-input", "assistant-photo-attach", "assistant-send"]
         _set(user, "assistant-goal", "missing")
         await asyncio.sleep(0.1)
         assert _element(user, "result-canvas").props["mark-mode"] is True
@@ -127,9 +133,14 @@ async def test_photos_limit_privacy_blind_model_and_send(tmp_path: Path, monkeyp
         assert len(panel.photos) == user_photos.MAX_PHOTOS
         assert "chosen AI provider" in _element(user, "assistant-photo-privacy").text
         assert _has(user, "assistant-photo-blind")  # told before sending
+        stored = user_photos.folder(project)
+        assert len(list(stored.iterdir())) == user_photos.MAX_PHOTOS  # the one too many was not kept
+        removed = panel.photos[0]["id"]
         user.find(marker="assistant-photo-remove-0").click()
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.4)
         assert len(panel.photos) == user_photos.MAX_PHOTOS - 1
+        assert sorted(path.stem for path in stored.iterdir()) == sorted(photo["id"] for photo in panel.photos)
+        assert removed not in {path.stem for path in stored.iterdir()}
         sent = [photo["id"] for photo in panel.photos]
         _set(user, "assistant-input", "like on the photos")
         user.find(marker="assistant-send").click()
@@ -160,4 +171,5 @@ async def test_project_photo_of_the_marked_place(tmp_path: Path, monkeypatch: py
         user.find(marker="assistant-project-photo-0").click()
         await asyncio.sleep(0.4)
         assert asked[0]["type"] == "missing" and len(_panel(project).photos) == 1
+        assert _panel(project).photos[0]["view"] == {"view": "a.jpg", "distance_m": 2.0}
         assert not _has(user, "assistant-photo-blind")

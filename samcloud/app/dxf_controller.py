@@ -995,6 +995,11 @@ class DxfPageController:
                 return True
         else:
             exported = self.outdoor_export_files().get("dxf") or self.exported_clean_dxf(level_id)
+            if exported.is_file() and not self.uses_environment_chain:
+                cache = self.plan_cache_dir(level_id, "ortho")
+                plans = [path for name in ("result.json", "plan_model.json") if (path := cache / name).is_file()]
+                if any(path.stat().st_mtime_ns > exported.stat().st_mtime_ns for path in plans):
+                    return True
         return exported is not None and exported.is_file() and edits_newer_than(self.project_dir, key, exported)
 
     def export_language_outdated(self, level_id: str | None = None) -> bool:

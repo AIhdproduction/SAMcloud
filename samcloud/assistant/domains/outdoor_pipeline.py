@@ -66,7 +66,7 @@ def outdoor_backend(project: Path | str) -> Any:
 def apply_pipeline_edits(project: Path | str, scene: Any, logger: logging.Logger | None = None) -> Any | None:
     """The pipeline ``scene`` with the active edits re-applied (None without ``edits.json``, without an applied edit or on
     an error: the chain then goes on with its own Scene).  Never raises."""
-    from samcloud.dxf.assistant_hooks import _info, _record, has_edits, stale_edits
+    from samcloud.dxf.assistant_hooks import _info, _note_user_specified, _record, has_edits, stale_edits
 
     if not has_edits(project, SITE_LEVEL):
         return None
@@ -89,6 +89,7 @@ def apply_pipeline_edits(project: Path | str, scene: Any, logger: logging.Logger
         info["error"] = f"{type(error).__name__}: {error}"
         log.warning(f"Assistant edits of the outdoor site could not be applied ({STEP_NAME}): {info['error']}")
         edited = None
+    _note_user_specified(project, SITE_LEVEL, info, log)
     info["stale"] = stale_edits(project, SITE_LEVEL)
     if info["stale"]:
         log.warning(f"Assistant edits of the outdoor site no longer apply: {[item['id'] for item in info['stale']]}")

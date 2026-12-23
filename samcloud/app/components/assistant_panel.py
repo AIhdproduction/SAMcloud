@@ -641,7 +641,7 @@ class AssistantPanel:
         self.mark_what = ""
         self.guided = False  # the numbered "Adjust" steps are open
         self.goal = "element"
-        self.photos: list[dict[str, Any]] = []  # attached to the next question: {"id", "thumb"}
+        self.photos: list[dict[str, Any]] = []  # attached to the next question: {"id", "thumb", "view"}
         self.photos_seen: bool | None = None  # whether the chosen model gets photos (None = not asked yet)
         self._preview_boxes: list[dict[str, Any]] = []
         self.accept_notes: list[str] = []
@@ -1409,9 +1409,12 @@ class AssistantPanel:
         provider = translate_or(
             f"assistant.settings.provider.{settings.provider}", settings.provider
         )
+        from samcloud.assistant.settings import model_label
+
+        model = model_label(settings.provider, settings.model)
         line = (
-            t("assistant.panel.model_line", provider=provider, model=settings.model)
-            if settings.model
+            t("assistant.panel.model_line", provider=provider, model=model)
+            if model
             else provider
         )
         effort = normalize_effort(getattr(settings, "effort", ""))
@@ -1816,14 +1819,24 @@ class AssistantPanel:
                 ui.label(t("assistant.panel.selection")).classes("sam-ai-section")
             self.mark_row()
             self.chips()
+        if not self.guided:
+            self.photo_row()
+            with ui.row().classes("w-full items-end gap-2 no-wrap"):
+                self._text_field()
+                self._send_button()
+            ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+            return
         with ui.column().classes(step):
-            if self.guided:
-                ui.label(t("assistant.adjust.step_photo")).classes("sam-ai-section")
+            ui.label(t("assistant.adjust.step_text")).classes("sam-ai-section")
+            with ui.row().classes("w-full"):
+                self._text_field()
+            ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+        with ui.column().classes(step):
+            ui.label(t("assistant.adjust.step_photo")).classes("sam-ai-section")
             self.photo_row()
         with ui.column().classes(step):
-            if self.guided:
-                ui.label(t("assistant.adjust.step_text")).classes("sam-ai-section")
-            self._input_row()
+            ui.label(t("assistant.adjust.step_send")).classes("sam-ai-section")
+            self._send_button()
 
     def _upload_field(self) -> None:
         """The hidden upload field behind the button, drag & drop on the card and paste in the text field."""
@@ -1928,8 +1941,9 @@ class AssistantPanel:
     async def photo_uploaded(self, event: Any) -> None:
         await self.attach_photo(await event.file.read())
 
-    async def attach_photo(self, data: bytes) -> None:
-        """Store a photo and attach it to the next question; the first one asks whether the model sees photos."""
+    async def attach_photo(self, data: bytes, view: dict[str, Any] | None = None) -> None:
+        """Store a photo and attach it to the next question; the first one asks whether the model sees photos.
+        ``view``: name and distance of a project photo (its camera is known)."""
         from samcloud.assistant.user_photos import MAX_PHOTOS, PhotoError
 
         if len(self.photos) >= MAX_PHOTOS:
@@ -1944,8 +1958,9 @@ class AssistantPanel:
             ui.notify(str(error), type="negative")
             return
         if len(self.photos) >= MAX_PHOTOS:  # several files at once
+            await run.io_bound(self.service.remove_photo, photo_id)
             return
-        self.photos = [*self.photos, {"id": photo_id, "thumb": _thumb(self.service.project, photo_id)}]
+        self.photos = [*self.photos, {"id": photo_id, "thumb": _thumb(self.service.project, photo_id), "view": view}]
         self._keep()
         if self.photos_seen is None:
             await self._check_photos_seen()
@@ -1958,10 +1973,15 @@ class AssistantPanel:
             LOGGER.info("assistant panel: model capabilities unknown (%s)", type(error).__name__)
             self.photos_seen = None
 
-    def remove_photo(self, index: int) -> None:
+    async def remove_photo(self, index: int) -> None:
+        if index >= len(self.photos):
+            return  # second click of a double click
+        removed = self.photos[index]
         self.photos = [photo for position, photo in enumerate(self.photos) if position != index]
         self._keep()
         self.photo_row.refresh()
+        if not self.busy:  # a running question may be about to use the file
+            await run.io_bound(self.service.remove_photo, removed["id"])
 
     async def choose_project_photo(self) -> None:
         """Offer the project photos that see the selected place (a marking first); a click attaches one."""
@@ -1985,11 +2005,11 @@ class AssistantPanel:
             LOGGER.warning("assistant panel: project photos failed (%s)", type(error).__name__)
             found = []
 
-        async def choose(data: bytes) -> None:
+        async def choose(photo: dict[str, Any]) -> None:
             if not dialog.value:
                 return  # second click of a double click
             dialog.close()
-            await self.attach_photo(data)
+            await self.attach_photo(photo["jpeg"], {key: photo.get(key) for key in ("view", "distance_m")})
 
         if box.is_deleted:
             return
@@ -2000,7 +2020,7 @@ class AssistantPanel:
             for index, photo in enumerate(found):
                 source = "data:image/jpeg;base64," + base64.b64encode(photo["jpeg"]).decode("ascii")
                 with (
-                    ui.button(on_click=lambda _event=None, data=photo["jpeg"]: choose(data))
+                    ui.button(on_click=lambda _event=None, chosen=photo: choose(chosen))
                     .props(f'flat aria-label="{t("assistant.photo.use", index=index + 1)}"')
                     .classes("sam-ai-pick")
                     .mark(f"assistant-project-photo-{index}")
@@ -2030,33 +2050,33 @@ class AssistantPanel:
         extra = {key: value for key, value in self.last_extra.items() if key != "locate"}
         await self.send(self.last_prompt, list(self.selection), extra=extra)
 
-    def _input_row(self) -> None:
-        with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            area = (
-                ui.textarea(
-                    t("assistant.panel.input_label"),
-                    placeholder=t("assistant.panel.input_placeholder"),
-                    value=self.draft,
-                    on_change=lambda event: self._set_draft(event.value),
-                )
-                .props("outlined dense autogrow rows=2")
-                .classes("flex-1")
-                .mark("assistant-input")
+    def _text_field(self) -> None:
+        area = (
+            ui.textarea(
+                t("assistant.panel.input_label"),
+                placeholder=t("assistant.panel.input_placeholder"),
+                value=self.draft,
+                on_change=lambda event: self._set_draft(event.value),
             )
-            area.set_enabled(not self.busy)
-            area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
-            area.on("paste", js_handler=_FILES_JS % ("clipboardData", self._upload.id))
-            button = (
-                ui.button(
-                    t("assistant.panel.send"),
-                    icon="send",
-                    on_click=lambda _event=None: self.send_clicked(),
-                )
-                .props("unelevated no-caps color=primary")
-                .mark("assistant-send")
+            .props("outlined dense autogrow rows=2")
+            .classes("flex-1")
+            .mark("assistant-input")
+        )
+        area.set_enabled(not self.busy)
+        area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
+        area.on("paste", js_handler=_FILES_JS % ("clipboardData", self._upload.id))
+
+    def _send_button(self) -> None:
+        button = (
+            ui.button(
+                t("assistant.panel.send"),
+                icon="send",
+                on_click=lambda _event=None: self.send_clicked(),
             )
-            button.set_enabled(not self.busy)
-        ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+            .props("unelevated no-caps color=primary")
+            .mark("assistant-send")
+        )
+        button.set_enabled(not self.busy)
 
     def _set_draft(self, value: Any) -> None:
         self.draft = str(value or "")
@@ -2211,6 +2231,9 @@ class AssistantPanel:
         extra: dict[str, Any] = {}
         if self.photos:
             extra["photos"] = [photo["id"] for photo in self.photos]
+            views = {photo["id"]: photo["view"] for photo in self.photos if photo.get("view")}
+            if views:
+                extra["photo_views"] = views
         if self.guided and not self.selection:
             extra["locate"] = True
         await self.send(self.draft.strip(), list(self.selection), clear_draft="main", extra=extra)

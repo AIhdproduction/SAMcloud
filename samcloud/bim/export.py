@@ -120,6 +120,11 @@ def export_level(
     from samcloud.bim.deviation_qa import deviation_report
 
     qa["deviation"] = deviation_report(project_root, str(level_key), plan)
+    from samcloud.dxf.assistant_hooks import user_specified_elements
+
+    specified = user_specified_elements(project_root, str(level_key))
+    if specified:
+        qa["user_specified"] = specified
     qa_json = out_dir / "qa.json"
     qa_html = out_dir / "qa.html"
     qa_json.write_text(json.dumps(qa, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
@@ -391,6 +396,9 @@ def _qa_html(qa: dict[str, Any]) -> str:
     for title, key in (("Opening consistency errors", "openings_consistency_errors"), ("Wall overlaps", "wall_overlaps"), ("IDS failures", "ids_failure_details"), ("EXPRESS findings", "express_finding_details"), ("Re-import mismatches", "reimport_mismatches")):
         if qa[key]:
             parts.append(f"<h2>{title}</h2><ul>" + "".join(f"<li>{esc(json.dumps(item, ensure_ascii=False))}</li>" for item in qa[key]) + "</ul>")
+    if qa.get("user_specified"):
+        parts.append("<h2>Specified by the user (not confirmed by the scan)</h2><ul>"
+                     + "".join(f"<li>{esc(row['element'])}</li>" for row in qa["user_specified"]) + "</ul>")
     if "deviation" in qa:
         from samcloud.bim.deviation_qa import deviation_html
 

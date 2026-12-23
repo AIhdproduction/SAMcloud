@@ -227,6 +227,15 @@ def test_choice_text_uses_the_recommended_label_without_a_model(
     assert dxf_page.ai_choice_text() == ("AI: Ollama (local) · recommended model", True)
 
 
+def test_automatic_opus_is_shown_with_its_name() -> None:
+    from samcloud.assistant.settings import AUTO_OPUS, model_label, newest_opus
+
+    model = newest_opus("claude_code")
+    assert model_label("claude_code", AUTO_OPUS, "de") == f"Automatisch – neustes Opus ({model})"
+    assert AUTO_OPUS not in model_label("anthropic", "", "en") and model in model_label("anthropic", "", "en")
+    assert model_label("claude_code", "claude-sonnet-5-5") == "claude-sonnet-5-5" and model_label("ollama", "") == ""
+
+
 def test_review_rows_follow_the_page_level_order(tmp_path: Path) -> None:
     reports = tmp_path / "reports"
     reports.mkdir()
