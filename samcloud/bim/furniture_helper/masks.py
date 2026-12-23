@@ -3,8 +3,9 @@
 
 One SAM3 pass per render with three prompt groups: the object's label, person / face, screens.  The object mask is
 the union of the label's SAM components that overlap the object's projected points (the instance), else the cleaned
-point splat.  Person pixels on the object mean the camera operator stands in front of it: that view is not used.  The
-person / screen raster is also the privacy mask for every image that goes to the AI (pixelated there).
+point splat.  Person pixels on the object mean the camera operator stands in front of it: that view is not used.
+These labels only find the object.  What is private comes from the project's privacy masks (``views.PrivateSource``) and
+always wins over the object.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from samcloud.assistant.visual.privacy_masks import MASK_NONE, MASK_PERSON, MASK_SCREEN, SCREEN_PROMPTS
+from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, SCREEN_PROMPTS, privacy_regions
 
 PERSON_PROMPTS = ("person", "face")
 MIN_OVERLAP = 0.3  # share of a SAM component that must lie on the projected object points
@@ -64,12 +65,18 @@ class SamMasker:
             pass
 
 
-def object_mask(labels: np.ndarray, points: np.ndarray, *, is_screen: bool = False) -> tuple[np.ndarray, dict[str, Any]]:
-    """(object mask, info) from the SAM raster (1 object, 2 person, 3 screen) and the projected point mask."""
+def object_mask(labels: np.ndarray, points: np.ndarray, private: np.ndarray, *, is_screen: bool = False) -> tuple[np.ndarray, dict[str, Any]]:
+    """(object mask, info) from the SAM raster (1 object, 2 person, 3 screen), the projected point mask and the
+    privacy raster ``private`` of the same view: its persons and plates (already widened there) are never part of the
+    object, nor is the widened person of the SAM raster."""
     import cv2
 
     info: dict[str, Any] = {}
-    sam = (labels == 1) | ((labels == 3) & is_screen)
+    person = (labels == 2) | (private == MASK_PERSON)
+    hidden = person | (private == MASK_PLATE)
+    for region in privacy_regions(np.where(labels == 2, MASK_PERSON, 0)).values():
+        hidden |= region > 0
+    sam = ((labels == 1) | ((labels == 3) & is_screen)) & ~hidden
     count, components = cv2.connectedComponents(sam.astype(np.uint8))
     keep = np.zeros_like(sam)
     for index in range(1, count):
@@ -77,22 +84,13 @@ def object_mask(labels: np.ndarray, points: np.ndarray, *, is_screen: bool = Fal
         overlap = float((part & points).sum()) / max(int(part.sum()), 1)
         if overlap >= MIN_OVERLAP:
             keep |= part
-    person = labels == 2
     info["person_on_object"] = round(float((person & points).sum()) / max(int(points.sum()), 1), 3)
     if keep.sum() >= 0.25 * points.sum():
         info["source"] = "sam"
         info["sam_vs_points_iou"] = round(float((keep & points).sum()) / max(int((keep | points).sum()), 1), 3)
         return keep, info
     info["source"] = "points"
-    return points.copy(), info
-
-
-def privacy_raster(labels: np.ndarray, *, is_screen: bool = False) -> np.ndarray:
-    raster = np.full(labels.shape, MASK_NONE, np.uint8)
-    raster[labels == 2] = MASK_PERSON
-    if not is_screen:
-        raster[labels == 3] = MASK_SCREEN
-    return raster
+    return points & ~hidden, info
 
 
 def rgba_crop(image_bgr: np.ndarray, mask: np.ndarray, pad: float = 0.12) -> np.ndarray:

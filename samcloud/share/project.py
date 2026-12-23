@@ -501,8 +501,8 @@ def _copy_tree(source: Path, destination: Path) -> None:
 
 def build_project_package(project_dir: Path | str, package_dir: Path | str, *, config: dict[str, Any],
                           progress_for_phase: Callable[[int], Callable[[float, str], None]], check: Callable[[], None],
-                          max_points: int, converter: Path | None = None) -> dict[str, Any]:
-    """Build the point cloud, DXF and IFC views for a project-share package."""
+                          max_points: int, converter: Path | None = None, photos: bool = False) -> dict[str, Any]:
+    """Build the point cloud, DXF and IFC views for a project-share package; ``photos`` adds the pixelated photos."""
     directory, package = Path(project_dir), Path(package_dir)
     prepare = progress_for_phase(0)
     points, original = export.prepare_points(directory, max_points, prepare, check)
@@ -572,7 +572,12 @@ def build_project_package(project_dir: Path | str, package_dir: Path | str, *, c
                     "default_level": next((level.key for level in levels if level.key == "site"), levels[0].key if levels else "site"),
                     "levels": level_rows}
     (package / "data" / "project.json").write_text(json.dumps(project_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    result: dict[str, Any] = {"points": len(points), "views": view_names, "levels": [level.key for level in levels]}
+    if photos:
+        from samcloud.share.photos import add_photos
+
+        result["photos"] = add_photos(directory, package, [level.key for level in ifc_levels], progress_for_phase(5), check)
     problems = export.scan_package(package)
     if problems:
         raise RuntimeError(_text("share.project.privacy_failed", "Datenschutzprüfung fehlgeschlagen: {problems}", problems="; ".join(problems[:5])))
-    return {"points": len(points), "views": view_names, "levels": [level.key for level in levels]}
+    return result

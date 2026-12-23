@@ -36,6 +36,7 @@ from samcloud.assistant.visual.views import (
     project_geometry,
     select_views,
 )
+from samcloud.core.images import read_stored
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -415,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
                 skipped.append({"name": str(view.name), "reason": "image missing"})
                 continue
             try:
-                image = cv2.imread(str(view.image_path), cv2.IMREAD_COLOR)
+                image = read_stored(view.image_path)
             except Exception as error:  # noqa: BLE001
                 skipped.append(
                     {

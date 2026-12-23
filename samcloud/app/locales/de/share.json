@@ -45,7 +45,15 @@
     "dxf_language_export": "DXF in der App-Sprache neu exportieren",
     "privacy_failed": "Datenschutzprüfung fehlgeschlagen: {problems}",
     "unavailable_error": "Verfügbar nach dem DXF/IFC-Export: Punktwolke, DXF und IFC-Modell müssen vorhanden sein.",
-    "qr_created": "QR-Code erzeugt"
+    "qr_created": "QR-Code erzeugt",
+    "photos": "Fotos mitteilen (verpixelt)",
+    "photos_counting": "Anzahl Bilder und Grösse werden ermittelt …",
+    "photos_none": "Keine passenden Projektbilder gefunden.",
+    "photos_info": "{selected} von {total} Bildern, zusätzlich etwa {size} MB",
+    "photos_line": "Fotos: {count} (verpixelt)",
+    "photos_withheld": "{count} Bilder weggelassen, weil sie nicht verpixelt werden konnten (z. B. zu wenig freier Grafikspeicher).",
+    "confirm_photos": "Auch Projektfotos werden öffentlich erreichbar. Personen, Bildschirme und Kontrollschilder werden automatisch verpixelt; Orts- und Aufnahmedaten werden entfernt. Die Erkennung kann einzelne Stellen übersehen.",
+    "phase_photos": "Fotos verpixeln"
   },
   "setup": {
     "title": "Cloudflare R2 einrichten",

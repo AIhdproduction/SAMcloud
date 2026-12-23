@@ -27,6 +27,7 @@ from samcloud.control_points.auto_detect import (
     predict_observations,
     triangulate_observations,
 )
+from samcloud.core.images import read_stored
 
 LOGGER = logging.getLogger(__name__)
 
@@ -244,7 +245,7 @@ def _write_crops(
             jobs += [(name, p.image, p.u, p.v, 2 * CROP_PX + 72, "pred_") for p in central]
     for name, image_name, u, v, size, prefix in jobs:
         path = image_paths.get(image_name)
-        image = cv2.imread(str(path), cv2.IMREAD_COLOR) if path is not None else None
+        image = read_stored(path) if path is not None else None
         if image is None:
             continue
         stem = Path(image_name).stem

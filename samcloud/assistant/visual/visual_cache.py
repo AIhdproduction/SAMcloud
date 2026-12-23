@@ -22,9 +22,11 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
-CACHE_VERSION = "1"
+CACHE_VERSION = "2"  # 2: stored pixels, not turned by the EXIF orientation
 CACHE_DIRECTORY = ("processing_cache", "visual_cache", "views")
 DEFAULT_WORK_PX = 480
 MIN_WORK_PX = 8
@@ -316,7 +318,7 @@ def load_working_raster(
             return cached
 
     cv2 = _cv2()
-    bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    bgr = read_stored(image_path)
     if bgr is None:
         return None
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)

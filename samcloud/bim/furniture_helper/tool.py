@@ -9,7 +9,8 @@ Result (JSON-able dict, cached per item under ``products/bim/furniture_helper/<l
      "params_trellis": {...}, "params_points": {...}, "model_deviation": {"rmse_m", "p90_m", "size_model_m", ...},
      "suggestion": {"op": "set_furniture_structure", "params": {...}} | None, "images": [paths]}
 
-or ``{"available": false, "reason": ...}``.  Images for the AI are privacy-pixelated (persons, faces, screens).
+or ``{"available": false, "reason": ...}``.  Images for the AI are rendered from photos pixelated
+with the project's privacy masks; a view with a photo without a valid mask is not used.
 """
 
 from __future__ import annotations
@@ -85,7 +86,9 @@ def _object_points(cloud: Any, plan: Any, item: Any) -> np.ndarray:
 
 
 def _key(item: Any, count: int) -> str:
-    payload = json.dumps({"v": CACHE_VERSION, "id": item.id, "instance": item.instance_id, "points": count,
+    from samcloud.assistant.visual.privacy_masks import PRIVACY_VERSION
+
+    payload = json.dumps({"v": CACHE_VERSION, "privacy": PRIVACY_VERSION, "id": item.id, "instance": item.instance_id, "points": count,
                           "footprint": item.footprint, "z": [item.z_min, item.z_max]}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -150,14 +153,11 @@ def _suggestion(role: str, params: dict[str, Any], current_top_m: float | None) 
     return None
 
 
-def _overlay(image: np.ndarray, privacy: np.ndarray, mask: np.ndarray, fitted_uv: np.ndarray | None,
+def _overlay(private_image: np.ndarray, mask: np.ndarray, fitted_uv: np.ndarray | None,
              model_uv: np.ndarray | None) -> bytes:
     import cv2
 
-    from samcloud.assistant.visual.privacy_masks import apply_privacy
-
-    rgb = apply_privacy(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), privacy)
-    canvas = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    canvas = private_image.copy()
     contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(canvas, contours, -1, (0, 220, 0), 2)
     for uv, colour in ((model_uv, (255, 200, 0)), (fitted_uv, (255, 0, 255))):
@@ -212,12 +212,14 @@ def _probe(project: Path, plan: Any, element_id: str, level_id: str, force: bool
 
     from samcloud.assistant import photos
     from samcloud.assistant.pointcloud import ProjectCloud
+    from samcloud.assistant.visual.privacy_masks import privacy_session
     from samcloud.bim.deviation_qa import model_samples
     from samcloud.bim.furniture_helper import masks as mask_lib
+    from samcloud.core.gpu_memory import release_cuda_memory
     from samcloud.bim.furniture_helper import trellis as trellis_lib
     from samcloud.bim.furniture_helper.fit import fit_mesh, load_mesh
     from samcloud.bim.furniture_helper.params import structure_parameters, to_item_frame
-    from samcloud.bim.furniture_helper.views import candidate_views, group_frames, image_reader, render, visible_samples
+    from samcloud.bim.furniture_helper.views import PrivateSource, candidate_views, group_frames, image_reader, render, visible_samples
 
     started = time.perf_counter()
     item = _item(plan, element_id)
@@ -288,39 +290,48 @@ def _probe(project: Path, plan: Any, element_id: str, level_id: str, force: bool
             return result
         masker = mask_lib.SamMasker()
     read = image_reader(project)
+    private_source = PrivateSource(project)
     folder.mkdir(parents=True, exist_ok=True)
-    chosen, crops = [], []
+    chosen, crops, withheld = [], [], 0
     is_screen = any(word in label.lower() for word in ("monitor", "television", "screen", "tv"))
-    try:
-        for view in candidates:
-            image, valid = render(view.frame, view.camera, read)
-            if valid.mean() < 0.5:
-                continue
-            uv = view.uv[view.visible]
-            radius = max(2, int(0.012 * view.camera.width))
-            points = mask_lib.point_mask(image.shape[:2], uv, radius)
-            labels = masker(image, label)
-            mask, info = mask_lib.object_mask(labels, points, is_screen=is_screen)
-            if info["person_on_object"] > OPERATOR_SHARE:
-                continue  # the camera operator stands in front of the object
-            k = len(chosen)
-            crop = mask_lib.rgba_crop(image, mask)
-            crop_path = folder / f"crop{k}.png"
-            cv2.imwrite(str(crop_path), cv2.cvtColor(crop, cv2.COLOR_RGBA2BGRA))
-            crops.append(crop_path)
-            view.image = image
-            chosen.append((view, mask, mask_lib.privacy_raster(labels, is_screen=is_screen), info))
-            if len(chosen) >= MAX_VIEWS:
-                break
-    finally:
-        if hasattr(masker, "release"):
-            masker.release()
+    with privacy_session() as session:
+        try:
+            for view in candidates:
+                image, valid = render(view.frame, view.camera, read)
+                if valid.mean() < 0.5:
+                    continue
+                private = private_source.render(view.frame, view.camera)
+                if private is None:
+                    withheld += 1
+                    continue
+                private_image, raster = private
+                uv = view.uv[view.visible]
+                radius = max(2, int(0.012 * view.camera.width))
+                points = mask_lib.point_mask(image.shape[:2], uv, radius)
+                labels = masker(image, label)
+                mask, info = mask_lib.object_mask(labels, points, raster, is_screen=is_screen)
+                if info["person_on_object"] > OPERATOR_SHARE or not mask.any():
+                    continue  # the camera operator stands in front of the object
+                k = len(chosen)
+                crop = mask_lib.rgba_crop(image, mask)
+                crop_path = folder / f"crop{k}.png"
+                cv2.imwrite(str(crop_path), cv2.cvtColor(crop, cv2.COLOR_RGBA2BGRA))
+                crops.append(crop_path)
+                view.image = private_image
+                chosen.append((view, mask, info))
+                if len(chosen) >= MAX_VIEWS:
+                    break
+        finally:
+            if hasattr(masker, "release"):
+                masker.release()
+            session.labelers.clear()  # TRELLIS needs the GPU next, also inside the session of a review
+            release_cuda_memory()
     result["views"] = [{"frame": v.frame.key, "elevation_deg": _r(v.elevation_deg, 1), "azimuth_deg": _r(v.azimuth_deg, 1),
                         "distance_m": _r(v.distance_m, 2), "mask_source": info["source"],
                         "person_on_object": info["person_on_object"], "sam_vs_points_iou": info.get("sam_vs_points_iou")}
-                       for v, _m, _p, info in chosen]
+                       for v, _m, info in chosen]
     if not chosen:
-        result.update(available=False, reason="every free view shows a person in front of the object")
+        result.update(available=False, reason="photo withheld: privacy mask missing" if withheld else "every free view shows a person in front of the object")
         return result
     # TRELLIS
     fitted = None
@@ -368,7 +379,7 @@ def _probe(project: Path, plan: Any, element_id: str, level_id: str, force: bool
     images = []
     fitted_cam = photos._to_camera_frame(camera_model, project, plan, _to_local(plan, fitted)) if fitted is not None else None
     model_cam = photos._to_camera_frame(camera_model, project, plan, _to_local(plan, model[:: max(1, len(model) // 4000)])) if len(model) else None
-    for k, (view, mask, privacy, _info) in enumerate(chosen):
+    for k, (view, mask, _info) in enumerate(chosen):
         fuv = None
         if fitted_cam is not None:
             visible, uv = visible_samples(view.camera, fitted_cam[::4], np.empty((0, 3)))
@@ -377,7 +388,7 @@ def _probe(project: Path, plan: Any, element_id: str, level_id: str, force: bool
         if model_cam is not None:
             u, v, z = project_np(view.camera, model_cam)
             muv = np.column_stack((u, v))[z > 0.05]
-        data = _overlay(view.image, privacy, mask, fuv, muv)
+        data = _overlay(view.image, mask, fuv, muv)
         path = folder / f"overlay{k}.jpg"
         path.write_bytes(data)
         images.append(str(path))

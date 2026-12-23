@@ -33,6 +33,8 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
 LOCK = threading.RLock()
@@ -270,7 +272,7 @@ def render_overlay(project: Any, holder: Any, view: Any, geometry: Any, *, eleme
     image_path = getattr(photo, "image_path", None)
     if image_path is None:
         return None, "no image"
-    bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    bgr = read_stored(image_path)
     if bgr is None:
         return None, "image unreadable"
     safe = _privacy(project, image_path, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))

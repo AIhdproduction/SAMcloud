@@ -38,7 +38,7 @@ NiceGUI pages  (samcloud/app)
 | `samcloud/assistant/` | optional AI review and chat for DXF / IFC, see [below](#ai-assistant-and-review) and [ai_review.md](ai_review.md) |
 | `samcloud/bench/` | benchmark harness (`python -m samcloud.bench`, `samcloud.bench.optimize_loop`): measures a `*_bench` copy of a project on fixed metric sets and compares candidate states |
 | `samcloud/report/` | processing report PDF and its data layer (`collect.py`, `run_metrics_writer.py`); see [protocol.md](protocol.md) |
-| `samcloud/share/` | sharing a classified point cloud and the exports as a static viewer package with a QR code |
+| `samcloud/share/` | sharing a classified point cloud and the exports as a static viewer package with a QR code; `photos.py` adds the pixelated photos and documents the camera list `data/photos.json` |
 | `samcloud/tools/` | command-line helpers (class import from a Nomivox preset, gravity alignment, `class_audit` for comparing classification variants) |
 | `samcloud/engine/` | the processing implementation; see below |
 

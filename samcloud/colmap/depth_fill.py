@@ -48,6 +48,7 @@ import numpy as np
 
 from samcloud.engine.ply_io import read_vertex_array
 from samcloud.colmap.plane_fill import View, read_colmap_array
+from samcloud.core.images import read_stored
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -1080,7 +1081,7 @@ def fill_classified_from_prior(
     existing = np.column_stack((vertex["x"], vertex["y"], vertex["z"])).astype(np.float64)
 
     def read_image(name: str) -> np.ndarray | None:
-        image = cv2.imread(str(dense_dir / "images" / name), cv2.IMREAD_COLOR)
+        image = read_stored(dense_dir / "images" / name)
         return None if image is None else image[:, :, ::-1]
 
     def read_labels(name: str) -> np.ndarray | None:

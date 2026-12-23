@@ -33,6 +33,8 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
 PHOTO_VERSION = "1"
@@ -471,7 +473,7 @@ class FacadePhotoDetector:
         import cv2
 
         path = getattr(view, "image_path", None)
-        image = cv2.imread(str(path)) if path is not None else None
+        image = read_stored(path) if path is not None else None
         if image is not None:
             image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         self._images[key] = image

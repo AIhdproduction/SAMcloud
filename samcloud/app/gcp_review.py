@@ -16,6 +16,7 @@ import yaml
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.control_points.apriltags import load_tag_detections
 from samcloud.control_points.repository import load_detections
+from samcloud.core.images import read_stored
 
 
 MIN_CROP_SIZE = 16
@@ -227,7 +228,7 @@ def image_crop(
     if not all(math.isfinite(value) for value in (center_u, center_v)):
         raise ValueError("Crop coordinates must be finite")
     crop_size = clamp_crop_size(size)
-    pixels = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    pixels = read_stored(image_path)  # u/v are stored pixels
     if pixels is None:
         raise FileNotFoundError("Image cannot be read")
     height, width = pixels.shape[:2]

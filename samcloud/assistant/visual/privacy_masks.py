@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Privacy masks and pixelation for every image that is sent to an AI model or stored in an AI dossier.
 
-Owner decision (binding): persons, faces and screens must be pixelated in *every* image that goes to any AI provider
-(local Ollama, Claude, OpenAI, OpenRouter) and in every image saved into AI dossiers / reports.  Local measurement code
-(openings3d, lines3d, class_audit, image_edges) keeps using the original images untouched.
+Owner decision (binding): persons, faces, screens and licence plates must be pixelated in *every* image that goes to any
+AI provider (local Ollama, Claude, OpenAI, OpenRouter) and in every image saved into AI dossiers / reports.  Local
+measurement code (openings3d, lines3d, class_audit, image_edges) keeps using the original images untouched.
 
 The masks are produced in a separate pre-step (:func:`build_privacy_masks` / :func:`ensure_privacy_masks`): SAM3 is run
 once per needed image with the prompts in :data:`DEFAULT_PROMPTS` and the resulting per-pixel classes are cached as a
-small uint8 raster (``0`` none, ``1`` person/face, ``2`` screen) next to the project.  Screen outlines that an earlier
-SAM pass already recorded (``products/classified/screen_masks.json.gz``) are reused, so only the person prompts have to
-run for those views.
+small uint8 raster (``0`` none, ``1`` person/face, ``2`` screen, ``3`` licence plate) next to the project, in the frame
+of the *stored* pixels: every consumer has to read photos with :mod:`samcloud.core.images`, never with ``cv2.imread``,
+which turns them by their EXIF orientation.  Screen outlines that an earlier SAM pass already recorded
+(``products/classified/screen_masks.json.gz``) are reused, so only the person and plate prompts have to run for those
+views.
 
 Safety rules:
 
@@ -34,23 +36,28 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
 from samcloud.core.gpu_memory import gpu_free_gb, release_cuda_memory
+from samcloud.core.images import decode_stored, exif_orientation, turn_back, turn_upright
 
 LOGGER = logging.getLogger(__name__)
 
 # Bump when the prompt set or the mask semantics change: cached masks are then stale and get rebuilt.
 # 2: screen masks are now precision-filtered (confidence / area / rectangle shape / window overlap); old masks had the
 #    broad reused "television" polygons over a wardrobe and a window.
-PRIVACY_VERSION = "2"
+# 3: masks are computed on the stored pixels (no EXIF orientation) of exactly the hashed file; licence plates added.
+# 4: SAM sees the photo upright (the mask is turned back to the stored pixels); large plate hits need a normal score.
+# 5: size limit of plate hits per connected area; what touches a sure plate stays.
+PRIVACY_VERSION = "5"
 INDEX_SCHEMA = 1
 
 MASK_NONE = 0
 MASK_PERSON = 1
 MASK_SCREEN = 2
+MASK_PLATE = 3
 
 PERSON_PROMPTS: tuple[str, ...] = ("person", "face")
 SCREEN_PROMPTS: tuple[str, ...] = (
@@ -59,6 +66,13 @@ SCREEN_PROMPTS: tuple[str, ...] = (
     "laptop screen",
     "phone screen",
 )
+PLATE_PROMPTS: tuple[str, ...] = ("number plate", "license plate")  # the first scores 0.7-0.9 where the second gets 0.2
+# below the 0.4 of the other passes: readable but turned plates only reach 0.2, a needless small block costs little
+PLATE_MIN_CONFIDENCE = 0.15
+# ... but not a big one: a plate covers more than 2 % of the picture only within about 1.5 m (0.52 x 0.11 m, 70 degrees
+# field of view), large and sharp enough to reach the 0.4 of the other passes. Below that a big hit is a wall or a door.
+PLATE_LARGE_SHARE = 0.02
+PLATE_LARGE_MIN_CONFIDENCE = 0.4
 WINDOW_PROMPTS: tuple[str, ...] = ("window",)
 DEFAULT_PROMPTS: tuple[str, ...] = (*PERSON_PROMPTS, *SCREEN_PROMPTS)
 
@@ -68,6 +82,7 @@ MASK_SUFFIX = ".png"
 
 DEFAULT_MIN_GPU_GB = 6.0
 PERSON_DILATION_PX = 8
+PLATE_DILATION_PX = 4
 SCREEN_EROSION_PX = 4
 MIN_BLOCK_PX = 12
 BLOCK_DIVISOR = 30.0
@@ -534,6 +549,44 @@ def _label_classes(labeler: Any) -> tuple[int | None, int | None]:
     return person, screen
 
 
+def _plausible_plates(found: np.ndarray, confidence: np.ndarray) -> np.ndarray:
+    """``found`` without large uncertain hits (see :data:`PLATE_LARGE_SHARE`).
+
+    A hit is a connected area of one confidence, so a small plate inside a rejected large hit stays.  A large plate can
+    be split over SAM tiles with different scores: an area connected to a sure plate always stays.
+    """
+    import cv2
+
+    sure = found & (confidence >= PLATE_LARGE_MIN_CONFIDENCE)
+    _count, areas = cv2.connectedComponents(found.astype(np.uint8))
+    unsure = found & ~np.isin(areas, np.unique(areas[sure]))
+    limit = PLATE_LARGE_SHARE * found.size
+    keep = found.copy()
+    for value in np.unique(confidence[unsure]):
+        hit = unsure & (confidence == value)
+        if hit.sum() <= limit:
+            continue
+        _count, parts, stats, _centres = cv2.connectedComponentsWithStats(hit.astype(np.uint8))
+        large = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] > limit) + 1
+        keep &= ~np.isin(parts, large)
+    return keep
+
+
+@contextlib.contextmanager
+def _min_confidence(labeler: Any, value: float) -> Iterator[None]:
+    """Detection threshold for one pass (the SAM model is shared by all passes)."""
+    args = getattr(getattr(labeler, "predictor", None), "args", None)
+    before = getattr(args, "conf", None)
+    if before is None:  # a labeler without a threshold (tests)
+        yield
+        return
+    args.conf = value
+    try:
+        yield
+    finally:
+        args.conf = before
+
+
 def _labeler_for(
     cache: dict[str, Any],
     key: str,
@@ -545,7 +598,12 @@ def _labeler_for(
     if injected is not None:
         return injected
     if key not in cache:
-        cache[key] = _make_labeler(class_names, prompts)
+        labeler = _make_labeler(class_names, prompts)
+        # the prompts are passed with every call: all passes share one SAM model instead of loading it once each
+        shared = next((other.predictor for other in cache.values() if hasattr(other, "predictor")), None)
+        if shared is not None:
+            labeler.predictor = shared
+        cache[key] = labeler
     return cache[key]
 
 
@@ -775,6 +833,7 @@ def build_privacy_masks(
     worker = None
     screen_worker = None
     window_worker = None
+    plate_worker = None
     saved = {"count": 0, "at": time.monotonic()}
 
     def save_index() -> None:
@@ -793,13 +852,26 @@ def build_privacy_masks(
             if limit is not None and time.monotonic() >= limit:
                 skipped = [item[0] for item in pending[number - 1 :]]
                 break
-            screen_view = screen_views.get(name)
+            # cube faces can be asked for by path; the recorded screens carry the name ``<face>/<file>``
+            screen_view = screen_views.get(name) or screen_views.get("/".join(path.parts[-2:]))
             try:
+                # one read: hash, mask and (in :func:`masked_pixels`) the shared photo refer to the same stored pixels
+                data = path.read_bytes()
+                pixels = decode_stored(data)
+                if pixels is None:
+                    raise ValueError("image unreadable")
+                orientation = exif_orientation(data)
+                upright = turn_upright(pixels[..., ::-1], orientation)
+
+                def score(labeler_: Any) -> tuple[np.ndarray, np.ndarray]:
+                    """Labels and confidence in the stored frame; the labeler sees the upright picture."""
+                    found, sure = labeler_.label_image_scores(upright)
+                    return turn_back(np.asarray(found), orientation), turn_back(np.asarray(sure), orientation)
+
                 if labeler is not None:
                     # tests: one combined person+screen fake labeler
                     worker = labeler
-                    raw_labels, confidence = worker.label_image_scores(path)
-                    labels = np.asarray(raw_labels)
+                    labels, confidence = score(worker)
                     person_id, screen_id = _label_classes(worker)
                     person_mask = (
                         (labels == person_id).astype(np.uint8)
@@ -808,6 +880,7 @@ def build_privacy_masks(
                     )
                     screen_labels = labels
                     screen_index = screen_id
+                    plate_mask = np.zeros(labels.shape, dtype=bool)
                 else:
                     # production: the person-only pass keeps the strict person mask exactly as before; screens and
                     # windows run separately so a screen prompt can never take a person pixel.
@@ -818,8 +891,8 @@ def build_privacy_masks(
                         [list(person_prompts)],
                         None,
                     )
-                    person_labels, _ = worker.label_image_scores(path)
-                    person_mask = (np.asarray(person_labels) == 1).astype(np.uint8)
+                    person_labels, _ = score(worker)
+                    person_mask = (person_labels == 1).astype(np.uint8)
                     screen_worker = _labeler_for(
                         labeler_cache,
                         "screen",
@@ -827,10 +900,21 @@ def build_privacy_masks(
                         [list(screen_prompts)],
                         None,
                     )
-                    raw_screen, confidence = screen_worker.label_image_scores(path)
-                    screen_labels = np.asarray(raw_screen)
+                    screen_labels, confidence = score(screen_worker)
                     screen_index = 1
+                    plate_worker = _labeler_for(
+                        labeler_cache,
+                        "plate",
+                        ["plate"],
+                        [list(PLATE_PROMPTS)],
+                        None,
+                    )
+                    with _min_confidence(plate_worker, PLATE_MIN_CONFIDENCE):
+                        plate_labels, plate_confidence = score(plate_worker)
+                    plate_mask = _plausible_plates(plate_labels == 1, plate_confidence)
                 height, width = person_mask.shape
+                if not pixels.shape[:2] == screen_labels.shape == plate_mask.shape == (height, width):
+                    raise ValueError("mask and image have different sizes")
 
                 reused_polys = (
                     _reused_screen_polygons(screen_view, width, height)
@@ -869,10 +953,8 @@ def build_privacy_masks(
                             None,
                         )
                     if window_worker is not None:
-                        window_labels, _window_conf = window_worker.label_image_scores(
-                            path
-                        )
-                        window_mask = (np.asarray(window_labels) == 1).astype(np.uint8)
+                        window_labels, _window_conf = score(window_worker)
+                        window_mask = (window_labels == 1).astype(np.uint8)
 
                 reused_screen, reused_details = _filter_reused_screens(
                     reused_polys,
@@ -892,6 +974,7 @@ def build_privacy_masks(
                     reused_screen == MASK_SCREEN
                 )
                 mask[screen_pixels & (mask != MASK_PERSON)] = MASK_SCREEN
+                mask[plate_mask & (mask != MASK_PERSON)] = MASK_PLATE
 
                 mask_name = f"{key}{MASK_SUFFIX}"
                 mask_path = cache_dir(project) / mask_name
@@ -904,7 +987,7 @@ def build_privacy_masks(
                     "name": name,
                     "path": str(path.resolve()),
                     "rel_path": _relative(project, path),  # A copied / moved project keeps its masks
-                    "sha1": _content_hash(path, stat),
+                    "sha1": hashlib.sha1(data).hexdigest(),
                     "width": int(width),
                     "height": int(height),
                     "mtime_ns": int(stat.st_mtime_ns),
@@ -913,6 +996,8 @@ def build_privacy_masks(
                     "person_prompts": list(person_prompts),
                     "screen_prompts": list(screen_prompts),
                     "window_prompts": list(WINDOW_PROMPTS),
+                    "plate_prompts": list(PLATE_PROMPTS),
+                    "plate_px": int(np.count_nonzero(plate_mask)),
                     "screen_reused": bool(reused_polys),
                     "screen_sam_px": int(np.count_nonzero(sam_screen == MASK_SCREEN)),
                     "screen_reused_px": int(
@@ -956,8 +1041,7 @@ def build_privacy_masks(
             try:
                 # drop the SAM predictors before handing the memory back, otherwise empty_cache() cannot release it
                 labeler_cache.clear()
-                worker = None
-                screen_worker = None
+                worker = screen_worker = plate_worker = window_worker = None
                 release_cuda_memory()
             except Exception:  # noqa: BLE001 - never let freeing the GPU break the pre-step
                 pass
@@ -1084,11 +1168,11 @@ def _pixelate(image: np.ndarray, block: int) -> np.ndarray:
 
 
 def apply_privacy(image_rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """Pixelate persons / faces hard and the inner screen content, leaving everything else untouched.
+    """Pixelate persons / faces, licence plates and the inner screen content, leaving everything else untouched.
 
-    Person / face regions are dilated by :data:`PERSON_DILATION_PX`; screens are eroded by
-    :data:`SCREEN_EROSION_PX` so the frame outline stays recognisable.  The block size is
-    ``max(12 px, 1/30 of the region's bounding box)``.
+    The block size is ``max(12 px, 1/30 of the region's bounding box)``; a licence plate gets blocks of half its own
+    height, so its characters cannot be read.  A mask of other proportions than the image belongs to another image or
+    orientation and raises ``ValueError`` (fail-closed) instead of being stretched over it.
     """
     import cv2
 
@@ -1099,13 +1183,43 @@ def apply_privacy(image_rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
     if mask.ndim != 2:
         raise ValueError("mask must be a 2D uint8 raster")
     if mask.shape[:2] != image.shape[:2]:
+        if abs(mask.shape[1] * image.shape[0] - mask.shape[0] * image.shape[1]) > 0.02 * mask.shape[0] * image.shape[1]:
+            raise ValueError("mask and image have different proportions")
         mask = cv2.resize(
             mask, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_NEAREST
         )
     result = image.copy()
+    for value, region in privacy_regions(mask).items():
+        if value == MASK_PLATE:
+            count, _labels, boxes, _centres = cv2.connectedComponentsWithStats(region)
+            parts = [boxes[index][:4] for index in range(1, count)]
+        else:
+            parts = [cv2.boundingRect(region)]
+        for x, y, width, height in parts:
+            if value == MASK_PLATE:
+                block = max(MIN_BLOCK_PX, int(round(min(width, height) / 2)))
+                window = (slice(y, y + height), slice(x, x + width))
+            else:
+                block = max(MIN_BLOCK_PX, int(round(max(width, height) / BLOCK_DIVISOR)))
+                window = (slice(None), slice(None))
+            selected = region[window].astype(bool)
+            result[window][selected] = _pixelate(result[window], block)[selected]
+    return result
+
+
+def privacy_regions(mask: np.ndarray) -> dict[int, np.ndarray]:
+    """The pixels :func:`apply_privacy` replaces, per mask value (uint8 0/1).
+
+    Persons / faces and licence plates are dilated (:data:`PERSON_DILATION_PX`, :data:`PLATE_DILATION_PX`); screens are
+    eroded by :data:`SCREEN_EROSION_PX` so the frame outline stays recognisable.
+    """
+    import cv2
+
+    regions: dict[int, np.ndarray] = {}
     for value, grow, shrink in (
         (MASK_PERSON, PERSON_DILATION_PX, 0),
         (MASK_SCREEN, 0, SCREEN_EROSION_PX),
+        (MASK_PLATE, PLATE_DILATION_PX, 0),
     ):
         region = (mask == value).astype(np.uint8)
         if not region.any():
@@ -1119,38 +1233,63 @@ def apply_privacy(image_rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
             if eroded.any():
                 region = eroded
             # else: a screen thinner than 2 x shrink px -> pixelate the whole mask (fail-safe, never leave it clear)
-        if not region.any():
+        regions[value] = region
+    return regions
+
+
+def was_pixelated(clear: np.ndarray, private: np.ndarray, mask: np.ndarray) -> bool:
+    """Independent check of a finished picture: every masked region lost its detail.
+
+    Inside a masked region each pixel has either changed or lies in an area without detail (pixelating a plain surface
+    changes nothing).  Up to 10 % of the detailed pixels of a connected region may keep their value by coincidence.
+    """
+    import cv2
+
+    if clear.shape != private.shape or mask.shape != clear.shape[:2]:
+        return False
+    same = (clear == private).all(axis=2)
+    kernel = np.ones((3, 3), np.uint8)
+    detailed = (cv2.dilate(clear, kernel).astype(np.int16) - cv2.erode(clear, kernel)).max(axis=2) > 12
+    for region in privacy_regions(mask).values():
+        count, labels = cv2.connectedComponents(region)
+        total = np.bincount(labels[detailed], minlength=count)[1:]
+        kept = np.bincount(labels[detailed & same], minlength=count)[1:]
+        if (kept > np.maximum(0.1 * total, 10)).any():
+            return False
+    return True
+
+
+def _entries_for_image(
+    project: Path | str, image_path_value: Path | str
+) -> list[dict[str, Any]]:
+    """Entries of an image, by absolute path first, then by the path relative to a copied / moved project.  The same file
+    can have several: one per view name it was asked for."""
+    index = _load_index(project)
+    try:
+        wanted = Path(image_path_value).resolve()
+    except OSError:
+        return []
+    entries = [entry for entry in (index.get("masks") or {}).values() if isinstance(entry, dict) and entry.get("path")]
+    found: list[dict[str, Any]] = []
+    for entry in entries:
+        try:
+            if Path(str(entry["path"])).resolve() == wanted:
+                found.append(entry)
+        except OSError:
             continue
-        ys, xs = np.nonzero(region)
-        box = max(int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
-        block = max(MIN_BLOCK_PX, int(round(box / BLOCK_DIVISOR)))
-        pixelated = _pixelate(result, block)
-        selected = region.astype(bool)
-        result[selected] = pixelated[selected]
-    return result
+    relative = _relative(project, wanted)
+    if relative:
+        found += [entry for entry in entries if entry.get("rel_path") == relative and entry not in found]
+    return found
 
 
 def _entry_for_image(
     project: Path | str, image_path_value: Path | str
 ) -> dict[str, Any] | None:
-    index = _load_index(project)
-    try:
-        wanted = Path(image_path_value).resolve()
-    except OSError:
-        return None
-    entries = [entry for entry in (index.get("masks") or {}).values() if isinstance(entry, dict) and entry.get("path")]
-    for entry in entries:
-        try:
-            if Path(str(entry["path"])).resolve() == wanted:
-                return entry
-        except OSError:
-            continue
-    relative = _relative(project, wanted)  # A copied / moved project: the same image relative to the project
-    if relative:
-        for entry in entries:
-            if entry.get("rel_path") == relative:
-                return entry
-    return None
+    """The entry of an image; a valid one wins over a stale one of the same file."""
+    entries = _entries_for_image(project, image_path_value)
+    valid = (entry for entry in entries if _valid_entry_mask(project, entry, image_path_value) is not None)
+    return next(valid, entries[0] if entries else None)
 
 
 def _valid_entry_mask(
@@ -1193,7 +1332,11 @@ def privacy_image(
     mask = mask_for_image(project, image_path_value)
     if mask is None:
         return None
-    return apply_privacy(image_rgb, mask)
+    try:
+        return apply_privacy(image_rgb, mask)
+    except ValueError as error:  # mask of another orientation / proportion: withhold the photo
+        LOGGER.warning("privacy masks: %s", error)
+        return None
 
 
 def mask_for_image(
@@ -1208,6 +1351,28 @@ def mask_for_image(
     import cv2
 
     return cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
+
+
+def masked_pixels(
+    project: Path | str, image_path_value: Path | str
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """(stored BGR pixels, mask) of an image from one read of the file, or ``None``.
+
+    Stricter than :func:`mask_for_image`, for pictures that get published: the mask must have been computed from exactly
+    these bytes (content hash, never the mtime) and have the size of the pixels.
+    """
+    import cv2
+
+    data = Path(image_path_value).read_bytes()
+    digest = hashlib.sha1(data).hexdigest()
+    for entry in _entries_for_image(project, image_path_value):
+        if entry.get("prompt_version") != PRIVACY_VERSION or entry.get("sha1") != digest:
+            continue
+        pixels = decode_stored(data)
+        mask = cv2.imread(str(cache_dir(project) / str(entry.get("mask") or "")), cv2.IMREAD_UNCHANGED)
+        if pixels is not None and mask is not None and mask.shape == pixels.shape[:2]:
+            return pixels, mask
+    return None
 
 
 _DEFAULT_ENTRY_FOR_IMAGE = _entry_for_image
@@ -1225,30 +1390,26 @@ def valid_mask_lookup(project: Path | str) -> Callable[[Path | str], bool]:
     ):
         return lambda path: bool(has_valid_mask(project, path))
     index = _load_index(project)
-    by_path: dict[Path, dict[str, Any]] = {}
-    by_rel: dict[str, dict[str, Any]] = {}
+    by_path: dict[Path, list[dict[str, Any]]] = {}
+    by_rel: dict[str, list[dict[str, Any]]] = {}
     for entry in (index.get("masks") or {}).values():
         if not isinstance(entry, dict) or not entry.get("path"):
             continue
         try:
-            by_path.setdefault(Path(str(entry["path"])).resolve(), entry)
+            by_path.setdefault(Path(str(entry["path"])).resolve(), []).append(entry)
         except OSError:
             pass
         rel = entry.get("rel_path")
         if rel:
-            by_rel.setdefault(str(rel), entry)
+            by_rel.setdefault(str(rel), []).append(entry)
 
     def check(image_path_value: Path | str) -> bool:
         try:
             wanted = Path(image_path_value).resolve()
         except OSError:
             return False
-        entry = by_path.get(wanted)
-        if entry is None:
-            relative = _relative(project, wanted)
-            if relative:
-                entry = by_rel.get(relative)
-        return _valid_entry_mask(project, entry, wanted) is not None
+        entries = by_path.get(wanted, []) + by_rel.get(_relative(project, wanted) or "", [])
+        return any(_valid_entry_mask(project, entry, wanted) is not None for entry in entries)
 
     return check
 
@@ -1264,8 +1425,10 @@ __all__ = [
     "DEFAULT_WINDOW_IOU_MAX",
     "MASK_NONE",
     "MASK_PERSON",
+    "MASK_PLATE",
     "MASK_SCREEN",
     "PERSON_PROMPTS",
+    "PLATE_PROMPTS",
     "PrivacySession",
     "active_session",
     "privacy_session",
@@ -1284,7 +1447,10 @@ __all__ = [
     "has_valid_mask",
     "image_path",
     "mask_for_image",
+    "masked_pixels",
     "privacy_image",
+    "privacy_regions",
     "prompt_groups",
     "valid_mask_lookup",
+    "was_pixelated",
 ]

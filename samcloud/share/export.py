@@ -419,17 +419,51 @@ def package_size_mb(package_dir: Path) -> float:
 
 _FORBIDDEN_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".webp"}
 _TEXT_SUFFIXES = {".html", ".js", ".css", ".json", ".txt", ".yml", ".yaml", ".md", ".svg"}
+PHOTO_DIRECTORY = "data/photos"
+PHOTO_LIST = "data/photos.json"
 _WINDOWS_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]{1,2}[A-Za-z0-9_.$ -]+[\\/]")
 _UNIX_HOME = re.compile(r"(?:/Users|/home)/[A-Za-z0-9_.-]+/")
 
 
+def _jpeg_is_bare(data: bytes) -> bool:
+    """True for a JPEG that holds only the picture: no EXIF, GPS, XMP, ICC or comment segment and nothing after its end."""
+    if data[:2] != b"\xff\xd8":
+        return False
+    position = 2
+    while position + 4 <= len(data) and data[position] == 0xFF:
+        marker = data[position + 1]
+        if 0xE1 <= marker <= 0xEF or marker == 0xFE:
+            return False
+        if marker == 0xDA:  # the end marker cannot occur inside the compressed picture
+            return data.find(b"\xff\xd9", position) == len(data) - 2
+        position += 2 + int.from_bytes(data[position + 2:position + 4], "big")
+    return False
+
+
+def _listed_photos(root: Path) -> set[str]:
+    """Package paths of the pixelated photos named in the camera list."""
+    try:
+        cameras = json.loads((root / PHOTO_LIST).read_text(encoding="utf-8"))["cameras"]
+        return {f"data/{camera[key]}" for camera in cameras for key in ("image", "preview")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
 def scan_package(package_dir: Path, *, allowed_image_dirs: tuple[str, ...] = (RESOURCE_PREFIX,)) -> list[str]:
-    """Return privacy violations of a package: images, absolute local paths, ``gps_ref`` data (empty = clean)."""
+    """Return privacy violations of a package: images, absolute local paths, ``gps_ref`` data (empty = clean).
+
+    Allowed images: Potree's icons and the photos of the camera list (``samcloud.share.photos``) without any metadata.
+    """
     root = Path(package_dir)
+    photos = _listed_photos(root)
     problems: list[str] = []
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root).as_posix()
         suffix = path.suffix.lower()
+        if relative in photos and relative.startswith(f"{PHOTO_DIRECTORY}/") and suffix == ".jpg":
+            if not _jpeg_is_bare(path.read_bytes()):
+                problems.append(f"photo with metadata: {relative}")
+            continue
         in_potree_resources = "/lib/potree/resources/" in f"/{relative}"
         if suffix in _FORBIDDEN_SUFFIXES and not (in_potree_resources or any(relative.startswith(prefix) for prefix in allowed_image_dirs)):
             problems.append(f"image file: {relative}")

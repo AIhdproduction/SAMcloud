@@ -224,3 +224,68 @@ async def test_project_share_button_appears_live_once(tmp_path: Path, monkeypatc
             await asyncio.sleep(4.5)
             assert _markers(user, "project-share-button") == 1
     i18n.reload_translations()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_photos", [True, False])
+async def test_photo_choice_is_on_by_default_with_own_consent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_photos: bool) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(share_ui, "needs_credentials", lambda: False)
+    monkeypatch.setattr(share_ui, "estimate", lambda _directory: {"total": 205, "selected": 80, "size_mb": 95.0})
+    started: list[dict[str, Any]] = []
+    monkeypatch.setattr(share_ui.share_manager, "start", lambda _directory, **options: started.append(options))
+    with monkeypatch.context() as language:
+        _use_english(language)
+        project = _complete_project(tmp_path)
+        document = _document(project)
+        document["settings"]["project_share_confirmed"] = True  # given earlier, for a package without photos
+        (project / "project.samcloud.yml").write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
+        async with _page_user("/", _home_route, project, monkeypatch) as user:
+            await asyncio.sleep(0.3)
+            user.find(marker="project-share-button").click()
+            await user.should_see(marker="share-photos")
+            assert _element(user, "share-photos").value is True
+            await user.should_see("80 of 205 images, about 95")
+            if not with_photos:
+                with user:
+                    _element(user, "share-photos").value = False
+            user.find(marker="share-start").click()
+            await asyncio.sleep(0.3)
+            assert _markers(user, "share-confirm-photos") == int(with_photos)
+            if with_photos:
+                assert not started
+                user.find(marker="share-confirm-yes").click()
+                await asyncio.sleep(0.3)
+    assert started == [{"kind": PROJECT, "photos": True} if with_photos else {"kind": PROJECT}]
+    assert _document(project)["settings"].get("project_share_photos_confirmed") is (True if with_photos else None)
+    i18n.reload_translations()
+
+
+@pytest.mark.anyio
+async def test_result_names_shared_and_withheld_photos_and_cloud_share_has_no_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(share_ui, "needs_credentials", lambda: False)
+    monkeypatch.setattr(share_ui, "estimate", lambda _directory: {"total": 0, "selected": 0, "size_mb": 0.0})
+    with monkeypatch.context() as language:
+        _use_english(language)
+        project = _complete_project(tmp_path)
+        document = _document(project)
+        document["project_share"] = {"url": "https://example.test/p", "share_id": "p", "provider": "local", "points": 1, "size_mb": 1.0,
+                                     "views": ["pc"], "levels": [], "photos": {"included": 7, "withheld": 2}}
+        (project / "project.samcloud.yml").write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
+
+        def project_route() -> None:
+            share_ui.ShareDialog(project, kind=PROJECT).open()
+
+        def cloud_route() -> None:
+            share_ui.ShareDialog(project, kind=POINTCLOUD).open()
+
+        project_route.__module__ = cloud_route.__module__ = "tests.share_project_ui_route"
+        async with _page_user("/project-photos", project_route, project, monkeypatch) as user:
+            await user.should_see(marker="share-photos-result")
+            assert _element(user, "share-photos-result").text == "Photos: 7 (pixelated)"
+            assert _element(user, "share-photos-withheld").text.startswith("2 images left out")
+        async with _page_user("/cloud-photos", cloud_route, project, monkeypatch) as user:
+            await user.should_see(marker="share-dialog")
+            assert _markers(user, "share-photos") == 0
+    i18n.reload_translations()

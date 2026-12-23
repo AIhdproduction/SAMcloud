@@ -35,6 +35,7 @@ import ultralytics
 from ultralytics.models.sam import SAM3SemanticPredictor
 
 from samcloud.dxf.cancel import CancelToken, check_cancel
+from samcloud.core.images import read_stored
 
 
 def compute_tile_starts(dim, tile, min_overlap_frac=0.2):
@@ -527,7 +528,7 @@ class SemanticLabeler:
                 raise ValueError("RGB image must have shape (height, width, 3)")
             bgr = cv2.cvtColor(np.asarray(image, dtype=np.uint8), cv2.COLOR_RGB2BGR)
         else:
-            bgr = cv2.imread(str(image))
+            bgr = read_stored(image)
             if bgr is None:
                 raise RuntimeError(f"Could not read image {image}")
         return self._label_image_bgr(bgr, progress=progress, cancel=cancel)
@@ -636,8 +637,8 @@ class HeadFusionLabeler:
 
     @staticmethod
     def load_image(image_path):
-        """Load an image through OpenCV and return its pixels and dimensions."""
-        img = cv2.imread(str(image_path))
+        """The stored pixels (the frame of the COLMAP cameras, no EXIF turn) and their dimensions."""
+        img = read_stored(image_path)
         if img is None:
             raise RuntimeError(f"Could not read image {image_path}")
         height, width = img.shape[:2]

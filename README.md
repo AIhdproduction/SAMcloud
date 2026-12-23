@@ -874,7 +874,7 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
   gets the same review profile (`review_provider_profiles.default`).
 - **Photos are on by default** (`review_photos`): images go to every model that
   can see images and never to a text-only model (`text_only: auto`).
-- **Privacy blur is always on:** persons, faces and screens are pixelated in
+- **Privacy blur is always on:** persons, faces, screens and licence plates are pixelated in
   every image sent to a model or stored with the review; a photo without a mask
   is withheld. The setting cannot be switched off.
 - **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
@@ -968,16 +968,26 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 | Button | Where | Available when | Content |
 |---|---|---|---|
 | **Share (QR)** | Dense cloud | step 6 is finished | classified point cloud |
-| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels |
+| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos |
 
 A project share of the indoor example (apartment `test_home_v13_tag`) is online:
 [point cloud, DXF plan and IFC model](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html).
+
+**Photos.** With "Include photos (pixelated)" the project share also contains up
+to 80 photos, spread over the site by distance, 360° images first. In the point
+cloud and in the IFC view, **Photos** (off at the start) shows where they were
+taken. A click opens the photo from exactly that camera position; a slider
+blends between photo and model, 360° images can be looked around in and lead to
+the neighbouring positions. Persons, screens and licence plates are pixelated with SAM3 before
+the copy is written, and the copies carry no EXIF or GPS data. A photo that
+cannot be pixelated (for example without a free GPU) is left out, never shared
+as it is. Automatic detection can miss a person or a plate: check the shared photos.
 
 The files are uploaded to your own Cloudflare R2 bucket; a setup guide in the
 app asks for the five values it needs and stores them outside the repository
 (`share_credentials.yaml` in the user's application data folder). The cloud is
 thinned to at most `max_points` (20 million). Before upload the package is
-checked for photos and GPS files, and its text files for local paths (binary
+checked for GPS files and for images other than the pixelated photos, and its text files for local paths (binary
 files such as the 3D model are not searched). Links are set to expire after
 15 days, which needs the bucket's deletion rule; they can be extended or
 deleted in the dialog. Settings: `config/share.yaml`.

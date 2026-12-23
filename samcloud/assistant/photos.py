@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
 MAX_SIDE_PX = 768
@@ -704,7 +706,7 @@ def _photos(
         path = model.layout.image_path(view.name)
         if path is None:
             continue
-        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        image = read_stored(path)
         if image is None:
             continue
         image = image[..., ::-1].copy()
