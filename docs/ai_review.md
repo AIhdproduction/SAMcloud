@@ -222,7 +222,7 @@ what to do.
 
 ### Privacy blur (always on)
 
-Persons, faces and screens are pixelated in **every** image that goes to any AI provider (local Ollama, Claude, OpenAI,
+Persons, faces, screens and licence plates are pixelated in **every** image that goes to any AI provider (local Ollama, Claude, OpenAI,
 OpenRouter, "Other") and in every image saved into `<project>/reports/ai_dossiers`. This is a fixed safety rule, not a
 UI switch: `privacy_blur: false` in a yaml file is ignored with a warning.
 

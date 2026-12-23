@@ -31,6 +31,8 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
 SHEETS_DIRNAME = "sheets"
@@ -206,7 +208,7 @@ def comparison_sheet(project: Any, holder: Any, element_id: str, old_geometry: A
     image_path = getattr(photo, "image_path", None)
     if image_path is None:
         return None, {"reason": "no image"}
-    bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    bgr = read_stored(image_path)
     if bgr is None:
         return None, {"reason": "image unreadable"}
     safe = review_visual._privacy(project, image_path, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))

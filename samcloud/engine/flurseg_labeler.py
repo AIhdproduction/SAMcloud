@@ -25,6 +25,7 @@ import torch
 import yaml
 from torch.nn import functional
 
+from samcloud.core.images import read_stored
 from samcloud.dxf.cancel import CancelToken, check_cancel
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -188,7 +189,7 @@ class FlurSegLabeler:
 
     @staticmethod
     def load_image(image_path):
-        img = cv2.imread(str(image_path))
+        img = read_stored(image_path)  # the frame of the COLMAP cameras, no EXIF turn
         if img is None:
             raise RuntimeError(f"Could not read image {image_path}")
         height, width = img.shape[:2]

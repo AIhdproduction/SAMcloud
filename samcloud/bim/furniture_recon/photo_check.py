@@ -15,6 +15,7 @@ from samcloud.bim.furniture_helper.views import candidate_views, group_frames, r
 from samcloud.tools.class_audit.cameras import project_np
 
 from .geometry import _perimeter_points
+from samcloud.core.images import read_stored
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ def check_furniture(items: list[Any], project: Path, frame: Any, upm: float) -> 
 
     def read(view):
         path = model.layout.image_path(view.name)
-        return cv2.imread(str(path)) if path else None
+        return read_stored(path) if path else None
 
     def to_camera(local):
         return photos._world_to_camera(model, project, frame.to_original(local), "frame")

@@ -21,7 +21,11 @@ import pytest
 
 from samcloud.assistant import review
 from samcloud.assistant.visual import privacy_masks as pm
+from samcloud.core.images import read_stored
 from test_privacy_blur import FakeLabeler, _make_project, _write_image
+
+
+_NAMES: dict[bytes, str] = {}  # pixels -> file name of the test images
 
 
 class SlowLabeler(FakeLabeler):
@@ -35,7 +39,7 @@ class SlowLabeler(FakeLabeler):
     def label_image_scores(self, image: Any, *, progress: Any = None, cancel: Any = None):
         if self.delay:
             time.sleep(self.delay)
-        self.seen.append(Path(image).name)
+        self.seen.append(_NAMES.get(image.tobytes(), ""))
         return super().label_image_scores(image)
 
 
@@ -45,6 +49,7 @@ def _project_with_images(tmp_path: Path, count: int) -> tuple[Path, list[str]]:
     for index in range(count):
         name = f"v{index:03d}.jpg"
         _write_image(images / name, seed=index)
+        _NAMES[read_stored(images / name)[..., ::-1].tobytes()] = name
         names.append(name)
     return project, names
 
@@ -169,7 +174,7 @@ def test_session_keeps_one_labeler_load_across_builds(tmp_path: Path, monkeypatc
         # the second call must not be refused by the GPU gate although SAM now occupies memory
         pm.build_privacy_masks(project, ["v001.jpg", "v002.jpg"], gpu_free_gb_value=0.5)
         assert released == []
-    assert made == ["person", "screen"] and session.built == 3 and session.builds == 2
+    assert made == ["person", "screen", "plate"] and session.built == 3 and session.builds == 2
     assert released == [1] and pm.active_session() is None
 
 

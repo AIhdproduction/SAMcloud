@@ -14,8 +14,9 @@ import secrets
 import shutil
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -38,6 +39,11 @@ _PROJECT_PHASES: list[tuple[str, str, float]] = [
     ("prepare", "Vorbereiten", 0.12), ("octree", "Octree bauen", 0.40), ("dxf", "DXF aufbereiten", 0.10),
     ("ifc", "IFC aufbereiten", 0.05), ("assemble", "Viewer zusammenstellen", 0.03),
     ("upload", "Hochladen", 0.25), ("qr", "QR erzeugen", 0.05),
+]
+_PROJECT_PHOTO_PHASES: list[tuple[str, str, float]] = [
+    ("prepare", "Vorbereiten", 0.08), ("octree", "Octree bauen", 0.25), ("dxf", "DXF aufbereiten", 0.05),
+    ("ifc", "IFC aufbereiten", 0.03), ("assemble", "Viewer zusammenstellen", 0.02), ("photos", "Fotos verpixeln", 0.35),
+    ("upload", "Hochladen", 0.19), ("qr", "QR erzeugen", 0.03),
 ]
 _ACTIVE_STATES = {"running"}
 
@@ -90,6 +96,7 @@ POINTCLOUD = ShareKind("pointcloud", "share", Path("reports") / "share_progress.
                        _POINTCLOUD_PHASES, share_available, _build_pointcloud_package)
 PROJECT = ShareKind("project", "project_share", Path("reports") / "project_share_progress.json", Path("products") / "share" / "project",
                     _PROJECT_PHASES, project_share.project_share_available, project_share.build_project_package)
+PROJECT_WITH_PHOTOS = replace(PROJECT, phases=_PROJECT_PHOTO_PHASES, build=partial(project_share.build_project_package, photos=True))
 
 # Backward-compatible aliases for existing imports and point-cloud tests.
 PROGRESS_RELATIVE = POINTCLOUD.progress_relative
@@ -123,6 +130,7 @@ class _ProgressWriter:
         self.lock = threading.Lock()
         self.doc: dict[str, Any] = {
             "state": "running", "phase": "", "phase_index": -1, "phases": [label for _k, label, _w in kind.phases],
+            "phase_keys": [key for key, _l, _w in kind.phases],
             "phases_done": [], "percent": 0.0, "message": "", "error": None, "result": None,
             "started_at": time.time(), "finished_at": None,
         }
@@ -176,7 +184,10 @@ class ShareJob:
 
     def __init__(self, project_dir: Path | str, *, config: dict[str, Any] | None = None,
                  provider: ShareProvider | None = None, max_points: int | None = None,
-                 project_manager: Any | None = None, converter: Path | None = None, kind: ShareKind = POINTCLOUD) -> None:
+                 project_manager: Any | None = None, converter: Path | None = None, kind: ShareKind = POINTCLOUD,
+                 photos: bool = False) -> None:
+        if photos and kind.name == PROJECT.name:
+            kind = PROJECT_WITH_PHOTOS
         self.project_dir = Path(project_dir).resolve()
         self.config = config if config is not None else export.load_share_config()
         self.provider = provider
@@ -265,6 +276,8 @@ class ShareJob:
             if self.kind.name == PROJECT.name:
                 block["views"] = list(metadata["views"])
                 block["levels"] = list(metadata["levels"])
+                if metadata.get("photos"):
+                    block["photos"] = dict(metadata["photos"])
             if provider.expiry_days:
                 block["expires_at"] = (created + timedelta(days=provider.expiry_days)).isoformat(timespec="seconds")
             self._store_share(block)

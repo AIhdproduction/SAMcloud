@@ -31,6 +31,8 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 LOGGER = logging.getLogger(__name__)
 
 REALISM_VERSION = "1"
@@ -1886,7 +1888,7 @@ def render_contact_sheets(project: Path | str, holder: ProjectRealism, out_dir: 
         if view is None or image_path is None:
             withheld.append(str(item.get("view")))
             continue
-        bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        bgr = read_stored(image_path)
         if bgr is None:
             withheld.append(str(item.get("view")))
             continue

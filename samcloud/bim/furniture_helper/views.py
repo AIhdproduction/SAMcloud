@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 MIN_DISTANCE_M = 0.7
 MAX_DISTANCE_M = 6.0
 ELEVATION_DEG = (5.0, 60.0)  # camera above the object centre, looking down
@@ -117,6 +119,42 @@ def render(frame: Frame, camera: Any, read_image) -> tuple[np.ndarray, np.ndarra
     return image, choice >= 0
 
 
+class PrivateSource:
+    """Pixelated source images and their privacy rasters, from the project's privacy masks (built on demand)."""
+
+    def __init__(self, project: Path | str) -> None:
+        from samcloud.tools.class_audit.common import project_layout
+
+        self._project = Path(project)
+        self._layout = project_layout(self._project)
+        self._cache: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
+
+    def _read(self, view: Any) -> tuple[np.ndarray, np.ndarray] | None:
+        from samcloud.assistant.visual.privacy_masks import apply_privacy, masked_pixels
+
+        name = str(view.name)
+        if name not in self._cache:
+            path = self._layout.image_path(name)
+            source = None if path is None else masked_pixels(self._project, path)
+            self._cache[name] = None if source is None else (apply_privacy(*source), source[1])
+        return self._cache[name]
+
+    def render(self, frame: Frame, camera: Any) -> tuple[np.ndarray, np.ndarray] | None:
+        """(pixelated BGR render, privacy raster) of :func:`render`; ``None`` when a photo in it has no valid mask."""
+        from samcloud.assistant.visual.privacy_masks import MASK_PERSON, MASK_PLATE, MASK_SCREEN, ensure_privacy_masks
+
+        faces: list[Any] = []
+        render(frame, camera, faces.append)  # only the photos this view really shows
+        ensure_privacy_masks(self._project, [str(face.name) for face in faces])
+        if not faces or any(self._read(face) is None for face in faces):
+            return None
+        raster = np.zeros((camera.height, camera.width), np.uint8)
+        for value in (MASK_SCREEN, MASK_PLATE, MASK_PERSON):  # the person wins
+            layer, _valid = render(frame, camera, lambda face, value=value: np.dstack([(self._read(face)[1] == value) * np.uint8(255)] * 3))
+            raster[layer[..., 0] > 0] = value
+        return render(frame, camera, lambda face: self._read(face)[0])[0], raster
+
+
 def visible_samples(camera: Any, samples: np.ndarray, occluders: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(visible mask, uv) of ``samples`` in ``camera``: inside the picture and not behind the occluder cloud."""
     from samcloud.tools.class_audit.cameras import project_np, zbuffer
@@ -180,7 +218,7 @@ def image_reader(project: Path | str):
         name = str(view.name)
         if name not in cache:
             path = layout.image_path(name)
-            cache[name] = None if path is None else cv2.imread(str(path))
+            cache[name] = None if path is None else read_stored(path)
         return cache[name]
 
     return read

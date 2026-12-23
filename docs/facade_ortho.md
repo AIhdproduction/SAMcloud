@@ -16,7 +16,7 @@ For every facade surface of a reconstructed building (the coplanar wall faces of
   more than `occlusion_m` in front of the facade (tree, canopy, other building) hides it;
 * blending: per pixel and photo the score `cos(view angle)^2 * resolution` picks the best view; the blend weight is
   `(score / best score)^sharpness`, faded out over `feather_px` at the edge of each photo's footprint (no seams);
-* privacy: persons, faces and screens are pixelated with the existing privacy masks before sampling
+* privacy: persons, faces, screens and licence plates are pixelated with the existing privacy masks before sampling
   (`samcloud/assistant/visual/privacy_masks.py`); a photo without a valid mask is left out (fail-closed), a facade
   without any masked photo gets no image.
 

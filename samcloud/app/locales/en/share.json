@@ -45,7 +45,15 @@
     "dxf_language_export": "Re-exporting the DXF in the app language",
     "privacy_failed": "Privacy check failed: {problems}",
     "unavailable_error": "Available after the DXF/IFC export: point cloud, DXF and IFC model must exist.",
-    "qr_created": "QR code created"
+    "qr_created": "QR code created",
+    "photos": "Share photos (pixelated)",
+    "photos_counting": "Counting images and estimating the size …",
+    "photos_none": "No matching project images found.",
+    "photos_info": "{selected} of {total} images, about {size} MB extra",
+    "photos_line": "Photos: {count} (pixelated)",
+    "photos_withheld": "{count} images left out because they could not be pixelated (e.g. not enough free graphics memory).",
+    "confirm_photos": "Project photos will also be publicly reachable. People, screens and licence plates are pixelated automatically; location and capture data are removed. The detection can miss individual spots.",
+    "phase_photos": "Pixelating photos"
   },
   "setup": {
     "title": "Set up Cloudflare R2",

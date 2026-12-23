@@ -29,6 +29,7 @@ from samcloud.share.job import (
     share_manager,
     share_state,
 )
+from samcloud.share.photos import estimate
 from samcloud.share.project import project_share_available
 from samcloud.share.providers import ProviderError
 
@@ -199,6 +200,8 @@ class ShareDialog:
         self._view: tuple[Any, ...] | None = None
         self._bar: ui.linear_progress | None = None
         self._text: ui.label | None = None
+        self.photos = kind is PROJECT  # "share photos (pixelated)" is on by default
+        self._photo_estimate: dict[str, Any] | None = None
 
     # opening -----------------------------------------------------------------------------------
     def open(self) -> None:
@@ -233,6 +236,9 @@ class ShareDialog:
         return (progress.get("state"), share_state(block), (block or {}).get("share_id"), progress.get("error"),
                 progress.get("phase_index"), tuple(progress.get("phases_done") or ()))
 
+    def _phase_keys(self, progress: dict[str, Any]) -> list[str]:
+        return [str(key) for key in progress.get("phase_keys") or [key for key, _label, _weight in self.kind.phases]]
+
     def _phase_name(self, progress: dict[str, Any]) -> tuple[str, str]:
         """Return (translated phase name, German phase label) of the active phase."""
         label = str(progress.get("phase") or "")
@@ -240,8 +246,9 @@ class ShareDialog:
             index = int(progress.get("phase_index", -1))
         except (TypeError, ValueError):
             index = -1
-        if 0 <= index < len(self.kind.phases):
-            return self._t(f"phase_{self.kind.phases[index][0]}"), str(self.kind.phases[index][1])
+        keys = self._phase_keys(progress)
+        if 0 <= index < len(keys):
+            return self._t(f"phase_{keys[index]}"), label
         return label, label
 
     def _progress_text(self, progress: dict[str, Any]) -> str:
@@ -292,20 +299,52 @@ class ShareDialog:
                 ui.button(label, on_click=handler).props("outline" if marker != "share-start" else "").mark(marker)
             ui.button(self._t("close"), on_click=self.close).props("flat").mark("share-close")
 
+    def _render_photo_choice(self) -> None:
+        """Checkbox "share photos (pixelated)" with the number of images and the additional package size."""
+        if self.kind is not PROJECT:
+            return
+        ui.checkbox(self._t("photos"), value=self.photos, on_change=lambda event: setattr(self, "photos", bool(event.value))).mark("share-photos")
+        details = ui.label("").classes("text-xs sam-muted").mark("share-photos-info")
+
+        def show() -> None:
+            data = self._photo_estimate
+            if data is None:
+                details.set_text(self._t("photos_counting"))
+            elif not data["selected"]:
+                details.set_text(self._t("photos_none"))
+            else:
+                details.set_text(self._t("photos_info", selected=data["selected"], total=data["total"], size=data["size_mb"]))
+
+        async def count() -> None:
+            if self._photo_estimate is None:
+                try:
+                    self._photo_estimate = await run.io_bound(estimate, self.project_dir) or {"selected": 0}
+                except Exception as error:  # noqa: BLE001 - the share itself still works
+                    LOGGER.warning("share photos: estimate failed: %s", error)
+                    self._photo_estimate = {"selected": 0}
+            if not details.is_deleted:
+                show()
+
+        show()
+        ui.timer(0.1, count, once=True)
+
     def _render_start(self) -> None:
         max_points = f"{int(export.load_share_config()['max_points']):,}".replace(",", "'")
         ui.label(self._t("intro", max_points=max_points)).classes("text-sm")
+        self._render_photo_choice()
         self._footer((self._t("start"), self.start, "share-start"))
 
     def _render_message(self, message: str, *, error: bool = False) -> None:
         ui.label(message).classes("text-sm text-negative" if error else "text-sm").mark("share-message")
+        self._render_photo_choice()
         self._footer((self._t("retry"), self.start, "share-start"))
 
     def _render_running(self, progress: dict[str, Any]) -> None:
         done = {str(key) for key in progress.get("phases_done") or []}  # phase keys; the active phase is included
         active = progress.get("phase_index", -1)
+        keys = self._phase_keys(progress)
         for index, label in enumerate(progress.get("phases", [])):
-            phase_key = self.kind.phases[index][0] if index < len(self.kind.phases) else ""
+            phase_key = keys[index] if index < len(keys) else ""
             text = self._t(f"phase_{phase_key}") if phase_key else str(label)
             if index == active:
                 ui.label("• " + text).classes("text-sm font-bold")
@@ -340,10 +379,16 @@ class ShareDialog:
                     if isinstance(levels, list) and len(levels) > 1:
                         details += f" · {self._t('levels', count=len(levels))}"
                     ui.label(details).classes("text-xs sam-muted").mark("share-project-views")
+                photos = block.get("photos")
+                if isinstance(photos, dict):
+                    ui.label(self._t("photos_line", count=photos.get("included", 0))).classes("text-xs sam-muted").mark("share-photos-result")
+                    if photos.get("withheld"):
+                        ui.label(self._t("photos_withheld", count=photos["withheld"])).classes("text-xs text-warning").mark("share-photos-withheld")
             with ui.row().classes("gap-2"):
                 ui.button(self._t("copy"), on_click=lambda: self._copy(str(block["url"]))).props("outline dense").mark("share-copy")
                 ui.button(self._t("save_png"), on_click=self._save_png).props("outline dense").mark("share-save-png")
                 ui.button(self._t("open"), on_click=lambda: ui.navigate.to(str(block["url"]), new_tab=True)).props("outline dense").mark("share-open")
+        self._render_photo_choice()
         buttons: list[tuple[str, Any, str]] = []
         if not expired and block.get("expires_at"):
             buttons.append((self._t("extend"), self.extend, "share-extend"))
@@ -354,31 +399,37 @@ class ShareDialog:
     # actions -----------------------------------------------------------------------------------
     def start(self) -> None:
         """Ask for the privacy confirmation once per project, then start the job."""
-        manager = ProjectManager()
-        project = manager.load(self.project_dir)
-        confirmation_key = "share_confirmed" if self.kind is POINTCLOUD else "project_share_confirmed"
-        if project.get("settings", {}).get(confirmation_key):
+        settings = ProjectManager().load(self.project_dir).get("settings", {})
+        if all(settings.get(key) for key in self._confirmation_keys()):
             self._launch()
             return
         with ui.dialog() as confirm, ui.card().mark("share-confirm"):
             ui.label(self._t("confirm")).classes("text-sm")
+            if self.photos:
+                ui.label(self._t("confirm_photos")).classes("text-sm").mark("share-confirm-photos")
             with ui.row().classes("justify-end w-full gap-2"):
                 ui.button(self._t("confirm_no"), on_click=confirm.close).props("flat").mark("share-confirm-no")
                 ui.button(self._t("confirm_yes"), on_click=lambda: self._confirmed(confirm)).mark("share-confirm-yes")
         confirm.open()
 
+    def _confirmation_keys(self) -> list[str]:
+        """Photos need their own consent: an earlier confirmation was given for a package without them."""
+        if self.kind is POINTCLOUD:
+            return ["share_confirmed"]
+        return ["project_share_confirmed", *(["project_share_photos_confirmed"] if self.photos else [])]
+
     def _confirmed(self, confirm: ui.dialog) -> None:
         manager = ProjectManager()
         project = manager.load(self.project_dir)
-        confirmation_key = "share_confirmed" if self.kind is POINTCLOUD else "project_share_confirmed"
-        project.setdefault("settings", {})[confirmation_key] = True
+        for key in self._confirmation_keys():
+            project.setdefault("settings", {})[key] = True
         manager.save(self.project_dir, project)
         confirm.close()
         self._launch()
 
     def _launch(self) -> None:
         try:
-            share_manager.start(self.project_dir, kind=self.kind)
+            share_manager.start(self.project_dir, kind=self.kind, **({"photos": True} if self.photos else {}))
         except Exception as error:  # e.g. missing credentials: show it, never hang
             LOGGER.warning("share start failed: %s", error)
             ui.notify(str(error), type="negative")
@@ -398,7 +449,10 @@ class ShareDialog:
         self.render()
 
     def recreate(self) -> None:
-        self._launch()
+        if self.photos:
+            self.start()  # asks once more when photos are new in this share
+        else:
+            self._launch()
 
     async def delete(self) -> None:
         try:
