@@ -2538,11 +2538,17 @@ def _fuse_recordings(colmap: str, dense_dir: Path, fusion: dict, summary: RunSum
     """
     outdir = dense_dir.parent
     manifest = load_manifest(outdir)
-    report = capture_sources.load_report(outdir.parent) if manifest is not None else None
-    if manifest is None or report is None:
+    if manifest is None:
         return False
+    # A run killed during a check fusion leaves a shortened fusion.cfg; patch-match.cfg always lists all usable images.
     config = dense_dir / "stereo" / "fusion.cfg"
-    original = config.read_text(encoding="utf-8")
+    lines = [line.strip() for line in (dense_dir / "stereo" / "patch-match.cfg").read_text(encoding="utf-8").splitlines()]
+    original = "".join(f"{name}\n" for name in [line for line in lines if line and not line.startswith("#")][::2])
+    config.write_text(original, encoding="utf-8")
+    report = capture_sources.load_report(outdir.parent)
+    if report is None:
+        print("WARNING: reports/capture_sources.json is missing; the recordings are not checked for double point layers.")
+        return False
     present = {line.strip() for line in original.splitlines()}
     images_of = {source["id"]: [image["name"] for image in source["images"]] for source in manifest["sources"]}
     for row in report["sources"]:  # decided again when a resumed run still holds the images of a rejected recording

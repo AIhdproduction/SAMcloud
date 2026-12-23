@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,12 +19,14 @@ from samcloud.acquisition import recordings as rec
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.components import preflight as panel
 from samcloud.app.processing import ProcessingManager
+from samcloud.app.state import state as app_state
 from samcloud.classification.custom import PROJECT_CLASSES_RELATIVE
 from samcloud.colmap import capture_sources as cs
 from samcloud.colmap.alignment import mapper_command
-from samcloud.colmap.gravity import _frame_pose_arrays
+from samcloud.colmap.gravity import _frame_pose_arrays, align_sparse_model
 from samcloud.core.project_manager import ProjectManager
 from samcloud.engine import pipeline
+from samcloud.viewer import cameras as viewer_cameras
 from test_apriltag_gui import _element, _page_user, _projects_route
 from test_video_import import write_video
 
@@ -95,6 +98,36 @@ def test_360_project_detects_normal_and_panorama_sources(tmp_path: Path, mixed: 
     phone = rec.check_recordings(
         "panorama_360", [_item("photos", tmp_path / "pano"), _item("video", Path(mixed[0]["path"]), "perspective")], 1.0)
     assert phone[1]["projection"] == "perspective"
+
+
+@pytest.mark.parametrize("projection", ["auto", "equirectangular"])
+def test_360_folder_with_other_files_is_named(tmp_path: Path, projection: str) -> None:
+    folder = tmp_path / "pano"
+    _photo(folder / "a.jpg", 128, 64)
+    _photo(folder / "b.jpg", 256, 128)
+    item = _item("photos", folder, projection)
+    assert rec.check_recordings("panorama_360", [item], 1.0)[0]["width"] == 256  # full resolution of the largest one
+    _photo(folder / "plan.png", 64, 48)  # not read by the 360 preparation: named, does not block
+    found = rec.check_recordings("panorama_360", [item], 1.0)[0]
+    assert (found["projection"], found["count"]) == ("equirectangular", 2)
+    assert found["unused"] == {"count": 1, "example": "plan.png"}
+    row = {**found, "registered": 2, "images": 2, "elsewhere": 0, "status": "ok", "adopted": True}
+    assert cs.messages({"sources": [row], "parts": 1}) == [("unused", {"name": "pano", "count": 1, "example": "plan.png"})]
+    _photo(folder / "d.jpg", 64, 48)
+    with pytest.raises(rec.RecordingError, match="2 files are 360 degree .* 1 are not, for example d.jpg") as error:
+        rec.check_recordings("panorama_360", [item], 1.0)
+    assert error.value.key == "mixed"
+
+
+def test_360_video_folder_ignores_other_containers_and_png_only_is_refused(tmp_path: Path) -> None:
+    write_video(tmp_path / "tour" / "a.mp4", 25, width=128, height=64)
+    (tmp_path / "tour" / "b.avi").write_bytes(b"other container")
+    found = rec.check_recordings("panorama_360", [_item("video", tmp_path / "tour")], 1.0)[0]
+    assert (found["projection"], found["count"], found["unused"]["example"]) == ("equirectangular", 3, "b.avi")
+    _photo(tmp_path / "png" / "a.png", 128, 64)
+    with pytest.raises(rec.RecordingError) as error:
+        rec.check_recordings("panorama_360", [_item("photos", tmp_path / "png")], 1.0)
+    assert error.value.key == "panorama_format"
 
 
 @pytest.mark.parametrize(("acquisition", "expected"), [
@@ -197,6 +230,34 @@ def test_dense_size_follows_the_largest_source(tmp_path: Path) -> None:
     assert size == 2800  # 0.55 x 5000, rounded, not 2000 for the video
 
 
+def test_large_combined_projects_match_selected_pairs(
+    tmp_path: Path, mixed: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = ProjectManager(tmp_path / "projects")
+    directory = manager.create_project("both", capture_type="camera", recordings=mixed, frame_interval_seconds=1.0)
+    command = ProcessingManager.__new__(ProcessingManager)._pipeline_command(directory, manager.load(directory), "none")
+    found: list[list[str]] = []
+
+    def run(arguments, **_kwargs):
+        if arguments[1] == "matches_importer":
+            found.append([str(value) for value in arguments])
+            raise SystemExit("stop")
+
+    monkeypatch.setattr(cs, "EXHAUSTIVE_MAX_IMAGES", 5)  # the project has 6 images
+    monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _value: "colmap")
+    monkeypatch.setattr(pipeline, "extract_features_by_group", lambda *_args, **_kwargs: {0: 3, 1: 3})
+    monkeypatch.setattr(pipeline, "run", run)
+    monkeypatch.setattr("sys.argv", [str(value) for value in command[command.index("-m") + 1:]]
+                        if "-m" in command else [str(value) for value in command[2:]])
+    with pytest.raises(SystemExit, match="stop"):
+        pipeline.main()
+    arguments, = found
+    assert arguments[arguments.index("--match_type") + 1] == "pairs" and "--FeatureMatching.rig_verification" not in arguments
+    pairs = [line.split() for line in Path(arguments[arguments.index("--match_list_path") + 1]).read_text().splitlines()]
+    names = set((directory / "products" / "image_list.txt").read_text(encoding="utf-8").split())
+    assert len(names) == 6 and {name for pair in pairs for name in pair} == names
+
+
 # ----------------------------------------------------------------------------------- check of the result
 
 
@@ -258,10 +319,16 @@ def test_every_message_has_a_translation(german_ui: None) -> None:
 
     rows = [{"id": "a", "type": "photos", "path": "D:/x/photos", "registered": 1, "images": 8, "elsewhere": e, "status": s,
              "adopted": s in ("ok", "partial")} for s, e in
-            (("not_aligned", 0), ("not_aligned", 3), ("layered", 0), ("partial", 0))]
+            (("not_aligned", 0), ("not_aligned", 3), ("layered", 0), ("partial", 0), ("ok", 0), ("ok", 0))]
+    rows[-2]["unused"] = {"count": 1, "example": "plan.png"}
+    rows[-1]["sharpness"] = {"measured": False, "layered": False, "patches": 4}
     lines, notes = report_lines({"sources": rows, "parts": 2})
-    assert lines[0] == (False, "Fotos photos: 1/8") and len(notes) == 5
+    assert lines[0] == (False, "Fotos photos: 1/8") and len(notes) == 7
     assert "passt nicht zu den anderen Aufnahmen" in notes[0] and "mehrere Punktlagen" in notes[2]
+    assert "nicht auf doppelte Punktlagen geprüft" in notes[5]
+    for language in ("de", "en"):
+        protocol = (Path(cs.__file__).parents[1] / "app" / "locales" / language / "protocol.json").read_text(encoding="utf-8")
+        assert all(f'"recording_note_{key}"' in protocol for key in cs.LOG_TEXT)
     assert set(cs.LOG_TEXT) == {key for key, _ in cs.messages({"sources": rows, "parts": 2})}
 
 
@@ -333,6 +400,82 @@ def test_source_with_double_point_layers_is_not_adopted(tmp_path: Path) -> None:
     assert [key for key, _ in cs.messages(report)] == ["layered"]
 
 
+VIDEO_NAMES = [f"video_01/v{i}.jpg" for i in range(6)]
+PHOTO_NAMES = [f"photos_02/p{i}.jpg" for i in range(4)]
+
+
+def _dense_project(project: Path) -> Path:
+    """Finished depth maps of both recordings, right before the fusion."""
+    products, names = project / "products", VIDEO_NAMES + PHOTO_NAMES
+    _model(products / "sparse" / "0_gravity", names)
+    pipeline._write_final_model(products / "sparse", products / "sparse" / "0_gravity")
+    dense = products / "dense"
+    shutil.copytree(products / "sparse" / "0_gravity", dense / "sparse")
+    (dense / "stereo").mkdir()
+    (dense / "stereo" / "patch-match.cfg").write_text("".join(f"{n}\n__auto__, 20\n" for n in names), encoding="utf-8")
+    (dense / "stereo" / "fusion.cfg").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
+    (products / rec.MANIFEST_NAME).write_text(json.dumps(_manifest(6, 4)), encoding="utf-8")
+    cs.save_report(project / "reports", cs.registration_report(_manifest(6, 4), dense / "sparse"))
+    return dense
+
+
+def _fake_fusion(monkeypatch: pytest.MonkeyPatch, layered: bool, seen: list[list[str]], on_call=lambda: None) -> None:
+    def run(command, **_kwargs):
+        dense, cloud = (Path(command[command.index(key) + 1]) for key in ("--workspace_path", "--output_path"))
+        seen.append((dense / "stereo" / "fusion.cfg").read_text(encoding="utf-8").split())
+        cloud.write_text(str(len(seen[-1])), encoding="utf-8")
+        Path(f"{cloud}.vis").write_text("vis", encoding="utf-8")
+        on_call()
+
+    monkeypatch.setattr(pipeline, "run", run)
+    monkeypatch.setattr(cs, "compare_sharpness", lambda *_args: {"measured": True, "layered": layered})
+
+
+def test_check_fusion_adopts_the_cloud_of_all_recordings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dense, seen = _dense_project(tmp_path / "p"), []
+    _fake_fusion(monkeypatch, False, seen)
+    assert pipeline._fuse_recordings("colmap", dense, {}, None) is True
+    assert [len(names) for names in seen] == [6, 10]
+    assert (dense / "fused.ply").read_text() == "10" and (dense / "fused.ply.vis").is_file()
+    assert not list(dense.glob("fused_check_*"))
+    assert (dense / "stereo" / "fusion.cfg").read_text().split() == VIDEO_NAMES + PHOTO_NAMES
+
+
+def test_rejected_recording_leaves_the_workspace_and_the_final_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.core.sparse_model import resolve_sparse_model
+
+    dense = _dense_project(tmp_path / "p")
+    _fake_fusion(monkeypatch, True, [])
+    assert pipeline._fuse_recordings("colmap", dense, {}, None) is False  # the normal fusion follows, video only
+    assert (dense / "stereo" / "fusion.cfg").read_text().split() == VIDEO_NAMES
+    assert "photos_02" not in (dense / "stereo" / "patch-match.cfg").read_text()
+    final = resolve_sparse_model(tmp_path / "p" / "products" / "sparse")
+    assert final.name == "0_accepted_sharp"
+    for path in (final, dense / "sparse"):
+        model = pycolmap.Reconstruction(path)
+        assert sorted(model.image(i).name for i in model.reg_image_ids()) == VIDEO_NAMES
+    assert not cs.load_report(tmp_path / "p")["sources"][1]["adopted"]
+
+
+@pytest.mark.parametrize("report_left", [True, False])
+def test_run_killed_during_a_check_fusion_keeps_every_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report_left: bool
+) -> None:
+    dense, seen, killed = _dense_project(tmp_path / "p"), [], tmp_path / "killed"
+    # the state on disk while the first check fusion runs is what a hard kill leaves behind
+    _fake_fusion(monkeypatch, False, seen, lambda: killed.exists() or shutil.copytree(tmp_path / "p", killed))
+    pipeline._fuse_recordings("colmap", dense, {}, None)
+    dense = killed / "products" / "dense"
+    assert (dense / "stereo" / "fusion.cfg").read_text().split() == VIDEO_NAMES
+    if not report_left:
+        (killed / "reports" / cs.REPORT_NAME).write_text("{", encoding="utf-8")
+    seen.clear()
+    assert pipeline._fuse_recordings("colmap", dense, {}, None) is report_left
+    assert (dense / "stereo" / "fusion.cfg").read_text().split() == VIDEO_NAMES + PHOTO_NAMES
+    if report_left:
+        assert [len(names) for names in seen] == [6, 10] and (dense / "fused.ply").read_text() == "10"
+
+
 # ------------------------------------------------------------------------------- 360 rig and normal cameras
 
 
@@ -343,6 +486,64 @@ def test_gravity_uses_only_the_360_rig_next_to_normal_cameras() -> None:
                             frames={1: frame(1, 0.0), 2: frame(2, 5.0)})
     rotations, centres = _frame_pose_arrays(model)
     assert len(rotations) == 1 and centres[0][0] == 0.0
+
+
+def test_model_without_a_remaining_360_recording_is_levelled_by_its_normal_cameras(tmp_path: Path) -> None:
+    options = pycolmap.SyntheticDatasetOptions()
+    options.num_rigs, options.num_cameras_per_rig, options.num_frames_per_rig, options.num_points3D = 2, 2, 5, 200
+    model = pycolmap.synthesize_dataset(options)
+    normal = pycolmap.Rig(rig_id=9)  # the same frames once more, as single cameras
+    camera = pycolmap.Camera(camera_id=9, model="SIMPLE_PINHOLE", width=20, height=10, params=[10.0, 10.0, 5.0])
+    model.add_camera(camera)
+    normal.add_ref_sensor(camera.sensor_id)
+    model.add_rig(normal)
+    names = set()
+    for number, source in enumerate(list(model.frames.values())[:4]):
+        frame = pycolmap.Frame(frame_id=100 + number, rig_id=9, rig_from_world=source.rig_from_world)
+        frame.add_data_id(pycolmap.data_t(camera.sensor_id, 100 + number))
+        frame.finalize_data_ids()
+        model.add_frame(frame)
+        names.add(f"photos_02/p{number}.jpg")
+        model.add_image(pycolmap.Image(name=f"photos_02/p{number}.jpg", camera_id=9, image_id=100 + number,
+                                       frame_id=100 + number))
+        model.register_frame(100 + number)
+    (tmp_path / "all").mkdir()
+    model.write(tmp_path / "all")
+    assert cs.keep_images(tmp_path / "all", tmp_path / "kept", names) == 4
+    assert any(rig.num_sensors() > 1 for rig in pycolmap.Reconstruction(tmp_path / "kept").rigs.values())
+    assert align_sparse_model(tmp_path / "kept", tmp_path / "level")["frame_count"] == 4
+
+
+def test_viewer_finds_external_panoramas_and_keeps_the_capture_order(tmp_path: Path) -> None:
+    pano = _photo(tmp_path / "pano" / "p.jpg", 128, 64)
+    project = tmp_path / "project"
+    (project / "inputs").mkdir(parents=True)
+    data = {"acquisition": {"type": "panorama_360"}}
+    rec.apply_recordings(data, [
+        {"type": "photos", "projection": "equirectangular", "path": str(pano.parent)},
+        {"type": "photos", "projection": "perspective", "path": str(tmp_path / "photos")}])
+    (project / "project.samcloud.yml").write_text(json.dumps(data), encoding="utf-8")
+    (project / "inputs" / "panorama_manifest.json").write_text(json.dumps(
+        {"panoramas": [{"source_id": "panorama_000000", "source_path": str(pano)},
+                       {"source_id": "panorama_000001", "source_path": str(_photo(tmp_path / "other" / "x.jpg"))}]}), encoding="utf-8")
+    sources = viewer_cameras._panorama_sources(project)
+    assert sources["panorama_000000"].path == pano.resolve()
+    assert sources["panorama_000001"].path is None  # only folders of the project's own recordings
+
+    for path in ("", "relative", None):
+        data["acquisition"]["recordings"] = [{"type": "photos", "path": path}, {"type": "photos", "path": str(pano.parent)}]
+        (project / "project.samcloud.yml").write_text(json.dumps(data), encoding="utf-8")
+        roots = viewer_cameras._source_roots(project)
+        assert Path.cwd().resolve() not in roots and pano.parent.resolve() in roots
+
+    paths = ["inputs/combined/photos_03/photos_03_IMG_1.jpg", "inputs/combined/video_02/video_02_frame_000000.jpg",
+             "inputs/combined/video_01/video_01_frame_000010.jpg", "inputs/combined/video_01/video_01_frame_000002.jpg"]
+    records = [{"image_path": path, "image_name": path, "frame_id": index, "id": path} for index, path in enumerate(paths)]
+    assert viewer_cameras._has_capture_order(project, records[1:])
+    records.sort(key=lambda record: viewer_cameras._record_sort_key(record, True))
+    assert [record["frame_id"] for record in records] == [3, 2, 1, 0]
+    assert viewer_cameras._panorama_order_from_path("frame_000007.jpg") == (0, 7)
+    assert viewer_cameras._panorama_order_from_path("IMG_0007.jpg") is None
 
 
 def test_bundle_adjustment_keeps_360_cameras_and_frees_the_others(tmp_path: Path) -> None:
@@ -459,3 +660,68 @@ async def test_form_lists_recordings_and_shows_the_summary(mixed: list[dict], mo
         user.find(marker="recording-remove-2").click()
         await asyncio.sleep(1.0)
         assert _element(user, "recordings-summary").text == "1 video (3 images)"
+
+
+@pytest.mark.anyio
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+async def test_settings_save_the_changed_list(tmp_path: Path, mixed: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.app.pages import settings as settings_page
+
+    def route() -> None:
+        settings_page.render()
+
+    route.__module__ = "tests.recordings_route"
+    manager = ProjectManager(tmp_path / "projects")
+    directory = manager.create_project("flat", capture_type="camera", recordings=mixed[:1], frame_interval_seconds=1.0)
+    monkeypatch.setattr(app_state, "projects", manager)
+    async with _page_user("/settings", route, directory, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        user.find(marker="add-photos").click()
+        await asyncio.sleep(0.2)
+        _element(user, "recording-path-2").value = "D:/does/not/exist"
+        before = (directory / "project.samcloud.yml").read_bytes()
+        user.find("Save settings").click()
+        await user.should_see("This recording was not found")
+        assert (directory / "project.samcloud.yml").read_bytes() == before
+        _element(user, "recording-path-2").value = mixed[1]["path"]
+        _element(user, "frame-interval-input").value = 0.5
+        user.find("Save settings").click()
+        await asyncio.sleep(0.5)
+    saved = manager.load(directory)
+    assert [(i["id"], i["count"]) for i in saved["acquisition"]["recordings"]] == [("video_01", 5), ("photos_02", 3)]
+    assert rec.is_combined(saved) and saved["paths"]["image_directory"] == "inputs/combined"
+    assert saved["acquisition"]["video"]["frame_interval_seconds"] == 0.5
+
+
+@pytest.mark.anyio
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+async def test_extend_dialog_creates_the_new_project(tmp_path: Path, mixed: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    from nicegui import ui
+
+    from samcloud.app.pages import projects as projects_page
+
+    manager = ProjectManager(tmp_path / "projects")
+    directory = manager.create_project("flat", capture_type="camera", recordings=mixed[:1], frame_interval_seconds=1.0)
+    monkeypatch.setattr(app_state, "projects", manager)
+    opened: list[Path] = []
+    monkeypatch.setattr(projects_page, "_open_project", opened.append)
+
+    def route() -> None:
+        ui.button("open", on_click=lambda: projects_page._extend_project(directory))
+
+    route.__module__ = "tests.recordings_route"
+    async with _page_user("/extend", route, None, monkeypatch) as user:
+        user.find("open").click()
+        await user.should_see(mixed[0]["path"])
+        user.find("Create new project").click()
+        await user.should_see("Add at least one video or photo folder")
+        assert not opened
+        user.find(marker="add-photos").click()
+        await asyncio.sleep(0.2)
+        _element(user, "recording-path-1").value = mixed[1]["path"]
+        user.find("Create new project").click()
+        await asyncio.sleep(0.5)
+    created, = opened
+    assert created != directory
+    assert [i["path"] for i in manager.load(created)["acquisition"]["recordings"]] == [i["path"] for i in mixed]
+    assert len(manager.load(directory)["acquisition"]["recordings"]) == 1

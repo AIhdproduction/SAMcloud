@@ -181,6 +181,8 @@
   "recording_note_not_aligned_elsewhere": "«{name}» passt nicht zu den anderen Aufnahmen: Nur {registered} von {images} Bildern konnten mit ihnen ausgerichtet werden, {elsewhere} bilden einen eigenen Teil. Diese Aufnahme ist nicht in der Punktwolke.",
   "recording_note_partial": "«{name}»: Nur {registered} von {images} Bildern konnten ausgerichtet werden.",
   "recording_note_layered": "«{name}» erzeugt mehrere Punktlagen an Wänden. Diese Aufnahme ist nicht in der Punktwolke.",
+  "recording_note_unchecked": "«{name}» ist in der Punktwolke, wurde aber nicht auf doppelte Punktlagen geprüft: Es gibt zu wenige ebene Flächen. Bitte die Wände in der Punktwolke ansehen.",
+  "recording_note_unused": "«{name}»: {count} Dateien werden nicht verwendet, zum Beispiel {example}. 360°-Aufnahmen müssen MP4 oder JPG sein.",
   "recording_note_parts": "Die Ausrichtung ist in {parts} getrennte Teile zerfallen. Verwendet wird nur der grösste Teil."
  },
  "cp": {

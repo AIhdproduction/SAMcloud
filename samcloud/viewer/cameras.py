@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
+import re
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -208,19 +209,10 @@ def _record_sort_key(record: dict[str, object], ordered: bool) -> tuple[int, obj
     return (2, str(record["image_name"]).casefold(), str(record["id"]))
 
 
-def _panorama_order_from_path(value: str) -> int | None:
-    stem = Path(value).stem
-    if stem.startswith("panorama_"):
-        try:
-            return int(stem.rsplit("_", 1)[1])
-        except ValueError:
-            return None
-    if stem.startswith("frame_"):
-        try:
-            return int(stem.rsplit("_", 1)[1])
-        except ValueError:
-            return None
-    return None
+def _panorama_order_from_path(value: str) -> tuple[int, int] | None:
+    """(recording, frame) of a video or panorama frame; combined projects put the recording id before the name."""
+    match = re.fullmatch(r"(?:(?:video|photos)_(\d+)_)?(?:panorama|frame)_(?:.*_)?(\d+)", Path(value).stem)
+    return (int(match[1] or 0), int(match[2])) if match else None
 
 
 def _has_capture_order(project_directory: Path, records: list[dict[str, object]]) -> bool:
@@ -289,7 +281,9 @@ def _source_roots(project_directory: Path) -> list[Path]:
         ):
             if isinstance(value, str) and value:
                 roots.append(project_directory / value)
-    except (OSError, TypeError, ValueError):
+        roots.extend(path for item in acquisition.get("recordings") or () if item["type"] == "photos"
+                     and (path := Path(item["path"] or "")).is_absolute())  # "" would allow the working directory
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
         pass
     return [path.resolve() for path in roots if path.is_dir()]
 
