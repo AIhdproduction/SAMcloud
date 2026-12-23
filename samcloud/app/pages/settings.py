@@ -2,6 +2,7 @@
 """Project coordinate and processing settings page."""
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from nicegui import app, ui
@@ -12,6 +13,8 @@ from samcloud.acquisition import (
     validate_capture_configuration,
 )
 from samcloud.acquisition.recordings import apply_recordings, check_recordings, is_combined, project_recordings
+from samcloud.acquisition.scan import check_scan, is_scan
+from samcloud.acquisition.scan import export_crs as scan_export_crs
 from samcloud.app.i18n import (
     DEFAULT_LANGUAGE,
     SUPPORTED_LANGUAGES,
@@ -28,6 +31,7 @@ from samcloud.app.components.native_dialogs import (
     attach_folder_button,
 )
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text
+from samcloud.app.components.scan_form import ScanForm, load_scan_inspection, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.app.pages.projects import (
     CAPTURE_TYPE_OPTIONS,
@@ -276,8 +280,21 @@ def render() -> None:
             ui.label(t("settings.capture.title")).classes("text-lg font-medium")
             ui.label(t("settings.capture.type", type=capture_label))
             if acquisition_locked:
-                ui.label(t("settings.capture.locked")).classes("text-sm")
-            if capture_type == "drone_gps":
+                ui.label(t("settings.scan.rerun_hint" if is_scan(project) else "settings.capture.locked")).classes("text-sm")
+            scan_form = None
+            if is_scan(project):
+                recordings = image_directory = rtk_enabled = frame_interval_seconds = video_path = video_interval = None
+                ui.label(t("settings.scan.skipped")).classes("sam-muted text-sm").mark("scan-skipped-steps")
+                scan_form = ScanForm(
+                    acquisition.get("scan"),
+                    inspection=load_scan_inspection(project_directory),
+                    files_enabled=not acquisition_locked,
+                )
+                # No usable check (none yet, or the import was aborted): check again, as long as the files are there.
+                if scan_form.inspection is None and (not acquisition_locked or all(
+                        Path(path).is_file() for path in scan_form.value["files"])):
+                    scan_form.schedule()
+            elif capture_type == "drone_gps":
                 recordings = None
                 image_directory = ui.input(
                     t("settings.capture.image_directory"),
@@ -368,7 +385,7 @@ def render() -> None:
                 rtk_enabled = None
                 video_path = None
                 video_interval = None
-        with ui.card().classes("w-full"):
+        with ui.card().classes("w-full") as coordinates_card:
             ui.label(t("settings.coordinates.title")).classes("text-lg font-medium")
             input_crs = ui.input(
                 t("settings.coordinates.input"), value=coordinates["input_crs"]
@@ -401,7 +418,7 @@ def render() -> None:
                 value=control_points_mode,
             )
             control_points.set_enabled(not acquisition_locked)
-        with ui.card().classes("w-full"):
+        with ui.card().classes("w-full") as storage_card:
             ui.label(t("settings.storage.title")).classes("text-lg font-medium")
             storage_switches = {
                 key: ui.switch(
@@ -409,7 +426,7 @@ def render() -> None:
                 )
                 for key, label in STORAGE_OPTIONS.items()
             }
-        with ui.card().classes("w-full"):
+        with ui.card().classes("w-full") as classification_card:
             ui.label(t("settings.classification.title")).classes("text-lg font-medium")
             ui.label(t("settings.classification.hint")).classes("text-sm")
             class_set = ui.select(
@@ -516,8 +533,14 @@ def render() -> None:
                 value=bool(refinement.get("surface_fusion", True)),
             )
 
+        if scan_form is not None:
+            # A scan has its own classification profile and keeps its coordinates; these fields only apply to photos.
+            for element in (coordinates_card, control_points, classification_card, storage_card):
+                element.set_visibility(False)
+
         draft_controls.update(
             {
+                "scan": scan_form,
                 "image_directory": image_directory,
                 "rtk_enabled": rtk_enabled,
                 "recordings": recordings,
@@ -572,9 +595,26 @@ def render() -> None:
                 apply_recordings(project, check_recordings(capture_type, recordings.value, interval))
             interval_owner["frame_interval_seconds"] = interval
 
+        def save_scan() -> bool:
+            """Take over the scan values; returns whether an existing result needs a new run for them."""
+            if scan_form.rechecked or not acquisition_locked:
+                scan_form.require_usable()
+            before = acquisition.get("scan")
+            acquisition["scan"] = check_scan(scan_form.value, check_files=not acquisition_locked)
+            if scan_form.rechecked and scan_form.inspection:
+                from samcloud.scan.inspector import write_inspection
+
+                write_inspection(project_directory, scan_form.inspection)
+            if scan_form.scene != "auto":
+                class_set.value = scan_form.scene
+            if acquisition["scan"]["crs"] != "auto" or scan_form.inspection:  # unknown until the files were checked
+                export_crs.value = scan_export_crs(acquisition["scan"]["crs"], scan_form.detected_crs)
+            return acquisition_locked and acquisition["scan"] != before
+
         def save_settings() -> None:
             try:
-                if not acquisition_locked:
+                rerun_needed = save_scan() if scan_form is not None else False
+                if scan_form is None and not acquisition_locked:
                     if recordings is not None:
                         save_recordings()
                     else:
@@ -663,9 +703,9 @@ def render() -> None:
                         type(error).__name__,
                     )
                 state.projects.save(project_directory, project)
-                ui.notify(t("settings.saved"))
+                ui.notify(t("settings.scan.rerun_needed" if rerun_needed else "settings.saved"))
             except (CaptureValidationError, ValueError) as error:
-                ui.notify(recording_error_text(error), type="negative")
+                ui.notify(scan_error_text(error), type="negative")
 
         ui.button(t("settings.save"), on_click=save_settings)
 

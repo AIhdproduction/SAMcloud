@@ -298,12 +298,12 @@ def build_octree(points: PointSet, work_dir: Path, octree_dir: Path, progress: P
 
 def build_legend(project_dir: Path, classes: np.ndarray) -> list[dict[str, Any]]:
     """Legend entries (LAS code, German name, colour, point count) of the classes present in ``classes``."""
-    from samcloud.classification.custom import load_project_classes
+    from samcloud.classification.custom import cloud_classes
     from samcloud.classification.service import class_default_colors, class_las_codes
 
     project = _load_project(project_dir)
     class_set = str(project.get("settings", {}).get("classification", {}).get("class_set", "outdoor"))
-    config = load_project_classes(project_dir)
+    config = cloud_classes(project_dir)
     codes = class_las_codes(class_set, config)
     names = list(config.get("labels_de", {}).get(class_set) or [])
     defaults = class_default_colors(class_set, config) or ["#B0B0B0"] * len(codes)

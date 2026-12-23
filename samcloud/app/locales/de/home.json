@@ -64,7 +64,8 @@
     "skipped": "Übersprungen",
     "skipped_no_control_points": "übersprungen (keine Passpunkte)",
     "waiting": "Wartet",
-    "ready": "Bereit"
+    "ready": "Bereit",
+    "not_needed_scan": "Nicht nötig (Scan)"
   },
   "apriltag": {
     "pending": "AprilTag-Suche folgt",
@@ -92,7 +93,8 @@
     "refinement": "Verbessern & filtern",
     "export": "Export",
     "other": "Übrige Schritte",
-    "dxf_ifc": "DXF/IFC"
+    "dxf_ifc": "DXF/IFC",
+    "scan_import": "Scan importieren"
   },
   "recent": {
     "title": "Zuletzt verwendete Projekte",
@@ -104,6 +106,7 @@
     "control_points_started": "Passpunkt-Georeferenzierung und Verarbeitung gestartet.",
     "reclassify_started": "Klassifizierung wird neu gerechnet.",
     "refine_started": "Schritt 6 wird aus dem Zwischenstand neu gerechnet.",
-    "las_export_started": "LAS-Export gestartet. Das Ergebnis wird unter products/classified gespeichert."
+    "las_export_started": "LAS-Export gestartet. Das Ergebnis wird unter products/classified gespeichert.",
+    "scan_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während der Scan importiert und klassifiziert wird."
   }
 }

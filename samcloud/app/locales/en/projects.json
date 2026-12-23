@@ -13,6 +13,7 @@
     "drone_gps": "Drone with GPS / RTK",
     "camera": "Standard camera without GPS",
     "panorama_360": "360 degree camera / Insta360",
+    "scan": "Scan (E57)",
     "legacy": "Legacy project"
   },
   "class_set": {
@@ -122,7 +123,9 @@
       "camera_photos_and_video": "Please give either an image directory or a video, not both.",
       "video_format": "The video does not have a supported format ({extensions})."
     },
-    "detail_videos": "{videos} videos, {duration}, {width}×{height}, one frame every {interval} s ({count})"
+    "detail_videos": "{videos} videos, {duration}, {width}×{height}, one frame every {interval} s ({count})",
+    "headline_scan": "{points} million points, {images} images, about {size}",
+    "advice_scan": "With the export in full resolution up to {needed} are needed."
   },
   "existing": {
     "title": "Existing projects",
@@ -187,5 +190,113 @@
     "message": "This creates a new project with all recordings. Everything is computed again. The existing project and its result stay.",
     "new_name": "{name}_extended",
     "confirm": "Create new project"
+  },
+  "scan": {
+    "files": "E57 files",
+    "file": "E57 file {number}",
+    "add_file": "Another file",
+    "select_file": "Select an E57 file",
+    "files_hint": "The scan needs photos (panoramas or camera images with a position). Several files must share one coordinate system.",
+    "mode": {
+      "label": "Scanner type",
+      "auto": "Detect automatically",
+      "static": "Static scanner (TLS)",
+      "slam": "Mobile scanner (SLAM)"
+    },
+    "scene": {
+      "label": "Indoor / outdoor",
+      "auto": "Automatic per station",
+      "indoor": "Indoor",
+      "outdoor": "Outdoor",
+      "open": "During the import",
+      "manual": "chosen",
+      "doubtful": "Uncertain stations: {count}. Please check them in the station list.",
+      "running": "Detecting indoor/outdoor …",
+      "progress": "Detecting indoor/outdoor: station {done} of {total}. The project can already be created.",
+      "not_checked": "Indoor or outdoor is decided per station during the import.",
+      "summary": "Indoor/outdoor: {kind} – {indoor} indoor, {outdoor} outdoor",
+      "kind_mixed": "mixed",
+      "kind_indoor": "indoor",
+      "kind_outdoor": "outdoor"
+    },
+    "crs": {
+      "label": "Coordinate system of the scan",
+      "auto": "Automatic from the file",
+      "local": "Local (no national system)"
+    },
+    "grid_indoor": "Point spacing indoors",
+    "grid_outdoor": "Point spacing outdoors",
+    "grid_hint": "The scan is thinned to this point spacing. Smaller values need much more storage and time.",
+    "check": {
+      "headers": "Checking the files …",
+      "running": "Progress of the check",
+      "cancelled": "The check was cancelled. \"Create project\" starts it again.",
+      "failed": "The check failed. The application log has the details."
+    },
+    "found_auto": "Detected: {type} – {facts}",
+    "found_manual": "Chosen: {type} – {facts}",
+    "fact_stations": "{count} stations",
+    "fact_virtual": "{count} virtual stations",
+    "fact_images": "{count} images",
+    "fact_points": "{count} million points",
+    "reasons": "What is this based on?",
+    "rule": {
+      "static": "points to static",
+      "mobile": "points to mobile",
+      "a": "Images with a position: {images}, data blocks: {blocks}",
+      "b": "Images without a fixed block: {share} %, blocks with more than four camera locations: {blocks} %",
+      "c": "Large blocks without their own position that contain cameras: {count}",
+      "e": "Blocks without a scanner position: {missing} of {blocks}"
+    },
+    "missing_list": "Show the stations without an image",
+    "stations": {
+      "title": "Stations ({count})",
+      "hint": "Set indoor or outdoor per station here: search or tick stations, then set the choice.",
+      "name": "Station",
+      "points": "Points",
+      "images": "Images",
+      "search": "Search stations",
+      "group": "Group",
+      "all_groups": "All groups",
+      "shown": "All {count} stations shown:",
+      "selected": "{count} selected:",
+      "set_auto": "Automatic",
+      "set_indoor": "Indoor",
+      "set_outdoor": "Outdoor",
+      "select_all": "Select all stations shown"
+    },
+    "error": {
+      "suffix": "This is not an E57 file: {path}",
+      "not_found": "The file was not found: {path}",
+      "duplicate": "The file is listed twice: {path}",
+      "no_files": "Select at least one E57 file.",
+      "invalid": "These scan settings are not supported.",
+      "grid": "The point spacing must be between 1 mm and 1 m.",
+      "not_checked": "The files are not checked yet. Please wait until the check has finished.",
+      "not_importable": "This scan cannot be used. The reason is shown below the E57 files.",
+      "no_space": "Not enough storage: about {needed} are needed, {free} are free on {drive}.",
+      "unreadable_file": "The file cannot be read. It is damaged, incomplete or not an E57 file.",
+      "no_points": "The scan contains no points.",
+      "no_scanner_positions": "Scan without station positions – please export it with poses.",
+      "no_usable_images": "The scan contains no usable images – classification is not possible. Please export it with panoramas.",
+      "mixed_modes": "Static and mobile scans cannot be in the same project."
+    },
+    "warning": {
+      "stations_without_image": "Stations without an image: {count}. Their points stay and are classified where images of other stations show them.",
+      "files_not_registered": "The files do not seem to be registered to each other: they are far apart or use different coordinate systems.",
+      "invalid_scan_pose": "Data blocks with an invalid position: {count}. They are left out.",
+      "scan_skipped": "Data blocks without points or a valid position: {count}. They are not imported.",
+      "unusable_image": "Images that cannot be used: {count}.",
+      "image_not_supported": "Images in an unsupported format: {count}.",
+      "image_without_station": "Images that belong to no station: {count}.",
+      "uncertain_image_association": "Some images are not clearly linked to a data block.",
+      "separated_images": "Some data blocks have images from several locations, for example a partial scan.",
+      "missing_scanner_pose": "Some data blocks have no scanner position.",
+      "mixed_mode_evidence": "The evidence for the scanner type is mixed. Please check the scanner type.",
+      "unsupported_coordinate_system": "The coordinate system of the file is not recognised. The scan is treated as local unless you choose a system.",
+      "coordinate_system_assumed": "No coordinate system in the file. LV95 is assumed from the size of the coordinates.",
+      "vertical_axis_uncertain": "No level floor was found below the cameras. Please check that the scan is levelled.",
+      "grid_coarsened": "The point cloud for the photos was coarsened to fit into the memory. Classification and exports of the scan still use all thinned points."
+    }
   }
 }

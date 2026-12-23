@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 
 from samcloud.core.sparse_model import resolve_sparse_model
+from samcloud.viewer import scan_stations
 
 
 _PAYLOAD_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], dict[str, object], dict[str, Path]]] = {}
@@ -40,6 +41,8 @@ def camera_payload(project_directory: Path) -> dict[str, object]:
     final model, so no additional coordinate transform is appropriate here.
     """
     project_directory = Path(project_directory).resolve()
+    if scan_stations.is_scan(project_directory):
+        return scan_stations.station_payload(project_directory)
     model_directory = resolve_sparse_model(project_directory / "products" / "sparse")
     if model_directory is None:
         raise FileNotFoundError("No final sparse model is available")
@@ -58,6 +61,9 @@ def camera_payload(project_directory: Path) -> dict[str, object]:
 def camera_thumbnail(project_directory: Path, camera_id: str, size: object = 320) -> bytes:
     """Return a cached JPEG thumbnail for an ID returned by :func:`camera_payload`."""
     project_directory = Path(project_directory).resolve()
+    if scan_stations.is_scan(project_directory):  # not cached here: every request checks the privacy masks
+        return _jpeg(scan_stations.panorama_picture(project_directory, str(camera_id), _thumbnail_size(
+            size, scan_stations.FULL_SIZE)))
     payload = camera_payload(project_directory)
     del payload  # Ensure the source-ID map is current before looking it up.
     with _CACHE_LOCK:
@@ -79,13 +85,17 @@ def camera_thumbnail(project_directory: Path, camera_id: str, size: object = 320
     scale = min(1.0, thumbnail_size / max(width, height))
     if scale < 1.0:
         pixels = cv2.resize(pixels, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
-    ok, encoded_array = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    if not ok:
-        raise OSError("Camera thumbnail could not be encoded")
-    encoded = bytes(encoded_array)
+    encoded = _jpeg(pixels)
     with _CACHE_LOCK:
         _THUMBNAIL_CACHE[cache_key] = encoded
     return encoded
+
+
+def _jpeg(pixels: np.ndarray) -> bytes:
+    ok, encoded = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise OSError("Camera thumbnail could not be encoded")
+    return bytes(encoded)
 
 
 def _read_cameras(project_directory: Path, model_directory: Path) -> tuple[dict[str, object], dict[str, Path]]:
@@ -311,9 +321,9 @@ def _model_signature(model_directory: Path, project_directory: Path) -> tuple[tu
     return tuple(result)
 
 
-def _thumbnail_size(value: object) -> int:
+def _thumbnail_size(value: object, largest: int = 1024) -> int:
     try:
         numeric = int(float(value))
     except (TypeError, ValueError):
         numeric = 320
-    return max(64, min(1024, numeric))
+    return max(64, min(largest, numeric))

@@ -307,6 +307,8 @@ def _project_settings(project_dir: Path) -> tuple[dict[str, Any], Path]:
     settings = dict((config.get("settings") or {}).get("control_points") or {})
     image_dir = ((config.get("acquisition") or {}).get("sources") or {}).get("image_directory") \
         or (config.get("paths") or {}).get("image_directory")
+    if not image_dir and (project_dir / "products" / "scan_views.json").is_file():
+        image_dir = project_dir / "products" / "dense" / "images"
     if not image_dir:
         raise ValueError("project yml has no acquisition.sources.image_directory")
     return settings, Path(image_dir)
@@ -330,6 +332,8 @@ def evaluate_checkpoints(
     project = Path(project_dir)
     products = project / "products"
     model_dir = resolve_sparse_model(products / "sparse")
+    if model_dir is None and (products / "scan_views.json").is_file():
+        model_dir = products / "dense" / "sparse"  # the scan's own poses
     if model_dir is None:
         raise FileNotFoundError(f"no sparse model under {products / 'sparse'}")
     settings, image_dir = _project_settings(project)

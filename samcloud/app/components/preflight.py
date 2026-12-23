@@ -184,6 +184,8 @@ class PreflightPanel:
     def schedule(self) -> None:
         """Debounced recompute; a newer call invalidates every older run."""
         self.version += 1
+        if self._capture_type.value == "scan":
+            return  # the scan form reads its files itself and hands its estimate to ``apply``
         version = self.version
         background_tasks.create(self._run(version, self.snapshot()), name="project-preflight")
 
@@ -252,7 +254,11 @@ class PreflightPanel:
         count = lambda value: preflight.format_count(value, lang)  # noqa: E731
         size = lambda value: preflight.format_gb(value, lang)  # noqa: E731
         typical = size(r.peak_typical)
-        if r.capture_type == "panorama_360" and r.images == r.faces:
+        if r.capture_type == "scan":
+            self.headline.text = t(
+                "projects.preflight.headline_scan", points=preflight.format_millions(r.points, lang),
+                images=count(r.images), size=typical)
+        elif r.capture_type == "panorama_360" and r.images == r.faces:
             self.headline.text = t(
                 "projects.preflight.headline_360", panoramas=count(r.panoramas), faces=count(r.faces), size=typical)
         else:
@@ -322,7 +328,7 @@ class PreflightPanel:
                 lines.append(t("projects.preflight.advice_interval",
                                interval=preflight.format_interval(r.advice_interval)))
         elif r.status == "tight":
-            lines.append(t("projects.preflight.advice_tight", needed=size(r.peak_upper)))
+            lines.append(t("projects.preflight.advice_scan" if r.capture_type == "scan" else "projects.preflight.advice_tight", needed=size(r.peak_upper)))
         self.advice.text = " ".join(lines)
         self.advice.classes(add="sam-muted")
         self.advice.set_visibility(bool(lines))

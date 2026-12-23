@@ -45,9 +45,9 @@ def _classified_ply_path(project_directory: Path) -> Path:
 def _instance_class_config(project_directory: Path) -> dict:
     """Load the project class config for German instance/class labels; empty when unavailable."""
     try:
-        from samcloud.classification.custom import load_project_classes
+        from samcloud.classification.custom import cloud_classes
 
-        values = load_project_classes(project_directory)
+        values = cloud_classes(project_directory)
     except (OSError, ValueError, KeyError, json.JSONDecodeError):
         values = {}
     return values if isinstance(values, dict) else {}

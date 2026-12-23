@@ -520,9 +520,10 @@ def _add_entity(
             for hole, hole_heights in zip(entity.get("holes", []), entity.get("hole_z", []), strict=False):
                 modelspace.add_polyline3d([_point([*point_xy[:2], height], result, coordinates) for point_xy, height in zip(hole, hole_heights, strict=True)], close=True, dxfattribs=attributes)
         else:
-            modelspace.add_lwpolyline(points, close=bool(entity.get("closed", False)), dxfattribs=attributes)
+            # x and y only: ezdxf reads a third value as line width, and the original height is not 0
+            modelspace.add_lwpolyline([point[:2] for point in points], close=bool(entity.get("closed", False)), dxfattribs=attributes)
             for hole in entity.get("holes", []):
-                modelspace.add_lwpolyline([_point(point, result, coordinates) for point in hole], close=True, dxfattribs=attributes)
+                modelspace.add_lwpolyline([_point(point, result, coordinates)[:2] for point in hole], close=True, dxfattribs=attributes)
         if result.layer_hatches.get(layer, False) and entity.get("closed", False):
             hatch_color = 256 if (result.mode == "outdoor" and layer in outdoor_layer_styles()) else result.layer_colors.get(layer, 7)
             hatch = modelspace.add_hatch(color=hatch_color, dxfattribs=attributes)

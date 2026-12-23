@@ -13,6 +13,7 @@
     "drone_gps": "Drohne mit GPS / RTK",
     "camera": "Normale Kamera ohne GPS",
     "panorama_360": "360°-Kamera / Insta360",
+    "scan": "Scan (E57)",
     "legacy": "Älteres Projekt"
   },
   "class_set": {
@@ -122,7 +123,9 @@
       "camera_photos_and_video": "Bitte entweder einen Bildordner oder ein Video angeben, nicht beides.",
       "video_format": "Das Video hat kein unterstütztes Format ({extensions})."
     },
-    "detail_videos": "{videos} Videos, {duration}, {width}×{height}, alle {interval} s ein Bild ({count})"
+    "detail_videos": "{videos} Videos, {duration}, {width}×{height}, alle {interval} s ein Bild ({count})",
+    "headline_scan": "{points} Mio. Punkte, {images} Bilder, ca. {size}",
+    "advice_scan": "Mit dem Export in voller Auflösung werden bis zu {needed} benötigt."
   },
   "existing": {
     "title": "Vorhandene Projekte",
@@ -187,5 +190,113 @@
     "message": "Es entsteht ein neues Projekt mit allen Aufnahmen. Alles wird neu berechnet. Das bisherige Projekt und sein Ergebnis bleiben erhalten.",
     "new_name": "{name}_erweitert",
     "confirm": "Neues Projekt erstellen"
+  },
+  "scan": {
+    "files": "E57-Dateien",
+    "file": "E57-Datei {number}",
+    "add_file": "Weitere Datei",
+    "select_file": "E57-Datei auswählen",
+    "files_hint": "Der Scan braucht Fotos (Panoramen oder Kamerabilder mit Position). Mehrere Dateien müssen im selben Koordinatensystem liegen.",
+    "mode": {
+      "label": "Scannerart",
+      "auto": "Automatisch erkennen",
+      "static": "Statischer Scanner (TLS)",
+      "slam": "Mobiler Scanner (SLAM)"
+    },
+    "scene": {
+      "label": "Innen / Aussen",
+      "auto": "Automatisch je Station",
+      "indoor": "Innen",
+      "outdoor": "Aussen",
+      "open": "Beim Import",
+      "manual": "gewählt",
+      "doubtful": "Unsichere Stationen: {count}. Bitte in der Stationsliste prüfen.",
+      "running": "Innen/Aussen wird erkannt …",
+      "progress": "Innen/Aussen wird erkannt: Station {done} von {total}. Das Projekt kann schon erstellt werden.",
+      "not_checked": "Innen/Aussen wird beim Import je Station bestimmt.",
+      "summary": "Innen/Aussen: {kind} – {indoor} innen, {outdoor} aussen",
+      "kind_mixed": "gemischt",
+      "kind_indoor": "innen",
+      "kind_outdoor": "aussen"
+    },
+    "crs": {
+      "label": "Koordinatensystem des Scans",
+      "auto": "Automatisch aus der Datei",
+      "local": "Lokal (kein Landessystem)"
+    },
+    "grid_indoor": "Punktabstand innen",
+    "grid_outdoor": "Punktabstand aussen",
+    "grid_hint": "Der Scan wird auf diesen Punktabstand ausgedünnt. Kleinere Werte brauchen deutlich mehr Speicher und Zeit.",
+    "check": {
+      "headers": "Dateien werden geprüft …",
+      "running": "Fortschritt der Prüfung",
+      "cancelled": "Die Prüfung wurde abgebrochen. «Projekt erstellen» startet sie neu.",
+      "failed": "Die Prüfung ist fehlgeschlagen. Details stehen im Protokoll der Anwendung."
+    },
+    "found_auto": "Erkannt: {type} – {facts}",
+    "found_manual": "Gewählt: {type} – {facts}",
+    "fact_stations": "{count} Stationen",
+    "fact_virtual": "{count} virtuelle Stationen",
+    "fact_images": "{count} Bilder",
+    "fact_points": "{count} Mio. Punkte",
+    "reasons": "Woran wurde das erkannt?",
+    "rule": {
+      "static": "spricht für statisch",
+      "mobile": "spricht für mobil",
+      "a": "Bilder mit Position: {images}, Datenblöcke: {blocks}",
+      "b": "Bilder ohne feste Zuordnung zu einem Block: {share} %, Blöcke mit mehr als vier Kamerastandorten: {blocks} %",
+      "c": "Grosse Blöcke ohne eigene Position, in denen Kameras stehen: {count}",
+      "e": "Blöcke ohne Scannerposition: {missing} von {blocks}"
+    },
+    "missing_list": "Stationen ohne Bild anzeigen",
+    "stations": {
+      "title": "Stationen ({count})",
+      "hint": "Hier lässt sich Innen oder Aussen je Station festlegen: Stationen suchen oder ankreuzen, dann die Wahl setzen.",
+      "name": "Station",
+      "points": "Punkte",
+      "images": "Bilder",
+      "search": "Station suchen",
+      "group": "Gruppe",
+      "all_groups": "Alle Gruppen",
+      "shown": "Alle {count} angezeigten Stationen:",
+      "selected": "{count} ausgewählt:",
+      "set_auto": "Automatisch",
+      "set_indoor": "Innen",
+      "set_outdoor": "Aussen",
+      "select_all": "Alle angezeigten Stationen auswählen"
+    },
+    "error": {
+      "suffix": "Das ist keine E57-Datei: {path}",
+      "not_found": "Die Datei wurde nicht gefunden: {path}",
+      "duplicate": "Die Datei ist doppelt: {path}",
+      "no_files": "Wählen Sie mindestens eine E57-Datei.",
+      "invalid": "Diese Scan-Einstellungen werden nicht unterstützt.",
+      "grid": "Der Punktabstand muss zwischen 1 mm und 1 m liegen.",
+      "not_checked": "Die Dateien sind noch nicht geprüft. Bitte warten Sie, bis die Prüfung fertig ist.",
+      "not_importable": "Dieser Scan kann nicht verwendet werden. Der Grund steht unter den E57-Dateien.",
+      "no_space": "Der Speicher reicht nicht: ca. {needed} werden benötigt, auf {drive} sind {free} frei.",
+      "unreadable_file": "Die Datei kann nicht gelesen werden. Sie ist beschädigt, unvollständig oder kein E57.",
+      "no_points": "Der Scan enthält keine Punkte.",
+      "no_scanner_positions": "Scan ohne Stationsposition – bitte mit Pose exportieren.",
+      "no_usable_images": "Der Scan enthält keine verwendbaren Bilder – Klassifizierung nicht möglich. Bitte mit Panoramen exportieren.",
+      "mixed_modes": "Statische und mobile Scans können nicht im selben Projekt sein."
+    },
+    "warning": {
+      "stations_without_image": "Stationen ohne Bild: {count}. Ihre Punkte bleiben erhalten und werden klassifiziert, wo Bilder anderer Stationen sie zeigen.",
+      "files_not_registered": "Die Dateien scheinen nicht zueinander registriert zu sein: Sie liegen weit auseinander oder in verschiedenen Koordinatensystemen.",
+      "invalid_scan_pose": "Datenblöcke mit ungültiger Position: {count}. Sie werden ausgelassen.",
+      "scan_skipped": "Datenblöcke ohne Punkte oder ohne gültige Position: {count}. Sie werden nicht importiert.",
+      "unusable_image": "Bilder, die nicht verwendet werden können: {count}.",
+      "image_not_supported": "Bilder in einem nicht unterstützten Format: {count}.",
+      "image_without_station": "Bilder, die zu keiner Station gehören: {count}.",
+      "uncertain_image_association": "Einige Bilder sind keinem Datenblock eindeutig zugeordnet.",
+      "separated_images": "Einige Datenblöcke haben Bilder von mehreren Standorten, zum Beispiel ein Teilscan.",
+      "missing_scanner_pose": "Einigen Datenblöcken fehlt die Scannerposition.",
+      "mixed_mode_evidence": "Die Hinweise auf die Scannerart sind gemischt. Bitte prüfen Sie die Scannerart.",
+      "unsupported_coordinate_system": "Das Koordinatensystem der Datei wird nicht erkannt. Der Scan wird lokal behandelt, ausser Sie wählen ein System.",
+      "coordinate_system_assumed": "Kein Koordinatensystem in der Datei. Nach der Grösse der Koordinaten wird LV95 angenommen.",
+      "vertical_axis_uncertain": "Unter den Kameras wurde kein waagrechter Boden gefunden. Bitte prüfen Sie, ob der Scan lotrecht ausgerichtet ist.",
+      "grid_coarsened": "Die Punktwolke für die Fotos wurde vergröbert, damit sie in den Arbeitsspeicher passt. Klassifizierung und Exporte des Scans verwenden weiter alle ausgedünnten Punkte."
+    }
   }
 }

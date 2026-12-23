@@ -21,6 +21,7 @@
   "appendix": "Anhang"
  },
  "status": {
+  "not_needed_scan": "nicht nötig (Scan)",
   "not_run": "nicht ausgeführt",
   "no_data": "keine Daten",
   "error": "keine Daten",
@@ -77,6 +78,7 @@
   "crs_local": "lokal (ohne Georeferenz)"
  },
  "capture": {
+  "scan": "Scan-Import (E57)",
   "combined": "Mehrere Aufnahmen",
   "drone_gps": "Drohne mit GPS",
   "panorama_360": "360°-Panorama",
@@ -116,6 +118,29 @@
   "time": "Zeit (s)",
   "sharpness": "Schärfe",
   "kept_sharpness": "Schärfe behalten"
+ },
+ "scan": {
+  "files": "Dateien",
+  "scanner": "Scanner",
+  "mode": "Aufnahmeart",
+  "stations": "Standorte",
+  "images": "Panoramen",
+  "views": "Ansichten aus den Panoramen",
+  "points": "Punkte im Scan",
+  "points_kept": "Punkte nach dem Ausdünnen",
+  "grid": "Raster innen / aussen (mm)",
+  "station_table": "Standorte",
+  "station": "Standort",
+  "scene": "Innen / aussen",
+  "unknown_pct": "Ohne Klasse (%)"
+ },
+ "scan_mode": {
+  "static": "Scanner auf Stativ",
+  "slam": "Mobiler Scanner"
+ },
+ "scan_scene": {
+  "indoor": "innen",
+  "outdoor": "aussen"
  },
  "align": {
   "registered": "Ausgerichtet (von total)",
@@ -341,6 +366,16 @@
   "y_rel": "Y relativ zur Mitte (m)"
  },
  "step": {
+  "3d_lines": "3D-Linien",
+  "dxf_ifc": "DXF/IFC",
+  "scan_scenes": "Innen oder aussen",
+  "scan_import": "Scan importieren",
+  "scan_classification": "Scan klassifizieren",
+  "classified_cloud": "Klassierte Punktwolke",
+  "viewer_cloud": "Punktwolke für den Viewer",
+  "privacy_masks": "Personen verpixeln",
+  "checkpoints": "Kontrollpunkte",
+  "ai_review": "KI-Prüfung",
   "preparing_images": "Bilder vorbereiten",
   "feature_extraction": "Merkmalsextraktion",
   "configuring_panorama_rig": "Panorama-Rig konfigurieren",

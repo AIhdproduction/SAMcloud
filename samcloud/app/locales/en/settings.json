@@ -94,5 +94,10 @@
     "prepare": "Prepare 360 degree inputs",
     "prepared": "Prepared {panoramas} panoramas and {images} virtual camera images",
     "combined": "Projects with several recordings are prepared when processing starts. Save the settings and start processing."
+  },
+  "scan": {
+    "rerun_hint": "Changes to these values only take effect with a new run. The existing result stays as it is until then.",
+    "rerun_needed": "Saved. Start processing again for the changed scan values to take effect.",
+    "skipped": "Alignment, dense reconstruction and control point adjustment: not needed (scan). The scan is already registered and true to scale."
   }
 }

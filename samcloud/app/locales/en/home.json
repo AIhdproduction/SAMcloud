@@ -64,7 +64,8 @@
     "skipped": "skipped",
     "skipped_no_control_points": "skipped (no control points)",
     "waiting": "waiting",
-    "ready": "ready"
+    "ready": "ready",
+    "not_needed_scan": "Not needed (scan)"
   },
   "apriltag": {
     "pending": "AprilTag search pending",
@@ -92,7 +93,8 @@
     "refinement": "Improve & filter",
     "export": "Export",
     "other": "Other steps",
-    "dxf_ifc": "DXF/IFC"
+    "dxf_ifc": "DXF/IFC",
+    "scan_import": "Scan import"
   },
   "recent": {
     "title": "Recent projects",
@@ -104,6 +106,7 @@
     "control_points_started": "Control-point georeferencing and processing started.",
     "reclassify_started": "Classification is being recomputed.",
     "refine_started": "Step 6 is being recomputed from the intermediate state.",
-    "las_export_started": "LAS export started. The result will be saved in products/classified."
+    "las_export_started": "LAS export started. The result will be saved in products/classified.",
+    "scan_started": "Processing started. Keep SAMcloud open while the scan is imported and classified."
   }
 }

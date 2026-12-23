@@ -16,10 +16,13 @@ from .e57_reader import E57Reader
 from .input_mode import _bounds, detect_input_mode
 
 
+def _guid_name(item):
+    """Some programs keep the readable station name only in the guid."""
+    return item.get("guid", "").partition("/SCANS/")[2].split("/")[0].strip()
+
+
 def _station_name(item, index):
-    name = item.get("name", "").strip()
-    guid_name = item.get("guid", "").partition("/SCANS/")[2].split("/")[0]
-    return name or guid_name or f"Scan {index + 1}"
+    return item.get("name", "").strip() or _guid_name(item) or f"Scan {index + 1}"
 
 
 def _world_bounds(scans, images):
@@ -112,6 +115,7 @@ def _inspect_file(path, mode):
         item, index = scan["metadata"], scan["index"]
         origin = scan_origin(item) if scan["pose_status"] == "valid" else None
         stations.append({"file": str(path), "index": index, "name": _station_name(item, index),
+                         "label": _guid_name(item) or _station_name(item, index),
                          "point_count": scan["record_count"], "has_image": index in linked,
                          "pose_status": scan["pose_status"],
                          "position": origin.tolist() if origin is not None else None})
@@ -175,10 +179,20 @@ def inspect_files(paths: Iterable[Path | str], mode: str = "auto") -> dict:
 
 
 def write_inspection(project_dir: Path | str, result: dict) -> Path:
-    """Atomically publish a UTF-8 inspection report in the project directory."""
+    """Atomically publish a UTF-8 inspection report in the project directory.
+
+    The import checks the same files again without the stations and the estimate of the form; those are kept.
+    """
     from samcloud.engine.geometry.outdoor_cleanup.cli import write_text_atomic
 
     path = Path(project_dir) / "scan_inspection.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        checked = json.loads(json.dumps(result))  # tuples become lists, as in the stored file
+        if all(stored[key] == checked[key] for key in ("mode", "files", "point_count")):
+            result = {**{key: stored[key] for key in ("precheck", "estimate") if key in stored}, **result}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # no earlier check, or not one of these files
     write_text_atomic(path, json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
     return path

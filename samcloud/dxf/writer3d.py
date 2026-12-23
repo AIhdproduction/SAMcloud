@@ -15,7 +15,7 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import ezdxf
 import numpy as np
@@ -89,7 +89,9 @@ def _weld(verts: np.ndarray, faces: np.ndarray, digits: int = 6) -> tuple[np.nda
     return unique, faces[keep]
 
 
-def build_dxf3d_document(ifc_path: Path | str, *, include_spaces: bool = False, scale: float = 1.0) -> tuple[ezdxf.document.Drawing, Dxf3dResult]:
+def build_dxf3d_document(ifc_path: Path | str, *, include_spaces: bool = False, scale: float = 1.0,
+                         place: Callable[[Any], Any] | None = None) -> tuple[ezdxf.document.Drawing, Dxf3dResult]:
+    """``place`` maps the points of the IFC to the coordinates of the drawing (default: the IFC coordinates)."""
     import ifcopenshell
 
     model = ifcopenshell.open(str(ifc_path))
@@ -111,6 +113,8 @@ def build_dxf3d_document(ifc_path: Path | str, *, include_spaces: bool = False, 
         if len(faces) == 0:
             result.skipped.append(f"{ifc_class} {product.GlobalId}: degenerate geometry")
             continue
+        if place is not None:
+            verts = place(verts)
         layer = layer_name(ifc_class)
         if layer not in document.layers:
             document.layers.add(layer, color=_LAYER_COLOURS.get(ifc_class, 7))
@@ -125,9 +129,10 @@ def build_dxf3d_document(ifc_path: Path | str, *, include_spaces: bool = False, 
     return document, result
 
 
-def export_ifc_3d_dxf(ifc_path: Path | str, destination: Path | str, *, include_spaces: bool = False, scale: float = 1.0) -> Dxf3dResult:
+def export_ifc_3d_dxf(ifc_path: Path | str, destination: Path | str, *, include_spaces: bool = False, scale: float = 1.0,
+                      place: Callable[[Any], Any] | None = None) -> Dxf3dResult:
     """Write the 3D DXF of ``ifc_path`` to ``destination`` (atomic; raises when the saved file does not audit clean)."""
-    document, result = build_dxf3d_document(ifc_path, include_spaces=include_spaces, scale=scale)
+    document, result = build_dxf3d_document(ifc_path, include_spaces=include_spaces, scale=scale, place=place)
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.stem}.", suffix=".tmp", dir=target.parent)
@@ -153,6 +158,21 @@ def dxf3d_path(project_dir: Path | str, project_name: str, level_name: str) -> P
     return Path(project_dir) / "products" / "dxf" / "export" / f"{sanitize_dxf_name(project_name)}_{sanitize_dxf_name(level_name)}_3d.dxf"
 
 
+def _scan_placement(project_dir: Path | str, level_id: str) -> Callable[[Any], Any] | None:
+    """Real coordinates of a laser scan, when its 2D plans are drawn in them too; None for every other project."""
+    from samcloud.bim.jobs import plan_model_file
+    from samcloud.bim.plan_model import load_plan_model
+    from samcloud.dxf.state import load_state
+    from samcloud.pointcloud.georeference import local_scan_origin
+    from samcloud.viewer.scan_stations import is_scan
+
+    if not is_scan(Path(project_dir)) or load_state(project_dir).view.get("coordinates") != "original":
+        return None
+    frame, origin = load_plan_model(plan_model_file(project_dir, level_id)).frame, local_scan_origin(project_dir)
+    rotation, shift = np.asarray(frame["rotation"], float), np.asarray(frame["origin"], float)
+    return lambda points: points @ rotation + shift + (0. if origin is None else origin)
+
+
 def export_level_3d_dxf(project_dir: Path | str, level_id: str, level_name: str, logger: logging.Logger | None = None) -> Path | None:
     """run_all hook after "Export IFC": 3D DXF of the level's IFC.  Never raises; a failure is logged as a warning."""
     log = logger or _LOGGER
@@ -163,7 +183,7 @@ def export_level_3d_dxf(project_dir: Path | str, level_id: str, level_name: str,
         manifest = json.loads((bim_dir / "export.json").read_text(encoding="utf-8"))
         ifc_path = bim_dir / str(manifest["ifc"])
         target = dxf3d_path(project_dir, Path(project_dir).name, level_name)
-        result = export_ifc_3d_dxf(ifc_path, target)
+        result = export_ifc_3d_dxf(ifc_path, target, place=_scan_placement(project_dir, level_id))
         log.info(f"3D DXF exported: {target} ({result.meshes} meshes, {result.faces} faces, {len(result.layers)} layers)")
         return target
     except Exception as error:  # noqa: BLE001 - the 3D DXF is an extra product; the run must not fail

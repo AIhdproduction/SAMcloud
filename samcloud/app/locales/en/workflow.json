@@ -25,7 +25,9 @@
     "classification": "Classify",
     "refinement": "Improve & filter",
     "export": "Export LAS / PLY",
-    "dxf": "DXF/IFC export"
+    "dxf": "DXF/IFC export",
+    "scan_import": "Import the scan (E57)",
+    "scan_products": "Prepare point cloud & images"
   },
   "stage": {
     "prepare_images": "Preparing images",
@@ -45,6 +47,9 @@
     "surface_fusion": "Surface fusion",
     "superpoint_vote": "Superpoint voting",
     "geometry_refinement": "Geometric refinement",
-    "dxf_ifc": "DXF/IFC export"
+    "dxf_ifc": "DXF/IFC export",
+    "scan_import": "Importing the scan",
+    "scan_cloud": "Writing the point cloud",
+    "scan_images": "Preparing the scan images"
   }
 }

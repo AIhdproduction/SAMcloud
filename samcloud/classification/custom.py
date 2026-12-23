@@ -180,6 +180,28 @@ def load_project_classes(project_directory: Path | str | None) -> dict:
     return migrate_classes_config(json.loads(project_classes_path(project_directory).read_text(encoding="utf-8")))
 
 
+def cloud_classes(project_directory: Path | str | None) -> dict:
+    """Classes of the ``scalar_class`` ids in the project's classified cloud.
+
+    One laser scan can hold indoor and outdoor points. Its cloud uses the ids of the project's class set, followed by the
+    classes only the other set has. The classifier keeps using ``load_project_classes``: more prompts would change it.
+    """
+    config = load_project_classes(project_directory)
+    if not project_directory or not (Path(project_directory) / "products" / "scan_views.json").is_file():
+        return config
+    own = {name: list(config["las_codes"][name]) for name in ("indoor", "outdoor")}
+    source = deepcopy(config)
+    for class_set, other in (("indoor", "outdoor"), ("outdoor", "indoor")):
+        for number, code in enumerate(own[other]):
+            if number == 0 or code in own[class_set]:
+                continue
+            config[class_set].append(source[other][number - 1])
+            config["prompts"][class_set].append(source["prompts"][other][number - 1])
+            for key in ("las_codes", "colors", "labels_de"):
+                config[key][class_set].append(source[key][other][number])
+    return config
+
+
 def _migrate_custom_codes(path: Path) -> dict:
     """Compatibility wrapper returning the in-memory migration without writing it."""
     return migrate_classes_config(json.loads(path.read_text(encoding="utf-8")))

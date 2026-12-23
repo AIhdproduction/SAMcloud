@@ -21,6 +21,7 @@
   "appendix": "Appendix"
  },
  "status": {
+  "not_needed_scan": "not needed (scan)",
   "not_run": "not run",
   "no_data": "no data",
   "error": "no data",
@@ -77,6 +78,7 @@
   "crs_local": "local (not georeferenced)"
  },
  "capture": {
+  "scan": "Scan-Import (E57)",
   "combined": "Several recordings",
   "drone_gps": "Drone with GPS",
   "panorama_360": "360° panorama",
@@ -116,6 +118,29 @@
   "time": "Time (s)",
   "sharpness": "Sharpness",
   "kept_sharpness": "Kept sharpness"
+ },
+ "scan": {
+  "files": "Files",
+  "scanner": "Scanner",
+  "mode": "Recording",
+  "stations": "Stations",
+  "images": "Panoramas",
+  "views": "Views cut from the panoramas",
+  "points": "Points in the scan",
+  "points_kept": "Points after thinning",
+  "grid": "Grid indoor / outdoor (mm)",
+  "station_table": "Stations",
+  "station": "Station",
+  "scene": "Indoor / outdoor",
+  "unknown_pct": "Without a class (%)"
+ },
+ "scan_mode": {
+  "static": "Scanner on a tripod",
+  "slam": "Mobile scanner"
+ },
+ "scan_scene": {
+  "indoor": "indoor",
+  "outdoor": "outdoor"
  },
  "align": {
   "registered": "Registered (of total)",
@@ -341,6 +366,16 @@
   "y_rel": "Y relative to centre (m)"
  },
  "step": {
+  "3d_lines": "3D lines",
+  "dxf_ifc": "DXF/IFC",
+  "scan_scenes": "Indoor or outdoor",
+  "scan_import": "Scan import",
+  "scan_classification": "Scan classification",
+  "classified_cloud": "Classified point cloud",
+  "viewer_cloud": "Point cloud for the viewer",
+  "privacy_masks": "Pixelating persons",
+  "checkpoints": "Checkpoints",
+  "ai_review": "AI review",
   "preparing_images": "Preparing images",
   "feature_extraction": "Feature extraction",
   "configuring_panorama_rig": "Configuring panorama rig",

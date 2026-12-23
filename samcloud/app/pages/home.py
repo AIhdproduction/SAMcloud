@@ -9,6 +9,7 @@ from pathlib import Path
 from nicegui import ui
 
 from samcloud.acquisition.recordings import is_combined
+from samcloud.acquisition.scan import is_scan
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.workflow_display import (
@@ -45,6 +46,10 @@ _WORKFLOW = (
 
 _WORKFLOW_INDEX = {key: index for index, (_, key) in enumerate(_WORKFLOW, start=1)}
 
+# Photogrammetry steps a laser scan does not have.
+_SCAN_SKIPPED = ("alignment", "control_points", "dense_cloud")
+_SCAN_STEP_LABELS = {"acquisition": "scan_import", "refinement": "scan_products"}
+
 _PHASE_RANGES = {
     "acquisition": (0.0, 5.0),
     "alignment": (0.0, 57.0),
@@ -54,13 +59,13 @@ _PHASE_RANGES = {
 }
 
 _PHASE_STAGES = {
-    "acquisition": ("prepare_images",),
+    "acquisition": ("prepare_images", "scan_import"),
     "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
     "control_points": ("control_points",),
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
     "classification": ("classification",),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
-                   "superpoint_vote", "geometry_refinement"),
+                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images"),
 }
 
 # Order of the processing phases; the live status follows the estimator's running stage.
@@ -68,12 +73,13 @@ _PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "cl
 
 _TIME_GROUPS = (
     ("Bilder vorbereiten", ("Preparing images",)),
+    ("Scan importieren", ("Scan scenes", "Scan import")),
     ("Ausrichtung", ("Preparing GPS references", "Configuring panorama rig", "Feature extraction", "Image matching",
                      "Sparse reconstruction", "Tie point analysis", "GPS alignment")),
     ("Passpunkte", ("Preparing automatic control points", "Applying control points", "Preparing control points")),
     ("Dichte Punktwolke", ("Preparing dense reconstruction", "Dense stereo", "Dense fusion")),
     ("Klassifizierung", ("Preparing classification", "Preparing images for reclassification", "SAM3 classification",
-                         "SAM3 classification (legacy log)", "Georeference")),
+                         "SAM3 classification (legacy log)", "Georeference", "Scan classification")),
     ("Verbessern & filtern", ("Depth prior", "Mirror detection", "Point cleaning", "Depth fill", "Surface fusion",
                               "Plane filling", "Superpoint voting", "Geometric refinement")),
     ("Export", ("LAS export",)),
@@ -82,6 +88,7 @@ _TIME_GROUPS = (
 # Display keys of the processing-time groups; the German group names above stay the data keys.
 _TIME_GROUP_KEYS = {
     "Bilder vorbereiten": "home.time_group.prepare_images",
+    "Scan importieren": "home.time_group.scan_import",
     "Ausrichtung": "home.time_group.alignment",
     "Passpunkte": "home.time_group.control_points",
     "Dichte Punktwolke": "home.time_group.dense_cloud",
@@ -160,6 +167,11 @@ def _processing_time_summary(project_directory: Path | None) -> dict | None:
                 chain.insert(0, item)
                 break
     photogrammetry_total = float(sum(float(item["total_seconds"]) for item in chain))
+    # A scan run writes DXF/IFC and AI review into its own total; they belong to the DXF/IFC line only once.
+    drawings = sum(float(item.get("stage_seconds", {}).get(name, 0)) for item in chain for name in ("DXF/IFC", "AI review"))
+    if drawings:
+        photogrammetry_total = max(0.0, photogrammetry_total - drawings)
+        dxf_seconds = max(dxf_seconds or 0.0, drawings)
     groups: dict[str, float] = {name: 0.0 for name, _ in _TIME_GROUPS}
     for item in chain:
         for stage, seconds in item.get("stage_seconds", {}).items():
@@ -313,6 +325,8 @@ def _render_project_workspace(project: dict | None) -> None:
         )
         if is_combined(project):
             source = recordings_summary(acquisition["recordings"])
+        if is_scan(project):
+            source = ", ".join(Path(path).name for path in (acquisition.get("scan") or {}).get("files") or [])
         ui.icon("folder_open")
         ui.label(t("home.workspace.ready")).classes("sam-dropzone-title")
         ui.label(source or t("home.workspace.no_source")).classes("sam-muted text-sm q-mt-sm").style("max-width: 80%; overflow-wrap: anywhere")
@@ -328,6 +342,7 @@ def _render_project_workspace(project: dict | None) -> None:
                 on_click=lambda: ui.navigate.to("/sparse"),
             ).props("outline").classes("sam-button-secondary")
             sparse_button.set_enabled(sparse_ready)
+            sparse_button.set_visibility(not is_scan(project))
         processing_active = state.processing.is_running(state.active_project_directory) if state.active_project_directory else False
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
@@ -413,6 +428,8 @@ def _auto_without_control_points(project: dict | None, project_directory: Path |
 
 def _control_points_status_text(project: dict | None, status: str) -> str:
     """Status text of the control-point step; auto mode without control points reads 'skipped (no control points)'."""
+    if is_scan(project):
+        return t("home.status.not_needed_scan")
     if status in {"skipped", "not_started", "not started"} and _auto_without_control_points(project):
         return t("home.status.skipped_no_control_points")
     return _status_text(status)
@@ -499,7 +516,14 @@ def _live_workflow(project: dict | None, snapshot: dict | None = None) -> dict:
         and _auto_without_control_points(project)
     ):
         statuses["control_points"] = "skipped"
+    if is_scan(project):
+        statuses.update(dict.fromkeys(_SCAN_SKIPPED, "skipped"))
     return statuses
+
+
+def _step_text(project: dict | None, key: str | None, status: str) -> str:
+    """Status text of a step; the photogrammetry steps of a scan read 'not needed (scan)'."""
+    return t("home.status.not_needed_scan") if key in _SCAN_SKIPPED and is_scan(project) else _status_text(status)
 
 
 def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -> dict:
@@ -524,7 +548,7 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
         running_phase = _phase_of_stage(snapshot.get("stage_key"), snapshot)
         if running_phase is not None:
             position = _PHASE_ORDER.index(running_phase)
-            has_prepare = any(item.get("key") == "prepare_images" for item in snapshot.get("stages", []))
+            has_prepare = _has_prepare_stage(snapshot)
             for phase in _PHASE_ORDER[:position]:
                 if phase == "acquisition" and not has_prepare:
                     continue  # resume runs and older progress files: step 1 stays "ready"
@@ -550,8 +574,8 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
 
 
 def _has_prepare_stage(progress: dict) -> bool:
-    """Whether the run has an image-preparation stage (only then step 1 gets a bar)."""
-    return any(item.get("key") == "prepare_images" for item in progress.get("stages", []))
+    """Whether the run prepares images or imports a scan (only then step 1 gets a bar)."""
+    return any(item.get("key") in _PHASE_STAGES["acquisition"] for item in progress.get("stages", []))
 
 
 def _prepare_pending(project: dict | None, progress: dict) -> bool:
@@ -863,7 +887,8 @@ def _render_workflow(project: dict | None) -> None:
             else:
                 dxf_step_element = step_element
             ui.label(str(index)).classes("sam-step-number")
-            ui.label(translate_or(f"workflow.step.{key}", label)).classes("sam-step-label")
+            step_key = _SCAN_STEP_LABELS.get(key, key) if is_scan(project) else key
+            ui.label(translate_or(f"workflow.step.{step_key}", label)).classes("sam-step-label")
             if key == "dxf" and project is not None and dxf_step["status"] == "ready" and dxf_reason is not None:
                 status_label = ui.label(status.replace("_", " ")).classes("sam-step-status")
                 status_label.style("text-transform:none").mark("home-dxf-status")
@@ -872,7 +897,7 @@ def _render_workflow(project: dict | None) -> None:
                 status_text = (
                     control_points_text if key == "control_points"
                     else _dxf_status_display(dxf_step) if key == "dxf"
-                    else _status_text(status)
+                    else _step_text(project, key, status)
                 )
                 status_label = ui.label(status_text).classes("sam-step-status")
                 if current_language() != "en":
@@ -894,7 +919,7 @@ def _render_workflow(project: dict | None) -> None:
                     with ui.row().classes("items-center gap-2 w-full q-mt-xs") as dxf_bar_row:
                         dxf_bar = ui.linear_progress(value=dxf_step["percent"] / 100.0, show_value=False).classes("flex-1").mark("home-dxf-bar")
                     dxf_bar_row.set_visibility(dxf_step["status"] != "queued")
-            show_bar = key in _PHASE_RANGES and project is not None
+            show_bar = key in _PHASE_RANGES and project is not None and not (key in _SCAN_SKIPPED and is_scan(project))
             if key == "acquisition" and show_bar:
                 show_bar = _has_prepare_stage(progress) or _prepare_pending(project, progress)
             if show_bar:
@@ -1003,7 +1028,7 @@ def _render_workflow(project: dict | None) -> None:
                     if stage == "control_points":
                         text, kind = _control_points_display(current_project, value, current_progress)
                     else:
-                        text = _status_text(value)
+                        text = _step_text(current_project, stage, value)
                     label.set_text(text)
                     if stage in step_elements:
                         step_elements[stage].classes(
@@ -1106,7 +1131,8 @@ def _start_processing() -> None:
         return
     try:
         state.processing.start_pipeline(state.active_project_directory)
-        ui.notify(t("home.notify.processing_started"))
+        scan = is_scan(state.projects.load(state.active_project_directory))
+        ui.notify(t("home.notify.scan_started" if scan else "home.notify.processing_started"))
         ui.navigate.to("/")
     except (OSError, ValueError) as error:
         ui.notify(str(error), type="negative")

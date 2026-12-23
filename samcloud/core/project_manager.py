@@ -17,6 +17,7 @@ import yaml
 
 from samcloud.acquisition import validate_capture_configuration
 from samcloud.acquisition.recordings import apply_recordings, check_recordings, project_recordings, single_source_fields
+from samcloud.acquisition.scan import SCAN, ScanError, check_scan, export_crs
 from samcloud.classification.custom import PROJECT_CLASSES_RELATIVE, is_customized, normalize_customization, write_project_classes
 from samcloud.core.configuration import load_global_config, load_yaml
 from samcloud.core.paths import PROJECTS_DIRECTORY, ensure_workspace_directories
@@ -69,11 +70,14 @@ class ProjectManager:
         apriltag_crs: str | None = None,
         auto_dxf: bool = True,
         recordings: list[dict] | None = None,
+        scan: dict | None = None,
+        scan_inspection: dict | None = None,
     ) -> Path:
         """Create a self-contained project folder without copying source images.
 
         ``recordings`` (camera and 360 degree projects) is the list of videos and photo folders that are aligned
-        together; it replaces the single source arguments.
+        together; it replaces the single source arguments. ``scan`` (type ``scan``) is the block ``acquisition.scan``,
+        ``scan_inspection`` the check of its files that is stored as ``scan_inspection.json``.
         """
         normalized_name = self._normalize_name(name)
         project_directory = self.projects_directory / normalized_name
@@ -89,6 +93,12 @@ class ProjectManager:
                 image_directory, video_path = fields["image_directory"], fields["video_path"]
                 panorama_image_directory = fields["panorama_image_directory"]
                 panorama_video_path = fields["panorama_video_path"]
+        if capture_type == SCAN:
+            scan = check_scan(scan or {})
+            if scan_inspection and not scan_inspection.get("importable"):
+                raise ScanError("not_importable", "The scan cannot be imported")
+            # Alignment, dense stereo, control points and tags do not exist for a scan; FlurSeg needs photo projects.
+            classification_engine, control_points_mode, apriltags_enabled = "sam3", "none", False
         tag_points = None
         if apriltag_coordinates_csv and str(apriltag_crs or "").upper() == "LOCAL" and capture_type == "drone_gps":
             raise ValueError(LOCAL_CRS_GPS_MESSAGE)
@@ -115,12 +125,23 @@ class ProjectManager:
             auto_dxf=auto_dxf,
             recordings=recordings,
         )
+        if scan is not None and capture_type == SCAN:
+            project["acquisition"].update(capture=SCAN, scan=scan)
+            project["settings"]["coordinate_systems"]["export_crs"] = export_crs(
+                scan["crs"], ((scan_inspection or {}).get("precheck") or {}).get("crs"))
+            # Nothing is filled in for a scan.
+            project["settings"].setdefault("refinement", {}).update(depth_model="off", depth_fill=False)
+            project["workflow"].update(alignment="skipped", dense_cloud="skipped")
 
         ensure_workspace_directories()
         project_directory.mkdir(parents=True)
         for relative_directory in PROJECT_SUBDIRECTORIES:
             (project_directory / relative_directory).mkdir(parents=True, exist_ok=True)
 
+        if capture_type == SCAN and scan_inspection:
+            from samcloud.scan.inspector import write_inspection
+
+            write_inspection(project_directory, scan_inspection)
         write_project_classes(project_directory, class_set,
                               project["settings"]["classification"].get("custom_classes"))
         if tag_points is not None:
@@ -248,7 +269,8 @@ class ProjectManager:
             raise ValueError("Select the indoor or outdoor semantic class set")
         if control_points_mode not in {"none", "after_alignment", "automatic", "auto"}:
             raise ValueError("Select whether control points should be used after alignment")
-        if recordings is None or single_source_fields(capture_type, recordings) is not None:
+        if capture_type != SCAN and (
+                recordings is None or single_source_fields(capture_type, recordings) is not None):
             validate_capture_configuration(
                 capture_type,
                 image_directory=image_directory,

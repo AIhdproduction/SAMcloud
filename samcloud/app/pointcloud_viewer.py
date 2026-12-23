@@ -76,7 +76,7 @@ def render_pointcloud_viewer(
             class_labels=class_labels, class_names_de=class_names_de,
             instance_labels_de=instance_labels_de, marker_endpoint=marker_endpoint,
             fine_term_names_de=fine_term_names_de,
-            camera_endpoint="/api/cameras/sparse" if kind == "sparse" else None,
+            camera_endpoint="/api/cameras/sparse" if kind == "sparse" or _is_scan_project() else None,
         )
         return
 
@@ -127,6 +127,13 @@ def render_pointcloud_viewer(
         _script(element_id, endpoint, class_colors or default_class_colors(), marker_endpoint=marker_endpoint,
                 camera_endpoint="/api/cameras/sparse" if kind == "sparse" else None)
     )
+
+
+def _is_scan_project() -> bool:
+    from samcloud.app.state import state
+    from samcloud.viewer.scan_stations import is_scan
+
+    return state.active_project_directory is not None and is_scan(state.active_project_directory)
 
 
 def _text(key: str) -> str:

@@ -33,7 +33,7 @@ def test_header_only_tls_and_report(tmp_path, monkeypatch):
         assert [rule["id"] for rule in report["rules"]] == ["a", "b", "c", "e"]
         assert all(rule["detail"] and not rule["hit"] for rule in report["rules"])
         first, second = report["stations"]
-        assert first == {"file": str(source), "name": "Entrance – East", "index": 0,
+        assert first == {"file": str(source), "name": "Entrance – East", "label": "Station 1", "index": 0,
                          "point_count": 7, "pose_status": "valid", "has_image": True, "position": list(LV95)}
         assert second["name"] == "Station 2" and second["index"] == 1
     path = write_inspection(tmp_path / "project", result)

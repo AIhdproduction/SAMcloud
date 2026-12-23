@@ -94,5 +94,10 @@
     "prepare": "360°-Eingaben vorbereiten",
     "prepared": "{panoramas} Panoramen und {images} virtuelle Kamerabilder vorbereitet",
     "combined": "Projekte mit mehreren Aufnahmen werden beim Start der Berechnung vorbereitet. Speichern Sie die Einstellungen und starten Sie die Berechnung."
+  },
+  "scan": {
+    "rerun_hint": "Änderungen an diesen Werten gelten erst nach einem neuen Lauf. Das bestehende Ergebnis bleibt bis dahin unverändert.",
+    "rerun_needed": "Gespeichert. Starten Sie die Verarbeitung neu, damit die geänderten Scan-Werte wirken.",
+    "skipped": "Ausrichtung, dichte Rekonstruktion und Passpunkt-Ausgleich: nicht nötig (Scan). Der Scan ist bereits masshaltig und registriert."
   }
 }

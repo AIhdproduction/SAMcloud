@@ -78,6 +78,28 @@ def write_viewer_las(
     las.write(path)
 
 
+def _write_scan_las(path: Path, source: Path) -> None:
+    """The viewer LAS of a scan cloud, chunk by chunk: it can hold hundreds of millions of points, with intensity."""
+    from samcloud.engine.export_las import _ply_chunks, read_ply_header
+
+    header = laspy.LasHeader(point_format=7, version="1.4")
+    header.scales = np.full(3, 0.001)
+    offset, count = read_ply_header(source)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as handle, laspy.open(path, mode="w", header=header) as writer:
+        for data in _ply_chunks(handle, offset, count, 5_000_000):
+            points = laspy.ScaleAwarePointRecord.zeros(len(data), header=header)
+            points.x, points.y, points.z = data["x"], data["y"], data["z"]
+            for name in ("red", "green", "blue"):
+                points[name] = data[name].astype(np.uint16) * 257
+            points.intensity = data["intensity"].astype(np.uint16) * 257
+            points.classification = data["scalar_class"]
+            points.user_data = data["fine_term"]
+            # ids above 65535 do not fit the attribute, as in write_viewer_las
+            points.point_source_id = np.where(data["instance_id"] > 65535, 0, data["instance_id"]).astype(np.uint16)
+            writer.write_points(points)
+
+
 def _sparse_points(source: Path) -> tuple[np.ndarray, np.ndarray, None]:
     """Sparse tie points for display, with stray points removed (model stays untouched)."""
     xyz, rgb = load_clean_sparse_points(source)
@@ -147,11 +169,13 @@ def _potree_paths(project_directory: Path, kind: str) -> tuple[Path, Path, Path,
     output = viewer_root / kind
     has_instance_ids = False
     has_fine_terms = False
+    has_intensity = False
     if kind == "dense":
         try:
             header_offsets = _read_ply_header(source)[3]
             has_instance_ids = "instance_id" in header_offsets
             has_fine_terms = "fine_term" in header_offsets
+            has_intensity = "intensity" in header_offsets
         except ValueError:
             pass
     signature = {
@@ -162,6 +186,8 @@ def _potree_paths(project_directory: Path, kind: str) -> tuple[Path, Path, Path,
         signature["instance_ids"] = True
     if has_fine_terms:
         signature["fine_terms"] = True
+    if has_intensity:
+        signature["intensity"] = True
     if kind == "sparse":
         signature["sparse_filter"] = {"version": FILTER_VERSION, **sparse_cleaning_settings()}
     return source, output, viewer_root / f"{kind}.json", signature
@@ -244,16 +270,20 @@ def ensure_potree(project_directory: Path, kind: str) -> Path:
         source, output, signature_path, signature = _potree_paths(project_directory, kind)
         if _cache_matches(output, signature_path, signature):
             return output
-        xyz, rgb, classes = _sparse_points(source) if kind == "sparse" else _ply_points(source)
-        instance_ids = _ply_instance_ids(source) if kind == "dense" else None
         las_path = signature_path.parent / f"{kind}.las"
-        fine_terms = _ply_fine_terms(source) if kind == "dense" else None
-        write_viewer_las(las_path, xyz, rgb, classes, instance_ids, fine_terms)
+        if signature.get("intensity"):
+            _write_scan_las(las_path, source)
+        else:
+            xyz, rgb, classes = _sparse_points(source) if kind == "sparse" else _ply_points(source)
+            instance_ids = _ply_instance_ids(source) if kind == "dense" else None
+            fine_terms = _ply_fine_terms(source) if kind == "dense" else None
+            write_viewer_las(las_path, xyz, rgb, classes, instance_ids, fine_terms)
         if output.exists():
             shutil.rmtree(output)
         result = subprocess.run(
             [str(POTREE_CONVERTER), str(las_path), "-o", str(output), "--method", "poisson", "--encoding", "BROTLI",
-             "--attributes", "rgb", "classification", "point source id", "user data"],
+             "--attributes", "rgb", "classification", "point source id", "user data",
+             *(["intensity"] if signature.get("intensity") else [])],
             capture_output=True, text=True, creationflags=_NO_CONSOLE,
         )
         if result.returncode != 0 or not (output / "metadata.json").is_file():

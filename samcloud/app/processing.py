@@ -13,6 +13,7 @@ from threading import Lock, Thread
 from typing import TYPE_CHECKING, Any
 
 from samcloud.acquisition.recordings import is_combined, recording_argument
+from samcloud.acquisition.scan import is_scan
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
@@ -158,10 +159,13 @@ class ProcessingManager:
         except ValueError:
             raise ValueError(t("processing.error.invalid_control_point_mode"))
 
-        workflow["alignment"] = "running"
+        scan = is_scan(project)
+        if scan:
+            mode = "scan"
+        workflow["alignment"] = "skipped" if scan else "running"
         workflow["control_points"] = "not_started" if mode in {"after_alignment", "automatic", "auto"} else "skipped"
-        workflow["dense_cloud"] = "queued"
-        workflow["classification"] = "queued"
+        workflow["dense_cloud"] = "skipped" if scan else "queued"
+        workflow["classification"] = "running" if scan else "queued"
         workflow["refinement"] = "queued"
         workflow["export"] = "not_started"
         project.setdefault("acquisition", {})["locked"] = True
@@ -178,7 +182,7 @@ class ProcessingManager:
         try:
             process = self._launch(command, log_path)
         except OSError as error:
-            workflow["alignment"] = "failed"
+            workflow["classification" if scan else "alignment"] = "failed"
             project.setdefault("processing", {})["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
@@ -200,6 +204,12 @@ class ProcessingManager:
         classified = project_directory / "products" / "classified" / "classified.ply"
         if not classified.exists():
             raise ValueError(t("processing.error.classified_missing"))
+        if is_scan(project):  # written by the run itself, with intensity, station, zone and flags the PLY does not hold
+            if not classified.with_suffix(".las").is_file():
+                raise ValueError(t("processing.error.classified_missing"))
+            project.setdefault("workflow", {})["export"] = "completed"
+            self._state.projects.save(project_directory, project)
+            return
 
         settings = project.get("settings", {})
         classification = settings.get("classification", {})
@@ -292,6 +302,9 @@ class ProcessingManager:
         if not reclassification_available(project_directory):
             raise ValueError(t("processing.error.dense_not_kept"))
         project = self._state.projects.load(project_directory)
+        if is_scan(project):  # the run repeats what depends on the changed classes and settings
+            self.start_pipeline(project_directory)
+            return
         workflow = project.setdefault("workflow", {})
         workflow["classification"] = "running"
         project.setdefault("processing", {}).update({
@@ -357,6 +370,9 @@ class ProcessingManager:
         return ensure_project_georeference(project_directory)
 
     def _pipeline_command(self, project_directory: Path, project: dict, mode: str, *, resume_after_control_points: bool = False) -> list[str]:
+        if is_scan(project):
+            return [sys.executable, "-m", "samcloud.scan.run", "--project", str(project_directory),
+                    "--progress-file", str(project_directory / "reports" / "progress.json")]
         settings = project.get("settings", {})
         workflow_settings = settings.get("workflow", {})
         acquisition = project.get("acquisition", {})
@@ -543,6 +559,12 @@ class ProcessingManager:
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "progress": {"percent": 100, "stage": "Complete", "detail": ""},
             })
+        elif return_code == 0 and mode == "scan":
+            workflow.update(classification="completed", refinement="completed", export="completed")
+            project.setdefault("processing", {}).update({
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "progress": {"percent": 100, "stage": "Complete", "detail": ""},
+            })
         elif return_code == 0:
             workflow["alignment"] = "completed"
             if mode == "after_alignment":
@@ -576,7 +598,7 @@ class ProcessingManager:
                 "progress": {"percent": 100, "stage": "Complete", "detail": ""},
             })
         else:
-            current = ("refinement" if mode == "refine" else "classification" if mode == "reclassify"
+            current = ("refinement" if mode == "refine" else "classification" if mode in ("reclassify", "scan")
                        else "alignment" if workflow.get("dense_cloud") == "queued" else "dense_cloud")
             workflow[current] = "failed"
             project.setdefault("processing", {})["last_error"] = (

@@ -99,6 +99,10 @@ Their own license files stay with them.
 | SciPy | 1.18.1 | spatial and sparse algorithms | BSD-3-Clause |
 | OpenCV (`opencv-python`) | 4.12.0.88 | image processing, ArUco/AprilTag detection | Apache-2.0 (bundled third-party libraries listed in its `LICENSE-3RD-PARTY.txt`) |
 | laspy | 2.7.0 | LAS reading and writing | BSD-2-Clause |
+| pye57 | 0.4.19 | reading E57 laser scans | MIT (Copyright 2018 David Caron) |
+| libE57Format (compiled into pye57) | not recorded in the package | E57 file format | BSL-1.0 (<https://github.com/asmaloney/libE57Format>) |
+| Xerces-C++ (`xerces-c_3_2.dll`, shipped in the pye57 wheel) | 3.2 | XML section of E57 files | Apache-2.0; the wheel contains neither the licence nor the NOTICE text, both are in `third_party/xerces-c` |
+| pyquaternion (dependency of pye57) | 0.9.9 | rotations in E57 files | MIT |
 | plyfile | 1.1.2 | PLY reading and writing | GPL-3.0-or-later (package metadata), see "License compatibility" |
 | pyproj (PROJ) | 3.7.1 | coordinate transformations | MIT |
 | ezdxf | 1.4.5 | DXF writing and checking | MIT |

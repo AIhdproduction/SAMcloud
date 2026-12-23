@@ -12,7 +12,7 @@ from samcloud.app.i18n import t, translate_or
 from samcloud.app.layout import render_page
 from samcloud.app.pointcloud_viewer import default_class_colors, render_pointcloud_viewer
 from samcloud.app.state import state
-from samcloud.classification.custom import load_project_classes, project_classes_path
+from samcloud.classification.custom import cloud_classes, project_classes_path
 from samcloud.share.ui import render_share_button
 from samcloud.classification.service import class_default_colors, class_las_codes
 
@@ -154,7 +154,7 @@ def _fine_term_names_de(path, config: dict) -> list[str]:
 
 def _class_config() -> dict:
     """classes.json of the open project (its own when customised, else the global one)."""
-    return load_project_classes(state.active_project_directory)
+    return cloud_classes(state.active_project_directory)
 
 
 def _set_class_visibility(

@@ -9,7 +9,9 @@ from typing import Any
 
 from nicegui import events, ui
 
+from samcloud.acquisition.preflight import PreflightResult
 from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined, project_recordings
+from samcloud.acquisition.scan import SCAN
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
 from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
 from samcloud.app.components.model_picker import (
@@ -24,6 +26,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
+from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant.providers import get_provider
@@ -100,6 +103,7 @@ CAPTURE_TYPE_OPTIONS = TranslatedOptions(
         "drone_gps": "projects.capture_type.drone_gps",
         "camera": "projects.capture_type.camera",
         "panorama_360": "projects.capture_type.panorama_360",
+        "scan": "projects.capture_type.scan",
     }
 )
 CLASS_SET_OPTIONS = TranslatedOptions(
@@ -301,13 +305,14 @@ def create_project_with_ai(
     if depth_model not in CREATION_DEPTH_MODELS:
         raise ValueError(t("settings.errors.unsupported_depth_model"))
     directory = manager.create_project(name, image_directory, **kwargs)
-    project = manager.load(directory)
-    refinement = project["settings"].setdefault("refinement", {})
-    refinement.update(
-        depth_model=depth_model,
-        depth_usage="non_commercial" if depth_model == "large" else "commercial",
-    )
-    manager.save(directory, project)
+    if kwargs.get("capture_type") != SCAN:  # a scan has measured depths
+        project = manager.load(directory)
+        refinement = project["settings"].setdefault("refinement", {})
+        refinement.update(
+            depth_model=depth_model,
+            depth_usage="non_commercial" if depth_model == "large" else "commercial",
+        )
+        manager.save(directory, project)
     if ai_choice:
         try:
             save_project_ai(
@@ -343,7 +348,13 @@ def render() -> None:
                 dict(CAPTURE_TYPE_OPTIONS),
                 label=t("projects.create.capture_type"),
                 value="drone_gps",
+            ).classes("w-full sm:w-72")
+            scan_form = ScanForm(
+                on_estimate=lambda result: capture_type.value == SCAN
+                and preflight_panel.apply(result or PreflightResult("empty")),
+                projects_directory=lambda: state.projects.projects_directory,
             )
+            scan_form.set_visibility(False)
             class_set = ui.select(
                 dict(CLASS_SET_OPTIONS),
                 label=t("projects.create.class_set"),
@@ -357,7 +368,9 @@ def render() -> None:
                 )
                 .classes("min-w-[26rem]")
                 .bind_visibility_from(
-                    class_set, "value", lambda value: value == "outdoor"
+                    class_set,
+                    "value",
+                    lambda value: value == "outdoor" and capture_type.value != SCAN,
                 )
             )
             apriltag_switch = ui.switch(
@@ -385,7 +398,7 @@ def render() -> None:
             class_set.on_value_change(lambda _: update_camera_outdoor_hint())
             update_camera_outdoor_hint()
             tag_upload: dict[str, str | None] = {"path": None}
-            with ui.column().classes("w-full gap-2"):
+            with ui.column().classes("w-full gap-2") as tag_fields:
                 with (
                     ui.column()
                     .classes("w-full gap-2")
@@ -430,7 +443,9 @@ def render() -> None:
                         )
                     )
                     ui.label(t("projects.create.tag_hint")).classes("sam-muted text-sm")
-            class_editor = _ClassEditor()
+            class_box = ui.column().classes("w-full gap-2")
+            with class_box:
+                class_editor = _ClassEditor()
 
             def update_class_editor() -> None:
                 class_editor.update(
@@ -619,7 +634,7 @@ def render() -> None:
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
 
-            with ui.card().classes("w-full"):
+            with ui.card().classes("w-full") as storage_card:
                 ui.label(t("projects.create.storage")).classes("text-base font-medium")
                 storage_switches = {
                     key: ui.switch(label, value=DEFAULT_STORAGE[key])
@@ -708,7 +723,7 @@ def render() -> None:
                 ui.column()
                 .classes("w-full gap-3")
                 .bind_visibility_from(
-                    capture_type, "value", lambda value: value != "drone_gps"
+                    capture_type, "value", lambda value: value in RECORDING_CAPTURE_TYPES
                 )
             ):
                 source_hint = ui.label().classes("sam-muted text-sm")
@@ -741,7 +756,7 @@ def render() -> None:
                 )
                 frame_interval_seconds.set_visibility(
                     drone_video
-                    or not drone and any(item["type"] == "video" for item in recordings.value)
+                    or capture_type.value in RECORDING_CAPTURE_TYPES and any(item["type"] == "video" for item in recordings.value)
                 )
 
             def set_interval_default(event: Any) -> None:
@@ -772,8 +787,33 @@ def render() -> None:
             )
             drone_source.on_value_change(lambda _: preflight_panel.schedule())
 
+            def update_scan_fields(_: Any = None) -> None:
+                """A laser scan needs its files and the classification only; everything about photos disappears."""
+                scan = capture_type.value == SCAN
+                for element in (class_set, apriltag_switch, tag_fields, control_points_mode, depth_model,
+                                storage_card):
+                    element.set_visibility(not scan)
+                classification_engine.set_visibility(not scan and class_set.value == "outdoor")
+                # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
+                class_box.set_visibility(not scan or scan_form.scene != "auto")
+                if scan and scan_form.scene != "auto":
+                    class_set.value = scan_form.scene
+                    classification_engine.value = "sam3"
+
+            def switch_scan(event: Any) -> None:
+                scan_form.set_visibility(event.value == SCAN)
+                update_scan_fields()
+                if event.value == SCAN:
+                    scan_form.show_estimate()
+
+            capture_type.on_value_change(switch_scan)
+            scan_form.on_value_change(update_scan_fields)
+
             def create_project() -> None:
+                scan = capture_type.value == SCAN
                 try:
+                    if scan:
+                        scan_form.require_usable()
                     if capture_type.value is None:
                         raise ValueError(t("projects.create.select_capture_type"))
                     if class_set.value is None:
@@ -803,12 +843,14 @@ def render() -> None:
                         ai_choice=ai_choice,
                         depth_model=depth_model.value,
                         capture_type=capture_type.value,
-                        class_set=class_set.value,
+                        class_set=scan_form.class_set if scan else class_set.value,
                         classification_engine=engine_value,
-                        custom_classes=class_editor.customization(),
-                        recordings=None
-                        if capture_type.value == "drone_gps"
-                        else recordings.value,
+                        custom_classes=class_editor.customization() if class_box.visible else None,
+                        recordings=recordings.value
+                        if capture_type.value in RECORDING_CAPTURE_TYPES
+                        else None,
+                        scan=scan_form.value if scan else None,
+                        scan_inspection=scan_form.inspection if scan else None,
                         video_path=(video_path.value or "").strip()
                         if uses_drone_video()
                         else "",
@@ -826,13 +868,26 @@ def render() -> None:
                         else None,
                         apriltag_crs=tag_crs.value if tag_upload["path"] else None,
                     )
+                    scan_form.cancel()
                     state.open_project(project_directory)
                     ui.notify(t("projects.create.created", name=project_directory.name))
                     ui.navigate.to("/")
                 except (FileExistsError, ValueError) as error:
-                    ui.notify(recording_error_text(error), type="negative")
+                    ui.notify(scan_error_text(error), type="negative")
 
-            ui.button(t("projects.create.button"), on_click=create_project)
+            async def check_and_create() -> None:
+                """The files of a scan are checked first, without blocking the page."""
+                create_button.disable()
+                try:
+                    await scan_form.wait_for_headers()
+                finally:
+                    create_button.enable()
+                create_project()
+
+            create_button = ui.button(
+                t("projects.create.button"),
+                on_click=lambda: check_and_create() if capture_type.value == SCAN else create_project(),
+            ).mark("create-project")
 
         ui.label(t("projects.existing.title")).classes("text-lg font-medium")
 

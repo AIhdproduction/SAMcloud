@@ -295,6 +295,10 @@ class _Ctx:
 def sec_summary(ctx: _Ctx, sec: Any) -> list[Any]:
     data = _d(sec.data)
     tr = ctx.tr
+    if scan := _d(data.get("scan")):
+        return [ctx.kv([(tr(f"scan.{key}"), ctx.i(_num(scan.get(key))), None) for key in ("stations", "images", "points")] + [
+            (tr("summary.filtered"), ctx.value(data, "filtered_points", ctx.i), None),
+            (tr("summary.total_time"), ctx.value(data, "total_seconds", ctx.duration), None)])]
     control = ctx.sections.get("control_points")
     without = (getattr(control, "status", None) == "not_run"
                and _d(getattr(control, "data", None)).get("reason") == "without_control_points")
@@ -328,8 +332,34 @@ def sec_summary(ctx: _Ctx, sec: Any) -> list[Any]:
     return [ctx.kv(rows, with_rating=True), Spacer(1, 3), ctx.small(tr("light.legend"))]
 
 
+def _scan_import(ctx: _Ctx, scan: dict[str, Any]) -> list[Any]:
+    tr = ctx.tr
+    stations = [_d(item) for item in _l(scan.get("stations"))]
+    grid = " / ".join(ctx.n(1000 * value, 0) for key in ("grid_indoor_m", "grid_outdoor_m")
+                      if (value := _num(scan.get(key))) is not None)
+    rows = [(tr("scan.files"), ", ".join(_l(scan.get("files"))), None),
+            (tr("scan.scanner"), scan.get("scanner") or tr("status.unknown"), None),
+            (tr("scan.mode"), ctx.lookup("scan_mode", scan.get("mode")), None),
+            (tr("scan.stations"), ctx.i(len(stations)), None),
+            (tr("scan.images"), ctx.i(_num(scan.get("panoramas"))), None),
+            (tr("scan.views"), ctx.i(_num(scan.get("views"))), None),
+            (tr("scan.points"), ctx.i(_num(scan.get("points_read"))), None),
+            (tr("scan.points_kept"), ctx.i(_num(scan.get("points_kept"))), None),
+            (tr("scan.grid"), grid or "–", None)]
+    table = [[str(item.get("name") or "–"), ctx.lookup("scan_scene", item.get("scene")), ctx.i(_num(item.get("images"))),
+              ctx.i(_num(item.get("points"))), ctx.n(_num(item.get("unknown_pct")), 1)] for item in stations[:MAX_TABLE_ROWS]]
+    story = [ctx.kv(rows), ctx.h2(tr("scan.station_table")),
+             ctx.table([tr("scan.station"), tr("scan.scene"), tr("scan.images"), tr("cls.points"), tr("scan.unknown_pct")],
+                       table, [4, 2, 1.5, 2, 2], "llrrr")]
+    if len(stations) > MAX_TABLE_ROWS:
+        story.append(ctx.more(len(stations) - MAX_TABLE_ROWS))
+    return story
+
+
 def sec_import(ctx: _Ctx, sec: Any) -> list[Any]:
     data = _d(sec.data)
+    if data.get("scan"):
+        return _scan_import(ctx, _d(data["scan"]))
     tr = ctx.tr
     rows: list[tuple[str, str, str | None]] = [
         (tr("import.source"), ctx.value(data, "source", lambda v: ctx.lookup("capture", v)), None),
@@ -863,9 +893,10 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
         if sec is None or status in ("no_data", "error") or status not in ("ok", "not_run"):
             body.append(ctx.no_data())
         else:
+            scan = _d(getattr(sec, "data", None)).get("reason") == "scan"
             if status == "not_run":
-                body.append(ctx.p(tr("status.not_run")))
-            if status == "ok" or key in NOT_RUN_WITH_BODY:
+                body.append(ctx.p(tr("status.not_needed_scan" if scan else "status.not_run")))
+            if status == "ok" or key in NOT_RUN_WITH_BODY and not scan:
                 body += BODIES[key](ctx, sec)
         if source in ("derived", "mixed") and status in ("ok", "not_run"):
             if body:

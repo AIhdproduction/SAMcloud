@@ -1,0 +1,448 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Process a laser scan project from the E57 files to the finished products::
+
+    python -m samcloud.scan.run --project <project>
+
+Stages: indoor/outdoor per station, import, classification with rules, final cloud, viewer cloud, privacy masks of the
+scan images, checkpoints, 3D lines, DXF/IFC, AI review, report. The settings come from ``acquisition.scan`` in
+project.samcloud.yml. ``products/scan_run.json`` remembers what every finished stage was made from, so an interrupted run
+continues at the first unfinished stage, and a changed setting repeats only the stages that depend on it.
+"""
+
+import argparse
+import gc
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+from samcloud.acquisition.scan import check_scan, is_scan
+from samcloud.engine.eta import ProgressEstimator, RateStore
+from samcloud.engine.run_summary import RunSummary
+
+from .import_scan import _write_json, import_scan
+from .precheck import inspect
+from .products import publish, result_folder
+
+TILING = "native"
+STATE = "scan_run.json"
+ADOPTED = "adopted"  # instead of the input of a stage: made by hand from the same files
+NOT_NEEDED = ("camera alignment", "dense reconstruction", "control point adjustment", "depth fill", "plane fill",
+              "surface fusion", "point removal")  # photo steps; a scan is measured, registered and complete
+
+
+def _stamp(path: Path | str) -> list:
+    stat = Path(path).stat()
+    return [str(path), stat.st_size, stat.st_mtime_ns]
+
+
+def _read(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+class ScanRun:
+    def __init__(self, project: Path | str, progress_file: Path | str | None = None):
+        from samcloud.core.paths import PROJECT_ROOT
+        from samcloud.core.project_manager import ProjectManager
+        from samcloud.engine.pipeline import ProgressTracker
+
+        self.project = Path(project).absolute()
+        self.products, self.reports = self.project / "products", self.project / "reports"
+        self.manager = ProjectManager()
+        self.config = self.manager.load(self.project)
+        if not is_scan(self.config):
+            raise ValueError(f"Not a scan project: {self.project}")
+        self.scan = check_scan(self.config["acquisition"].get("scan") or {})
+        self.files = self.scan["files"]
+        self.state = {"stages": {}, **_read(self.products / STATE)}
+        self.chain = ""
+        self.progress_file = Path(progress_file or self.reports / "progress.json")
+        rates = RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile="scan")
+        self.estimator = ProgressEstimator([], rates)
+        self.tracker = ProgressTracker(self.progress_file, self.estimator)
+        self.classified = self.products / "classified" / "classified.ply"
+        self.summary = RunSummary(self.products, {
+            "capture_type": "scan", "gpu": self._workflow().get("use_gpu", True), "geometry_refinement": False,
+            "classified_output": str(self.classified), "skipped_steps": {name: "not needed (scan)" for name in NOT_NEEDED},
+            "classification_summary": str(self.reports / "classification_summary.json")})
+
+    def _workflow(self) -> dict:
+        return self.config.get("settings", {}).get("workflow", {})
+
+    # ------------------------------------------------------------------------------------------------ stage bookkeeping
+
+    def _stage(self, name: str, inputs, outputs: list[Path], work, *, optional: bool = False) -> bool:
+        """Run ``work`` unless the stage was finished from the same inputs. Later stages depend on this one, except
+        when it is ``optional``: its failure or repetition does not change them."""
+        digest = hashlib.sha1(json.dumps([self.chain, inputs], sort_keys=True, default=str).encode()).hexdigest()
+        if not optional:
+            self.chain = digest
+        entry = self.state["stages"].get(name, {})
+        if entry.get("done") and entry.get("input") in (digest, ADOPTED) and all(path.exists() for path in outputs):
+            print(f"[scan] {name}: already done", flush=True)
+            seconds = entry.get("seconds", 0)
+            self.summary.record_stage(name, seconds)
+            self.summary.started_clock -= seconds
+            self.state["stages"][name] = {"input": digest, "done": True, "seconds": seconds}
+            self._save()
+            return False
+        print(f"\n[scan] {name}", flush=True)
+        self.state["stages"][name] = {"input": digest, "done": False}
+        self._save()
+        started = time.perf_counter()
+        finished = work() is not False  # an optional stage returns False when it has to be tried again
+        seconds = round(time.perf_counter() - started, 1)
+        self.summary.record_stage(name, seconds)
+        self.state["stages"][name] = {"input": digest, "done": finished, "seconds": seconds}
+        self._save()
+        self._free_memory()
+        return True
+
+    def _save(self) -> None:
+        _write_json(self.products / STATE, self.state)
+
+    @staticmethod
+    def _free_memory() -> None:
+        gc.collect()
+        if "torch" in sys.modules and sys.modules["torch"].cuda.is_available():
+            sys.modules["torch"].cuda.empty_cache()
+
+    def _share(self, share: float) -> None:
+        self.estimator.update(share, 1)
+        self.tracker.write()
+
+    # ------------------------------------------------------------------------------------------------ stages
+
+    def run(self) -> None:
+        self.products.mkdir(parents=True, exist_ok=True)
+        inspection = inspect(self.files, self.scan["mode"])
+        if not inspection["importable"]:
+            raise ValueError("The scan cannot be imported: " + ", ".join(e["code"] for e in inspection["errors"]))
+        self.state["scanner"] = self._scanner()
+        points = sum(station["point_count"] for file in inspection["files"] for station in file["stations"]) / 1e6
+        images = inspection["precheck"]["images"]
+        self.estimator.replan([("scan_import", points), ("classification", images), ("scan_cloud", points),
+                               ("scan_images", images)])
+
+        self.tracker.begin("scan_import")
+        self._adopt_import()
+        self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
+                                    self.scan["stations"]],
+                    [self.products / "scan_scene_map.json"], lambda: self._scenes(inspection["precheck"]["stations"]))
+        scenes = _read(self.products / "scan_scene_map.json")
+        self._stage("Scan import", [scenes, self.scan["grid_indoor_m"], self.scan["grid_outdoor_m"]],
+                    [self.products / "dense", self.products / "scan_views.json"], lambda: self._import(scenes))
+        crs, class_set = self._coordinates(), self._class_set()
+
+        self.tracker.begin("classification")
+        from samcloud.classification.custom import project_classes_path
+
+        folder = result_folder(self.project, TILING)
+        self._stage("Scan classification", [crs, TILING, hashlib.sha1(
+                        project_classes_path(self.project).read_bytes()).hexdigest()],
+                    [folder / name for name in ("scan_1cm.laz", "scan_delivery.laz", "report.json")], self._classify)
+
+        self.tracker.begin("scan_cloud")
+        self._stage("Classified cloud", class_set, [self.classified, self.classified.with_suffix(".las")],
+                    lambda: publish(self.project, TILING, class_set, self._share))
+        self._stage("Viewer cloud", None, [self.products / "viewer" / "potree" / "dense"], self._viewer, optional=True)
+
+        self.tracker.begin("scan_images")
+        self._stage("Privacy masks", None, [], self._privacy, optional=True)
+        survey = self.project / "control_points" / "control_points.csv"
+        if survey.is_file():
+            self._stage("Checkpoints", _stamp(survey), [], lambda: self._checkpoints(survey), optional=True)
+        self._stage("3D lines", None, [], self._lines, optional=True)
+        self.tracker.finish()
+
+        self._write_summary(crs, class_set)
+        from samcloud.engine.auto_dxf import auto_dxf_enabled
+
+        if auto_dxf_enabled(self.config.get("settings")):
+            self._drawings(class_set)
+        self._write_summary(crs, class_set)
+        self.tracker.update(100, "Complete")
+
+    def _scanner(self) -> str:
+        """Maker and model of the scanners, as far as the files name them (for the report)."""
+        from .e57_reader import E57Reader
+
+        found = {}
+        for path in self.files:
+            with E57Reader(path) as reader:
+                item = reader.scan_metadata(0) if reader.vector("data3D") else {}
+            found[" ".join(str(item[k]) for k in ("sensorVendor", "sensorModel") if item.get(k))] = None
+        return ", ".join(name for name in found if name)
+
+    def _adopt_import(self) -> None:
+        """Keep an import of the same files that was started by hand; refuse any other workspace this run did not make."""
+        if not (self.products / "dense").exists() or "Scan import" in self.state["stages"]:
+            return
+        report = _read(self.reports / "scan_import_report.json")
+        if [os.path.normcase(f) for f in report.get("files", [])] != [os.path.normcase(f) for f in self.files]:
+            raise FileExistsError(f"The project already has a dense workspace of other data: {self.products / 'dense'}")
+        print("[scan] using the existing import", flush=True)
+        stations = _read(self.products / "scan_views.json")["stations"]
+        _write_json(self.products / "scan_scene_map.json", {str(s["index"]): s["scene"] for s in stations})
+        for name in ("Scan scenes", "Scan import"):
+            self.state["stages"][name] = {"input": ADOPTED, "done": True,
+                                          "seconds": report.get("seconds", {}).get("total", 0) if name == "Scan import" else 0}
+
+    def _scenes(self, stations: list[dict]) -> None:
+        override = {str(station["index"]): self.scan["stations"][station["name"]] for station in stations
+                    if station["name"] in self.scan["stations"]}
+        if self.scan["scene"] != "auto":
+            result = {"default": self.scan["scene"], **override}
+        else:
+            from .scene import detect, scene_map
+
+            done = 0
+
+            def progress(text) -> None:
+                nonlocal done
+                done += 1
+                print(text, flush=True)
+                self._share(.2 * done / max(len(stations), 1))
+
+            found = detect(self.files, mode=self.scan["mode"], override=override, progress=progress)
+            _write_json(self.products / "scan_scenes.json", {"stations": found})
+            result = scene_map(found)
+        _write_json(self.products / "scan_scene_map.json", result)
+
+    def _import(self, scenes: dict) -> None:
+        dense, old = self.products / "dense", self.products / "dense.replaced"
+        if dense.exists():  # made by an earlier run of this command with other settings
+            if not (dense / "scan" / "points").is_dir():
+                raise FileExistsError(f"Not a scan workspace: {dense}")
+            if old.exists():
+                shutil.rmtree(old)
+            os.replace(dense, old)
+        if old.exists():
+            shutil.rmtree(old)
+        # The import publishes its folder in one last step: from here on an existing folder is the finished import.
+        self.state["stages"]["Scan import"]["done"] = True
+        self._save()
+        import_scan(self.files, self.project, scene=scenes, mode=self.scan["mode"],
+                    grids={"indoor": self.scan["grid_indoor_m"], "outdoor": self.scan["grid_outdoor_m"]})
+
+    def _coordinates(self) -> str:
+        """Apply the chosen coordinate system. Only its name changes, the coordinates stay as measured."""
+        from samcloud.pointcloud.georeference import scan_georeference
+
+        path = self.products / "scan_origin.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        detected = stored.get("detected_crs", stored["crs"])
+        crs = detected if self.scan["crs"] == "auto" else self.scan["crs"].upper()
+        if crs != stored["crs"]:
+            georeference = self.products / "georeference.json"
+            pairs = json.loads(georeference.read_text(encoding="utf-8"))["pairs"]
+            _write_json(georeference, scan_georeference(stored["origin"], crs, pairs))
+            _write_json(path, {**stored, "crs": crs, "detected_crs": detected})
+        return crs
+
+    def _class_set(self) -> str:
+        """Class set of the ids in the cloud: indoor as soon as one station is indoor; stored with the CRS."""
+        views = _read(self.products / "scan_views.json")
+        scenes = {views["stations"][panorama["station"]]["scene"] for panorama in views["panoramas"]}
+        class_set = "indoor" if "indoor" in scenes else "outdoor"
+        config = self.manager.load(self.project)
+        settings = config.setdefault("settings", {})
+        classification = settings.setdefault("classification", {})
+        coordinates = settings.setdefault("coordinate_systems", {})
+        wanted = {"working_crs": "LOCAL", "export_crs": _read(self.products / "scan_origin.json")["crs"]}
+        if classification.get("class_set") != class_set or any(coordinates.get(k) != v for k, v in wanted.items()):
+            classification["class_set"] = class_set
+            coordinates.update(wanted)
+            self.manager.save(self.project, config)
+        self.config = config
+        return class_set
+
+    def _classify(self) -> None:
+        from .classify import Classifier
+        from .rules import apply_rules
+
+        def say(text, **_options) -> None:
+            print(text, flush=True)
+            if match := re.search(r"SAM3 tiles: (\d+)/(\d+)", str(text)):
+                self._share(.9 * int(match[1]) / max(int(match[2]), 1))
+
+        Classifier(self.project, TILING, progress=say).run(rules=apply_rules)
+
+    def _viewer(self) -> bool:
+        from samcloud.viewer.potree import ensure_potree
+
+        try:
+            ensure_potree(self.project, "dense")
+        except (OSError, RuntimeError, ValueError) as error:  # the page converts it when it is opened
+            print(f"WARNING: The viewer cloud was not prepared: {error}", flush=True)
+            return False
+        return True
+
+    def _privacy(self) -> bool:
+        from samcloud.assistant.visual.privacy_masks import ensure_privacy_masks
+
+        names = list(_read(self.products / "scan_views.json")["images"])
+        result = ensure_privacy_masks(self.project, names, heartbeat=lambda done, total, _built: self._share(
+            .8 * done / max(total, 1)))
+        print(f"[scan] privacy masks: {result['built']} built, {result['reused']} reused", flush=True)
+        if result["missing"]:
+            print(f"WARNING: {len(result['missing'])} scan images have no privacy mask and are not shown: "
+                  f"{result['reason']}", flush=True)
+        return not result["missing"]
+
+    def _checkpoints(self, survey: Path) -> bool:
+        from samcloud.drone.checkpoints import evaluate_checkpoints
+
+        try:
+            evaluate_checkpoints(self.project, survey, name="scan")
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"WARNING: The checkpoints were not evaluated: {error}", flush=True)
+            return False
+        return True
+
+    def _lines(self) -> bool:
+        from samcloud.engine.pipeline import _lines3d_stage
+
+        summary = RunSummary(self.products, {})  # its stage time is recorded here
+        _lines3d_stage(argparse.Namespace(gpu="1" if self._workflow().get("use_gpu", True) else "0"), self.products,
+                       summary, self.reports, self.classified)
+        self.summary.settings.update(summary.settings)
+        return "error" not in summary.settings.get("lines3d", {})
+
+    def _drawings(self, class_set: str) -> None:
+        """DXF/IFC and AI review. As for photo projects, a problem here does not undo the classified cloud."""
+        from samcloud.engine.auto_dxf import STAGE_TEXT, _add_warning, _write_progress
+
+        def cad() -> bool:
+            from samcloud.dxf.state import load_state, save_state, state_path
+
+            _write_progress(self.progress_file, STAGE_TEXT, "")
+            if not state_path(self.project).is_file():  # a scan is drawn in its own coordinates; the DXF page can change it
+                state = load_state(self.project)
+                state.view["coordinates"] = "original"
+                save_state(self.project, state)
+            if class_set == "outdoor":  # no storeys: the outdoor chain, with its own AI review
+                from samcloud.core.configuration import CONFIG_OVERLAY_ENV
+                from samcloud.core.paths import CONFIG_DIRECTORY
+
+                command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(self.project),
+                           "--no-resume"]
+                environment = {CONFIG_OVERLAY_ENV: str(CONFIG_DIRECTORY / "scan_profile.yaml"), **os.environ}
+            else:
+                command = [sys.executable, "-m", "samcloud.scan_cad.run", "--project", str(self.project)]
+                environment = None
+            code = subprocess.run(command, env=environment).returncode
+            if class_set == "indoor":
+                self._site_drawing()
+            message = f"DXF/IFC export incomplete (exit code {code}). See reports/scan_cad.json" if code else ""
+            _add_warning(self.project, message)
+            if message:
+                print(f"WARNING: {message}", flush=True)
+            return not code
+
+        self._stage("DXF/IFC", None, [], cad, optional=True)
+        if class_set == "indoor":
+            self._stage("AI review", self._workflow().get("ai_review"), [], self._ai_review, optional=True)
+
+    def _site_drawing(self) -> None:
+        """The site plan of the outdoor zone beside the storey plans. It is made in the turned frame of the storeys."""
+        import ezdxf
+        from ezdxf import transform
+        from ezdxf.math import Matrix44
+
+        from samcloud.dxf.state import load_state
+        from samcloud.dxf.writer import sanitize_dxf_name
+        from samcloud.pointcloud.georeference import local_scan_origin
+        from samcloud.scan_cad.run import plan_frame
+
+        sources = sorted((self.products / "scan_cad" / "outdoor" / "products" / "dxf" / "export").glob("*_clean.dxf"))
+        if not sources:
+            return
+        document = ezdxf.readfile(sources[0])
+        if load_state(self.project).view.get("coordinates") == "original":
+            frame, origin = plan_frame(self.project, self.classified.with_suffix(".las")), local_scan_origin(self.project)
+            shift = frame.origin + (0. if origin is None else origin)
+            matrix = np.eye(4)
+            matrix[:3, :3], matrix[3, :3] = frame.rotation, shift  # ezdxf multiplies row vectors, like Frame.to_original
+            log = transform.inplace(document.modelspace(), Matrix44(matrix.ravel()))
+            if len(log):
+                print(f"WARNING: {len(log)} elements of the site plan could not be moved to real coordinates: "
+                      f"{log.messages()[0]}", flush=True)
+        target = self.products / "dxf" / "export" / f"{sanitize_dxf_name(self.project.name)}_Site_clean.dxf"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        document.saveas(target)
+
+    def _ai_review(self) -> bool:
+        """The review step of the normal storey job; its finished steps are not repeated."""
+        from samcloud.app.dxf_controller import DxfPageController
+        from samcloud.dxf.ai_review import check_active, pin_run_model, resolve_settings, run_override
+        from samcloud.dxf.jobs import dxf_run_metrics_path
+        from samcloud.engine.auto_dxf import (STAGE_TEXT, _collect_reviews, _combine_metrics, _review_ticker, _run_job,
+                                              _write_progress, select_levels)
+
+        override = run_override(None, self.project)
+        active, reason = check_active(override, resolve_settings(ai_review=override, project_dir=self.project))
+        if not active:
+            print(f"[scan] AI review: {reason}", flush=True)
+            return False
+        controller = DxfPageController(self.project)
+        provider, model = pin_run_model(self.project, None, None, None)
+        levels, runs, failed = select_levels(controller), [], []
+        for number, level in enumerate(levels, 1):
+            detail = f"{level} ({number}/{len(levels)})"
+            _write_progress(self.progress_file, STAGE_TEXT, detail)
+            code = _run_job(controller.runner, "run_all", controller.las_path, "indoor", "pointcloud", level, force=False,
+                            on_tick=_review_ticker(self.progress_file, detail),
+                            review={"ai_review": True, "ai_provider": provider, "ai_model": model})
+            runs.append(_read(dxf_run_metrics_path(self.project)))
+            if code:
+                failed.append(level)
+        _combine_metrics(self.project, runs, levels)
+        result = {"status": "failed" if failed else "completed", "levels": levels, "failed_levels": failed,
+                  "reason": f"AI review failed for: {', '.join(failed)}" if failed else ""}
+        _collect_reviews(result, runs, self.project)
+        _write_json(self.reports / "auto_dxf.json", result)
+        for line in result.get("ai_review_lines", []):
+            print(line, flush=True)
+        # a review that could not run or finish (GPU full, provider away) does not fail its job: try it again next time
+        open_reviews = [item for item in result.get("ai_review", []) if item.get("status") in ("failed", "incomplete")]
+        return bool(levels) and not failed and not open_reviews
+
+    def _write_summary(self, crs: str, class_set: str) -> None:
+        views = _read(self.products / "scan_views.json")
+        self.summary.settings.update({
+            "image_count": len(views["images"]), "class_set": class_set, "source_crs": crs, "export_crs": crs,
+            "classification_mode": "segearth_ov3", "scan": self.scan})
+        self.summary.write()
+
+
+def main(arguments=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--project", type=Path, required=True)
+    parser.add_argument("--progress-file", type=Path, help="default: <project>/reports/progress.json")
+    args = parser.parse_args(arguments)
+    run = None
+    try:
+        run = ScanRun(args.project, args.progress_file)
+        run.run()
+    except (OSError, RuntimeError, ValueError, MemoryError) as error:
+        print(f"[scan] ERROR: {type(error).__name__}: {error}", flush=True)
+        if run is not None:
+            run.summary.write("Failed", str(error))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

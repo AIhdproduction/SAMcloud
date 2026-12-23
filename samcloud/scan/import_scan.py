@@ -8,6 +8,7 @@ interrupted import never looks finished; the next run starts over.
 """
 
 import argparse
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from functools import wraps
@@ -89,6 +90,15 @@ def _scene_list(scene, count: int) -> list[str]:
     return result
 
 
+def _unique_names(stations: list[dict]) -> None:
+    """Choices per station refer to names: add the file, then the station number, where several share one."""
+    for suffix in (lambda station: Path(station["file"]).stem, lambda station: f"no. {station['index'] + 1}"):
+        count = Counter(station["name"] for station in stations)
+        for station in stations:
+            if count[station["name"]] > 1:
+                station["name"] += f" ({suffix(station)})"
+
+
 def _collect(inspection: dict, selected, warnings: list) -> tuple[list[dict], list[dict], list[dict]]:
     """Stations, scans and usable panoramas over all files. ``selected`` limits a static import to some stations."""
     slam = inspection["mode"] == "slam"
@@ -100,8 +110,8 @@ def _collect(inspection: dict, selected, warnings: list) -> tuple[list[dict], li
         for header, station in zip(headers, file["stations"]):
             number = offset + header["index"]
             if not slam:
-                stations.append({"index": number, "name": station["name"], "file": file["file"],
-                                 "scan": header["index"], "scanner_position": station["position"], "images": 0})
+                stations.append({"index": number, "name": station["name"], "label": station["label"],
+                                 "file": file["file"], "scan": header["index"], "scanner_position": station["position"], "images": 0})
             if header["pose_status"] == "invalid" or not header["record_count"]:
                 warnings.append({"code": "scan_skipped", "file": file["file"], "scan": header["index"],
                                  "detail": "invalid pose" if header["record_count"] else "no points"})
@@ -156,6 +166,7 @@ def _collect(inspection: dict, selected, warnings: list) -> tuple[list[dict], li
         stations[image["station"]]["images"] += 1
     if len(stations) >= 1 << 16:
         raise ValueError("Too many stations")
+    _unique_names(stations)
     return stations, scans, images
 
 

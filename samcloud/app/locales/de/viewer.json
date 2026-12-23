@@ -4,6 +4,8 @@
     "fit": "Alles zeigen",
     "classification": "Klassen",
     "class_toggle": "Klassen ein/aus",
+    "intensity": "Intensität",
+    "stations": "Standorte",
     "cameras": "Kamerapositionen",
     "camera_colour": "Reprojektionsfehler",
     "camera_sphere_texture": "Panorama auf Kugel",
@@ -41,6 +43,12 @@
     "photo_alt": "Kamerafoto",
     "photo_open": "Klicken: Foto gross öffnen",
     "show_photo": "Foto anzeigen"
+  },
+  "station": {
+    "details": "{scene} · {points} Punkte · {share} % ohne Klasse",
+    "indoor": "Innen",
+    "outdoor": "Aussen",
+    "no_picture": "Kein Bild: Personen sind darauf noch nicht verpixelt."
   },
   "tag": {
     "size": "Grösse {size} mm",

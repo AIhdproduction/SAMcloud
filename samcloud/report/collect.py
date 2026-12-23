@@ -65,6 +65,7 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -269,7 +270,37 @@ def _overview_image(project_dir: Path) -> str | None:
     return _rel(project_dir, found) if found else None
 
 
+def _is_scan(project_dir: Path) -> bool:
+    return (project_dir / "products" / "scan_views.json").is_file()
+
+
+def _scan_import(b: _Builder) -> Section:
+    """Facts about a laser scan project instead of image and camera facts."""
+    report, views = _dict(b.json("reports/scan_import_report.json")), _dict(b.json("products/scan_views.json"))
+    counts = _dict(_dict(b.json("reports/classification_summary.json")).get("stations"))
+    points, grid = _dict(report.get("points")), _dict(_dict(report.get("grid")).get("used_m"))
+    images = Counter(panorama.get("station") for panorama in map(_dict, _list(views.get("panoramas"))))
+    stations = []
+    for station in map(_dict, _list(views.get("stations"))):
+        used = _dict(counts.get(str(station.get("index"))))
+        if used.get("points") or images[station.get("index")]:
+            total, unknown = _num(used.get("points")), _num(used.get("unknown")) or 0
+            stations.append({"name": station.get("label") or station.get("name"), "scene": station.get("scene"), "points": total,
+                             "images": images[station.get("index")],
+                             "unknown_pct": 100.0 * unknown / total if total else None})
+    b.run = b.has = bool(report)
+    b.data = {"source": "scan", "scan": {
+        "files": [Path(str(path)).name for path in _list(report.get("files"))], "mode": report.get("mode"),
+        "scanner": _dict(b.json("products/scan_run.json")).get("scanner") or None,
+        "points_read": _num(points.get("read")), "points_kept": _num(points.get("kept")),
+        "grid_indoor_m": _num(grid.get("indoor")), "grid_outdoor_m": _num(grid.get("outdoor")),
+        "panoramas": report.get("panoramas"), "views": report.get("images"), "stations": stations}}
+    return b.finish()
+
+
 def _import(b: _Builder) -> Section:
+    if _is_scan(b.project_dir):
+        return _scan_import(b)
     processing = _dict(b.processing())
     recorded = _dict(processing.get("import"))
     run_metrics = b.run_metrics()
@@ -809,6 +840,8 @@ def _summary(b: _Builder, sections: dict[str, Section]) -> Section:
         "filtered_points": run_metrics.get("classified_points") or sections["classification"].data.get("total_points"),
         "total_seconds": _num(run_metrics.get("total_seconds")),
     })
+    if scan := sections["import_"].data.get("scan"):
+        data["scan"] = {"stations": len(scan["stations"]), "images": scan["panoramas"], "points": scan["points_read"]}
     sources = {sections[k].source for k in ("alignment", "control_points", "densify", "classification") if sections[k].source}
     b.run, b.derived = "run" in sources or "mixed" in sources, "derived" in sources or "mixed" in sources
     control_na = _dict(sections["control_points"].data.get("not_applicable"))
@@ -851,12 +884,19 @@ def collect_protocol_data(project_dir: Any, language: str | None = None) -> Prot
     sections: dict[str, Section] = {}
     sections["title"] = _guard("title", project_dir, cache, lambda b: _title(b, config, config_error))
     sections["import_"] = _guard("import_", project_dir, cache, _import)
-    sections["alignment"] = _guard("alignment", project_dir, cache, _alignment)
+    scan = _is_scan(project_dir)
+
+    def photo(key: str, build: Callable[[_Builder], Section]) -> Section:
+        """A photo step; a laser scan is measured and registered already."""
+        return Section(key, "not_run", None, {"not_recorded": [], "reason": "scan"}) if scan else _guard(
+            key, project_dir, cache, build)
+
+    sections["alignment"] = photo("alignment", _alignment)
     sections["control_points"] = _guard("control_points", project_dir, cache, _control_points)
-    sections["densify"] = _guard("densify", project_dir, cache, _densify)
-    sections["refine"] = _guard("refine", project_dir, cache, _refine)
+    sections["densify"] = photo("densify", _densify)
+    sections["refine"] = photo("refine", _refine)
     sections["classification"] = _guard("classification", project_dir, cache, _classification)
-    sections["refinement"] = _guard("refinement", project_dir, cache, _refinement)
+    sections["refinement"] = photo("refinement", _refinement)
     sections["products"] = _guard("products", project_dir, cache, _products)
     sections["runtimes"] = _guard("runtimes", project_dir, cache, _runtimes)
     sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"]))

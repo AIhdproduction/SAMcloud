@@ -93,6 +93,7 @@ def export_level(
 
     stage(0.10, "build scene")
     from samcloud.bim.building_export import add_scan_origin, level_plan_models, level_stair_openings, stairs_arriving_at
+    from samcloud.viewer.scan_stations import is_scan
 
     try:
         plans = level_plan_models(project_root)
@@ -111,6 +112,10 @@ def export_level(
     out_dir.mkdir(parents=True, exist_ok=True)
     ifc_path = out_dir / f"{_safe_name(plan.project_name)}_{_safe_name(str(level_key))}.ifc"
     add_scan_origin(scene, project_root)
+    if is_scan(project_root):  # a storey on its own is placed on the map like the whole building
+        from samcloud.scan_cad.project import set_map_reference
+
+        set_map_reference(scene, project_root, plan.frame)
     export = write_ifc(scene, ifc_path)
 
     stage(0.55, "validate IFC")

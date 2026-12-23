@@ -272,7 +272,7 @@ def build_processing_metrics(project_dir: Path, run_id: str, run_metrics: dict[s
     model = final_sparse_model(project_dir)
     names = input_image_names(project_dir)
     alignment = guarded("alignment", lambda: metrics.alignment_metrics(model, names)) if model else None
-    if model is None:
+    if model is None and not (project_dir / "products" / "scan_views.json").is_file():
         warnings.append("WARNING: no sparse model found, alignment metrics not recorded")
     from samcloud.report.config import load_protocol_config
 

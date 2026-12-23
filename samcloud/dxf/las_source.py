@@ -236,7 +236,7 @@ def classified_ply_source(path: Path | str) -> ClassifiedPlySource:
 
     The project folder is the one holding products/classified/classified.ply. No points are read.
     """
-    from samcloud.classification.custom import migrate_classes_config, project_classes_path
+    from samcloud.classification.custom import cloud_classes
     from samcloud.core.configuration import load_yaml
     from samcloud.engine.export_las import read_ply_header
 
@@ -256,7 +256,7 @@ def classified_ply_source(path: Path | str) -> ClassifiedPlySource:
         raise ValueError(f"Unsupported class set: {class_set_value}")
     class_set: Literal["indoor", "outdoor"] = "indoor" if class_set_value == "indoor" else "outdoor"
     engine = str(classification.get("engine", "sam3"))
-    config = migrate_classes_config(json.loads(project_classes_path(project_directory).read_text(encoding="utf-8")))
+    config = cloud_classes(project_directory)
     profile = profile_for_engine(engine, class_set, config)
     return ClassifiedPlySource(
         source_path,

@@ -25,7 +25,9 @@
     "classification": "Klassifizieren",
     "refinement": "Verbessern & filtern",
     "export": "LAS / PLY exportieren",
-    "dxf": "DXF/IFC-Export"
+    "dxf": "DXF/IFC-Export",
+    "scan_import": "Scan importieren (E57)",
+    "scan_products": "Punktwolke & Bilder aufbereiten"
   },
   "stage": {
     "prepare_images": "Bilder vorbereiten",
@@ -45,6 +47,9 @@
     "surface_fusion": "Oberflächen zusammenführen",
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",
-    "dxf_ifc": "DXF/IFC-Export"
+    "dxf_ifc": "DXF/IFC-Export",
+    "scan_import": "Scan importieren",
+    "scan_cloud": "Punktwolke schreiben",
+    "scan_images": "Scan-Bilder vorbereiten"
   }
 }

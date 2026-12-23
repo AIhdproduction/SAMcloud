@@ -53,7 +53,15 @@ PANORAMA_RATES: dict[str, float] = {
     "depth_fill": 0.4,
     "surface_fusion": 0.15,
 }
+# Laser scans: measured on parts of two buildings (RTX 4090, 2026-12); panorama = six cube faces of 3-4k pixels.
+SCAN_RATES: dict[str, float] = {
+    "scan_import": 2.0,            # per million points in the files
+    "classification": 650.0,       # per panorama (about 216 SAM tiles)
+    "scan_cloud": 0.5,             # per million points in the files
+    "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
+}
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
+    "scan": SCAN_RATES,
     "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
     "camera": {**DEFAULT_RATES, "classification": 30.0},
     "panorama_360": PANORAMA_RATES,
@@ -77,6 +85,9 @@ STAGE_LABELS: dict[str, str] = {
     "surface_fusion": "Oberflächen zusammenführen",
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",
+    "scan_import": "Scan importieren",
+    "scan_cloud": "Punktwolke schreiben",
+    "scan_images": "Scan-Bilder vorbereiten",
 }
 
 _PATTERNS: dict[str, re.Pattern[str]] = {

@@ -4,7 +4,7 @@
 
 SAMcloud is a local photogrammetry application. It reconstructs 3D point
 clouds from drone photos or DJI drone video, standard-camera photos or video,
-and 360 degree Insta360 imagery with COLMAP. It then assigns semantic LAS classes with SAM3 and checks every class
+and 360 degree Insta360 imagery with COLMAP, or imports registered laser scans (E57). It then assigns semantic LAS classes with SAM3 and checks every class
 geometrically. Indoor scans get a metric scale from printed AprilTags, objects
 get instance IDs, and classified clouds can be turned into clean 2D CAD plans
 (DXF) and an IFC4 building model (indoor scans and outdoor drone surveys). An
@@ -21,6 +21,7 @@ Worked examples per capture type, each on its own page:
 | 360 degree camera, outdoor | [360 degree outdoor](docs/examples/outdoor_360.md) | capture guide and results: playground `spielplatz_360_r7` (Insta360 video, estimated scale), point cloud, DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/outdoor-360-example/index.html) |
 | Drone GPS/RTK | [Drone photos](docs/examples/drone.md) | capture guide and results: residential quarter `drohne_v7_quartier` (385 photos, standard GPS), point cloud, DXF and IFC; not yet optimised (roofs and dormers will improve) - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/drone-example/index.html) |
 | Standard camera | [Phone video and handheld photos](docs/examples/phone.md) | complete: bedroom `test_handy_video_1tag_v2` (phone video, one AprilTag), from input to DXF and IFC - [open the result online](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/phone-video-example/index.html) |
+| Laser scan (E57) | [Laser scan](docs/examples/scan.md) | capture and export guide |
 
 Each page shows the full workflow for that capture type, from input to classified point cloud and DXF plan.
 
@@ -907,7 +908,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Page | Purpose |
 |---|---|
 | Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3), manual LAS export, **Share project** by QR code |
-| Projects | create, reopen, or delete projects; select images, videos (camera, DJI drone video with `.SRT`) or 360 degree sources; image count and storage check before creation |
+| Projects | create, reopen, or delete projects; select images, videos (camera, DJI drone video with `.SRT`), 360 degree sources or laser scans (E57); image count and storage check before creation |
 | Sparse cloud | inspect the aligned sparse model (cleaned for display only, `viewer.sparse_cleaning`), cameras, and the control point review workspace (marker table, photo strip, pixel viewer, **Optimize**, **Continue processing**) |
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
@@ -1025,6 +1026,16 @@ allowed to publish.
   - Extracted frames, cubemap views, and a source manifest are stored below
     `inputs/`. Capture settings are locked once these derived inputs exist.
 
+- **Scan (E57):** one or more E57 files from a static (TLS) or mobile (SLAM) laser
+  scanner, with photos (panoramas or camera images with a position). The scan is
+  already registered and true to scale, so alignment, dense reconstruction,
+  control point adjustment and AprilTags are not needed. The form reads the files
+  before the project is created: scanner type, stations without an image, indoor
+  or outdoor per station, storage and memory. A file without usable photos,
+  static and mobile files together, or missing disk space stop the creation.
+  The settings are in `acquisition.scan` of the project file. See
+  [docs/examples/scan.md](docs/examples/scan.md).
+
 **Processing modes** (`workflow.control_points_mode`)
 
 - `auto` (default in the create-project form): `automatic` when the project
@@ -1066,6 +1077,7 @@ samcloud/
 │   └── pages/                   home, projects, sparse (+ GCP review), control points, targets,
 │                                dense, dxf, settings
 ├── acquisition/                 360 degree frame extraction and cubemap preparation, storage estimate
+├── scan/                        laser scans (E57): file check, import, processing (python -m samcloud.scan.run)
 ├── core/                        paths, configuration, project persistence, workflow state, storage,
 │                                metric scale decision
 ├── colmap/                      COLMAP commands, alignment, and step 6 modules (depth prior, depth

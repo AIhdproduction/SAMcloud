@@ -245,11 +245,9 @@ def score_lines(ply_path: Path | None, endpoints: np.ndarray, units: float, sett
 def class_names(project_dir: Path | str, class_set: str | None) -> list[str] | None:
     """Short class names by SAMcloud scalar class id (index 0 = unknown), or None when unavailable."""
     try:
-        import json
+        from samcloud.classification.custom import cloud_classes
 
-        from samcloud.classification.custom import migrate_classes_config, project_classes_path
-
-        config = migrate_classes_config(json.loads(project_classes_path(Path(project_dir)).read_text(encoding="utf-8")))
+        config = cloud_classes(project_dir)
         names = config.get(class_set or "outdoor") if isinstance(config, dict) else None
         if not isinstance(names, list):
             return None

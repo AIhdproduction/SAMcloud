@@ -490,6 +490,7 @@ def render_potree_viewer(
             show_classes=config["show_classes"],
             show_markers=config["show_markers"],
             show_cameras=config["show_cameras"],
+            show_scan=config["show_scan"],
             markers_label=t("nav.control_points"),
             markers_disabled=markers_disabled,
             show_ifc=config["show_ifc"],
@@ -569,6 +570,7 @@ def _viewer_config(
         "show_classes": kind == "dense",
         "show_markers": bool(marker_endpoint),
         "show_cameras": bool(camera_endpoint),
+        "show_scan": bool(camera_endpoint) and kind == "dense",  # only laser scans show cameras in the dense cloud
         "ifc_overlay": ifc_overlay if kind == "dense" else None,
         "show_ifc": bool(ifc_overlay) and kind == "dense",
     }
@@ -662,6 +664,10 @@ def _viewer_strings() -> dict[str, object]:
         "marker_open_review": t("viewer.markers.open_review"),
         "camera_fallback_title": t("viewer.camera.fallback_title"),
         "camera_details": t("viewer.camera.details"),
+        "station_details": t("viewer.station.details"),
+        "station_indoor": t("viewer.station.indoor"),
+        "station_outdoor": t("viewer.station.outdoor"),
+        "station_no_picture": t("viewer.station.no_picture"),
         "camera_photo_alt": t("viewer.camera.photo_alt"),
         "camera_photo_open": t("viewer.camera.photo_open"),
         "camera_show_photo": t("viewer.camera.show_photo"),
@@ -688,6 +694,7 @@ def _html(
     show_classes: bool = True,
     show_markers: bool = False,
     show_cameras: bool = False,
+    show_scan: bool = False,
     markers_label: str | None = None,
     markers_disabled: bool = False,
     show_ifc: bool = False,
@@ -709,9 +716,11 @@ def _html(
         if show_classes
         else ""
     )
+    if show_scan:
+        classes_btns += f'    <button data-action="intensity">{esc(t("viewer.toolbar.intensity"))}</button>\n'
     cameras_btns = (
-        f'    <button data-action="cameras" class="is-selected">{esc(t("viewer.toolbar.cameras"))}</button>\n'
-        f'    <button data-action="camera-colour">{esc(t("viewer.toolbar.camera_colour"))}</button>\n'
+        f'    <button data-action="cameras" class="is-selected">{esc(t("viewer.toolbar.stations" if show_scan else "viewer.toolbar.cameras"))}</button>\n'
+        + ("" if show_scan else f'    <button data-action="camera-colour">{esc(t("viewer.toolbar.camera_colour"))}</button>\n') +
         f'    <button data-action="camera-sphere-texture" style="display:none">{esc(t("viewer.toolbar.camera_sphere_texture"))}</button>\n'
         if show_cameras
         else ""
@@ -866,7 +875,7 @@ const start = () => {
       updateCameraColours();
       event.target.classList.toggle("is-selected", cameraErrorColours);
     }
-    if (action === "rgb" || action === "classification") {
+    if (action === "rgb" || action === "classification" || action === "intensity") {
       cloudMode = cloudMode === action ? null : action;
       applyCloudMode();
       if (!cloudMode) clearPointInfo();
@@ -878,10 +887,11 @@ const start = () => {
     if (action === "fullscreen") { document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen(); }
    });
   function applyCloudMode() {
-    select(["rgb", "classification"], cloudMode);
+    select(["rgb", "classification", "intensity"], cloudMode);
     if (!cloud) return;
     cloud.visible = cloudMode !== null;
-    if (cloud.visible) cloud.material.activeAttributeName = cloudMode === "rgb" ? "rgba" : "classification";
+    if (cloud.visible) cloud.material.activeAttributeName = cloudMode === "rgb" ? "rgba" : cloudMode;
+    if (cloudMode === "intensity") cloud.material.intensityRange = [0, 65535];
   }
    root.querySelector('[data-action="size"]').addEventListener("input", event => { if (cloud) cloud.material.size = Number(event.target.value); });
    /* Höhenfilter: ein Regler mit zwei Knöpfen (unten/oben) von tiefstem bis höchstem Punkt; alles ausserhalb wird über eine
@@ -1035,6 +1045,7 @@ const start = () => {
    let cameraPhotoSize = Number(savedCameraSettings.photoSize) || 1;
    let cameraErrorColours = false;
    let cameraPanorama = false;
+   let cameraFullSize = 1024;
    let cameraSphereTextures = savedCameraSettings.sphereTextures === true;
    const sphereTextures = new Map();
    const sphereTextureLoads = new Set();
@@ -1065,7 +1076,7 @@ const start = () => {
        }
        return;
      }
-     const nearest = cameraObjects.map(item => ({ item, distance: activeCamera.position.distanceTo(item.marker.position) }))
+     const nearest = cameraObjects.filter(item => item.camera.id).map(item => ({ item, distance: activeCamera.position.distanceTo(item.marker.position) }))
        .sort((a, b) => a.distance - b.distance).slice(0, maxSphereTextures);
      const wanted = new Set(nearest.map(entry => entry.item.camera.id));
      for (const item of cameraObjects) {
@@ -1203,7 +1214,10 @@ const start = () => {
     cameraCard.append(title);
     const details = document.createElement("div");
     const error = Number.isFinite(camera.mean_reprojection_error) ? `${Number(camera.mean_reprojection_error).toFixed(2)} px` : "–";
-    details.textContent = tr("camera_details", { index: Number(camera.index) + 1, points: camera.points3d || 0, error });
+    details.textContent = camera.station
+      ? tr("station_details", { scene: tr(`station_${camera.scene}`), points: Number(camera.points || 0).toLocaleString(numberLocale),
+          share: Number.isFinite(camera.unknown_share) ? (camera.unknown_share * 100).toLocaleString(numberLocale, { maximumFractionDigits: 1 }) : "–" })
+      : tr("camera_details", { index: Number(camera.index) + 1, points: camera.points3d || 0, error });
     cameraCard.append(details);
     if (includeImage && camera.id) {
       const imageUrl = `/api/camera-thumbnail/${encodeURIComponent(camera.id)}?size=320`;
@@ -1211,10 +1225,11 @@ const start = () => {
       image.alt = camera.source_name || camera.image_name || tr("camera_photo_alt");
       image.src = imageUrl;
       image.title = tr("camera_photo_open");
-      image.addEventListener("click", () => window.open(imageUrl.replace("size=320", "size=1024"), "_blank", "noopener"));
+      image.addEventListener("click", () => window.open(imageUrl.replace("size=320", `size=${cameraFullSize}`), "_blank", "noopener"));
+      if (camera.station) image.addEventListener("error", () => { image.remove(); link.remove(); details.textContent += ` ${tr("station_no_picture")}`; });
       cameraCard.append(image);
       const link = document.createElement("a");
-      link.href = imageUrl;
+      link.href = camera.station ? imageUrl.replace("size=320", `size=${cameraFullSize}`) : imageUrl;
       link.target = "_blank";
       link.rel = "noopener";
       link.textContent = tr("camera_show_photo");
@@ -1433,6 +1448,7 @@ const start = () => {
       const payload = await response.json();
       const cameras = (payload.cameras || []).filter(camera => Array.isArray(camera.position) && camera.position.length === 3);
       cameraPanorama = payload.is_panorama === true;
+      cameraFullSize = Number(payload.full_size) || 1024;
       const cone = new THREE.ConeGeometry(.65, 1.5, 4);
       const ball = new THREE.SphereGeometry(.7, 24, 16);
       const sphereButton = root.querySelector('[data-action="camera-sphere-texture"]');
@@ -1445,6 +1461,19 @@ const start = () => {
         marker.userData.camera = camera;
          cameraMarkerLayer.add(marker);
         cameraObjects.push({ camera, marker });
+      }
+      if (payload.scan) { /* Standorte liegen im Gebäude: über der Punktwolke zeichnen, sonst verdeckt sie das Dach */
+        const overlay = new THREE.Scene();
+        overlay.add(cameraLayer);
+        viewer.addEventListener("render.pass.perspective_overlay", () => viewer.renderer.render(overlay, viewer.scene.getActiveCamera()));
+      }
+      if (payload.scan && payload.path_available) { /* gelaufener Weg eines mobilen Scanners */
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(cameras.flatMap(camera => camera.position), 3));
+        geometry.setAttribute("color", new THREE.Float32BufferAttribute(new Array(cameras.length * 3).fill(1), 3));
+        cameraPath = new THREE.Line(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        cameraMarkerLayer.add(cameraPath);
+        cameraPathVisible = true;
       }
        updateCameraColours();
        const sphereToggle = root.querySelector('[data-action="camera-sphere-texture"]');

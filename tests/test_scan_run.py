@@ -1,0 +1,374 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""One command from the E57 file to the finished products, with a colour detector in the place of SAM3."""
+
+import json
+import shutil
+from types import SimpleNamespace
+
+import cv2
+import laspy
+import numpy as np
+import pytest
+import yaml
+
+classify = pytest.importorskip("samcloud.scan.classify")
+pytest.importorskip("samcloud.scan_cad.run")
+torch = pytest.importorskip("torch")
+
+import scan_fixtures  # noqa: E402
+from samcloud.app.processing import ProcessingManager  # noqa: E402
+from samcloud.app.state import state  # noqa: E402
+from samcloud.assistant.visual import privacy_masks  # noqa: E402
+from samcloud.core.configuration import CONFIG_OVERLAY_ENV  # noqa: E402
+from samcloud.core.paths import CONFIG_DIRECTORY  # noqa: E402
+from samcloud.scan import run as scan_run  # noqa: E402
+from samcloud.scan.products import publish  # noqa: E402
+from samcloud.viewer import cameras  # noqa: E402
+
+WALL, CEILING, FLOOR, WINDOW = 2, 3, 4, 6  # indoor class ids
+FLOOR_COLOUR, CEILING_COLOUR, PERSON = (90, 60, 60), (60, 90, 60), (40, 120, 220)  # BGR
+STRIPES = (40, 220, 120)  # second colour of the person: pixelating mixes the two
+STAGES = ["Scan scenes", "Scan import", "Scan classification", "Classified cloud", "Viewer cloud", "Privacy masks",
+          "3D lines", "DXF/IFC"]
+
+
+def _painted(position, rotation, width=2048, camera=None):
+    """The panorama of the fixture with coloured floors and ceilings and a person on the first wall."""
+    picture = _plain(position, rotation, width, camera)
+    camera = camera or scan_fixtures_camera(width)
+    from samcloud.scan import Pose
+
+    pose = Pose.from_dict({"rotation": dict(zip("wxyz", scan_fixtures.unit(rotation))),
+                           "translation": dict(zip("xyz", position))})
+    y, x = np.mgrid[:picture.shape[0], :picture.shape[1]] + .5
+    rays = pose.to_world(camera.rays(np.column_stack((x.ravel(), y.ravel())))) - position
+    hit = position + rays * scan_fixtures.cast(position, rays)[:, None]
+    plain = (picture == 60).all(axis=2).ravel()
+    flat = picture.reshape(-1, 3)
+    flat[plain & (hit[:, 2] < .01)] = FLOOR_COLOUR
+    flat[plain & (hit[:, 2] > 2.49)] = CEILING_COLOUR
+    body = plain & (hit[:, 1] < .01) & (np.abs(hit[:, 0] - 2.5) < .25) & (np.abs(hit[:, 2] - .9) < .6)
+    stripe = (hit[:, 2] * 40).astype(int) % 2 == 0
+    flat[body & stripe], flat[body & ~stripe] = PERSON, STRIPES
+    return picture
+
+
+def scan_fixtures_camera(width):
+    from samcloud.scan import Camera
+
+    return Camera("sphericalRepresentation", dict(imageWidth=width, imageHeight=width // 2,
+                                                  pixelWidth=2 * np.pi / width, pixelHeight=2 * np.pi / width))
+
+
+_plain = scan_fixtures._panorama
+
+
+def _near(image, colour):
+    return (np.abs(image.astype(np.int16) - colour) < 25).all(axis=2)
+
+
+def _person(image):
+    return _near(image, PERSON) | _near(image, STRIPES)
+
+
+class ColourLabeler:
+    fail_after = None
+    calls = 0
+
+    def __init__(self, vocabulary):
+        self.movers = vocabulary is classify.MOVERS
+        self.class_names = vocabulary.names
+        self.fine_queries = vocabulary.terms.queries if vocabulary.terms else None
+        self.window_prompt = 0 if self.movers else sum(len(entry) for entry in vocabulary.prompts[:WINDOW - 1])
+
+    def _score_tile(self, image):
+        if self.movers:
+            self.last_fine_probs = self.last_instances = None
+            person = torch.from_numpy(_person(image))
+            return torch.stack((person.float(), torch.zeros(person.shape)))
+        type(self).calls += 1
+        if self.fail_after is not None and self.calls > self.fail_after:
+            raise KeyboardInterrupt
+        pixels = image.astype(np.int16)
+        mark = torch.from_numpy((pixels.max(axis=2) - pixels.min(axis=2) > 185))
+        answer = torch.zeros((len(self.class_names), *mark.shape))
+        answer[WALL - 1] = .6
+        answer[FLOOR - 1][torch.from_numpy(_near(image, FLOOR_COLOUR))] = .8
+        answer[CEILING - 1][torch.from_numpy(_near(image, CEILING_COLOUR))] = .8
+        answer[WINDOW - 1][mark] = .9
+        self.last_fine_probs = torch.zeros((len(self.fine_queries), *mark.shape)) if self.fine_queries else None
+        self.last_instances = {"masks": mark[::4, ::4][None].to(torch.float16), "conf": torch.tensor([.8]),
+                               "prompt_idx": torch.tensor([self.window_prompt], dtype=torch.int32)}
+        return answer
+
+
+class PersonLabeler:
+    class_names = ["person", "screen"]
+
+    def label_image_scores(self, path, **_options):
+        labels = _person(cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)).astype(np.uint8)
+        return labels, np.ones(labels.shape, np.float16)
+
+
+@pytest.fixture
+def detectors(tmp_path, monkeypatch):
+    model = tmp_path / "sam3.pt"
+    model.write_bytes(b"model")
+    monkeypatch.setattr(classify, "_model_path", lambda: model)
+    monkeypatch.setattr(classify, "_labeler", ColourLabeler)
+    monkeypatch.setitem(classify._INSTANCES, "min_points", 5)  # the marks are only 8 cm wide
+    monkeypatch.setattr(ColourLabeler, "fail_after", None)
+    monkeypatch.setattr(ColourLabeler, "calls", 0)
+    monkeypatch.setattr(privacy_masks, "build_privacy_masks", _with(privacy_masks.build_privacy_masks, PersonLabeler()))
+    monkeypatch.setattr(scan_run, "RateStore", lambda path, profile: _RATES(tmp_path / "rates.json", profile=profile))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # no real AI settings or keys
+
+
+_RATES = scan_run.RateStore
+
+
+def _with(build, labeler):
+    return lambda *args, **options: build(*args, **{**options, "labeler": labeler})
+
+
+def _project(folder, monkeypatch, *, slam=False, crs="auto", **scan):
+    monkeypatch.setattr(scan_fixtures, "_panorama", _painted)
+    folder.mkdir(parents=True)
+    source = scan_fixtures.write_rooms(folder / "rooms.e57", slam=slam)
+    project = folder / "project"
+    project.mkdir()
+    (project / "project.samcloud.yml").write_text(yaml.safe_dump({
+        "project": {"name": "Scan"}, "workflow": {},
+        "settings": {"workflow": {"use_gpu": False, "ai_review": False}},
+        "acquisition": {"type": "scan", "scan": {"files": [str(source)], "scene": "indoor", "grid_indoor_m": .02,
+                                                 "grid_outdoor_m": .02, "crs": crs, **scan}}}), encoding="utf-8")
+    return project
+
+
+def _state(project):
+    return json.loads((project / "products" / "scan_run.json").read_text(encoding="utf-8"))["stages"]
+
+
+def _corners(model):
+    import ifcopenshell.geom
+
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    for wall in model.by_type("IfcWall"):
+        yield from np.reshape(ifcopenshell.geom.create_shape(settings, wall).geometry.verts, (-1, 3))
+
+
+@pytest.mark.parametrize("slam", [False, True], ids=["tls", "slam"])
+def test_one_command_makes_every_product(tmp_path, monkeypatch, detectors, slam):
+    project = _project(tmp_path / "scan", monkeypatch, slam=slam)
+    profile = yaml.safe_load((CONFIG_DIRECTORY / "scan_profile.yaml").read_text(encoding="utf-8"))
+    profile["dxf_export"]["levels"]["min_floor_area_m2"] = 5.  # the two rooms have 18 m2
+    overlay = tmp_path / "overlay.yaml"
+    overlay.write_text(yaml.safe_dump(profile), encoding="utf-8")
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(overlay))
+    assert scan_run.main(["--project", str(project)]) == 0
+    stages = _state(project)
+    assert [name for name in STAGES if not stages.get(name, {}).get("done")] == []
+
+    las = laspy.read(project / "products" / "classified" / "classified.las")
+    world = las.xyz - scan_fixtures.LV95
+    assert (world.min(axis=0) > -.02).all() and (world.max(axis=0) < [6.02, 3.02, 2.52]).all()
+    assert {"zone", "flags", "intensity"} <= set(las.point_format.dimension_names)
+    codes = np.asarray(las.classification)
+    assert len(np.unique(codes)) >= 4
+
+    metadata = json.loads(next((project / "products" / "viewer" / "potree" / "dense").rglob("metadata.json")).read_text())
+    assert metadata["points"] == len(las.points)
+    assert "intensity" in [item["name"] for item in metadata["attributes"]]
+
+    import ezdxf
+    import ifcopenshell
+    from ezdxf import bbox
+    from ifcopenshell.util import geolocation
+
+    rooms = np.array([[-.6, -.8], [6.6, 3.6]])  # the outer faces lie outside the measured surfaces
+    drawings = sorted((project / "products" / "dxf" / "export").glob("*.dxf"))
+    assert len(drawings) == 2  # 2D plan and 3D model
+    for drawing in drawings:
+        box = bbox.extents(entity for entity in ezdxf.readfile(drawing).modelspace() if entity.dxftype() != "TEXT")
+        assert not any(any(point[2:4]) for line in ezdxf.readfile(drawing).modelspace().query("LWPOLYLINE") for point in line)
+        corners = np.array([tuple(box.extmin)[:2], tuple(box.extmax)[:2]]) - scan_fixtures.LV95[:2]
+        assert (corners[0] > rooms[0]).all() and (corners[1] < rooms[1]).all() and (corners[1] - corners[0] > [5, 2]).all()
+    models = sorted((project / "products" / "bim").rglob("*.ifc"))
+    assert models
+    for path in models:
+        model = ifcopenshell.open(str(path))
+        walls = [geolocation.auto_xyz2enh(model, *point) for point in _corners(model)]
+        corners = np.array([np.min(walls, axis=0), np.max(walls, axis=0)]) - scan_fixtures.LV95
+        assert (corners[0, :2] > rooms[0]).all() and (corners[1, :2] < rooms[1]).all()
+        assert abs(corners[0, 2]) < .5 and 2 < corners[1, 2] < 3
+
+    report = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
+    assert report["settings"]["skipped_steps"]["dense reconstruction"] == "not needed (scan)"
+    progress = json.loads((project / "reports" / "progress.json").read_text(encoding="utf-8"))
+    assert progress["percent"] == 100
+
+
+def test_every_interruption_continues_with_the_same_result(tmp_path, monkeypatch, detectors):
+    project = _project(tmp_path / "scan", monkeypatch)
+    monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda self, class_set: self._stage(
+        "DXF/IFC", None, [], lambda: True, optional=True))
+    save, stopped = scan_run.ScanRun._save, set()
+
+    def save_and_stop(self):
+        save(self)
+        for name, entry in self.state["stages"].items():
+            if entry["done"] and name not in stopped:
+                stopped.add(name)
+                raise KeyboardInterrupt  # the process ends right after (or, for the import, inside) this stage
+
+    monkeypatch.setattr(scan_run.ScanRun, "_save", save_and_stop)
+    imports = []
+    original = scan_run.import_scan
+    monkeypatch.setattr(scan_run, "import_scan", lambda *a, **k: imports.append(1) or original(*a, **k))
+    monkeypatch.setattr(ColourLabeler, "fail_after", 7)  # and once in the middle of the classification
+    for _ in range(20):
+        try:
+            assert scan_run.main(["--project", str(project)]) == 0
+            break
+        except KeyboardInterrupt:
+            if ColourLabeler.calls > 7:
+                ColourLabeler.fail_after = None
+    else:
+        pytest.fail("the run never finished")
+    assert stopped == set(STAGES) and len(imports) == 1
+    first = (project / "products" / "classified" / "classified.las").read_bytes()
+
+    called = []
+    monkeypatch.setattr(scan_run, "publish", lambda *a: called.append(1) or publish(*a))
+    calls = ColourLabeler.calls
+    assert scan_run.main(["--project", str(project)]) == 0  # nothing left to do
+    assert not called and ColourLabeler.calls == calls
+
+    whole = _project(tmp_path / "whole", monkeypatch)
+    assert scan_run.main(["--project", str(whole)]) == 0
+    second = laspy.read(whole / "products" / "classified" / "classified.las")
+    resumed = laspy.read(project / "products" / "classified" / "classified.las")
+    assert np.array_equal(second.points.array, resumed.points.array)
+    assert first == (project / "products" / "classified" / "classified.las").read_bytes()
+
+    config = yaml.safe_load((project / "project.samcloud.yml").read_text(encoding="utf-8"))
+    config["acquisition"]["scan"]["grid_indoor_m"] = .03  # a changed grid repeats the import and what follows
+    (project / "project.samcloud.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    assert scan_run.main(["--project", str(project)]) == 0
+    assert len(imports) == 3 and len(called) == 2
+    assert len(laspy.read(project / "products" / "classified" / "classified.las").points) < len(second.points)
+
+
+def test_two_zones_flags_and_ids_reach_the_final_cloud(tmp_path, monkeypatch, detectors):
+    stations = {"Entrance – East": "indoor"}
+    project = _project(tmp_path / "scan", monkeypatch, scene="outdoor", stations=stations)
+    monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda *_: None)
+    assert scan_run.main(["--project", str(project)]) == 0
+    las = laspy.read(project / "products" / "classified" / "classified.las")
+    scan = laspy.read(project / "products" / "scan_classes" / "native" / "scan_1cm.laz")
+    zone, flags = np.asarray(las["zone"]), np.asarray(las["flags"])
+    assert set(np.unique(zone)) >= {1, 2}
+    kept = flags == 0
+    assert np.array_equal(np.asarray(las.classification)[kept], np.asarray(scan.classification)[kept])
+    scan["flags"][:1000] = 2  # moving persons: they stay in the cloud without a class and without an object
+    scan["instance_id"][:1000] = 1
+    scan.write(project / "products" / "scan_classes" / "native" / "scan_1cm.laz")
+    publish(project, "native", "indoor", lambda _share: None)
+    las = laspy.read(project / "products" / "classified" / "classified.las")
+    assert (np.asarray(las.classification)[:1000] == 1).all() and not np.asarray(las["instance_id"])[:1000].any()
+
+    from samcloud.classification.custom import cloud_classes, load_project_classes
+    from samcloud.engine.export_las import _ply_chunks, read_ply_header
+
+    ply = project / "products" / "classified" / "classified.ply"
+    with ply.open("rb") as handle:
+        points = next(_ply_chunks(handle, *read_ply_header(ply), 10 ** 7)).copy()
+    codes = np.array(cloud_classes(project)["las_codes"]["indoor"])
+    assert np.array_equal(codes[points["scalar_class"]], np.asarray(las.classification))
+    assert len(cloud_classes(project)["indoor"]) > len(load_project_classes(project)["indoor"])  # both class sets
+    origin = json.loads((project / "products" / "scan_origin.json").read_text())["origin"]
+    local = np.column_stack([points[axis] for axis in "xyz"]).astype(np.float64)
+    assert np.abs(local + origin - las.xyz).max() < .001
+
+
+def test_persons_stay_pixelated_and_missing_masks_hide_the_picture(tmp_path, monkeypatch, detectors):
+    project = _project(tmp_path / "scan", monkeypatch)
+    monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda *_: None)
+    assert scan_run.main(["--project", str(project)]) == 0
+    payload = cameras.camera_payload(project)
+    assert payload["scan"] and [c["scene"] for c in payload["cameras"]] == ["indoor", "indoor"]
+    assert all(0 <= c["unknown_share"] <= 1 and c["points"] > 0 for c in payload["cameras"])
+    raw = project / "products" / "dense" / "images"
+    persons = {name: int(_person(cv2.imread(str(raw / name))).sum()) for name in
+               (p.relative_to(raw).as_posix() for p in raw.rglob("*.jpg"))}
+    assert max(persons.values()) > 500
+    for index, camera in enumerate(payload["cameras"]):
+        picture = cv2.imdecode(np.frombuffer(cameras.camera_thumbnail(project, camera["id"], 2048), np.uint8), 1)
+        assert picture.shape[1] == 2 * picture.shape[0]
+        assert not (picture == 0).all(axis=2).any()  # the cube faces cover the whole panorama
+        assert _person(picture).sum() < 20
+        original = _painted(scan_fixtures.CAMERAS[index], scan_fixtures.unit(scan_fixtures.ROOM_ROTATIONS[1 - index]))
+        same = np.abs(picture.astype(np.int16) - original).max(axis=2) < 25
+        assert same.mean() > .95  # upright, not mirrored, without seams
+
+    from samcloud.assistant.visual.privacy_masks import privacy_image
+    from samcloud.share.export import scan_package
+
+    name = max(persons, key=persons.get)
+    source = cv2.imread(str(raw / name))
+    provider = privacy_image(project, raw / name, source)
+    assert provider is not None and _person(provider).sum() < 20
+
+    shutil.copy(raw / name, tmp_path / "leak.jpg")
+    assert scan_package(tmp_path)  # a scan image in a share package is reported
+
+    index = privacy_masks._index_path(project)
+    index.write_text("{}", encoding="utf-8")
+    assert privacy_image(project, raw / name, source) is None
+    with pytest.raises(FileNotFoundError):
+        cameras.camera_thumbnail(project, payload["cameras"][0]["id"], 640)
+
+
+def test_scan_command_and_photo_command(tmp_path, monkeypatch):
+    manager = ProcessingManager(state)
+    command = manager._pipeline_command(tmp_path, {"acquisition": {"type": "scan"}}, "scan")
+    assert command[1:4] == ["-m", "samcloud.scan.run", "--project"]
+    photo = manager._pipeline_command(tmp_path, {"acquisition": {"type": "camera"}, "settings": {}}, "without")
+    assert "samcloud.scan.run" not in photo
+
+
+def test_foreign_workspace_is_never_replaced(tmp_path, monkeypatch, detectors):
+    project = _project(tmp_path / "scan", monkeypatch)
+    (project / "products" / "dense").mkdir(parents=True)
+    keep = project / "products" / "dense" / "fused.ply"
+    keep.write_bytes(b"photos")
+    assert scan_run.main(["--project", str(project)]) == 1
+    assert keep.read_bytes() == b"photos"
+
+
+
+@pytest.mark.parametrize("status, finished", [("completed", True), ("failed", False), ("incomplete", False)])
+def test_an_unfinished_ai_review_is_tried_again(tmp_path, monkeypatch, status, finished):
+    """The storey job succeeds although its review could not run (GPU full): the stage must not count as done."""
+    from samcloud.app import dxf_controller
+    from samcloud.dxf import ai_review
+    from samcloud.engine import auto_dxf
+
+    (tmp_path / "reports").mkdir()
+    monkeypatch.setattr(ai_review, "run_override", lambda *_: True)
+    monkeypatch.setattr(ai_review, "resolve_settings", lambda **_: None)
+    monkeypatch.setattr(ai_review, "check_active", lambda *_: (True, ""))
+    monkeypatch.setattr(ai_review, "pin_run_model", lambda *_: ("ollama", "m"))
+    monkeypatch.setattr(dxf_controller, "DxfPageController", lambda _p: SimpleNamespace(runner=None, las_path=None))
+    monkeypatch.setattr(auto_dxf, "select_levels", lambda _c: ["level_1"])
+    monkeypatch.setattr(auto_dxf, "_combine_metrics", lambda *_: None)
+
+    def job(*_args, **_kwargs):
+        (tmp_path / "reports" / "dxf_run_metrics.json").write_text(
+            json.dumps({"level": "level_1", "ai_review": {"status": status}}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(auto_dxf, "_run_job", job)
+    stage = SimpleNamespace(project=tmp_path, reports=tmp_path / "reports", progress_file=tmp_path / "reports" / "progress.json")
+    assert scan_run.ScanRun._ai_review(stage) is finished

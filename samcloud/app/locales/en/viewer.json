@@ -4,6 +4,8 @@
     "fit": "Show all",
     "classification": "Classes",
     "class_toggle": "Classes on/off",
+    "intensity": "Intensity",
+    "stations": "Stations",
     "cameras": "Camera positions",
     "camera_colour": "Reprojection error",
     "camera_sphere_texture": "Panorama on sphere",
@@ -41,6 +43,12 @@
     "photo_alt": "Camera photo",
     "photo_open": "Click: open photo in full size",
     "show_photo": "Show photo"
+  },
+  "station": {
+    "details": "{scene} · {points} points · {share} % without a class",
+    "indoor": "Indoor",
+    "outdoor": "Outdoor",
+    "no_picture": "No picture: persons in it are not pixelated yet."
   },
   "tag": {
     "size": "Size {size} mm",

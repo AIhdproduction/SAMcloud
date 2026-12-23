@@ -39,6 +39,23 @@ AFTER_BYTES_PER_PHOTO_PIXEL = 9.89 * GIB / (291 * 2900 * 2175)
 # Extracted camera video frames stay inside the project (cv2 JPEG quality 95, typical 0.2-0.4 B/px; estimate).
 VIDEO_FRAME_JPEG_BYTES_PER_PIXEL = 0.3
 
+# Laser scans, measured on real imports: static A with 131 panoramas and 970 M points (17 GB, plus 25 GB while
+# importing), static B with 156 and 1289 M points (32 GB plus 45 GB) and parts of both, mobile C with 71 and 72 M.
+# Share of the points left after thinning: B 27 % of 1289 M, 44 % of 85 M, 53 % of 27 M points - this curve. A lies
+# below it (18 % of 970 M, 29 % of 61 M), so its estimate is too high; the headers do not tell the two apart.
+SCAN_KEPT_SHARE, SCAN_KEPT_AT, SCAN_KEPT_FALL = .27, 1.3e9, .185
+SCAN_KEPT_SLAM = 1.4  # C: 63 %, the curve gives 46 %
+# Per kept point: store 25 + fused.ply 15 + visibility 11-15 + intensity 4 + station 2 (+ rounding).
+SCAN_WORKSPACE_BYTES = 62
+# Per kept point: temporary parts, gone after the import (A 140, B 131).
+SCAN_IMPORT_BYTES = 145
+# Per kept point, with 0.54 points of the 1 cm cloud and 0.22 cells of 2 cm: LAZ 12, classified PLY 12, LAS 24, cells
+# and visible cells 16, viewer 4 plus its temporary LAS 20, plans and models 10.
+SCAN_RESULT_BYTES = 98
+SCAN_EVIDENCE_BYTES = 30e6  # per panorama: class evidence of the tiles (measured 12-24 MB)
+SCAN_EXPORT_BYTES = 1e9  # DXF, IFC, plan images (finished projects: up to 0.7 GB)
+SCAN_FULL_EXPORT_BYTES = 12  # per scanned point: LAZ in full resolution
+
 # Status thresholds: ok = free >= upper bound + 10 %, tight = free >= typical, otherwise short.
 UPPER_BOUND_MARGIN = 0.10
 INTERVAL_ADVICE_STEP = 0.5
@@ -114,6 +131,7 @@ class PreflightResult:
     panoramas: int = 0
     faces: int = 0
     images: int = 0
+    points: int = 0  # laser scan: points in the files
     video_panoramas: int = 0
     photo_count: int = 0
     interval: float = 0.0
@@ -335,6 +353,28 @@ def storage_status(free: int | None, typical: int, upper: int) -> str:
     return "short"
 
 
+def estimate_scan(
+    point_count: int, images: int, picture_bytes: int, *, slam: bool, grids: Mapping[str, float], defaults: Mapping[str, float],
+    free_bytes: int | None, free_drive: str = "",
+) -> PreflightResult:
+    """Disk use of a scan project from the file headers. ``picture_bytes``: views and depth maps of all pictures.
+
+    The peak is the import or the finished classification with its exports, whichever is larger.
+    """
+    share = SCAN_KEPT_SHARE * (SCAN_KEPT_AT / max(point_count, 1)) ** SCAN_KEPT_FALL * (SCAN_KEPT_SLAM if slam else 1)
+    # A finer grid keeps up to four times the points for half the size; a coarser one is not credited.
+    finer = max([1.0, *((defaults[name] / size) ** 2 for name, size in grids.items() if size > 0)])
+    kept = point_count * min(1.0, share * finer)
+    workspace = picture_bytes + SCAN_WORKSPACE_BYTES * kept
+    results = SCAN_RESULT_BYTES * kept + SCAN_EVIDENCE_BYTES * images + SCAN_EXPORT_BYTES
+    typical = workspace + max(SCAN_IMPORT_BYTES * kept, results)
+    upper = typical + SCAN_FULL_EXPORT_BYTES * point_count
+    return PreflightResult(
+        "ready", capture_type="scan", images=images, points=point_count, peak_typical=int(typical), peak_upper=int(upper),
+        after=int(workspace + results), free=free_bytes, free_drive=free_drive,
+        status=storage_status(free_bytes, typical, upper))
+
+
 def _face_size(width: int, requested: int) -> int:
     from samcloud.acquisition.panorama import native_face_size
 
@@ -494,6 +534,12 @@ def format_count(value: int, language: str = "de") -> str:
     """1'000 for German (Swiss) and 1,000 for English."""
     text = f"{int(value):,}"
     return text.replace(",", "'" if language == "de" else ",")
+
+
+def format_millions(value: int, language: str = "de") -> str:
+    """970.4 million as "970" (from 10 million), 7.3 million as "7.3"; the unit belongs to the text around it."""
+    millions = value / 1e6
+    return format_count(round(millions), language) if millions >= 10 else f"{millions:.1f}"
 
 
 def format_gb(value: float, language: str = "de") -> str:
