@@ -355,6 +355,23 @@ def test_prompt_file_is_removed_when_the_session_or_the_options_fail(monkeypatch
     assert len(paths) == 2 and not any(Path(path).exists() for path in paths)
 
 
+def test_question_images_go_as_one_user_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}] * 2)
+    provider.run_agent("s", "q", [], None, model="claude-opus-5-5", timeout=30)
+    assert record["prompts"] == ["q"]  # without images the prompt stays a plain string
+    provider.run_agent("s", "q", [], None, model="claude-opus-5-5", timeout=30, images=[b"\xff\xd8\xff-jpeg"])
+
+    async def read(stream: Any) -> list[Any]:
+        return [message async for message in stream]
+
+    import asyncio
+
+    (message,) = asyncio.run(read(record["prompts"][1]))
+    text, image = message["message"]["content"]
+    assert message["type"] == "user" and text == {"type": "text", "text": "q"}
+    assert image["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "/9j/LWpwZWc="}
+
+
 def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch, caplog) -> None:
     provider, record = _provider(monkeypatch, [])
     monkeypatch.setattr(claude_code, "sdk_available", lambda: True)

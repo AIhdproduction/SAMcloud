@@ -81,6 +81,7 @@ _HEAD = f"""
 .sam-potree-camera-card a {{ color:#59c8f3; display:inline-block; margin-top:7px; }}
 .sam-potree-point-card {{ position:absolute; z-index:26; min-width:150px; max-width:260px; padding:9px 10px; border:1px solid #47718a; border-radius:7px; background:rgba(9,19,29,.96); color:#eaf2f8; font-size:12px; display:none; pointer-events:none; }}
 .sam-potree-point-card.is-open {{ display:block; }}
+.sam-potree-point-card button {{ margin-top:7px; padding:4px 8px; border:1px solid #ff6ad5; border-radius:5px; background:transparent; color:#eaf2f8; font-size:12px; cursor:pointer; pointer-events:auto; }}
 .sam-potree-point-card strong {{ display:block; margin-bottom:3px; font-size:14px; }}
 </style>
 """
@@ -531,6 +532,18 @@ def _ifc_overlay_setup() -> dict | None:
         return None
 
 
+def _markings_endpoint() -> str | None:
+    """Endpoint for "mark something missing" when the AI assistant can edit the project; never breaks the viewer."""
+    try:
+        from samcloud.app.cloud_markings import markings_endpoint
+        from samcloud.app.state import state
+
+        return markings_endpoint(state.active_project_directory)
+    except Exception as error:  # the assistant is optional
+        LOGGER.warning("assistant markings unavailable: %s", error)
+        return None
+
+
 def _viewer_config(
     kind: str,
     title: str,
@@ -571,6 +584,7 @@ def _viewer_config(
         "show_markers": bool(marker_endpoint),
         "show_cameras": bool(camera_endpoint),
         "show_scan": bool(camera_endpoint) and kind == "dense",  # only laser scans show cameras in the dense cloud
+        "markings_endpoint": _markings_endpoint() if kind == "dense" else None,
         "ifc_overlay": ifc_overlay if kind == "dense" else None,
         "show_ifc": bool(ifc_overlay) and kind == "dense",
     }
@@ -649,6 +663,9 @@ def _viewer_strings() -> dict[str, object]:
     """Translated texts used by the viewer script (placeholders are filled in the browser)."""
     return {
         **server_message_strings(),
+        "mark_missing": t("assistant.marking.cloud_button"),
+        "mark_saved": t("assistant.marking.cloud_saved"),
+        "mark_failed": t("assistant.marking.cloud_failed"),
         "class_fallback": t("viewer.classes.fallback"),
         "class_other": t("viewer.classes.other"),
         "unavailable": t("viewer.status.unavailable"),
@@ -996,6 +1013,7 @@ const start = () => {
       }).catch(() => { status.textContent = tr("ready", { title: config.title }); });
       loadMarkers();
       loadCameras();
+      loadMarkings();
     }).catch(error => {
       loadAttempts += 1;
       if (loadAttempts < 3) { setTimeout(pollStatus, 2000); return; }
@@ -1290,6 +1308,7 @@ const start = () => {
     }
     return 0;
   };
+  let pickedPlace = null; // the point the card describes (none for a target board)
   const showPointCard = (event, title, details) => {
     if (!pointCard) return;
     pointCard.innerHTML = "";
@@ -1299,6 +1318,7 @@ const start = () => {
     pointCard.style.left = `${Math.min(bounds.width - 275, Math.max(10, event.clientX - bounds.left + 12))}px`;
     pointCard.style.top = `${Math.min(bounds.height - 100, Math.max(10, event.clientY - bounds.top + 12))}px`;
     pointCard.classList.add("is-open");
+    if (pickedPlace) offerMarking(pickedPlace);
   };
   const showInstanceOverlay = async instance => {
     clearPointInfo();
@@ -1390,7 +1410,42 @@ const start = () => {
       pointHelper = new THREE.Box3Helper(box, 0xffffff);
       viewer.scene.scene.add(pointHelper);
     }
+    pickedPlace = null;
     showPointCard(event, `AprilTag ${marker.tag_id}`, lines);
+  };
+  /* AI assistant: "something is missing here" at the clicked point (spheres in the marker colour of all views). */
+  const markingSpheres = new Map();
+  const markingRadius = () => {
+    const size = cloud.boundingBox ? cloud.boundingBox.getSize(new THREE.Vector3()).length() : 20;
+    return Math.min(.25, Math.max(.03, size * .004));
+  };
+  const showMarking = marking => {
+    if (markingSpheres.has(marking.id)) return;
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(markingRadius(), 20, 14), new THREE.MeshBasicMaterial({ color: 0xff6ad5, depthTest: false, transparent: true, opacity: .85 }));
+    sphere.position.set(...marking.position); sphere.renderOrder = 12;
+    viewer.scene.scene.add(sphere); markingSpheres.set(marking.id, sphere);
+  };
+  const loadMarkings = async () => {
+    if (!config.markings_endpoint) return;
+    try {
+      const response = await fetch(config.markings_endpoint, { cache: "no-store" });
+      if (response.ok) for (const marking of (await response.json()).markings || []) showMarking(marking);
+    } catch (error) { console.warn("markings unavailable", error); }
+  };
+  const offerMarking = position => {
+    if (!config.markings_endpoint || !pointCard) return;
+    const button = document.createElement("button"); button.type = "button"; button.textContent = tr("mark_missing"); button.dataset.markMissing = "1";
+    button.addEventListener("click", async click => {
+      click.stopPropagation(); button.disabled = true;
+      let message = tr("mark_failed");
+      try {
+        const response = await fetch(config.markings_endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position }) });
+        const answer = await response.json();
+        if (response.ok) { showMarking(answer); message = tr("mark_saved", { label: answer.label }); } else message = answer.error || message;
+      } catch (_error) { /* the message says that it failed */ }
+      button.replaceWith(Object.assign(document.createElement("div"), { textContent: message }));
+    });
+    pointCard.append(button);
   };
   const handlePointClick = async event => {
     if (!config.enable_point_info || !cloud?.visible) return;
@@ -1399,6 +1454,7 @@ const start = () => {
     const hit = Potree.Utils.getMousePointCloudIntersection(mouse, viewer.scene.getActiveCamera(), viewer, viewer.scene.pointclouds, { pickClipped: true });
     const point = hit && hit.point;
     if (!point) { clearPointInfo(); return; }
+    pickedPlace = [hit.location.x, hit.location.y, hit.location.z];
     const classId = readPickedValue(point, ["classification", "class", "scalar_class"]);
     const instanceId = readPickedValue(point, ["pointSourceID", "pointSourceId", "point_source_id", "source id", "point source id"]);
     const className = (config.class_display_names || [])[classId] || config.class_names_de[classId] || config.class_labels[classId] || tr("class_fallback", { index: classId });

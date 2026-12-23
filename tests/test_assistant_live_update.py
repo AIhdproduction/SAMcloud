@@ -24,6 +24,7 @@ from typing import Any, Callable
 import pytest
 import yaml
 from nicegui import ElementFilter
+from nicegui.testing.user import User
 
 from assistant_synthetic import FLOOR_Z, LEVEL_ID, make_plan, make_project, write_cloud
 from samcloud.app.dxf_controller import DxfPageController
@@ -195,12 +196,13 @@ async def test_accept_shows_the_edit_at_once_and_reloads_the_ifc_after_its_expor
     )
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="assistant-panel")
-        await user.should_see(
-            marker="ifc-viewer"
-        )  # the IFC model loads in a worker thread, after the panel
         canvas = _element(user, "result-canvas")
-        viewer = _element(user, "ifc-viewer")
-        url_before, src_before = canvas.props["payload-url"], viewer.props["src"]
+        url_before = canvas.props["payload-url"]
+        src_before = f"/api/bim/{LEVEL_ID}/model.glb?v={_glb(project).stat().st_mtime_ns}"
+        other = User(user.http_client)  # a second tab shows the IFC view
+        await other.open("/dxf/ifc")
+        await other.should_see(marker="ifc-viewer")
+        assert _element(other, "ifc-viewer").props["src"] == src_before
         await _ask(user, "Raum umbenennen", "Raum R002 heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
 
@@ -221,11 +223,11 @@ async def test_accept_shows_the_edit_at_once_and_reloads_the_ifc_after_its_expor
             lambda: ("export_ifc", LEVEL_ID) in recorded.actions(), timeout=5.0
         )
         new_src = f"/api/bim/{LEVEL_ID}/model.glb?v={_glb(project).stat().st_mtime_ns}"
-        await _eventually(
-            lambda: _has(user, "ifc-viewer")
-            and _element(user, "ifc-viewer").props["src"] == new_src
-        )
         assert new_src != src_before
+        await _eventually(  # the open IFC tab reloads by itself
+            lambda: _has(other, "ifc-viewer")
+            and _element(other, "ifc-viewer").props["src"] == new_src
+        )
         await _eventually(
             lambda: "DXF and IFC show the change"
             in _text(user, "assistant-export-status")
@@ -410,26 +412,25 @@ async def test_failed_update_keeps_the_edit_and_retries(
 
 
 @pytest.mark.anyio
-async def test_one_chat_card_between_dxf_and_ifc(
+async def test_one_chat_card_below_each_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _enable_assistant()
     project = _project(tmp_path)
     Jobs(monkeypatch, project)
     async with _dxf_user(project, monkeypatch) as user:
-        await user.should_see(marker="assistant-panel")
-        await user.should_see(marker="ifc-viewer")
-        await user.should_not_see(marker="assistant-panel-ifc")
-        assert _order(user, ("result-canvas", "assistant-panel", "ifc-card")) == [
-            "result-canvas",
-            "assistant-panel",
-            "ifc-card",
-        ]
-        with user:
-            assert (
-                len(list(ElementFilter(marker="assistant-input"))) == 1
-            )  # one question field on the page
-        # the selection stays shared: a 3D pick highlights in 2D and 3D
+        for path, view in (("/dxf", "result-canvas"), ("/dxf/ifc", "ifc-viewer")):
+            await user.open(path)
+            await user.should_see(marker=view)
+            assert _order(user, ("result-canvas", "ifc-viewer", "assistant-panel")) == [
+                view,
+                "assistant-panel",
+            ]
+            with user:
+                assert (
+                    len(list(ElementFilter(marker="assistant-input"))) == 1
+                )  # one question field on the page
+        # the selection stays shared: a 3D pick highlights in 3D and, after the switch, in 2D
         from samcloud.assistant.selection import global_id_for
 
         door_gid = global_id_for(make_plan(), "opening", "O001")
@@ -451,21 +452,25 @@ async def test_one_chat_card_between_dxf_and_ifc(
                     }
                 )
         await _eventually(lambda: viewer.props.get("selected-many") == [door_gid])
+        await user.open("/dxf")
+        await user.should_see(marker="result-canvas")
         assert len(_element(user, "result-canvas").props["selection-overlay"]) == 1
 
 
 @pytest.mark.anyio
-async def test_variant_hint_sits_between_dxf_and_ifc(
+async def test_variant_hint_sits_below_each_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _enable_assistant()
     project = _project(tmp_path, variant="pointcloud")
     Jobs(monkeypatch, project)
     async with _dxf_user(project, monkeypatch) as user:
-        await user.should_see(marker="assistant-variant-hint")
-        assert _order(
-            user, ("result-canvas", "assistant-variant-hint", "ifc-card")
-        ) == ["result-canvas", "assistant-variant-hint", "ifc-card"]
+        for path, view in (("/dxf", "result-canvas"), ("/dxf/ifc", "ifc-card")):
+            await user.open(path)
+            await user.should_see(marker="assistant-variant-hint")
+            assert _order(
+                user, ("result-canvas", "assistant-variant-hint", "ifc-card")
+            ) == [view, "assistant-variant-hint"]
 
 
 # ------------------------------------------------------------------------------------------------- 5. payload / versions
@@ -869,8 +874,8 @@ def _capture_pages(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     pages: list[Any] = []
     original = dxf_page.DxfPage.__init__
 
-    def init(self: Any, controller: Any) -> None:
-        original(self, controller)
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
         pages.append(self)
 
     monkeypatch.setattr(dxf_page.DxfPage, "__init__", init)

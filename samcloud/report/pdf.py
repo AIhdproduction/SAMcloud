@@ -847,6 +847,14 @@ def sec_appendix(ctx: _Ctx, sec: Any) -> list[Any]:
         story += [ctx.h2(f"{tr('app.cameras')} ({ctx.i(len(images))})"), table]
     if not ctx.camera_list and images:
         story.append(ctx.small(tr("app.camera_hint")))
+    if data.get("project_focus"):
+        from samcloud.assistant.focus import summary
+
+        story += [ctx.h2(tr("app.project_focus")), ctx.p(summary(data["project_focus"], ctx.language))]
+    specified = [_d(item) for item in _l(data.get("user_specified"))]
+    if specified:
+        story.append(ctx.h2(tr("app.user_specified")))
+        story += [ctx.p(f"{row.get('level')}: {row.get('element')}", "tiny") for row in specified]
     reviews = [_d(item) for item in _l(data.get("ai_reviews"))]
     if reviews:
         story.append(ctx.h2(tr("app.ai_models")))

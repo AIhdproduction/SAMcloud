@@ -1,9 +1,17 @@
 {
   "page": {
-    "title": "DXF/IFC-Export",
+    "title_plan": "DXF-Plan",
+    "title_ifc": "IFC-Modell",
     "no_project": "Öffne ein Projekt, bevor du DXF-Pläne exportierst.",
     "not_ready": "Der DXF-Export braucht eine klassifizierte Punktwolke, dieses Projekt hat noch keine. Zuerst die Punktwolke klassifizieren, dann diese Seite erneut öffnen.",
     "advanced": "Erweitert"
+  },
+  "view_status": {
+    "updating_plan": "Der DXF-Plan wird aktualisiert …",
+    "updating_ifc": "Das IFC-Modell wird aktualisiert …",
+    "outdated_plan": "Der exportierte DXF-Plan ist älter als das Modell.",
+    "outdated_ifc": "Das exportierte IFC-Modell ist älter als der Plan.",
+    "update_now": "Jetzt aktualisieren"
   },
   "action": {
     "preview": "Vorschau erstellen",
@@ -164,6 +172,7 @@
     "save_snapshot": "Schnappschuss als PNG speichern"
   },
   "result": {
+    "export_title": "Export",
     "title": "Ergebnis",
     "placeholder": "\"Alles berechnen\" drücken, um den Plan zu erstellen.",
     "open_dxf_folder": "DXF-Ordner öffnen",

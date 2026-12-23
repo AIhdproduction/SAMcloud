@@ -14,6 +14,7 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
 from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
+from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
     provider_notice,
@@ -29,6 +30,7 @@ from samcloud.app.components.recordings_editor import RecordingsEditor, recordin
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
+from samcloud.assistant import focus as project_focus
 from samcloud.assistant.providers import get_provider
 from samcloud.assistant.settings import (
     AUTO_OPUS,
@@ -634,6 +636,16 @@ def render() -> None:
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
 
+                focus_field = (
+                    FocusField(class_set.value)
+                    if getattr(ai_settings, "enabled", False)
+                    else None
+                )
+                if focus_field is not None:
+                    class_set.on_value_change(
+                        lambda event: focus_field.set_class_set(event.value)
+                    )
+
             with ui.card().classes("w-full") as storage_card:
                 ui.label(t("projects.create.storage")).classes("text-base font-medium")
                 storage_switches = {
@@ -869,6 +881,8 @@ def render() -> None:
                         apriltag_crs=tag_crs.value if tag_upload["path"] else None,
                     )
                     scan_form.cancel()
+                    if focus_field is not None:
+                        project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)
                     ui.notify(t("projects.create.created", name=project_directory.name))
                     ui.navigate.to("/")

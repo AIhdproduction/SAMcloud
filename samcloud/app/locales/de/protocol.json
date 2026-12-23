@@ -340,6 +340,8 @@
   "camera": "Kamera",
   "rms": "Fehler (px)",
   "warnings": "Warnungen aus dem Lauf",
+  "project_focus": "Schwerpunkt des Projekts",
+  "user_specified": "Vom Benutzer angegeben (nicht durch den Scan belegt)",
   "ai_models": "Modelle der KI-Prüfung",
   "photo_agreement": "Übereinstimmung Modell / Fotos (pro Element)",
   "photo_agreement_line": "{scope}: {elements} Elemente gemessen, mittlere Übereinstimmung {agreement}/100, {share} % auf dem Foto, mittlerer Versatz {offset} cm",

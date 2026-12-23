@@ -697,6 +697,7 @@ def format_summary_line(
                 format_tokens(report, language),
                 format_cost(report),
                 format_time(report),
+                _t("ai_review.line.focus", "Focus: {focus}", focus=report["focus"]) if report.get("focus") else "",
             )
             if part
         ]

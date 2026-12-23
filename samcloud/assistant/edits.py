@@ -31,7 +31,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
-from shapely.geometry import Point, Polygon
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.bim.outline_guard import NEAR_PARALLEL_DEG, safe_line_intersection
@@ -1494,6 +1495,26 @@ def _check_params(spec: OpSpec, op: EditOp) -> None:
 
 # ---------------------------------------------------------------------------------------------------------- proposal
 
+def _shape_m(plan: BuildingPlan, element_id: str) -> Any:
+    """Plan outline of an element in plan metres (wall / opening: its centre line); None without one."""
+    kind, element = find_element(plan, element_id) or ("", None)
+    if kind == "wall":
+        shape: Any = LineString([tuple(point[:2]) for point in element.centreline])
+    elif kind == "opening":
+        half = float(element.width_m) * (plan.units_per_metre or 1.0) / 2.0
+        dx, dy = half * math.cos(element.axis_angle), half * math.sin(element.axis_angle)
+        x, y = float(element.center[0]), float(element.center[1])
+        shape = LineString([(x - dx, y - dy), (x + dx, y + dy)])
+    elif kind == "room":
+        shape = _room_polygon(element)
+    else:
+        shape = _polygon_of(element.get("footprint") if isinstance(element, dict) else getattr(element, "footprint", None))
+    if shape is None:
+        return None
+    factor = 1.0 / (plan.units_per_metre or 1.0)
+    return affinity.scale(shape, factor, factor, origin=(0, 0))
+
+
 class Proposal:
     """Edits applied on a deep copy of ``base``; the base plan is never mutated."""
 
@@ -1506,6 +1527,7 @@ class Proposal:
         # signature of every op target as it was before this proposal touched it (re-resolved after a recompute)
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []  # ids this proposal added
+        self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
 
     def apply(self, op: EditOp | dict[str, Any], *, cloud: Any | None = None, replay: bool = False) -> list[Change]:
@@ -1518,6 +1540,8 @@ class Proposal:
             op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+            if self.user_place is not None:
+                op.params["_marking"] = dict(self.user_place)
         take_meta(op)  # Evidence / reason inside the params are the review's metadata
         spec = op_spec(op.op)
         if spec is None:
@@ -1538,6 +1562,10 @@ class Proposal:
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]
+        if self.user_place is not None and not replay:
+            from samcloud.assistant.markings import check_place
+
+            check_place(self.user_place, [_shape_m(work, element_id) for element_id in created])
         if created:
             ctx.resolved["_created_ids"] = created
         op.params.update(ctx.resolved)

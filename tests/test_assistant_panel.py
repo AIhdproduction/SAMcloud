@@ -152,15 +152,24 @@ def _dxf_route() -> None:
 _dxf_route.__module__ = "tests.assistant_panel_route"
 
 
+def _ifc_route() -> None:
+    dxf_page.render("ifc")
+
+
+_ifc_route.__module__ = "tests.assistant_panel_route"
+
+
 @asynccontextmanager
 async def _dxf_user(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, path: str = "/dxf"
 ) -> AsyncIterator[User]:
+    """The DXF view at ``/dxf`` or the IFC view at ``/dxf/ifc``."""
     monkeypatch.setattr(app_state, "active_project_directory", project)
     monkeypatch.setattr(dxf_page, "_RUNNERS", {})
     async with user_simulation(root=lambda: None) as user:
         ui.page("/dxf")(_dxf_route)
-        await user.open("/dxf")
+        ui.page("/dxf/ifc")(_ifc_route)
+        await user.open(path)
         yield user
         await asyncio.sleep(
             0.3
@@ -278,15 +287,16 @@ async def test_assistant_off_page_and_viewer_props_unchanged(
     monkeypatch.setattr(ai_creds, "load_ai_credentials", no_credentials)
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="result-canvas")
-        await user.should_see(marker="ifc-viewer")
         await user.should_not_see(marker="assistant-panel")
-        await user.should_not_see(marker="assistant-panel-ifc")
         canvas_off = dict(_element(user, "result-canvas").props)
-        viewer_off = dict(_element(user, "ifc-viewer").props)
         canvas_listeners = sorted(
             listener.type
             for listener in _element(user, "result-canvas")._event_listeners.values()
         )
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer")
+        await user.should_not_see(marker="assistant-panel")
+        viewer_off = dict(_element(user, "ifc-viewer").props)
         viewer_listeners = sorted(
             listener.type
             for listener in _element(user, "ifc-viewer")._event_listeners.values()
@@ -298,9 +308,7 @@ async def test_assistant_off_page_and_viewer_props_unchanged(
     # the same page with the assistant module patched out renders identical viewer props and listeners
     monkeypatch.setattr(dxf_page, "create_assistant_panel", lambda page, level_id: None)
     async with _dxf_user(project, monkeypatch) as user:
-        await user.should_see(marker="ifc-viewer")
         assert dict(_element(user, "result-canvas").props) == canvas_off
-        assert dict(_element(user, "ifc-viewer").props) == viewer_off
         assert (
             sorted(
                 listener.type
@@ -310,6 +318,9 @@ async def test_assistant_off_page_and_viewer_props_unchanged(
             )
             == canvas_listeners
         )
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer")
+        assert dict(_element(user, "ifc-viewer").props) == viewer_off
         assert (
             sorted(
                 listener.type
@@ -354,21 +365,8 @@ async def test_shared_selection_2d_and_3d(
     wall_gid = global_id_for(plan, "wall", "W001")
     async with _dxf_user(project, monkeypatch) as user:
         await user.should_see(marker="assistant-panel")
-        await user.should_see(
-            marker="ifc-viewer"
-        )  # the IFC model loads in a worker thread, after the panel
-        await user.should_not_see(
-            marker="assistant-panel-ifc"
-        )  # one chat card between DXF and IFC, no strip
         canvas = _element(user, "result-canvas")
-        viewer = _element(user, "ifc-viewer")
-        assert (
-            canvas.props["pick-enabled"] is True
-            and viewer.props["pick-enabled"] is True
-        )
-        assert viewer.props["pick-floor"] == pytest.approx(
-            FLOOR_Z
-        )  # identity frame: model Y of the floor = floor height
+        assert canvas.props["pick-enabled"] is True
 
         _pick(user, 4.01, 2.48)  # the door in the partition
         await user.should_see("Door O001 (0.90 m)")
@@ -377,7 +375,24 @@ async def test_shared_selection_2d_and_3d(
         assert len(canvas.props["selection-overlay"]) == 2 and all(
             len(item["ring"]) >= 4 for item in canvas.props["selection-overlay"]
         )
+
+        await user.open("/dxf/ifc")  # the selection goes along to the IFC view
+        await user.should_see(
+            marker="ifc-viewer"
+        )  # the IFC model loads in a worker thread, after the panel
+        assert await _chips(user) == ["Door O001 (0.90 m)", "Wall W001"]
+        viewer = _element(user, "ifc-viewer")
+        assert viewer.props["pick-enabled"] is True
+        assert viewer.props["pick-floor"] == pytest.approx(
+            FLOOR_Z
+        )  # identity frame: model Y of the floor = floor height
         assert viewer.props["selected-many"] == [door_gid, wall_gid]
+
+        await user.open("/dxf")  # ... and back
+        await user.should_see(marker="assistant-panel")
+        canvas = _element(user, "result-canvas")
+        assert await _chips(user) == ["Door O001 (0.90 m)", "Wall W001"]
+        assert len(canvas.props["selection-overlay"]) == 2
 
         _pick(
             user, 6.03, 0.02, ctrl=True
@@ -385,19 +400,20 @@ async def test_shared_selection_2d_and_3d(
         assert await _chips(user) == ["Door O001 (0.90 m)"]
         _pick(user, 6.03, 0.02, ctrl=True)
         _set(user, "assistant-chip-0", False)  # the x of the door chip
-        assert await _chips(user) == ["Wall W001"] and viewer.props[
-            "selected-many"
-        ] == [wall_gid]
+        assert await _chips(user) == ["Wall W001"]
+        assert len(canvas.props["selection-overlay"]) == 1
 
         _pick(
             user, 8.71, 5.69
         )  # empty space outside the flat: point selection replaces the selection
         assert await _chips(user) == ["Point x 8.71 / y 5.69"]
-        assert (
-            canvas.props["selection-overlay"] == [{"point": [8.71, 5.69]}]
-            and viewer.props["selected-many"] == []
-        )
+        assert canvas.props["selection-overlay"] == [{"point": [8.71, 5.69]}]
 
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer")
+        viewer = _element(user, "ifc-viewer")
+        assert await _chips(user) == ["Point x 8.71 / y 5.69"]
+        assert viewer.props["selected-many"] == []
         with (
             user
         ):  # 3D pick of the door GlobalId selects the plan element (shared selection)
@@ -412,9 +428,7 @@ async def test_shared_selection_2d_and_3d(
                 },
             )
         assert await _chips(user) == ["Door O001 (0.90 m)"]
-        assert len(canvas.props["selection-overlay"]) == 1 and viewer.props[
-            "selected-many"
-        ] == [door_gid]
+        assert viewer.props["selected-many"] == [door_gid]
         with user:  # Ctrl+click on the floor in 3D adds a point (model frame -> plan metres: y = -z)
             _emit(
                 viewer,
@@ -469,14 +483,16 @@ async def test_prompt_preview_accept_undo_and_reexport(
         assert (
             _element(user, "assistant-input").value == ""
         )  # the sent draft is cleared
-        canvas = _element(user, "result-canvas")
-        viewer = _element(user, "ifc-viewer")
-        overlay = canvas.props["preview-overlay"]
+        overlay = _element(user, "result-canvas").props["preview-overlay"]
         assert (
             [item["change"] for item in overlay] == ["modified"]
             and overlay[0]["before"]
             and overlay[0]["after"]
         )
+        await user.open("/dxf/ifc")  # the pending proposal is coloured in the IFC view too
+        await user.should_see(marker="ifc-viewer")
+        await user.should_see(marker="assistant-summary")
+        viewer = _element(user, "ifc-viewer")
         assert viewer.props["highlight"] == {door_gid: AMBER}
         assert (
             len(viewer.props["boxes"]) == 1
@@ -488,6 +504,9 @@ async def test_prompt_preview_accept_undo_and_reexport(
         ] == pytest.approx(FLOOR_Z + 2.05)  # sill .. head
         assert jobs == []  # nothing exported before accept
 
+        await user.open("/dxf")
+        await user.should_see(marker="assistant-accept")
+        canvas = _element(user, "result-canvas")
         user.find(marker="assistant-accept").click()
         edits = service.edits()
         assert [edit["status"] for edit in edits] == ["active"]
@@ -961,12 +980,14 @@ async def test_non_ortho_view_shows_a_hint_instead_of_the_panel(
             "The AI assistant works on the ortho plan", marker="assistant-variant-hint"
         )
         await user.should_not_see(marker="assistant-panel")
-        await user.should_not_see(marker="assistant-panel-ifc")
-        await user.should_see(
-            marker="ifc-viewer"
-        )  # the IFC model loads in a worker thread, after the panel
         assert "pick-enabled" not in _element(user, "result-canvas").props
+        await user.open("/dxf/ifc")
+        await user.should_see(marker="ifc-viewer")
+        await user.should_see(marker="assistant-variant-hint")
+        await user.should_not_see(marker="assistant-panel")
         assert "pick-enabled" not in _element(user, "ifc-viewer").props
+        await user.open("/dxf")
+        await user.should_see(marker="assistant-variant-hint")
         assert (
             load_state(project).plan_variant == "pointcloud"
         )  # nothing switched by just opening the page
@@ -1191,7 +1212,7 @@ async def test_unknown_3d_pick_clears_selection_and_properties(
     _enable_assistant()
     project = _project(tmp_path)
     door_gid = global_id_for(make_plan(), "opening", "O001")
-    async with _dxf_user(project, monkeypatch) as user:
+    async with _dxf_user(project, monkeypatch, "/dxf/ifc") as user:
         await user.should_see(
             marker="ifc-viewer"
         )  # the IFC model loads in a worker thread, after the panel

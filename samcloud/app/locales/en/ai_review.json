@@ -7,6 +7,7 @@
     "openrouter": "OpenRouter"
   },
   "line": {
+    "focus": "Focus: {focus}",
     "ok": "AI review ({provider}, {model}): {counts} · {tail}",
     "counts": "{turns} turns, {applied} changes applied, {rejected} rejected",
     "tokens": "{total} tokens (in {inp} / out {out}{cache})",

@@ -1,7 +1,7 @@
 # IFC export
 
-On indoor projects the DXF page is the **DXF/IFC** page. **Compute
-everything** produces the clean DXF plan, a 3D DXF and an IFC4 building model
+On indoor projects **Compute everything** (in both views under **DXF/IFC**:
+**DXF** at `/dxf/plan`, **IFC** at `/dxf/ifc`) produces the clean DXF plan, a 3D DXF and an IFC4 building model
 with one button. All come from the same building model, `plan_model.json`, so
 walls, rooms, doors and windows are identical in the DXF and the IFC. The code
 is in `samcloud/bim/` (export, viewer assets, 3D opening refinement); the jobs

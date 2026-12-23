@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from samcloud.assistant import focus as project_focus
 from samcloud.assistant.photo_phase import photo_phase_enabled
 from samcloud.assistant.tool_budget import BONUS_CALLS, base_name, merge_budget
 
@@ -356,6 +357,7 @@ class ReviewReport:
     provider: str = ""
     model: str = ""
     scope: str = ""
+    focus: str = ""  # the project focus of this run as text (samcloud.assistant.focus)
     turns: int = 0
     applied_edits: int = 0  # element changes written to edits.json and applied
     history_rejected_edits: int = 0
@@ -517,6 +519,8 @@ class ReviewReport:
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
+        if not self.focus:
+            data.pop("focus")
         data["total_tokens"] = self.total_tokens
         data["seconds"] = round(float(self.seconds), 1)
         if self.cost_usd is not None:
@@ -1916,6 +1920,7 @@ def run_review(
     report = ReviewReport(
         scope=str(scope),
         kind=str(kind),
+        focus=project_focus.summary(project_focus.load(project)),
         started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -2615,6 +2620,7 @@ def _review(
 
             priority = Priority.build(domain, base, rows, kind, getattr(learning, "failing", None) or [],
                                       project=project)
+            priority.focus_types = project_focus.element_types(project_focus.load(project))
             batches = priority.order(rows, batch_size, make_batches, kind)
             log(priority.describe())
         except Exception as error:  # noqa: BLE001 - the review keeps the type order

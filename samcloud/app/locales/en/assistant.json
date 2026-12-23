@@ -119,6 +119,7 @@
   },
   "edit": {
     "not_found": "There is no element {id} in the plan.",
+    "off_marking": "The element would lie {distance} m away from marking {id} (at most {max} m).",
     "invalid_value": "{name} {value} is outside the allowed range {min} to {max}.",
     "bad_params": "Missing or invalid value: {param}.",
     "unknown_op": "Unknown edit operation {op}.",
@@ -481,5 +482,89 @@
     "saved_not_better": "Change {id} undone and marked as not better; the AI learns from it.",
     "badge_better": "better",
     "badge_not_better": "not better"
+  },
+  "marking": {
+    "mode_select": "Select",
+    "mode_missing": "Mark something missing",
+    "kind_label": "What is missing?",
+    "any": "Not specified",
+    "what": "More exactly (e.g. wardrobe)",
+    "kind": {
+      "door": "Door",
+      "window": "Window",
+      "wall": "Wall",
+      "furniture": "Furniture",
+      "ceiling_object": "Ceiling object",
+      "room": "Room",
+      "roof_part": "Roof part",
+      "other": "Other"
+    },
+    "hint": "Click the place in the 3D model where something is missing.",
+    "hint_plan": "Click the place where something is missing, or drag a rectangle. Pan: middle or right mouse button.",
+    "too_many": "At most {count} elements and markings at once.",
+    "user_specified": "specified by the user",
+    "cloud_button": "Something is missing here",
+    "cloud_saved": "Marked: {label}. Continue under \"DXF\" or \"IFC\", card \"AI assistant\".",
+    "cloud_failed": "The marking could not be saved.",
+    "no_storey": "There is no storey with a plan at this place."
+  },
+  "adjust": {
+    "open": "Adjust",
+    "close": "Close adjust",
+    "hint": "Change or add something step by step, or just write below.",
+    "step_goal": "1. Goal",
+    "step_text": "2. Describe",
+    "step_photo": "3. Picture (optional)",
+    "step_send": "4. Send",
+    "which": "Which element do you mean?",
+    "goal": {
+      "element": "Change an element: click it in the plan or the 3D model",
+      "missing": "Something is missing: mark the empty place",
+      "nothing": "Click nothing: the AI looks for the element and asks back if several fit"
+    }
+  },
+  "photo": {
+    "attach": "Attach photo",
+    "project": "Project photo of this place",
+    "hint": "At most {count} photos. Dragging in or pasting (Ctrl+V) works too.",
+    "alt": "Attached photo {index}",
+    "remove": "Remove photo {index}",
+    "use": "Use project photo {index}",
+    "project_title": "Project photos: {place}",
+    "project_none": "No project photo shows this place.",
+    "privacy_cloud": "The photos go to the chosen AI provider when you send. Persons in them are not pixelated. Location and other metadata are removed.",
+    "privacy_local": "The photos stay on this computer (local AI). Persons in them are not pixelated.",
+    "model_blind": "The chosen model gets no images (it cannot see any, or photos are switched off). Only the text counts when you send.",
+    "not_seen": "The photos were not used: {model} gets no images.",
+    "unreadable": "The image cannot be read. JPG, PNG and WebP are possible.",
+    "heic": "SAMcloud cannot read HEIC photos. Please save as JPG.",
+    "too_large": "The image is too large (at most {mb} MB).",
+    "rejected": "File rejected: only JPG, PNG or WebP up to {mb} MB.",
+    "too_many": "At most {count} photos per message."
+  },
+  "focus": {
+    "title": "What matters most in this project? (optional)",
+    "text_label": "In your own words",
+    "hint": "The AI checks these areas first and most carefully. Applies from the next AI run, at most 500 characters.",
+    "preset": {
+      "trees": "Trees and trunks",
+      "facade": "Facade and building with terrain",
+      "roof": "Roof",
+      "roads": "Roads, curbs, pavement",
+      "walls": "Interior walls and doors",
+      "fittings": "Fittings and furniture",
+      "windows": "Windows and openings",
+      "stairs": "Stairs"
+    },
+    "text": {
+      "trees": "All trees, with the right trunk, height and crown.",
+      "facade": "Accurate facades and buildings, correctly joined to the terrain.",
+      "roof": "Accurate roof shape, edges and roof structures.",
+      "roads": "Roads, curbs and pavement with accurate edges.",
+      "walls": "Interior walls and doors with accurate position and thickness.",
+      "fittings": "All fittings and furniture, with the right shape and position.",
+      "windows": "All windows and openings with accurate size and height.",
+      "stairs": "Complete stairs with the right steps and heights."
+    }
   }
 }

@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""DXF export page: header, preparation, side view (indoor) and DXF review.
+"""DXF/IFC pages: ``/dxf/plan`` (2D plan, advanced steps) and ``/dxf/ifc`` (3D viewer) of the same model.
+
+Both views share the cards compute, export, AI review and assistant (``DxfPage.build_results``) and the per-project
+:class:`PageState` (storey, IFC source, export queue), so a switch keeps the storey and running exports go on.
 
 Nothing heavy runs automatically: every preview, alignment, level detection, generation and export
 is started by an explicit button through DxfPageController.start_job. Settings only mark caches stale.
 Accept / undo in the AI assistant card (also an explicit click) updates the DXF and the IFC on its own: the export
 steps on the cached plan, or "Compute everything" for the level when no cached plan exists.  On drone projects (the
 environment chain) it runs the fast environment job of the outdoor domain (``env:scene,export,qa:cad_only``) and then
-reloads the DXF preview and the IFC viewer in place; there the assistant picks and colours in the SVG preview.
+reloads the shown view in place; there the assistant picks and colours in the SVG preview.  Manual steps that change the
+plan or one export bring the other export up to date as well (``DxfPage.follow_up_exports``).
 """
 
 from __future__ import annotations
@@ -19,7 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from nicegui import app, run, ui
-from starlette.responses import FileResponse, JSONResponse
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse
 
 from samcloud.app.dxf_controller import (
     LAYER_MODES,
@@ -36,6 +41,15 @@ from samcloud.app.dxf_review_canvas import (
 )
 from samcloud.app.dxf_side_canvas import DxfSideCanvas
 from samcloud.app.dxf_side_view import encode_png_data_url, render_side_view
+from samcloud.app import export_queue
+from samcloud.app.export_queue import (
+    VIEW_IFC,
+    VIEW_PLAN,
+    action_label as _action_label,
+    job_state_label,
+    page_state_for,
+    parse_env_action,
+)
 from samcloud.app.i18n import t, translate_or
 from samcloud.app.ifc_viewer import (
     IfcViewer,
@@ -51,46 +65,8 @@ from samcloud.dxf.job_runner import DxfJobRunner
 
 LOGGER = logging.getLogger(__name__)
 
-ACTION_LABELS: dict[str, str] = {
-    "preview": "dxf.action.preview",
-    "align": "dxf.action.align",
-    "levels": "dxf.action.levels",
-    "generate": "dxf.action.generate",
-    "export": "dxf.action.export",
-    "ortho": "dxf.action.ortho",
-    "segment": "dxf.action.segment",
-    "clean_plan": "dxf.action.clean_plan",
-    "prepare_levels": "dxf.action.prepare_levels",
-    "run_all": "dxf.action.run_all",
-    "export_ifc": "dxf.action.export_ifc",
-    "refine_openings": "dxf.action.refine_openings",
-}
-"""Job action -> translation key of its display label (resolved at render time by _action_label)."""
-
-
-ENV_ACTION_PREFIX = "env:"
-"""Assistant export action of the environment chain: ``env:<steps>[:cad_only]`` (see ``OutdoorDomain.export_actions``)."""
 ENV_ASSISTANT_ACTION = "env:scene,export,qa:cad_only"
 """Fallback when the outdoor domain cannot name its export action."""
-
-
-def parse_env_action(action: str) -> tuple[str, bool] | None:
-    """``"env:scene,export,qa:cad_only"`` -> ``("scene,export,qa", True)``; None for other actions."""
-    if not str(action).startswith(ENV_ACTION_PREFIX):
-        return None
-    parts = str(action)[len(ENV_ACTION_PREFIX) :].split(":")
-    steps = parts[0].strip()
-    return steps, "cad_only" in [part.strip() for part in parts[1:]]
-
-
-def _action_label(action: str, fallback: str | None = None) -> str:
-    """Translated display label of a DXF job action; unknown actions show ``fallback`` (default: the action itself)."""
-    if str(action).startswith(ENV_ACTION_PREFIX):
-        return t("assistant.panel.update_env_action")
-    key = ACTION_LABELS.get(action)
-    if key is None:
-        return action if fallback is None else fallback
-    return t(key)
 
 
 _STEP_NAME_KEYS: dict[str, str] = {
@@ -181,9 +157,7 @@ def _stage_label(stage: str) -> str:
     )
 
 
-def _job_state_label(job_state: str) -> str:
-    """Translated job state (done, failed, cancelled, ...); unknown states are shown as-is."""
-    return translate_or(f"dxf.job_state.{job_state}", job_state)
+
 
 
 def _cache_status_label(status: str) -> str:
@@ -331,8 +305,24 @@ def page_blocked_text(project_directory: Path | str) -> str | None:
     )
 
 
-def render() -> None:
-    """Render the /dxf page for the active project."""
+def redirect_to_plan(request: Request) -> RedirectResponse:
+    """``/dxf`` (old address): the DXF view, with the same query parameters."""
+    query = request.url.query
+    return RedirectResponse(f"/dxf/{VIEW_PLAN}{f'?{query}' if query else ''}")
+
+
+def render_plan() -> None:
+    """The DXF view (``/dxf/plan``)."""
+    render(VIEW_PLAN)
+
+
+def render_ifc() -> None:
+    """The IFC view (``/dxf/ifc``)."""
+    render(VIEW_IFC)
+
+
+def render(view: str = VIEW_PLAN) -> None:
+    """Render the DXF or the IFC view of the active project."""
 
     def content() -> None:
         project_directory = state.active_project_directory
@@ -353,14 +343,14 @@ def render() -> None:
         # the off-loop ``run.io_bound`` calls remain, so a slow asset load still never blocks the connection.
         try:
             controller = DxfPageController(project_directory, runner=runner)
-            page = DxfPage(controller)
+            page = DxfPage(controller, view)
             page.sync_export_language()
             page.build()
         except Exception as error:  # noqa: BLE001 - a broken page shows the reason instead of a traceback
             LOGGER.exception("Could not prepare the DXF/IFC page")
             ui.label(t("ifc.viewer.load_failed", error=str(error)))
 
-    render_page(t("dxf.page.title"), content, current_path="/dxf", wide=True)
+    render_page(t(f"dxf.page.title_{view}"), content, current_path=f"/dxf/{view}", wide=True)
 
 
 def create_assistant_panel(page: "DxfPage", level_id: str) -> Any:
@@ -421,9 +411,10 @@ def ai_choice_text(project_dir: Path | str | None = None) -> tuple[str, bool]:
         return t("ai_review.page.choice_unavailable"), False
     if not active:
         return t("ai_review.page.choice_off"), False
-    model = str(getattr(settings, "model", "") or "") or t(
-        "ai_review.page.model_recommended"
-    )
+    from samcloud.assistant.settings import model_label
+
+    model = model_label(str(getattr(settings, "provider", "")), str(getattr(settings, "model", "") or ""))
+    model = model or t("ai_review.page.model_recommended")
     return t(
         "ai_review.page.choice",
         provider=ai_review.provider_label(str(getattr(settings, "provider", ""))),
@@ -595,10 +586,14 @@ def ifc_category_label(name: str, outdoor: bool) -> str:
 class DxfPage:
     """Widget glue around DxfPageController; all decisions live in the controller."""
 
-    def __init__(self, controller: DxfPageController) -> None:
+    def __init__(self, controller: DxfPageController, view: str = VIEW_PLAN) -> None:
         self.controller = controller
+        self.view = view
+        self.shared = page_state_for(controller.project_dir)
+        self.shared.controller = controller
+        self.shared.running = self.shared.running or export_queue.is_running(controller)
+        self.seen_runs = self.shared.runs
         self.job_buttons: list[tuple[ui.button, bool]] = []
-        self.was_running = controller.is_running()
         targets = controller.review_targets()
         self.review_level: str | None = targets[0] if targets else None
         levels = controller.available_levels()
@@ -607,6 +602,13 @@ class DxfPage:
             if controller.mode == "indoor" and len(levels) == 1
             else None
         )
+        if controller.mode == "indoor" and self.shared.level in [str(level["id"]) for level in levels]:
+            self.compute_level = self.review_level = self.shared.level
+        self.ifc_choice: str | None = self.shared.ifc_choice
+        self.update_row: ui.row | None = None
+        self.update_error: ui.label | None = None
+        self.outdated_row: ui.row | None = None
+        self.outdated: list[str | None] = []
         self.side_canvas: DxfSideCanvas | None = None
         self.side_scale: float = controller.scale_factor
         self.side_rendered = False
@@ -620,9 +622,6 @@ class DxfPage:
         self.env_stage: ui.label | None = None
         self.env_progress: ui.linear_progress | None = None
         self.env_signature: str = ""
-        self.env_was_running = (
-            controller.uses_environment_chain and controller.environment_running()
-        )
         self.env_ticks = 0
         self.hidden_layers: set[str] = set()
         self.measurement: dict[str, Any] | None = None
@@ -638,18 +637,6 @@ class DxfPage:
         self.assistant_reason: str | None = (
             None  # assistant on, but the project type / level is not supported (i18n key)
         )
-        self.assistant_queue: list[
-            tuple[str, str | None]
-        ] = []  # export steps still to run after accept / undo
-        self.assistant_job: str | None = (
-            None  # export step started for the assistant and still running
-        )
-        # result of the last automatic update after accept / undo: {"state": None | "done" | "failed", "error", "plan_stale"}
-        self.assistant_outcome: dict[str, Any] = {
-            "state": None,
-            "error": None,
-            "plan_stale": False,
-        }
         self.dxfp_card: ui.card | None = None
         self.dxfp_view_id = f"samdxfp-{id(self)}"
         self.dxfp_url: str | None = (
@@ -660,6 +647,32 @@ class DxfPage:
             None  # the preview as the assistant sees it (outdoor, assistant on)
         )
         self.refresh_after_turn = False  # an environment run ended during an assistant turn: rebuild the page afterwards
+
+    # the export queue belongs to the project, not to one page: it goes on after a switch between the views
+
+    @property
+    def assistant_queue(self) -> list[tuple[str, str | None]]:
+        return self.shared.queue
+
+    @assistant_queue.setter
+    def assistant_queue(self, value: list[tuple[str, str | None]]) -> None:
+        self.shared.queue = value
+
+    @property
+    def assistant_job(self) -> str | None:
+        return self.shared.job
+
+    @assistant_job.setter
+    def assistant_job(self, value: str | None) -> None:
+        self.shared.job = value
+
+    @property
+    def assistant_outcome(self) -> dict[str, Any]:
+        return self.shared.outcome
+
+    @assistant_outcome.setter
+    def assistant_outcome(self, value: dict[str, Any]) -> None:
+        self.shared.outcome = value
 
     # ------------------------------------------------------------------ frame
 
@@ -682,7 +695,7 @@ class DxfPage:
             )
             started = False
         if started:
-            self.was_running = True
+            export_queue.job_started(self.shared, "export")
 
     @ui.refreshable_method
     def body(self) -> None:
@@ -703,7 +716,7 @@ class DxfPage:
             return
         self.build_compute_card()
         self.build_results()
-        if not self.controller.uses_environment_chain:
+        if self.view == VIEW_PLAN and not self.controller.uses_environment_chain:
             # The ortho/clean-plan settings and review have no effect on the outdoor environment chain.
             with (
                 ui.expansion(t("dxf.page.advanced"), icon="tune", value=False)
@@ -736,11 +749,26 @@ class DxfPage:
             if self.assistant is not None and self.controller.uses_environment_chain
             else None
         )
-        self.build_result_card()
-        if self.controller.uses_environment_chain:
-            self.build_dxf_preview_card()
+        self.build_update_status()
+        if self.view == VIEW_IFC:
+            self.build_ifc_card()
+        else:
+            self.build_plan_view()
+        self.build_export_card()
         self.build_ai_review_card()
-        # one chat card between the DXF card(s) and the IFC card (or the variant hint at the same place)
+        self.build_assistant_card()
+
+    def build_plan_view(self) -> None:
+        """The 2D plan; drone projects show the preview of the published DXF."""
+        if self.controller.uses_environment_chain:
+            if not self.controller.outdoor_export_files() or self.shown_plan() is not None:
+                self.build_result_card()
+            self.build_dxf_preview_card()
+        else:
+            self.build_result_card()
+
+    def build_assistant_card(self) -> None:
+        """The chat card below the view (or the variant / reason hint at the same place)."""
         if self.assistant is not None:
             if self.dxfp_view is not None:
                 self.assistant.attach_preview(
@@ -753,7 +781,81 @@ class DxfPage:
             self.build_assistant_variant_hint()
         elif self.assistant_reason:
             self.build_assistant_reason_hint()
-        self.build_ifc_card()
+
+    # ------------------------------------------------------------------ state of the shown view
+
+    def build_update_status(self) -> None:
+        """"Updating ..." while an export of this view runs or waits, and the reason when its last export failed."""
+        with ui.row().classes("items-center gap-3 w-full sam-dxf-banner is-info").props("role=status").mark("view-updating") as row:
+            ui.spinner(size="sm")
+            ui.label(t(f"dxf.view_status.updating_{self.view}"))
+        self.update_row = row
+        self.update_error = _banner("", "error").props("role=alert").mark("view-update-failed")
+        self.outdated = self.outdated_storeys()
+        with ui.row().classes("items-center gap-3 w-full sam-dxf-banner is-info").props("role=status").mark("view-outdated") as row:
+            ui.icon("update").classes("text-lg")
+            ui.label(t(f"dxf.view_status.outdated_{self.view}")).classes("flex-1")
+            self.job_button(t("dxf.view_status.update_now"), "refresh", self.update_outdated).mark("view-update-now")
+        self.outdated_row = row
+        self.refresh_update_status(self.assistant_jobs_running())
+
+    def shown_storeys(self) -> list[str | None] | None:
+        """Storeys the shown view draws ([None] = the outdoor site); None while it shows all of them."""
+        controller = self.controller
+        if controller.mode != "indoor":
+            return [None]
+        if self.view == VIEW_PLAN:
+            level = self.shown_level()
+            return None if level is None else [level]
+        key = bim_ui_data.default_ifc_key(controller.project_dir, self.compute_level, self.ifc_choice)
+        return None if key is None or key == bim_ui_data.BUILDING_KEY else [key]
+
+    def view_is_updating(self, running: bool) -> bool:
+        """True while a running or queued job will write new files for the shown storey of this view."""
+        steps = list(self.shared.queue)
+        if running:
+            steps.append(export_queue.running_step(self.shared))
+        shown = self.shown_storeys()
+        return any(
+            self.view in export_queue.views_of(action, self.controller)
+            and (level is None or shown is None or level in shown)
+            for action, level in steps
+        )
+
+    def view_error(self) -> str:
+        """Why the last export of the shown storey failed ('' = it worked); the building view names the storey."""
+        shown = self.shown_storeys()
+        failed = {level: error for (view, level), error in self.shared.failed.items() if view == self.view}
+        if shown is not None:
+            return next((failed[level] for level in shown if level in failed), "")
+        return " · ".join(
+            error if level is None else f"{self.controller.level_display_label(level)}: {error}"
+            for level, error in failed.items()
+        )
+
+    def refresh_update_status(self, running: bool) -> None:
+        if self.update_row is None or self.update_error is None or self.update_row.is_deleted:
+            return
+        updating = self.view_is_updating(running)
+        error = "" if updating else self.view_error()
+        self.update_row.set_visibility(updating)
+        self.update_error.set_text(error)
+        self.update_error.set_visibility(bool(error))
+        self.outdated_row.set_visibility(bool(self.outdated) and not updating and not error)
+
+    def outdated_storeys(self) -> list[str | None]:
+        """Shown storeys whose exported file is older than the plan or its edits, read from the files: the exports still
+        waiting when the app was closed (nothing else remembers them)."""
+        controller = self.controller
+        levels = self.shown_storeys()
+        if levels is None:
+            levels = [str(level["id"]) for level in controller.available_levels()]
+        return [level for level in levels if controller.export_outdated(level, self.view)]
+
+    def update_outdated(self) -> None:
+        """"Update now" in the banner: export DXF and IFC of the outdated storeys again."""
+        levels, self.outdated = self.outdated, []
+        self.request_exports([(action, level) for level in levels for action in self.assistant_update_actions(level)])
 
     def job_button(
         self, label: str, icon: str, on_click: Callable[[], Any], enabled: bool = True
@@ -919,7 +1021,7 @@ class DxfPage:
                 t(
                     "dxf.job.last",
                     action=action,
-                    state=_job_state_label(job_state),
+                    state=job_state_label(job_state),
                     message=message,
                 )
             )
@@ -944,10 +1046,27 @@ class DxfPage:
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return
-        self.was_running = True
+        follow_ups = self.follow_up_exports(action, level_id)
+        if follow_ups:
+            self.assistant_queue = follow_ups + [step for step in self.assistant_queue if step not in follow_ups]
+            self.assistant_outcome = export_queue.no_outcome()
+            self.shared.manual = action
+        export_queue.job_started(self.shared, action, level_id)
         self.apply_busy(True)
         self.update_job_bar(self.controller.job_status(), True)
+        self.refresh_update_status(True)
         ui.notify(t("dxf.job.started", action=_action_label(action)))
+
+    def follow_up_exports(self, action: str, level_id: str | None) -> list[tuple[str, str | None]]:
+        """Exports that keep the DXF and the IFC on the same model after a manual step ("Compute everything" writes both
+        itself; the IFC of projects without the environment chain exists indoors only)."""
+        indoor = self.controller.mode == "indoor"
+        if action == "clean_plan":
+            return [("export", level_id)] + ([("export_ifc", level_id)] if indoor else [])
+        if action == "export" and indoor:
+            levels = [level_id] if level_id is not None else self.controller.review_targets()
+            return [("export_ifc", level) for level in levels if self.controller.assistant_export_ready(level)]
+        return []
 
     async def cancel(self) -> None:
         if self.cancel_button is not None:
@@ -959,53 +1078,65 @@ class DxfPage:
         if self.controller.uses_environment_chain:
             self.poll_environment()
             return
+        export_queue.advance(self.shared)
+        if self.seen_runs != self.shared.runs:
+            self.show_finished_run()
+            return
         running = self.controller.is_running()
         status = self.controller.job_status()
-        if self.was_running and not running:
-            self.was_running = False
-            self.controller.refresh_state()
-            if (
-                str(status.get("action", "")) == "run_all"
-                and str(status.get("state", "")) == "done"
-            ):
-                self.controller.set_plan_variant("ortho")
-            levels = self.controller.available_levels()
-            if (
-                self.controller.mode == "indoor"
-                and self.compute_level is None
-                and len(levels) == 1
-            ):
-                self.compute_level = str(levels[0]["id"])
-            job_state = str(status.get("state", ""))
-            action = _action_label(str(status.get("action", "")), t("dxf.job.fallback"))
-            kind = (
-                "positive"
-                if job_state == "done"
-                else ("warning" if job_state == "cancelled" else "negative")
-            )
-            ui.notify(
-                t(
-                    "dxf.job.finished",
-                    action=action,
-                    state=_job_state_label(job_state or "finished"),
-                ),
-                type=kind,
-            )
-            if self.continue_assistant_exports(job_state, status):
-                # the next assistant export step runs: rebuild the viewers once after the last step
-                if self.assistant is not None:
-                    self.assistant.update_jobs(True, self.controller.job_status())
-                return
-            targets = self.controller.review_targets()
-            if self.review_level not in targets:
-                self.review_level = targets[0] if targets else None
-            self.body.refresh()
-            return
-        self.was_running = running
         self.update_job_bar(status, running)
+        self.refresh_update_status(running)
         self.apply_busy(running)
         if self.assistant is not None:
             self.assistant.update_jobs(running, status)
+
+    def notify_finished_run(self) -> None:
+        last = self.shared.last
+        job_state = str(last.get("state") or "")
+        ui.notify(
+            t(
+                "dxf.job.finished",
+                action=_action_label(str(last.get("action", "")), t("dxf.job.fallback")),
+                state=job_state_label(job_state or "finished"),
+            ),
+            type="positive" if job_state == "done" else "warning" if job_state == "cancelled" else "negative",
+        )
+        self.notify_failed_export()
+
+    def notify_failed_export(self) -> None:
+        last = self.shared.last
+        if last.get("ours") and last.get("state") != "done":
+            ui.notify(t("assistant.panel.export_failed", action=_action_label(str(last["action"]))), type="warning")
+
+    def show_finished_run(self) -> None:
+        """A run of the project ended since this page last looked (whoever started it): show the new files."""
+        self.seen_runs = self.shared.runs
+        self.controller.refresh_state()
+        self.notify_finished_run()
+        if self.shared.job is not None:
+            # the next assistant export step runs: rebuild the viewers once after the last step
+            self.reload_viewers()
+            self.show_started_export()
+            return
+        levels = self.controller.available_levels()
+        if self.controller.mode == "indoor" and self.compute_level is None and len(levels) == 1:
+            self.compute_level = str(levels[0]["id"])
+        targets = self.controller.review_targets()
+        if self.review_level not in targets:
+            self.review_level = targets[0] if targets else None
+        self.body.refresh()
+
+    def show_started_export(self) -> None:
+        """An export of the queue has just started."""
+        self.apply_busy(True)
+        if self.controller.uses_environment_chain:
+            self.update_environment_status()
+        else:
+            self.update_job_bar(self.controller.job_status(), True)
+        self.refresh_update_status(True)
+        if self.assistant is not None:
+            self.assistant.update_jobs(True, None if self.controller.uses_environment_chain else self.controller.job_status())
+        ui.notify(t("dxf.job.started", action=_action_label(self.shared.job or "")))
 
     # ------------------------------------------------------------------ AI assistant
 
@@ -1161,126 +1292,25 @@ class DxfPage:
     def request_assistant_exports(self) -> bool:
         """After accept / undo (or "Export again"): show the edited plan at once, then update DXF and IFC by themselves."""
         level = self.assistant_level()
-        self.assistant_outcome = {"state": None, "error": None, "plan_stale": False}
         self.reload_viewers()  # the 2D plan shows the accepted / undone edit before any job ran
-        self.assistant_queue = [
-            (action, level) for action in self.assistant_update_actions(level)
-        ]
+        return self.request_exports([(action, level) for action in self.assistant_update_actions(level)])
+
+    def request_exports(self, steps: list[tuple[str, str | None]]) -> bool:
+        """Replace the waiting exports by ``steps`` and start; a running job is waited for."""
+        self.assistant_outcome = export_queue.no_outcome()
+        self.shared.manual = None
+        self.assistant_queue = steps
         if self.assistant_jobs_running():
-            return True  # started by poll() when the running job ends
-        return self.start_next_assistant_export()
-
-    def start_next_assistant_export(self) -> bool:
-        if not self.assistant_queue:
+            return True  # started when the running job ends
+        if not export_queue.start_next(self.shared):
+            self.refresh_update_status(False)
+            ui.notify(str(self.assistant_outcome["error"]), type="negative")
             return False
-        action, level = self.assistant_queue.pop(0)
-        if parse_env_action(action) is not None:
-            return self.start_assistant_environment_run(action)
-        if action == "export" and not self.controller.assistant_export_ready(level):
-            action, self.assistant_queue = (
-                "run_all",
-                [],
-            )  # the cache vanished while waiting: compute everything
-        try:
-            if action == "export":
-                # the panel only exists in the ortho view: the assistant export always writes the ortho plan and
-                # exports a stale cached plan as it is (``--assistant``)
-                self.controller.start_job(action, level, assistant=True)
-            else:
-                self.controller.start_job(action, level)
-        except (ValueError, RuntimeError) as error:
-            self.assistant_queue = []
-            self.assistant_job = None
-            message = t("assistant.panel.export_start_failed", error=error)
-            self.assistant_outcome = {
-                "state": "failed",
-                "error": message,
-                "plan_stale": False,
-            }
-            ui.notify(message, type="negative")
-            return False
-        self.assistant_job = action
-        self.was_running = True
-        self.apply_busy(True)
-        self.update_job_bar(self.controller.job_status(), True)
-        ui.notify(t("dxf.job.started", action=_action_label(action)))
+        self.show_started_export()
         return True
-
-    def start_assistant_environment_run(self, action: str) -> bool:
-        """Drone projects: start the fast environment job of an assistant update (``env:<steps>[:cad_only]``)."""
-        steps, cad_only = parse_env_action(action) or ("", False)
-        try:
-            if self.controller.blocked_message is not None:
-                raise ValueError(self.controller.blocked_message)
-            env_job.start_environment_job(
-                self.controller.project_dir,
-                False,
-                steps=steps or None,
-                cad_only=cad_only,
-            )
-        except (ValueError, RuntimeError, OSError) as error:
-            self.assistant_queue = []
-            self.assistant_job = None
-            reason = (
-                t("dxf_ui.errors.environment_running")
-                if isinstance(error, RuntimeError)
-                else error
-            )
-            message = t("assistant.panel.export_start_failed", error=reason)
-            self.assistant_outcome = {
-                "state": "failed",
-                "error": message,
-                "plan_stale": False,
-            }
-            ui.notify(message, type="negative")
-            return False
-        self.assistant_job = action
-        self.env_was_running = True
-        self.apply_busy(True)
-        self.update_environment_status()
-        ui.notify(t("dxf.job.started", action=_action_label(action)))
-        return True
-
-    def continue_assistant_exports(
-        self, job_state: str, status: dict[str, Any] | None = None
-    ) -> bool:
-        """A job ended: start the next queued assistant export step (True), or stop the queue when ours failed.
-
-        After each finished step of ours the viewers reload the files it wrote; the outcome (done / failed with the
-        job's message) is shown in the chat card, a failed step keeps the accepted edit and offers "Export again"."""
-        finished, self.assistant_job = self.assistant_job, None
-        if finished is not None and job_state != "done":
-            self.assistant_queue = []
-            detail = str(
-                (status or {}).get("message") or ""
-            ).strip() or _job_state_label(job_state or "failed")
-            self.assistant_outcome = {
-                "state": "failed",
-                "plan_stale": False,
-                "error": t(
-                    "assistant.panel.update_failed",
-                    action=_action_label(finished),
-                    error=detail,
-                ),
-            }
-            ui.notify(
-                t("assistant.panel.export_failed", action=_action_label(finished)),
-                type="warning",
-            )
-            return False
-        if finished == "export":
-            manifest = self.controller.last_export() or {}
-            self.assistant_outcome["plan_stale"] = bool(manifest.get("plan_stale"))
-        if finished is not None:
-            self.reload_viewers()
-        if self.assistant_queue:
-            return self.start_next_assistant_export()
-        if finished is not None:
-            self.assistant_outcome["state"] = "done"
-        return False
 
     def reload_viewers(self) -> None:
-        """Point the 2D result canvas and the IFC viewer at the current files (versioned URLs) without rebuilding them;
+        """Point the shown view (2D result canvas or IFC viewer) at the current files (versioned URLs) without rebuilding it;
         the browser loads only what changed (a payload / model URL with a new version token).  Drone projects also
         reload the SVG preview of the published DXF (rebuilt when the DXF is newer, versioned ``?v=`` URL)."""
         self.reload_dxf_preview()
@@ -1580,7 +1610,7 @@ class DxfPage:
             )
 
     def select_compute_level(self, level_id: str | None) -> None:
-        self.compute_level = level_id
+        self.compute_level = self.shared.level = level_id
         self.review_level = level_id
         self.hidden_layers = set()
         self.build_results.refresh()
@@ -1685,7 +1715,7 @@ class DxfPage:
         except (ValueError, RuntimeError, OSError):
             ui.notify(t("dxf.compute.env_labels_later"))
             return
-        self.env_was_running = True
+        export_queue.job_started(self.shared, export_queue.ENV_ACTION_PREFIX)
         self.apply_busy(True)
         self.update_environment_status()
         ui.notify(t("dxf.compute.env_labels_applying"))
@@ -1764,9 +1794,10 @@ class DxfPage:
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return
-        self.env_was_running = True
+        export_queue.job_started(self.shared, export_queue.ENV_ACTION_PREFIX)
         self.apply_busy(True)
         self.update_environment_status()
+        self.refresh_update_status(True)
         ui.notify(t("dxf.compute.env_started"))
 
     def poll_environment(self) -> None:
@@ -1778,31 +1809,44 @@ class DxfPage:
             self.refresh_after_turn = False
             self.body.refresh()
             return
-        running = self.controller.environment_running()
-        if self.env_was_running and not running:
-            self.env_was_running = False
-            status = self.controller.environment_status()
-            kind = "positive" if status["state"] == "finished" else "negative"
-            ui.notify(
-                t("dxf.compute.env_finished")
-                if kind == "positive"
-                else t("dxf.compute.env_failed", detail=""),
-                type=kind,
-            )
-            if self.finish_assistant_environment_run(status):
-                return  # assistant update: viewers reloaded in place, no page rebuild
-            if self.assistant_busy():
-                self.refresh_after_turn = True  # no page rebuild while the assistant answers; done after the turn
-                return
-            self.body.refresh()
+        export_queue.advance(self.shared)
+        if self.seen_runs != self.shared.runs:
+            self.show_finished_environment_run()
             return
-        self.env_was_running = running
+        running = self.controller.environment_running()
         self.update_environment_status()
+        self.refresh_update_status(running)
         self.apply_busy(running)
         if self.assistant is not None:
             self.assistant.update_jobs(
                 running, self.assistant_env_progress() if running else None
             )
+
+    def show_finished_environment_run(self) -> None:
+        self.seen_runs = self.shared.runs
+        done = self.shared.last.get("state") == "done"
+        ui.notify(
+            t("dxf.compute.env_finished") if done else t("dxf.compute.env_failed", detail=""),
+            type="positive" if done else "negative",
+        )
+        self.notify_failed_export()
+        if self.shared.job is not None:
+            self.reload_viewers()
+            self.show_started_export()
+        elif self.shared.last.get("ours"):  # assistant update: viewers reloaded in place, no page rebuild
+            if done:
+                self.outdated = []
+                self.reload_viewers()
+            self.update_environment_status()
+            self.refresh_update_status(False)
+            self.apply_busy(False)
+            if self.assistant is not None:
+                self.assistant.update_jobs(False, None)
+                self.assistant.refresh_all()
+        elif self.assistant_busy():
+            self.refresh_after_turn = True  # no page rebuild while the assistant answers; done after the turn
+        else:
+            self.body.refresh()
 
     def assistant_env_progress(self) -> dict[str, Any]:
         """Job status for the chat card's progress line while the environment run of an assistant update runs."""
@@ -1814,45 +1858,6 @@ class DxfPage:
             }
         except Exception:  # noqa: BLE001 - the progress line is informative only
             return {"fraction": 0.0}
-
-    def finish_assistant_environment_run(self, status: dict[str, Any]) -> bool:
-        """The environment job ended while assistant updates were running / queued: hand it to the export queue.
-
-        True when the page handled it (the next queued run started, or the viewers were reloaded in place and the chat
-        card shows the outcome); False when the run was not the assistant's (the page refreshes as before)."""
-        if self.assistant_job is None and not self.assistant_queue:
-            return False
-        job_state = "done" if status.get("state") == "finished" else "failed"
-        detail = ""
-        if job_state != "done":
-            failed = next(
-                (
-                    item
-                    for item in status.get("steps") or []
-                    if item.get("status") == "failed"
-                ),
-                None,
-            )
-            if failed is not None:
-                detail = t(
-                    "assistant.panel.update_env_failed_step",
-                    step=t(f"dxf.compute.env_steps.{failed['name']}"),
-                    error=str(
-                        failed.get("error")
-                        or status.get("error")
-                        or _job_state_label("failed")
-                    ),
-                )
-            else:
-                detail = str(status.get("error") or "")
-        if self.continue_assistant_exports(job_state, {"message": detail}):
-            return True  # the next queued run started
-        self.update_environment_status()
-        self.apply_busy(self.env_running())
-        if self.assistant is not None:
-            self.assistant.update_jobs(self.env_running(), None)
-            self.assistant.refresh_all()
-        return True
 
     # ------------------------------------------------------------------ stale + preparation
 
@@ -2226,56 +2231,34 @@ class DxfPage:
 
     # ------------------------------------------------------------------ review
 
-    def build_result_card(self) -> None:
+    def shown_level(self) -> str | None:
+        """Storey of the plan view and the downloads (None = the outdoor site, or no storey yet)."""
+        if self.controller.mode != "indoor":
+            return None
+        return self.compute_level or self.controller.default_result_level()
+
+    def shown_plan(self) -> Any:
+        """The cached clean plan of :meth:`shown_level`, or None."""
+        level = self.shown_level()
+        if self.controller.mode == "indoor" and level is None:
+            return None
+        return self.controller.plan_result(level, "ortho")
+
+    def build_export_card(self) -> None:
+        """Export folder and downloads (DXF, IFC); nothing before the first result."""
         controller = self.controller
-        level = self.compute_level if controller.mode == "indoor" else None
-        if controller.mode == "indoor" and level is None:
-            level = controller.default_result_level()
-        result = (
-            controller.plan_result(level, "ortho")
-            if (controller.mode != "indoor" or level is not None)
-            else None
+        level = self.shown_level()
+        plan = self.shown_plan()
+        published = controller.outdoor_export_files()
+        has_ifc = "ifc" in published or (
+            (controller.mode != "indoor" or level is not None)
+            and bim_ui_data.find_ifc(controller.project_dir, level_key(level)) is not None
         )
-        with ui.card().classes("w-full gap-3"):
-            ui.label(t("dxf.result.title")).classes("sam-section-title")
-            if result is None:
-                published = (
-                    controller.outdoor_export_files() if controller.mode == "outdoor" else {}
-                )
-                if not published:
-                    ui.label(t("dxf.result.placeholder")).classes("sam-muted").mark(
-                        "result-placeholder"
-                    )
-                    return
-                with ui.row().classes("items-center gap-2").mark("outdoor-downloads"):
-                    ui.button(
-                        t("dxf.result.open_dxf_folder"),
-                        icon="folder_open",
-                        on_click=self.open_dxf_folder,
-                    ).props("flat no-caps")
-                    dxf_button = ui.button(
-                        t("dxf.result.download_dxf"),
-                        icon="download",
-                        on_click=lambda: self.download_dxf(None),
-                    ).props("flat no-caps")
-                    dxf_button.set_enabled("dxf" in published)
-                    ifc_button = (
-                        ui.button(
-                            t("ifc.card.download"),
-                            icon="download",
-                            on_click=lambda: self.download_ifc(None),
-                        )
-                        .props("flat no-caps")
-                        .mark("download-ifc")
-                    )
-                    ifc_button.set_enabled("ifc" in published)
-                return
-            if level is not None:
-                ui.label(
-                    t("dxf.review.level_option", name=controller.level_label(level))
-                ).mark("result-level")
-            self.build_result_canvas(result, level)
-            with ui.row().classes("items-center gap-2"):
+        if plan is None and not published and not has_ifc:
+            return
+        with ui.card().classes("w-full gap-3").mark("export-card"):
+            ui.label(t("dxf.result.export_title")).classes("sam-section-title")
+            with ui.row().classes("items-center gap-2").mark("outdoor-downloads" if published else "downloads"):
                 ui.button(
                     t("dxf.result.open_dxf_folder"),
                     icon="folder_open",
@@ -2285,11 +2268,7 @@ class DxfPage:
                     t("dxf.result.download_dxf"),
                     icon="download",
                     on_click=lambda: self.download_dxf(level),
-                ).props("flat no-caps")
-                has_ifc = (
-                    bim_ui_data.find_ifc(controller.project_dir, level_key(level))
-                    is not None
-                )
+                ).props("flat no-caps").set_enabled(plan is not None or "dxf" in published)
                 ifc_button = (
                     ui.button(
                         t("ifc.card.download"),
@@ -2303,6 +2282,24 @@ class DxfPage:
                 if not has_ifc:
                     with ifc_button:
                         ui.tooltip(t("ifc.card.download_missing"))
+
+    def build_result_card(self) -> None:
+        controller = self.controller
+        level = self.shown_level()
+        result = self.shown_plan()
+        with ui.card().classes("w-full gap-3"):
+            ui.label(t("dxf.result.title")).classes("sam-section-title")
+            if result is None:
+                ui.label(t("dxf.result.placeholder")).classes("sam-muted").mark(
+                    "result-placeholder"
+                )
+                return
+            if level is not None:
+                ui.label(
+                    t("dxf.review.level_option", name=controller.level_label(level))
+                ).mark("result-level")
+            self.build_result_canvas(result, level)
+            with ui.row().classes("items-center gap-2"):
                 ui.button(
                     t("dxf.view.save_snapshot"),
                     icon="photo_camera",
@@ -3095,9 +3092,9 @@ class DxfPage:
         if choice == getattr(self, "ifc_choice", None) or choice == getattr(
             self, "ifc_key", None
         ):
-            self.ifc_choice = choice
+            self.ifc_choice = self.shared.ifc_choice = choice
             return
-        self.ifc_choice = choice
+        self.ifc_choice = self.shared.ifc_choice = choice
         self.ifc_viewer = None
         self.build_ifc_card.refresh()
 

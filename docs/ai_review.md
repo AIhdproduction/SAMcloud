@@ -702,6 +702,28 @@ Each run is appended to the file.
 - Settings page: switch off "AI assistant", or only the automatic review (`auto_review: false`).
 - For a single process, for example scripts or CI: set the environment variable `SAMCLOUD_AI_REVIEW=0`.
 
+## Chat: mark something missing, own photos, project focus
+
+The assistant card is on the DXF and the IFC view (`/dxf/plan`, `/dxf/ifc`) and always edits the shared plan.
+
+- **Adjust** leads through goal, element or place, text, photo, send. If nothing is clicked, the model looks for the element
+  itself; when several fit, it asks back and the candidates are highlighted in the views.
+- **Mark something missing**: a click in the 2D plan (or a rectangle), the outdoor DXF preview, the IFC viewer or, on a
+  picked point, the point cloud viewer. The place is stored with its height in `edits.json` and survives new runs. An
+  added element is placed there. If the point cloud shows nothing at that place, SAMcloud first asks for a confirmation
+  and marks the element as "specified by the user" in the history and the export report. A marking gives the model no
+  additional tools: doors and windows need the full tool set (default of the cloud providers).
+- **Photos**: attach, drag and drop or paste JPEG, PNG or WebP files, or choose a project photo that shows the marked
+  place. Photos are scaled down, all metadata (position, camera) is removed, and they are stored in
+  `products/assistant/user_photos/`. They go to the chosen provider with the question and never into a shared package.
+  Persons in your own photos are **not** pixelated. Models without image input do not get them; the card says so.
+- **Project focus**: presets and up to 500 characters of text in the create form or later under "Choose model". It is
+  stored in `project.samcloud.yml` (`settings.workflow.project_focus`), goes to every provider with the same text in the
+  review and the chat, moves the matching elements to the front of the review, and appears in the review summary and the
+  protocol PDF. Without a focus the prompts do not change.
+
+Marked places, photos and focus are data for the model: they never extend what its tools may do.
+
 ## Settings reference (`config/ai_assistant.yaml`)
 
 | Setting | Default | Meaning |

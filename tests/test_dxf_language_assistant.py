@@ -311,6 +311,9 @@ def test_share_contains_active_edits_without_prompt_or_chat(tmp_path: Path, monk
     undone = _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}), prompt="Nenne den Raum Gast")
     History.load(project, LEVEL_ID).undo(undone)
     (project / "products" / "assistant" / LEVEL_ID / "chat.json").write_text(json.dumps([{"role": "user", "text": "geheim"}]), encoding="utf-8")
+    photos = project / "products" / "assistant" / "user_photos"  # the user's own chat photos stay private as well
+    photos.mkdir()
+    (photos / "0123456789ab.jpg").write_bytes(b"private-photo-bytes")
     (project / "products" / "classified").mkdir(parents=True)
     (project / "products" / "classified" / "classified.ply").write_bytes(b"ply")
     bim = project / "products" / "bim" / LEVEL_ID
@@ -336,6 +339,9 @@ def test_share_contains_active_edits_without_prompt_or_chat(tmp_path: Path, monk
     payload = (package / "data" / "edits" / f"{LEVEL_ID}.json").read_text(encoding="utf-8")
     assert "Fenster 1.5 m breit" not in payload and "prompt" not in payload
     assert not list(package.rglob("chat.json")) and "geheim" not in "".join(p.read_text(encoding="utf-8", errors="ignore") for p in package.rglob("*.json"))
+    files = [path for path in package.rglob("*") if path.is_file()]
+    assert not any("user_photos" in path.parts or b"private-photo-bytes" in path.read_bytes() for path in files)
+    assert "user_photos" not in payload
     assert f"{LEVEL_ID}.json" in scanned[0]  # written before the privacy scan
     assert real_scan(package) == []
     data = json.loads((package / "data" / "project.json").read_text(encoding="utf-8"))

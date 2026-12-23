@@ -7,6 +7,7 @@
     "openrouter": "OpenRouter"
   },
   "line": {
+    "focus": "Fokus: {focus}",
     "ok": "KI-Prüfung ({provider}, {model}): {counts} · {tail}",
     "counts": "{turns} Runden, {applied} Änderungen übernommen, {rejected} verworfen",
     "tokens": "{total} Tokens (in {inp} / out {out}{cache})",

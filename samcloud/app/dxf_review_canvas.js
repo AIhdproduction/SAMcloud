@@ -6,7 +6,7 @@ export default {
   template: `
     <div style="position:relative;width:100%;height:100%;min-height:420px;overflow:hidden;border:1px solid #28475b;border-radius:9px">
       <canvas ref="canvas" tabindex="0" style="display:block;width:100%;height:100%;touch-action:none;outline:none"
-        @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointerleave="onLeave" @wheel.prevent="onWheel"></canvas>
+        @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointerleave="onLeave" @contextmenu="onMenu" @wheel.prevent="onWheel"></canvas>
       <div ref="status" style="position:absolute;left:10px;bottom:8px;padding:4px 8px;border-radius:5px;background:rgba(9,19,29,.86);color:#b9ccda;font-size:12px;pointer-events:none"></div>
       <div ref="hint" style="position:absolute;right:10px;bottom:8px;padding:4px 8px;border-radius:5px;background:rgba(9,19,29,.86);color:#7f97ab;font-size:11px;pointer-events:none">{{ (strings && strings.hint) || 'Wheel: zoom · drag: pan · hold H: hide DXF' }}</div>
       <div v-if="message" style="position:absolute;inset:0;display:grid;place-items:center;color:#96aabe;font-size:14px;pointer-events:none">{{ message }}</div>
@@ -26,6 +26,7 @@ export default {
     strings: Object,
     // AI assistant (all off unless the page enables them): click picking and highlight overlays in world units.
     pickEnabled: Boolean,
+    markMode: Boolean,
     selectionOverlay: Array,
     previewOverlay: Array,
   },
@@ -112,6 +113,9 @@ export default {
     },
     previewOverlay() {
       this.requestDraw();
+    },
+    markMode() {
+      this.$refs.canvas.style.cursor = this.markMode || this.tool === "measure" ? "crosshair" : "grab";
     },
     tool() {
       this.measurePoints = [];
@@ -362,6 +366,14 @@ export default {
       if ((this.previewOverlay && this.previewOverlay.length) || (this.selectionOverlay && this.selectionOverlay.length)) {
         this.drawOverlays(ctx);
       }
+      if (this.markRect) {
+        const [[ax, ay], [bx, by]] = this.markRect.map(([x, y]) => this.toScreen(x, y));
+        ctx.strokeStyle = "#ff6ad5";
+        ctx.fillStyle = "rgba(255,106,213,.2)";
+        ctx.lineWidth = 2;
+        ctx.fillRect(ax, ay, bx - ax, by - ay);
+        ctx.strokeRect(ax, ay, bx - ax, by - ay);
+      }
       if (this.measurePoints.length) {
         ctx.strokeStyle = "#ffd23f";
         ctx.fillStyle = "#ffd23f";
@@ -404,17 +416,18 @@ export default {
       ctx.setLineDash([]);
       for (const item of this.selectionOverlay || []) {
         if (!item) continue;
+        const color = item.color || "#26b7ef";
         if (item.ring && this.overlayRing(ctx, item.ring)) {
-          ctx.fillStyle = "rgba(38,183,239,.20)";
+          ctx.fillStyle = `${color}33`;
           ctx.fill();
           ctx.lineWidth = 3;
-          ctx.strokeStyle = "#26b7ef";
+          ctx.strokeStyle = color;
           ctx.stroke();
         } else if (Array.isArray(item.point) && item.point.length >= 2) {
           const [sx, sy] = this.toScreen(Number(item.point[0]), Number(item.point[1]));
           ctx.lineWidth = 2;
-          ctx.strokeStyle = "#26b7ef";
-          ctx.fillStyle = "rgba(38,183,239,.35)";
+          ctx.strokeStyle = color;
+          ctx.fillStyle = `${color}59`;
           ctx.beginPath();
           ctx.arc(sx, sy, 7, 0, Math.PI * 2);
           ctx.fill();
@@ -501,7 +514,9 @@ export default {
       }
     },
     onDown(event) {
-      if (event.button !== 0) return;
+      // mark mode ("something is missing here"): the left button draws a rectangle, the middle / right button pans
+      const marking = this.pickEnabled && this.markMode && this.tool !== "measure";
+      if (event.button !== 0 && !marking) return;
       // measure before focusing, and never let focus() scroll the page: the canvas is often taller than the window and
       // a scroll between pointerdown and the coordinate read shifted measure / pick points by the scrolled distance
       const [x, y] = this.eventPoint(event);
@@ -518,7 +533,8 @@ export default {
       }
       this.$refs.canvas.setPointerCapture(event.pointerId);
       this.drag = { x, y, ox: this.view.ox, oy: this.view.oy, t: performance.now(), moved: 0,
-        cx: event.clientX, cy: event.clientY, world: this.toWorld(x, y) };
+        cx: event.clientX, cy: event.clientY, world: this.toWorld(x, y), mark: marking && event.button === 0 };
+      if (this.drag.mark) return;
       this.view.userMoved = true;
       this.$refs.canvas.style.cursor = "grabbing";
     },
@@ -528,6 +544,11 @@ export default {
       this.$refs.status.textContent = `X ${wx.toFixed(3)} m · Y ${wy.toFixed(3)} m`;
       if (this.drag) {
         this.drag.moved = Math.max(this.drag.moved || 0, Math.hypot(event.clientX - this.drag.cx, event.clientY - this.drag.cy));
+        if (this.drag.mark) {
+          this.markRect = this.drag.moved < 4 ? null : [this.drag.world, [wx, wy]];
+          this.requestDraw();
+          return;
+        }
         this.view.ox = this.drag.ox + (x - this.drag.x);
         this.view.oy = this.drag.oy + (y - this.drag.y);
         this.requestDraw();
@@ -538,16 +559,25 @@ export default {
         // a short click without dragging selects (AI assistant); a drag stays a pan.  The pick uses the world point
         // under the pointer at pointerdown (client-space movement test), so a page scroll in between cannot shift it.
         const moved = Math.max(this.drag.moved || 0, Math.hypot(event.clientX - this.drag.cx, event.clientY - this.drag.cy));
-        if (moved < 4 && performance.now() - this.drag.t < 400) {
+        const area = this.drag.mark && moved >= 4; // a dragged rectangle while marking
+        if (area || (moved < 4 && performance.now() - this.drag.t < 400)) {
           const [wx, wy] = this.drag.world;
-          this.$emit("pick", { x: wx, y: wy, ctrl: !!(event.ctrlKey || event.metaKey) });
+          const [x2, y2] = area ? this.toWorld(...this.eventPoint(event)) : [];
+          this.$emit("pick", { x: wx, y: wy, ...(area && { x2, y2 }), ctrl: !area && !!(event.ctrlKey || event.metaKey) });
         }
       }
       if (this.drag && this.$refs.canvas.hasPointerCapture(event.pointerId)) {
         this.$refs.canvas.releasePointerCapture(event.pointerId);
       }
       this.drag = null;
-      this.$refs.canvas.style.cursor = this.tool === "measure" ? "crosshair" : "grab";
+      if (this.markRect) {
+        this.markRect = null;
+        this.requestDraw();
+      }
+      this.$refs.canvas.style.cursor = this.tool === "measure" || this.markMode ? "crosshair" : "grab";
+    },
+    onMenu(event) {
+      if (this.markMode) event.preventDefault(); // the right button pans while marking
     },
     onLeave() {
       if (!this.drag) this.$refs.status.textContent = "";

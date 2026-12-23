@@ -6,5 +6,7 @@
   "targets": "Targets",
   "dense": "Dense cloud",
   "dxf": "DXF/IFC",
+  "dxf_plan": "DXF",
+  "dxf_ifc": "IFC",
   "settings": "Settings"
 }

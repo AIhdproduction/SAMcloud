@@ -72,6 +72,7 @@ class Priority:
     tiers: dict[str, int] = field(default_factory=dict)  # element id -> tier
     reasons: dict[str, str] = field(default_factory=dict)  # element id -> why it is in tier 0 / 1
     hard_ids: set[str] = field(default_factory=set)
+    focus_types: frozenset[str] = frozenset()  # element types of the project focus: their batches come first
 
     @classmethod
     def build(cls, domain: Any, base: Any, rows: list[dict[str, Any]], kind: str,
@@ -136,6 +137,14 @@ class Priority:
 
     def order(self, rows: list[dict[str, Any]], size: int, make_batches: Callable[..., list[list[dict[str, Any]]]],
               kind: str | None = None) -> list[list[dict[str, Any]]]:
+        """:meth:`_order` with the batches that hold elements of the project focus first (stable otherwise)."""
+        batches = self._order(rows, size, make_batches, kind)
+        if not self.focus_types:
+            return batches
+        return sorted(batches, key=lambda batch: not any(_type(row) in self.focus_types for row in batch))
+
+    def _order(self, rows: list[dict[str, Any]], size: int, make_batches: Callable[..., list[list[dict[str, Any]]]],
+               kind: str | None = None) -> list[list[dict[str, Any]]]:
         """The type / spatial batches of ``make_batches`` (small items cut into batches of their own), ordered by
         their best tier, then their mean tier (stable: the type order stays inside a tier).  The number of batches
         stays that of ``make_batches`` apart from the separate small-item batches."""

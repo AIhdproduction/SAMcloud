@@ -21,6 +21,13 @@ _NAVIGATION = (
     ("nav.settings", "/settings", "tune"),
 )
 
+# Entries that open like a folder: path of the entry -> its views (translation key, path, icon).
+_NAVIGATION_CHILDREN = {
+    "/dxf": (
+        ("nav.dxf_plan", "/dxf/plan", "map"),
+        ("nav.dxf_ifc", "/dxf/ifc", "apartment"),
+    ),
+}
 
 _PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/dxf"}
 
@@ -56,6 +63,37 @@ def _navigation_disabled_reason(path: str, project_directory: Path | None) -> st
     return None
 
 
+def _nav_marker(path: str) -> str:
+    return f"nav-{path.strip('/').replace('/', '-') or 'overview'}"
+
+
+def _nav_button(label: str, path: str, icon: str, *, active: bool) -> ui.button:
+    button = ui.button(label, icon=icon, on_click=lambda: ui.navigate.to(path)).props("flat no-caps").mark(_nav_marker(path))
+    button.classes("sam-nav sam-nav-active" if active else "sam-nav")
+    if active:
+        button.props("aria-current=page")
+    return button
+
+
+def _nav_folder(label: str, path: str, icon: str, current_path: str) -> None:
+    """Entry that opens and closes like a folder; open and highlighted while one of its views is shown."""
+    children = _NAVIGATION_CHILDREN[path]
+    active = any(child_path == current_path for _, child_path, _ in children)
+    folder = ui.button(label, icon=icon, on_click=lambda: show(not group.visible)).props("flat no-caps")
+    folder.classes("sam-nav sam-nav-folder sam-nav-folder-active" if active else "sam-nav sam-nav-folder").mark(_nav_marker(path))
+    with ui.element("div").classes("sam-nav-children").props("role=group").mark(f"{_nav_marker(path)}-children") as group:
+        group.props["aria-label"] = label
+        for key, child_path, child_icon in children:
+            _nav_button(t(key), child_path, child_icon, active=child_path == current_path).classes("sam-nav-child")
+
+    def show(is_open: bool) -> None:
+        group.set_visibility(is_open)
+        folder.props(f"aria-expanded={str(is_open).lower()} icon-right={'expand_less' if is_open else 'expand_more'}")
+
+    folder.props(f"aria-controls={group.html_id}")
+    show(active)
+
+
 _STYLE = """
 <style>
 :root { --sam-bg:#09131d; --sam-panel:#0e1c28; --sam-line:#20394b; --sam-line-soft:rgba(113,154,181,.18); --sam-text:#eaf2f8; --sam-muted:#96aabe; --sam-accent:#26b7ef; --sam-success:#4bc692; }
@@ -65,6 +103,7 @@ body { background:var(--sam-bg)!important; color:var(--sam-text); }
 .sam-wordmark { margin:0 14px 38px; display:flex; align-items:center; gap:10px; font-size:32px; line-height:1; letter-spacing:-1.4px; color:var(--sam-text); }.sam-wordmark-logo { width:34px; height:34px; flex:none; object-fit:contain; }.sam-wordmark strong { color:var(--sam-accent); font-weight:800; }
 .sam-nav { width:100%; min-height:52px; padding:0 14px; margin:3px 0; justify-content:flex-start; color:#d5e1eb!important; border-radius:8px; font-size:15px; }.sam-nav .q-icon { margin-right:13px; font-size:21px; color:#a8bfd1; }.sam-nav:hover { background:rgba(55,137,182,.14); }
 .sam-nav-active { color:#effbff!important; background:rgba(36,150,207,.22); border-left:3px solid var(--sam-accent); border-radius:0 8px 8px 0; padding-left:11px; }.sam-nav-active .q-icon { color:var(--sam-accent); }
+.sam-nav-folder-active, .sam-nav-folder-active .q-icon { color:var(--sam-accent)!important; }.sam-nav-folder .on-right { margin:0 0 0 8px; }.sam-nav-children { width:100%; }.sam-nav-child { min-height:44px; padding-left:34px; }.sam-nav-child.sam-nav-active { padding-left:31px; }
 .sam-nav-slot { width:100%; }.sam-nav-disabled { opacity:.42!important; cursor:not-allowed!important; }.sam-nav-disabled:hover { background:transparent; }
 .sam-sidebar-footer { margin:auto 11px 0; padding-top:24px; color:#7890a5; font-size:10px; letter-spacing:1.5px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; line-height:1.5; }.sam-tech { white-space:nowrap; }.sam-tech-sep { opacity:.55; }
 .sam-main { min-width:0; flex:1 1 auto; }.sam-topbar { height:32px; border-bottom:1px solid var(--sam-line-soft); }.sam-page { width:min(1220px,100%); margin:0 auto; padding:46px clamp(22px,4vw,58px) 64px; }
@@ -78,7 +117,7 @@ body { background:var(--sam-bg)!important; color:var(--sam-text); }
 .sam-step-label { display:block; font-size:15px; }.sam-step-status { display:block; margin-top:3px; color:var(--sam-muted); font-size:12px; text-transform:capitalize; }
 .sam-recent { margin-top:22px; padding:20px 22px 10px; }.sam-recent-head { padding-bottom:16px; border-bottom:1px solid var(--sam-line); }.sam-project-row { padding:16px 2px; border-bottom:1px solid var(--sam-line-soft); }.sam-project-row:last-child { border-bottom:0; }.sam-project-name { color:var(--sam-text); font-weight:600; }.sam-project-path { color:var(--sam-muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.sam-empty-row { padding:22px 2px; color:var(--sam-muted); }
 .q-field__label,.q-field__native,.q-field__input,.q-select__dropdown-icon,.q-select .q-field__native span,.q-menu .q-item { color:var(--sam-text)!important; }.q-menu { background:var(--sam-panel)!important; color:var(--sam-text)!important; }.q-field--outlined .q-field__control:before { border-color:#456176!important; }.q-field--outlined .q-field__control:hover:before { border-color:var(--sam-accent)!important; }.q-toggle__label,.q-checkbox__label,.q-radio__label { color:var(--sam-text); }.q-btn { text-transform:none; letter-spacing:0; }
-@media (max-width:820px) { .sam-sidebar { width:58px; min-width:58px; padding:24px 5px; }.sam-wordmark { margin:0 0 32px; justify-content:center; }.sam-wordmark-text { display:none; }.sam-nav { min-width:48px; padding:0; justify-content:center; font-size:0; }.sam-nav .q-btn__content { font-size:0; }.sam-nav .q-icon { margin:0; font-size:21px!important; }.sam-nav-active { padding-left:0; border-left-width:2px; }.sam-sidebar-footer { display:none; }.sam-page { padding:30px 18px 48px; }.sam-page-title { font-size:29px; }.sam-dropzone { min-height:320px; } }
+@media (max-width:820px) { .sam-sidebar { width:58px; min-width:58px; padding:24px 5px; }.sam-wordmark { margin:0 0 32px; justify-content:center; }.sam-wordmark-text { display:none; }.sam-nav { min-width:48px; padding:0; justify-content:center; font-size:0; }.sam-nav .q-btn__content { font-size:0; }.sam-nav .q-icon { margin:0; font-size:21px!important; }.sam-nav-active,.sam-nav-child,.sam-nav-child.sam-nav-active { padding-left:0; }.sam-nav-active { border-left-width:2px; }.sam-nav-folder .on-right { display:none; }.sam-sidebar-footer { display:none; }.sam-page { padding:30px 18px 48px; }.sam-page-title { font-size:29px; }.sam-dropzone { min-height:320px; } }
 </style>
 """
 
@@ -102,15 +141,16 @@ def render_page(
             ui.html('<div class="sam-wordmark"><img class="sam-wordmark-logo" src="/assets-static/samcloud-logo-96.png" alt="SAMcloud logo"><span class="sam-wordmark-text"><strong>SAM</strong>cloud</span></div>')
             project_directory = state.active_project_directory if project_open else None
             for label, path, icon in _visible_navigation(project_open, project_directory):
-                classes = "sam-nav sam-nav-active" if path == current_path else "sam-nav"
-                marker = f"nav-{path.strip('/') or 'overview'}"
                 reason = _navigation_disabled_reason(path, project_directory)
+                if reason is None and path in _NAVIGATION_CHILDREN:
+                    _nav_folder(label, path, icon, current_path)
+                    continue
                 if reason is None:
-                    ui.button(label, icon=icon, on_click=lambda destination=path: ui.navigate.to(destination)).props("flat no-caps").classes(classes).mark(marker)
+                    _nav_button(label, path, icon, active=path == current_path)
                     continue
                 # A disabled q-btn swallows hover events, so the tooltip lives on a wrapping slot.
                 with ui.element("div").classes("sam-nav-slot") as slot:
-                    ui.button(label, icon=icon).props("flat no-caps disable").classes(f"{classes} sam-nav-disabled").mark(marker)
+                    ui.button(label, icon=icon).props("flat no-caps disable").classes("sam-nav sam-nav-disabled").mark(_nav_marker(path))
                 slot.tooltip(reason)
             # The html element itself is the footer div, so the spans are direct flex items.
             ui.html(_tech_footer_html(), tag="div").classes("sam-sidebar-footer").mark("sidebar-tech")

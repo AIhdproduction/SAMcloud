@@ -834,6 +834,8 @@ class LearnedTools:
         params["reason"] = str(arguments.get("reason") or f"object type {params['object_type']}")[:300]
         if arguments.get("evidence") in ("photo", "points", "mixed"):
             params["evidence"] = arguments["evidence"]
+        if arguments.get("marking"):  # the user's marking of the chat question (samcloud.assistant.markings)
+            params["marking"] = arguments["marking"]
         before = len(getattr(ctx.proposal, "ops", None) or [])
         result = dispatch(ctx, ToolCall(f"{call.id}-t", "add_custom_element", params))
         if not result.error:

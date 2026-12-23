@@ -413,6 +413,17 @@ def _content_blocks(content: Any) -> list[dict[str, Any]]:
     return blocks
 
 
+async def _with_images(prompt: str, images: list[bytes]) -> Any:
+    """The prompt and its images as the one user message the SDK streams to the CLI."""
+    import base64
+
+    blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for data in images:
+        source = {"type": "base64", "media_type": _image_mime(data), "data": base64.b64encode(data).decode("ascii")}
+        blocks.append({"type": "image", "source": source})
+    yield {"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": None}
+
+
 def _new_clock() -> dict[str, Any]:
     """Session clock: ``paused`` = seconds spent in the caller's ``followup`` (SAMcloud's QA), ``since`` = start of the
     followup that runs now (None otherwise).  The session timeout counts model / tool time only, never the QA."""
@@ -811,6 +822,7 @@ class ClaudeCodeProvider(BaseProvider):
         effort: str | None = None,
         resume: str | None = None,
         clock: dict[str, Any] | None = None,
+        images: list[bytes] | None = None,
     ) -> AgentRun:
         clock = clock if clock is not None else _new_clock()
         try:
@@ -851,7 +863,7 @@ class ClaudeCodeProvider(BaseProvider):
                     self._client = client
                 message: str | None = prompt
                 while message is not None:
-                    await client.query(message)
+                    await client.query(_with_images(message, images) if images and message is prompt else message)
                     texts: list[str] = []
                     result = None
                     async for item in client.receive_response():
@@ -923,10 +935,11 @@ class ClaudeCodeProvider(BaseProvider):
         followup: Callable[[str], str | None] | None = None,
         effort: str | None = None,
         resume: str | None = None,
+        images: list[bytes] | None = None,
     ) -> AgentRun:
         """One agent session: the CLI calls ``handler(ToolCall) -> (content, is_error)`` for every tool call (one at a
         time; ``content`` is a text or ``(text, [PNG / JPEG bytes])`` for image results), answers, then ``followup(answer)`` may return one more user message (e.g. QA findings) or None to end.
-        ``timeout`` bounds the whole session; ``max_tokens`` is left to the CLI.  ``resume`` continues a stored session by
+        ``images`` (PNG / JPEG bytes) go with the prompt.  ``timeout`` bounds the whole session; ``max_tokens`` is left to the CLI.  ``resume`` continues a stored session by
         its id (``AgentRun.resumed``; ignored when the installed SDK has no ``resume`` option).  Raises ProviderError
         subclasses (also when the session to resume no longer exists; the caller then starts a new, seeded one)."""
         del max_tokens
@@ -954,6 +967,7 @@ class ClaudeCodeProvider(BaseProvider):
                     effort=effort,
                     resume=resume,
                     clock=clock,
+                    images=images,
                 ),
                 timeout,
                 clock,

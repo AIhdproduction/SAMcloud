@@ -363,3 +363,36 @@ def test_point_card_script_has_fine_term_branch() -> None:
     assert '"user data"' in script
     assert "fine_term_names_de" in script
     assert "showPointCard(event, fineName, [className])" in script
+
+
+def test_missing_button_sends_the_clicked_point_once() -> None:
+    from samcloud.app import potree_viewer
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the viewer script")
+    source = potree_viewer._script(potree_viewer._viewer_config("dense", "Dense", []))
+    code = source[source.index("  const offerMarking ="):source.index("  const handlePointClick =")]
+    script = """
+const assert = require("node:assert/strict");
+const config = { markings_endpoint: "/api/assistant/markings" };
+const tr = (key, values) => values ? `${key} ${values.label}` : key;
+const element = () => ({ dataset: {}, addEventListener(_, callback) { this.click = callback; }, replaceWith(next) { this.next = next; } });
+const document = { createElement: element };
+const shown = [], cards = [], calls = [];
+const showMarking = marking => shown.push(marking.id);
+const pointCard = { append: item => cards.push(item) };
+let ok = true;
+const fetch = async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { ok, json: async () => ok ? { id: "l:M1", label: "here" } : { error: "no storey" } }; };
+""" + code + """
+(async () => {
+  offerMarking([1, 2, 3]);
+  await cards[0].click({ stopPropagation() {} });
+  assert.deepEqual(calls, [["/api/assistant/markings", { position: [1, 2, 3] }]]);
+  assert.ok(cards[0].disabled); assert.deepEqual(shown, ["l:M1"]); assert.equal(cards[0].next.textContent, "mark_saved here");
+  ok = false; offerMarking([1, 2, 3]); await cards[1].click({ stopPropagation() {} });
+  assert.deepEqual(shown, ["l:M1"]); assert.equal(cards[1].next.textContent, "no storey");
+  config.markings_endpoint = null; offerMarking([1, 2, 3]); assert.equal(cards.length, 2);
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+    subprocess.run([node, "-"], input=script, text=True, check=True, timeout=15)

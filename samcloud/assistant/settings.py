@@ -757,6 +757,15 @@ def newest_opus(provider: str, models: list[Any] | None = None) -> str:
     return latest.id if latest else CLAUDE_MODELS[0][0]
 
 
+def model_label(provider: str, model: str, lang: str | None = None) -> str:
+    """How a chosen model is shown: "Automatic – newest Opus (<model>)" for the automatic choice, else its id."""
+    if not automatic_opus(provider, model):
+        return model
+    from samcloud.app.i18n import catalogue
+
+    return str(catalogue(_language(lang))["assistant.model_picker.auto_opus"]).format(model=newest_opus(provider))
+
+
 def default_model(provider: str) -> str:
     """The recommended model of a provider that is known without asking a server ("" when it needs a model list)."""
     if provider in CLAUDE_PROVIDERS:
@@ -1020,7 +1029,7 @@ def model_choices(
         from samcloud.app.i18n import catalogue
 
         resolved = newest_opus(provider, models)
-        label = catalogue(language)["assistant.model_picker.auto_opus"].format(model=resolved)
+        label = str(catalogue(language)["assistant.model_picker.auto_opus"]).format(model=resolved)
         entries = [(AUTO_OPUS, label), *CLAUDE_MODELS, (resolved, resolved)]
         entries.extend((info.id, info.id) for info in models or [] if getattr(info, "id", ""))
         rows = _choices(entries, AUTO_OPUS, language, current)

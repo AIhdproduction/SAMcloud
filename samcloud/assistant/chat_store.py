@@ -30,7 +30,7 @@ MAX_TEXT_CHARS = 8000
 MAX_TOOLS = 30
 ROLES = ("user", "assistant", "system")
 # metadata the store keeps; anything else is dropped
-META_FIELDS = frozenset({"tools", "cost_usd", "provider", "model", "input_tokens", "output_tokens", "error_kind", "changes",
+META_FIELDS = frozenset({"photos", "tools", "cost_usd", "provider", "model", "input_tokens", "output_tokens", "error_kind", "changes",
                          "qa_ok", "status", "selection", "needs_confirmation", "asks_manual", "edit_id", "tier", "applied",
                          "auto", "session"})
 _SECRET_FIELDS = frozenset({"api_key", "apikey", "key", "token", "access_token", "secret", "password", "authorization",

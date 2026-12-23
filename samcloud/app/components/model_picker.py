@@ -31,9 +31,11 @@ from samcloud.app.components.assistant_settings import (
     provider_options,
     static_choice_provider,
 )
+from samcloud.app.components.project_focus import FocusField
 from samcloud.app.i18n import t, translate_or
 from samcloud.core.configuration import load_yaml
 from samcloud.assistant import credentials as ai_creds
+from samcloud.assistant import focus as project_focus
 from samcloud.assistant.credentials import KEY_FIELDS
 from samcloud.assistant.providers import ModelInfo, get_provider
 from samcloud.assistant.providers.base import ProviderError
@@ -307,6 +309,13 @@ def open_model_picker(
             )
         except Exception:  # noqa: BLE001 - notification is best effort
             pass
+
+
+def _class_set(project_dir: Path | str) -> str | None:
+    try:
+        return load_yaml(Path(project_dir) / PROJECT_FILENAME)["settings"]["classification"]["class_set"]
+    except Exception:  # noqa: BLE001 - unknown kind: the focus field offers every preset
+        return None
 
 
 def _build_dialog(
@@ -630,6 +639,7 @@ def _build_dialog(
                 .classes("text-sm sam-muted")
                 .mark("model-picker-apply-auto-note")
             )
+        focus_field = FocusField(_class_set(project_dir), project_focus.load(project_dir)) if project_dir is not None else None
 
         # credentials: written globally, never into the project
         oauth = oauth_helpers()
@@ -824,6 +834,8 @@ def _build_dialog(
                     chat_photos=photos,
                     apply_mode=mode,
                 )
+                if focus_field is not None:
+                    project_focus.save(project_dir, focus_field.value())
             except Exception as error:  # noqa: BLE001 - the dialog stays usable
                 ui.notify(ai_creds.redact(error), type="negative")
                 return

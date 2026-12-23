@@ -17,6 +17,7 @@ An exception inside the assistant only logs a warning. Each hook returns an info
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import logging
 import os
@@ -46,8 +47,23 @@ def edits_path(project_dir: Path | str, level_key: str) -> Path:
 
 
 def has_edits(project_dir: Path | str, level_key: str) -> bool:
-    """True when the level has an assistant edit history (``edits.json``)."""
-    return edits_path(project_dir, level_key).is_file()
+    """True when the level has an assistant edit history (``edits.json``; one that only holds the user's markings of
+    missing things does not count: there is nothing to apply)."""
+    path = edits_path(project_dir, level_key)
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    return not _markings_only(path, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=64)
+def _markings_only(path: Path, _mtime: int, _size: int) -> bool:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and "markings" in data and not data.get("edits")
 
 
 def levels_with_edits(project_dir: Path | str) -> list[str]:
@@ -64,7 +80,7 @@ def edits_newer_than(project_dir: Path | str, level_key: str, path: Path | str) 
     An export older than an accepted / undone / re-applied edit misses it: callers treat it as stale.
     """
     edits = edits_path(project_dir, level_key)
-    if not edits.is_file():
+    if not has_edits(project_dir, level_key):
         return False
     try:
         exported = Path(path).stat().st_mtime_ns
@@ -125,6 +141,43 @@ def _info(level_key: str, step: str) -> dict[str, Any]:
             "changed": False, "error": None}
 
 
+def user_specified_elements(project_dir: Path | str, level_key: str) -> list[dict[str, str]]:
+    """``[{"level", "edit", "element"}]``: elements of active edits that rest on the user's marking only (the scan does
+    not confirm them); for the QA report and the protocol.  Never raises."""
+    rows: list[dict[str, str]] = []
+    try:
+        for edit in read_edits(project_dir, level_key):
+            if edit.get("status") != "active" or not edit.get("user_specified"):
+                continue
+            from samcloud.assistant.markings import only_from_user
+
+            names = {str(change.get("element_id")): change for change in edit.get("changes") or []}
+            for op in edit.get("ops") or []:
+                if not only_from_user(op):
+                    continue
+                params = op.get("params") or {}
+                window = params.get("_window") if isinstance(params.get("_window"), dict) else {}
+                ids = params.get("_created_ids") or [window.get("id") or op.get("target") or op.get("op")]
+                for element_id in map(str, ids):
+                    change = names.get(element_id) or {}
+                    after = change.get("after") or {}
+                    what = after.get("name") or after.get("label") or after.get("type") or change.get("kind") or ("window" if window else op.get("op"))
+                    rows.append({"level": str(level_key), "edit": str(edit.get("id")), "element": f"{what} {element_id}"})
+    except Exception as error:  # noqa: BLE001 - the reports stand without the note
+        LOGGER.warning("assistant: user-specified elements of '%s' unreadable (%s)", level_key, type(error).__name__)
+    return rows
+
+
+def _note_user_specified(project_dir: Path | str, level_key: str, info: dict[str, Any], log: logging.Logger) -> None:
+    """Name the edits whose elements the scan does not confirm (placed where the user marked something missing) in the
+    export report and the log; nothing is written without one."""
+    ids = [] if info["error"] else [str(edit.get("id")) for edit in read_edits(project_dir, level_key)
+                                    if edit.get("status") == "active" and edit.get("user_specified")]
+    if ids:
+        info["user_specified"] = ids
+        log.info(f"Level '{level_key}': specified by the user: {', '.join(ids)}")
+
+
 def _active_ids(project_dir: Path | str, level_key: str) -> list[str]:
     return [str(edit.get("id")) for edit in read_edits(project_dir, level_key) if edit.get("status") == "active"]
 
@@ -143,6 +196,7 @@ def ensure_applied_safely(project_dir: Path | str, level_key: str, step: str, lo
     except Exception as error:  # noqa: BLE001 - the assistant never breaks the pipeline
         info["error"] = f"{type(error).__name__}: {error}"
         log.warning(f"Assistant edits of level '{level_key}' could not be re-applied ({step}): {info['error']}")
+    _note_user_specified(project_dir, level_key, info, log)
     info["stale"] = stale_edits(project_dir, level_key)
     if info["stale"]:
         log.warning(f"Assistant edits of level '{level_key}' no longer apply: {[item['id'] for item in info['stale']]}")
@@ -168,6 +222,7 @@ def apply_to_result_safely(result: Any, project_dir: Path | str, level_key: str,
         info["error"] = f"{type(error).__name__}: {error}"
         log.warning(f"Assistant edits of level '{level_key}' could not be drawn into the DXF: {info['error']}")
     info["applied"] = [] if info["error"] else _active_ids(project_dir, level_key)
+    _note_user_specified(project_dir, level_key, info, log)
     info["stale"] = stale_edits(project_dir, level_key)
     if info["stale"]:
         log.warning(f"Assistant edits of level '{level_key}' no longer apply: {[item['id'] for item in info['stale']]}")

@@ -1285,6 +1285,10 @@ def _step_qa(project, out, cfg, cache):
             results = adjust_manual_qa(results, out / "outdoor.dxf")
         except Exception as exc:  # noqa: BLE001 - the assistant never breaks the chain
             LOGGER.warning("assistant QA adjustment skipped: %s", exc)
+        from samcloud.dxf.assistant_hooks import user_specified_elements
+        specified = [row["element"] for row in user_specified_elements(project, "site")]
+        if specified:  # a note, not a rule that can fail
+            results.append({"rule": "user_specified", "ok": True, "value": f"vom Benutzer angegeben: {', '.join(specified)}", "threshold": "Hinweis: nicht durch die Punktwolke belegt", "offenders": []})
     try:  # DXF = IFC element by element (custom elements 2 cm / 0.5 deg); also stored in reports/ai_review_site.json
         from samcloud.dxf.ai_review import record_outdoor_consistency
         _consistency, consistency_row = record_outdoor_consistency(project, "site", out / "outdoor.dxf", out / "outdoor.ifc", logger=LOGGER.info)

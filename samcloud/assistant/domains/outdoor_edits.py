@@ -1657,6 +1657,22 @@ def _seat_changed_doors(scene: Any, changes: list[Change]) -> None:
         LOGGER.debug("door seating after an edit skipped", exc_info=True)
 
 
+def _new_shapes(scene: Any, created: list[str], window: Any) -> list[Any]:
+    """Plan outlines (local metres) of what an add op created; a facade window changes its building instead."""
+    from shapely.geometry import LineString, Point, Polygon
+
+    shapes: list[Any] = [LineString([window["p0"], window["p1"]])] if isinstance(window, dict) else []
+    for element_id in created:
+        element = scene.elements[element_id]
+        footprint = getattr(element.params, "footprint", None)
+        anchor = element_anchor(element)
+        if footprint is not None and len(footprint) >= 3:
+            shapes.append(Polygon(_xy(footprint)).buffer(0))
+        elif anchor is not None:
+            shapes.append(Point(anchor))
+    return shapes
+
+
 class OutdoorProposal:
     """Edits applied on a copy-on-write copy of ``base`` (the base Scene and its elements are never mutated)."""
 
@@ -1668,6 +1684,7 @@ class OutdoorProposal:
         self.notes: list[str] = []
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []
+        self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []
         self._support = support
         self._project = project
@@ -1692,6 +1709,8 @@ class OutdoorProposal:
             op.copy() if isinstance(op, EditOp) else EditOp(op.op, op.target, copy.deepcopy(op.params)))
         if not replay:
             op.params = {key: value for key, value in op.params.items() if not str(key).startswith("_")}
+            if self.user_place is not None:
+                op.params["_marking"] = dict(self.user_place)
         from samcloud.assistant.edits import take_meta
 
         take_meta(op)  # Evidence / reason inside the params are the review's metadata, never unknown parameters
@@ -1718,6 +1737,10 @@ class OutdoorProposal:
         _seat_changed_doors(work, changes)
         _label_changes(changes, labels_before, display_labels(work))
         created = [change.element_id for change in changes if change.change == "added"]
+        if self.user_place is not None and not replay:
+            from samcloud.assistant.markings import check_place
+
+            check_place(self.user_place, _new_shapes(work, created, ctx.resolved.get("_window")))
         if created:
             ctx.resolved["_created_ids"] = created
         op.params.update(ctx.resolved)

@@ -10,6 +10,8 @@ Files in ``<project>/products/assistant/<level_id>/`` (:func:`samcloud.assistant
                                 "stale_reason", "source" (optional, e.g. "ai_review"; missing = chat)}]}
 
   It never holds a key or credential field (they are scrubbed recursively before writing).
+  Optional ``"markings"``: places where the user says something is missing (:mod:`samcloud.assistant.markings`).  They
+  are not edits: a file with markings only never touches the plan and keeps its time stamp, so no export gets stale.
 * ``plan_model.base.json``: the automatic plan the edits are applied on (taken on the first accept and again whenever
   the pipeline rewrote ``plan_model.json``).
 * ``state.json``: SHA-256 of the ``plan_model.json`` this module wrote last (plus ``pending_sha256`` while a commit is
@@ -234,10 +236,23 @@ class History:
         if int(data.get("version", 0)) != EDITS_VERSION:
             raise HistoryError(f"Unsupported edits.json version {data.get('version')!r}.", key="assistant.history.version")
         self.data = {"version": EDITS_VERSION, "edits": list(data.get("edits") or [])}
+        if isinstance(data.get("markings"), list):
+            self.data["markings"] = [dict(item) for item in data["markings"] if isinstance(item, dict)]
 
     # -------------------------------------------------------------------------------------------------------- writing
     def _write(self) -> None:
         _atomic_write(self.edits_path, json.dumps(_scrub(self.data), indent=1, ensure_ascii=False) + "\n")
+
+    def _write_metadata(self) -> None:
+        """:meth:`_write` for data that no export shows: the time stamp stays (a new file is as old as the model), so
+        the DXF / IFC do not count as outdated."""
+        reference = self.edits_path if self.edits_path.is_file() else self.plan_path
+        try:
+            stamp = reference.stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        self._write()
+        os.utime(self.edits_path, ns=(stamp, stamp))
 
     def _save_plan(self, plan: BuildingPlan) -> None:
         self.backend.save(plan, self.plan_path)
@@ -314,7 +329,7 @@ class History:
           rebuilt from base + edits; anything else is a recompute: the current plan becomes the new base and every active
           or stale edit is re-applied by signature.
         """
-        if not self.edits_path.is_file() or not self.plan_path.is_file():
+        if not self.edits_path.is_file() or not self.plan_path.is_file() or not self.data["edits"]:
             return ReapplyReport()
         current_hash = _sha256(self.plan_path)
         state = self._state()
@@ -376,11 +391,12 @@ class History:
         return self.accept_with_report(proposal, prompt=prompt, provider=provider, model=model).edit_id
 
     def accept_with_report(self, proposal: Proposal, *, prompt: str, provider: str, model: str,
-                           source: str | None = None) -> AcceptReport:
+                           source: str | None = None, photos: list[str] | None = None) -> AcceptReport:
         """Like :meth:`accept`, returning ``AcceptReport(edit_id, rebased {old id: new id}, notes)`` for the UI.
 
         ``source`` (optional) tells who made the edit, e.g. ``"ai_review"`` for the automatic review; it is stored as
-        ``"source"`` in the edit record (records without it come from the chat)."""
+        ``"source"`` in the edit record (records without it come from the chat).  ``photos``: ids of the user's own
+        photos of that question (:mod:`samcloud.assistant.user_photos`), stored as ``"user_photos"``."""
         self.last_rebase = {}
         self.last_notes = []
         if not proposal.ops:
@@ -423,11 +439,57 @@ class History:
                 record["rebased"] = dict(rebase)
             if source:
                 record["source"] = str(source)[:40]
+            self._link_user_input(record, photos)
             self.data["edits"].append(record)
             self._commit(plan)
             self.last_rebase = dict(rebase)
             self.last_notes = list(notes)
             return AcceptReport(edit_id, dict(rebase), list(notes))
+
+    # ------------------------------------------------------------------------------------------------------- markings
+    def _link_user_input(self, record: dict[str, Any], photos: list[str] | None) -> None:
+        """Note on a new edit what the user specified: the markings its ops used (they count as done) and the photos."""
+        used = [dict(op["params"]["_marking"]) for op in record["ops"]
+                if isinstance((op.get("params") or {}).get("_marking"), dict)]
+        if used:
+            from samcloud.assistant.markings import only_from_user
+
+            if any(only_from_user(op) for op in record["ops"]):
+                record["user_specified"] = True
+            record["markings"] = list({str(item.get("id")): item for item in used}.values())
+            ids = {str(item.get("id")) for item in used}
+            for marking in self.data.get("markings") or []:
+                if str(marking.get("id")) in ids:
+                    marking["edit_id"] = record["id"]
+        if photos:
+            record["user_photos"] = [str(item) for item in photos]
+
+    def open_markings(self) -> list[dict[str, Any]]:
+        """The user's markings that no active edit has fulfilled yet (an undone edit opens its markings again)."""
+        done = {str(edit["id"]) for edit in self.data["edits"] if edit.get("status") in ("active", "stale")}
+        return [copy.deepcopy(item) for item in self.data.get("markings") or [] if str(item.get("edit_id") or "") not in done]
+
+    def add_marking(self, marking: dict[str, Any]) -> dict[str, Any]:
+        """Store a new marking and return it with its id (``M1``, ``M2`` ...; ids are never used twice)."""
+        with _locked(self.directory):
+            self._read()
+            items = self.data.setdefault("markings", [])
+            used = [int(str(item.get("id"))[1:]) for item in items if str(item.get("id"))[1:].isdigit()]
+            marking = {**marking, "id": f"M{max(used, default=0) + 1}", "created": _now()}
+            items.append(marking)
+            self._write_metadata()
+            return copy.deepcopy(marking)
+
+    def remove_marking(self, marking_id: str) -> None:
+        """Delete an open marking; one that an edit used stays as part of the history."""
+        with _locked(self.directory):
+            self._read()
+            opened = {str(item["id"]) for item in self.open_markings()}
+            items = self.data.get("markings") or []
+            kept = [item for item in items if str(item.get("id")) != str(marking_id) or str(item.get("id")) not in opened]
+            if len(kept) != len(items):
+                self.data["markings"] = kept
+                self._write_metadata()
 
     # ----------------------------------------------------------------------------------------------------------- undo
     def undo(self, edit_id: str, *, cloud: Any | None = None) -> UndoReport:
@@ -461,7 +523,7 @@ class History:
                 if key in reserved:
                     continue
                 record[str(key)] = _scrub(copy.deepcopy(value))
-            self._write()
+            self._write_metadata()
             return copy.deepcopy(record)
 
     # ----------------------------------------------------------------------------------------------------------- lock

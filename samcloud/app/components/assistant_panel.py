@@ -5,8 +5,8 @@ Only built by the page while :meth:`samcloud.assistant.service.AssistantService.
 page and both viewers stay exactly as before (no panel, no extra props, no handlers).
 
 One :class:`AssistantPanel` per page and level holds the state (selection, draft, last answer); it is rendered once,
-as the one chat card between the 2D result plan and the IFC viewer (:meth:`AssistantPanel.render`).  Both viewers
-show the same selection and preview.  After accept / undo the page updates the DXF and the IFC by itself; the card
+as the one chat card below the DXF or the IFC view (:meth:`AssistantPanel.render`).  Both views show the same
+selection and preview; selection and unsent text are kept per level (``_KEPT``) for the switch between the views.  After accept / undo the page updates the DXF and the IFC by itself; the card
 shows that progress, the result and a retry button when an update failed (:meth:`AssistantPanel._update_box`).
 With full control (tool tier ``"full"``) the service applies a change right after its passed QA: the card shows one
 "Applied -- Undo" line instead of the accept buttons and starts the same automatic update as after an accept.
@@ -39,12 +39,13 @@ import re
 import weakref
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
 
-from samcloud.app.i18n import t, translate_or
+from samcloud.app.i18n import current_language, t, translate_or
 
 LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ CHANGE_COLORS = {
     "moved": "#ffb74d",
     "modified": "#ffb74d",
 }
+MARK_COLOR = "#ff6ad5"  # "something is missing here" (every view)
+MARK_HALF_M = 0.15  # half size of the marker box of a single place in the IFC viewer
 SELECT_COLOR = "#26b7ef"  # selection outline in the DXF preview (the accent colour)
 MAX_SELECTION = 20
 UNDO_CONFIRM_COUNT = (
@@ -155,7 +158,8 @@ _STYLE = """
 <style>
 .sam-ai-card { border-left:3px solid var(--sam-accent)!important; }
 .sam-ai-section { font-size:11px; text-transform:uppercase; letter-spacing:.7px; color:var(--sam-muted); font-weight:600; }
-.sam-ai-chat { max-height:300px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:2px 4px 2px 0; }
+.sam-ai-chat { max-height:300px; overflow-y:auto; display:flex; flex-direction:column-reverse; } /* starts at the newest */
+.sam-ai-chat > div { display:flex; flex-direction:column; gap:6px; padding:2px 4px 2px 0; }
 .sam-ai-msg { padding:6px 10px; border-radius:7px; font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; max-width:92%; }
 .sam-ai-msg.is-user { align-self:flex-end; background:rgba(38,183,239,.13); border:1px solid #24719b; }
 .sam-ai-msg.is-assistant { align-self:flex-start; background:#0b1722; border:1px solid var(--sam-line); }
@@ -174,6 +178,9 @@ _STYLE = """
 .sam-ai-edit { border-bottom:1px solid var(--sam-line-soft); padding:6px 0; }
 .sam-ai-edit:last-child { border-bottom:0; }
 .sam-ai-chips .q-chip { margin:0; }
+.sam-ai-thumb { width:72px; height:72px; object-fit:cover; border-radius:6px; border:1px solid var(--sam-line); display:block; }
+.sam-ai-pick { padding:0!important; min-height:0; }
+.sam-ai-step { border-left:3px solid var(--sam-accent); padding-left:10px; }
 </style>
 """
 
@@ -469,6 +476,35 @@ def _history_item(change: dict[str, Any]) -> str:
     return text
 
 
+_FILES_JS = """(event) => {
+  const files = [...(event.%s?.files || [])];
+  if (!files.length) return;
+  event.preventDefault();
+  getElement(%d).$refs.qRef.addFiles(files);
+}"""
+"""Pasted / dropped files go through the (hidden) upload field, so they get the same checks as chosen ones."""
+
+
+@lru_cache(maxsize=128)
+def _thumb(project: Path, photo_id: str) -> str:
+    """Small preview of a stored own photo as a data URL ('' when the file is gone)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from samcloud.assistant.user_photos import path_of
+
+    path = path_of(project, photo_id)
+    if path is None:
+        return ""
+    with Image.open(path) as image:
+        image.thumbnail((144, 144))
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
 def _selection_key(selection: dict[str, Any]) -> tuple[str, str] | None:
     if selection.get("type") == "element" and selection.get("id"):
         return str(selection.get("kind") or ""), str(selection["id"])
@@ -493,6 +529,8 @@ class _Turn:
 
 _TURNS: dict[tuple[str, str], _Turn] = {}
 _PANELS: dict[tuple[str, str], "weakref.WeakSet[AssistantPanel]"] = {}
+_KEPT: dict[tuple[str, str], dict[str, Any]] = {}
+"""Selection and unsent text per project level: a panel built later (other view, page reload) starts with them."""
 _TURN_SEQ = itertools.count(1)
 TURN_POLL_S = 0.5
 
@@ -522,11 +560,12 @@ async def _run_turn(
     prompt: str,
     selection: list[dict[str, Any]],
     allow_manual: bool,
+    extra: dict[str, Any],
 ) -> None:
     result = None
     try:
         result = await run.io_bound(
-            service.ask, prompt, selection, allow_manual=allow_manual
+            service.ask, prompt, selection, allow_manual=allow_manual, **extra
         )
     except Exception as error:  # noqa: BLE001 - never a stack trace in the UI
         LOGGER.warning("assistant panel: request failed (%s)", type(error).__name__)
@@ -596,6 +635,15 @@ class AssistantPanel:
         self.manual_dismissed = False
         self.last_prompt = ""
         self.last_selection: list[dict[str, Any]] = []
+        self.last_extra: dict[str, Any] = {}  # photos / locate of the last question ("place it anyway" asks it again)
+        self.mark_mode = False  # clicks mark "something is missing here" instead of selecting
+        self.mark_kind: str | None = None
+        self.mark_what = ""
+        self.guided = False  # the numbered "Adjust" steps are open
+        self.goal = "element"
+        self.photos: list[dict[str, Any]] = []  # attached to the next question: {"id", "thumb", "view"}
+        self.photos_seen: bool | None = None  # whether the chosen model gets photos (None = not asked yet)
+        self._preview_boxes: list[dict[str, Any]] = []
         self.accept_notes: list[str] = []
         self.canvas: Any = None
         self.units_per_metre = 1.0
@@ -620,6 +668,14 @@ class AssistantPanel:
             self.result = pending
         self.key = _level_key(service)
         _PANELS.setdefault(self.key, weakref.WeakSet()).add(self)
+        kept = _KEPT.get(self.key, {})
+        self.draft = kept.get("draft", "")
+        if kept.get("selection"):
+            self.selection = list(kept["selection"])
+            self._refresh_selection()  # the plan may have changed since
+        else:
+            self.selection = self._open_markings()
+        self.photos = list(kept.get("photos") or [])
         turn = running_turn(service)
         if (
             turn is not None
@@ -689,6 +745,8 @@ class AssistantPanel:
             self.units_per_metre = 1.0
         canvas.set_pick_enabled(True)
         canvas.on("pick", self.on_canvas_pick)
+        if self.mark_mode:
+            canvas.set_mark_mode(True)
         self.sync_views()
 
     def attach_viewer(self, viewer: Any, props_data: dict[str, Any] | None) -> None:
@@ -713,6 +771,11 @@ class AssistantPanel:
         try:
             x = float(args["x"]) / self.units_per_metre
             y = float(args["y"]) / self.units_per_metre
+            if self.mark_mode:
+                corner = (args.get("x2"), args.get("y2"))
+                self.mark_missing(x, y, view="plan", corner=None if None in corner else (
+                    float(corner[0]) / self.units_per_metre, float(corner[1]) / self.units_per_metre))
+                return
             selection = self.service.hit_test(x, y)
         except Exception as error:  # noqa: BLE001 - a broken plan or a bad event never breaks the page
             LOGGER.warning("assistant panel: 2D pick failed (%s)", type(error).__name__)
@@ -724,6 +787,9 @@ class AssistantPanel:
         """A click in the outdoor DXF preview at LV95 (e, n): the element there, else a point (chip in LV95)."""
         try:
             offset = self.frame_offset()
+            if self.mark_mode:
+                self.mark_missing(float(e) - offset[0], float(n) - offset[1], view="preview")
+                return
             selection = self.service.hit_test(
                 float(e) - offset[0], float(n) - offset[1]
             )
@@ -747,6 +813,12 @@ class AssistantPanel:
             if isinstance(point, (list, tuple)) and len(point) >= 3
             else None
         )
+        if self.mark_mode:
+            if plan_point is None:
+                ui.notify(t("assistant.panel.pick_failed"), type="warning")
+            else:
+                self.mark_missing(*plan_point, z=float(point[1]) + self.offset[1], view="ifc")
+            return
         try:
             selection = self.service.selection_from_global_id(
                 str(args.get("global_id") or ""), plan_point
@@ -771,13 +843,50 @@ class AssistantPanel:
             return
         self.apply_pick(selection, bool(args.get("ctrl")))
 
+    def _open_markings(self) -> list[dict[str, Any]]:
+        markings = getattr(self.service, "markings", None)
+        return markings()[:MAX_SELECTION] if callable(markings) else []
+
+    def set_mark_mode(self, active: bool) -> None:
+        """Clicks in every view mark something missing (True) or select elements (False)."""
+        self.mark_mode = bool(active)
+        if self.canvas is not None and not self.canvas.is_deleted:
+            self.canvas.set_mark_mode(self.mark_mode)
+        self.mark_row.refresh()
+
+    def mark_missing(self, x: float, y: float, z: float | None = None, *, view: str,
+                     corner: tuple[float, float] | None = None) -> None:
+        """Store "something is missing here" (a place, or the rectangle to ``corner``) and add it to the selection."""
+        from samcloud.assistant.history import HistoryError
+        from samcloud.assistant.markings import rectangle
+
+        if len(self.selection) >= MAX_SELECTION:
+            ui.notify(t("assistant.marking.too_many", count=MAX_SELECTION), type="warning")
+            return
+        ring = None
+        if corner is not None:
+            ring = rectangle(x, y, *corner)
+            x, y = (x + corner[0]) / 2.0, (y + corner[1]) / 2.0
+        try:
+            marking = self.service.add_marking(x, y, z, ring=ring, kind=self.mark_kind, what=self.mark_what, view=view)
+        except HistoryError as error:
+            ui.notify(_history_message(error), type="warning")
+            return
+        except (OSError, ValueError) as error:
+            LOGGER.warning("assistant panel: marking not stored (%s)", type(error).__name__)
+            ui.notify(t("assistant.panel.pick_failed"), type="warning")
+            return
+        self.selection = [*self.selection, marking]
+        self.selection_changed()
+
     def apply_pick(self, selection: dict[str, Any], add: bool) -> None:
-        """Plain click replaces the selection; Ctrl+click toggles an element / adds a point."""
+        """Plain click replaces the selected elements and points (markings of missing things stay); Ctrl+click toggles
+        an element / adds a point."""
         if selection.get("type") not in ("element", "point"):
             return
         key = _selection_key(selection)
         if not add:
-            self.selection = [selection]
+            self.selection = [selection, *(item for item in self.selection if item.get("type") == "missing")][:MAX_SELECTION]
         elif key is not None and any(
             _selection_key(item) == key for item in self.selection
         ):
@@ -790,6 +899,8 @@ class AssistantPanel:
 
     def remove_selection(self, index: int) -> None:
         if 0 <= index < len(self.selection):
+            if not self._drop_markings([self.selection[index]]):
+                return
             self.selection = [
                 item
                 for position, item in enumerate(self.selection)
@@ -797,13 +908,33 @@ class AssistantPanel:
             ]
             self.selection_changed()
 
+    def _drop_markings(self, items: list[dict[str, Any]]) -> bool:
+        """Delete the stored markings among ``items``; False (with a message) when that is not possible right now."""
+        from samcloud.assistant.history import HistoryError
+
+        try:
+            for item in items:
+                if item.get("type") == "missing":
+                    self.service.remove_marking(str(item["id"]))
+        except (HistoryError, OSError) as error:
+            ui.notify(_history_message(error) if isinstance(error, HistoryError) else str(error), type="warning")
+            return False
+        return True
+
     def clear_selection(self) -> None:
+        if not self._drop_markings(self.selection):
+            return
         self.selection = []
         self.selection_changed()
 
+    def _keep(self) -> None:
+        _KEPT[self.key] = {"selection": list(self.selection), "draft": self.draft, "photos": list(self.photos)}
+
     def selection_changed(self) -> None:
+        self._keep()
         self.sync_selection()
         self.chips.refresh()
+        self.photo_row.refresh()
 
     # ------------------------------------------------------------------------------------------ viewer sync
     def sync_views(self) -> None:
@@ -812,8 +943,9 @@ class AssistantPanel:
 
     def sync_selection(self) -> None:
         try:
-            outlines = self.service.outlines_for(self.selection)
-            global_ids = self.service.global_ids_for(self.selection)
+            asked = [item for item in self._candidates() if item not in self.selection]
+            outlines = self.service.outlines_for([*self.selection, *asked])
+            global_ids = self.service.global_ids_for([*self.selection, *asked])
         except Exception as error:  # noqa: BLE001
             LOGGER.warning(
                 "assistant panel: selection outlines failed (%s)", type(error).__name__
@@ -823,29 +955,33 @@ class AssistantPanel:
             factor = self.units_per_metre
             items = []
             for item in outlines:
+                colour = {"color": MARK_COLOR} if item.get("missing") else {}
                 if item.get("ring"):
-                    items.append({"ring": _scale_ring(item["ring"], factor)})
+                    items.append({"ring": _scale_ring(item["ring"], factor), **colour})
                 elif item.get("point"):
                     items.append(
                         {
                             "point": [
                                 round(float(item["point"][0]) * factor, 4),
                                 round(float(item["point"][1]) * factor, 4),
-                            ]
+                            ],
+                            **colour,
                         }
                     )
             self.canvas.set_selection_overlay(items)
         if self.viewer is not None and not self.viewer.is_deleted:
             self.viewer.set_selected_many(global_ids)
+            self.viewer.set_boxes([*self._preview_boxes, *self._marking_boxes()])
         if self.preview_view is not None and not self.preview_view.is_deleted:
             offset = self.frame_offset()
             marks: list[dict[str, Any]] = []
             for item in outlines:
+                color = MARK_COLOR if item.get("missing") else SELECT_COLOR
                 if item.get("ring"):
                     marks.append(
                         {
                             "ring": shift_ring(item["ring"], offset),
-                            "color": SELECT_COLOR,
+                            "color": color,
                             "width": 3.0,
                         }
                     )
@@ -857,11 +993,42 @@ class AssistantPanel:
                                 round(float(point[0]) + offset[0], 4),
                                 round(float(point[1]) + offset[1], 4),
                             ],
-                            "color": SELECT_COLOR,
+                            "color": color,
                             "width": 2.5,
                         }
                     )
             self.preview_view.set_overlay(selection=marks)
+
+    def _marking_boxes(self) -> list[dict[str, Any]]:
+        """The markings as boxes in the IFC viewer's model frame."""
+        markings = [item for item in self.selection if item.get("type") == "missing"]
+        if not markings:
+            return []
+        try:
+            frame = self.service.view_frame()
+        except Exception as error:  # noqa: BLE001 - an unreadable model only hides the marker boxes
+            LOGGER.warning("assistant panel: view frame unreadable (%s)", type(error).__name__)
+            return []
+        offset = frame.get("origin_offset")
+        base = -float(offset[2]) if offset is not None else float(frame.get("floor_z") or 0.0)
+        half = MARK_HALF_M
+        boxes = []
+        for item in markings:
+            x, y, z = float(item["x"]), float(item["y"]), float(item["z"]) + base
+            ring = item.get("ring") or [[x - half, y - half], [x + half, y + half]]
+            boxes.append(model_box(ring, z - half, z + half, self.offset, MARK_COLOR))
+        return boxes
+
+    def _candidates(self) -> list[dict[str, Any]]:
+        """The elements the assistant asks back about (guided question without a selection)."""
+        asked = getattr(self.result, "asked", None) or {}
+        if self.busy or not asked.get("candidates"):
+            return []
+        try:
+            return self.service.candidates(asked["candidates"])
+        except Exception as error:  # noqa: BLE001 - the question stays readable without the highlight
+            LOGGER.warning("assistant panel: candidates unreadable (%s)", type(error).__name__)
+            return []
 
     def preview(self) -> dict[str, list[dict[str, Any]]]:
         if self.service.pending() is None:
@@ -978,7 +1145,8 @@ class AssistantPanel:
             self.preview_view.set_overlay(preview=marks)
         if self.viewer is not None and not self.viewer.is_deleted:
             self.viewer.set_highlight(highlight)
-            self.viewer.set_boxes(boxes)
+            self._preview_boxes = boxes
+            self.viewer.set_boxes([*boxes, *self._marking_boxes()])
 
     # ------------------------------------------------------------------------------------------ jobs / locks
     def is_locked(self) -> bool:
@@ -1092,12 +1260,13 @@ class AssistantPanel:
                 return
             for index, selection in enumerate(self.selection):
                 label = self.service.chip_label(selection)
-                icon = "place" if selection.get("type") == "point" else "crop_square"
+                missing = selection.get("type") == "missing"
+                icon = {"point": "place", "missing": "add_location_alt"}.get(str(selection.get("type")), "crop_square")
                 ui.chip(
                     label,
                     icon=icon,
                     removable=True,
-                    color="blue-grey-9",
+                    color="purple-10" if missing else "blue-grey-9",
                     text_color="white",
                     on_value_change=lambda event, position=index: self.remove_selection(
                         position
@@ -1113,7 +1282,7 @@ class AssistantPanel:
 
     @ui.refreshable_method
     def render(self) -> None:
-        """The one chat card of the page (between the 2D result plan and the IFC viewer)."""
+        """The one chat card of the page (below the DXF or the IFC view)."""
         self._lock_buttons = []
         self._lock_hints = []
         self._export_labels = []
@@ -1124,6 +1293,7 @@ class AssistantPanel:
             .mark("assistant-panel") as card
         ):
             self._card = card
+            card.on("dragover", js_handler="(event) => event.preventDefault()")
             if self.busy and self.awaiting is not None:
                 ui.timer(
                     TURN_POLL_S, self.poll_turn
@@ -1134,9 +1304,7 @@ class AssistantPanel:
                     self._chat_box()
                     self._answer_box()
                     self._update_box()
-                    ui.label(t("assistant.panel.selection")).classes("sam-ai-section")
-                    self.chips()
-                    self._input_row()
+                    self._question_box()
                 with ui.column().classes("gap-2").style("flex:0 0 360px;min-width:0"):
                     self._history_box()
         self.update_jobs(self._jobs_running_safe())
@@ -1241,9 +1409,12 @@ class AssistantPanel:
         provider = translate_or(
             f"assistant.settings.provider.{settings.provider}", settings.provider
         )
+        from samcloud.assistant.settings import model_label
+
+        model = model_label(settings.provider, settings.model)
         line = (
-            t("assistant.panel.model_line", provider=provider, model=settings.model)
-            if settings.model
+            t("assistant.panel.model_line", provider=provider, model=model)
+            if model
             else provider
         )
         effort = normalize_effort(getattr(settings, "effort", ""))
@@ -1266,7 +1437,14 @@ class AssistantPanel:
 
     def _model_changed(self) -> None:
         """The project's AI model changed: show the new provider / model / effort in the header."""
+        self.photos_seen = None
+        if self.photos:
+            background_tasks.create(self._recheck_photos(), name="assistant-photo-check")
         self.render.refresh()
+
+    async def _recheck_photos(self) -> None:
+        await self._check_photos_seen()
+        self.photo_row.refresh()
 
     def _chat_box(self) -> None:
         try:
@@ -1277,7 +1455,7 @@ class AssistantPanel:
             )
             messages = []
         pending = self.service.pending() is not None
-        with ui.element("div").classes("sam-ai-chat w-full").mark("assistant-chat"):
+        with ui.element("div").classes("sam-ai-chat w-full").mark("assistant-chat"), ui.element("div"):
             if not messages:
                 ui.label(t("assistant.panel.chat_empty")).classes("sam-muted text-sm")
             for position, message in enumerate(messages):
@@ -1303,6 +1481,13 @@ class AssistantPanel:
                         ui.label(
                             ", ".join(str(item) for item in meta["selection"])
                         ).classes("sam-ai-detail")
+                    if user and meta.get("photos"):
+                        with ui.row().classes("gap-1").mark("assistant-chat-photos"):
+                            for index, photo_id in enumerate(meta["photos"]):
+                                ui.element("img").props(
+                                    f'src="{_thumb(self.service.project, photo_id)}" '
+                                    f'alt="{t("assistant.photo.alt", index=index + 1)}"'
+                                ).classes("sam-ai-thumb")
 
     def _last_chat_text(self) -> str | None:
         """Text of the last chat message (the reply is not repeated in the answer box when the chat shows it)."""
@@ -1372,6 +1557,7 @@ class AssistantPanel:
                     ui.label(str(shown.error)).classes("text-sm").style(
                         "white-space:pre-wrap"
                     )
+            self._asked_box()
             auto = getattr(shown, "auto", None)
             if isinstance(auto, dict) and auto.get("text"):
                 # apply mode "Auto": what was decided and why, with the measured numbers
@@ -1402,6 +1588,7 @@ class AssistantPanel:
                 self._applied_box(shown)
             elif (
                 pending is None
+                and not self._candidates()
                 and getattr(shown, "proposal", None) is None
                 and not shown.error
             ):
@@ -1607,35 +1794,293 @@ class AssistantPanel:
             record = None
         self.undo_clicked(record or {"id": edit_id, "summary": []})
 
-    def _input_row(self) -> None:
-        with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            area = (
-                ui.textarea(
-                    t("assistant.panel.input_label"),
-                    placeholder=t("assistant.panel.input_placeholder"),
-                    value=self.draft,
-                    on_change=lambda event: self._set_draft(event.value),
-                )
-                .props("outlined dense autogrow rows=2")
-                .classes("flex-1")
-                .mark("assistant-input")
+    # ------------------------------------------------------------------------------------------ question
+    def _question_box(self) -> None:
+        """Selection, own photos and the text of the next question; numbered steps while "Adjust" is open."""
+        with ui.row().classes("items-center gap-2 w-full"):
+            ui.button(
+                t("assistant.adjust.close" if self.guided else "assistant.adjust.open"),
+                icon="close" if self.guided else "auto_fix_high",
+                on_click=lambda _event=None: self.set_guided(not self.guided),
+            ).props(f"no-caps dense {'flat' if self.guided else 'unelevated color=primary'}").mark("assistant-adjust")
+            if not self.guided:
+                ui.label(t("assistant.adjust.hint")).classes("sam-muted text-xs")
+        self._upload_field()
+        step = "gap-2 w-full sam-ai-step" if self.guided else "gap-3 w-full"
+        with ui.column().classes(step):
+            if self.guided:
+                ui.label(t("assistant.adjust.step_goal")).classes("sam-ai-section")
+                ui.radio(
+                    {key: t(f"assistant.adjust.goal.{key}") for key in ("element", "missing", "nothing")},
+                    value=self.goal,
+                    on_change=lambda event: self.set_goal(str(event.value)),
+                ).props("dense").mark("assistant-goal")
+            else:
+                ui.label(t("assistant.panel.selection")).classes("sam-ai-section")
+            self.mark_row()
+            self.chips()
+        if not self.guided:
+            self.photo_row()
+            with ui.row().classes("w-full items-end gap-2 no-wrap"):
+                self._text_field()
+                self._send_button()
+            ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+            return
+        with ui.column().classes(step):
+            ui.label(t("assistant.adjust.step_text")).classes("sam-ai-section")
+            with ui.row().classes("w-full"):
+                self._text_field()
+            ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+        with ui.column().classes(step):
+            ui.label(t("assistant.adjust.step_photo")).classes("sam-ai-section")
+            self.photo_row()
+        with ui.column().classes(step):
+            ui.label(t("assistant.adjust.step_send")).classes("sam-ai-section")
+            self._send_button()
+
+    def _upload_field(self) -> None:
+        """The hidden upload field behind the button, drag & drop on the card and paste in the text field."""
+        from samcloud.assistant.user_photos import MAX_BYTES, SUFFIXES
+
+        self._upload = (
+            ui.upload(
+                multiple=True,
+                auto_upload=True,
+                max_file_size=MAX_BYTES,
+                on_upload=self.photo_uploaded,
+                on_rejected=lambda _event: ui.notify(
+                    t("assistant.photo.rejected", mb=MAX_BYTES // (1024 * 1024)), type="warning"
+                ),
             )
-            area.set_enabled(not self.busy)
-            area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
-            button = (
+            .props(f'accept="{",".join((*SUFFIXES, ".heic", ".heif"))}"')
+            .classes("hidden")
+            .mark("assistant-photo-upload")
+        )
+        self._card.on("drop", js_handler=_FILES_JS % ("dataTransfer", self._upload.id))
+
+    def set_guided(self, active: bool) -> None:
+        self.guided = active
+        if active:
+            self.goal = "missing" if self.mark_mode else "element"
+        else:
+            self.set_mark_mode(False)
+        self.render.refresh()
+
+    def set_goal(self, goal: str) -> None:
+        """Step 1: change an element (click it), add something missing (mark the place) or just describe it."""
+        self.goal = goal
+        self.set_mark_mode(goal == "missing")
+
+    @ui.refreshable_method
+    def mark_row(self) -> None:
+        """Select elements / mark something missing, with the optional kind of what is missing."""
+        from samcloud.assistant.markings import KINDS, MAX_WHAT, kind_label
+
+        with ui.row().classes("items-center gap-2 w-full"):
+            if not self.guided:
+                ui.toggle(
+                    {False: t("assistant.marking.mode_select"), True: t("assistant.marking.mode_missing")},
+                    value=self.mark_mode,
+                    on_change=lambda event: self.set_mark_mode(bool(event.value)),
+                ).props("dense no-caps unelevated").mark("assistant-mark-mode")
+            if self.mark_mode:
+                ui.select(
+                    {None: t("assistant.marking.any"), **{kind: kind_label(kind, current_language()) for kind in KINDS}},
+                    value=self.mark_kind,
+                    label=t("assistant.marking.kind_label"),
+                    on_change=lambda event: setattr(self, "mark_kind", event.value),
+                ).props("dense outlined options-dense").classes("w-44").mark("assistant-mark-kind")
+                ui.input(
+                    t("assistant.marking.what"),
+                    value=self.mark_what,
+                    on_change=lambda event: setattr(self, "mark_what", str(event.value or "")),
+                ).props(f"dense outlined maxlength={MAX_WHAT}").classes("w-44").mark("assistant-mark-what")
+        if self.mark_mode:
+            has_plan = self.canvas is not None and not self.canvas.is_deleted
+            ui.label(t("assistant.marking.hint_plan" if has_plan else "assistant.marking.hint")).classes(
+                "sam-muted text-xs"
+            ).mark("assistant-mark-hint")
+
+    @ui.refreshable_method
+    def photo_row(self) -> None:
+        """Own photos of the next question: button, drag & drop or paste; photos of the project that see the place."""
+        from samcloud.assistant.user_photos import MAX_PHOTOS
+
+        with ui.row().classes("items-center gap-2 w-full"):
+            ui.button(
+                t("assistant.photo.attach"), icon="add_a_photo", on_click=lambda: self._upload.run_method("pickFiles")
+            ).props("flat dense no-caps").mark("assistant-photo-attach").set_enabled(
+                not self.busy and len(self.photos) < MAX_PHOTOS
+            )
+            if self.selection:
                 ui.button(
-                    t("assistant.panel.send"),
-                    icon="send",
-                    on_click=lambda _event=None: self.send_clicked(),
-                )
-                .props("unelevated no-caps color=primary")
-                .mark("assistant-send")
+                    t("assistant.photo.project"), icon="photo_library", on_click=self.choose_project_photo
+                ).props("flat dense no-caps").mark("assistant-photo-project")
+            ui.label(t("assistant.photo.hint", count=MAX_PHOTOS)).classes("sam-muted text-xs")
+        if not self.photos:
+            return
+        with ui.row().classes("items-start gap-2 w-full").mark("assistant-photos"):
+            for index, photo in enumerate(self.photos):
+                with ui.column().classes("gap-0 items-center"):
+                    ui.element("img").props(f'src="{photo["thumb"]}" alt="{t("assistant.photo.alt", index=index + 1)}"').classes(
+                        "sam-ai-thumb"
+                    )
+                    ui.button(
+                        icon="close", on_click=lambda _event=None, position=index: self.remove_photo(position)
+                    ).props(f'flat dense round size=sm aria-label="{t("assistant.photo.remove", index=index + 1)}"').mark(
+                        f"assistant-photo-remove-{index}"
+                    )
+        ui.label(
+            t("assistant.photo.privacy_cloud" if self.service.photos_leave_computer() else "assistant.photo.privacy_local")
+        ).classes("sam-muted text-xs").mark("assistant-photo-privacy")
+        if self.photos_seen is False:
+            ui.label(t("assistant.photo.model_blind")).classes("sam-dxf-banner is-warning w-full text-sm").props(
+                "role=status"
+            ).mark("assistant-photo-blind")
+
+    async def photo_uploaded(self, event: Any) -> None:
+        await self.attach_photo(await event.file.read())
+
+    async def attach_photo(self, data: bytes, view: dict[str, Any] | None = None) -> None:
+        """Store a photo and attach it to the next question; the first one asks whether the model sees photos.
+        ``view``: name and distance of a project photo (its camera is known)."""
+        from samcloud.assistant.user_photos import MAX_PHOTOS, PhotoError
+
+        if len(self.photos) >= MAX_PHOTOS:
+            ui.notify(t("assistant.photo.too_many", count=MAX_PHOTOS), type="warning")
+            return
+        try:
+            photo_id = await run.io_bound(self.service.add_photo, data)
+        except PhotoError as error:
+            ui.notify(t(error.key, **error.params), type="warning")
+            return
+        except OSError as error:
+            ui.notify(str(error), type="negative")
+            return
+        if len(self.photos) >= MAX_PHOTOS:  # several files at once
+            await run.io_bound(self.service.remove_photo, photo_id)
+            return
+        self.photos = [*self.photos, {"id": photo_id, "thumb": _thumb(self.service.project, photo_id), "view": view}]
+        self._keep()
+        if self.photos_seen is None:
+            await self._check_photos_seen()
+        self.photo_row.refresh()
+
+    async def _check_photos_seen(self) -> None:
+        try:
+            self.photos_seen = await run.io_bound(self.service.photos_seen)
+        except Exception as error:  # noqa: BLE001 - provider not reachable: the answer then says whether photos were used
+            LOGGER.info("assistant panel: model capabilities unknown (%s)", type(error).__name__)
+            self.photos_seen = None
+
+    async def remove_photo(self, index: int) -> None:
+        if index >= len(self.photos):
+            return  # second click of a double click
+        removed = self.photos[index]
+        self.photos = [photo for position, photo in enumerate(self.photos) if position != index]
+        self._keep()
+        self.photo_row.refresh()
+        if not self.busy:  # a running question may be about to use the file
+            await run.io_bound(self.service.remove_photo, removed["id"])
+
+    async def choose_project_photo(self) -> None:
+        """Offer the project photos that see the selected place (a marking first); a click attaches one."""
+        import base64
+
+        place = next((item for item in reversed(self.selection) if item.get("type") == "missing"), None) or (
+            self.selection[-1] if self.selection else None
+        )
+        if place is None:
+            return
+        with ui.dialog() as dialog, ui.card().classes("gap-3").style("max-width:760px").mark("assistant-project-photos"):
+            ui.label(t("assistant.photo.project_title", place=self.service.chip_label(place))).classes("sam-section-title")
+            box = ui.row().classes("gap-2 w-full")
+            with box:
+                ui.spinner(size="md")
+            ui.button(t("assistant.panel.confirm_cancel"), on_click=dialog.close).props("flat no-caps")
+        dialog.open()
+        try:
+            found = await run.io_bound(self.service.place_photos, place)
+        except Exception as error:  # noqa: BLE001 - photos are optional
+            LOGGER.warning("assistant panel: project photos failed (%s)", type(error).__name__)
+            found = []
+
+        async def choose(photo: dict[str, Any]) -> None:
+            if not dialog.value:
+                return  # second click of a double click
+            dialog.close()
+            await self.attach_photo(photo["jpeg"], {key: photo.get(key) for key in ("view", "distance_m")})
+
+        if box.is_deleted:
+            return
+        box.clear()
+        with box:
+            if not found:
+                ui.label(t("assistant.photo.project_none")).classes("sam-muted text-sm")
+            for index, photo in enumerate(found):
+                source = "data:image/jpeg;base64," + base64.b64encode(photo["jpeg"]).decode("ascii")
+                with (
+                    ui.button(on_click=lambda _event=None, chosen=photo: choose(chosen))
+                    .props(f'flat aria-label="{t("assistant.photo.use", index=index + 1)}"')
+                    .classes("sam-ai-pick")
+                    .mark(f"assistant-project-photo-{index}")
+                ):
+                    ui.element("img").props(f'src="{source}" alt=""').style(
+                        "width:220px;height:165px;object-fit:cover;border-radius:6px"
+                    )
+
+    def _asked_box(self) -> None:
+        """The assistant asks back which element is meant: one button per highlighted candidate."""
+        candidates = self._candidates()
+        if not candidates:
+            return
+        with ui.column().classes("gap-2 w-full sam-dxf-banner is-info").mark("assistant-asked"):
+            ui.label(str(self.result.asked.get("question") or t("assistant.adjust.which"))).classes("text-sm")
+            with ui.row().classes("gap-2 w-full"):
+                for index, candidate in enumerate(candidates):
+                    ui.button(
+                        self.service.chip_label(candidate),
+                        on_click=lambda _event=None, item=candidate: self.choose_candidate(item),
+                    ).props("outline dense no-caps").mark(f"assistant-candidate-{index}")
+
+    async def choose_candidate(self, candidate: dict[str, Any]) -> None:
+        self.selection = [candidate, *(item for item in self.selection if item.get("type") == "missing")]
+        self.result = None
+        self.selection_changed()
+        extra = {key: value for key, value in self.last_extra.items() if key != "locate"}
+        await self.send(self.last_prompt, list(self.selection), extra=extra)
+
+    def _text_field(self) -> None:
+        area = (
+            ui.textarea(
+                t("assistant.panel.input_label"),
+                placeholder=t("assistant.panel.input_placeholder"),
+                value=self.draft,
+                on_change=lambda event: self._set_draft(event.value),
             )
-            button.set_enabled(not self.busy)
-        ui.label(t("assistant.panel.input_hint")).classes("sam-muted text-xs")
+            .props("outlined dense autogrow rows=2")
+            .classes("flex-1")
+            .mark("assistant-input")
+        )
+        area.set_enabled(not self.busy)
+        area.on("keydown.enter.exact.prevent", lambda _event: self.send_clicked())
+        area.on("paste", js_handler=_FILES_JS % ("clipboardData", self._upload.id))
+
+    def _send_button(self) -> None:
+        button = (
+            ui.button(
+                t("assistant.panel.send"),
+                icon="send",
+                on_click=lambda _event=None: self.send_clicked(),
+            )
+            .props("unelevated no-caps color=primary")
+            .mark("assistant-send")
+        )
+        button.set_enabled(not self.busy)
 
     def _set_draft(self, value: Any) -> None:
         self.draft = str(value or "")
+        self._keep()
 
     def _history_box(self) -> None:
         ui.label(t("assistant.panel.history_title")).classes("sam-ai-section")
@@ -1723,6 +2168,10 @@ class AssistantPanel:
                         .mark(f"assistant-undo-{edit_id}")
                     )
                     self._lock_buttons.append(button)
+            if edit.get("user_specified"):
+                ui.label(t("assistant.marking.user_specified")).classes("sam-ai-badge").style(
+                    f"color:{MARK_COLOR};border:1px solid {MARK_COLOR}"
+                ).mark(f"assistant-user-specified-{edit_id}")
             # the stored changes carry the before / after snapshots (labels, values); the summary only ids and kinds
             changes = [
                 change
@@ -1779,7 +2228,15 @@ class AssistantPanel:
 
     # ------------------------------------------------------------------------------------------ actions
     async def send_clicked(self) -> None:
-        await self.send(self.draft.strip(), list(self.selection), clear_draft="main")
+        extra: dict[str, Any] = {}
+        if self.photos:
+            extra["photos"] = [photo["id"] for photo in self.photos]
+            views = {photo["id"]: photo["view"] for photo in self.photos if photo.get("view")}
+            if views:
+                extra["photo_views"] = views
+        if self.guided and not self.selection:
+            extra["locate"] = True
+        await self.send(self.draft.strip(), list(self.selection), clear_draft="main", extra=extra)
 
     async def send(
         self,
@@ -1788,6 +2245,7 @@ class AssistantPanel:
         *,
         allow_manual: bool = False,
         clear_draft: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Ask the assistant (blocking call in a worker thread); shows the answer and the preview afterwards."""
         if self.busy:
@@ -1804,6 +2262,7 @@ class AssistantPanel:
         self.awaiting = turn.seq
         self.last_prompt = prompt
         self.last_selection = [dict(item) for item in selection]
+        self.last_extra = dict(extra or {})
         self.manual_dismissed = False
         self.accept_notes = []
         for panel in live_panels(
@@ -1815,7 +2274,7 @@ class AssistantPanel:
         self.refresh_all()
         # an app-level task: it finishes (and its result is delivered) even when this card or its connection is gone
         turn.task = background_tasks.create(
-            _run_turn(self.service, turn, prompt, self.last_selection, allow_manual),
+            _run_turn(self.service, turn, prompt, self.last_selection, allow_manual, self.last_extra),
             name="assistant-turn",
         )
         try:
@@ -1845,7 +2304,13 @@ class AssistantPanel:
         self.awaiting = None
         self.result = result
         if result is not None and result.error_kind != "busy" and clear_draft == "main":
-            self.draft = ""
+            if not result.error:
+                self.photos = []
+                self.guided = False
+                self.mark_mode = False
+                if self.canvas is not None and not self.canvas.is_deleted:
+                    self.canvas.set_mark_mode(False)
+            self._set_draft("")
         with self._context():
             if result is not None and getattr(result, "applied", False):
                 # full control: applied after the passed QA -- refresh like after an accept and start the automatic exports
@@ -1870,11 +2335,11 @@ class AssistantPanel:
                             "assistant panel: automatic update not started (%s)",
                             type(error).__name__,
                         )
-            self.sync_preview()
+            self.sync_views()
             self.refresh_all()
 
     async def manual_yes(self) -> None:
-        await self.send(self.last_prompt, self.last_selection, allow_manual=True)
+        await self.send(self.last_prompt, self.last_selection, allow_manual=True, extra=self.last_extra)
 
     def manual_no(self) -> None:
         self.manual_dismissed = True
@@ -2056,8 +2521,8 @@ class AssistantPanel:
         self.request_exports()
         self.refresh_all()
 
-    def _after_plan_change(self) -> None:
-        """The plan on disk changed: refresh the selection labels (drop vanished elements) and both viewers."""
+    def _refresh_selection(self) -> None:
+        """Bring the selection in line with the plan on disk (new labels, vanished elements dropped)."""
         try:
             self.selection = self.service.refresh_selections(self.selection)
         except Exception as error:  # noqa: BLE001
@@ -2065,6 +2530,11 @@ class AssistantPanel:
                 "assistant panel: selection refresh failed (%s)", type(error).__name__
             )
             self.selection = []
+
+    def _after_plan_change(self) -> None:
+        """The plan on disk changed: refresh the selection and the shown view."""
+        self._refresh_selection()
+        self._keep()
         self.sync_views()
         self.chips.refresh()
 
