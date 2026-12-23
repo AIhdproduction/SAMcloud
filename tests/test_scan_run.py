@@ -585,8 +585,11 @@ def test_failed_storeys_are_named_and_new_drawings_are_reviewed_again(tmp_path, 
     state = json.loads((project / "products" / "scan_run.json").read_text(encoding="utf-8"))
     state["stages"]["DXF/IFC"]["done"] = False
     (project / "products" / "scan_run.json").write_text(json.dumps(state), encoding="utf-8")
-    draw(lambda _self: None, 0, {**good, "seconds": {}})
+    (project / "reports" / "run_summary.txt").write_text("Summary\n", encoding="utf-8")
+    draw(lambda _self: None, 0, {**good, "seconds": {}, "outdated_storeys": {"drawings": None, "levels": {}, "edits_not_applied": {"level_3": "X:/aside"}}})
     assert len(reviews) == 3  # new drawings, new review
+    summary = (project / "reports" / "run_summary.txt").read_text(encoding="utf-8")
+    assert "the edits of level_3 belong to other storeys now and were not applied; they are kept in products/assistant/deleted" in summary
 
     state["stages"]["DXF/IFC"]["done"] = False
     (project / "products" / "scan_run.json").write_text(json.dumps(state), encoding="utf-8")

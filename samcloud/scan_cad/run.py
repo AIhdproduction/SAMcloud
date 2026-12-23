@@ -62,6 +62,58 @@ def _run_key(project: Path, source: Path) -> str:
     return digest.hexdigest()
 
 
+def changed_storeys(old: dict[str, Any], levels: list[dict[str, Any]]) -> dict[str, str]:
+    """Ids of the last split (``levels`` of its manifest) that no longer name the same storey, each with the reason."""
+    from samcloud.dxf.jobs import LEVEL_RENUMBERED_M
+
+    floors, now = {level: float(entry["floor_z"]) for level, entry in old.items()}, {str(level["id"]): level for level in levels}
+    changed = {}
+    for level, floor in floors.items():
+        if level not in now:
+            changed[level] = f"storey {old[level].get('name')} (floor {floor:.2f}) was not found again"
+            continue
+        new = float(now[level]["floor_z"])
+        if abs(new - floor) > LEVEL_RENUMBERED_M or min(floors, key=lambda other: abs(floors[other] - new)) != level:
+            changed[level] = f"was storey {old[level].get('name')} (floor {floor:.2f}), now {now[level].get('name')} (floor {new:.2f})"
+    return changed
+
+
+def set_aside_changed_storeys(project: Path) -> dict[str, Any] | None:
+    """Move away what belongs to a storey whose id changed: nothing is deleted, but the user's edits must not act on another
+    storey and its drawings must not look current.  Called before the new split.
+
+    Edits, requests and chat go where those of a deleted storey go (``products/assistant/deleted/<id>_<time_ns>``), drawings to
+    ``products/outdated_storeys/<time>``."""
+    from samcloud.bim.building_export import load_level_plan
+    from samcloud.dxf.jobs import export_manifest_path, replace_with_retry
+    from samcloud.dxf.state import load_state
+    from samcloud.dxf.writer import sanitize_dxf_name
+
+    old, products, levels = read_manifest(project).get("levels") or {}, project / "products", load_state(project).levels
+    changed, now = changed_storeys(old, levels), {str(level["id"]): level.get("name") for level in levels}
+    moves = [products / kind / level for level in changed for kind in ("dxf", "bim")]
+    renamed = [level for level in old if level in changed or old[level].get("name") != now[level]]
+    labels = {str(name) for level in renamed for name in (old[level].get("name"), getattr(load_level_plan(project, level), "level_name", None)) if name}
+    names = {f"{sanitize_dxf_name(project.name)}_{sanitize_dxf_name(label)}{part}.dxf" for label in labels for part in ("", "_3d", "_clean")}
+    exports = [path for path in (products / "dxf" / "export").glob("*.dxf*") if path.name.split(".dxf")[0] + ".dxf" in names]
+    last = export_manifest_path(project)
+    if last.is_file() and {Path(name).name for name in _read_report(last).get("files") or []} & names:
+        exports.append(last)
+    target = products / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    drawings = {path: target / path.relative_to(products) for path in moves + exports if path.exists()}
+    folders = {level: products / "assistant" / "deleted" / f"{level}_{time.time_ns()}" for level in changed if (products / "assistant" / level).is_dir()}
+    edits = {level: str(folder) for level, folder in folders.items() if (products / "assistant" / level / "edits.json").is_file()}
+    if not drawings and not folders:
+        return None
+    for path, place in [*((products / "assistant" / level, folder) for level, folder in folders.items()), *drawings.items()]:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            replace_with_retry(path, place)
+        except PermissionError as error:
+            raise RuntimeError(f"{path} belongs to another storey now and is in use; close it and start the run again") from error
+    return {"levels": changed, "edits_not_applied": edits, "drawings": str(target) if drawings else None}
+
+
 def _read_report(target: Path) -> dict[str, Any]:
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
@@ -122,6 +174,9 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
     if levels is None and not (report.get("clouds") == "done" and (clouds_dir(project) / MANIFEST).is_file()):
         started = time.perf_counter()
         _job(project, source, "prepare_levels")
+        if aside := set_aside_changed_storeys(project):
+            report["outdated_storeys"] = aside
+            print(f"Storeys changed, their old edits and drawings are kept: {aside}", flush=True)
         note("storeys", started)
         started = time.perf_counter()
         split_project(project, source)
@@ -182,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = [level for level, state in report["levels"].items() if state != "done"]
     if str(report.get("outdoor", "")).startswith("failed"):
         failed.append("outdoor")
-    print(json.dumps({"levels": report["levels"], "warnings": report.get("warnings", {}), "outdoor": report.get("outdoor"), "seconds": report["seconds"]}, default=str))
+    print(json.dumps({"levels": report["levels"], "warnings": report.get("warnings", {}), "outdated_storeys": report.get("outdated_storeys"), "outdoor": report.get("outdoor"), "seconds": report["seconds"]}, default=str))
     return 1 if failed else 0
 
 

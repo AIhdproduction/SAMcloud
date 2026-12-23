@@ -24,6 +24,7 @@ FOOTPRINT_REACH_M = 1.0  # walls and window reveals lie outside the floor / ceil
 CLUTTER_REACH_M = 3.0  # a cluttered room or a stairwell shows its ceiling but no floor
 EAVES_CELLS = 5  # narrower ceilings away from a room are eaves and balcony slabs
 STRIP_CELLS = 8  # least size of a strip of floor or ceiling between two parts of a storey
+RECESS_M = 6.0  # longest stretch of a front that lies farther out than its neighbours in the same line, seen from the room
 CORNER_CELLS = 2  # the outside of a side wall, not the neighbour's facade
 MIN_FOOTPRINT_M2 = 4.0  # smaller islands are views through windows and reflections
 TOP_M = 1.5  # without a storey above and without a ceiling height
@@ -127,7 +128,14 @@ def _with_walls(interior: np.ndarray) -> np.ndarray:
     for line in (np.ones((2 * reach + 1, 1)), np.ones((1, 2 * reach + 1))):
         out |= ndimage.binary_dilation(ndimage.binary_erosion(interior, line.T), line)
     narrow = interior & ~ndimage.binary_opening(interior)  # a niche or passage the core has lost
-    return out | ndimage.binary_dilation(interior, np.ones((3, 3)), iterations=CORNER_CELLS) | ndimage.binary_dilation(narrow, iterations=reach)
+    out |= ndimage.binary_dilation(interior, np.ones((3, 3)), iterations=CORNER_CELLS) | ndimage.binary_dilation(narrow, iterations=reach)
+    recesses = np.zeros_like(out)  # a front runs on past a cavity, a deep sill or clutter when it goes on in the same line on both sides
+    outwards, sideways = np.ones((4 * reach + 1, 1)), np.ones((1, int(RECESS_M / CELL_M)))
+    for front, line in ((outwards, sideways), (outwards.T, sideways.T)):
+        closed = ndimage.binary_closing(np.pad(out, line.size), line)[line.size:-line.size, line.size:-line.size]
+        recess = ndimage.binary_opening(ndimage.binary_dilation(interior, front) & closed & ~out, np.ones((1, reach)) if front is outwards else np.ones((reach, 1)))
+        recesses |= ndimage.binary_dilation(recess, np.ones((3, 1)) if front is outwards else np.ones((1, 3)))  # with the thickness of its wall
+    return out | recesses
 
 
 def split_storeys(

@@ -490,9 +490,13 @@ class ScanRun:
         review = self.state["stages"].get("AI review", {})
         if review.get("done") or review.get("error"):
             record_in_run_summary(self.project, _read(self.reports / "auto_dxf.json").get("ai_review_lines", []))
-        _add_warning(self.project, "; ".join(
-            f"{name}: {entry['error']}" + (f" ({', '.join(entry['failed'])})" if entry.get("failed") else "")
-            for name, entry in self.state["stages"].items() if entry.get("error")))
+        problems = [f"{name}: {entry['error']}" + (f" ({', '.join(entry['failed'])})" if entry.get("failed") else "")
+                    for name, entry in self.state["stages"].items() if entry.get("error")]
+        aside = _read(self.reports / "scan_cad.json").get("outdated_storeys") or {}
+        if aside.get("edits_not_applied"):
+            problems.append(f"the edits of {', '.join(aside['edits_not_applied'])} belong to other storeys now and were not applied; "
+                            "they are kept in products/assistant/deleted")
+        _add_warning(self.project, "; ".join(problems))
 
     def _site_drawing(self) -> None:
         """The site plan of the outdoor zone beside the storey plans. It is made in the turned frame of the storeys."""

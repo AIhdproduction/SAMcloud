@@ -31,11 +31,14 @@ CEILING_CELL_M = 0.25
 LOWEST_CEILING_M = 1.9
 KNEE_M = 0.6  # a lower ceiling counts where nothing is above it: a sloped roof that comes down to a knee wall
 ASSUMED_THICKNESS = frozenset({"one-sided", "sheet", "glazing-assumed"})
+BESIDE_DOORS = frozenset({"door-fill", "door-host"})  # pieces of wall the plan adds at a door, no more measured than the above
+FRONT_DEPTH_M = 0.45  # as deep as a front with its reveal, or the fins of its posts
 REVEAL_M = 0.65  # a shorter stub that stands on a front and ends free is the side of a window or of a radiator niche
 FRAME_HEAD_M = (1.95, 2.35)  # the head of a door frame or its transom
 HEAD_CODES = (1, WALL_CODE, 103, 104, 108, 109)
 CORNER_M = 0.30  # a door front may miss the end of the crossing wall by this much
 MAX_GAP_M = 4.0  # double door with glazed side panels
+LINING = 6  # rows of OFFSET_M
 CLEAR = 2 * HALF_BAND + 2  # rows a face takes with it: its own noise tail must not make a second face
 
 
@@ -189,7 +192,8 @@ def _faces_along(points: np.ndarray, seen: np.ndarray, outdoor: np.ndarray, thet
                 before = low[0] + row * OFFSET_M + sign * 0.15  # on the side the face is seen from
                 tall = ceilings.tall(normal * before + np.outer(low[1] + (np.arange(first, last) + 0.5) * ALONG_M, direction), settings.tall_m)
             top |= (mask >> (tall / HEIGHT_M).astype(np.uint32)) > 0
-            solid = np.bitwise_count(mask & np.uint32(0b1111111100)) >= 3  # 0.4-2.0 m
+            lined = np.bitwise_or.reduce(bits[max(row - LINING, 0):row + LINING + 1, first:last], axis=0)  # with tiles or panels on it
+            solid = np.bitwise_count(lined & np.uint32(0b1111111100)) >= 3  # 0.4-2.0 m
             weight[max(row - CLEAR, 0):row + CLEAR + 1, first:last] = 0
             flags[max(row - CLEAR, 0):row + CLEAR + 1, first:last] = False
             if top.mean() < settings.min_tall_share:
@@ -407,7 +411,7 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
         covered = unary_union(beside).intersection(band).area / max(band.area, 1e-12) if beside else 0.0
         if wall.evidence.startswith("one-sided"):
             length = wall.end - wall.start
-            alone = length < settings.min_alone_m and not (bands and len(STRtree(bands).query(band.buffer(0.10), predicate="intersects")))
+            alone = length < settings.min_alone_m and not (bands and len(STRtree(bands).query(_reach(faces[wall.face], wall), predicate="intersects")))
             if covered >= 0.5 or length < settings.min_single_m or alone:
                 continue
         elif covered >= 0.7:
@@ -415,6 +419,11 @@ def pair_faces(faces: list[ScanFace], settings: ScanWallSettings = ScanWallSetti
         result.append(wall)
         bands.append(band)
     return result
+
+
+def _reach(face: ScanFace, wall: ScanWall) -> Polygon:
+    """The band of ``wall`` with what it may stand on: 0.10 m beside it, ``CORNER_M`` ahead of its ends."""
+    return wall_band(face, replace(wall, start=wall.start - CORNER_M + 0.10, end=wall.end + CORNER_M - 0.10)).buffer(0.10)
 
 
 def wall_band(face: ScanFace, wall: ScanWall) -> Polygon:
@@ -586,7 +595,11 @@ def _fronts_in_storey(faces: list[ScanFace], walls: list[ScanWall], ceiling: cKD
 
 
 def without_reveals(scan: ScanWalls) -> ScanWalls:
-    """Without the short stubs that stand square on a front and end free in the room, and those a cut front left alone."""
+    """Without the short stubs that stand square on a front and end free in the room, and those a cut front left alone.
+
+    A stub with a door or passage at its end is wall, and so is one with two measured sides that is longer than the front is deep."""
+    jambs = [middle + sign * axis * width / 2 for middle, axis, width, _ in _gaps(scan) for sign in (-1, 1)]
+    jambs = cKDTree(jambs) if jambs else None
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
     tree = STRtree(bands) if bands else None
 
@@ -594,13 +607,16 @@ def without_reveals(scan: ScanWalls) -> ScanWalls:
         wall, face = scan.walls[index], scan.faces[scan.walls[index].face]
         if wall.end - wall.start > REVEAL_M or wall.thickness > 0.25 or wall.evidence.startswith("glazing"):
             return False
-        if wall.evidence.startswith("one-sided") and len(tree.query(bands[index].buffer(0.10), predicate="intersects")) == 1:
+        if wall.evidence.startswith("one-sided") and len(tree.query(_reach(face, wall), predicate="intersects")) == 1:
             return True
-        ends = []
-        for at in (wall.start, wall.end):
-            tip = face.start + face.direction * at - face.facing * wall.thickness / 2
+        ends, tips = [], [face.start + face.direction * at - face.facing * wall.thickness / 2 for at in (wall.start, wall.end)]
+        if jambs is not None and np.isfinite(jambs.query(tips, distance_upper_bound=0.10)[0]).any():
+            return False
+        for tip in tips:
             ends.append([scan.walls[j] for j in tree.query(Point(tip).buffer(0.10), predicate="intersects") if j != index])
         fronts = [any((other.exterior or other.evidence.startswith("glazing")) and abs(float(scan.faces[other.face].direction @ face.direction)) < 0.1 for other in end) for end in ends]
+        if wall.evidence == "two-sided" and wall.end - wall.start > max([FRONT_DEPTH_M, *(other.thickness for end in ends for other in end)]):
+            return False
         return any(fronts) and not all(ends)
 
     return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if not reveal(index)])
@@ -747,13 +763,13 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
         return False
 
     def in_pane(middle: np.ndarray, axis: np.ndarray, width: float) -> bool:
-        """A window pane fills the place: its frame is window above a parapet, or next to no door point is in it."""
-        from samcloud.scan_cad.glazing import MIN_WINDOW_FRAME
+        """A window pane fills the place: its frame is window or without door points above a parapet, or next to no door point is in it."""
+        from samcloud.scan_cad.glazing import FANLIGHT_SILL_M, MIN_WINDOW_FRAME
 
         for pane in scan.windows:
             relative = middle - pane.center
             if abs(float(pane.axis @ axis)) > 0.98 and abs(float(relative @ (-pane.axis[1], pane.axis[0]))) <= 0.40 and abs(float(relative @ pane.axis)) < pane.width / 2:
-                return pane.sill > 0.5 and pane.window_frame >= MIN_WINDOW_FRAME or share(door, middle, axis, width, pane.thickness + 0.10) < 0.15
+                return 0.5 < pane.sill < FANLIGHT_SILL_M and (pane.window_frame >= MIN_WINDOW_FRAME or not pane.leaf) or share(door, middle, axis, width, pane.thickness + 0.10) < 0.15
         return False
 
     result = [opening for opening in known if opening.kind != "passage" and not (opening.kind == "DOOR" and (on_closed_wall(opening) or in_pane(

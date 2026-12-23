@@ -72,7 +72,7 @@ from samcloud.ortho.vector.upper_cabinets import UpperCabinetSettings, detect_up
 from samcloud.bim.furniture_footprint import TightFootprintSettings, instance_point_sets
 from samcloud.ortho.vector.upper_points import UpperPointSettings, detect_upper_cabinets_from_points, load_class_points, measured_z_band
 from samcloud.bim.depth_evidence.plan_use import PlanDepth, open_plan_depth, plan_depth_fingerprint
-from samcloud.ortho.vector.room_names import RoomNameSettings, name_halls, name_rooms, room_label_text, tag_for_name
+from samcloud.ortho.vector.room_names import RoomNameSettings, kitchens_are_no_bathrooms, name_halls, name_rooms, room_label_text, tag_for_name
 from samcloud.ortho.vector.builtin_fronts import BuiltinFrontSettings, _absorb_einb, _absorb_furniture, _strip_label, resolve_builtin_fronts, tall_furniture_mask
 from samcloud.ortho.vector.niche import NicheSettings, content_mask, resolve_recessed_niches
 from samcloud.ortho.vector.wardrobe_fronts import WardrobeFrontSettings, add_wardrobe_fronts
@@ -1613,6 +1613,8 @@ def _generate_indoor_clean_plan(
 
     report_progress(progress, 0.72, "Labelling enclosed room areas")
     tagged_points = _collect_room_tags(output_layers, units_per_metre)
+    if scan is not None:
+        tagged_points = kitchens_are_no_bathrooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_rooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_halls(sorted_rooms, room_names, [(opening.center, opening.axis_angle) for opening in openings if opening.kind in {"DOOR", "passage"}], units_per_metre, plan_settings.indoor_room_names)
     generic_number = 0

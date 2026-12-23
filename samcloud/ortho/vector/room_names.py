@@ -144,6 +144,21 @@ def name_rooms(
     return result
 
 
+def kitchens_are_no_bathrooms(
+    rooms: list[Polygon], tagged_points: Iterable[tuple[tuple[float, float], str]], units_per_metre: float, settings: RoomNameSettings = RoomNameSettings(),
+) -> list[tuple[tuple[float, float], str]]:
+    """``tagged_points`` without the shower and washbasin of a room with a kitchen unit and neither toilet nor bathtub."""
+    points = list(tagged_points)
+    dropped: set[int] = set()
+    for polygon in rooms:
+        zone = polygon.buffer(0.05 * max(float(units_per_metre), 1e-9))
+        inside = [index for index, ((x, y), _tag) in enumerate(points) if zone.contains(Point(float(x), float(y)))]
+        tags = [points[index][1] for index in inside]
+        if tags.count("kitchen") >= settings.kitchen_min_items and not {"toilet", "bathtub"} & set(tags):
+            dropped |= {index for index in inside if points[index][1] in SANITARY_TAGS}
+    return [point for index, point in enumerate(points) if index not in dropped]
+
+
 def name_halls(
     rooms: list[Polygon],
     decisions: list[RoomName],

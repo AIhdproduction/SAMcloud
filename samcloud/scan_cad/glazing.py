@@ -17,13 +17,14 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, WALL_CODE, ScanFace, ScanWall, ScanWalls, ScanWallSettings, _faces_along, part_in_storey
+from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, WALL_CODE, ScanFace, ScanWall, ScanWalls, ScanWallSettings, _faces_along, _runs, part_in_storey
 
-WINDOW_CODE = 104
+DOOR_CODE, WINDOW_CODE = 103, 104
 CELL_M = 0.05  # raster of a band: along it and in height
 DEPTH_M = 0.12  # posts and rails lie this close to the plane of their band
 MIN_BAND_M = 0.60
 MIN_PANE_M = 0.35
+SMALL_PANE_M = 0.25  # the glass of a toilet window, with a complete frame and on its own only
 MIN_PANE_HEIGHT_M = 0.40
 MAX_PANE_M = 4.0  # wider empty fields without a post are gaps in the scan
 POST_SHARE = 0.60  # a post is filled over this share of the glazed height ...
@@ -39,7 +40,9 @@ ROW_OF_PANES = 3
 FANLIGHT_SILL_M = 1.8
 WALL_DEPTH_M = 0.5  # window points this close in front of each other are frame, blind and outer frame in one wall
 MAX_GAP_M = 1.6  # bands of one line this close are one band: a pane whose frame has another class
+MAX_SASH_M, MEETING_STILE_M = 0.60, 0.25  # of a window with two sashes
 SAME_HEIGHT_M = 0.35  # sills and lintels of one row this close are one height (its median)
+FRAME_RUN_M = 0.60  # window points of a post over less than this height may be anything in front of the parapet
 SOLID_ROW = 0.60  # a row of the raster with points over this share of a field is parapet, rail or lintel
 RAIL_M = 0.30  # solid rows no thicker than this between empty ones are a rail of the frame
 
@@ -53,6 +56,8 @@ class Pane:
     head: float
     window_frame: float = 1.0  # share of the frame seen as window points
     thickness: float = 0.0  # of the wall the pane stands in
+    leaf: bool = True  # door points above its sill: it may be the glass of a door
+    open_from: float = math.inf  # nothing fills it from here on, although the frame of its posts may start higher
 
 
 def _bands(points: np.ndarray, directions: list[float]) -> list[ScanFace]:
@@ -113,14 +118,19 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     column = np.clip(((along[near] + 0.3) / CELL_M).astype(int), 0, columns - 1)
     row = np.clip((points[near, 2] / CELL_M).astype(int), 0, rows - 1)
     glass = points[near, 3] == WINDOW_CODE
-    seen, window = np.zeros((columns, rows), dtype=bool), np.zeros((columns, rows), dtype=bool)
+    seen, window, door = (np.zeros((columns, rows), dtype=bool) for _ in range(3))
     seen[column, row] = True
+    leafs = points[near, 3] == DOOR_CODE
+    door[column[leafs], row[leafs]] = True
     window[column[glass], row[glass]] = True
     whole = _field_heights(seen)
     # the height every post must fill: above the parapet, below the lintel of the band
     low, high = (whole if whole is not None and whole[1] - whole[0] >= MIN_PANE_HEIGHT_M else (0.9, min(2.1, top_m)))
     middle = seen[:, int(low / CELL_M):int(high / CELL_M)]
-    posts = ndimage.binary_closing(middle.mean(axis=1) >= POST_SHARE)
+    fill = middle.mean(axis=1)
+    posts = ndimage.binary_closing(fill >= POST_SHARE)
+    # a thin post stands out from what is beside it; a screen or a plant in front of the glass does not
+    posts &= ndimage.binary_opening(posts, np.ones(2)) | (fill - ndimage.minimum_filter(fill, footprint=[1, 0, 0, 0, 1]) > 0.2)
     # outside, a pier is often taken for window; its inner face shows wall over the whole height (a wall in front of the glass is a blind)
     beside = [0 if rooms is None else np.isfinite(rooms.query(band.start + np.outer(np.arange(0.0, band.length, 0.25), band.direction) + side * band.facing, distance_upper_bound=0.25)[0]).sum() for side in (-1, 1)]
     inwards = float(np.sign(beside[1] - beside[0]))
@@ -147,7 +157,7 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
 
     def pane_of(first: int, last: int) -> Pane | None:
         width = (last - first) * CELL_M
-        if not MIN_PANE_M <= width <= MAX_PANE_M:
+        if not SMALL_PANE_M <= width <= MAX_PANE_M:
             return None
         field, blind = seen[first:last], window[first:last]
         heights = _field_heights(field & ~blind)
@@ -155,8 +165,8 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
             return None
         sill, head = heights
         # objects in front of the parapet leave holes in it: the pane starts where the window frame of its posts starts
-        starts = [np.flatnonzero(window[part].any(axis=0)) for part in (slice(max(first - 3, 0), first + 1), slice(last - 1, last + 3))]
-        starts = [float(np.quantile(rows_seen, 0.05)) * CELL_M for rows_seen in starts if len(rows_seen) >= 4]
+        frames = [_runs(window[part].any(axis=0), 2) for part in (slice(max(first - 3, 0), first + 1), slice(last - 1, last + 3))]
+        starts = [(a + 0.05 * (b - a)) * CELL_M for a, b in (next((run for run in runs if (run[1] - run[0]) * CELL_M >= FRAME_RUN_M), (0, 0)) for runs in frames) if b > a]
         if starts and head - min(starts) >= MIN_PANE_HEIGHT_M:
             sill = max(sill, min(starts))
         a, b = int(round(sill / CELL_M)), int(round(head / CELL_M))
@@ -167,9 +177,10 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
             return float(np.concatenate(sides).mean())
 
         window_frame = frame(window)
-        if frame(seen) < MIN_FRAME or window_frame < CLEAR_WINDOW_FRAME and (field & ~blind)[:, a:b].mean() > MAX_FILLED:
+        if frame(seen) < MIN_FRAME or window_frame < CLEAR_WINDOW_FRAME and (width < MIN_PANE_M or (field & ~blind)[:, a:b].mean() > MAX_FILLED):
             return None
-        return Pane(band.start + band.direction * (((first + last) / 2) * CELL_M - 0.3), band.direction, width, sill, head, window_frame)
+        leaf = door[max(first - 3, 0):last + 3, a + 2:b].any(axis=0).mean() >= 0.2
+        return Pane(band.start + band.direction * (((first + last) / 2) * CELL_M - 0.3), band.direction, width, sill, head, window_frame, leaf=bool(leaf), open_from=heights[0])
 
     panes: list[Pane] = []
     whole_fields = fields(np.zeros_like(piers))
@@ -179,11 +190,29 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
             pane = next((pane_of(a, b) for a, b in whole_fields if a <= first and last <= b and last - first >= MIN_FREE_SHARE * (b - a)), None)
         if pane is not None:
             panes.append(pane)
+    panes = _sashes(panes)
+    panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
+        other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
     if len(panes) < ROW_OF_PANES:
         return [pane for pane in panes if pane.window_frame >= MIN_WINDOW_FRAME]
     sill, head = (float(np.median([getattr(pane, name) for pane in panes])) for name in ("sill", "head"))
-    return [replace(pane, sill=sill if abs(pane.sill - sill) <= SAME_HEIGHT_M else pane.sill, head=head if abs(pane.head - head) <= SAME_HEIGHT_M else pane.head)
+    return [replace(pane, sill=sill if abs(pane.sill - sill) <= SAME_HEIGHT_M or pane.open_from <= sill < pane.sill else pane.sill, head=head if abs(pane.head - head) <= SAME_HEIGHT_M else pane.head)
             for pane in panes]
+
+
+def _sashes(panes: list[Pane]) -> list[Pane]:
+    """Two narrow panes of one height with a frame between them are the sashes of one window."""
+    result: list[Pane] = []
+    for pane in panes:  # in the order along the band
+        last = result[-1] if result else None
+        apart = 0.0 if last is None else float((pane.center - last.center) @ pane.axis) - (pane.width + last.width) / 2
+        if last is None or max(last.width, pane.width) > MAX_SASH_M or apart > MEETING_STILE_M or abs(pane.sill - last.sill) > SAME_HEIGHT_M or abs(pane.head - last.head) > SAME_HEIGHT_M:
+            result.append(pane)
+            continue
+        width = last.width + apart + pane.width
+        result[-1] = replace(last, center=last.center + pane.axis * (width - last.width) / 2, width=width, sill=min(last.sill, pane.sill), head=max(last.head, pane.head),
+                             window_frame=min(last.window_frame, pane.window_frame), leaf=last.leaf or pane.leaf, open_from=max(last.open_from, pane.open_from))
+    return result
 
 
 def find_panes(points: np.ndarray, top_m: float, directions: list[float], rooms: cKDTree | None = None) -> list[tuple[ScanFace, list[Pane]]]:
