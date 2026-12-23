@@ -159,6 +159,10 @@ class RequestQueue:
             raise _error("assistant.queue.unreadable") from error
         if not isinstance(data, dict) or data.get("version") != QUEUE_VERSION or not isinstance(data.get("items"), list):
             raise _error("assistant.queue.unreadable")
+        for item in data["items"]:  # written by an earlier build
+            item.setdefault("signature", next(iter(item.pop("signatures", None) or []), None))
+            item.setdefault("looks", [])
+            item.setdefault("computed", None)
         return data
 
     def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
@@ -376,7 +380,7 @@ class RequestQueue:
             if found is not None:
                 others.add(found)
         other = others.pop() if len(others) == 1 else None
-        if other is None or self._computed() == item["computed"]:  # another element, not a new id of this one
+        if other is None or item["computed"] in (None, self._computed()):  # another element, not a new id of this one
             return None
         return domain.refresh_selection({**selection, "id": other}, model)
 

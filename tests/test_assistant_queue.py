@@ -951,3 +951,18 @@ def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: Ass
     assert (state.levels_meta.get("set_aside") or {}) == {
         **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "2"} if len(floors) == 2 else {})}  # what the page tells the user
     assert (service.model().to_dict() == automatic) == (not kept)
+
+
+def test_a_list_of_an_earlier_build_is_still_read(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(service)
+    data = json.loads(service.queue.path.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        item["signatures"] = [item.pop("signature")]
+        del item["looks"], item["computed"]
+    service.queue.path.write_text(json.dumps(data), encoding="utf-8")
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    assert status(service) == {1: "proposed", 2: "proposed", 3: "proposed"}
+    model = service.model()
+    next(item for item in model.furniture if item.id == "F001").id = "F009"
+    assert service.queue._locate(by_number(service, 3), service._work_domain(), model) is None  # never a guess
