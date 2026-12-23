@@ -56,7 +56,7 @@ PANORAMA_RATES: dict[str, float] = {
 # Laser scans: measured on parts of two buildings (RTX 4090, 2026-12); panorama = six cube faces of 3-4k pixels.
 SCAN_RATES: dict[str, float] = {
     "scan_import": 2.0,            # per million points in the files
-    "classification": 650.0,       # per panorama (about 216 SAM tiles)
+    "classification": 530.0,       # per panorama: about 95 native and 68 coarse SAM tiles, then the vote (487-498 s + 30 s)
     "scan_cloud": 0.5,             # per million points in the files
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
     "scan_full": 1.0,              # per million points in the files, first guess

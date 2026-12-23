@@ -52,7 +52,7 @@ SCAN_IMPORT_BYTES = 145
 # Per kept point, with 0.54 points of the 1 cm cloud and 0.22 cells of 2 cm: LAZ 12, classified PLY 12, LAS 24, cells
 # and visible cells 16, viewer 4 plus its temporary LAS 20, plans and models 10.
 SCAN_RESULT_BYTES = 98
-SCAN_EVIDENCE_BYTES = 30e6  # per panorama: class evidence of the tiles (measured 12-24 MB)
+SCAN_EVIDENCE_BYTES = 35e6  # per panorama: class evidence of the native and the coarse tiles (measured 25-28 MB)
 SCAN_EXPORT_BYTES = 1e9  # DXF, IFC, plan images (finished projects: up to 0.7 GB)
 SCAN_FULL_EXPORT_BYTES = 12  # per scanned point: LAZ in full resolution
 

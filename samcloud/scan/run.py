@@ -30,12 +30,12 @@ from samcloud.acquisition.scan import check_scan, is_scan
 from samcloud.engine.eta import ProgressEstimator, RateStore
 from samcloud.engine.run_summary import RunSummary
 
+from .classify import TILING
 from .import_scan import _scene_list, _write_json, import_scan
 from .precheck import inspect
 from .products import publish, result_folder
 from .status import STATE, read_json as _read
 
-TILING = "native"
 # Raise it when the classifier, the rules or the transfer give other results: finished projects are then classified again
 # from the stored SAM evidence, which has its own version in ``classify``.
 RESULTS_VERSION = 1

@@ -278,15 +278,16 @@ def test_two_zones_flags_and_ids_reach_the_final_cloud(tmp_path, monkeypatch, de
     monkeypatch.setattr(scan_run.ScanRun, "_drawings", lambda *_: None)
     assert scan_run.main(["--project", str(project)]) == 0
     las = laspy.read(project / "products" / "classified" / "classified.las")
-    scan = laspy.read(project / "products" / "scan_classes" / "native" / "scan_1cm.laz")
+    result = project / "products" / "scan_classes" / scan_run.TILING / "scan_1cm.laz"
+    scan = laspy.read(result)
     zone, flags = np.asarray(las["zone"]), np.asarray(las["flags"])
     assert set(np.unique(zone)) >= {1, 2}
     kept = flags == 0
     assert np.array_equal(np.asarray(las.classification)[kept], np.asarray(scan.classification)[kept])
     scan["flags"][:1000] = 2  # moving persons: they stay in the cloud without a class and without an object
     scan["instance_id"][:1000] = 1
-    scan.write(project / "products" / "scan_classes" / "native" / "scan_1cm.laz")
-    publish(project, "native", "indoor", lambda _share: None)
+    scan.write(result)
+    publish(project, scan_run.TILING, "indoor", lambda _share: None)
     las = laspy.read(project / "products" / "classified" / "classified.las")
     assert (np.asarray(las.classification)[:1000] == 1).all() and not np.asarray(las["instance_id"])[:1000].any()
 
