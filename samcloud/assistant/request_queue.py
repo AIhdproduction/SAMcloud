@@ -45,6 +45,7 @@ from samcloud.assistant.history import (
     _redact,
     _replay_with_mapping,
     _scrub,
+    _sha256,
 )
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import CHARS_PER_TOKEN, estimate_tokens
@@ -120,6 +121,11 @@ _GUARD = threading.Lock()
 
 def _error(key: str, **params: Any) -> HistoryError:
     return HistoryError(t(key, **params), key=key, params=params)
+
+
+def removable(item: dict[str, Any]) -> bool:
+    """Finished; a rejected or undone request that is ticked again waits for sending."""
+    return item["status"] in FINISHED and not (item["send"] and item["status"] in SENDABLE)
 
 
 def error_text(error: Exception) -> str:
@@ -244,14 +250,21 @@ class RequestQueue:
         if len(places) != 1:
             raise _error("assistant.queue.one_location" if places else "assistant.queue.no_location")
         place = copy.deepcopy(places[0])
-        signatures = []
+        known: dict[str, Any] = {"signature": None, "looks": [], "computed": None}
         if place["type"] == "element":
             domain = self.service._work_domain()
-            signature = signature_of(domain, domain.current_model(), str(place.get("id") or ""))
-            if signature is None:
+            known["signature"] = signature_of(domain, domain.current_model(), str(place.get("id") or ""))
+            if known["signature"] is None:
                 raise _error("assistant.queue.location_lost")
-            signatures = [signature]
-        return {"selection": place, "signatures": signatures, "label": self.service.chip_label(place)}
+            known["computed"] = self._computed()
+        return {"selection": place, **known, "label": self.service.chip_label(place)}
+
+    def _computed(self) -> str:
+        """Which computation the automatic plan comes from: within one, an id always names the same element."""
+        history = self._history()
+        edited = history._state_hash() == _sha256(history.plan_path) and (history.active_edits() or history.stale_edits())
+        base = history.base_plan() if edited else None
+        return history.backend.semantic_hash(history.current_plan() if base is None else base)
 
     @staticmethod
     def _text(text: str) -> str:
@@ -320,8 +333,8 @@ class RequestQueue:
         gone: list[dict[str, Any]] = []
 
         def drop(data: dict[str, Any]) -> None:
-            gone.extend(item for item in data["items"] if item["status"] in FINISHED)
-            data["items"] = [item for item in data["items"] if item["status"] not in FINISHED]
+            gone.extend(item for item in data["items"] if removable(item))
+            data["items"] = [item for item in data["items"] if item not in gone]
 
         self._update(drop)
         for item in gone:
@@ -347,15 +360,25 @@ class RequestQueue:
         selection = item["selection"]
         if selection.get("type") != "element":
             return dict(selection)
-        backend = domain.history_backend()
-        for signature in reversed(item["signatures"]):
+        backend, own = domain.history_backend(), str(selection["id"])
+        rows, history = {row["uid"]: row["status"] for row in self._read()["items"]}, self._history()
+        valid = [look["signature"] for look in item["looks"]  # not of a rejected, failed or undone change
+                 if rows.get(look["by"]) in WITH_CHANGE or history.live_request_edit(look["by"]) is not None]
+        others: set[str | None] = set()
+        for signature in (*valid, item["signature"]):
             try:
-                found = backend.resolve_signature(model, signature, preferred_id=str(selection["id"]), strict=True)
-            except EditError:
-                return None
+                found = backend.resolve_signature(model, signature, preferred_id=own, strict=True)
+            except EditError:  # matches several
+                found = None
+                others.add(None)
+            if found == own:
+                return domain.refresh_selection(dict(selection), model)
             if found is not None:
-                return domain.refresh_selection({**selection, "id": found}, model)
-        return None
+                others.add(found)
+        other = others.pop() if len(others) == 1 else None
+        if other is None or self._computed() == item["computed"]:  # another element, not a new id of this one
+            return None
+        return domain.refresh_selection({**selection, "id": other}, model)
 
     def spots(self, view: QueueView, items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """{uid: {"bounds" (metres), "z", "global_id", "marking"}} of the locations as they are now, for the numbers in
@@ -800,23 +823,28 @@ class RequestQueue:
         """A request may point at an element this packet changed: remember how the same element looks after each change of
         the packet, so it is found again whichever of them are accepted.  Also for the requests of the packet itself: a
         rejected one is sent again.  A new element that got the old id is not the same element."""
-        steps = [item.proposal for item in sorted(batch.items.values(), key=lambda item: item.position) if item.proposal is not None]
-        created = {element for proposal in steps for element in proposal.created}
+        uids = {int(item["number"]): item["uid"] for item in self.items()}
+        steps = [(uids.get(item.number), item.proposal) for item in sorted(batch.items.values(), key=lambda item: item.position)
+                 if item.proposal is not None]
+        created = {element for _uid, proposal in steps for element in proposal.created}
         additions: dict[str, list[dict[str, Any]]] = {}
         for item in self.items():
             before = self._locate(item, domain, view.model) if item["selection"].get("type") == "element" else None
             if before is None or before["id"] in created:
                 continue
-            looks = [signature_of(domain, proposal.plan, before["id"]) for proposal in steps]
-            for look in looks:
-                if look is not None and look not in [*item["signatures"], *additions.get(item["uid"], [])]:
-                    additions.setdefault(item["uid"], []).append(look)
-        if additions:
-            def store(data: dict[str, Any]) -> None:
-                for item in data["items"]:
-                    item["signatures"] = [*item["signatures"], *additions.get(item["uid"], [])]
+            last = signature_of(domain, view.model, before["id"])
+            for uid, proposal in steps:
+                look = signature_of(domain, proposal.plan, before["id"])
+                if look is not None and look != last:
+                    additions.setdefault(item["uid"], []).append({"by": uid, "signature": look})
+                last = look
+        sent = {uids.get(number) for number in batch.items}
 
-            self._update(store)
+        def store(data: dict[str, Any]) -> None:
+            for item in data["items"]:  # what a request sent again proposed before does not count any more
+                item["looks"] = [*(look for look in item["looks"] if look["by"] not in sent), *additions.get(item["uid"], [])]
+
+        self._update(store)
 
     def _log(self, items: list[BatchItem], result: TurnResult) -> None:
         """The packet in the chat history of the level, like a normal question and its answer."""
@@ -971,4 +999,4 @@ class RequestQueue:
         return report
 
 
-__all__ = ["EDITABLE", "FINISHED", "SENDABLE", "WITH_CHANGE", "QueueView", "RequestQueue", "SendReport", "SendState", "error_text"]
+__all__ = ["EDITABLE", "FINISHED", "SENDABLE", "WITH_CHANGE", "QueueView", "RequestQueue", "SendReport", "SendState", "error_text", "removable"]

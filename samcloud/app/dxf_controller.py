@@ -153,6 +153,10 @@ class DxfPageController:
         self._result_memo: dict[str, tuple[tuple[int, int], DxfPlanResult]] = {}
         self._ortho_result_memo: dict[str, tuple[tuple[int, int], OrthoResult]] = {}
         self.refresh_state()
+        if self.state.levels_aside:  # the app or a job stopped while it put a storey aside
+            from samcloud.assistant.storeys import finish_storeys
+
+            finish_storeys(self.project_dir, self.state)
         if self._las_path is None and self.state.view.get("las_path"):
             self._las_path = Path(str(self.state.view["las_path"])).resolve()
         # The interactive DXF page calls sync_export_language() itself once (DxfPage.build); constructing a controller
@@ -500,15 +504,18 @@ class DxfPageController:
         raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
 
     def add_level(self, floor_z: float, ceiling_z: float | None = None, name: str | None = None) -> dict[str, Any]:
-        """Add a new indoor level to state with unique ID; the id of a deleted level with plan files is not used again."""
-        from samcloud.assistant.paths import result_cache_dir
+        """Add a new indoor level to state with unique ID; an id that still has plan or assistant files is not used again."""
+        from samcloud.assistant.paths import assistant_dir, result_cache_dir
 
+        self.refresh_state()  # another page may have changed the storeys
         existing_ids = {lvl["id"] for lvl in self.state.levels}
         idx = len(self.state.levels) + 1
         while f"level_{idx}" in existing_ids:
             idx += 1
         level_name = str(name) if name is not None else str(idx)
-        while f"level_{idx}" in existing_ids or result_cache_dir(self.project_dir, f"level_{idx}").exists():
+        while f"level_{idx}" in existing_ids or any(
+            folder(self.project_dir, f"level_{idx}").exists() for folder in (assistant_dir, result_cache_dir)
+        ):
             idx += 1
         new_id = f"level_{idx}"
         new_level = {
@@ -551,20 +558,20 @@ class DxfPageController:
         save_state(self.project_dir, self.state)
 
     def delete_level(self, level_id: str) -> None:
-        """Remove a level from state; its AI edits, requests and chat are put aside (see ``retire_level``)."""
+        """Remove a level from state; its AI edits, requests and chat are put aside (see :mod:`samcloud.assistant.storeys`)."""
         from samcloud.assistant.history import HistoryError
-        from samcloud.assistant.service import retire_level
+        from samcloud.assistant.storeys import save_storeys
 
-        remaining = [lvl for lvl in self.state.levels if lvl["id"] != level_id]
-        if len(remaining) == len(self.state.levels):
+        before = self.refresh_state().levels  # another page may have changed the storeys
+        self.state.levels = [lvl for lvl in before if lvl["id"] != level_id]
+        if len(self.state.levels) == len(before):
             raise ValueError(t("dxf_ui.errors.level_not_found", level=level_id))
-        try:
-            retire_level(self.project_dir, level_id)
-        except HistoryError as error:
-            raise ValueError(str(error)) from error
-        self.state.levels = remaining
         mark_levels_edited(self.state)
-        save_state(self.project_dir, self.state)
+        try:
+            save_storeys(self.project_dir, self.state, before)
+        except HistoryError as error:
+            self.refresh_state()
+            raise ValueError(str(error)) from error
 
     def set_view_option(self, key: str, value: Any) -> None:
         """Set a view configuration option in state."""
@@ -980,6 +987,11 @@ class DxfPageController:
 
         ``assistant`` (export only): the AI assistant's export after accept / undo - always the ortho plan, and a stale
         cached plan is exported as it is (``run_export(allow_stale_plan=True)``) instead of failing."""
+        if action in {"levels", "prepare_levels", "run_all"}:  # may give the id of a storey to another one
+            from samcloud.assistant.storeys import assistant_works
+
+            if assistant_works(self.project_dir, self.state.levels):
+                raise ValueError(t("assistant.agent.busy"))
         if self.blocked_message is not None:
             raise ValueError(self.blocked_message)
         if self.profile_required:

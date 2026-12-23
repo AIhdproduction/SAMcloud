@@ -437,7 +437,7 @@ class QueueBox:
 
     @ui.refreshable_method
     def box(self) -> None:
-        from samcloud.assistant.request_queue import FINISHED
+        from samcloud.assistant.request_queue import removable
 
         self._read()
         if self.error:
@@ -463,7 +463,7 @@ class QueueBox:
                     "assistant-queue-note")
             self._send_row(state, locked)
             self._accept_row(locked)
-            if any(item["status"] in FINISHED for item in self.items):
+            if any(removable(item) for item in self.items):
                 ui.button(t("assistant.queue.ui.remove_finished"), icon="playlist_remove", on_click=self.remove_finished).props(
                     "flat dense no-caps size=sm").mark("assistant-queue-remove-finished").set_enabled(not locked)
 

@@ -558,10 +558,14 @@ def live_panels(key: tuple[str, str]) -> list["AssistantPanel"]:
 
 
 def forget_level(project: Path | str, level_id: str) -> None:
-    """A storey was deleted: a later one with the same id must not start with its unsent text and selection."""
+    """A storey was deleted or detected again: a later one with the same id must not start with its unsent text, selection and
+    open proposal."""
+    from samcloud.assistant.service import _PENDING, _key
+
     key = _level_key(SimpleNamespace(project=project, level_id=level_id))
     _KEPT.pop(key, None)
     _TURNS.pop(key, None)
+    _PENDING.pop(_key(Path(project), level_id), None)
 
 
 def _give_back(key: tuple[str, str], prompt: str) -> None:

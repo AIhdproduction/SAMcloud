@@ -46,7 +46,7 @@ from typing import Any, Iterator
 
 from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import Change, EditError, EditOp, Proposal, diff_plans, resolve_signature
-from samcloud.assistant.paths import assistant_dir, plan_model_path
+from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
@@ -183,11 +183,18 @@ def _unlock(handle: Any) -> None:
         pass
 
 
+def refuse_gone_storey(project: Path, level_id: str) -> None:
+    if storey_gone(project, level_id):
+        raise HistoryError("This storey was deleted or detected again.", key="assistant.history.level_gone")
+
+
 @contextmanager
 def _locked(directory: Path) -> Iterator[None]:
-    """Exclusive writer lock (OS file lock on ``.lock``: released by the OS when a writer crashes)."""
-    directory.mkdir(parents=True, exist_ok=True)
+    """Exclusive writer lock (OS file lock on ``.lock``: released by the OS when a writer crashes).  Refuses a deleted
+    storey: an old page or a running accept must not create its folder again."""
     with _THREAD_LOCK:
+        refuse_gone_storey(directory.parents[2], directory.name)
+        directory.mkdir(parents=True, exist_ok=True)
         with open(directory / LOCK_FILENAME, "a+b") as handle:
             started = time.monotonic()
             while not _try_lock(handle):
@@ -300,6 +307,21 @@ class History:
 
     def base_plan(self) -> BuildingPlan | None:
         return self.backend.load(self.base_path) if self.base_path.is_file() else None
+
+    def give_back_base(self) -> None:
+        """Write the automatic plan back over the edited one, for a storey whose edits are put aside.  A plan that was
+        computed again since is automatic already and stays."""
+        if not self.base_path.is_file() or not self.plan_path.is_file():
+            return
+        with _locked(self.directory):
+            state, current = self._state() or {}, _sha256(self.plan_path)
+            edited = current in (state.get("plan_model_sha256"), state.get("pending_sha256"))
+            if not edited:
+                self._read()
+                expected = self._expected(self.base_plan())
+                edited = expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(self.current_plan())
+            if edited:
+                _atomic_write(self.plan_path, _read_text(self.base_path))
 
     def current_plan(self) -> BuildingPlan:
         return self.backend.load(self.plan_path)

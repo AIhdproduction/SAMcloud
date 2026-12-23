@@ -101,6 +101,9 @@ class ChatStore:
         return [m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else []
 
     def _write(self, messages: list[dict[str, Any]]) -> None:
+        from samcloud.assistant.history import refuse_gone_storey
+
+        refuse_gone_storey(self.path.parents[3], self.path.parent.name)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps({"version": CHAT_VERSION, "messages": messages[-MAX_MESSAGES:]}, ensure_ascii=False, indent=1)
         temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")

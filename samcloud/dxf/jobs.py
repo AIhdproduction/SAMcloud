@@ -333,6 +333,7 @@ def run_levels(
     """Detect storeys and persist to project state."""
     xyz, cls = _load_points_for_analysis(project_dir, las_path, progress, cancel, logger)
     state = load_state(project_dir)
+    before = state.levels
 
     logger.info("Detecting levels...")
     from samcloud.scan_cad.project import is_scan_project
@@ -344,7 +345,13 @@ def run_levels(
     else:
         state.levels = _detect_state_levels(state, xyz, cls, progress=progress, cancel=cancel)
     mark_levels_detected(state, las_path)
-    save_state(project_dir, state)
+    from samcloud.assistant.storeys import save_storeys
+
+    if aside := save_storeys(project_dir, state, before):
+        logger.warning(f"Other storeys than before: the AI edits, requests and chat of {', '.join(aside.values())} no longer apply; "
+                       "they are kept in products/assistant/deleted.")
+        state.levels_meta["set_aside"] = aside  # the page tells the user
+        save_state(project_dir, state)
     logger.info(f"Detected {len(state.levels)} levels.")
 
 

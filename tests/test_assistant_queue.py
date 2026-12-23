@@ -4,18 +4,24 @@ edit per request, dependencies, the eye view, accept / accept all / reject / und
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 import threading
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from assistant_synthetic import CHAIR_BOX, EMPTY_BOX, LEVEL_ID
+from assistant_synthetic import CHAIR_BOX, EMPTY_BOX, LEVEL_ID, renumbered_recompute
+from samcloud.app.i18n import t
 from samcloud.assistant import agent as agent_module
 from samcloud.assistant import request_queue as queue_module
 from samcloud.assistant import settings as ai_settings
 from samcloud.assistant.agent import TurnResult
+from samcloud.assistant.chat_store import ChatStore
 from samcloud.assistant.history import History, HistoryError
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import ChatMessage, ContextError, ModelInfo, RateLimited, ToolCall
@@ -709,9 +715,11 @@ def test_remove_finished_keeps_everything_open(service: AssistantService, monkey
 
 def _storey(service: AssistantService) -> Any:
     from samcloud.app.dxf_controller import DxfPageController
+    from samcloud.dxf.state import save_state
 
     controller = DxfPageController(service.project)
-    controller.state.levels = [{"id": LEVEL_ID, "name": "1", "floor_z": 0.0, "ceiling_z": 2.6, "checked": True}]
+    controller.state.levels = [{"id": LEVEL_ID, "name": "EG", "floor_z": 0.0, "ceiling_z": 2.6, "checked": True}]
+    save_state(service.project, controller.state)
     return controller
 
 
@@ -743,4 +751,203 @@ def test_a_storey_the_assistant_works_on_is_not_deleted(service: AssistantServic
     controller = _storey(service)
     with service._ask_lock(), pytest.raises(ValueError):
         controller.delete_level(LEVEL_ID)
+    with service._ask_lock(), pytest.raises(ValueError, match=re.escape(t("assistant.agent.busy"))):  # the detection may give its id to another storey
+        controller.start_job("prepare_levels")
     assert [level["id"] for level in controller.state.levels] == [LEVEL_ID] and len(service.queue.items()) == 1
+
+
+# ------------------------------------------------------------------------------------------------ the same element or none
+
+
+def _add_table(service: AssistantService, x: float, y: float) -> str:
+    """A second table like F001 at (x, y), stored without the assistant; returns its id."""
+    from samcloud.bim.plan_model import save_plan_model
+
+    plan = service.model()
+    first = next(item for item in plan.furniture if item.id == "F001")
+    points = [tuple(point) for point in first.footprint]
+    dx, dy = x - sum(p[0] for p in points) / len(points), y - sum(p[1] for p in points) / len(points)
+    plan.furniture.append(replace(copy.deepcopy(first), id="F009", footprint=[(px + dx, py + dy) for px, py in points]))
+    save_plan_model(plan, service.plan_path.parent)
+    return "F009"
+
+
+def _middle(plan: Any, element: str) -> tuple[float, float]:
+    points = next(item for item in plan.furniture if item.id == element).footprint
+    return sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points)
+
+
+def test_a_rejected_change_never_leads_to_another_element(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    moved = add(service, TABLE, "move it 1 m")
+    add(service, TABLE, "turn it")
+    service.queue.choose(by_number(service, 2)["uid"], False)
+    use(monkeypatch, Model([answer((1, "move_furniture", {"target": "F001", "dx_m": 1.0, "dy_m": 0.0}), (1, "done", "")), say("ok")]))
+    service.queue.send()
+    assert status(service)[1] == "proposed", by_number(service, 1)["message"]
+    x, y = _middle(service.model(), "F001")
+    service.queue.reject(moved)
+    _add_table(service, x + 1.0, y)  # an equal table where the rejected change wanted the first one
+    model = service.model()
+    place = service.queue._locate(by_number(service, 2), service._work_domain(), model)
+    assert place is not None and place["id"] == "F001"
+    model.furniture = [item for item in model.furniture if item.id != "F001"]
+    assert service.queue._locate(by_number(service, 2), service._work_domain(), model) is None
+
+
+def test_another_id_is_the_same_element_only_after_a_new_computation(service: AssistantService) -> None:
+    from samcloud.bim.plan_model import load_plan_model, save_plan_model
+
+    add(service, {"type": "element", "kind": "room", "id": "R002"}, "it is an office")
+    item, domain, model = by_number(service, 1), service._work_domain(), service.model()
+    room = next(room for room in model.rooms if room.id == "R002")
+    room.id = "R077"  # the same computation: this is another element
+    assert service.queue._locate(item, domain, model) is None
+    plan_file = service.plan_path
+    save_plan_model(renumbered_recompute(load_plan_model(plan_file)), plan_file.parent)
+    place = service.queue._locate(item, domain, service.model())
+    assert place is not None and place["id"] == "R001"
+
+
+def test_remove_finished_keeps_what_is_ticked_for_sending_again(service: AssistantService) -> None:
+    three(service)
+    _write(service, 1, status="rejected", send=True)
+    _write(service, 2, status="rejected", send=False)
+    _write(service, 3, status="undone", send=False)
+    assert service.queue.remove_finished() == 2
+    assert status(service) == {1: "rejected"}
+
+
+# ------------------------------------------------------------------------------------ deleted and newly detected storeys
+
+
+def _applied(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The first request of ``three`` applied; returns the automatic plan before it."""
+    automatic = service.model().to_dict()
+    uids = three(service)
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    service.queue.accept(uids[0])
+    assert service.model().to_dict() != automatic
+    return automatic
+
+
+def _put_aside(service: AssistantService) -> list[Path]:
+    return sorted((service.project / "products" / "assistant" / "deleted").glob(f"{LEVEL_ID}_*"))
+
+
+def test_a_deleted_storey_gives_the_automatic_plan_back(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.bim.building_export import stale_level_reasons
+
+    automatic = _applied(service, monkeypatch)
+    _storey(service).delete_level(LEVEL_ID)
+    assert service.model().to_dict() == automatic  # a storey found again with this id may reuse the plan
+    assert [(path / "edits.json").is_file() for path in _put_aside(service)] == [True]
+    assert LEVEL_ID in stale_level_reasons(service.project, [LEVEL_ID])  # also without any storey left
+
+
+def test_a_newly_computed_plan_is_not_replaced_by_the_old_one(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.bim.plan_model import load_plan_model, save_plan_model
+
+    _applied(service, monkeypatch)
+    fresh = renumbered_recompute(load_plan_model(assistant_dir(service.project, LEVEL_ID) / "plan_model.base.json"))
+    save_plan_model(fresh, service.plan_path.parent)
+    _storey(service).delete_level(LEVEL_ID)
+    assert service.model().to_dict() == fresh.to_dict()
+
+
+def test_an_old_tab_writes_nothing_for_a_deleted_storey(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    _applied(service, monkeypatch)
+    waiting = by_number(service, 2)
+    proposal, _item = service.queue._proposal(waiting["uid"])
+    _storey(service).delete_level(LEVEL_ID)
+    for write in (lambda: service.queue.add([DOOR], "wider"), lambda: service.queue.accept(waiting["uid"]),
+                  lambda: service._history().accept(proposal, prompt="x", provider="p", model="m"),
+                  lambda: ChatStore(service.project, LEVEL_ID).append("user", "hello")):
+        with pytest.raises(HistoryError):
+            write()
+    assert service.is_available() == (False, "assistant.history.level_gone")
+    assert service.ask("wider", [DOOR]).error_kind == "unavailable"
+    assert not assistant_dir(service.project, LEVEL_ID).exists()
+
+
+def test_a_deletion_during_accept_stores_no_edit(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uid = three(service)[0]
+    use(monkeypatch, Model(list(THREE_DONE)))
+    service.queue.send()
+    controller, real = _storey(service), service.queue._proposal
+
+    def slow(*args: Any) -> Any:
+        found = real(*args)
+        controller.delete_level(LEVEL_ID)  # between the check and the storing
+        return found
+
+    monkeypatch.setattr(service.queue, "_proposal", slow)
+    with pytest.raises(HistoryError):
+        service.queue.accept(uid)
+    assert not assistant_dir(service.project, LEVEL_ID).exists()
+    assert not (_put_aside(service)[0] / "edits.json").exists()
+
+
+def test_an_id_with_assistant_files_is_not_given_to_a_new_storey(service: AssistantService) -> None:
+    controller = _storey(service)
+    (service.project / "products" / "assistant" / "level_2").mkdir(parents=True)
+    assert controller.add_level(6.0)["id"] == "level_3"
+
+
+@pytest.mark.parametrize("stop", ["before", "after", "in use"])
+def test_an_interrupted_deletion_is_finished_at_the_next_start(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                               stop: str) -> None:
+    from samcloud.app.dxf_controller import DxfPageController
+    from samcloud.assistant import storeys
+    from samcloud.dxf.state import load_state
+
+    automatic = _applied(service, monkeypatch)
+    controller, real = _storey(service), storeys.replace_with_retry
+
+    class Killed(BaseException):
+        pass
+
+    def die(source: Path, target: Path) -> None:
+        if stop == "after":
+            real(source, target)
+        raise PermissionError if stop == "in use" else Killed
+
+    monkeypatch.setattr(storeys, "replace_with_retry", die)
+    with nullcontext() if stop == "in use" else pytest.raises(Killed):
+        controller.delete_level(LEVEL_ID)
+    assert load_state(service.project).levels == []  # the storey never stands there without its files
+    with pytest.raises(HistoryError):
+        service.queue.add([DOOR], "wider")
+    monkeypatch.setattr(storeys, "replace_with_retry", real)
+    DxfPageController(service.project)
+    assert not assistant_dir(service.project, LEVEL_ID).exists() and len(_put_aside(service)) == 1
+    assert load_state(service.project).levels_aside == [] and service.model().to_dict() == automatic
+
+
+@pytest.mark.parametrize(("floors", "kept"), [([0.4], True), ([2.9], False), ([], False), ([-2.8, 0.0], False)])
+def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                                    floors: list[float], kept: bool) -> None:
+    import logging
+
+    import numpy as np
+
+    from samcloud.dxf import jobs
+    from samcloud.dxf.state import load_state
+
+    automatic = _applied(service, monkeypatch)
+    _storey(service)
+    old = assistant_dir(service.project, "level_2") / "edits.json"  # left there by a version without "deleted"
+    old.parent.mkdir()
+    old.write_text("{}", encoding="utf-8")
+    found = [{"id": f"level_{i}", "name": str(i), "floor_z": floor, "ceiling_z": None, "checked": True} for i, floor in enumerate(floors, 1)]
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_a: (np.zeros((1, 3)), np.zeros(1)))
+    monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_a, **_k: found)
+    jobs.run_levels(service.project, service.project / "cloud.las", lambda *_a: None, None, logging.getLogger("test"))
+    state = load_state(service.project)
+    assert state.levels == found
+    assert (assistant_dir(service.project, LEVEL_ID) / "edits.json").is_file() == kept
+    assert len(_put_aside(service)) == (0 if kept else 1)
+    assert old.exists() == (len(floors) < 2)
+    assert (state.levels_meta.get("set_aside") or {}) == {
+        **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "2"} if len(floors) == 2 else {})}  # what the page tells the user
+    assert (service.model().to_dict() == automatic) == (not kept)
