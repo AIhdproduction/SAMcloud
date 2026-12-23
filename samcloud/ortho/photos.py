@@ -9,6 +9,8 @@ from pathlib import Path
 import cv2
 import torch
 
+from samcloud.core.images import read_stored
+
 
 class PhotoLoader:
     """Load original photos as device-local RGB uint8 tensors.
@@ -29,7 +31,7 @@ class PhotoLoader:
         if cached is not None:
             self._images[key] = cached
             return cached
-        image = cv2.imread(str(key), cv2.IMREAD_COLOR)
+        image = read_stored(key)
         if image is None:
             raise FileNotFoundError(f"Photo could not be read: {key}")
         tensor = torch.from_numpy(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)).to(self.device)

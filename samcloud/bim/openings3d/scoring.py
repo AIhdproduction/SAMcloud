@@ -20,6 +20,7 @@ from typing import Any, Callable, Protocol
 
 import numpy as np
 
+from samcloud.core.images import exif_orientation, read_stored
 from samcloud.dxf.cancel import Cancelled
 from samcloud.ortho.cameras import OrthoCamera
 
@@ -87,8 +88,11 @@ class Sam3Scorer:
 
 
 def _image_stamp(camera: OrthoCamera) -> list[int]:
-    stat = Path(camera.image_path).stat()  # type: ignore[arg-type]
-    return [int(stat.st_size), int(stat.st_mtime_ns)]
+    path = Path(camera.image_path)  # type: ignore[arg-type]
+    stat = path.stat()
+    orientation = exif_orientation(path.read_bytes())
+    # older maps of EXIF-turned photos were made on the turned pixels: only their stamp changes, all others stay valid
+    return [int(stat.st_size), int(stat.st_mtime_ns)] + ([orientation] if orientation != 1 else [])
 
 
 def _load_manifest(directory: Path) -> dict[str, list[int]]:
@@ -116,8 +120,6 @@ def score_images(
     cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Path]:
     """Make sure a score map exists for every key; returns ``{key: .npy path}``. Cached maps are reused."""
-    import cv2
-
     directory.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(directory)
     paths: dict[str, Path] = {}
@@ -133,7 +135,7 @@ def score_images(
         if cancel is not None and cancel():
             _write_manifest(directory, manifest)
             raise Cancelled("Opening refinement cancelled")
-        image = cv2.imread(str(cameras[key].image_path))
+        image = read_stored(cameras[key].image_path)
         if image is None:
             raise RuntimeError(f"Could not read image {cameras[key].image_path}")
         probs = scorer(image)

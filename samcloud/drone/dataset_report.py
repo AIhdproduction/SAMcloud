@@ -159,7 +159,8 @@ def analyse_image(path: Path, root: Path) -> dict:
     cx = _f(x.get("drone-dji:CalibratedOpticalCenterX"))
 
     try:
-        grey = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        grey = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8),
+                            cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)  # the frame of the focal length and principal point
     except Exception:  # noqa: BLE001
         grey = None
     if grey is None:

@@ -349,6 +349,92 @@ def test_undistorted_images_keep_the_exif_flag_and_the_dense_steps_ignore_it(tmp
         assert "IMREAD_COLOR" not in (ROOT / "samcloud" / "colmap" / f"{name}.py").read_text(encoding="utf-8")
 
 
+def _score_input(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    from samcloud.bim.openings3d.scoring import score_images
+
+    seen: list[np.ndarray] = []
+    score_images(["k"], {"k": SimpleNamespace(image_path=path)}, path.parent / "scores", None,
+                 lambda image: seen.append(image) or np.zeros((4, 8, 8)))
+    return seen[0]
+
+
+def _vote_colours(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    """One wall point per stored pixel: the voted colours are the photo again."""
+    from samcloud.bim.openings3d import voting
+    from samcloud.bim.openings3d.config import load_openings_config
+    from samcloud.ortho.cameras import OrthoCamera
+
+    height, width, focal, depth = 60, 80, 100.0, 3.0
+    u, v = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
+    points = np.stack(((u - width / 2) * depth / focal, np.full(u.shape, depth), -(v - height / 2) * depth / focal), axis=-1)
+    camera = OrthoCamera("p", path, np.array([[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]]), np.zeros(3), "PINHOLE",
+                         np.array([focal, focal, width / 2, height / 2]), width, height, np.zeros(3))
+    np.save(path.parent / "s.npy", np.zeros((4, 8, 8), np.uint8))
+    monkeypatch.setattr(voting, "face_grid_points", lambda *_a: (None, None, points))
+    face = SimpleNamespace(key=("w", 1), n=np.array([0.0, -1.0]))
+    votes = voting.vote_faces({face.key: [("k", 1.0)]}, [face], {"k": camera}, {"k": path.parent / "s.npy"}, np.array([[0.0, 50.0, 0.0]]),
+                              SimpleNamespace(units_per_metre=1.0), SimpleNamespace(scale_factor=1.0, to_original=lambda xyz: xyz), load_openings_config())
+    return np.round(votes[face.key].rgb.transpose(1, 2, 0) * 255).astype(np.uint8)[..., ::-1]
+
+
+def _ortho_photo(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    from samcloud.ortho.photos import PhotoLoader
+
+    return PhotoLoader("cpu").get(path).numpy()[..., ::-1]
+
+
+def _audit_photo(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    from samcloud.tools.class_audit.backproject import _load_rgb
+
+    return _load_rgb(path)[..., ::-1]
+
+
+def _line_photo(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    from samcloud.lines3d.cameras import read_gray
+
+    return read_gray(SimpleNamespace(image_path=path, name="p"))
+
+
+def _report_photo(path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    from samcloud.drone import dataset_report
+
+    seen: list[np.ndarray] = []
+    monkeypatch.setattr(dataset_report, "sharpness_of", lambda grey: seen.append(grey) or 1.0)
+    record = dataset_report.analyse_image(path, path.parent)
+    assert (record["height"], record["width"]) == seen[0].shape
+    return seen[0]
+
+
+@pytest.mark.parametrize("read", [_score_input, _vote_colours, _ortho_photo, _audit_photo, _line_photo, _report_photo])
+def test_readers_with_a_camera_use_the_stored_pixels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
+    rgb = textured(60, 80, (30, 60, 90), (120, 200, 250))
+    save_with_orientation(tmp_path / "turned" / "p.jpg", rgb, 6)
+    (tmp_path / "plain").mkdir()
+    Image.fromarray(rgb).save(tmp_path / "plain" / "p.jpg", quality=97, subsampling=0)
+    before = read(tmp_path / "plain" / "p.jpg", monkeypatch)
+    flag = cv2.IMREAD_COLOR if before.ndim == 3 else cv2.IMREAD_GRAYSCALE
+    assert np.array_equal(before, cv2.imread(str(tmp_path / "plain" / "p.jpg"), flag))  # as before
+    assert np.array_equal(read(tmp_path / "turned" / "p.jpg", monkeypatch), before)  # same stored pixels, flag ignored
+
+
+def test_score_maps_of_turned_photos_are_rebuilt_once_and_others_stay_cached(tmp_path: Path) -> None:
+    import json
+
+    from samcloud.bim.openings3d.scoring import score_images
+
+    cameras = {}
+    for name, orientation in (("turned", 6), ("plain", 1)):
+        save_with_orientation(tmp_path / f"{name}.jpg", textured(60, 80, (30, 60, 90), (120, 200, 250)), orientation)
+        cameras[name] = SimpleNamespace(image_path=tmp_path / f"{name}.jpg")
+        np.save(tmp_path / f"{name}.npy", np.zeros((4, 8, 8), np.uint8))
+    stats = {name: camera.image_path.stat() for name, camera in cameras.items()}
+    (tmp_path / "index.json").write_text(json.dumps({name: [s.st_size, s.st_mtime_ns] for name, s in stats.items()}), encoding="utf-8")
+    calls: list[tuple[int, ...]] = []
+    for _ in range(2):
+        score_images(list(cameras), cameras, tmp_path, None, lambda image: calls.append(image.shape) or np.zeros((4, 8, 8)))
+    assert calls == [(60, 80, 3)]
+
+
 @pytest.mark.parametrize(("module", "name"), [("sam_labeler", "HeadFusionLabeler"), ("flurseg_labeler", "FlurSegLabeler")])
 def test_classification_reads_the_frame_of_the_cameras(tmp_path: Path, module: str, name: str) -> None:
     import importlib

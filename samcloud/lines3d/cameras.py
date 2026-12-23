@@ -373,7 +373,8 @@ def read_gray(view: View) -> np.ndarray:
     if view.image_path is None:
         raise FileNotFoundError(f"No image path for {view.name}")
     data = np.fromfile(str(view.image_path), dtype=np.uint8)
-    image = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE) if data.size else None
+    # stored pixels, as the camera model (see samcloud.core.images)
+    image = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION) if data.size else None
     if image is None:
         raise FileNotFoundError(f"Could not read image {view.image_path}")
     return image

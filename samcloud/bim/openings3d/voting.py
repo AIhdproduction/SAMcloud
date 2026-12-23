@@ -22,6 +22,7 @@ import torch.nn.functional as functional
 
 from samcloud.dxf.cancel import Cancelled
 from samcloud.bim.plan_model import BuildingPlan
+from samcloud.core.images import read_stored
 from samcloud.dxf.las_source import Frame
 from samcloud.ortho.cameras import OrthoCamera, project_points
 from samcloud.ortho.config import OrthoConfig
@@ -122,7 +123,7 @@ def vote_faces(
             raise Cancelled("Opening refinement cancelled")
         camera = cameras[key]
         scores = torch.from_numpy(load_score_map(score_paths[key]).astype(np.float32) / 255.0).to(device)
-        image = cv2.cvtColor(cv2.imread(str(camera.image_path)), cv2.COLOR_BGR2RGB)
+        image = cv2.cvtColor(read_stored(camera.image_path), cv2.COLOR_BGR2RGB)
         rgb_t = torch.from_numpy(image.astype(np.float32) / 255.0).permute(2, 0, 1).to(device)
         depth_buffer, factor = build_zbuffer(camera, cloud_t, ortho_config, indoor=True)
         finite = torch.where(torch.isfinite(depth_buffer), depth_buffer, torch.full_like(depth_buffer, 1e9))

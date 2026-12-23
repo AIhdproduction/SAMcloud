@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from samcloud.core.images import read_stored
+
 from .cameras import Projector, frame_transform, load_dense_views, project_np, read_depth, visible_points, zbuffer
 from .common import project_layout
 from .render import grid, label, legend, save_rgb
@@ -20,9 +22,7 @@ def _safe(name: str) -> str:
 
 
 def _load_rgb(path: Path):
-    import cv2
-
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    image = read_stored(path)
     return None if image is None else image[..., ::-1].copy()
 
 
