@@ -3530,6 +3530,7 @@ def _add_furniture(
                     back_wall_id=item.back_wall_id,
                     shape_source=item.shape_source,
                     **_furniture_shape(item, upm, elevation + height),
+                    **({"label_en": item.label_en} if item.label_en else {}),
                     # AI-assistant items without point-cloud evidence (samcloud.assistant): only then the key exists at all
                     **(
                         {"evidence": "manual"}

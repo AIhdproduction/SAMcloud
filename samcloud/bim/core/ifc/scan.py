@@ -45,6 +45,7 @@ from shapely.geometry import Polygon
 from samcloud.bim.core.ifc import shapes
 from samcloud.bim.core.ifc.context import ExportContext
 from samcloud.bim.core.ifc.ids import set_guid, set_key_guid
+from samcloud.bim.core.ifc.properties import CUSTOM_USER
 from samcloud.bim.core.ifc.spatial import container_of
 from samcloud.bim.core.model import FurnitureElement
 
@@ -334,6 +335,10 @@ def write_furniture(ctx: ExportContext) -> int:
         )
         pset = ifcopenshell.api.pset.add_pset(f, product=product, name=SCAN_PSET)
         ifcopenshell.api.pset.edit_pset(f, pset=pset, properties=props)
+        names = {key: str(element.properties[key].value) for key in ("NameDE", "NameEN") if key in element.properties}
+        if names:  # like every other element (write_properties does not see the furniture)
+            pset = ifcopenshell.api.pset.add_pset(f, product=product, name=CUSTOM_USER)
+            ifcopenshell.api.pset.edit_pset(f, pset=pset, properties=names)
 
         for space_id in element.space_ids:
             space = ctx.entities.get(space_id)

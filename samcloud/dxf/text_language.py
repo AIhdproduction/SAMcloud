@@ -71,8 +71,11 @@ SOURCE_ALIASES: dict[str, str] = {
     "track light": "spotlight", "downlight": "spotlight", "sprinkler": "sprinkler", "ceiling projector": "projector",
     "table (desk)": "desk", "side walk": "sidewalk", "gehweg": "sidewalk", "low vegetation": "low_vegetation",
     "hcs construction material": "construction_material", "road surface": "road_surface",
+    "pillar": "column", "structural column": "column", "support pillar": "column", "counter": "bar_counter",
+    "air conditioning unit": "air_conditioner", "hvac unit": "air_conditioner",
 }
 
+_NUMBERED = re.compile(r"(?P<name>.*\D)(?P<number> \d{1,2})")  # "Boiler 2": the name with a running number
 _WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{2,}")
 _UNIT_WORDS = frozenset({"mm", "cm", "km"})
 _NUMBER = r"\S+"
@@ -183,8 +186,30 @@ def _translate_name(text: str, language: str) -> str | None:
     tables = _tables()
     key = tables.name_key(text)
     if key is None:
-        return None
+        numbered = _NUMBERED.fullmatch(text)
+        key = tables.name_key(numbered["name"]) if numbered else None
+        return None if key is None else tables.names[language][key] + numbered["number"]
     return tables.names[language].get(key)
+
+
+def table_names(text: object) -> dict[str, str] | None:
+    """``{"de", "en"}`` of a name the label tables know (either spelling); None for any other name."""
+    names = {language: _translate_name(" ".join(str(text or "").split()), language) for language in SUPPORTED_DXF_LANGUAGES}
+    return names if all(names.values()) else None  # type: ignore[return-value]
+
+
+def element_names(label: object, label_en: object = None) -> dict[str, str]:
+    """``{"de", "en"}`` of a plan element: its own two names (``label_en`` set), else the label tables' translation of
+    ``label``; a name they do not know is used in both languages."""
+    text = str(label or "")
+    if label_en:
+        return {"de": text, "en": str(label_en)}
+    return table_names(text) or {"de": text, "en": text}
+
+
+def names_entry(label: object, label_en: object = None) -> dict[str, Any]:
+    """The ``_names`` key of a DXF text entity whose element carries both names; empty without a second name."""
+    return {"_names": element_names(label, label_en)} if label and label_en else {}
 
 
 def _translate_known(text: str, language: str) -> str | None:
@@ -250,7 +275,7 @@ def translate_result(result: DxfPlanResult, lang: str) -> tuple[DxfPlanResult, l
         for entity in entities:
             kind = entity.get("type")
             if kind == "text" and isinstance(entity.get("text"), str):
-                translated = _room_label(entity, language)
+                translated = own_label(entity["text"], entity_names(entity), language)
                 if translated is None:
                     translated = _translate_reporting(entity["text"], language, missing)
                 output.append(entity if translated == entity["text"] else {**entity, "text": translated})
@@ -270,20 +295,28 @@ def translate_result(result: DxfPlanResult, lang: str) -> tuple[DxfPlanResult, l
     return replace(result, layers=layers), list(missing)
 
 
-def _room_label(entity: dict[str, Any], language: str) -> str | None:
-    """The room label of a text entity that carries its own names (``_room_names`` {"de", "en"}, set when a room was
-    renamed with both names) in ``language``; None for every other text (the tables translate it)."""
-    names = entity.get("_room_names")
-    name = names.get(language) if isinstance(names, dict) else None
-    if not isinstance(name, str) or not name.strip():
+def entity_names(entity: dict[str, Any]) -> dict[str, str] | None:
+    """The two names a text entity carries itself: ``_names`` (element) or ``_room_names`` (room), set when the plan
+    holds a German and an English name; None for every other text (the tables translate it)."""
+    names = entity.get("_names") or entity.get("_room_names")
+    if not isinstance(names, dict):
         return None
+    clean = {language: str(names.get(language) or "").strip() for language in SUPPORTED_DXF_LANGUAGES}
+    return clean if all(clean.values()) else None
+
+
+def own_label(text: str, names: dict[str, str] | None, language: str) -> str | None:
+    """``text`` (a name alone, "Name  12.3 m²" or "Name h=0.76") with the name of ``names`` in ``language``; None when
+    the text does not show one of these names."""
+    if names is None:
+        return None
+    if text.strip() in names.values():
+        return names[language]
     tables = _tables()
     for key, pattern in tables.compiled:
-        if key != "room_area":
-            continue
-        match = pattern.match(entity["text"])
-        if match is not None:
-            return tables.patterns[language][key].format(name=name.strip(), area=match.group("area"))
+        match = pattern.match(text) if key in ("room_area", "height_label") else None
+        if match is not None and match["name"].strip() in names.values():
+            return tables.patterns[language][key].format(**{**match.groupdict(), "name": names[language]})
     return None
 
 
@@ -406,7 +439,11 @@ def _relabel_entity(entity: Any, language: str, missing: dict[str, None]) -> boo
     changed = False
     if kind == "TEXT":
         text = str(entity.dxf.text)
-        translated = _relabel_value(text, language, missing, note=entity.dxf.layer == NOTE_LAYER)
+        from samcloud.dxf.writer import read_entity_names
+
+        translated = own_label(text, read_entity_names(entity), language)
+        if translated is None:
+            translated = _relabel_value(text, language, missing, note=entity.dxf.layer == NOTE_LAYER)
         if translated != text:
             entity.dxf.text = translated
             changed = True
@@ -432,7 +469,8 @@ def relabel_dxf_file(path: Path | str, lang: str) -> list[str]:
     """Translate the texts of an existing DXF file in place (TEXT, MTEXT, insert attributes, X-NOTE line).
 
     For DXF files without a plan cache to export from (e.g. the drone ``*_Site_clean.dxf``). The rule tables accept
-    both spellings, so de -> en -> de restores the texts. The file is rewritten (atomically, re-read and audited) only
+    both spellings, so de -> en -> de restores the texts; a text whose element has its own German and English name carries
+    both as XDATA (``samcloud.dxf.writer.NAMES_APP_ID``). The file is rewritten (atomically, re-read and audited) only
     when a text changed; the language is recorded in ``<file>.lang.json`` (see :func:`dxf_file_language`).
     Returns the texts without a translation rule.
     """

@@ -488,7 +488,7 @@ def test_custom_building_part_in_a_roof_hole_is_redirected_to_close_roof_a_roof_
     ring = [(0, 0), (20, 0), (20, 12), (12, 12), (12, 9), (10, 9), (10, 12), (0, 12)]
     proposal = _proposal(_prism(ring, 7.0))
     part = {"op": "add_custom_element", "target": None, "params": {
-        "name": "Dachteil", "category": "building_part", "placement": {"e": ORIGIN[0] + 11, "n": ORIGIN[1] + 10.5},
+        "name_de": "Dachteil", "name_en": "Roof part", "category": "building_part", "placement": {"e": ORIGIN[0] + 11, "n": ORIGIN[1] + 10.5},
         "parts": [{"type": "box", "size": [2.0, 3.0, 7.0]}]}}
     proposal.apply(part)
     assert not [e for e in proposal.scene.elements.values() if e.kind.value == "furniture"]

@@ -342,7 +342,8 @@ def review_system_extra(kind: str, lang: str | None = None, *, project_type: str
 # The same for every provider; SAMcloud measures (photos AND depth maps), the model decides
 K4_REVIEW_RULES = (
     "Every edit is measured against the photos AND the depth maps (numbers in the candidate lines). No op / kind "
-    "fits: add_custom_element or define_object_type + place_object_type. Unsure: attempt_variant tries variants on a "
+    "fits: add_custom_element or define_object_type + place_object_type, named in both languages (name_de + name_en, "
+    "short, no numbers). Unsure: attempt_variant tries variants on a "
     "copy (with self_check).")
 
 

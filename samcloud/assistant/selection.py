@@ -55,6 +55,19 @@ def _label(kind: str, element: Any) -> str:
     return str(element.id)
 
 
+def label_en(kind: str, element: Any) -> dict[str, str]:
+    """``{"label_en"}`` of a room / furniture item with an own English name, else empty."""
+    name = getattr(element, {"furniture": "label_en", "room": "name_en"}.get(kind, ""), None)
+    return {"label_en": str(name)} if name else {}
+
+
+def shown_label(sel: dict[str, Any], language: str) -> str:
+    """Element name of a selection / snapshot in the app language."""
+    from samcloud.dxf.text_language import element_names
+
+    return element_names(sel.get("label"), sel.get("label_en"))["en" if language == "en" else "de"]
+
+
 def hit_test(plan: BuildingPlan, x: float, y: float, *, tolerance_m: float = 0.15) -> dict[str, Any]:
     """The element under a click at plan metres (x, y): priority opening > furniture > ceiling_object > wall > room.
 
@@ -99,7 +112,7 @@ def hit_test(plan: BuildingPlan, x: float, y: float, *, tolerance_m: float = 0.1
         if candidates[kind]:
             _distance, _area, element = min(candidates[kind], key=lambda item: (item[0], item[1]))
             result = {"type": "element", "kind": kind, "id": str(element["id"] if isinstance(element, dict) else element.id),
-                      "label": _label(kind, element)}
+                      "label": _label(kind, element), **label_en(kind, element)}
             if kind == "opening":
                 result["subkind"] = element.kind
                 result["width_m"] = _r(element.width_m, 2)
@@ -116,7 +129,7 @@ def chip_label(sel: dict[str, Any], lang: str | None = None) -> str:
         kind = str(sel.get("kind") or "")
         key = str(sel.get("subkind") or kind) if kind == "opening" else kind
         width = sel.get("width_m")
-        values = {"id": sel.get("id", ""), "label": sel.get("label", ""), "width": "" if width is None else f"{float(width):.2f}"}
+        values = {"id": sel.get("id", ""), "label": shown_label(sel, language), "width": "" if width is None else f"{float(width):.2f}"}
     template = None
     try:
         from samcloud.app.i18n import catalogue
@@ -228,9 +241,10 @@ def element_list(plan: BuildingPlan, filter: Any = None) -> list[dict[str, Any]]
                 if position is None or not room_polygon.buffer(0.3 * upm).covers(Point(position[0] * upm, position[1] * upm)):
                     continue
             label = entry.get("label") or entry.get("name") or entry["id"]
-            if text and text not in str(label).lower() and text not in str(entry["id"]).lower():
+            english = entry.get("label_en") or entry.get("name_en")
+            if text and text not in f"{label} {english or ''}".lower() and text not in str(entry["id"]).lower():
                 continue
-            row: dict[str, Any] = {"id": entry["id"], "type": subtype, "label": label, "position": position}
+            row: dict[str, Any] = {"id": entry["id"], "type": subtype, "label": label, **({"label_en": english} if english else {}), "position": position}
             for key in ("thickness_m", "length_m", "width_m", "sill_m", "head_m", "size_m", "height_m", "area_m2", "host_wall_id", "evidence"):
                 if entry.get(key) is not None:
                     row[key] = entry[key]

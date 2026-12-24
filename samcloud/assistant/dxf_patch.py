@@ -34,6 +34,7 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.assistant.edits import Change, furniture_height_m, wall_band
+from samcloud.dxf.text_language import names_entry
 from samcloud.assistant.evidence import MANUAL_LAYER
 from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening
 
@@ -475,7 +476,7 @@ class _Patch:
             transform = None
             if old is not None and matched:
                 transform = _rigid(old.footprint, new.footprint, upm)
-            if transform is not None and old is not None and old.label == new.label and new.layer == old.layer:
+            if transform is not None and old is not None and old.label == new.label and old.label_en == new.label_en and new.layer == old.layer:
                 self._transform(matched, outline_hits, transform, new)
                 continue
             if transform is not None and old is not None and new.layer == old.layer:
@@ -499,7 +500,7 @@ class _Patch:
             if polygon is not None:
                 point = polygon.representative_point()
                 text = {"type": "text", "text": self._label_text(new), "point": [float(point.x), float(point.y)],
-                        "height": text_height, "rotation": 0.0, "_assistant_edit": True}
+                        "height": text_height, "rotation": 0.0, "_assistant_edit": True, **names_entry(new.label, new.label_en)}
                 self._insert(ANNO_LAYER, positions.get(ANNO_LAYER), [text])
 
     def _furniture_text_height(self) -> float:
@@ -565,7 +566,7 @@ class _Patch:
         texts = self.layers.get(ANNO_LAYER, [])
         found = False
         for index in matched.get(ANNO_LAYER, []):
-            entity = dict(texts[index])
+            entity = {key: value for key, value in texts[index].items() if key != "_names"} | names_entry(new.label, new.label_en)
             entity["text"] = self._label_text(new)
             entity["_assistant_edit"] = True
             texts[index] = entity
@@ -582,7 +583,8 @@ class _Patch:
             if polygon is not None:
                 point = polygon.representative_point()
                 self._insert(ANNO_LAYER, None, [{"type": "text", "text": self._label_text(new), "point": [float(point.x), float(point.y)],
-                                                 "height": self._furniture_text_height(), "rotation": 0.0, "_assistant_edit": True}])
+                                                 "height": self._furniture_text_height(), "rotation": 0.0, "_assistant_edit": True,
+                                                 **names_entry(new.label, new.label_en)}])
         self.touched.add(ANNO_LAYER)
 
     # -------------------------------------------------------------------------------------------------------- result

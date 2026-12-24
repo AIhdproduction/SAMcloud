@@ -280,6 +280,8 @@ def snapshot(scene: Any, element: Any) -> dict[str, Any]:
         anchor = element_anchor(element)
         if anchor is not None:
             data["position"] = en(*anchor)
+        extra = getattr(p, "model_extra", None) or {}
+        data.update({key: str(extra[key]) for key in ("label", "label_en") if extra.get(key)})
     return data
 
 
@@ -1720,6 +1722,10 @@ class OutdoorProposal:
         if spec is None or spec.handler is None:
             raise EditError(f"Unknown edit operation {op.op!r}.", key="assistant.edit.unknown_op", params={"op": op.op})
         _check_params(spec, op)
+        if not replay:
+            from samcloud.assistant.edits import check_element_name_policy
+
+            check_element_name_policy(op)
         from samcloud.assistant.domains.outdoor_labels import display_labels, resolve_label
 
         if op.target and op.target not in self.plan.elements and op.target not in self.created:

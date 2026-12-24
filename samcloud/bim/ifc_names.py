@@ -3,8 +3,8 @@
 
 The IFC names stay as the export writes them (pipeline German labels with English class prefixes such as "Window O001",
 "Ceiling Bad", "Floor slab 1").  :func:`add_bilingual_names` adds ``NameDE`` and ``NameEN`` to every element of a scene, from
-the same translation tables as the DXF texts (``samcloud/app/locales/*/dxf_labels.json``) and the English room names of the
-plan; :func:`display_name` picks the name of one props.json element for the viewer language (NameDE / NameEN, else the
+the same translation tables as the DXF texts (``samcloud/app/locales/*/dxf_labels.json``) and the English room and element
+names of the plan; :func:`display_name` picks the name of one props.json element for the viewer language (NameDE / NameEN, else the
 translated IFC name), so IFC files written before this still show translated names.
 """
 
@@ -73,9 +73,15 @@ def add_bilingual_names(scene: Any, plan: Any = None) -> None:
         if not name or not hasattr(element, "properties"):
             continue
         kind = "wall" if isinstance(element, WallElement) else ""
+        extra = getattr(getattr(element, "params", None), "model_extra", None) or {}
+        label, label_en = str(extra.get("label") or "").strip(), str(extra.get("label_en") or "").strip()
+        if label and label_en and name.startswith(label):  # the element's own two names, with the running number
+            own = {"NameDE": name, "NameEN": label_en + name[len(label):]}
+        else:
+            own = {}
         for key, language in (("NameDE", "de"), ("NameEN", "en")):
             if key not in element.properties:
-                element.properties[key] = PropertyValue(value=name_in(name, language, kind=kind, rooms=rooms), value_type="text")
+                element.properties[key] = PropertyValue(value=own.get(key) or name_in(name, language, kind=kind, rooms=rooms), value_type="text")
 
 
 def display_name(info: dict[str, Any], language: str) -> str:

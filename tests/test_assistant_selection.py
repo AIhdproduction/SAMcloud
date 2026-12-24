@@ -52,7 +52,7 @@ def test_chip_labels() -> None:
     assert chip_label(door, "en") == "Door O001 (0.90 m)"
     assert chip_label(door, "de") == "Tür O001 (0.90 m)"
     assert chip_label(hit_test(plan, 1.5, 1.4), "de") == "Tisch F001"
-    assert chip_label(hit_test(plan, 6.0, 3.0), "en") == "Room Schlafen"
+    assert chip_label(hit_test(plan, 6.0, 3.0), "en") == "Room Bedroom"
     assert chip_label({"type": "point", "x": 1.234, "y": 5.0}, "en") == "Point x 1.23 / y 5.00"
 
 

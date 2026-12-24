@@ -8,7 +8,7 @@ Rule: every element that lands in the IFC also appears in the DXF.  The IFC writ
 * the plan outline of the whole element (union of its parts) as a closed LWPOLYLINE with ``elevation`` = bottom and
   ``thickness`` = height (an extruded prism in CAD: the same position, size and heights as the IFC body),
 * the outline of every part that differs from the whole outline (stacked roof parts, a canopy on posts),
-* two texts: the element's name and ``<category> h=<height>`` (German baked in the result like every outdoor label,
+* two texts: the element's name (with its German and English name, ``_names``) and ``<category> h=<height>`` (German baked in the result like every outdoor label,
   translated by :mod:`samcloud.dxf.text_language` on export: ``names`` ``building_part`` / ``site_furniture``),
 
 all tagged with the element id, IFC class and IFC GlobalId (XDATA ``SAMCLOUD``, :mod:`samcloud.outdoor_model.element_ids`)
@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.dxf.text_language import names_entry
 from samcloud.outdoor_model.element_ids import tag
 
 LAYER_BUILDING_PART = "S-BLDG-PART"
@@ -186,7 +187,8 @@ def to_dxf_entities(elements: Iterable[Any], frame: Any, *, config: dict | None 
         name = str(_extra(element).get("label") or getattr(element, "name", "") or element.id)[:40]
         texts = out.setdefault(layer + TEXT_SUFFIX, [])
         size = min(text_height, max(0.08, float(np.ptp(ring, axis=0).min()) * 0.6))
-        texts.append(_text(frame, (xy[0], xy[1] + size * 0.7), top, name, size, element))
+        texts.append({**_text(frame, (xy[0], xy[1] + size * 0.7), top, name, size, element),
+                      **names_entry(name, _extra(element).get("label_en"))})
         texts.append(_text(frame, (xy[0], xy[1] - size * 0.7), top,
                            f"{CATEGORY_TEXT[layer]} h={_height_text(top - bottom)}", size, element))
     return out

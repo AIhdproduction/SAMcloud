@@ -197,9 +197,14 @@ class PlanFurniture:
     # Set only with evidence from the scan (samcloud.bim.room_objects): wall | resting = ``z_min`` is the measured bottom and is
     # never pulled to the floor; standing = measured on the floor; None = the rules of the kind decide.
     mounting: str | None = None
+    # English display name set with ``label`` (then the German one); None = the DXF label tables translate ``label``.
+    label_en: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return _to_dict(self)
+        values = _to_dict(self)
+        if not self.label_en:  # plans without a second name keep their file bytes
+            del values["label_en"]
+        return values
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanFurniture":
