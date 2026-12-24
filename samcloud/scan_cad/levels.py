@@ -300,4 +300,23 @@ def without_outdoor_ground(rooms: list[Any], outside: np.ndarray, grid: Any, upm
             room = max(getattr(room, "geoms", [room]), key=lambda part: part.area, default=room)
         if not room.is_empty and mask_share(room, outside, grid) <= 0.3:
             result.append(room)
-    return result
+    return with_narrow_strips(result, upm)
+
+
+def with_narrow_strips(rooms: list[Any], upm: float) -> list[Any]:
+    """A strip too narrow to walk through that is open to a room over most of its length (cut off along a wall end) is part of it."""
+    from shapely.ops import unary_union
+
+    rooms, gap = list(rooms), 0.03 * upm
+    for strip in sorted(rooms, key=lambda room: room.area):
+        if not strip.buffer(-NECK_M / 2 * upm, join_style="mitre").is_empty:
+            continue
+        near, others = strip.buffer(gap, join_style="mitre"), [room for room in rooms if room is not strip]
+        contact = [near.intersection(room).area / gap for room in others]
+        if contact and max(contact) >= 0.6 * strip.length / 2:
+            best = int(np.argmax(contact))
+            joined = others[best].union(strip).buffer(gap, join_style="mitre").buffer(-gap, join_style="mitre")
+            joined = joined.difference(unary_union([room for at, room in enumerate(others) if at != best]))
+            others[best] = max(getattr(joined, "geoms", [joined]), key=lambda part: part.area)
+            rooms = others
+    return rooms

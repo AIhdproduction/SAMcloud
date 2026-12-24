@@ -88,7 +88,7 @@ from samcloud.ortho.vector.wall_lines import (
     face_buffer_polygons,
     face_entities,
 )
-from samcloud.scan_cad.glazing import window_openings
+from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
 from samcloud.scan_cad.project import is_scan_project
@@ -1090,10 +1090,12 @@ def _generate_indoor_clean_plan(
         openings.extend(recovered)
         openings_3d_info["class_windows_added"] = len(recovered)
     if scan is not None:  # windows of a scan are measured panes; the doors come from the walls and their 3D refinement
+        refined = [opening for opening in openings if opening.kind == "WINDOW"] if openings_3d_info.get("applied") else []
         openings = [opening for opening in openings if opening.kind != "WINDOW"]
         openings += window_openings(scan, openings, units_per_metre)
         outside = seen_from_outside(project, frame, level.floor_z, grid)
         openings = without_outdoor_doors(openings, outside, grid, units_per_metre)
+        openings += refined_windows(scan, refined, openings, outside, grid, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side

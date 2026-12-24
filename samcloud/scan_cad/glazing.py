@@ -44,6 +44,9 @@ MAX_SASH_M, MEETING_STILE_M = 0.60, 0.25  # of a window with two sashes
 SAME_HEIGHT_M = 0.35  # sills and lintels of one row this close are one height (its median)
 FRAME_RUN_M = 0.60  # window points of a post over less than this height may be anything in front of the parapet
 SOLID_ROW = 0.60  # a row of the raster with points over this share of a field is parapet, rail or lintel
+SMALLEST_REFINED_M = (0.60, 0.40)  # width and height; narrower ones are the edges of doors and of other windows
+REFINED_SHARE = 0.30  # window points among the wall, door and window points in a refined window
+MIN_SETBACK_M = 0.05  # the frame stands back from the wall face of the room; a poster or a showcase is in front of it
 RAIL_M = 0.30  # solid rows no thicker than this between empty ones are a rail of the frame
 
 
@@ -320,7 +323,7 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
         faces.append(ScanFace(front + band.direction * first, front + band.direction * last, band.facing, False, solid))
         walls.append(ScanWall(len(faces) - 1, 0.0, last - first, thickness, exterior, evidence))
         windows += [replace(pane, center=band.start + band.direction * at + band.facing * offset, thickness=thickness) for at, pane in zip(positions, panes)]
-    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays)
+    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays, scan.frames)
 
 
 def _open_below(points: np.ndarray, pane: Pane) -> bool:
@@ -353,3 +356,50 @@ def window_openings(scan: ScanWalls, others: list[Any], upm: float) -> list[Any]
     return [Opening("WINDOW", (float(pane.center[0] * upm), float(pane.center[1] * upm)), pane.width * upm, math.atan2(pane.axis[1], pane.axis[0]) % math.pi,
                     pane.thickness * upm, evidence="scan-glazing", class_evidence=pane.window_frame, sill_m=pane.sill, head_m=pane.head, height_source="points")
             for pane in scan.windows if not taken(pane)]
+
+
+def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
+    """The windows of the 3D refinement in outer walls where no pane was read: plants or a curtain fill the glass, or half of
+    the frame is called wall.  ``others`` are the openings already drawn, ``outside`` the ground of the outdoor scans."""
+    from samcloud.scan_cad.levels import on_mask
+
+    if not len(scan.ceiling):
+        return []
+    rooms = cKDTree(scan.ceiling[:, :2])
+
+    def in_room(place: np.ndarray) -> bool:
+        return bool(rooms.query(place)[0] <= 0.40) and not on_mask(outside, grid, place, upm)
+
+    def taken(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
+        for other in others:
+            relative = np.asarray(other.center, dtype=float) / upm - centre
+            if abs(float(relative @ (-axis[1], axis[0]))) <= 0.40 and abs(float(relative @ axis)) < (width + float(other.width) / upm) / 2 - 0.10:
+                return True
+        return False
+
+    def is_window(opening: Any) -> bool:
+        centre, width = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        if width < SMALLEST_REFINED_M[0] or opening.head_m - opening.sill_m < SMALLEST_REFINED_M[1] or taken(centre, axis, width):
+            return False
+        relative = scan.frames[:, :2] - centre
+        inside = ((np.abs(relative @ axis) < width / 2) & (np.abs(relative @ (-axis[1], axis[0])) < WALL_DEPTH_M)
+                  & (scan.frames[:, 2] > opening.sill_m) & (scan.frames[:, 2] < opening.head_m))
+        frame = scan.frames[inside & (scan.frames[:, 3] == WINDOW_CODE), :2]
+        if not len(frame) or len(frame) < REFINED_SHARE * inside.sum():
+            return False
+        for face in scan.faces:  # the wall face of the room beside the window
+            depth = float((face.start - centre) @ face.facing)
+            if face.outdoor or abs(float(face.direction @ axis)) < 0.995 or abs(depth) > WALL_DEPTH_M:
+                continue
+            ends = sorted(float((end - centre) @ axis) for end in (face.start, face.end))
+            if ends[1] < -width / 2 - FRAME_RUN_M or ends[0] > width / 2 + FRAME_RUN_M:
+                continue
+            on_face = centre + face.facing * depth
+            behind = [on_face - face.facing * (float(opening.wall_thickness) / upm + step) for step in (0.45, 0.80)]  # near: a curtain hangs in the room
+            if (in_room(on_face + face.facing * 0.80) and not any(map(in_room, behind))
+                    and float(np.median((face.start - frame) @ face.facing)) >= MIN_SETBACK_M):
+                return True
+        return False
+
+    return [opening for opening in refined if opening.kind == "WINDOW" and opening.sill_m is not None and opening.head_m is not None and is_window(opening)]

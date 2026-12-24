@@ -1162,6 +1162,32 @@ def test_window_behind_a_drawn_curtain_is_one_window():
     assert (panes[0].sill, panes[0].head) == pytest.approx((0.75, 2.2), abs=0.10)
 
 
+@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0)])
+def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
+    from samcloud.scan_cad.glazing import refined_windows
+
+    scan = _walls_of(_wall_surface(0, 5, 2, 5, (2, 8)), _wall_surface(3.2, 5, 6, 5, (2, 8), seed=1))
+    frame = _panel(0, 4.9, 2.0, 3.2, 1.0, 2.0, 104)
+    if case == "poster":
+        frame[:, 1] = 5.03
+    scan.frames = frame
+    scan.ceiling = _plate(0, 0 if case == "inner wall" else 5, 6, 9, 2.5, 101)[0]
+    opening = SimpleNamespace(kind="WINDOW", center=(2.6, 4.9), axis_angle=0.0, width=1.2, wall_thickness=0.2, sill_m=1.0, head_m=2.0)
+    others = [SimpleNamespace(kind="DOOR", center=(2.8, 4.9), axis_angle=0.0, width=0.9)] if case == "taken" else []
+    outside = _area(0, 0, 20, 10) if case == "terrace" else _area(0, 0, 20, 4)
+    assert len(refined_windows(scan, [opening], others, outside, _ground_grid(), 1.0)) == count
+
+
+def test_strip_cut_off_along_a_wall_end_stays_with_its_room():
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.levels import with_narrow_strips
+
+    office, strip, closet, bath = box(0, 0, 4, 5), box(4, 0.2, 4.36, 4.7), box(7, 0, 7.5, 2), box(4.5, 0, 6.5, 3)
+    rooms = with_narrow_strips([office, strip, closet, bath], 1.0)
+    assert [room.area for room in rooms] == pytest.approx([20 + 0.36 * 4.5, 1.0, 6.0], abs=0.01)  # the closet touches no room
+
+
 def test_stair_with_treads_on_part_of_its_width_is_found_and_drawn_once():
     from dataclasses import replace
 

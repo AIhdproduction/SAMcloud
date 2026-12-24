@@ -102,6 +102,7 @@ class ScanWalls:
     frame_heads: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # plan points at the height of door frame heads
     ceiling: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # x, y, height above the floor
     rays: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))  # scanner and measured point, each x, y, height
+    frames: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # wall, door and window points: x, y, height, class
 
 
 def _runs(flags: np.ndarray, gap: int) -> list[tuple[int, int]]:
@@ -572,7 +573,7 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
     rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
-    scan = without_reveals(glaze(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays), framed, top_m))
+    scan = without_reveals(glaze(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed), framed, top_m))
     return without_open_leaves(scan, points) if top_m - 0.25 > FRAME_HEAD_M[1] else scan  # in a lower storey a wall is no taller than a door
 
 
