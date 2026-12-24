@@ -983,6 +983,11 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 A project share of the indoor example (apartment `test_home_v13_tag`) is online:
 [point cloud, DXF plan and IFC model](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html).
 
+**Language.** Every shared page has a **DE | EN** switch for buttons, class names,
+plan texts and IFC categories. It starts in the language SAMcloud had when the
+share was built and remembers the visitor's choice; the language of the app itself
+does not change. Shares published earlier get the switch when they are updated.
+
 **Photos.** With "Include photos (pixelated)" the project share also contains up
 to 80 photos, spread over the site by distance, 360° images first. In the point
 cloud and in the IFC view, **Photos** (off at the start) shows where they were

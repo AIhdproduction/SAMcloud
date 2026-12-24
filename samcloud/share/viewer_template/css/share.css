@@ -4,7 +4,7 @@ html, body { margin: 0; height: 100%; overscroll-behavior: none; background: #05
 .share-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 14px; background: #0b1722; border-bottom: 1px solid #28475b; }
 .share-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .share-meta { margin-left: 10px; color: #8fb3c9; font-size: 12px; }
-.share-brand { font-size: 16px; letter-spacing: .02em; color: #dcecf6; white-space: nowrap; }
+.share-brand { margin-left: auto; font-size: 16px; letter-spacing: .02em; color: #dcecf6; white-space: nowrap; }
 .share-brand strong { color: #26b7ef; }
 .share-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* own stacking context: Potree's marker labels (z-index 100..1000) stay below the toolbar, legend and status */

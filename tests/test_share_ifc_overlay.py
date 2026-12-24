@@ -67,7 +67,9 @@ def test_package_build_writes_ifc_overlay_json_with_matrix_and_class_counts(tmp_
     assert len(model["matrix"]) == 16 and model["matrix"] == pytest.approx(
         [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
     )
-    assert category["count"] == 1 and category["label"]
+    assert category["count"] == 1 and category["label"] == category["label_i18n"]["de"] != category["label_i18n"]["en"]
+    assert model["label_i18n"] == {"de": "Gelände (Aussenbereich)", "en": "Site (outdoor)"}
+    assert set(overlay["texts_i18n"]["de"]) == set(overlay["texts_i18n"]["en"]) == set(overlay["texts"])
     assert model["glb_url"] == "../data/ifc/site/model.glb"
 
 

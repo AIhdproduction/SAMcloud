@@ -7,35 +7,37 @@
   <meta name="robots" content="noindex, nofollow">
   <title>SAMcloud IFC</title>
   <link rel="stylesheet" href="css/register.css">
+  <link rel="stylesheet" href="pc/css/language.css">
   <link rel="stylesheet" href="css/ifc.css">
 </head>
 <body>
   <main id="ifc-stage" class="ifc-stage">
-    <div id="ifc-canvas" class="ifc-canvas" aria-label="IFC 3D viewer"></div>
-    <div id="ifc-toolbar" class="ifc-toolbar" role="toolbar" aria-label="IFC viewer controls">
-      <button type="button" id="fit-button">Einpassen</button>
-      <button type="button" id="categories-button" aria-expanded="false">Kategorien</button>
+    <div id="ifc-canvas" class="ifc-canvas" data-label-de="IFC-3D-Ansicht" data-label-en="IFC 3D viewer"></div>
+    <div id="ifc-toolbar" class="ifc-toolbar" role="toolbar" data-label-de="Bedienung der IFC-Ansicht" data-label-en="IFC viewer controls">
+      <button type="button" id="fit-button" data-de="Einpassen" data-en="Fit"></button>
+      <button type="button" id="categories-button" aria-expanded="false" data-de="Kategorien" data-en="Categories"></button>
       <label id="level-control" class="ifc-level" hidden>
-        <span>Ebene</span>
-        <select id="level-select" aria-label="Ebene"></select>
+        <span data-de="Ebene" data-en="Level"></span>
+        <select id="level-select" data-label-de="Ebene" data-label-en="Level"></select>
       </label>
-      <button type="button" id="reset-button">Ansicht zurücksetzen</button>
+      <button type="button" id="reset-button" data-de="Ansicht zurücksetzen" data-en="Reset view"></button>
     </div>
-    <aside id="category-legend" class="ifc-legend" aria-label="Kategorien" hidden></aside>
-    <div id="ifc-status" class="ifc-status" role="status">IFC-Modell wird geladen … 0 %</div>
-    <button type="button" id="error-button" class="ifc-error-button" hidden>Fehlerdetails</button>
-    <aside id="error-panel" class="ifc-error-panel" hidden aria-label="Fehlerdetails">
+    <aside id="category-legend" class="ifc-legend" data-label-de="Kategorien" data-label-en="Categories" hidden></aside>
+    <div id="ifc-status" class="ifc-status" role="status"></div>
+    <button type="button" id="error-button" class="ifc-error-button" data-de="Fehlerdetails" data-en="Error details" hidden></button>
+    <aside id="error-panel" class="ifc-error-panel" hidden data-label-de="Fehlerdetails" data-label-en="Error details">
       <div class="ifc-error-actions">
-        <button type="button" id="error-copy">Kopieren</button>
-        <button type="button" id="error-close">Schliessen</button>
+        <button type="button" id="error-copy" data-de="Kopieren" data-en="Copy"></button>
+        <button type="button" id="error-close" data-de="Schliessen" data-en="Close"></button>
       </div>
       <pre id="error-text"></pre>
     </aside>
     <section id="context-overlay" class="ifc-context-overlay" hidden aria-live="assertive">
-      <p id="context-message">Grafik wurde zurückgesetzt.</p>
-      <button type="button" id="context-reload">Neu laden</button>
+      <p id="context-message" data-de="Grafik wurde zurückgesetzt." data-en="Graphics were reset."></p>
+      <button type="button" id="context-reload" data-de="Neu laden" data-en="Reload"></button>
     </section>
   </main>
+  <script src="pc/js/language.js"></script>
   <script src="js/register.js" data-root="" data-view="ifc"></script>
   <script type="module" src="js/ifc_viewer.js"></script>
 </body>

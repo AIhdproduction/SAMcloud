@@ -123,12 +123,12 @@ def test_robustness_profile_crash_guard_context_loss_and_error_log(tmp_path: Pat
     assert after_two["budget"] == 250000 and after_two["edl"] is False, "budget halves with a floor of 250k"
     assert after_two["original"] == [], "the stock crash page is not shown for the first two crashes"
     assert after_two["errors"] == ["first", "second"]
-    assert after_two["notify"] == ["Darstellungsfehler – Punktdichte reduziert"] * 2
+    assert after_two["notify"] == ["reduced"] * 2, "text keys: the page shows them in the language of the visitor"
     assert out["afterThree"]["original"] == ["third"], "3 crashes within 10 s fall back to the original crash page"
     assert out["update"] == {"escaped": False, "recordedUpdate": True}
     context = out["context"]
-    assert context["prevented"] is True and context["lostNotice"] == "Grafikkontext verloren – wird wiederhergestellt"
-    assert "wiederhergestellt" in context["restoredNotice"] and context["budgetAfter"] < context["budgetBefore"]
+    assert context["prevented"] is True and context["lostNotice"] == "contextLost"
+    assert context["restoredNotice"] == "contextRestored" and context["budgetAfter"] < context["budgetBefore"]
     assert out["global"]["kinds"] == ["webglcontextlost:WebGL context lost", "window.onerror:window failure",
                                       "unhandledrejection:worker rejected"]
     assert out["global"]["recorded"] == 3

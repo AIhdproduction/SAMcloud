@@ -38,6 +38,7 @@ TEMPLATE_DIRECTORY = Path(__file__).resolve().parent / "viewer_template"
 POTREE_ASSETS = PROJECT_ROOT / "assets" / "potree"
 DEFAULT_MAX_POINTS = 20_000_000
 OCTREE_DIRECTORY = "pointcloud"
+LANGUAGES = ("de", "en")  # every package holds its texts in both; <field>_i18n = {language: text} beside <field>
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 ProgressFn = Callable[[float, str], None]
@@ -297,8 +298,12 @@ def build_octree(points: PointSet, work_dir: Path, octree_dir: Path, progress: P
 # ------------------------------------------------------------------------------------------------
 
 def build_legend(project_dir: Path, classes: np.ndarray) -> list[dict[str, Any]]:
-    """Legend entries (LAS code, German name, colour, point count) of the classes present in ``classes``."""
-    from samcloud.classification.custom import cloud_classes
+    """Legend entries (LAS code, name, ``name_i18n``, colour, point count) of the classes present in ``classes``.
+
+    An own class of the project has one name, given by the user, in every language.
+    """
+    from samcloud.app.i18n import catalogue
+    from samcloud.classification.custom import class_name, cloud_classes
     from samcloud.classification.service import class_default_colors, class_las_codes
 
     project = _load_project(project_dir)
@@ -309,6 +314,8 @@ def build_legend(project_dir: Path, classes: np.ndarray) -> list[dict[str, Any]]
     defaults = class_default_colors(class_set, config) or ["#B0B0B0"] * len(codes)
     saved = project.get("settings", {}).get("classification", {}).get("class_colors", {})
     saved = saved if isinstance(saved, dict) else {}
+    english = catalogue("en")
+    english_names = [english.get(f"classes.{name}") for name in ("Unclassified", *map(class_name, config[class_set]))]
     values, counts = np.unique(np.asarray(classes), return_counts=True)
     present = {int(v): int(c) for v, c in zip(values, counts)}
     entries: list[dict[str, Any]] = []
@@ -319,15 +326,17 @@ def build_legend(project_dir: Path, classes: np.ndarray) -> list[dict[str, Any]]
             continue
         used.add(code)
         colour = saved.get(str(index), defaults[index])
+        name = str(names[index]) if index < len(names) and names[index] else f"Klasse {code}"
         entries.append({
             "code": code,
-            "name": str(names[index]) if index < len(names) and names[index] else f"Klasse {code}",
+            "name": name,
+            "name_i18n": {"de": name, "en": english_names[index] or name},
             "color": str(colour).upper() if isinstance(colour, str) and _HEX.match(colour) else defaults[index],
             "count": present[code],
         })
     for code, count in sorted(present.items()):
         if code not in used:
-            entries.append({"code": code, "name": f"Klasse {code}", "color": "#B0B0B0", "count": count})
+            entries.append({"code": code, "name": f"Klasse {code}", "name_i18n": {"de": f"Klasse {code}", "en": f"Class {code}"}, "color": "#B0B0B0", "count": count})
     return sorted(entries, key=lambda item: item["code"])
 
 
@@ -361,6 +370,22 @@ def collect_markers(project_dir: Path) -> list[dict[str, Any]]:
     return markers
 
 
+def share_language() -> str:
+    """The UI language the package is built in ("de" or "en"): the start language of its pages."""
+    try:
+        from samcloud.app.i18n import current_language
+        language = current_language()
+    except Exception:
+        language = "de"
+    return language if language in LANGUAGES else "de"
+
+
+def set_start_language(page: Path, language: str) -> None:
+    """Write the start language into a page (``<html lang>``, read by js/language.js)."""
+    html = page.read_text(encoding="utf-8")
+    page.write_text(html.replace('<html lang="de">', f'<html lang="{language}">', 1), encoding="utf-8")
+
+
 def _copy_tree(source: Path, destination: Path) -> None:
     for path in source.rglob("*"):
         if path.is_file():
@@ -375,6 +400,7 @@ def assemble_package(project_dir: Path, package_dir: Path, *, points: PointSet, 
     progress = progress or (lambda fraction, message: None)
     progress(0.0, "Viewer kopieren")
     _copy_tree(TEMPLATE_DIRECTORY, package_dir)
+    set_start_language(package_dir / "index.html", share_language())
     if register:
         index = package_dir / "index.html"
         html = index.read_text(encoding="utf-8")

@@ -5,7 +5,7 @@
    changes the opacity of the upper canvas. */
 import * as THREE from "../lib/three/three.module.js";
 
-const TEXT = {
+const t = SAMLanguage.texts({
   de: {
     photos: "Fotos", nearest: "Nächstes Foto öffnen", view: "Foto {name} von {count}. Pfeiltasten: umsehen, Plus und Minus: zoomen",
     blend: "Bild ↔ Modell", model: "Modell", image: "Bild", back: "Zurück zum Modell", previous: "Vorheriges Foto", next: "Nächstes Foto",
@@ -20,7 +20,7 @@ const TEXT = {
     failed: "The photo could not be loaded.", sensorDenied: "No access to the motion sensor.",
     panorama: "360° photo", camera: "Photo", phone: "Phone photo", drone: "Drone photo", tls: "Scan station", slam: "SLAM station",
   },
-};
+});
 const DATA = new URL("../data/", import.meta.url);
 const ACCENT = 0x26b7ef;
 const MARKER_PX = 9;
@@ -186,12 +186,13 @@ function markerObject(camera) {
 
 /* ---- viewer ---- */
 
-function install(host, cameras, lang) {
-  const t = (key, values = {}) => (TEXT[lang][key] || key).replace(/\{(\w+)\}/g, (_match, name) => String(values[name] ?? ""));
+function install(host, cameras) {
   const element = (tag, className, properties = {}) => Object.assign(document.createElement(tag), { className, ...properties });
-  const button = (className, label, symbol) => {
-    const node = element("button", className, { type: "button", textContent: symbol || label });
-    if (symbol) { node.setAttribute("aria-label", label); node.title = label; }
+  const button = (className, key, symbol) => {
+    const node = element("button", className, { type: "button", textContent: symbol || "" });
+    SAMLanguage.bind(() => {
+      if (symbol) { node.setAttribute("aria-label", t(key)); node.title = t(key); } else node.textContent = t(key);
+    });
     return node;
   };
 
@@ -202,17 +203,22 @@ function install(host, cameras, lang) {
   const panel = element("div", "photo-panel");
   const map = element("canvas", "photo-map");
   map.setAttribute("role", "img");
-  map.setAttribute("aria-label", t("map"));
-  const back = button("photo-back", t("back"));
-  const previous = button("photo-step", t("previous"), "‹");
-  const next = button("photo-step", t("next"), "›");
+  const back = button("photo-back", "back");
+  const previous = button("photo-step", "previous", "‹");
+  const next = button("photo-step", "next", "›");
   const label = element("span", "photo-label");
   label.setAttribute("role", "status");
   const slider = element("input", "", { type: "range", min: "0", max: "100", step: "1", value: "100" });
-  slider.setAttribute("aria-label", t("blend"));
   const blend = element("label", "photo-blend");
-  blend.append(element("span", "", { textContent: t("model") }), slider, element("span", "", { textContent: t("image") }));
-  const sensor = button("photo-sensor", t("sensor"));
+  const [model, image] = [element("span", ""), element("span", "")];
+  blend.append(model, slider, image);
+  SAMLanguage.bind(() => {
+    map.setAttribute("aria-label", t("map"));
+    slider.setAttribute("aria-label", t("blend"));
+    model.textContent = t("model");
+    image.textContent = t("image");
+  });
+  const sensor = button("photo-sensor", "sensor");
   sensor.hidden = true;
   const steps = element("div", "photo-steps");
   steps.append(previous, label, next, sensor);
@@ -220,10 +226,10 @@ function install(host, cameras, lang) {
   layer.append(view, hotspots, map, back, panel);
   host.stage.append(layer);
 
-  const toggle = button("", t("photos"));
+  const toggle = button("", "photos");
   toggle.id = "photos-button";
   toggle.setAttribute("aria-pressed", "false");
-  const nearest = button("", t("nearest"));
+  const nearest = button("", "nearest");
   nearest.id = "photos-nearest";
   nearest.hidden = true;
   host.toolbar.append(toggle, nearest);
@@ -237,7 +243,7 @@ function install(host, cameras, lang) {
   const loader = new THREE.TextureLoader();
   let renderer = null;
 
-  const state = { on: false, open: false, index: -1, token: 0, blend: 1, fade: 1, pose: null, look: null, flight: null, meshes: [], neighbours: [], drawn: "", orientation: null };
+  const state = { on: false, open: false, index: -1, token: 0, blend: 1, fade: 1, pose: null, look: null, flight: null, meshes: [], neighbours: [], drawn: "", orientation: null, notice: null };
   const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const spherical = index => cameras[index].projection === "spherical";
   const aspect = () => Math.max(1, layer.clientWidth) / Math.max(1, layer.clientHeight);
@@ -313,7 +319,8 @@ function install(host, cameras, lang) {
     } catch (_error) {
       if (token !== state.token) return;
       layer.removeAttribute("aria-busy");
-      label.textContent = t("failed");
+      state.notice = "failed";
+      describe();
       return;
     }
     if (token !== state.token || !state.open) { map_.dispose(); return; }
@@ -326,6 +333,7 @@ function install(host, cameras, lang) {
     const look = startLook(index);
     if (state.orientation) state.orientation.offset = null;
     state.index = index;
+    state.notice = null;
     state.look = look;
     state.neighbours = [];
     hotspots.replaceChildren();
@@ -342,9 +350,11 @@ function install(host, cameras, lang) {
     if (token === state.token) layer.removeAttribute("aria-busy");
   }
   function describe() {
+    label.textContent = state.notice ? t(state.notice) : "";
+    if (state.index < 0) return;
     const camera = cameras[state.index];
     const values = { kind: t(camera.kind), name: state.index + 1, count: cameras.length };
-    label.textContent = t("label", values);
+    if (!state.notice) label.textContent = t("label", values);
     view.setAttribute("aria-label", t("view", values));
     previous.disabled = state.index === 0;
     next.disabled = state.index === cameras.length - 1;
@@ -381,14 +391,21 @@ function install(host, cameras, lang) {
     for (const item of order) {
       const angle = Math.atan2(item.offset.y, item.offset.x);
       if (state.neighbours.some(other => Math.abs(Math.atan2(Math.sin(angle - other.angle), Math.cos(angle - other.angle))) < radians(40))) continue;
-      const node = button("photo-hotspot", t("go", { name: item.index + 1, distance: item.distance.toFixed(1) }), "⌃");
+      const node = element("button", "photo-hotspot", { type: "button", textContent: "⌃" });
       node.addEventListener("click", () => open(item.index));
       hotspots.append(node);
       // on the ground towards the neighbour, like the arrows of street-level maps
       const point = item.offset.clone();
       point.z -= 0.35 * item.distance;
-      state.neighbours.push({ angle, node, index: item.index, point });
+      state.neighbours.push({ angle, node, index: item.index, distance: item.distance, point });
       if (state.neighbours.length === 4) break;
+    }
+    labelNeighbours();
+  }
+  function labelNeighbours() {
+    for (const { node, index, distance } of state.neighbours) {
+      node.title = t("go", { name: index + 1, distance: SAMLanguage.number(distance, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) });
+      node.setAttribute("aria-label", node.title);
     }
   }
   function placeNeighbours() {
@@ -580,7 +597,7 @@ function install(host, cameras, lang) {
     if (state.orientation) { stopSensor(); return; }
     try {
       if (DeviceOrientationEvent.requestPermission && await DeviceOrientationEvent.requestPermission() !== "granted") throw new Error("denied");
-    } catch (_error) { label.textContent = t("sensorDenied"); return; }
+    } catch (_error) { state.notice = "sensorDenied"; describe(); return; }
     if (!state.open) return;
     state.orientation = { offset: null };
     sensor.classList.add("is-selected");
@@ -618,11 +635,11 @@ function install(host, cameras, lang) {
   };
   if (host.levels) host.levels.addEventListener("change", () => setTimeout(refresh));
   refresh();
+  SAMLanguage.bind(() => { describe(); labelNeighbours(); });
   window.samcloudPhotos = { state, cameras, open, close, eye, scene }; // for diagnostics
 }
 
 async function start() {
-  const project = window.SAMShare || await new Promise(resolve => window.addEventListener("samshare:project", () => resolve(window.SAMShare), { once: true }));
   const response = await fetch(new URL("photos.json", DATA), { cache: "no-store" });
   if (!response.ok) return;
   const list = await response.json();
@@ -635,7 +652,7 @@ async function start() {
   }
   host.available = () => !host.levels || Boolean((list.levels || {})[window.samcloudIfcShare.state.currentLevel?.key]);
   while (host.levels && !window.samcloudIfcShare.state.currentLevel) await new Promise(resolve => setTimeout(resolve, 100));
-  install(host, cameras, project && project.lang === "en" ? "en" : "de");
+  install(host, cameras);
 }
 
 start().catch(error => console.warn("photos unavailable:", error));

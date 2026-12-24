@@ -76,7 +76,9 @@ def package(tmp_path_factory: pytest.TempPathFactory) -> dict:
     points, original = export.prepare_points(project, 100_000, _noop, lambda: None)
     metadata = export.build_octree(points, project / "products" / "share" / "work", package_dir / "pointcloud",
                                    _noop, lambda: None)
-    legend = export.assemble_package(project, package_dir, points=points, original_points=original, metadata=metadata)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(export, "share_language", lambda: "en")
+        legend = export.assemble_package(project, package_dir, points=points, original_points=original, metadata=metadata)
     return {"project": project, "package": package_dir, "points": points, "original": original, "legend": legend,
             "metadata": metadata, "seconds": time.perf_counter() - started}
 
@@ -133,6 +135,8 @@ def test_package_contains_viewer_octree_legend_and_markers(package: dict) -> Non
     assert legend["project_name"] == "Testprojekt Muster" and legend["generator"] == "SAMcloud"
     assert legend["points"] == len(package["points"]) <= 100_000
     names = {entry["code"]: entry["name"] for entry in legend["classes"]}
+    assert {entry["code"]: entry["name_i18n"] for entry in legend["classes"]}[2] == {"de": "Boden", "en": "Ground"}
+    assert '<html lang="en">' in html, "start language = language the share was built in"
     assert names[2] == "Boden"  # German name, LAS code 2 (internal index 1)
     assert all(entry["color"].startswith("#") and len(entry["color"]) == 7 for entry in legend["classes"])
     assert sum(entry["count"] for entry in legend["classes"]) == legend["points"]

@@ -7,6 +7,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>SAMcloud Plan (DXF)</title>
 <link rel="stylesheet" href="css/register.css">
+<link rel="stylesheet" href="pc/css/language.css">
 <link rel="stylesheet" href="css/dxf.css">
 </head>
 <body>
@@ -14,18 +15,18 @@
   <canvas id="dxf-canvas" class="dxf-canvas"></canvas>
 
   <div class="dxf-toolbar" id="dxf-toolbar">
-    <button type="button" id="btn-fit">Einpassen</button>
-    <button type="button" id="btn-layers">Ebenen</button>
-    <select id="level-select" class="dxf-level-select" hidden></select>
+    <button type="button" id="btn-fit" data-de="Einpassen" data-en="Fit"></button>
+    <button type="button" id="btn-layers" data-de="Ebenen" data-en="Layers"></button>
+    <select id="level-select" class="dxf-level-select" data-label-de="Geschoss" data-label-en="Storey" hidden></select>
   </div>
 
   <aside id="dxf-legend" class="dxf-legend" hidden>
     <div class="dxf-legend-header">
       <div class="dxf-legend-actions">
-        <button type="button" id="btn-layers-all">Alle</button>
-        <button type="button" id="btn-layers-none">Keine</button>
+        <button type="button" id="btn-layers-all" data-de="Alle" data-en="All"></button>
+        <button type="button" id="btn-layers-none" data-de="Keine" data-en="None"></button>
       </div>
-      <button type="button" id="btn-legend-close" class="dxf-legend-close" aria-label="Schliessen">&times;</button>
+      <button type="button" id="btn-legend-close" class="dxf-legend-close" data-label-de="Schliessen" data-label-en="Close">&times;</button>
     </div>
     <div id="dxf-layer-list" class="dxf-layer-list"></div>
   </aside>
@@ -35,18 +36,19 @@
     <div class="dxf-scale-label" id="dxf-scale-label"></div>
   </div>
 
-  <div id="dxf-status" class="dxf-status">Plan wird geladen &hellip;</div>
+  <div id="dxf-status" class="dxf-status"></div>
 
-  <button type="button" id="error-button" class="dxf-error-button" hidden>Fehlerdetails</button>
+  <button type="button" id="error-button" class="dxf-error-button" data-de="Fehlerdetails" data-en="Error details" hidden></button>
   <aside id="error-panel" class="dxf-error-panel" hidden>
     <div class="dxf-error-actions">
-      <button type="button" id="error-copy">Kopieren</button>
-      <button type="button" id="error-close">Schliessen</button>
+      <button type="button" id="error-copy" data-de="Kopieren" data-en="Copy"></button>
+      <button type="button" id="error-close" data-de="Schliessen" data-en="Close"></button>
     </div>
     <pre id="error-text"></pre>
   </aside>
 </div>
 
+<script src="pc/js/language.js"></script>
 <script src="js/register.js" data-root="" data-view="dxf"></script>
 <script src="js/dxf_viewer.js"></script>
 </body>

@@ -61,20 +61,11 @@ function robustBounds(boxes) {
 }
 // robustBounds:end
 
-const TEXT = {
+const text = SAMLanguage.texts({
   de: {
     title: "IFC-Modell",
-    fit: "Einpassen",
-    categories: "Kategorien",
-    level: "Ebene",
-    reset: "Ansicht zurücksetzen",
     all: "Alle",
     none: "Keine",
-    errorDetails: "Fehlerdetails",
-    copy: "Kopieren",
-    close: "Schliessen",
-    contextLost: "Grafik wurde zurückgesetzt.",
-    reload: "Neu laden",
     loading: "IFC-Modell wird geladen … {percent} %",
     loadingView: "IFC-Ansicht wird geladen …",
     ready: "Bereit",
@@ -84,17 +75,8 @@ const TEXT = {
   },
   en: {
     title: "IFC model",
-    fit: "Fit",
-    categories: "Categories",
-    level: "Level",
-    reset: "Reset view",
     all: "All",
     none: "None",
-    errorDetails: "Error details",
-    copy: "Copy",
-    close: "Close",
-    contextLost: "Graphics were reset.",
-    reload: "Reload",
     loading: "Loading IFC model … {percent} %",
     loadingView: "Loading IFC view …",
     ready: "Ready",
@@ -102,7 +84,7 @@ const TEXT = {
     loadFailed: "The IFC model could not be loaded: {message}",
     projectFailed: "The project information could not be loaded: {message}",
   },
-};
+});
 
 const dom = {
   canvas: document.getElementById("ifc-canvas"),
@@ -120,12 +102,10 @@ const dom = {
   errorCopy: document.getElementById("error-copy"),
   errorClose: document.getElementById("error-close"),
   contextOverlay: document.getElementById("context-overlay"),
-  contextMessage: document.getElementById("context-message"),
   contextReload: document.getElementById("context-reload"),
 };
 
 const state = {
-  language: "de",
   project: null,
   levels: [],
   currentLevel: null,
@@ -145,18 +125,18 @@ const state = {
   contextLost: false,
 };
 
-const text = key => TEXT[state.language][key] ?? TEXT.de[key] ?? key;
-const replace = (key, values) => text(key).replace(/\{(\w+)\}/g, (_match, name) => String(values[name] ?? ""));
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);
 const modelUrl = (path, file) => new URL(`${String(path || "").replace(/\/?$/, "/")}${file}`, window.location.href).href;
-const formatCount = value => String(Math.round(Number(value || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, "\u2009");
 
 let statusTimer = 0;
-function setStatus(message, autoHideMs = 0) {
+let status = ["loadingView"];
+const drawStatus = () => { dom.status.textContent = text(...status); };
+function setStatus(key, values, autoHideMs = 0) {
   clearTimeout(statusTimer);
-  dom.status.textContent = message || "";
-  dom.status.hidden = !message;
-  if (message && autoHideMs > 0) {
+  status = [key, values];
+  drawStatus();
+  dom.status.hidden = false;
+  if (autoHideMs > 0) {
     statusTimer = setTimeout(() => {
       dom.status.hidden = true;
     }, autoHideMs);
@@ -190,25 +170,14 @@ function updateErrorPanel() {
 
 function showError(error, statusKey) {
   recordError("viewer", error);
-  setStatus(replace(statusKey, { message: error && error.message ? error.message : String(error) }));
+  setStatus(statusKey, { message: error && error.message ? error.message : String(error) });
 }
 
 function applyTexts() {
-  document.documentElement.lang = state.language;
   document.title = `${state.project && state.project.name ? state.project.name : text("title")} – SAMcloud`;
-  dom.fit.textContent = text("fit");
-  dom.categories.textContent = text("categories");
-  dom.categories.setAttribute("aria-label", text("categories"));
-  dom.levelControl.querySelector("span").textContent = text("level");
-  dom.levelSelect.setAttribute("aria-label", text("level"));
-  dom.reset.textContent = text("reset");
-  dom.legend.setAttribute("aria-label", text("categories"));
-  dom.errorButton.textContent = text("errorDetails");
-  dom.errorPanel.setAttribute("aria-label", text("errorDetails"));
-  dom.errorCopy.textContent = text("copy");
-  dom.errorClose.textContent = text("close");
-  dom.contextMessage.textContent = text("contextLost");
-  dom.contextReload.textContent = text("reload");
+  drawStatus();
+  if (state.currentLevel) setLevelSelect(state.currentLevel);
+  if (state.view && state.modelRoot.children.length) buildLegend(state.view); // not before its model: the checkboxes show what is visible
 }
 
 function copyDiagnostics() {
@@ -269,7 +238,6 @@ function setupScene() {
   state.renderer.outputColorSpace = THREE.SRGBColorSpace;
   state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
   state.renderer.toneMappingExposure = 1;
-  state.renderer.domElement.setAttribute("aria-label", "IFC 3D viewer");
   dom.canvas.append(state.renderer.domElement);
 
   state.scene = new THREE.Scene();
@@ -567,7 +535,7 @@ function resetView() {
 
 function buildLegend(view) {
   const order = Array.isArray(view.order) ? view.order : Array.from(state.categoryMeshes.keys());
-  const labels = view.labels && typeof view.labels === "object" ? view.labels : {};
+  const labels = SAMLanguage.data(view, "labels") || {};
   const counts = view.counts && typeof view.counts === "object" ? view.counts : {};
   const colors = view.colors && typeof view.colors === "object" ? view.colors : {};
   dom.legend.replaceChildren();
@@ -599,7 +567,7 @@ function buildLegend(view) {
     name.textContent = labels[category] || category;
     const count = document.createElement("small");
     count.className = "ifc-category-count";
-    count.textContent = formatCount(counts[category]);
+    count.textContent = SAMLanguage.number(counts[category]);
     row.append(input, swatch, name, count);
     dom.legend.append(row);
   }
@@ -612,13 +580,13 @@ function buildLegend(view) {
 
 async function loadLevel(level) {
   if (!level || !level.ifc) {
-    setStatus(text("noIfc"));
+    setStatus("noIfc");
     return;
   }
   disposeCurrentModel();
   const token = ++state.loadToken;
   state.currentLevel = level;
-  setStatus(text("loadingView"));
+  setStatus("loadingView");
   try {
     const view = await fetchJson(modelUrl(level.ifc, "view.json"));
     if (token !== state.loadToken) return;
@@ -635,7 +603,7 @@ async function loadLevel(level) {
           buildLegend(view);
           fit();
           saveInitialView();
-          setStatus(text("ready"), 2000);
+          setStatus("ready", {}, 2000);
           requestDraw();
         } catch (error) {
           showError(error, "loadFailed");
@@ -644,7 +612,7 @@ async function loadLevel(level) {
       progress => {
         if (token !== state.loadToken) return;
         const percent = progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
-        setStatus(replace("loading", { percent }));
+        setStatus("loading", { percent });
       },
       error => {
         if (token !== state.loadToken) return;
@@ -671,7 +639,7 @@ function setLevelSelect(selected) {
   for (const level of state.levels) {
     const option = document.createElement("option");
     option.value = level.key;
-    option.textContent = level.label || level.key;
+    option.textContent = SAMLanguage.data(level, "label") || level.key;
     option.selected = level.key === selected.key;
     dom.levelSelect.append(option);
   }
@@ -721,15 +689,15 @@ function installEvents() {
 
 async function boot() {
   installEvents();
+  SAMLanguage.bind(applyTexts);
   try {
     setupScene();
     state.project = await waitForProject();
     if (!state.project || typeof state.project !== "object") throw new Error("Invalid project.json");
-    state.language = state.project.lang === "en" ? "en" : "de";
     applyTexts();
     const level = chooseLevel(state.project);
     if (!level) {
-      setStatus(text("noIfc"));
+      setStatus("noIfc");
       return;
     }
     setLevelSelect(level);

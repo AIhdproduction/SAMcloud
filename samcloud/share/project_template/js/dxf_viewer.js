@@ -28,40 +28,35 @@
   const errorCopy = byId("error-copy");
   const errorClose = byId("error-close");
 
-  const i18n = {
+  const t = SAMLanguage.texts({
     de: {
-      fit: "Einpassen",
-      layers: "Ebenen",
-      all: "Alle",
-      none: "Keine",
       loading: "Plan wird geladen …",
       loading_progress: "Plan wird geladen ({p}%) …",
       error_loading: "Plan konnte nicht geladen werden ({error}).",
       error_missing: "Kein DXF-Plan für diese Ebene verfügbar.",
       copy: "Kopieren",
-      close: "Schliessen",
       copied: "Kopiert!"
     },
     en: {
-      fit: "Fit",
-      layers: "Layers",
-      all: "All",
-      none: "None",
       loading: "Loading plan …",
       loading_progress: "Loading plan ({p}%) …",
       error_loading: "Could not load plan ({error}).",
       error_missing: "No DXF plan available for this level.",
       copy: "Copy",
-      close: "Close",
       copied: "Copied!"
     }
-  };
+  });
 
-  let lang = "de";
-  function t(key) {
-    const table = i18n[lang] || i18n.de;
-    return table[key] || (i18n.de && i18n.de[key]) || key;
+  let status = null;
+  function drawStatus() {
+    statusBox.hidden = !status;
+    statusBox.textContent = status ? t(status.key, status.values) : "";
   }
+  function setStatus(key, values) {
+    status = key ? { key: key, values: values } : null;
+    drawStatus();
+  }
+  SAMLanguage.bind(drawStatus);
 
   // Error recording and details panel
   const recordedErrors = [];
@@ -237,7 +232,7 @@
         const rot = (Number(item.rot || 0) * Math.PI) / 180;
         if (rot) ctx.rotate(-rot);
         ctx.font = Math.round(screenH) + 'px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-        ctx.fillText(item.s || item.text || "", 0, 0);
+        ctx.fillText(SAMLanguage.data(item, "s") || "", 0, 0);
         ctx.restore();
       }
 
@@ -516,8 +511,7 @@
   let loadToken = 0;
   async function loadDxf(dxfUrl) {
     const token = ++loadToken;
-    statusBox.hidden = false;
-    statusBox.textContent = t("loading");
+    setStatus("loading");
     currentDxfData = null;
     layers = [];
     view.fitted = false;
@@ -570,7 +564,7 @@
             chunkCount = 0;
             if (totalPolylines > 0) {
               const pct = Math.round((processedPolylines / totalPolylines) * 100);
-              statusBox.textContent = t("loading_progress").replace("{p}", pct);
+              setStatus("loading_progress", { p: pct });
             }
             await new Promise(function (resolve) { setTimeout(resolve, 0); });
             if (token !== loadToken) return;
@@ -590,16 +584,14 @@
       layers = parsedLayers;
       buildLayerList();
 
-      statusBox.textContent = "";
-      statusBox.hidden = true;
+      setStatus(null);
 
       fit(true);
       requestDraw();
     } catch (err) {
       if (token !== loadToken) return;
       recordError("loadDxf", err);
-      statusBox.hidden = false;
-      statusBox.textContent = t("error_loading").replace("{error}", err.message || err);
+      setStatus("error_loading", { error: err.message || err });
     }
   }
 
@@ -608,15 +600,6 @@
   function initProject(project) {
     if (projectInitialized) return;
     projectInitialized = true;
-    if (project.lang) {
-      lang = project.lang === "en" ? "en" : "de";
-      document.documentElement.lang = lang;
-    }
-
-    btnFit.textContent = t("fit");
-    btnLayers.textContent = t("layers");
-    btnLayersAll.textContent = t("all");
-    btnLayersNone.textContent = t("none");
 
     const levels = (project && Array.isArray(project.levels)) ? project.levels : [];
     const dxfLevels = levels.filter(function (lvl) { return !!lvl.dxf; });
@@ -638,7 +621,7 @@
       dxfLevels.forEach(function (lvl) {
         const opt = document.createElement("option");
         opt.value = lvl.key;
-        opt.textContent = lvl.label || lvl.key;
+        SAMLanguage.bind(function () { opt.textContent = SAMLanguage.data(lvl, "label") || lvl.key; });
         if (lvl.key === currentLevel) opt.selected = true;
         levelSelect.appendChild(opt);
       });
@@ -659,8 +642,7 @@
           const root = (window.SAMShare && window.SAMShare.root) || "";
           loadDxf(root + target.dxf);
         } else {
-          statusBox.hidden = false;
-          statusBox.textContent = t("error_missing");
+          setStatus("error_missing");
         }
       });
     } else {
@@ -673,8 +655,7 @@
       const root = (window.SAMShare && window.SAMShare.root) || "";
       loadDxf(root + targetLevel.dxf);
     } else {
-      statusBox.hidden = false;
-      statusBox.textContent = t("error_missing");
+      setStatus("error_missing");
     }
   }
 
@@ -695,5 +676,7 @@
     setTimeout(resizeCanvas, 150);
   });
 
+  setStatus("loading");
   resizeCanvas();
+  SAMLanguage.bind(requestDraw);
 })();
