@@ -43,8 +43,8 @@ html, body { margin: 0; height: 100%; overscroll-behavior: none; background: #05
 /* touch: the render area (canvas and Potree's label layer) owns every gesture; labels never swallow touches */
 .share-area, .share-area * { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .share-area .annotation, .share-area .annotation * { pointer-events: none; }
-.share-toolbar, .share-legend { touch-action: manipulation; }
-.share-legend { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.share-toolbar, .share-legend, .share-ifc-panel { touch-action: manipulation; }
+.share-legend, .share-ifc-panel { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
 /* error details (appears only when an error was caught) */
 .share-error-button { position: absolute; z-index: 45; right: 10px; bottom: 10px; border: 1px solid #ef6b73; border-radius: 6px; padding: 8px 12px; background: #3a1519; color: #ffd9dc; font-size: 13px; cursor: pointer; touch-action: manipulation; }

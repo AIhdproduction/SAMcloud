@@ -140,3 +140,57 @@ def test_frames_switch_together_and_blocked_storage_still_keeps_the_choice(packa
         page.js("document.querySelector('.reg-segment[data-key=ifc]').click()")
         page.wait(f"location.pathname.endsWith('ifc.html') && window.SAMLanguage && {BAR}")
         assert page.js("document.documentElement.lang") == "en" and not page.errors
+
+
+@needs_browser
+def test_point_cloud_page_without_legend_is_titled_in_the_chosen_language(package: Path, tmp_path: Path) -> None:  # noqa: F811
+    root = tmp_path / "cloud"
+    shutil.copytree(package / "pc", root, ignore=shutil.ignore_patterns("legend.json"))
+    with browse(root, tmp_path / "chrome") as page:
+        page.open("index.html", 1280, 800)
+        for code, name in (("de", "Punktwolke"), ("en", "Point cloud"), ("de", "Punktwolke")):
+            page.wait("document.querySelector('#project-name').textContent")
+            page.js(f"document.querySelector('.language-switch button[lang={code}]').click()")
+            assert page.js("[document.title, document.querySelector('#project-name').textContent, document.querySelector('#project-meta').textContent]") == [
+                f"{name} – SAMcloud", name, ""]
+
+
+@needs_browser
+def test_ifc_panel_and_level_names_have_room_and_a_missing_model_is_explained(package: Path, tmp_path: Path) -> None:  # noqa: F811
+    root = tmp_path / "share"
+    shutil.copytree(package, root)
+    names = {"de": "Gelände (Aussenbereich)", "en": "Site (outdoor)"}
+    document = json.loads((root / "data" / "project.json").read_text(encoding="utf-8"))
+    document["levels"][0]["label_i18n"] = names
+    document["levels"].append({"key": "gone", "label": "gone", "dxf": None, "ifc": "data/ifc/gone/"})
+    (root / "data" / "project.json").write_text(json.dumps(document), encoding="utf-8")
+    categories = [{"key": f"c{index}", "label": f"c{index}", "color": "#ffffff", "count": 1, "visible": True} for index in range(9)]
+    models = [{"key": key, "label": key, "glb_url": f"../data/ifc/{key}/model.glb", "matrix": np.eye(4).ravel().tolist(), "frame": "local",
+               "outdoor": True, "categories": categories, "by_node": {}} for key in ("site", "gone")]
+    texts = {code: {name: project._locale_text(code, key, key) for name, key in project._SHARE_IFC_TEXT_KEYS.items()} for code in export.LANGUAGES}
+    overlay = {"version": 1, "models": models, "texts": texts["de"], "texts_i18n": texts}
+    (root / "pc" / "data" / "ifc_overlay.json").write_text(json.dumps(overlay), encoding="utf-8")
+    project._add_ifc_overlay_markup(root / "pc" / "index.html", overlay)
+    project._copy_pc_ifc_loader(root)
+
+    messages = {"de": "Datei nicht erreichbar", "en": "file not reachable"}
+    with browse(root, tmp_path / "chrome") as page:
+        for width, height, phone in ((1280, 800, False), (375, 740, True)):
+            page.open("pc/index.html", width, height, phone=phone)
+            page.wait(f"{BAR} && window.samcloudShareTouch !== undefined && document.querySelector('#legend button')")
+            page.js("document.querySelector('[data-action=legend]').click(); document.querySelector('#ifc-button').click()")
+            page.wait("document.querySelectorAll('#ifc-panel [data-ifc-category]').length === 9")
+            assert page.js("(() => { const p = document.querySelector('#ifc-panel'); return p.clientHeight > 300 && p.scrollHeight <= p.clientHeight; })()")
+            assert page.js("getComputedStyle(document.querySelector('#legend')).display") == "none", "the legend would cover the panel"
+        page.js("(() => { const s = document.querySelector('#ifc-panel select'); s.value = 'gone'; s.dispatchEvent(new Event('change', { bubbles: true })); })()")
+        page.wait("/IFC.*\\(/.test(document.querySelector('#status').textContent)")
+        for code in ("en", "de"):
+            page.js(f"document.querySelector('.reg-bar .language-switch button[lang={code}]').click()")
+            assert messages[code] in page.js("document.querySelector('#status').textContent")
+
+        for width, height, phone in ((1280, 800, False), (375, 740, True)):
+            page.open("ifc.html?level=site", width, height, phone=phone)
+            page.wait(f"{LEGEND} && {BAR}")
+            # the select keeps the width of its longest option as long as nothing limits it
+            assert page.js("(() => { const s = document.querySelector('#level-select'), w = s.offsetWidth; s.style.maxWidth = 'none'; return s.offsetWidth === w; })()")
+            assert page.js("document.documentElement.scrollWidth <= innerWidth && document.querySelector('#level-control').getBoundingClientRect().right <= innerWidth")

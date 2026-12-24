@@ -364,7 +364,7 @@ def _locale_text(language: str, key: str, fallback: str, **params: Any) -> str:
 _SHARE_IFC_TEXT_KEYS = {
     "button": "viewer.ifc.button", "tooltip": "viewer.ifc.tooltip", "classes": "viewer.ifc.classes",
     "model": "viewer.ifc.model", "opacity": "viewer.ifc.opacity", "all": "viewer.ifc.all",
-    "none": "viewer.ifc.none", "loading": "viewer.ifc.loading", "failed": "viewer.ifc.failed",
+    "none": "viewer.ifc.none", "loading": "viewer.ifc.loading",
     "unaligned": "viewer.ifc.unaligned",
 }
 
@@ -404,12 +404,13 @@ def _add_ifc_overlay_markup(pc_index: Path, overlay: dict[str, Any]) -> None:
     html = pc_index.read_text(encoding="utf-8")
     texts = " ".join(f'data-{code}="{escape(table["button"])}" data-title-{code}="{escape(table["tooltip"])}"'
                      for code, table in overlay["texts_i18n"].items())
-    markup = (f'      <button type="button" data-action="ifc" id="ifc-button" {texts}></button>\n'
-              '      <aside id="ifc-panel" class="share-ifc-panel" aria-live="polite"></aside>\n')
-    anchor = '      <label class="share-size">'
-    if anchor not in html:
-        raise RuntimeError("project share point-cloud toolbar markup is missing")
-    pc_index.write_text(html.replace(anchor, markup + anchor, 1), encoding="utf-8")
+    # the panel belongs beside the toolbar: inside, its max-height would be measured against the toolbar
+    for anchor, markup in (('      <label class="share-size">', f'      <button type="button" data-action="ifc" id="ifc-button" {texts}></button>\n'),
+                           ('    <aside id="legend"', '    <aside id="ifc-panel" class="share-ifc-panel" aria-live="polite"></aside>\n')):
+        if anchor not in html:
+            raise RuntimeError("project share point-cloud toolbar markup is missing")
+        html = html.replace(anchor, markup + anchor, 1)
+    pc_index.write_text(html, encoding="utf-8")
 
 
 def _copy_pc_ifc_loader(package_dir: Path) -> None:

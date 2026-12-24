@@ -18,6 +18,8 @@
       loading: "Punktwolke wird geladen …",
       loadFailed: "Punktwolke konnte nicht geladen werden ({error}). Die Seite muss über http(s) geöffnet werden.",
       legendFailed: "Legende nicht verfügbar: {error}",
+      ifcFailed: "IFC-Modell konnte nicht geladen werden ({error})",
+      unreachable: "Datei nicht erreichbar",
       noMarkers: "Keine Passpunkte vorhanden",
       reduced: "Darstellungsfehler – Punktdichte reduziert",
       contextLost: "Grafikkontext verloren – wird wiederhergestellt",
@@ -28,6 +30,8 @@
       loading: "Loading point cloud …",
       loadFailed: "The point cloud could not be loaded ({error}). The page must be opened over http(s).",
       legendFailed: "Legend not available: {error}",
+      ifcFailed: "Could not load the IFC model ({error})",
+      unreachable: "file not reachable",
       noMarkers: "No control points available",
       reduced: "Display error – point density reduced",
       contextLost: "Graphics context lost – restoring it",
@@ -404,6 +408,7 @@
     if (typeof Potree === "undefined" || typeof THREE === "undefined") { setTimeout(start, 100); return; }
     const language = window.SAMLanguage;
     const t = language.texts(TEXT);
+    const reason = error => (error && error.message) || t("unreachable");  // file loaders report an event without a message
     let status = null;  // returns the text or element, so it can be drawn again in the other language
     const drawStatus = () => statusBox.replaceChildren(...(status ? [status()] : []));
     const setStatus = render => { status = render; drawStatus(); };
@@ -633,7 +638,7 @@
           buildModel(payload, gltf);
           setStatus(oldStatus);
         } catch (error) {
-          setStatus(() => text("failed").replace("{error}", error && error.message ? error.message : String(error)));
+          setStatus(() => t("ifcFailed", { error: reason(error) }));
           state.visible = false;
           ifcButton.classList.remove("is-selected");
           ifcPanel.classList.remove("is-open");
@@ -646,6 +651,7 @@
         state.visible = !state.visible;
         ifcButton.classList.toggle("is-selected", state.visible);
         ifcPanel.classList.toggle("is-open", state.visible);
+        if (state.visible) legendBox.classList.remove("is-open");  // same place as the panel
         if (state.visible && !state.model) await loadModel(null);
         applyVisibility();
       };
@@ -712,6 +718,14 @@
     const refitIfUntouched = () => { if (!touched && cloudReady()) fit(true); };
     window.addEventListener("resize", refitIfUntouched);
     window.addEventListener("orientationchange", () => setTimeout(refitIfUntouched, 300));
+    const showLegend = legend => language.bind(() => {
+      const title = legend.project_name || t("cloud");
+      byId("project-name").textContent = title;
+      const parts = [legend.created_at, legend.points === undefined ? "" : language.number(legend.points) + " " + t("points")];
+      byId("project-meta").textContent = parts.filter(Boolean).join(" · ");
+      document.title = title + " – SAMcloud";
+      buildLegend(legend.classes || []);
+    });
     getJson("data/legend.json").then(legend => {
       for (const item of legend.classes || []) {
         const hex = /^#[0-9A-Fa-f]{6}$/.test(item.color) ? item.color : "#b0b0b0";
@@ -719,14 +733,11 @@
         scheme[item.code] = { visible: true, name: item.name, color: [rgb[0], rgb[1], rgb[2], 1.0], hex };
       }
       viewer.setClassifications(scheme);
-      language.bind(() => {
-        byId("project-name").textContent = legend.project_name || t("cloud");
-        const parts = [legend.created_at, language.number(legend.points) + " " + t("points")];
-        byId("project-meta").textContent = parts.filter(Boolean).join(" · ");
-        document.title = (legend.project_name || t("cloud")) + " – SAMcloud";
-        buildLegend(legend.classes || []);
-      });
-    }).catch(error => setStatus(() => t("legendFailed", { error: error.message })));
+      showLegend(legend);
+    }).catch(error => {
+      showLegend({});
+      setStatus(() => t("legendFailed", { error: error.message }));
+    });
     legendBox.addEventListener("change", event => {
       const code = event.target.dataset && event.target.dataset.code;
       if (code === undefined) return;
@@ -780,7 +791,7 @@
       setStatus(null);
       loadMarkers();
     }).catch(error => {
-      setStatus(() => t("loadFailed", { error: error && error.message ? error.message : error }));
+      setStatus(() => t("loadFailed", { error: reason(error) }));
     });
 
     function loadMarkers() {

@@ -45,10 +45,7 @@ def _build(package_project: Path, package: Path, monkeypatch: pytest.MonkeyPatch
 
     def assemble(_source: Path, pc_dir: Path, **_kwargs: Any) -> dict[str, Any]:
         (pc_dir / "data").mkdir(parents=True)
-        (pc_dir / "index.html").write_text(
-            '<html><body><div id="toolbar">\n      <label class="share-size">size</label>\n</div></body></html>',
-            encoding="utf-8",
-        )
+        (pc_dir / "index.html").write_text((export.TEMPLATE_DIRECTORY / "index.html").read_text(encoding="utf-8"), encoding="utf-8")
         return {}
 
     monkeypatch.setattr(export, "assemble_package", assemble)
@@ -92,7 +89,8 @@ def test_generated_point_cloud_page_has_ifc_controls_only_with_overlay_json(tmp_
     disabled = (without_ifc / "pc" / "index.html").read_text(encoding="utf-8")
     source = (Path(__file__).resolve().parents[1] / "samcloud" / "share" / "viewer_template" / "js" / "share_viewer.js").read_text(encoding="utf-8")
     assert (with_ifc / "pc" / "data" / "ifc_overlay.json").is_file()
-    assert 'data-action="ifc"' in enabled and 'id="ifc-panel"' in enabled
+    toolbar, stage = enabled.split('id="toolbar"', 1)[1].split("    </div>", 1)
+    assert 'data-action="ifc"' in toolbar and 'id="ifc-panel"' not in toolbar and 'id="ifc-panel"' in stage
     assert 'data-action="ifc"' not in disabled and 'id="ifc-panel"' not in disabled
     assert 'import("../lib/three/loaders/GLTFLoader.js")' in source and 'if (!ifcButton || !ifcPanel) return;' in source
 

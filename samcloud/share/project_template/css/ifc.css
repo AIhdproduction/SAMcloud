@@ -99,7 +99,7 @@ button.is-selected {
 
 .ifc-level select {
   min-height: 32px;
-  max-width: 150px;
+  max-width: min(260px, calc(100vw - 60px));
   border: 1px solid #47718a;
   border-radius: 4px;
   padding: 3px 6px;
