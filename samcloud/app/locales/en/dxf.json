@@ -28,6 +28,7 @@
     "refine_openings": "Refine openings"
   },
   "job": {
+    "assistant_error": "AI changes of {level} were not fully carried over (step {step}): {error}",
     "fallback": "Job",
     "running": "{action}: {stage} ({percent} %)",
     "idle": "No DXF job has run yet.",

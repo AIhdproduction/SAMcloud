@@ -36,6 +36,7 @@ from samcloud.assistant.edits import (
     snapshot,
     wall_band,
 )
+from samcloud.bim.plan_model import MIN_WALL_AXIS_M
 
 MAX_ALIGN_ANGLE_DEG = 15.0
 DEFAULT_ALIGN_ANGLE_DEG = 10.0
@@ -193,6 +194,9 @@ def _align_one(ctx: _Context, wall: Any, point: np.ndarray, direction: np.ndarra
             points[index] = end + v * t
             moved = True
         if moved:
+            if float((points[-1] - points[0]) @ v) < MIN_WALL_AXIS_M * upm:  # nothing left of it, or turned around
+                raise EditError(f"The edit would leave wall {other.id} without a length.",
+                                key="assistant.edit.wall_too_short", params={"id": other.id})
             other_before = snapshot(plan, "wall", other)
             other_side = _face_a_side(other)
             other.centreline = [[float(x), float(y)] for x, y in points]

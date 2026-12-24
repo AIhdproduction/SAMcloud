@@ -141,6 +141,19 @@ def _info(level_key: str, step: str) -> dict[str, Any]:
             "changed": False, "error": None}
 
 
+def reported_errors(project_dir: Path | str, since: str = "") -> list[dict[str, Any]]:
+    """The step infos with an ``error`` in the ``pipeline_report.json`` of all levels, recorded at or after ``since`` (ISO, UTC)."""
+    found: list[dict[str, Any]] = []
+    for path in sorted((Path(project_dir) / "products" / "assistant").glob(f"*/{PIPELINE_REPORT_FILENAME}")):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        infos = report.values() if isinstance(report, dict) else []
+        found += [info for info in infos if isinstance(info, dict) and info.get("error") and str(info.get("time") or "") >= since]
+    return found
+
+
 def user_specified_elements(project_dir: Path | str, level_key: str) -> list[dict[str, str]]:
     """``[{"level", "edit", "element"}]``: elements of active edits that rest on the user's marking only (the scan does
     not confirm them); for the QA report and the protocol.  Never raises."""

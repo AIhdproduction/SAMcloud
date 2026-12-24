@@ -295,6 +295,70 @@ def test_assistant_failures_never_break_the_pipeline(tmp_path: Path, monkeypatch
     assert "edits.json is broken" in ifc_manifest["assistant"]["error"]
 
 
+def _with_collapsed_wall(project: Path) -> None:
+    """A stored plan of before the fix: a wall whose two axis points are the same, hosting an opening."""
+    for name in ("plan_model.json", "plan_model.base.json"):
+        for path in (project / "products").rglob(name):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            point = [3.0, 5.0]
+            data["walls"].append({**data["walls"][0], "id": "W009", "centreline": [point, point], "face_a": [], "face_b": []})
+            next(o for o in data["openings"] if o["id"] == "O002")["host_wall_id"] = "W009"
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_stored_wall_without_length_does_not_cost_the_other_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.edits import EditOp
+    from samcloud.assistant.export_consistency import files_consistency
+    from samcloud.assistant.paths import plan_model_path
+    from samcloud.bim.plan_model import load_plan_model
+
+    project = make_project(tmp_path, with_cloud=False)
+    _patch_job_inputs(monkeypatch, project)
+    _with_collapsed_wall(project)
+    edits = [_accept(project, EditOp("set_opening", "O002", {"width_m": 1.5})),
+             _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))]
+    _with_collapsed_wall(project)  # and an already edited plan with it
+    exported, manifest = _export(project)
+    ifc_manifest = bim_jobs.run_ifc_export(project, LEVEL_ID)
+    assert manifest["assistant"][0]["error"] is None and manifest["assistant"][0]["applied"] == edits
+    assert (ifc_manifest.get("assistant") or {}).get("error") is None
+    widths, names = _ifc_values(project, ifc_manifest)
+    assert 1.5 in widths and any("Gast" in name for name in names) and any("Gast" in text for text in _dxf_texts(exported))
+    plan = load_plan_model(plan_model_path(project, LEVEL_ID))
+    assert "W009" not in {wall.id for wall in plan.walls} and {"O001", "O002"} <= {o.id for o in plan.openings}
+    check = files_consistency(project, LEVEL_ID, plan, dxf_path=exported)
+    assert check["ok"], check["mismatches"]
+
+
+def test_edits_missing_in_the_dxf_are_reported_by_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from samcloud.assistant import history
+    from samcloud.assistant.edits import EditOp
+
+    project = make_project(tmp_path, with_cloud=False)
+    _patch_job_inputs(monkeypatch, project)
+    monkeypatch.setattr(jobs, "_storey_source", lambda _project, las, _level: las)
+    monkeypatch.setattr(sys, "argv", ["jobs", "export", "--project", str(project), "--las", str(project / "cloud.ply"), "--level", LEVEL_ID,
+                                      "--mode", "indoor", "--variant", "ortho"])
+    _accept(project, EditOp("set_opening", "O002", {"width_m": 1.5}))
+    dxf = project / "products" / "dxf"
+    real = history.apply_to_result
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("wall cannot be drawn")
+
+    monkeypatch.setattr(history, "apply_to_result", broken)
+    jobs.main()
+    status = json.loads((dxf / "job_status.json").read_text(encoding="utf-8"))
+    assert status["state"] == "done" and "wall cannot be drawn" in status["message"] and "EG" in status["message"]
+    log = (dxf / "job.log").read_text(encoding="utf-8")
+    assert "[WARNING] Job 'export' finished with problems" in log and "finished successfully" not in log
+    monkeypatch.setattr(history, "apply_to_result", real)  # drawn again: the message goes
+    jobs.main()
+    assert json.loads((dxf / "job_status.json").read_text(encoding="utf-8")).get("message", "") == ""
+
+
 # --------------------------------------------------------------------------- share: edits without prompt, never the chat
 
 

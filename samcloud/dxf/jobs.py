@@ -21,7 +21,7 @@ import numpy as np
 
 from samcloud.bim.jobs import ifc_export_status, run_ifc_export
 from samcloud.dxf.alignment import estimate_alignment
-from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits
+from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits, reported_errors
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
 from samcloud.dxf.config import LevelsConfig, load_dxf_config
 from samcloud.dxf.las_source import Frame, plausibility_warnings, read_las_info
@@ -1268,6 +1268,8 @@ def _run_all_steps(
             return False
         if edits_newer_than(project_dir, level_key_of(level), exported):
             return False  # an assistant edit was accepted / undone / re-applied after this export
+        if any(info.get("step") == "dxf_export" and info.get("level") == level_key_of(level) for info in reported_errors(project_dir)):
+            return False  # the last export could not draw the assistant's edits: try again
         return language is None or exported_file_language(project_dir, exported) == normalize_dxf_language(language)
 
     def refine_is_fresh() -> bool:
@@ -1457,6 +1459,18 @@ def exported_file_language(project_dir: Path, file: Path | str) -> str | None:
     return normalize_dxf_language(recorded)
 
 
+def _assistant_problems(project_dir: Path, since: str) -> str:
+    """What the user must know although the job is done: AI edits that a step of this job could not carry over ("" = none)."""
+    errors = reported_errors(project_dir, since)
+    if not errors:
+        return ""
+    from samcloud.dxf.ai_review import _t
+
+    names = {str(level.get("id")): str(level.get("name")) for level in load_state(project_dir).levels}
+    return " ".join(_t("dxf.job.assistant_error", "AI changes of {level} were not fully carried over (step {step}): {error}",
+                       level=names.get(str(info.get("level")), str(info.get("level"))), step=info.get("step"), error=info["error"]) for info in errors)
+
+
 def main() -> None:
     """Entry point for CLI module."""
     parser = argparse.ArgumentParser(description="SAMcloud DXF background jobs CLI")
@@ -1557,8 +1571,12 @@ def main() -> None:
                     **_cli_review_kwargs(args), **({"refresh_levels": True} if args.refresh_levels else {}))
 
         finished_iso = datetime.now(timezone.utc).isoformat()
-        write_job_status(status_file, action, "done", 1.0, "Complete", started=started_iso, finished=finished_iso, pid=os.getpid())
-        logger.info(f"Job '{action}' finished successfully.")
+        problems = _assistant_problems(project_dir, started_iso)
+        write_job_status(status_file, action, "done", 1.0, "Complete", message=problems, started=started_iso, finished=finished_iso, pid=os.getpid())
+        if problems:
+            logger.warning(f"Job '{action}' finished with problems: {problems}")
+        else:
+            logger.info(f"Job '{action}' finished successfully.")
     except Cancelled as exc:
         finished_iso = datetime.now(timezone.utc).isoformat()
         logger.warning(f"Job '{action}' was cancelled: {exc}")

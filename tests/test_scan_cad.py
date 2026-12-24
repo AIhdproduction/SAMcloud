@@ -1174,6 +1174,18 @@ def test_front_ends_with_the_rooms_behind_it():
     assert part_in_storey(np.array([10.0, 0.0]), np.array([11.0, 0.0]), rooms) == (0.0, 0.0)
 
 
+def test_front_piece_whose_end_only_meets_the_ceiling_leaves_no_wall_without_length():
+    from samcloud.scan_cad.walls import ScanFace, ScanWall, _fronts_in_storey
+
+    face = ScanFace(np.array([0.0, 0.0]), np.array([1.2, 0.0]), np.array([0.0, 1.0]), True)
+    long_face = ScanFace(np.array([1.2, -0.3]), np.array([9.0, -0.3]), np.array([0.0, 1.0]), True)
+    ceiling = cKDTree(np.array([[1.4, y] for y in (-1.5, -1.0, 1.0, 1.5)] + [[x, 1.2] for x in np.arange(1.4, 9.0, 0.1)]))
+    # the piece ends where the rooms begin: 0.6000000000000001 .. 0.6000000000000014 before the fix
+    walls = [ScanWall(0, 0.6000000000000001, 1.2, 0.16, True, "two-sided"), ScanWall(1, 0.0, 7.8, 0.3, True, "two-sided")]
+    kept = _fronts_in_storey([face, long_face], walls, ceiling)
+    assert [wall.face for wall in kept] == [1] and kept[0].end - kept[0].start > 7.0  # the real wall stays
+
+
 def test_side_of_a_window_is_no_wall_but_a_partition_is():
     from dataclasses import replace
 

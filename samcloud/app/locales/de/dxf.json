@@ -28,6 +28,7 @@
     "refine_openings": "Öffnungen verfeinern"
   },
   "job": {
+    "assistant_error": "KI-Änderungen in {level} wurden nicht vollständig übernommen (Schritt {step}): {error}",
     "fallback": "Job",
     "running": "{action}: {stage} ({percent} %)",
     "idle": "Es wurde noch kein DXF-Job ausgeführt.",

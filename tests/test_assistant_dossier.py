@@ -201,6 +201,16 @@ def test_occluded_edge_puts_a_hidden_face_on_the_facade_and_align_moves_it() -> 
     assert abs(faces[1] - 0.15) < 0.03 and abs(wall.thickness_m - 0.30) < 1e-9
 
 
+def test_align_walls_to_line_refuses_to_swallow_a_joining_wall() -> None:
+    from assistant_synthetic import _wall
+
+    plan = make_plan()
+    plan.walls.append(_wall("W006", (4.0, 1.0), (4.4, 1.0), 0.10, "interior"))  # a short stub on the moved wall
+    line = [[4.75, 0.0], [4.75 + 5.0 * math.sin(math.radians(3.0)), 5.0]]
+    with pytest.raises(EditError, match="W006"):
+        Proposal(plan).apply(EditOp("align_walls_to_line", "W005", {"line": line, "face": "a", "max_angle_deg": 5.0}))
+
+
 def test_align_walls_to_line_turns_a_wall_and_its_door(tmp_path: Path) -> None:
     plan = make_plan()
     line = [[4.25, 0.0], [4.25 + 5.0 * math.sin(math.radians(3.0)), 5.0]]

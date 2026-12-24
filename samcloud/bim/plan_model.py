@@ -31,6 +31,7 @@ from samcloud.scan_cad.project import reduced_frame
 
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
+MIN_WALL_AXIS_M = 0.001  # shorter = a collapsed piece, not a wall
 PLAN_MODEL_FILENAME = "plan_model.json"
 PASS1_PLAN_FILENAME = "plan_model_pass1.json"
 FURNITURE_LAYERS = ("A-FURN", "A-EINB", "A-OBEN", "P-SANI", "A-FURN-DETL")
@@ -257,6 +258,11 @@ class BuildingPlan:
         version = int(data.get("schema_version", 0))
         if version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported plan_model schema_version {version}")
+        walls, openings = _drop_walls_without_length(
+            [PlanWall.from_dict(item) for item in data.get("walls", [])],
+            [PlanOpening.from_dict(item) for item in data.get("openings", [])],
+            float(data["units_per_metre"]),
+        )
         return cls(
             project_name=str(data["project_name"]),
             level_id=str(data["level_id"]),
@@ -267,9 +273,9 @@ class BuildingPlan:
             ceiling_z=None
             if data.get("ceiling_z") is None
             else float(data["ceiling_z"]),
-            walls=[PlanWall.from_dict(item) for item in data.get("walls", [])],
+            walls=walls,
             rooms=[PlanRoom.from_dict(item) for item in data.get("rooms", [])],
-            openings=[PlanOpening.from_dict(item) for item in data.get("openings", [])],
+            openings=openings,
             furniture=[
                 PlanFurniture.from_dict(item) for item in data.get("furniture", [])
             ],
@@ -282,6 +288,27 @@ class BuildingPlan:
             ceiling_objects=list(data.get("ceiling_objects") or []),
             plane_shell=dict(data["plane_shell"]) if isinstance(data.get("plane_shell"), dict) else None,
         )
+
+
+def wall_has_length(wall: PlanWall, units_per_metre: float) -> bool:
+    """False for a wall whose axis is (nearly) a point: no direction, no faces, and no exporter can draw it."""
+    line = wall.centreline
+    return (
+        len(line) >= 2
+        and math.dist(line[0], line[-1]) >= MIN_WALL_AXIS_M * units_per_metre
+    )
+
+
+def _drop_walls_without_length(
+    walls: list[PlanWall], openings: list[PlanOpening], units_per_metre: float
+) -> tuple[list[PlanWall], list[PlanOpening]]:
+    """The walls with a length; an opening of a dropped one stays without host (the exporters find hosts by geometry)."""
+    kept = [wall for wall in walls if wall_has_length(wall, units_per_metre)]
+    gone = {wall.id for wall in walls} - {wall.id for wall in kept}
+    for opening in openings:
+        if opening.host_wall_id in gone:
+            opening.host_wall_id = None
+    return kept, openings
 
 
 def _to_dict(item: Any) -> dict[str, Any]:
@@ -2399,6 +2426,12 @@ def build_plan_model(
         extra["depth_furniture"] = depth_report
     if objects_report:
         extra["room_objects"] = objects_report
+    # the hosts are picked with all pieces (parallel to ``wall_pieces``), then collapsed pieces go
+    walls, plan_openings = _drop_walls_without_length(
+        walls,
+        _openings(openings, walls, upm, cfg, _walls_as_detected(walls, wall_pieces)),
+        upm,
+    )
     return BuildingPlan(
         project_name=project_name,
         level_id=str(level.id),
@@ -2413,9 +2446,7 @@ def build_plan_model(
         ceiling_z=None if level.ceiling_z is None else float(level.ceiling_z),
         walls=walls,
         rooms=plan_rooms,
-        openings=_openings(
-            openings, walls, upm, cfg, _walls_as_detected(walls, wall_pieces)
-        ),
+        openings=plan_openings,
         furniture=furniture,
         ceiling_objects=ceiling_objects,
         wall_bodies=[_polygon_dict(body) for body in bodies],

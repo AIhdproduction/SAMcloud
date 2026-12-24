@@ -606,7 +606,7 @@ def _fronts_in_storey(faces: list[ScanFace], walls: list[ScanWall], ceiling: cKD
                 room = faces[wall.room_face]
                 first, last = sorted(float((room.start + room.direction * at - face.start) @ face.direction) for at in part_in_storey(room.start, room.end, ceiling))
                 wall = replace(wall, start=max(wall.start, first), end=min(wall.end, last))
-        if wall.end > wall.start:
+        if wall.end - wall.start >= ALONG_M:  # the ceiling reaches only the end of the piece: nothing of it stands in the storey
             result.append(wall)
     return result
 
