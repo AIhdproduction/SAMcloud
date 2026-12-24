@@ -684,3 +684,76 @@ def test_no_wall_is_trimmed_to_a_sliver() -> None:
     first = trimmed(wall("A", 0.0, 0.20), thin)
     assert first == {"A": 0.2, "B": 0.06}
     assert trimmed(wall("C", 0.24, 0.20), thin) == {"C": 0.2}
+
+
+def _raw_wall(name: str, x0: float, x1: float, y: float, thickness: float, kind: str = "exterior"):
+    from samcloud.bim.scene_builder import _Wall
+
+    return _Wall(name, np.array([x0, y]), np.array([x1, y]), thickness, kind, [name])
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+@pytest.mark.parametrize("facade, straight, beside", [
+    # (x0, x1, y, thickness): a long lining 12 cm behind the facade never pulls the facade over
+    ((0.0, 3.0, 0.0, 0.30), (3.4, 4.0, 0.0, 0.30), (3.4, 8.0, 0.12, 0.125)),
+    # the piece left of the gap is the shortest: the straight long one goes on, not the shorter offset one
+    ((2.0, 3.0, 0.0, 0.30), (3.45, 8.0, -0.02, 0.30), (3.4, 5.0, 0.12, 0.30)),
+])
+def test_the_flush_piece_carries_a_facade_on_whatever_the_ids(swapped: bool, facade: tuple, straight: tuple, beside: tuple) -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _bridge_exterior_t_gaps, _Wall, load_scene_config
+
+    names = ("Z", "M", "A") if swapped else ("A", "M", "Z")
+    pieces = [_raw_wall(name, *piece) for name, piece in zip(names, (facade, straight, beside))]
+    inner = _Wall("P", np.array([3.2, -3.0]), np.array([3.2, -0.1]), 0.15, "interior", ["P"])
+    walls = _bridge_exterior_t_gaps([*pieces, inner], [], 1.0, load_scene_config(), SceneBuildReport(), {})
+    joined = next(wall for wall in walls if len(wall.members) == 2)
+    assert set(joined.members) == {names[0], names[1]}
+    assert joined.p0[1] == pytest.approx(max((facade, straight), key=lambda piece: piece[1] - piece[0])[2])
+    assert sorted((joined.p0[0], joined.p1[0])) == pytest.approx([facade[0], straight[1]])
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_equally_flush_pieces_beside_each_other_the_longest_wins(swapped: bool) -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _bridge_exterior_t_gaps, _Wall, load_scene_config
+
+    short, long = ("Y", "X") if swapped else ("X", "Y")
+    inner = _Wall("P", np.array([3.2, -3.0]), np.array([3.2, -0.1]), 0.15, "interior", ["P"])
+    walls = [_raw_wall("F", 0.0, 3.0, 0.0, 0.30), _raw_wall(short, 3.4, 4.0, 0.05, 0.20), _raw_wall(long, 3.4, 5.0, 0.052, 0.20), inner]
+    joined = next(w for w in _bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {}) if w.id == "F")
+    assert joined.members == ["F", long] and joined.p1[0] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("names", [("A", "B", "Q"), ("Q", "B", "A")])
+def test_a_split_wall_remembers_its_original_thickness(names: tuple[str, str, str]) -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _split_crossings, _trim_overlaps, _Wall, load_scene_config
+
+    cfg, report = load_scene_config(), SceneBuildReport()
+    walls = _trim_overlaps([_raw_wall(names[0], 0, 4, 0.0, 0.20, "interior"), _raw_wall(names[1], 1, 3, 0.11, 0.10, "interior")], cfg, report)
+    walls = _split_crossings([*walls, _Wall(names[2], np.array([2.0, -1.0]), np.array([2.0, 1.0]), 0.30, "interior", [names[2]])], cfg, report)
+    halves = [wall for wall in walls if wall.members == ["B"]]
+    assert len(halves) == 2 and all(half.thickness == pytest.approx(0.06) for half in halves)
+    # 2 of the 6 cm lie inside the next wall: 4 cm would be left of 10 cm, so the pieces go
+    walls = _trim_overlaps([*walls, _raw_wall("C", 0, 4, 0.24, 0.20, "interior")], cfg, report)
+    assert not [wall for wall in walls if wall.members == ["B"]]
+
+
+@pytest.mark.parametrize("names", [("A", "B"), ("B", "A")])
+def test_a_thin_wall_that_only_touches_another_is_not_cut(names: tuple[str, str]) -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _trim_overlaps, load_scene_config
+
+    thick, thin = _raw_wall(names[0], 0, 4, 0.0, 0.20, "interior"), _raw_wall(names[1], 1, 5, 0.1120, 0.025, "interior")
+    walls = _trim_overlaps([thick, thin], load_scene_config(), SceneBuildReport())
+    assert len(walls) == 2 and thin.length == pytest.approx(4.0) and thin.thickness == pytest.approx(0.025)
+
+
+@pytest.mark.parametrize("names", [("F", "G"), ("G", "F")])
+@pytest.mark.parametrize("y, joined", [(0.065, True), (-0.065, False)])
+def test_a_partition_that_reaches_one_piece_only_joins_flush_faces_only(names: tuple[str, str], y: float, joined: bool) -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _bridge_exterior_t_gaps, _Wall, load_scene_config
+
+    end = -0.16 if joined else 0.20  # touches the thick piece, not the thin one
+    inner = _Wall("P", np.array([3.2, end - 3.0 if joined else end + 3.0]), np.array([3.2, end]), 0.10, "interior", ["P"])
+    outer = y if joined else -0.10  # the partition stands on the inner side; faces 0 cm or 17.5 cm apart
+    walls = [_raw_wall(names[0], 0.0, 3.0, 0.0, 0.33), _raw_wall(names[1], 3.4, 4.5, outer, 0.20), inner]
+    result = _bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {})
+    assert len(result) == (2 if joined else 3)

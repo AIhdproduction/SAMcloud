@@ -995,6 +995,48 @@ def _opening_spans_gap(
     return False
 
 
+def _bridged_gap(
+    first: _Wall,
+    second: _Wall,
+    walls: list[_Wall],
+    openings: list[PlanOpening],
+    upm: float,
+    cfg: dict[str, Any],
+) -> tuple[np.ndarray, _Wall] | None:
+    """(middle of the gap, longest wall that ends in it) of two collinear pieces a T-junction separates, seen from ``first``."""
+    dcfg = cfg["walls"]["dedup"]
+    if not _collinear(first, second, dcfg["max_angle_deg"], dcfg["offset_factor"]):
+        return None
+    projected = sorted((first.along(second.p0), first.along(second.p1)))
+    if projected[0] >= first.length:
+        start, end = first.length, projected[0]
+    elif projected[1] <= 0.0:
+        start, end = projected[1], 0.0
+    else:
+        return None
+    # The existing join reach bounds this repair.  It is deliberately not a broad
+    # facade completion: an interior endpoint must also land inside the short gap.
+    if not 0.005 < end - start <= 2.0 * float(cfg["walls"]["join"]["reach_m"]):
+        return None
+    if _opening_spans_gap(first, start, end, openings, upm, cfg):
+        return None
+    ending = [
+        wall
+        for wall in walls
+        if wall is not first
+        and wall is not second
+        and _angle_between(first.direction, wall.direction) >= cfg["walls"]["join"]["min_angle_deg"]
+        and any(
+            abs(first.offset(point)) <= (first.thickness + wall.thickness) / 2.0 + 0.01
+            and start - first.thickness <= first.along(point) <= end + first.thickness
+            for point in (wall.p0, wall.p1)
+        )
+    ]
+    if not ending:
+        return None
+    return first.p0 + first.direction * (start + end) / 2.0, max(ending, key=lambda wall: (wall.length, *wall.p0, *wall.p1))
+
+
 def _bridge_exterior_t_gaps(
     walls: list[_Wall],
     openings: list[PlanOpening],
@@ -1009,79 +1051,41 @@ def _bridge_exterior_t_gaps(
     runs on either side of a partition, an L join between the partition and one fragment leaves a
     full-height slot in the envelope.  The source wall bodies already prove that this is one wall;
     merge the exterior pieces before joins are made.  A real opening is always kept separate.
+
+    Of several pieces side by side at one gap the one whose outer face is flush carries the facade on, among equally flush
+    ones the longest.  Wall ids decide nothing.
     """
-    dcfg = cfg["walls"]["dedup"]
-    reach = float(cfg["walls"]["join"]["reach_m"])
-    changed = True
-    while changed:
-        changed = False
-        exterior = sorted(
-            (wall for wall in walls if wall.kind == "exterior"),
-            key=lambda wall: wall.id,
-        )
-        best: tuple[_Wall, _Wall] | None = None  # pieces side by side at one gap: the longest carries the facade on
+    flush = float(cfg["openings"].get("flush_m", 0.005))
+    while True:
+        exterior = [wall for wall in walls if wall.kind == "exterior"]
+        found: list[tuple[float, _Wall, _Wall]] = []
         for index, first in enumerate(exterior):
             for second in exterior[index + 1 :]:
-                if not _collinear(
-                    first, second, dcfg["max_angle_deg"], dcfg["offset_factor"]
-                ):
-                    continue
-                projected = sorted((first.along(second.p0), first.along(second.p1)))
-                if projected[0] >= first.length:
-                    start, end = first.length, projected[0]
-                elif projected[1] <= 0.0:
-                    start, end = projected[1], 0.0
-                else:
-                    continue
-                gap = end - start
-                # The existing join reach bounds this repair.  It is deliberately not a broad
-                # facade completion: an interior endpoint must also land inside the short gap.
-                if gap <= 0.005 or gap > 2.0 * reach:
-                    continue
-                if _opening_spans_gap(first, start, end, openings, upm, cfg):
-                    continue
-                has_t = False
-                for candidate in walls:
-                    if candidate is first or candidate is second:
-                        continue
-                    if (
-                        _angle_between(first.direction, candidate.direction)
-                        < cfg["walls"]["join"]["min_angle_deg"]
-                    ):
-                        continue
-                    for endpoint in (candidate.p0, candidate.p1):
-                        along = first.along(endpoint)
-                        contact = (
-                            abs(first.offset(endpoint))
-                            <= (first.thickness + candidate.thickness) / 2.0 + 0.01
-                        )
-                        if (
-                            contact
-                            and start - first.thickness
-                            <= along
-                            <= end + first.thickness
-                        ):
-                            has_t = True
-                            break
-                    if has_t:
-                        break
-                if not has_t:
-                    continue
-                keep, other = (
-                    (first, second)
-                    if (first.length, first.id) >= (second.length, second.id)
-                    else (second, first)
+                keep, other = sorted(
+                    (first, second), key=lambda wall: (wall.length, wall.thickness, *wall.p0, *wall.p1), reverse=True
                 )
-                if best is None or other.length > best[1].length + 1e-6:
-                    best = keep, other
-        if best is not None:
-            keep, other = best
-            _merge_pair(keep, other)
-            merged_into[other.id] = keep.id
-            walls.remove(other)
-            report.envelope_bridged += 1
-            changed = True
-    return walls
+                views = [_bridged_gap(*pair, walls, openings, upm, cfg) for pair in ((keep, other), (other, keep))]
+                if views == [None, None]:
+                    continue
+                point, partition = views[0] or views[1]
+                # the partition comes from inside, the outer face is the one away from it
+                outward = -1.0 if keep.offset((partition.p0 + partition.p1) / 2.0) > 0.0 else 1.0
+                facing = keep.offset(other.p0 + other.direction * other.along(point))
+                step = abs(outward * facing + (other.thickness - keep.thickness) / 2.0)
+                if None in views and step > cfg["walls"]["dedup"]["chain_thickness_tol_m"]:
+                    continue  # the partition reaches only one of them, and they are not one face
+                found.append((step, keep, other))
+        if not found:
+            return walls
+        smallest = min(step for step, _, _ in found)
+        _, keep, other = max(
+            (item for item in found if item[0] <= smallest + flush),
+            key=lambda item: (item[1].length + item[2].length, -item[0], *item[1].p0, *item[2].p0),
+        )
+        _merge_pair(keep, other)
+        merged_into[other.id] = keep.id
+        walls.remove(other)
+        report.envelope_bridged += 1
 
 
 MIN_TRIMMED_M = 0.03  # a thinner rest of a wall is no wall: the piece is cut along its axis or removed instead
@@ -1142,10 +1146,10 @@ def _trim_overlaps(
                 covers_start, covers_end = lo <= 0.0, hi >= victim.length
                 if overlap > victim.length / 2.0 and (covers_start or covers_end):
                     strip, outward = _strip_inside(keep, victim, max(0.0, lo), min(victim.length, hi))
+                    if strip <= 0.001:
+                        continue  # they only touch
                     left, whole = victim.thickness - strip, victim.untrimmed_m or victim.thickness
                     if left > whole / 2.0 and left >= MIN_TRIMMED_M:
-                        if strip <= 0.001:
-                            continue  # they only touch
                         victim.p0, victim.p1 = victim.p0 + outward * strip / 2.0, victim.p1 + outward * strip / 2.0
                         victim.thickness, victim.untrimmed_m = left, whole
                         report.trimmed_overlaps += 1
@@ -1216,6 +1220,7 @@ def _split_crossings(
                             victim.height,
                             victim.single_line,
                             evidence=victim.evidence,
+                            untrimmed_m=victim.untrimmed_m,
                         )
                     )
                 report.split_crossings += 1
