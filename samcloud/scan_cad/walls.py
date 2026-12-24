@@ -784,16 +784,21 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
     return found
 
 
-CLOSED_LEAF_M = (0.60, 2.60)  # one leaf to a double door
+CLOSED_LEAF_M = (0.75, 1.40)  # an entrance leaf; wider stretches are gates and claddings
 LEAF_BEYOND_M = 0.60  # the leaf may reach past the wall read from its surface
+LEAF_RAIL = 0.45  # share of its width that is door above the glass; measured 0.68 at an entrance, at most 0.11 at a window
+LEAF_GLASS = 0.25  # share that is glass between 1.1 and 1.8 m; measured 0.38
 
 
 def _closed_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
-    """Stretches (as :func:`_gaps`) of an outer wall whose surface is door from the floor to 1 m: an entrance that stayed closed
-    in every scan, also one with glass in its upper half or a fixed panel beside it."""
-    from samcloud.scan_cad.glazing import DOOR_CODE
+    """Stretches (as :func:`_gaps`) of an outer wall that are a glazed door leaf from the floor to its head: an entrance that
+    stayed closed in every scan, also one with a fixed panel beside it.
 
-    points, found = scan.frames[(scan.frames[:, 2] > 0.2) & (scan.frames[:, 2] < 1.0)], []
+    Door below 1 m, glass above, door again over the glass.  A leaf without glass looks like a cladding up to the ceiling, a gate
+    or a part of the wall called door by mistake: it is not drawn."""
+    from samcloud.scan_cad.glazing import DOOR_CODE, WINDOW_CODE
+
+    points, found = scan.frames[(scan.frames[:, 2] > 0.2) & (scan.frames[:, 2] < 2.2)], []
     for wall in scan.walls:
         if not wall.exterior or wall.end - wall.start < CLOSED_LEAF_M[0]:
             continue
@@ -802,18 +807,24 @@ def _closed_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float,
         origin = face.start + face.direction * (wall.start - LEAF_BEYOND_M) - face.facing * wall.thickness / 2
         along, across = (points[:, :2] - origin) @ face.direction, np.abs((points[:, :2] - origin) @ face.facing)
         near = (along >= 0) & (along < length) & (across < wall.thickness / 2 + 0.12)
-        cells = (along[near] / ALONG_M).astype(int), ((points[near, 2] - 0.2) / 0.1).astype(int).clip(0, 7)
-        every = np.zeros((int(math.ceil(length / ALONG_M)) + 1, 8))
-        door = every.copy()
-        np.add.at(every, cells, 1)
-        np.add.at(door, cells, points[near, 3] == DOOR_CODE)
+        cells = (along[near] / ALONG_M).astype(int), ((points[near, 2] - 0.2) / 0.1).astype(int).clip(0, 19)
+
+        def share(*code: int) -> np.ndarray:
+            counts = np.zeros((int(math.ceil(length / ALONG_M)) + 1, 20))
+            np.add.at(counts, cells, np.isin(points[near, 3], code) if code else 1)
+            return counts
+
+        every = share()
+        door, glass = (every >= 2) & (share(DOOR_CODE) > 0.4 * every), (every >= 2) & (share(WINDOW_CODE) > 0.4 * every)
         beside = [((pane.center - origin) @ face.direction, pane.width / 2) for pane in scan.windows
                   if abs(float(pane.axis @ face.direction)) > 0.98 and abs(float((pane.center - origin) @ face.facing)) <= 0.40]
-        for a, b in _runs(((every >= 2) & (door > 0.4 * every)).sum(axis=1) >= 6, 2):
+        for a, b in _runs(door[:, :8].sum(axis=1) >= 6, 2):
             low, high = a * ALONG_M, b * ALONG_M
             for middle, half in beside:  # the panel beside the leaf is door below its pane too
                 low, high = middle + half if middle - half < low < middle + half else low, middle - half if middle - half < high < middle + half else high
-            if min(high, length - LEAF_BEYOND_M) - max(low, LEAF_BEYOND_M) >= CLOSED_LEAF_M[0] and high - low <= CLOSED_LEAF_M[1]:
+            leaf = slice(int(round(low / ALONG_M)), int(round(high / ALONG_M)))
+            if (min(high, length - LEAF_BEYOND_M) - max(low, LEAF_BEYOND_M) >= 0.60 and CLOSED_LEAF_M[0] <= high - low <= CLOSED_LEAF_M[1]
+                    and glass[leaf, 9:16].mean() >= LEAF_GLASS and door[leaf, 16:].mean(axis=0).max() >= LEAF_RAIL):
                 found.append((origin + face.direction * (low + high) / 2, face.direction, high - low, wall.thickness))
     return found
 

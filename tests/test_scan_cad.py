@@ -316,19 +316,25 @@ def test_entrance_closed_in_every_scan_is_a_door():
     grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
     empty = np.zeros((80, 140), dtype=bool)
 
-    def closed(door_to=2.4, exterior=True, walls=scan, floor=empty):
+    def closed(door_to=2.1, exterior=True, walls=scan, floor=empty, width=0.9, glass=True, share=1.0):
         x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.005, 2.4, 0.02)))
-        code = np.where((x > 2) & (x < 2.9) & (z < door_to), 103, 100)
-        code[(x > 2.1) & (x < 2.8) & (z > 1.05) & (z < 1.9)] = 104  # its glass
+        code = np.where((x > 2) & (x < 2 + width) & (z < door_to) & (np.random.default_rng(0).random(x.size) < share), 103, 100)
+        if glass:
+            code[(x > 2.1) & (x < 1.9 + width) & (z > 1.05) & (z < 1.9)] = 104
         frames = np.column_stack((x, np.full(x.size, 0.02), z, code))
         return scan_openings(replace(walls, frames=frames, walls=[replace(wall, exterior=exterior) for wall in walls.walls]), [], floor, empty, empty, grid, 1.0)
 
     (door,) = closed()
     assert (door.kind, door.evidence) == ("DOOR", "scan-ray") and door.center == pytest.approx((2.45, 0.1), abs=0.04) and door.width == pytest.approx(0.9, abs=0.06)
-    pane = SimpleNamespace(center=np.array((3.0, 0.1)), axis=np.array((1.0, 0.0)), width=0.5, thickness=0.2, sill=1.0, head=1.9, window_frame=0.9, leaf=False)
-    (door,) = closed(walls=replace(scan, windows=[pane]))  # a fixed panel, its pane begins at x 2.75
-    assert door.center[0] + door.width / 2 == pytest.approx(2.75, abs=0.01) and door.width == pytest.approx(0.75, abs=0.04)
-    assert closed(door_to=0.7) == [] and closed(exterior=False) == []  # a chest in front of the wall; a cupboard called door
+    pane = SimpleNamespace(center=np.array((3.05, 0.1)), axis=np.array((1.0, 0.0)), width=0.5, thickness=0.2, sill=1.0, head=1.9, window_frame=0.9, leaf=False)
+    (door,) = closed(walls=replace(scan, windows=[pane]))  # a fixed panel, its pane begins at x 2.8
+    assert door.center[0] + door.width / 2 == pytest.approx(2.8, abs=0.01) and door.width == pytest.approx(0.8, abs=0.04)
+    assert closed(exterior=False) == [] and closed(door_to=0.7) == []  # a cupboard called door; a chest in front of the wall
+    assert closed(door_to=1.0) == []  # a window whose parapet is called door and whose pane was not read
+    assert closed(door_to=1.1, glass=False) == []  # a fitted cupboard
+    assert closed(glass=False) == [] and closed(door_to=2.4, width=2.8, glass=False) == []  # a cladding up to the ceiling, narrow and wide
+    assert closed(width=2.5) == [] and closed(width=2.5, glass=False) == []  # a garage gate, with and without glass
+    assert closed(glass=False, share=0.5) == []  # half of a wall called door
     inner = [_wall_surface(x0, -0.6, x1, -0.6, (2, -3), low=low) for x0, x1, low in ((0, 2, 0.0), (2, 3, 2.0), (3, 5, 0.0))]  # with a passage
     both = closed(walls=_walls_of(_wall_surface(0, 0, 5, 0, (2, -3)), *inner), floor=~empty)
     assert sorted(item.kind for item in both) == ["DOOR", "passage"]
