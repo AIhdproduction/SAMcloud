@@ -1203,6 +1203,22 @@ def test_stair_with_treads_on_part_of_its_width_is_found_and_drawn_once():
     assert sum(item["type"] == "line" for item in symbol) == stairs[0].riser_count
 
 
+def test_half_seen_flight_through_walls_is_no_stair():
+    from dataclasses import replace
+
+    from shapely.geometry import box
+
+    from samcloud.ortho.vector.structure.common import LevelPoints, StructureSettings
+    from samcloud.scan_cad.stairs import detect_scan_stairs, runs_through_walls
+
+    flight = _treads(13, 2.55 / 13, 0.22, 0.0, 0.0, 1.0, 0.0)
+    points, settings = LevelPoints(flight, np.full(len(flight), 105, np.uint8), 2.4), replace(StructureSettings(), stair_top_m=2.55)
+    crossing, beside = box(0.6, -1, 0.75, 2), box(-1, 1.0, 4, 1.2)
+    (stair,), _, _ = detect_scan_stairs(points, settings, crossing)  # all steps seen: the wall is wrong, not the stair
+    half = replace(stair, evidence={**stair.evidence, "steps_seen": 5})
+    assert [runs_through_walls(item, walls) for item in (stair, half) for walls in (crossing, beside)] == [False, False, True, False]
+
+
 def test_corner_door_is_known_by_its_leaf_and_frame():
     scan = _walls_of(_wall_surface(0, 0, 3, 0, (2, -3)), _wall_surface(4, -4, 4, 2, (2, -1), seed=1))
     grid = RasterGrid(min_x=-1, max_y=3, pixel_size=0.05, width=160, height=160)

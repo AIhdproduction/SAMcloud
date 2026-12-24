@@ -202,7 +202,7 @@ def analyse_structure(
     else:
         from samcloud.scan_cad.stairs import detect_scan_stairs
 
-        stairs, _, rejected_stairs = detect_scan_stairs(points, settings)
+        stairs, _, rejected_stairs = detect_scan_stairs(points, settings, wall_union)
     return StructureAnalysis(
         units_per_metre=float(units_per_metre), floor_z=float(floor_z), level_ceiling_m=float(level_ceiling_m), rooms=rooms, levels=levels,
         columns=columns, beams=beams, stairs=stairs, rejected={"columns": rejected_columns, "beams": rejected_beams, "stairs": rejected_stairs},
