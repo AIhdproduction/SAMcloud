@@ -1234,6 +1234,70 @@ def test_open_sash_and_dirt_leave_the_panes_of_a_row_whole():
         assert [pane.width for pane in panes_of_band(np.vstack((front, *extra)), band, 3.5)] == pytest.approx([1.4] * 5, abs=0.06)
 
 
+def _post(x, depth, code=104, low=0.8, high=2.2, across=0.0, width=0.2):
+    """An upright post in the plane of a window or behind it: its face and its two sides."""
+    return np.vstack((_panel(0, across, x - width / 2, x + width / 2, low, high, code), *(_panel(1, x + side * width / 2, across, across + depth, low, high, code) for side in (-1, 1))))
+
+
+def _places(points):
+    return [(round(float(pane.center[0]), 2), round(float(pane.width), 2)) for pane in sorted(_windows(points), key=lambda pane: pane.center[0])]
+
+
+def test_stile_or_joint_does_not_cut_a_pane():
+    from samcloud.scan_cad.glazing import glaze
+
+    walls = _walls_of(_wall_surface(-3, 0, 0, 0, (2, 5)), _wall_surface(7.5, 0, 10, 0, (2, 5), seed=1))
+    centres = [0.75, 2.25, 3.75, 5.25, 6.75]
+    stile = _panel(0, 0.1, 3.72, 3.76, 0.8, 3.0, 104)  # the edge of an open sash in the third field of a row
+    windows = sorted(glaze(walls, np.vstack((_glazed_front(), stile)), 3.5).windows, key=lambda pane: pane.center[0])
+    assert [pane.center[0] for pane in windows] == pytest.approx(centres, abs=0.08) and [pane.width for pane in windows] == pytest.approx([1.4] * 5, abs=0.12)
+    pane, = _places(_window((1.0, 1.1), (2.51, 2.54), (3.9, 4.0)))  # two sheets of an indoor window
+    assert pane == pytest.approx((2.5, 2.8), abs=0.12)
+
+
+def test_post_separates_two_windows():
+    wide = _window((1.0, 1.1), (3.9, 4.0))
+    two = [pytest.approx((1.75, 1.3), abs=0.12), pytest.approx((3.25, 1.3), abs=0.12)]
+    assert _places(np.vstack((wide, _post(2.5, 0.3)))) == two
+    blind = _panel(0, 0.0, 1.0, 4.0, 0.8, 2.2, 104)  # both windows closed by a blind: only the depth shows the post
+    left, right = _places(np.vstack((wide, blind, _post(2.5, 0.3))))
+    assert (left[0] + left[1] / 2, right[0] - right[1] / 2) == pytest.approx((2.4, 2.6), abs=0.12)
+    assert len(_places(np.vstack((wide, blind)))) == 1
+
+
+def test_what_stands_apart_from_the_glass_separates_nothing():
+    wide = _window((1.0, 1.1), (3.9, 4.0))
+    whole = _places(wide)
+    column = _post(2.5, 0.3, 100, 0.0, 2.4, across=0.3)
+    plant = np.vstack([_panel(0, 0.25 + 0.05 * step, 2.0 + 0.1 * step, 2.5 + 0.1 * step, 0.0, 1.3, 104) for step in range(4)])
+    curtain = _panel(0, 0.2, 1.6, 2.3, 0.0, 2.3, 104)
+    for thing in (column, plant, curtain):
+        assert _places(np.vstack((wide, thing))) == [pytest.approx(whole[0], abs=0.06)]
+    for shutter in (_panel(0, 0.0, 1.1, 3.9, 1.5, 2.2, 104), _panel(0, -0.1, 1.1, 3.9, 1.5, 2.2, 104)):  # half closed
+        assert _places(np.vstack((wide, shutter))) == [pytest.approx(whole[0], abs=0.06)]
+
+
+def test_fixed_glass_beside_a_door_stays_a_window_of_its_own():
+    from samcloud.scan_cad.glazing import glaze, window_openings
+
+    front = _window((1.0, 1.1), (2.1, 2.16), (3.1, 3.2), sill=0.1)
+    leaf = np.vstack((_panel(0, 0.0, 2.17, 2.2, 0.1, 2.2, 103), _panel(0, 0.0, 3.05, 3.1, 0.1, 2.2, 103)))
+    result = glaze(_walls_of(_wall_surface(0, 0, 6, 0, (2, -3))), np.vstack((front, leaf)), 2.4)
+    door = SimpleNamespace(kind="DOOR", center=(2.65, 0.0), width=0.9, axis_angle=0.0)
+    window, = window_openings(result, [door], 1.0)
+    assert (window.center[0], window.width) == (pytest.approx(1.6, abs=0.08), pytest.approx(1.0, abs=0.12))
+
+
+def test_strips_beside_a_curtain_are_one_window():
+    from samcloud.scan_cad.glazing import find_panes
+
+    outer = _window((2.0, 2.1), (2.5, 2.8), (3.2, 3.3), (4.0, 4.1), (4.6, 4.7), (5.2, 5.3), width=7.0)  # only a strip on either side of the curtain is clear
+    inner = [_panel(0, 0.25, lo, hi, low, high, 104) for lo, hi, low, high in ((2.05, 2.15, 0.8, 2.2), (3.15, 3.25, 0.8, 2.2), (2.05, 3.25, 0.8, 0.88), (2.05, 3.25, 2.12, 2.2))]
+    panes = [pane for _, found in find_panes(np.vstack((outer, *inner, _panel(0, 0.25, 2.05, 3.25, 0.0, 0.8, 100))), 2.4, [0.0, np.pi / 2]) for pane in found]
+    assert (panes[-1].center[0], panes[-1].width) == pytest.approx((2.65, 1.1), abs=0.12)
+    assert not [pane for pane in panes[:-1] if pane.center[0] < 3.2]
+
+
 def test_window_behind_a_drawn_curtain_is_one_window():
     from samcloud.scan_cad.glazing import find_panes
 
