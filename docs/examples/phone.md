@@ -326,6 +326,9 @@ path is a placeholder. See [User interface](../../README.md#user-interface).
 
 ## 10. Capture guide for the standard camera
 
+Camera settings, heights, step width and speed on site:
+[capture guide for the phone](../capture/phone.md).
+
 **What this capture type is for.** Photos or a video from a phone, a compact
 camera or a DSLR, indoors or outdoors, for rooms, objects or small sites where
 no drone or 360 degree camera is used. SAMcloud treats them as the capture

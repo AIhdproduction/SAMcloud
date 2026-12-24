@@ -16,6 +16,9 @@ control points.
 
 ## Capturing and preparing the photos
 
+Camera settings, flight heights, overlap and speed:
+[capture guide for the drone](../capture/drone.md).
+
 - **Every photo needs GPS EXIF.** The run reads the GPS tags of all photos and
   stops before the metric alignment when any supported image has no readable
   GPS position.
