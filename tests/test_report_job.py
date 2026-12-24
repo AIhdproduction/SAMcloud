@@ -98,6 +98,25 @@ def test_job_ending_during_status_is_not_interrupted(tmp_path: Path, monkeypatch
     assert manager.status(tmp_path)["state"] == "done"
 
 
+def _lock_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next two reads are refused, as on Windows while a writer replaces the file."""
+    real, refused = Path.read_text, []
+
+    def locked(self: Path, *args: Any, **kwargs: Any) -> str:
+        if len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+
+
+def test_progress_read_waits_while_the_file_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job_module._ProgressWriter(tmp_path).update(state="done")
+    _lock_reads(monkeypatch)
+    assert job_module.read_progress(tmp_path)["state"] == "done"
+
+
 def test_cancel_between_phases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reached = threading.Event()
     proceed = threading.Event()

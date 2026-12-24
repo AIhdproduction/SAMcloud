@@ -48,8 +48,10 @@ def job_status_path(project_dir: Path | str) -> Path:
 
 
 def _read_json(path: Path, default: Any = None) -> Any:
+    from samcloud.assistant.history import _read_text  # waits while a writer replaces the file (Windows); lazy: heavy imports
+
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(_read_text(path))
     except (OSError, ValueError):
         return default
 
@@ -58,7 +60,9 @@ def _write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
-    os.replace(tmp, path)
+    from samcloud.dxf.jobs import replace_with_retry  # lazy: heavy imports
+
+    replace_with_retry(tmp, path)  # Windows refuses it while a poller has the file open
 
 
 def _now() -> str:
@@ -135,7 +139,8 @@ def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> Non
     """Record the exit of ``process`` in job_status.json (daemon thread)."""
     code = process.wait()
     with _lock:
-        _handles.pop(str(project_dir), None)
+        if _handles.get(str(project_dir)) is process:  # a newer job of the project may have taken the place
+            del _handles[str(project_dir)]
         record = _read_json(job_status_path(project_dir), {}) or {}
         if record.get("started_at") != started_at:
             return

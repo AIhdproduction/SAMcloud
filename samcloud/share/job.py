@@ -114,8 +114,10 @@ def get_share(project_dir: Path | str, project: dict[str, Any] | None = None, *,
 
 def read_progress(project_dir: Path | str, *, kind: ShareKind = POINTCLOUD) -> dict[str, Any]:
     """Current progress document (``{"state": "idle"}`` when there is none)."""
+    from samcloud.assistant.history import _read_text  # waits while a writer replaces the file (Windows); lazy: heavy imports
+
     try:
-        data = json.loads((Path(project_dir) / kind.progress_relative).read_text(encoding="utf-8"))
+        data = json.loads(_read_text(Path(project_dir) / kind.progress_relative))
     except (OSError, ValueError):
         return {"state": "idle", "percent": 0.0}
     return data if isinstance(data, dict) else {"state": "idle", "percent": 0.0}

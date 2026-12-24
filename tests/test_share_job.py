@@ -224,6 +224,25 @@ def test_job_ending_during_status_is_not_interrupted(tmp_path: Path, monkeypatch
     assert manager.status(tmp_path)["state"] == "done"
 
 
+def _lock_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next two reads are refused, as on Windows while a writer replaces the file."""
+    real, refused = Path.read_text, []
+
+    def locked(self: Path, *args: Any, **kwargs: Any) -> str:
+        if len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+
+
+def test_progress_read_waits_while_the_file_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    share_job._ProgressWriter(tmp_path).update(state="done")
+    _lock_reads(monkeypatch)
+    assert share_job.read_progress(tmp_path)["state"] == "done"
+
+
 @needs_converter
 def test_expiring_provider_sets_expires_at_lifecycle_and_extend_restarts_it(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone

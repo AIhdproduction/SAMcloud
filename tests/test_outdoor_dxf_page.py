@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -146,6 +148,33 @@ def test_environment_job_exit_recorded_during_status_is_not_interrupted(tmp_path
     monkeypatch.setitem(env_job._handles, str(project), _FakeProcess())
     status = env_job.environment_job_status(project)
     assert status["state"] == "running" and env_job.is_environment_job_running(project)
+
+
+def test_environment_job_status_file_survives_windows_sharing_violations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = env_job.job_status_path(tmp_path)
+    real_replace, real_read, refused = os.replace, Path.read_text, {"replace": 0, "read": 0}
+
+    def refuse_twice(kind: str, real):
+        def locked(*args, **kwargs):
+            if refused[kind] < 2:
+                refused[kind] += 1
+                raise PermissionError(13, "in use")
+            return real(*args, **kwargs)
+
+        return locked
+
+    monkeypatch.setattr(os, "replace", refuse_twice("replace", real_replace))
+    env_job._write_json(path, {"state": "finished"})
+    monkeypatch.setattr(Path, "read_text", refuse_twice("read", real_read))
+    assert env_job._read_json(path) == {"state": "finished"}
+    assert refused == {"replace": 2, "read": 2}
+
+
+def test_old_watcher_keeps_the_handle_of_a_newer_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, newer = _project(tmp_path, "Newer", drone=True), _FakeProcess()
+    monkeypatch.setitem(env_job._handles, str(project), newer)
+    env_job._watch(project, _FakeProcess(), "t0")  # type: ignore[arg-type]
+    assert env_job._handles[str(project)] is newer
 
 
 def test_compute_card_rows_outdoor_environment_and_indoor_classic(tmp_path: Path) -> None:

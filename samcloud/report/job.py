@@ -24,8 +24,10 @@ class ProtocolCancelled(Exception):
 
 
 def read_progress(project_dir: Path | str) -> dict[str, Any]:
+    from samcloud.assistant.history import _read_text  # waits while a writer replaces the file (Windows); lazy: heavy imports
+
     try:
-        data = json.loads((Path(project_dir) / PROGRESS_RELATIVE).read_text(encoding="utf-8"))
+        data = json.loads(_read_text(Path(project_dir) / PROGRESS_RELATIVE))
     except (OSError, ValueError):
         return {"state": "idle", "fraction": 0.0}
     return data if isinstance(data, dict) else {"state": "idle", "fraction": 0.0}
