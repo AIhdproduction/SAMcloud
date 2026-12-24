@@ -1053,7 +1053,9 @@ allowed to publish.
   or outdoor per station, storage and memory. A file without usable photos,
   static and mobile files together, or missing disk space stop the creation.
   The settings are in `acquisition.scan` of the project file. See
-  [docs/examples/scan.md](docs/examples/scan.md).
+  [docs/examples/scan.md](docs/examples/scan.md). If SAMcloud reports that the
+  package `pye57` is missing (an installation updated with `git pull`), run
+  `setup.bat` again.
 
 **Processing modes** (`workflow.control_points_mode`)
 

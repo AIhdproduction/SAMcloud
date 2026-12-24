@@ -27,9 +27,12 @@ import traceback
 
 import numpy as np
 
-from samcloud.acquisition.scan import check_scan, is_scan
+from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
 from samcloud.engine.eta import ProgressEstimator, RateStore
 from samcloud.engine.run_summary import RunSummary
+
+if __name__ == "__main__" and pye57_missing():  # before the imports below fail with a traceback
+    raise SystemExit(f"[scan] ERROR: {PYE57_MISSING}")
 
 from .classify import TILING
 from .import_scan import _scene_list, _write_json, import_scan, is_occupied

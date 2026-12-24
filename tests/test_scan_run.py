@@ -45,7 +45,7 @@ def _painted(position, rotation, width=2048, camera=None):
     """The panorama of the fixture with coloured floors and ceilings and a person on the first wall."""
     picture = _plain(position, rotation, width, camera)
     camera = camera or scan_fixtures_camera(width)
-    from samcloud.scan import Pose
+    from samcloud.scan.cameras import Pose
 
     pose = Pose.from_dict({"rotation": dict(zip("wxyz", scan_fixtures.unit(rotation))),
                            "translation": dict(zip("xyz", position))})
@@ -63,7 +63,7 @@ def _painted(position, rotation, width=2048, camera=None):
 
 
 def scan_fixtures_camera(width):
-    from samcloud.scan import Camera
+    from samcloud.scan.cameras import Camera
 
     return Camera("sphericalRepresentation", dict(imageWidth=width, imageHeight=width // 2,
                                                   pixelWidth=2 * np.pi / width, pixelHeight=2 * np.pi / width))

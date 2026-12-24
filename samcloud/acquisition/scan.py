@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -17,6 +18,12 @@ GRID_LIMITS = (.001, 1.)  # metres, as in samcloud.scan.thinning.snap_grid
 SCAN_DEFAULTS: dict[str, Any] = {
     "files": [], "mode": "auto", "scene": "auto", "stations": {}, "grid_indoor_m": .005, "grid_outdoor_m": .01,
     "crs": "auto"}
+PYE57_MISSING = "The package pye57 is missing. Run setup.bat again."
+
+
+def pye57_missing() -> bool:
+    """True for an installation that was updated without setup.bat; start.bat installs nothing."""
+    return find_spec("pye57") is None
 
 
 class ScanError(CaptureValidationError):
@@ -49,6 +56,8 @@ def check_scan(settings: Mapping[str, Any], *, check_files: bool = True) -> dict
 
     ``check_files=False`` accepts files that are gone: a finished project keeps its other settings editable.
     """
+    if check_files and pye57_missing():  # the files cannot be read
+        raise ScanError("pye57_missing", PYE57_MISSING)
     scan = {**SCAN_DEFAULTS, **settings}
     files: list[str] = []
     for item in scan["files"]:

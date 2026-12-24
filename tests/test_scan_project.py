@@ -6,16 +6,18 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from nicegui import ui
 import pytest
 
 from samcloud.acquisition import preflight
-from samcloud.acquisition.scan import ScanError, check_scan, export_crs
+from samcloud.acquisition.scan import PYE57_MISSING, ScanError, check_scan, export_crs
 from samcloud.app.components import scan_form
 from samcloud.app.pages import home, settings as settings_page
 from samcloud.app.state import state as app_state
+from samcloud.core.paths import PROJECT_ROOT
 from samcloud.core.project_manager import ProjectManager
 from samcloud.scan import precheck
 from samcloud.scan.import_scan import _collect, import_scan
@@ -361,6 +363,38 @@ async def test_form_blocks_without_images_and_without_space(tls: Path, tmp_path:
         with pytest.raises(ScanError) as error:
             form.require_usable()
         assert error.value.key == "no_space"
+
+
+def test_the_app_starts_without_pye57_and_a_scan_run_says_why(tmp_path: Path) -> None:
+    """An installation updated without setup.bat: every module of the app imports, only the scan run stops."""
+    code = """
+import importlib, pkgutil, runpy, sys
+sys.modules["pye57"] = None  # as if not installed
+import main, samcloud.app
+for module in pkgutil.walk_packages(samcloud.app.__path__, "samcloud.app."):
+    importlib.import_module(module.name)
+print("app imported", flush=True)
+sys.argv = ["run", "--project", sys.argv[1]]
+runpy.run_module("samcloud.scan.run", run_name="__main__")
+"""
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          timeout=300)
+    assert "app imported" in done.stdout, done.stderr
+    assert done.returncode == 1 and done.stderr.strip().endswith(f"[scan] ERROR: {PYE57_MISSING}"), done.stderr
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.anyio
+async def test_form_and_start_say_that_pye57_is_missing(tls: Path, tmp_path: Path, forms, monkeypatch) -> None:
+    project = _create(tmp_path, [tls])[1]
+    monkeypatch.setitem(sys.modules, "pye57", None)
+    async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
+        await _choose_scan(user)
+        with user:
+            _element(user, "scan-file-1").value = str(tls)
+        await user.should_see(PYE57_MISSING)
+        with pytest.raises(ValueError, match=re.escape(PYE57_MISSING)):
+            app_state.processing.start_pipeline(project)
 
 
 @pytest.mark.anyio

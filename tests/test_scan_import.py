@@ -16,7 +16,9 @@ from samcloud.engine import classify
 from samcloud.engine.colmap_model import load_model, qvec2rotmat
 from samcloud.engine.ply_io import read_fused_points, read_vis_file
 from samcloud.pointcloud.georeference import enu_to_target, load_georeference, scan_georeference
-from samcloud.scan import Camera, E57Reader, Pose, import_scan as importer, thinning
+from samcloud.scan import import_scan as importer, thinning
+from samcloud.scan.cameras import Camera, Pose
+from samcloud.scan.e57_reader import E57Reader
 from samcloud.scan.stations import cluster_stations
 from samcloud.scan.thinning import RECORD, _save, describe_part, thin
 from samcloud.scan.views import pad_image, plan_views, render_view

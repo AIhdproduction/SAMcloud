@@ -212,7 +212,7 @@ def room_points(origins, spacing=.02):
 
 
 def _panorama(position, rotation, width=2048, camera=None):
-    from samcloud.scan import Camera, Pose
+    from samcloud.scan.cameras import Camera, Pose
 
     camera = camera or Camera("sphericalRepresentation", dict(imageWidth=width, imageHeight=width // 2,
                                                     pixelWidth=2 * np.pi / width, pixelHeight=2 * np.pi / width))
@@ -250,7 +250,7 @@ def write_rooms(path: Path, *, slam=False, origin=LV95, pinhole=False) -> Path:
 
     ``pinhole`` adds a perspective photo to the first static station.
     """
-    from samcloud.scan import Pose
+    from samcloud.scan.cameras import Pose
 
     origin = np.asarray(origin, np.float64)
     with _file(path) as f:
@@ -271,7 +271,7 @@ def write_rooms(path: Path, *, slam=False, origin=LV95, pinhole=False) -> Path:
                 _image(f, guid, camera + origin, f"Pano {index}", rotation=rotation, mask=index == 0, png=True,
                        panorama=_panorama(camera, rotation))
                 if pinhole and index == 0:
-                    from samcloud.scan import Camera
+                    from samcloud.scan.cameras import Camera
 
                     lens, rotation = Camera("pinholeRepresentation", PINHOLE), _pinhole_rotation()
                     _image(f, guid, camera + origin, "Photo", rotation=rotation, png=True, camera=lens,

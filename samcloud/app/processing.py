@@ -13,7 +13,7 @@ from threading import Lock, Thread
 from typing import TYPE_CHECKING, Any
 
 from samcloud.acquisition.recordings import is_combined, recording_argument
-from samcloud.acquisition.scan import is_scan
+from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
@@ -161,6 +161,8 @@ class ProcessingManager:
 
         scan = is_scan(project)
         if scan:
+            if pye57_missing():
+                raise ValueError(t("projects.scan.error.pye57_missing"))
             mode = "scan"
         workflow["alignment"] = "skipped" if scan else "running"
         workflow["control_points"] = "not_started" if mode in {"after_alignment", "automatic", "auto"} else "skipped"
@@ -207,6 +209,8 @@ class ProcessingManager:
         if is_scan(project):  # classified.las comes from the run itself; this adds every point of the source files
             from samcloud.scan.status import full_cloud
 
+            if pye57_missing():
+                raise ValueError(t("projects.scan.error.pye57_missing"))
             folder, _state = full_cloud(project_directory)
             if folder is None:
                 raise ValueError(t("processing.error.classified_missing"))

@@ -6,8 +6,9 @@ import json
 import numpy as np
 import pytest
 
-from samcloud.scan import E57Reader, inspect_files, write_inspection
+from samcloud.scan.e57_reader import E57Reader
 from samcloud.scan.input_mode import detect_input_mode, pseudo_setup_points_check
+from samcloud.scan.inspector import inspect_files, write_inspection
 from scan_fixtures import CRS, LV95, write_slam, write_tls
 
 

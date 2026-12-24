@@ -283,7 +283,8 @@
       "no_points": "The scan contains no points.",
       "no_scanner_positions": "Scan without station positions – please export it with poses.",
       "no_usable_images": "The scan contains no usable images – classification is not possible. Please export it with panoramas.",
-      "mixed_modes": "Static and mobile scans cannot be in the same project."
+      "mixed_modes": "Static and mobile scans cannot be in the same project.",
+      "pye57_missing": "The package pye57 is missing. Run setup.bat again."
     },
     "warning": {
       "stations_without_image": "Stations without an image: {count}. Their points stay and are classified where images of other stations show them.",

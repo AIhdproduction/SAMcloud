@@ -6,7 +6,8 @@ import json
 import numpy as np
 import pytest
 
-from samcloud.scan import Camera, scene
+from samcloud.scan import scene
+from samcloud.scan.cameras import Camera
 from scan_fixtures import SCANNERS, room_points, write_rooms
 
 

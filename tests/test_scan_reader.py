@@ -7,8 +7,9 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from samcloud.scan import Camera, E57Reader, Pose, scan_origin, scan_pose, scan_to_camera
 from samcloud.scan import e57_reader
+from samcloud.scan.cameras import Camera, Pose, scan_origin, scan_pose, scan_to_camera
+from samcloud.scan.e57_reader import E57Reader
 from scan_fixtures import LOCAL, LV95, RGB16, ROTATION, SLAM_XYZ, TIMES, write_slam, write_tls
 
 
