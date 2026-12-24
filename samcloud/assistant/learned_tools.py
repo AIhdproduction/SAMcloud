@@ -179,6 +179,7 @@ def normalise_type(raw: dict[str, Any], *, domain: str) -> dict[str, Any]:
     definition = {"schema": SCHEMA_VERSION, "kind": "object_type", "name": name, "domain": domain,
                   "category": category, "ifc_class": ifc_class, "mounting": mounting, "tags": tags,
                   "purpose": _scrub(raw.get("purpose"))[:200], "params": params, "recipe": clean_recipe}
+    definition.update({key: _scrub(raw[key]) for key in ("name_de", "name_en") if raw.get(key)})  # older types: none
     instantiate(definition, {})  # the defaults must build a valid element
     return definition
 
@@ -744,13 +745,14 @@ class LearnedTools:
         for key in NUMERIC_KEYS:  # numbers or expressions over the parameters
             if key in part["properties"]:
                 part["properties"][key] = {"description": "number, expression over the parameters, or a list of them"}
+        names = {key: copy.deepcopy(PROPERTIES[key]) for key in ("name_de", "name_en")}
         define = {"name": DEFINE_TOOL,
                   "description": ("Define your own object type (a parametric family) when no op / kind fits and the "
                                   "object repeats (stairs, shelves, dormers): parameters with bounds and a recipe of "
                                   "add_custom_element parts whose numbers may be expressions like 'w - 0.04'. Use it "
-                                  "with place_object_type. Proven types are kept for the next runs."),
+                                  "with place_object_type. name_de + name_en: its display name. Proven types are kept for the next runs."),
                   "parameters": {"type": "object", "properties": {
-                      "name": {"type": "string"}, "category": copy.deepcopy(PROPERTIES["category"]),
+                      "name": {"type": "string", "description": "id of the type"}, **names, "category": copy.deepcopy(PROPERTIES["category"]),
                       "ifc_class": copy.deepcopy(PROPERTIES["ifc_class"]), "purpose": {"type": "string"},
                       "tags": {"type": "array", "items": {"type": "string"}},
                       "mounting": copy.deepcopy(PROPERTIES["mounting"]),
@@ -762,7 +764,7 @@ class LearnedTools:
                                  + (f" Library: {offered}." if offered else " The library is empty.")),
                  "parameters": {"type": "object", "properties": {
                      "type": {"type": "string"}, "values": {"type": "object"},
-                     "placement": copy.deepcopy(PROPERTIES["placement"]), "name": {"type": "string"},
+                     "placement": copy.deepcopy(PROPERTIES["placement"]), **names,
                      "reason": {"type": "string"},
                      "evidence": {"type": "string", "enum": ["photo", "points", "mixed"]}},
                      "required": ["type", "placement"]}}
@@ -775,8 +777,13 @@ class LearnedTools:
         return [define, place]
 
     def define(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from samcloud.assistant.edits import element_name_pair
+
         try:
-            definition = normalise_type(arguments, domain=self.kind)
+            named = arguments.get("name_de") or arguments.get("name_en")  # the id alone does when the tables know it
+            names = element_name_pair(arguments.get("name_de"), arguments.get("name_en"),
+                                      None if named else str(arguments.get("name") or "").replace("_", " "))
+            definition = normalise_type({**arguments, "name_de": names["de"], "name_en": names["en"]}, domain=self.kind)
         except (ValueError, TypeError, KeyError, SyntaxError) as error:
             return {"ok": False, "error": f"object type not valid: {error}"[:300]}
         self.uses[definition["name"]] = _Use(definition, "created")
@@ -806,7 +813,11 @@ class LearnedTools:
             use.refused += 1
             return None, f"{use.definition['name']}: {error}"[:300]
         definition = use.definition
-        params = {"name": str(arguments.get("name") or definition["name"])[:40], "category": definition["category"],
+        named = {key: arguments[key] for key in ("name", "name_de", "name_en") if arguments.get(key)}
+        if not named:  # the names of the type; a type stored without them: its id, when the label tables know it
+            named = {key: definition[key] for key in ("name_de", "name_en") if definition.get(key)} or {
+                "name": definition["name"].replace("_", " ")}
+        params = {**named, "category": definition["category"],
                   "ifc_class": definition["ifc_class"], "mounting": definition.get("mounting") or "standing",
                   "placement": copy.deepcopy(arguments.get("placement") or {}), "parts": parts,
                   "object_type": definition["name"]}

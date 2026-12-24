@@ -29,9 +29,9 @@ from samcloud.assistant.knowledge import paths
 from samcloud.drone import run_environment as env
 from samcloud.drone.contracts import load_drone_config
 
-BOLLARD = {"name": "Poller", "category": "site", "object_type": "Bollard", "mounting": "standing",
+BOLLARD = {"name_de": "Poller", "name_en": "Bollard", "category": "site", "object_type": "Bollard", "mounting": "standing",
            "parts": [{"type": "cylinder", "radius": 0.08, "height": 1.0, "at": [0.0, 0.0, 0.0]}]}
-ROOF_PART = {"name": "Dachaufbau", "category": "building_part", "mounting": "resting",
+ROOF_PART = {"name_de": "Dachaufbau", "name_en": "Roof structure", "category": "building_part", "mounting": "resting",
              "parts": [{"type": "box", "size": [2.0, 1.5, 1.2], "at": [0.0, 0.0, 0.0]}]}
 BOLLARD_XY = (15.2, 12.4)
 ROOF_XY = ((BUILDING[0] + BUILDING[2]) / 2.0, (BUILDING[1] + BUILDING[3]) / 2.0)

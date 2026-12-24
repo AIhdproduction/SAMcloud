@@ -639,9 +639,27 @@ def _add_entity(
             dxfattribs=attributes,
         )
         text_entity.set_placement(point, align=align_enum)
+        from samcloud.dxf.text_language import entity_names
+
+        names = entity_names(entity)
+        if names is not None:
+            if NAMES_APP_ID not in modelspace.doc.appids:
+                modelspace.doc.appids.new(NAMES_APP_ID)
+            text_entity.set_xdata(NAMES_APP_ID, [(1000, f"{language}={name}"[:255]) for language, name in names.items()])
 
 
 ELEMENT_APP_ID = "SAMCLOUD"
+NAMES_APP_ID = "SAMCLOUD_NAMES"  # German and English name of the element on its label (``de=...`` / ``en=...``)
+
+
+def read_entity_names(entity: Any) -> dict[str, str] | None:
+    """The ``SAMCLOUD_NAMES`` XDATA of a DXF text as ``{"de", "en"}``; None without both names."""
+    from samcloud.dxf.text_language import entity_names
+
+    if not entity.has_xdata(NAMES_APP_ID):
+        return None
+    pairs = [str(tag.value).partition("=") for tag in entity.get_xdata(NAMES_APP_ID)]
+    return entity_names({"_names": {language: name for language, _sep, name in pairs}})
 
 
 def _tag_element(document: ezdxf.document.Drawing, modelspace: ezdxf.layouts.Modelspace, first: int, entity: dict) -> None:

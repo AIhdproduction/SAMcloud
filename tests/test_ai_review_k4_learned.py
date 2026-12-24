@@ -24,7 +24,8 @@ from samcloud.assistant.providers.base import ToolCall
 from samcloud.assistant.tools import ToolContext
 from test_assistant_agent import FakeProvider, call, say
 
-STAIR = {"name": "Treppenblock", "category": "building_part", "purpose": "straight stair block, steps as boxes",
+STAIR = {"name": "Treppenblock", "name_de": "Treppenblock", "name_en": "Stair block",
+         "category": "building_part", "purpose": "straight stair block, steps as boxes",
          "params": {"w": {"min": 0.6, "max": 1.4, "default": 1.0}, "rise": {"min": 0.15, "max": 0.2, "default": 0.18},
                     "run": {"min": 0.25, "max": 0.32, "default": 0.28}},
          "recipe": [{"type": "box", "size": ["w", "run", "rise"], "at": [0, 0, 0]},

@@ -259,7 +259,7 @@ def test_outdoor_custom_element_is_added_as_a_scene_element_with_its_ifc_class_a
     proposal = domain.new_proposal(domain.load_base())
     e, n = lv95(12.0, 14.0)
     changes = proposal.apply(EditOp("add_custom_element", None, {
-        "name": "Vordach", "category": "building_part", "ifc_class": "IfcBuildingElementProxy",
+        "name_de": "Vordach", "name_en": "Canopy", "category": "building_part", "ifc_class": "IfcBuildingElementProxy",
         "placement": {"e": e, "n": n},
         "parts": [{"type": "cylinder", "radius": 0.08, "height": 2.4, "at": [-1.0, 0.0, 0.0]},
                   {"type": "cylinder", "radius": 0.08, "height": 2.4, "at": [1.0, 0.0, 0.0]},
@@ -274,4 +274,4 @@ def test_outdoor_custom_element_is_added_as_a_scene_element_with_its_ifc_class_a
     assert triangles is not None and len(triangles) >= 3 * 12
     with pytest.raises(EditError, match="LV95"):
         domain.new_proposal(domain.load_base()).apply(EditOp("add_custom_element", None, {
-            "name": "x", "placement": {"x": 1.0, "y": 2.0}, "parts": [{"type": "box", "size": [1, 1, 1]}]}))
+            "name": "Kamin", "placement": {"x": 1.0, "y": 2.0}, "parts": [{"type": "box", "size": [1, 1, 1]}]}))

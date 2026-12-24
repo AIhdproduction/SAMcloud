@@ -946,7 +946,7 @@ def test_usage_and_change_texts() -> None:
             "center": [5.5, 2.3],
         },
     }
-    assert panel_module.change_title(table) == "Furniture F002 (Stuhl)"
+    assert panel_module.change_title(table) == "Furniture F002 (Chair)"
     assert panel_module.change_details(table) == [
         "Size 0.45 / 0.50 m",
         "Position (5.50 / 2.30)",
@@ -1293,7 +1293,7 @@ async def test_pick_at_a_drawn_label_selects_its_room(
     room = next(r for r in make_plan().rooms if r.name == "Schlafen")
     async with _dxf_user(project, monkeypatch) as user:
         _pick(user, float(label["point"][0]), float(label["point"][1]))
-        assert await _chips(user) == ["Room Schlafen"]
+        assert await _chips(user) == ["Room Bedroom"]
         ring = _element(user, "result-canvas").props["selection-overlay"][0]["ring"]
         assert sorted(map(tuple, ring)) == pytest.approx(
             sorted(map(tuple, room.polygon["exterior"])), abs=1e-3

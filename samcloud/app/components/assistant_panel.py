@@ -48,6 +48,7 @@ from nicegui import background_tasks, run, ui
 
 from samcloud.app.components.assistant_queue import QueueBox
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.dxf.text_language import element_names
 
 LOGGER = logging.getLogger(__name__)
 
@@ -372,7 +373,10 @@ def change_title(entry: dict[str, Any]) -> str:
     sub = str(snapshot.get("type") or kind) if kind == "opening" else kind
     label = translate_or(f"assistant.panel.kind.{sub}", sub)
     name = (
-        snapshot.get("label") or snapshot.get("name")
+        element_names(
+            snapshot.get("label") or snapshot.get("name"),
+            snapshot.get("label_en") or snapshot.get("name_en"),
+        )["en" if current_language() == "en" else "de"]
         if kind in ("furniture", "room", "ceiling_object")
         else None
     )

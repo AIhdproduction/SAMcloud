@@ -59,6 +59,11 @@ def _ln02(scene: Any, z: float) -> float:
 
 # ---------------------------------------------------------------------------------------------------- element lists
 
+def _label_en(element: Any) -> dict[str, str]:
+    name = (getattr(element.params, "model_extra", None) or {}).get("label_en")
+    return {"label_en": str(name)} if name else {}
+
+
 def element_row(scene: Any, element: Any, ref: str | None = None) -> dict[str, Any]:
     """Compact row of one element (LV95 position, metres); ``ref`` = its short display label (``"B9"``)."""
     kind, p = kind_of(element), element.params
@@ -71,6 +76,7 @@ def element_row(scene: Any, element: Any, ref: str | None = None) -> dict[str, A
         row["ref"] = ref
     if element.name:
         row["label"] = element.name
+        row.update(_label_en(element))
     anchor = element_anchor(element)
     if anchor is not None:
         row["position"] = _en(scene, *anchor)
@@ -167,7 +173,8 @@ def selection_for(scene: Any, element_id: str) -> dict[str, Any]:
     if element is None:
         return {"type": "unknown", "id": str(element_id)}
     kind, p = kind_of(element), element.params
-    selection: dict[str, Any] = {"type": "element", "kind": kind, "id": element.id, "label": element.name or element.id}
+    selection: dict[str, Any] = {"type": "element", "kind": kind, "id": element.id, "label": element.name or element.id,
+                                 **_label_en(element)}
     from samcloud.assistant.domains.outdoor_labels import display_label
 
     ref = display_label(scene, element.id)
@@ -236,6 +243,8 @@ def hit_test(scene: Any, x: float, y: float) -> dict[str, Any]:
 
 def chip_label(sel: dict[str, Any], lang: str | None = None, scene: Any = None) -> str:
     """Short chip text (``assistant.outdoor.chip.*`` when present, built-in de/en otherwise)."""
+    from samcloud.assistant.selection import shown_label
+
     language = (lang or "de").lower()[:2]
     language = language if language in _CHIP_FALLBACK else "en"
     if sel.get("type") == "point":
@@ -248,7 +257,7 @@ def chip_label(sel: dict[str, Any], lang: str | None = None, scene: Any = None) 
     else:
         key = str(sel.get("kind") or "element")
         shape = str(sel.get("shape") or "ellipsoid")
-        values = {"id": sel.get("ref") or sel.get("id", ""), "label": sel.get("label", ""),
+        values = {"id": sel.get("ref") or sel.get("id", ""), "label": shown_label(sel, language),
                   "height": "" if sel.get("height_m") is None else f"{float(sel['height_m']):.2f}",
                   "diameter": "" if sel.get("diameter_m") is None else f"{float(sel['diameter_m']):.2f}",
                   "length": "" if sel.get("length_m") is None else f"{float(sel['length_m']):.1f}",

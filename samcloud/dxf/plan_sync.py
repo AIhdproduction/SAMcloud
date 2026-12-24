@@ -40,6 +40,8 @@ import numpy as np
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from samcloud.dxf.text_language import names_entry
+
 LOGGER = logging.getLogger(__name__)
 
 WALL_LAYER, WALL_HATCH_LAYER = "A-WALL", "A-WALL-PATT"
@@ -1011,6 +1013,7 @@ class _Sync:
                     "height": text_height,
                     "rotation": turn,
                     "_furn_label": True,
+                    **names_entry(_label_name(item), getattr(item, "label_en", None)),
                     **tags,
                 }
             )

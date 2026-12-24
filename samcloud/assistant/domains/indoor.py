@@ -151,6 +151,7 @@ def height_range(plan: Any, kind: str, element_id: str) -> tuple[float, float] |
 def selection_for(plan: Any, kind: str, plan_id: str) -> dict[str, Any]:
     """Selection dict of a plan element (``{"type": "unknown", "id"}`` when it does not exist)."""
     from samcloud.assistant.edits import find_element
+    from samcloud.assistant.selection import label_en
 
     found = find_element(plan, plan_id)
     if found is None:
@@ -166,7 +167,7 @@ def selection_for(plan: Any, kind: str, plan_id: str) -> dict[str, Any]:
         label = f"{element.kind} {element.id}"
     else:
         label = str(plan_id)
-    selection = {"type": "element", "kind": kind, "id": str(plan_id), "label": label}
+    selection = {"type": "element", "kind": kind, "id": str(plan_id), "label": label, **label_en(kind, element)}
     if kind == "opening":
         selection["subkind"] = element.kind
         selection["width_m"] = float(round(float(element.width_m), 2))

@@ -53,6 +53,7 @@ MIN_WALL_LENGTH_M = 0.10
 OPENING_OVERHANG_M = 0.02  # an opening may reach this far beyond its host wall's ends (or as far as it did before)
 DEFAULT_STOREY_HEIGHT_M = 2.6
 MAX_ROOM_NAME_LENGTH = 60
+MAX_ELEMENT_NAME_LENGTH = 24  # the label stands inside the element in the DXF
 FURNITURE_SIZE_RANGE_M = (0.05, 6.0)
 # dependency detection
 FACE_MATCH_TOLERANCE_M = 0.06  # a room edge lies on a wall face within this distance
@@ -281,7 +282,8 @@ def snapshot(plan: BuildingPlan, kind: str, element: Any) -> dict[str, Any]:
         polygon = _polygon_of(element.footprint)
         long_side, short_side, angle = _rect_size(polygon) if polygon is not None else (0.0, 0.0, 0.0)
         centre = polygon.centroid if polygon is not None else Point(0, 0)
-        return {"id": element.id, "type": "furniture", "label": element.label, "semantic_label": element.semantic_label,
+        return {"id": element.id, "type": "furniture", "label": element.label,
+                **({"label_en": element.label_en} if element.label_en else {}), "semantic_label": element.semantic_label,
                 "layer": element.layer, "center": [_r(centre.x / upm), _r(centre.y / upm)],
                 "size_m": [_r(long_side / upm), _r(short_side / upm)], "height_m": _r(furniture_height_m(plan, element)),
                 "angle_deg": _r(angle, 1), "evidence": (element.fit or {}).get("evidence", "scan")}
@@ -1258,6 +1260,7 @@ def _op_set_furniture_class(ctx: _Context, op: EditOp) -> list[Change]:
     spec = _kind(op.params)
     before = snapshot(ctx.plan, "furniture", item)
     item.label, item.semantic_label, item.catalogue_kind = spec.label, spec.semantic_label, spec.catalogue_kind
+    item.label_en = None  # the label tables translate the kinds
     if item.layer != MANUAL_LAYER and (spec.layer == "P-SANI" or item.layer == "P-SANI"):
         item.layer = spec.layer
     return [Change(item.id, "furniture", "modified", before, snapshot(ctx.plan, "furniture", item), f"class {spec.key}")]
@@ -1394,6 +1397,51 @@ def check_room_name_policy(op: EditOp) -> None:
         raise EditError(f"{op.op} refused: {problem}. Every room needs a specific German name (name_de) and an English "
                         "name (name_en), e.g. name_de 'Küche', name_en 'Kitchen'; send the edit again with both names.",
                         key="assistant.edit.bad_params", params={"param": "name_en"})
+
+
+# ---------------------------------------------------------------------------------------------- element name policy
+
+FREE_NAME_OPS = ("add_custom_element",)  # every other element op takes a kind, whose label the tables translate
+
+
+def element_name_pair(german: Any, english: Any, name: Any = None) -> dict[str, str]:
+    """``{"de", "en"}`` of a named element: both given, or one name the DXF label tables know (``name``: either
+    language).  Raises ValueError with the reason."""
+    from samcloud.dxf.text_language import table_names
+
+    de, en, single = (" ".join(str(value or "").split()) for value in (german, english, name))
+    de = de or (single if en else "")  # ``name`` beside name_en is the German name
+    if not (de or en or single):
+        raise ValueError("the element has neither name_de nor name_en")
+    if de and en:
+        names = (table_names(de) if de.casefold() == en.casefold() else None) or {"de": de, "en": en}
+    else:
+        given = de or en or single
+        known = table_names(given)
+        if known is None:
+            raise ValueError(f"the label tables do not translate '{given}' and the name in the other language is missing")
+        names = known
+    for text in names.values():
+        if len(text) > MAX_ELEMENT_NAME_LENGTH:
+            raise ValueError(f"'{text}' is longer than {MAX_ELEMENT_NAME_LENGTH} characters")
+        if re.search(r"[\d_]", text) or not re.search(r"[^\W\d_]{2}", text):
+            raise ValueError(f"'{text}' is not a plain name (no numbers, sizes or class ids)")
+    return names
+
+
+def check_element_name_policy(op: EditOp) -> None:
+    """A new op with a free name stores a short German AND English name (``name_de`` / ``name_en``), so the DXF, the IFC
+    and the app show the chosen language.  Applied to new ops only, like :func:`check_room_name_policy`."""
+    if op.op not in FREE_NAME_OPS:
+        return
+    params = op.params
+    try:
+        names = element_name_pair(params.get("name_de"), params.get("name_en"), params.get("name"))
+    except ValueError as problem:
+        raise EditError(f"{op.op} refused: {problem}. Send the edit again with a short name in both languages (at most "
+                        f"{MAX_ELEMENT_NAME_LENGTH} characters, no numbers), e.g. name_de 'Metallregal', name_en 'Metal shelf'.",
+                        key="assistant.edit.bad_params", params={"param": "name_en"}) from None
+    params.update(name=names["de"], name_de=names["de"], name_en=names["en"])
 
 
 # ---------------------------------------------------------------------------------------------------------------- OPS
@@ -1548,6 +1596,8 @@ class Proposal:
         if spec is None:
             raise EditError(f"Unknown edit operation {op.op!r}.", key="assistant.edit.unknown_op", params={"op": op.op})
         _check_params(spec, op)
+        if not replay:
+            check_element_name_policy(op)
         work = copy.deepcopy(self.plan)
         ctx = _Context(work, cloud)
         signature = None

@@ -165,6 +165,7 @@ def user_specified_elements(project_dir: Path | str, level_key: str) -> list[dic
             if edit.get("status") != "active" or not edit.get("user_specified"):
                 continue
             from samcloud.assistant.markings import only_from_user
+            from samcloud.dxf.text_language import current_dxf_language, element_names
 
             names = {str(change.get("element_id")): change for change in edit.get("changes") or []}
             for op in edit.get("ops") or []:
@@ -176,7 +177,8 @@ def user_specified_elements(project_dir: Path | str, level_key: str) -> list[dic
                 for element_id in map(str, ids):
                     change = names.get(element_id) or {}
                     after = change.get("after") or {}
-                    what = after.get("name") or after.get("label") or after.get("type") or change.get("kind") or ("window" if window else op.get("op"))
+                    own = element_names(after.get("name") or after.get("label"), after.get("name_en") or after.get("label_en"))
+                    what = own[current_dxf_language() or "de"] or after.get("type") or change.get("kind") or ("window" if window else op.get("op"))
                     rows.append({"level": str(level_key), "edit": str(edit.get("id")), "element": f"{what} {element_id}"})
     except Exception as error:  # noqa: BLE001 - the reports stand without the note
         LOGGER.warning("assistant: user-specified elements of '%s' unreadable (%s)", level_key, type(error).__name__)

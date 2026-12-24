@@ -449,6 +449,8 @@ goes to a model for this).
 - **Own elements.** `add_custom_element` builds what no family fits (fireplace, stair block, counter, dormer, canopy)
   from up to 24 primitives (box, cylinder, extrusion, sweep). It is drawn in the DXF (outline) and written as real
   bodies in the IFC (`IfcBuildingElementProxy` or `IfcFurniture`). It is checked like every edit and can be undone.
+  It needs a short German and English name (`name_de`, `name_en`); one is enough when the label tables know it. DXF and
+  viewer show the name of the chosen language.
 - **Own tools that are kept.** The model can define an object type (`define_object_type`: parameters with bounds and a
   recipe of primitives) and place it (`place_object_type`). A type whose elements stay in the model (not taken back,
   score not lower) is stored in the library (`<knowledge folder>/learned_tools`, setting `review_learned_dir`) as

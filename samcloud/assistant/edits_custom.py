@@ -2,7 +2,7 @@
 """Custom elements: what fits no family or edit op - a fireplace, a stair block, a built-in shelf, a counter, a
 dormer, a canopy - modelled by the AI as a composition of parametric primitives.
 
-``add_custom_element`` (indoor plan and outdoor scene) takes a name, a category (``furniture`` | ``fixture`` |
+``add_custom_element`` (indoor plan and outdoor scene) takes a German and an English name, a category (``furniture`` | ``fixture`` |
 ``building_part`` | ``site``), an IFC class from :data:`IFC_CLASSES`, a placement (plan metres + rotation; outdoor LV95
 ``e`` / ``n``) and up to :data:`MAX_PARTS` primitives in the element's local frame (metres, z = bottom above the floor /
 terrain):
@@ -35,7 +35,8 @@ from typing import Any, Iterable
 
 import numpy as np
 
-from samcloud.assistant.edits import Change, EditError, EditOp, OpSpec, _next_furniture_id, _schema, snapshot
+from samcloud.assistant.edits import (
+    MAX_ELEMENT_NAME_LENGTH, Change, EditError, EditOp, OpSpec, _next_furniture_id, _schema, snapshot)
 
 CATEGORIES = ("furniture", "fixture", "building_part", "site")
 PART_TYPES = ("box", "cylinder", "extrusion", "sweep")
@@ -73,7 +74,9 @@ PART_SCHEMA = {
     "required": ["type"],
 }
 PROPERTIES: dict[str, Any] = {
-    "name": {"type": "string", "maxLength": 40},
+    "name_de": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Short German name, no numbers."},
+    "name_en": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "The same name in English."},
+    "name": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Same as name_de."},
     "category": {"type": "string", "enum": list(CATEGORIES)},
     "ifc_class": {"type": "string", "enum": list(IFC_CLASSES)},
     "placement": {"type": "object", "description": "indoor {x, y, z, rotation_deg} plan m; outdoor {e, n, z, "
@@ -85,7 +88,7 @@ PROPERTIES: dict[str, Any] = {
     "object_type": {"type": "string"},
 }
 DESCRIPTION = "Add a custom element of primitives when NO other op / furniture kind fits (fireplace, stairs, counter)."
-NOTE = ("Only if no add_* op / furniture kind fits. Max 24 parts, metres, local frame. Example: {name: 'Kamin', "
+NOTE = ("Only if no add_* op / furniture kind fits. Max 24 parts, metres, local frame. Example: {name_de: 'Kamin', name_en: 'Fireplace', "
         "category: 'building_part', placement: {x: 3.1, y: 0.4}, parts: [{type: 'box', size: [1.2, 0.5, 1.1], "
         "at: [0, 0, 0]}, {type: 'box', size: [0.5, 0.4, 1.5], at: [0, 0, 1.1]}]}. Judged by photos AND depth maps.")
 
@@ -244,7 +247,8 @@ def _ifc_resolution(ifc_class: str) -> tuple[str, str | None]:
 
 def custom_spec(params: dict[str, Any], *, domain: str) -> dict[str, Any]:
     """Validated name / category / IFC class / mounting of a custom element op."""
-    name = _clean_name(params.get("name"))
+    name = _clean_name(params.get("name_de") or params.get("name"))
+    name_en = _clean_name(params["name_en"]) if params.get("name_en") else None
     category = str(params.get("category") or "fixture")
     if category not in CATEGORIES:
         raise EditError(f"category must be one of {', '.join(CATEGORIES)}.", key=BAD, params={"param": "category"})
@@ -254,7 +258,7 @@ def custom_spec(params: dict[str, Any], *, domain: str) -> dict[str, Any]:
     mounting = str(params.get("mounting") or "standing")
     if mounting not in ("standing", "resting", "wall"):
         raise EditError("mounting must be standing, resting or wall.", key=BAD, params={"param": "mounting"})
-    return {"name": name, "category": category, "ifc_class": ifc_class, "mounting": mounting,
+    return {"name": name, **({"name_en": name_en} if name_en else {}), "category": category, "ifc_class": ifc_class, "mounting": mounting,
             "object_type": str(params.get("object_type") or "")[:60]}
 
 
@@ -297,7 +301,7 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
         if layer == "A-EINB" and spec["ifc_class"] == "IfcBuildingElementProxy":
             layer = "A-FURN"  # A-EINB resolves to kitchen_unit (IfcFurniture) in the furniture mapping
         item = PlanFurniture(
-            id=_next_furniture_id(plan), instance_id=None, label=spec["name"], semantic_label=semantic,
+            id=_next_furniture_id(plan), instance_id=None, label=spec["name"], label_en=spec.get("name_en"), semantic_label=semantic,
             catalogue_kind=catalogue, layer=layer, footprint=footprint_of(native), z_min=min(s["z_min"] for s in native),
             z_max=max(s["z_max"] for s in native), z_source="assistant", default_height_m=round(high - low, 3),
             solids=native, shape_source="parametric",
@@ -313,7 +317,7 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
 
 
 CUSTOM_OPS: dict[str, OpSpec] = {
-    "add_custom_element": OpSpec(_op_add_custom_element, _schema(copy.deepcopy(PROPERTIES), ["name", "placement", "parts"]),
+    "add_custom_element": OpSpec(_op_add_custom_element, _schema(copy.deepcopy(PROPERTIES), ["placement", "parts"]),
                                  DESCRIPTION, None),
 }
 CUSTOM_NOTES = {"add_custom_element": NOTE}
@@ -428,7 +432,7 @@ def outdoor_base(ctx: Any, x: float, y: float, spec: dict[str, Any], *, explicit
 
 def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
     from samcloud.assistant.domains import outdoor_edits as oe
-    from samcloud.bim.core.model import FurnitureElement, OpaqueParams
+    from samcloud.bim.core.model import FurnitureElement, OpaqueParams, PropertyValue
 
     replayed = oe._replay_added(ctx, op, FurnitureElement, "furniture", 0.0) if ctx.replay else None
     if replayed is not None:
@@ -455,10 +459,13 @@ def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
                           z_top=max(p["z_top"] for p in parts), parts=parts, label=spec["name"],
                           object_type=spec["name"], layer="A-FURN" if spec["category"] != "site" else "SITE-CUSTOM",
                           mounting="grounded" if spec["mounting"] == "standing" else spec["mounting"],
+                          **({"label_en": spec["name_en"]} if spec.get("name_en") else {}),
                           **{CUSTOM_KEY: {**spec, "parts": len(local), "local": local, "reference": reference}})
+    names = {"NameDE": spec["name"], "NameEN": spec["name_en"]} if spec.get("name_en") else {}
     element = FurnitureElement(id=element_id, tag=element_id.rsplit("-", 1)[-1][:6], name=spec["name"],
                                ifc_class="IfcFurniture" if spec["ifc_class"] == "IfcFurnishingElement" else
-                               spec["ifc_class"], params=params)
+                               spec["ifc_class"], params=params,
+                               properties={key: PropertyValue(value=text, value_type="text") for key, text in names.items()})
     ctx.add(element)
     ctx.resolved["_element"] = element.model_dump(mode="json")
     return [Change(element.id, "furniture", "added", None, oe.snapshot(ctx.scene, element),
@@ -512,7 +519,7 @@ def outdoor_spec() -> Any:
 
     properties = copy.deepcopy(PROPERTIES)
     return oe._spec("add_custom_element", None, oe.TIER_FULL, _op_add_custom_element_outdoor, f"{DESCRIPTION} {NOTE}",
-                    properties, ("name", "placement", "parts"))
+                    properties, ("placement", "parts"))
 
 
 __all__ = ["CATEGORIES", "CATEGORY_LAYERS", "CUSTOM_KEY", "CUSTOM_NOTES", "CUSTOM_OPS", "IFC_CLASSES", "MAX_PARTS",
