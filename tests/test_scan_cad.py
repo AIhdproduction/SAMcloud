@@ -662,6 +662,46 @@ def test_scanner_shadow_is_floor_and_the_ground_outside_is_not(tmp_path):
     assert (floor | shadow).all() and shadow.sum() * 0.05**2 == pytest.approx(np.pi * 1.6**2, rel=0.15)
 
 
+def _ground_grid():
+    return RasterGrid(min_x=0, max_y=10, pixel_size=0.05, width=400, height=200)
+
+
+def _area(*box_m):
+    mask = np.zeros((200, 400), dtype=bool)
+    x0, y0, x1, y1 = box_m
+    mask[round((10 - y1) / 0.05):round((10 - y0) / 0.05), round(x0 / 0.05):round(x1 / 0.05)] = True
+    return mask
+
+
+def test_covered_terrace_with_its_own_station_is_outside(tmp_path):
+    from samcloud.scan_cad.levels import seen_from_outside
+    from samcloud.scan_cad.project import OUTDOOR
+
+    # the terrace (x 12-18) was scanned from outside and, more densely, by a station counted as indoor; a view through a door reaches 0.4 m wide into the room
+    folder = tmp_path / "products" / "scan_cad"
+    for name, zone, parts in (("eg", 1, [_plate(0, 0, 18, 8, 0.0, 102, 0.05)]), (OUTDOOR, 2, [_plate(12, 0, 18, 8, 0.0, 2, 0.1), _plate(8, 4, 12, 4.4, 0.0, 2, 0.1)])):
+        xyz, codes = _join(parts)
+        _write_scan(folder / f"{name}.las", xyz, codes, np.full(len(xyz), zone, dtype=np.uint8))
+    (folder / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "eg.las", "floor_z": 0.0}}}), encoding="utf-8")
+    outside = seen_from_outside(tmp_path, Frame(np.zeros(3)), 0.0, _ground_grid())
+    assert outside[120, 300] and not outside[100, 100] and not outside[116, 200]  # (15, 4) terrace, (5, 5) room, (10, 4.2) beam
+
+
+def test_covered_ground_outside_is_neither_room_nor_passage():
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.levels import without_outdoor_doors, without_outdoor_ground
+
+    grid, outside = _ground_grid(), _area(0, 0, 20, 4)
+    hall = unary_union([box(2, 4.3, 6, 8), box(3, 3.9, 3.4, 4.4), box(1, 1, 7, 4)])  # hangs on the canopy by the gap beside the entrance door
+    rooms = without_outdoor_ground([hall, box(8, 4.3, 12, 8), box(8, 1, 12, 4)], outside, grid, 1.0)
+    assert [room.area for room in rooms] == pytest.approx([14.8, 14.8], abs=0.3)
+    door = dict(kind="DOOR", axis_angle=0.0, width=1.0, wall_thickness=0.2)
+    front, screen = SimpleNamespace(center=(10, 4.15), **door), SimpleNamespace(center=(10, 2), **door)
+    window = SimpleNamespace(center=(12, 2), **{**door, "kind": "WINDOW"})
+    assert without_outdoor_doors([front, screen, window], outside, grid, 1.0) == [front, window]
+
+
 def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
     import subprocess
 

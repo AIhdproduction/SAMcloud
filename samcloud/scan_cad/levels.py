@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from dataclasses import replace
@@ -229,8 +230,10 @@ def scanner_shadows(project: Path | str, frame: Frame, floor_z: float, floor: np
 
 
 def seen_from_outside(project: Path | str, frame: Frame, floor_z: float, grid: Any) -> np.ndarray:
-    """Mask of ``grid``: ground at floor height that the outdoor scans show better than the scans of the storey."""
+    """Mask of ``grid``: ground at floor height that the outdoor scans show better than the scans of the storey, or over more
+    than a door lets through: a covered terrace with a station of its own."""
     import laspy
+    from scipy import ndimage
 
     from samcloud.scan_cad.project import OUTDOOR, clouds_dir, read_manifest
 
@@ -254,7 +257,47 @@ def seen_from_outside(project: Path | str, frame: Frame, floor_z: float, grid: A
     if own is None:
         return np.zeros((grid.height, grid.width), dtype=bool)
     outdoor, indoor = counts(folder / f"{OUTDOOR}.las"), counts(folder / own)
-    outside = (outdoor >= 3) & (outdoor > indoor)
+    seen = outdoor >= 3
+    broad = ndimage.binary_opening(ndimage.binary_closing(seen, np.ones((3, 3))), np.ones((5, 5)))  # 1 m
+    outside = seen & (outdoor > indoor) | broad
     rows = np.minimum((np.arange(grid.height) + 0.5) * grid.pixel_size / cell, shape[0] - 1).astype(int)
     columns = np.minimum((np.arange(grid.width) + 0.5) * grid.pixel_size / cell, shape[1] - 1).astype(int)
     return outside[rows[:, None], columns[None]]
+
+
+def on_mask(mask: np.ndarray, grid: Any, place: np.ndarray, upm: float) -> bool:
+    """``place`` (metres) lies in ``mask``."""
+    row, column = int((grid.max_y - place[1] * upm) // grid.pixel_size), int((place[0] * upm - grid.min_x) // grid.pixel_size)
+    return 0 <= row < mask.shape[0] and 0 <= column < mask.shape[1] and bool(mask[row, column])
+
+
+NECK_M = 0.60  # narrower than any door
+
+
+def without_outdoor_doors(openings: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
+    """Without the doors and passages that lead from outdoors to outdoors (under a canopy, between two screens of a terrace)."""
+    def leads_out(opening: Any) -> bool:
+        centre, width, depth = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm, float(opening.wall_thickness) / upm / 2
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        normal = np.array([-axis[1], axis[0]])
+        return all(np.mean([on_mask(outside, grid, centre + axis * along * width + normal * side * (depth + step), upm)
+                            for along in (-0.4, -0.2, 0.0, 0.2, 0.4) for step in (0.15, 0.25, 0.35)]) >= 0.5 for side in (-1, 1))
+
+    return [opening for opening in openings if opening.kind == "WINDOW" or not leads_out(opening)]
+
+
+def without_outdoor_ground(rooms: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
+    """Rooms without the ground outdoors, also where one hangs on a room by the gap beside an entrance door."""
+    from samcloud.ortho.vector.plan_polish import mask_share
+
+    result = []
+    for room in rooms:
+        if mask_share(room, outside, grid) > 0.02:
+            wide = room.buffer(-NECK_M / 2 * upm, join_style="mitre").buffer(NECK_M / 2 * upm, join_style="mitre")
+            for part in getattr(wide, "geoms", [wide]):
+                if mask_share(part, outside, grid) > 0.3:
+                    room = room.difference(part.buffer(0.02 * upm, join_style="mitre"))
+            room = max(getattr(room, "geoms", [room]), key=lambda part: part.area, default=room)
+        if not room.is_empty and mask_share(room, outside, grid) <= 0.3:
+            result.append(room)
+    return result

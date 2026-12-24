@@ -90,7 +90,7 @@ from samcloud.ortho.vector.wall_lines import (
 )
 from samcloud.scan_cad.glazing import window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
-from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside
+from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -1092,6 +1092,8 @@ def _generate_indoor_clean_plan(
     if scan is not None:  # windows of a scan are measured panes; the doors come from the walls and their 3D refinement
         openings = [opening for opening in openings if opening.kind != "WINDOW"]
         openings += window_openings(scan, openings, units_per_metre)
+        outside = seen_from_outside(project, frame, level.floor_z, grid)
+        openings = without_outdoor_doors(openings, outside, grid, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
@@ -1590,9 +1592,10 @@ def _generate_indoor_clean_plan(
                 footprint_metrics.update(door_stats)
             if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no
                 # ceiling or it was scanned from outside; a stairwell has at least its landing
-                outside, covered = seen_from_outside(project, frame, level.floor_z, grid), ceiling_mask(scan.ceiling, grid, units_per_metre)
+                covered = ceiling_mask(scan.ceiling, grid, units_per_metre)
                 sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.05
-                                and mask_share(room, covered, grid) >= 0.3 and mask_share(room, outside, grid) <= 0.3]
+                                and mask_share(room, covered, grid) >= 0.3]
+                sorted_rooms = without_outdoor_ground(sorted_rooms, outside, grid, units_per_metre)
             if polish.furniture:
                 footprint_metrics.update(regularize_furniture(
                     output_layers, list(sorted_rooms), polish_walls, theta, units_per_metre, polish, _insert_footprint,
