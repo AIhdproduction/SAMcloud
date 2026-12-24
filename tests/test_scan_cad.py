@@ -739,7 +739,21 @@ def test_room_the_outdoor_scans_look_into_stays(tmp_path, opening, reach):
     assert outside[60, 60] and [kept.area for kept in without_outdoor_ground([room], outside, grid, 1.0)] == pytest.approx([30.0])
     door = SimpleNamespace(kind="DOOR", center=((a + b) / 2, 5.1), axis_angle=0.0, width=1.0, wall_thickness=0.2)
     inner = SimpleNamespace(kind="DOOR", center=((a + b) / 2, 3.9), axis_angle=0.0, width=1.0, wall_thickness=0.1)
-    assert without_outdoor_doors([door, inner], [], outside, grid, 1.0) == [door, inner]
+    faces = [SimpleNamespace(line=LineString(box(0, 0, 6, 5).exterior))]
+    assert all(without_outdoor_doors([item], faces, outside, _area(0, 0, 6, 5), grid, 1.0) == [item] for item in (door, inner))
+
+
+@pytest.mark.parametrize("beam", [(2.5, 1, 3.5, 5), (2, 1, 4, 5), (1.5, 0, 4.5, 5)])
+def test_entrance_to_a_room_whose_floor_only_the_outdoor_scans_show_stays(beam):
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.levels import without_outdoor_doors, without_outdoor_ground
+
+    # nothing of the floor behind the open door is seen from indoors, the ceiling is
+    room, grid, outside = box(0, 0, 6, 5), _ground_grid(), _area(*beam) | _area(0, 5.2, 6, 10)
+    faces = [SimpleNamespace(line=LineString(room.exterior))]
+    door = SimpleNamespace(kind="DOOR", center=(3, 5.1), axis_angle=0.0, width=1.0, wall_thickness=0.2)
+    assert without_outdoor_ground([room], outside, grid, 1.0) and without_outdoor_doors([door], faces, outside, _area(0, 0, 6, 5), grid, 1.0) == [door]
 
 
 def test_covered_ground_outside_is_neither_room_nor_passage():
@@ -754,13 +768,15 @@ def test_covered_ground_outside_is_neither_room_nor_passage():
     door = dict(kind="DOOR", axis_angle=0.0, width=1.0, wall_thickness=0.2)
     front, screen = SimpleNamespace(center=(10, 4.15), **door), SimpleNamespace(center=(10, 2), **door)
     window = SimpleNamespace(center=(12, 2), **{**door, "kind": "WINDOW"})
-    assert without_outdoor_doors([front, screen, window], [], outside, grid, 1.0) == [front, window]
+    inside = _area(0, 4.3, 20, 10)
+    house = [SimpleNamespace(line=LineString(ends)) for ends in ([(0, 4.15), (9.5, 4.15)], [(10.5, 4.15), (20, 4.15)])]
+    assert without_outdoor_doors([front, screen, window], house, outside, inside, grid, 1.0) == [front, window]
     at_the_edge = SimpleNamespace(center=(10, 1), **door)
-    assert without_outdoor_doors([at_the_edge], [], outside, grid, 1.0) == []
+    assert without_outdoor_doors([at_the_edge, front], house, outside, inside, grid, 1.0) == [front]
     niche = _area(0, 0, 20, 4) | _area(8, 4, 12, 4.5)  # 0.4 m deep, the house wall behind it
-    wall = SimpleNamespace(line=LineString([(8, 4.55), (12, 4.55)]))
+    wall = SimpleNamespace(line=LineString([(8, 4), (8, 4.55), (12, 4.55), (12, 4)]))
     recess = SimpleNamespace(center=(10, 4.0), **door)
-    assert without_outdoor_doors([recess], [wall], niche, grid, 1.0) == [] and without_outdoor_doors([recess], [], niche, grid, 1.0) == [recess]
+    assert without_outdoor_doors([recess], [wall], niche, inside, grid, 1.0) == [] and without_outdoor_doors([recess], [], niche, inside, grid, 1.0) == [recess]
 
 
 def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):

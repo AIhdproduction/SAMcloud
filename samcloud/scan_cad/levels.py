@@ -274,35 +274,48 @@ def on_mask(mask: np.ndarray, grid: Any, place: np.ndarray, upm: float) -> bool:
 
 NECK_M = 0.60  # narrower than any door
 OUTSIDE_SHARE = 0.50  # of a floor: a covered terrace reaches 0.8, a real room 0.2
+OUTDOOR_SIDE = 0.70  # of what is seen from a door: a terrace and a canopy reach 0.87, a room that stays has at most OUTSIDE_SHARE
+SIGHT_M = 5.0
 
 
-def without_outdoor_doors(openings: list[Any], faces: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
+def without_outdoor_doors(openings: list[Any], faces: list[Any], outside: np.ndarray, inside: np.ndarray, grid: Any, upm: float) -> list[Any]:
     """Without the doors and passages that lead from outdoors to outdoors (under a canopy, between two screens of a terrace).
 
-    Each side is judged over 2 m or up to the next wall: just behind a real entrance the outdoor scans may see the floor better too."""
+    Each side is judged by all that is seen from the door up to the walls and the other openings: through an entrance that stands
+    open the outdoor scans see a strip of the room, on a terrace nearly all of it.  ``inside``: floor of the storey or a ceiling
+    above; ground neither scan shows has no say."""
     from shapely import get_coordinates
     from shapely.geometry import LineString, box
     from shapely.ops import unary_union
 
-    edge = box(grid.min_x, grid.max_y - grid.height * grid.pixel_size, grid.min_x + grid.width * grid.pixel_size, grid.max_y).exterior  # nothing is known beyond
-    walls = unary_union([edge, *(face.line for face in faces if face.line is not None)])
+    def across(opening: Any) -> tuple[np.ndarray, np.ndarray]:
+        return np.asarray(opening.center, dtype=float), np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
 
-    def leads_out(opening: Any) -> bool:
-        centre, width, depth = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm, float(opening.wall_thickness) / upm / 2
-        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
-        normal = np.array([-axis[1], axis[0]])
-        for way in (-normal, normal):
-            seen = []
-            for along in (-0.4, -0.2, 0.0, 0.2, 0.4):
-                foot = centre + axis * along * width + way * depth
-                hits = get_coordinates(LineString([(foot + way * 0.05) * upm, (foot + way * 2.0) * upm]).intersection(walls)) / upm
-                free = min(((hit - foot) @ way for hit in hits), default=2.0)
-                seen += [on_mask(outside, grid, foot + way * step, upm) for step in np.arange(0.15, free, 0.1)]
-            if not seen or np.mean(seen) < 0.75:
+    edge = box(grid.min_x, grid.max_y - grid.height * grid.pixel_size, grid.min_x + grid.width * grid.pixel_size, grid.max_y).exterior  # nothing is known beyond
+    walls = [edge, *(face.line for face in faces if face.line is not None)]
+    lines = [LineString([centre - axis * opening.width / 2, centre + axis * opening.width / 2]) for opening in openings for centre, axis in [across(opening)]]
+
+    def leads_out(index: int) -> bool:
+        opening = openings[index]
+        blocking = unary_union(walls + lines[:index] + lines[index + 1:])
+        centre, axis = across(opening)
+        for normal in (np.array([-axis[1], axis[0]]), np.array([axis[1], -axis[0]])):
+            foot = centre + normal * (float(opening.wall_thickness) / 2 + 0.05 * upm)
+            out = known = 0.0
+            for angle in np.radians(np.arange(-80, 81, 5)):
+                way = normal * math.cos(angle) + axis * math.sin(angle)
+                hits = get_coordinates(LineString([foot, foot + way * SIGHT_M * upm]).intersection(blocking))
+                free = min(((hit - foot) @ way for hit in hits), default=SIGHT_M * upm) / upm
+                for step in np.arange(0.1, free, 0.1):  # a ray stands for the more ground the farther it is
+                    place = (foot + way * step * upm) / upm
+                    seen_out = on_mask(outside, grid, place, upm)
+                    out += step * seen_out
+                    known += step * (seen_out or on_mask(inside, grid, place, upm))
+            if out <= OUTDOOR_SIDE * known:
                 return False
         return True
 
-    return [opening for opening in openings if opening.kind == "WINDOW" or not leads_out(opening)]
+    return [opening for index, opening in enumerate(openings) if opening.kind == "WINDOW" or not leads_out(index)]
 
 
 def without_outdoor_ground(rooms: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
