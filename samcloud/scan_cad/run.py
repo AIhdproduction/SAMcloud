@@ -29,6 +29,10 @@ PART_OF_RUN_ENV = "SAMCLOUD_SCAN_RUN"  # the storey jobs leave the building IFC 
 
 
 def _job(project: Path, source: Path, action: str, *arguments: str) -> None:
+    from samcloud.dxf.job_runner import LANGUAGE_ACTIONS, dxf_text_language
+
+    if action in LANGUAGE_ACTIONS and (language := dxf_text_language()):  # DXF texts as in the jobs of the DXF page
+        arguments += ("--lang", language)
     subprocess.run([sys.executable, "-m", "samcloud.dxf.jobs", action, "--project", str(project), "--las", str(source), "--mode", "indoor", *arguments],
                    check=True, env={**os.environ, PART_OF_RUN_ENV: "1"})
 

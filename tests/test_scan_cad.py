@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import laspy
 import numpy as np
 import pytest
+from conftest import use_language
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString
 from shapely.ops import unary_union
@@ -116,6 +117,23 @@ def test_one_storey_with_an_outdoor_zone_gets_the_combined_building(tmp_path, mo
     scene.write_bytes(b"")
     building_export.export_building_ifc(tmp_path)
     assert seen == ["single", "combined"]
+
+
+@pytest.mark.parametrize("language", ["de", "en", None])
+def test_storey_job_writes_the_dxf_texts_in_the_app_language(tmp_path, monkeypatch, language):
+    from samcloud.dxf import job_runner
+    from samcloud.scan_cad import run as scan_run
+
+    if language:
+        use_language(monkeypatch, language)
+    else:
+        monkeypatch.setattr(job_runner, "dxf_text_language", lambda: None)
+    commands = []
+    monkeypatch.setattr(scan_run.subprocess, "run", lambda command, **_: commands.append(command))
+    scan_run._job(tmp_path, tmp_path / "cloud.las", "prepare_levels")
+    scan_run._job(tmp_path, tmp_path / "cloud.las", "run_all", "--level", "level_1")
+    assert "--lang" not in commands[0]  # writes no DXF
+    assert commands[1][-2:] == (["--lang", language] if language else ["--level", "level_1"])
 
 
 def test_names_from_terrain_and_neutral_numbers():
