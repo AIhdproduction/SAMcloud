@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -209,7 +208,9 @@ class Scene(_Strict):
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".tmp")
         temporary.write_bytes(self.to_json().encode("utf-8"))
-        os.replace(temporary, target)
+        from samcloud.dxf.jobs import replace_with_retry  # lazy: heavy imports
+
+        replace_with_retry(temporary, target)  # Windows refuses it while a page reads the file
 
     @classmethod
     def load(cls, path: str | Path) -> Scene:

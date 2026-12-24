@@ -17,6 +17,7 @@ from samcloud.app.components import assistant_queue as queue_ui
 from samcloud.app.dxf_review_canvas import review_payload
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import RateLimited
+from samcloud.assistant.request_queue import RequestQueue
 from samcloud.assistant.selection import global_id_for
 from samcloud.assistant.service import AssistantService
 from test_assistant_agent import FakeProvider, say
@@ -52,7 +53,8 @@ async def _collect(user: Any, x: float, y: float, text: str, number: int) -> Non
     _pick(user, x, y)
     _set(user, "assistant-input", text)
     user.find(marker="assistant-queue-add").click()
-    await _eventually(lambda: _has(user, f"assistant-queue-item-{number}"))
+    # the poll may draw the stored request a moment before the fields are free again
+    await _eventually(lambda: _has(user, f"assistant-queue-item-{number}") and not _has(user, "assistant-chip-0"))
 
 
 @pytest.mark.anyio
@@ -78,6 +80,10 @@ async def test_collect_reload_send_compare_and_accept_all(
         assert numbers == ["1", "2", "3"]
 
         user.find(marker="assistant-queue-send").click()
+        await _eventually(lambda: service.queue.sending is not None or provider.requests)
+        async with asyncio.timeout(600):  # only against a hang: the quality check of three changes takes its time under load
+            while service.queue.sending is not None:
+                await asyncio.sleep(0.1)
         await _eventually(lambda: _has(user, "assistant-queue-accept-all") and _element(user, "assistant-queue-eye-2").enabled)
         assert len(provider.requests) == 2 and jobs == []
         canvas = _element(user, "result-canvas")
@@ -107,7 +113,8 @@ async def test_collect_reload_send_compare_and_accept_all(
         assert [edit["status"] for edit in service.edits()] == ["active"] * 3
         await user.should_see("3 requests accepted.", retries=30)
         await _eventually(lambda: ("export", LEVEL_ID) in jobs)
-        await _eventually(lambda: _has(user, "assistant-queue-undo-1"))
+        # there but locked while "accept all" is still working
+        await _eventually(lambda: _has(user, "assistant-queue-undo-1") and _element(user, "assistant-queue-undo-1").enabled)
         undo = next(item for item in service.queue.items() if item["number"] == 1)
         user.find(marker="assistant-queue-undo-1").click()
         await _eventually(lambda: [edit["status"] for edit in service.edits()].count("undone") == 1)
@@ -354,6 +361,112 @@ async def test_edit_reorder_new_place_and_delete(
         await _eventually(lambda: bool(calls))
         assert calls[0][0] <= 4.01 <= calls[0][2]
         assert not (assistant_dir(project, LEVEL_ID) / "edits.json").exists()
+
+
+@pytest.mark.anyio
+async def test_a_click_while_another_change_is_stored_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([]))
+    service = AssistantService(project, LEVEL_ID)
+    three(service)
+    started, go_on, move, add = threading.Event(), threading.Event(), RequestQueue.move, RequestQueue.add
+
+    def slow_move(self: RequestQueue, uid: str, step: int) -> None:
+        started.set()
+        go_on.wait(20)
+        move(self, uid, step)
+
+    def slow_add(self: RequestQueue, selections: list, text: str) -> Any:
+        started.set()
+        go_on.wait(20)
+        return add(self, selections, text)
+
+    monkeypatch.setattr(RequestQueue, "move", slow_move)
+    monkeypatch.setattr(RequestQueue, "add", slow_add)
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-item-3"))
+        user.find(marker="assistant-queue-down-1").click()
+        await _eventually(started.is_set)
+        user.find(marker="assistant-queue-down-1").click()
+        user.find(marker="assistant-queue-delete-2").click()
+        await asyncio.sleep(0.3)
+        go_on.set()
+        await _eventually(lambda: [item["number"] for item in service.queue.items()] == [3, 1])
+
+        started.clear()
+        go_on.clear()
+        _pick(user, 4.01, 2.48)
+        _set(user, "assistant-input", "make it 80 cm")
+        user.find(marker="assistant-queue-add").click()
+        await _eventually(started.is_set)
+        user.find(marker="assistant-queue-add").click()  # a double click adds it once
+        await asyncio.sleep(0.1)
+        _set(user, "assistant-input", "the next wish")
+        go_on.set()
+        await _eventually(lambda: _has(user, "assistant-queue-item-4") and not _has(user, "assistant-chip-0"))
+        assert _element(user, "assistant-input").value == "the next wish" and await _chips(user) == []
+        assert [item["number"] for item in service.queue.items()] == [3, 1, 4]
+
+
+@pytest.mark.anyio
+async def test_go_to_works_before_the_locations_are_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "make it 80 cm")
+    clicked, go_on, spots, loads, calls = threading.Event(), threading.Event(), RequestQueue.spots, [], []
+
+    def slow_first(self: RequestQueue, *args: Any) -> Any:
+        loads.append(1)
+        if not clicked.is_set():  # what the page loads by itself
+            go_on.wait(60)
+        return spots(self, *args)
+
+    monkeypatch.setattr(RequestQueue, "spots", slow_first)
+    async with _dxf_user(project, monkeypatch) as user:
+        try:
+            await _eventually(lambda: bool(loads) and _has(user, "assistant-queue-go-1"))
+            monkeypatch.setattr(_element(user, "result-canvas"), "focus_on", calls.append)
+            clicked.set()
+            user.find(marker="assistant-queue-go-1").click()
+            await _eventually(lambda: bool(calls))
+        finally:
+            go_on.set()
+            await asyncio.sleep(0.5)  # the page draws what it loaded before it goes
+        assert calls[0][0] <= 4.01 <= calls[0][2]
+
+
+@pytest.mark.anyio
+async def test_a_request_is_collected_while_the_list_is_being_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    go_on = threading.Event()
+
+    class Slow(FakeProvider):
+        def chat(self, *args: Any, **kwargs: Any) -> Any:
+            go_on.wait(60)
+            return super().chat(*args, **kwargs)
+
+    _use(monkeypatch, Slow([answer((1, "answered", "It is 0.90 m wide.")), say("ok")]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "how wide?")
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-send"))
+        user.find(marker="assistant-queue-send").click()
+        await _eventually(lambda: _has(user, "assistant-queue-progress"))
+        try:
+            await _collect(user, 4.01, 2.48, "make it 80 cm", 2)
+        finally:
+            go_on.set()
+        await _eventually(lambda: [item["status"] for item in service.queue.items()] == ["answered", "draft"])
 
 
 def test_both_languages_name_every_status() -> None:

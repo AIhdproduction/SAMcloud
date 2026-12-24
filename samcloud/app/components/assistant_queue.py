@@ -11,6 +11,7 @@ the DXF and the IFC view agree; it is never written to the project."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable
 
@@ -44,7 +45,9 @@ class QueueBox:
         self.without: list[str] = []
         self.editing: str | None = None
         self.edit_text = ""
-        self.working = False
+        self.working = False  # sending or changing the plan: the buttons of the list are locked
+        self._lock = asyncio.Lock()  # one change at a time, in the order of the clicks
+        self._last: Any = None  # the change clicked last
         self.hidden = _HIDDEN.setdefault(panel.key, set())
         self._loading = 0
         self._seen: Any = None
@@ -162,29 +165,37 @@ class QueueBox:
     # -------------------------------------------------------------------------------------------------------- actions
     async def _work(self, action: Callable[..., Any], *args: Any, plan: bool = False, ask: Callable[[], None] | None = None,
                     **kwargs: Any) -> tuple[bool, Any]:
-        """Run one change of the list in a worker thread: (True, result), or (False, None) with a message.  ``ask`` is
-        called instead of the message when the change turns out to need the user's confirmation."""
+        """Run one change of the list in a worker thread: (True, result), or (False, None) with a message.  A change
+        clicked while another one is being stored waits for it.  ``ask`` is called instead of the message when the change
+        turns out to need the user's confirmation."""
         from samcloud.assistant.request_queue import error_text
 
-        if self.working or (plan and self.queue.sending is not None):
+        call = (action, args, kwargs)
+        if self._lock.locked() and call == self._last and action != self.queue.move:  # a double click
             return False, None
-        if plan and self.panel.is_locked():
-            self._notify(t("assistant.panel.locked_hint"))
-            return False, None
-        self.working = True
-        if plan:
-            self.box.refresh()
-        try:
-            return True, await run.io_bound(action, *args, **kwargs)
-        except Exception as error:  # noqa: BLE001 - never a stack trace in the UI
-            LOGGER.info("assistant queue: %s refused (%s)", getattr(action, "__name__", "action"), type(error).__name__)
-            if ask is not None and getattr(error, "key", "") == "assistant.agent.confirm_required":
-                ask()
-            else:
-                self._notify(error_text(error))
-            return False, None
-        finally:
-            self.working = False
+        self._last = call
+        async with self._lock:
+            if plan and (self.working or self.queue.sending is not None):
+                self._notify(t("assistant.agent.busy"))
+                return False, None
+            if plan and self.panel.is_locked():
+                self._notify(t("assistant.panel.locked_hint"))
+                return False, None
+            if plan:
+                self.working = True
+                self.box.refresh()
+            try:
+                return True, await run.io_bound(action, *args, **kwargs)
+            except Exception as error:  # noqa: BLE001 - never a stack trace in the UI
+                LOGGER.info("assistant queue: %s refused (%s)", getattr(action, "__name__", "action"), type(error).__name__)
+                if ask is not None and getattr(error, "key", "") == "assistant.agent.confirm_required":
+                    ask()
+                else:
+                    self._notify(error_text(error))
+                return False, None
+            finally:
+                if plan:
+                    self.working = False
 
     async def _change(self, action: Callable[..., Any], *args: Any, focus: str = "", **kwargs: Any) -> bool:
         done, _result = await self._work(action, *args, **kwargs)
@@ -196,17 +207,20 @@ class QueueBox:
 
     async def add(self) -> None:
         """Current location and instruction -> a new request; both fields are free again at once."""
-        done, item = await self._work(self.queue.add, [dict(entry) for entry in self.panel.selection], self.panel.draft)
+        panel = self.panel
+        places, draft = [dict(entry) for entry in panel.selection], panel.draft
+        done, item = await self._work(self.queue.add, places, draft)
         if not done:
             return
-        panel = self.panel
-        panel.selection = []  # a marking now belongs to the request, so it is not deleted
-        panel._set_draft("")
+        # a marking now belongs to the request, so it is not deleted; what was selected or typed meanwhile stays
+        panel.selection = [entry for entry in panel.selection if entry not in places]
+        if panel.draft == draft:
+            panel._set_draft("")
         with panel._context():
             if panel.guided:
                 panel.set_guided(False)
             panel.selection_changed()
-            panel.text_area.set_value("")
+            panel.text_area.set_value(panel.draft)
             text = t("assistant.queue.ui.added", number=item["number"])
             if panel.photos:
                 text += " " + t("assistant.queue.ui.photos_stay")
@@ -224,9 +238,10 @@ class QueueBox:
         done, _result = await self._work(self.queue.edit, uid, text=text, selections=selections)
         if not done:
             return
-        self.editing = None
+        if self.editing == uid:  # not the editor of another request, opened meanwhile
+            self.editing = None
         if place:
-            self.panel.selection = []
+            self.panel.selection = [entry for entry in self.panel.selection if entry not in selections]
             with self.panel._context():
                 self.panel.selection_changed()
         await self.sync()
@@ -235,13 +250,19 @@ class QueueBox:
         self.editing = None
         self.box.refresh()
 
-    def go_to(self, uid: str) -> None:
+    async def go_to(self, uid: str) -> None:
         """Move the shown view to the location of a request."""
         spot = self.spots.get(uid)
+        if spot is None:  # perhaps only not loaded yet: the page just opened or the list just changed
+            done, loaded = await self._work(self._load, frozenset(self.hidden))
+            if not done or loaded is None:
+                return
+            spot = loaded["spots"].get(uid)
         if spot is None:
             self._notify(t("assistant.queue.location_lost"))
             return
-        self.panel.focus_on(spot)
+        with self.panel._context():
+            self.panel.focus_on(spot)
 
     async def toggle(self, uid: str) -> None:
         """The eye: show the views with or without this request's change.  Nothing stored changes."""
@@ -344,8 +365,11 @@ class QueueBox:
         await self.sync()
 
     def undo(self, item: dict[str, Any]) -> None:
+        if self.working or self.queue.sending is not None:
+            self._notify(t("assistant.agent.busy"))
+            return
         record = self.panel._edit_record(str(item["edit_id"]))
-        if record is not None and not self.working and self.queue.sending is None:
+        if record is not None:
             self.panel.undo_clicked(record)
 
     def _plan_changed(self, panels: list[Any]) -> None:
@@ -375,6 +399,8 @@ class QueueBox:
         from samcloud.app.components.assistant_panel import live_panels
 
         try:
+            async with self._lock:  # what was clicked before is stored first; later changes need not wait for the answer
+                pass
             report = await run.io_bound(self.queue.send)
         finally:
             self.working = False

@@ -344,7 +344,9 @@ def save_plan_model(plan: BuildingPlan, directory: Path | str) -> Path:
     temporary.write_text(
         json.dumps(plan.to_dict(), separators=(",", ":")), encoding="utf-8"
     )
-    os.replace(temporary, destination)
+    from samcloud.dxf.jobs import replace_with_retry  # lazy: heavy imports
+
+    replace_with_retry(temporary, destination)  # Windows refuses it while a page reads the file
     return destination
 
 

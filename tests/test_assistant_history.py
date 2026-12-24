@@ -187,6 +187,28 @@ def test_ambiguous_target_is_never_guessed(tmp_path) -> None:
     assert resolve_signature(twins, signature, preferred_id="F001", strict=True) == "F011"
 
 
+def test_the_model_is_saved_while_a_page_reads_it(tmp_path) -> None:
+    """Windows refuses to replace an open file: the accept then failed although its edit was already stored."""
+    import threading
+
+    from samcloud.bim.core.model.scene import Scene
+
+    project = make_project(tmp_path)
+    plan = load_plan_model(plan_model_path(project, LEVEL_ID))
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text("{}", encoding="utf-8")
+    for path, save in ((plan_model_path(project, LEVEL_ID), lambda: save_plan_model(plan, plan_model_path(project, LEVEL_ID).parent)),
+                       (scene_path, lambda: Scene.model_construct().save(scene_path))):
+        reader = open(path, encoding="utf-8")
+        closing = threading.Timer(0.2, reader.close)
+        closing.start()
+        try:
+            save()
+        finally:
+            closing.join()
+        assert path.stat().st_size > 2
+
+
 def test_is_locked_is_non_blocking(tmp_path) -> None:
     import threading
 
