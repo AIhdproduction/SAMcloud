@@ -31,7 +31,7 @@ from .config import Settings
 from .detect import is_covered
 from .frames import FrameFeatures, measure_opening
 from .leaves import Leaf, find_leaf
-from .model import RefinedOpening
+from .model import PLAN_DOOR_IN_WALL, RefinedOpening
 from .points import PointEvidence
 from .walls import WallLine, opening_placement, storey_height_m
 
@@ -195,7 +195,7 @@ def drop_leaf_shadows(records: list[RefinedOpening], config: Settings, units_per
     A leaf that swung open flat beside a wall fills the wall plane with door-class points and looks like a closed leaf in a gap
     (a door in the wall where the leaf lies).  The FRAME decides where a door is: a candidate without any casing strip (no jamb strip,
     no head strip) whose centre lies within ``classify.leaf_shadow_distance_m`` of the measured leaf of a door on ANOTHER wall line is
-    that leaf and no opening.  A candidate with frame evidence is never dropped here.
+    that leaf and no opening.  A candidate with frame evidence or a hole in its own wall is never dropped here.
     """
     reach = float(config.classify.leaf_shadow_distance_m)
     # A single casing strip is what the edge of an open leaf leaves in the wall plane; with ``classify.leaf_shadow_full_frame`` only a
@@ -206,7 +206,7 @@ def drop_leaf_shadows(records: list[RefinedOpening], config: Settings, units_per
     for record in records:
         framed = (bool(record.frame_jambs) and record.head_frame) if full_frame else (bool(record.frame_jambs) or record.head_frame)
         shadow_of = None
-        if record.kind in ("door", "passage") and not framed and not record.leaf_detected:
+        if record.kind in ("door", "passage") and not framed and not record.leaf_detected and not record.evidence.startswith(PLAN_DOOR_IN_WALL):
             centre = np.asarray(record.center, float) / units_per_metre
             for other in records:
                 if other is record or not other.leaf_detected or not other.leaf or other.line == record.line:

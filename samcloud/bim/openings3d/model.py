@@ -12,6 +12,7 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 OPENINGS_3D_FILENAME = "openings_3d.json"
+PLAN_DOOR_IN_WALL = "plan gap only (measured in its wall"  # how the evidence of such a door begins: the leaf of another door leaves no hole in a wall
 
 
 @dataclass(slots=True)

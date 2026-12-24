@@ -109,6 +109,15 @@ def test_candidate_with_frame_evidence_is_never_taken_for_a_leaf(upm):
 
 
 @UNITS
+def test_door_the_plan_measured_in_its_wall_is_never_taken_for_a_leaf(upm):
+    from samcloud.bim.openings3d.model import PLAN_DOOR_IN_WALL
+
+    plan_door = _record(upm, "L2", 0.0, 0.95, center=[4.6 * upm, 0.35 * upm], evidence=f"{PLAN_DOOR_IN_WALL}; door: closed leaf")
+    kept, dropped = drop_leaf_shadows([_door_with_leaf(upm), plan_door], load_openings_config(), upm)
+    assert len(kept) == 2 and dropped == []
+
+
+@UNITS
 def test_candidate_far_from_the_leaf_or_on_the_same_wall_stays(upm):
     config = load_openings_config()
     door = _door_with_leaf(upm)
