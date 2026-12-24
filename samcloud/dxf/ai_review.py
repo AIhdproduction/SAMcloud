@@ -777,12 +777,32 @@ def stamp_review(project_dir: Path | str, scope: str, report: dict[str, Any]) ->
             "status": report.get("status"),
             "time": datetime.now(timezone.utc).isoformat(),
         }
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(f".{target.name}.tmp")
-        temporary.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        os.replace(temporary, target)
+        _write_stamps(target, data)
     except OSError as error:
         LOGGER.warning("cannot write %s: %s", target, error)
+
+
+def _write_stamps(target: Path, data: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    temporary.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(temporary, target)
+
+
+def keep_review_stamp(project_dir: Path | str, scope: str, before_sha256: str | None) -> None:
+    """The plan file was rewritten without a new content (``before_sha256`` = its hash until then): a review of exactly
+    that plan still counts, so it does not run again.  Best effort."""
+    target = _stamp_path(project_dir)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        entry = data.get(str(scope)) if isinstance(data, dict) else None
+        if before_sha256 and isinstance(entry, dict) and entry.get("plan_sha256") == before_sha256:
+            entry["plan_sha256"] = _plan_sha(project_dir, scope)
+            _write_stamps(target, data)
+    except FileNotFoundError:
+        return  # never reviewed
+    except (OSError, ValueError) as error:
+        LOGGER.warning("cannot update %s: %s", target, error)
 
 
 def review_is_current(

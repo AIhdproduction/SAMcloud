@@ -279,8 +279,8 @@ class History:
     def _save_plan(self, plan: BuildingPlan) -> None:
         self.backend.save(plan, self.plan_path)
 
-    def _write_state(self, plan_hash: str | None, pending: str | None = None) -> None:
-        state: dict[str, Any] = {"plan_model_sha256": plan_hash, "updated": _now()}
+    def _write_state(self, plan_hash: str | None, pending: str | None = None, sizes_marked: bool = True) -> None:
+        state: dict[str, Any] = {"plan_model_sha256": plan_hash, "updated": _now(), "sizes_marked": sizes_marked}
         if pending is not None:
             state["pending_sha256"] = pending
         _atomic_write(self.state_path, json.dumps(state, indent=1) + "\n")
@@ -379,15 +379,15 @@ class History:
         if state is not None and not state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
             return ReapplyReport(active, [], self._mark_edited_sizes())
         if state is not None and state.get("pending_sha256") and current_hash == state["pending_sha256"]:
-            self._write_state(current_hash)
-            return ReapplyReport(active, [], False)
+            self._write_state(current_hash, sizes_marked=bool(state.get("sizes_marked")))
+            return ReapplyReport(active, [], self._mark_edited_sizes())
         base = self.base_plan()
         current = self.current_plan()
         if base is not None:
             expected = self._expected(base)
             if expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(current):
-                self._write_state(current_hash)
-                return ReapplyReport(active, [], False)
+                self._write_state(current_hash, sizes_marked=False)  # the comparison ignores the marks
+                return ReapplyReport(active, [], self._mark_edited_sizes())
             if state is not None and state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
                 # a commit stopped before plan_model.json was written: rebuild from base + the stored edits
                 plan, applied, stale = self._rebuild(base, cloud=cloud)
@@ -401,22 +401,38 @@ class History:
         return ReapplyReport(applied, stale, True)
 
     def _mark_edited_sizes(self) -> bool:
-        """Mark the opening sizes set by edits in a plan edited before ``PlanOpening.edited_sizes`` existed."""
-        ops = [op for edit in self.active_edits() for op in edit.get("ops") or [] if op.get("op") in ("set_opening", "add_opening")]
-        if not any((op.get("params") or {}).get(name) is not None for op in ops for name in OPENING_SIZES):
+        """Give a plan edited before ``PlanOpening.edited_sizes`` existed the marks its active edits set when they are replayed.
+
+        Only once per plan (``sizes_marked`` in state.json) and only the marks: the plan itself is not recomputed.
+        """
+        if (self._state() or {}).get("sizes_marked"):
             return False
-        base, plan = self.base_plan(), self.current_plan()
-        if base is None or not hasattr(plan, "openings") or any(opening.edited_sizes for opening in plan.openings):
+        records = self.active_edits()
+        if not any((op.get("params") or {}).get(name) is not None for edit in records for op in edit.get("ops") or [] for name in OPENING_SIZES):
             return False
-        before = {opening.id: opening for opening in base.openings}
+        replayed, plan = self.base_plan(), self.current_plan()
+        if replayed is None or not hasattr(plan, "openings"):
+            return False
+        for record in records:
+            try:
+                replayed = reapply_edit(replayed, record, backend=self.backend)
+            except EditError:
+                continue
+        wanted, changed = {opening.id: opening for opening in replayed.openings}, False
         for opening in plan.openings:
-            old = before.get(opening.id)
-            asked = [(op.get("params") or {}) for op in ops if op.get("target") == opening.id]  # also a size that was so before
-            opening.edited_sizes = [name for name in OPENING_SIZES if old is None or getattr(old, name) != getattr(opening, name)
-                                    or any(params.get(name) == getattr(opening, name) for params in asked)]
-        if not any(opening.edited_sizes for opening in plan.openings):
+            other = wanted.get(opening.id)
+            marks = [name for name in OPENING_SIZES if name in opening.edited_sizes
+                     or (other is not None and name in other.edited_sizes and getattr(other, name) == getattr(opening, name))]
+            changed |= marks != opening.edited_sizes
+            opening.edited_sizes = marks
+        if not changed:
+            self._write_state(_sha256(self.plan_path))
             return False
+        before = _sha256(self.plan_path)
         self._commit(plan)
+        from samcloud.dxf.ai_review import keep_review_stamp
+
+        keep_review_stamp(self.project, self.level_id, before)
         return True
 
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
@@ -495,6 +511,9 @@ class History:
                 rebase = {old: new for old, new in mapping.items() if old != new}
                 if rebase:
                     notes.append("re-applied on the current plan, ids changed: " + ", ".join(f"{old} -> {new}" for old, new in rebase.items()))
+            marks = {opening.id: opening.edited_sizes for opening in getattr(current, "openings", [])}
+            for opening in getattr(plan, "openings", []):  # a proposal made on the plan before it got its marks
+                opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or name in marks.get(opening.id, [])]
             edit_id = f"E{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
             record = {
                 "id": edit_id, "timestamp": _now(), "prompt": _redact(str(prompt or ""))[:MAX_PROMPT_LENGTH],

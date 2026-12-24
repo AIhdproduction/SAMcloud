@@ -474,6 +474,7 @@ class _Wall:
         "storey"  # plan wall height source (samcloud.ortho.vector.structure)
     )
     evidence: str = ""  # plan wall evidence (how the faces were found)
+    untrimmed_m: float | None = None  # thickness before ``_trim_overlaps`` took strips off
 
     @property
     def length(self) -> float:
@@ -1018,6 +1019,7 @@ def _bridge_exterior_t_gaps(
             (wall for wall in walls if wall.kind == "exterior"),
             key=lambda wall: wall.id,
         )
+        best: tuple[_Wall, _Wall] | None = None  # pieces side by side at one gap: the longest carries the facade on
         for index, first in enumerate(exterior):
             for second in exterior[index + 1 :]:
                 if not _collinear(
@@ -1070,15 +1072,19 @@ def _bridge_exterior_t_gaps(
                     if (first.length, first.id) >= (second.length, second.id)
                     else (second, first)
                 )
-                _merge_pair(keep, other)
-                merged_into[other.id] = keep.id
-                walls.remove(other)
-                report.envelope_bridged += 1
-                changed = True
-                break
-            if changed:
-                break
+                if best is None or other.length > best[1].length + 1e-6:
+                    best = keep, other
+        if best is not None:
+            keep, other = best
+            _merge_pair(keep, other)
+            merged_into[other.id] = keep.id
+            walls.remove(other)
+            report.envelope_bridged += 1
+            changed = True
     return walls
+
+
+MIN_TRIMMED_M = 0.03  # a thinner rest of a wall is no wall: the piece is cut along its axis or removed instead
 
 
 def _strip_inside(keep: _Wall, victim: _Wall, lo: float, hi: float) -> tuple[float, np.ndarray]:
@@ -1105,7 +1111,6 @@ def _trim_overlaps(
     own (a jog of a facade, a neighbour measured a little too thick): it only loses the strip inside the other.
     """
     max_angle = cfg["walls"]["dedup"]["max_angle_deg"]
-    measured = {id(wall): wall.thickness for wall in walls}
     changed = True
     while changed:
         changed = False
@@ -1137,11 +1142,12 @@ def _trim_overlaps(
                 covers_start, covers_end = lo <= 0.0, hi >= victim.length
                 if overlap > victim.length / 2.0 and (covers_start or covers_end):
                     strip, outward = _strip_inside(keep, victim, max(0.0, lo), min(victim.length, hi))
-                    if victim.thickness - strip > measured[id(victim)] / 2.0:
+                    left, whole = victim.thickness - strip, victim.untrimmed_m or victim.thickness
+                    if left > whole / 2.0 and left >= MIN_TRIMMED_M:
                         if strip <= 0.001:
                             continue  # they only touch
                         victim.p0, victim.p1 = victim.p0 + outward * strip / 2.0, victim.p1 + outward * strip / 2.0
-                        victim.thickness -= strip
+                        victim.thickness, victim.untrimmed_m = left, whole
                         report.trimmed_overlaps += 1
                         changed = True
                         break

@@ -645,3 +645,42 @@ def test_opening_sizes_set_by_an_edit_are_not_snapped(opening_id: str, kind: str
         assert kept[name] == pytest.approx(value, abs=1e-6)
         assert abs(detected[name] - value) > 0.005  # a detected size still takes the standard
     assert "edited_sizes" not in make_plan().openings[0].to_dict()  # files of plans without such an edit do not change
+
+
+def test_a_bridged_facade_continues_in_its_longest_piece() -> None:
+    # two pieces beside each other reach the same gap: a facade piece and the thin rest of a lining in front of it
+    plan = make_plan()
+    plan.walls = [
+        _wall("W006", (3.407, 5.167), (5.957, 5.167), 0.331, "exterior"),
+        _wall("W043", (2.741, 5.131), (3.091, 5.128), 0.125, "exterior"),
+        _wall("W062", (2.0, 5.233), (3.107, 5.232), 0.200, "exterior"),
+        _wall("W050", (3.25, 2.0), (3.25, 5.0), 0.15, "interior"),  # the T-junction at the gap
+    ]
+    plan.openings, plan.rooms, plan.furniture = [], [], []
+    scene = build_scene(plan, config={"walls": {"closure": {"enabled": False}, "standard_thickness": {"enabled": False}}})
+    facade = {e.tag: e.params for e in scene.elements.values() if e.kind == ElementKind.WALL and e.tag != "W050"}
+    assert set(facade) == {"W006"}  # one continuous face, no step
+    assert sorted((facade["W006"].start[0], facade["W006"].end[0])) == pytest.approx([2.0, 5.957], abs=0.01)
+    assert facade["W006"].thickness == pytest.approx(0.331)
+
+
+def test_no_wall_is_trimmed_to_a_sliver() -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _trim_overlaps, _Wall, load_scene_config
+
+    def wall(name: str, y: float, thickness: float, x0: float = 0.0, x1: float = 4.0) -> _Wall:
+        return _Wall(name, np.array([x0, y]), np.array([x1, y]), thickness, "interior", [name])
+
+    def trimmed(*walls: _Wall, passes: int = 1) -> dict[str, float]:
+        left = list(walls)
+        for _ in range(passes):
+            left = _trim_overlaps(left, load_scene_config(), SceneBuildReport())
+        return {item.id: round(item.thickness, 4) for item in left}
+
+    # 45 % of a 5 cm wall lie inside: 2.75 cm would be left, so it goes as before; of a 6 cm wall 3.3 cm stay
+    assert trimmed(wall("A", 0.0, 0.20), wall("B", 0.1025, 0.05, 1.0, 2.0)) == {"A": 0.2}
+    assert trimmed(wall("A", 0.0, 0.20), wall("B", 0.103, 0.06, 1.0, 2.0)) == {"A": 0.2, "B": 0.033}
+    # a second pass measures against the original thickness: 40 % from the one side, then 20 % from the other
+    thin = wall("B", 0.11, 0.10, 1.0, 2.0)
+    first = trimmed(wall("A", 0.0, 0.20), thin)
+    assert first == {"A": 0.2, "B": 0.06}
+    assert trimmed(wall("C", 0.24, 0.20), thin) == {"C": 0.2}

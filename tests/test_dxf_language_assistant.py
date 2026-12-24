@@ -450,33 +450,97 @@ def test_publish_without_recorded_language_writes_no_sidecar(tmp_path: Path) -> 
     assert jobs.exported_file_language(tmp_path / "drone2", published) == "de"
 
 
+def _as_older_version(project: Path, *names: str) -> None:
+    """The plan as a version without ``edited_sizes`` left it: no marks (of ``names``, default all), no flag in state.json."""
+    from samcloud.assistant.paths import plan_model_path
+
+    path = plan_model_path(project, LEVEL_ID)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for opening in data["openings"]:
+        if not names or opening["id"] in names:
+            opening.pop("edited_sizes", None)
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+    state = project / "products" / "assistant" / LEVEL_ID / "state.json"
+    state.write_text(json.dumps({"plan_model_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}), encoding="utf-8")
+
+
+def _marks(project: Path) -> dict[str, list[str]]:
+    from samcloud.assistant.paths import plan_model_path
+    from samcloud.bim.plan_model import load_plan_model
+
+    return {o.id: o.edited_sizes for o in load_plan_model(plan_model_path(project, LEVEL_ID)).openings if o.edited_sizes}
+
+
 def test_door_height_set_by_an_edit_reaches_dxf_and_ifc_also_in_an_older_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.assistant.edits import EditOp
     from samcloud.assistant.export_consistency import model_consistency
-    from samcloud.assistant.history import History
     from samcloud.assistant.paths import plan_model_path
     from samcloud.bim.plan_model import load_plan_model
     from samcloud.bim.scene_builder import build_scene
+    from samcloud.dxf import ai_review
 
     project = make_project(tmp_path, with_cloud=False)
     _patch_job_inputs(monkeypatch, project)
     path = plan_model_path(project, LEVEL_ID)
     _accept(project, EditOp("set_opening", "O001", {"head_m": 2.1}), EditOp("set_opening", "O002", {"head_m": 2.1}))  # O002 is 2.1 m already
-    assert next(o for o in load_plan_model(path).openings if o.id == "O001").edited_sizes == ["head_m"]
-    # a plan edited by an older version: the same file without the mark, its state in line with it
-    data = json.loads(path.read_text(encoding="utf-8"))
-    for opening in data["openings"]:
-        opening.pop("edited_sizes", None)
-    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-    state = project / "products" / "assistant" / LEVEL_ID / "state.json"
-    History.load(project, LEVEL_ID)._write_state(hashlib.sha256(path.read_bytes()).hexdigest())
-    assert state.is_file()
+    assert _marks(project) == {"O001": ["head_m"], "O002": ["head_m"]}
+    _as_older_version(project)
+    ai_review.stamp_review(project, LEVEL_ID, {"provider": "p", "model": "m", "status": "ok"})
+    before = path.read_bytes()
     manifest = bim_jobs.run_ifc_export(project, LEVEL_ID)
-    assert manifest["assistant"]["error"] is None and manifest["assistant"]["changed"] is True
+    assert manifest["assistant"]["error"] is None and manifest["assistant"]["changed"] is True and path.read_bytes() != before
+    assert _marks(project) == {"O001": ["head_m"], "O002": ["head_m"]}
+    assert ai_review.review_is_current(project, LEVEL_ID)  # the marks are no new plan: the paid review does not run again
     plan = load_plan_model(path)
-    assert {o.id: o.edited_sizes for o in plan.openings} == {"O001": ["head_m"], "O002": ["head_m"]}
     assert next(e for e in build_scene(plan).elements.values() if e.tag == "O001" and e.kind.value == "opening").params.height == pytest.approx(2.1)
-    assert ("O001", "head") not in {tuple(key) for key in model_consistency(plan)["keys"]}
-    assert bim_jobs.run_ifc_export(project, LEVEL_ID)["assistant"]["changed"] is False  # marked once
-    History.load(project, LEVEL_ID).undo(History.load(project, LEVEL_ID).active_edits()[0]["id"])
-    assert all(not o.edited_sizes for o in load_plan_model(path).openings)
+    assert not [key for key in model_consistency(plan)["keys"] if key[1] in ("head", "sill")]
+    after = path.read_bytes()
+    assert bim_jobs.run_ifc_export(project, LEVEL_ID)["assistant"]["changed"] is False and path.read_bytes() == after  # marked once
+
+
+def test_marking_an_older_plan_does_not_make_an_outdated_review_current(tmp_path: Path) -> None:
+    from samcloud.assistant.edits import EditOp
+    from samcloud.assistant.history import History
+    from samcloud.dxf import ai_review
+
+    project = make_project(tmp_path, with_cloud=False)
+    ai_review.stamp_review(project, LEVEL_ID, {"provider": "p", "model": "m", "status": "ok"})
+    _accept(project, EditOp("set_opening", "O001", {"head_m": 2.1}))  # after the review
+    _as_older_version(project)
+    assert History.load(project, LEVEL_ID).ensure_applied().changed
+    assert not ai_review.review_is_current(project, LEVEL_ID)
+
+
+def test_marks_of_an_older_plan_equal_those_of_a_replay(tmp_path: Path) -> None:
+    from samcloud.assistant.edits import EditOp
+    from samcloud.assistant.history import History
+
+    project = make_project(tmp_path, with_cloud=False)
+    _accept(project, EditOp("set_opening", "O001", {"width_m": 0.83}))
+    _accept(project, EditOp("add_opening", None, {"kind": "door", "wall": "W001", "position_m": 6.0, "width_m": 0.87}))
+    _accept(project, EditOp("set_opening", "O002", {"sill_m": 0.95}))
+    native = _marks(project)
+    added = next(key for key in native if key not in ("O001", "O002"))
+    assert native == {"O001": ["width_m"], added: ["width_m"], "O002": ["sill_m"]}  # only what the edits name, no default head
+    _as_older_version(project)
+    assert History.load(project, LEVEL_ID).ensure_applied().changed and _marks(project) == native
+    _as_older_version(project, "O001", added)  # a newer edit has its mark already: the older ones still get theirs
+    assert History.load(project, LEVEL_ID).ensure_applied().changed and _marks(project) == native
+    _as_older_version(project)
+    history = History.load(project, LEVEL_ID)
+    history.undo(history.active_edits()[-1]["id"])  # rebuilt from base + edits
+    assert _marks(project) == {"O001": ["width_m"], added: ["width_m"]}
+
+
+def test_accepting_a_proposal_made_before_the_marks_keeps_them(tmp_path: Path) -> None:
+    from samcloud.assistant.edits import EditOp, Proposal
+    from samcloud.assistant.history import History
+
+    project = make_project(tmp_path, with_cloud=False)
+    _accept(project, EditOp("set_opening", "O001", {"width_m": 0.83}))
+    _as_older_version(project)
+    history = History.load(project, LEVEL_ID)
+    proposal = Proposal(history.current_plan())
+    proposal.apply(EditOp("set_opening", "O002", {"sill_m": 0.95}))
+    history.accept(proposal, prompt="x", provider="p", model="m")
+    assert _marks(project) == {"O001": ["width_m"], "O002": ["sill_m"]}
