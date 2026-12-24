@@ -102,15 +102,18 @@ def set_aside_changed_storeys(project: Path) -> dict[str, Any] | None:
     target = products / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
     drawings = {path: target / path.relative_to(products) for path in moves + exports if path.exists()}
     folders = {level: products / "assistant" / "deleted" / f"{level}_{time.time_ns()}" for level in changed if (products / "assistant" / level).is_dir()}
-    edits = {level: str(folder) for level, folder in folders.items() if (products / "assistant" / level / "edits.json").is_file()}
-    if not drawings and not folders:
-        return None
     for path, place in [*((products / "assistant" / level, folder) for level, folder in folders.items()), *drawings.items()]:
         place.parent.mkdir(parents=True, exist_ok=True)
         try:
             replace_with_retry(path, place)
         except PermissionError as error:
             raise RuntimeError(f"{path} belongs to another storey now and is in use; close it and start the run again") from error
+    # All that went aside since the last split: the storey detection moves edits itself, and an aborted run may have moved some.
+    split = (clouds_dir(project) / MANIFEST).stat().st_mtime_ns if old else 0
+    kept = {folder: folder.name.rpartition("_") for folder in sorted((products / "assistant" / "deleted").glob("*_*/")) if (folder / "edits.json").is_file()}
+    edits = {level: str(folder) for folder, (level, _, moved) in kept.items() if old and moved.isdigit() and int(moved) > split}
+    if not drawings and not folders and not edits:
+        return None
     return {"levels": changed, "edits_not_applied": edits, "drawings": str(target) if drawings else None}
 
 
@@ -152,7 +155,8 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
     target, key, lock = project / "reports" / "scan_cad.json", _run_key(project, source), threading.Lock()
     report = _read_report(target)
     if report.get("key") != key:
-        report = {"key": key}
+        unfinished = {name: report[name] for name in ("outdated_storeys",) if name in report and "building" not in report}
+        report = {"key": key, **unfinished}  # the notice of an aborted run is still to be told
     if levels:  # chosen storeys are always computed again, with the clouds of the last full run
         report["levels"] = {name: state for name, state in report.get("levels", {}).items() if name not in levels}
         report["warnings"] = {name: text for name, text in report.get("warnings", {}).items() if name not in levels}

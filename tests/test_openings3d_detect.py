@@ -167,6 +167,18 @@ def test_points_only_hole_touching_the_wall_end_is_unknown() -> None:
     assert detect_point_openings(points_only, config) == []
 
 
+def test_door_proved_by_laser_rays_is_not_lost_to_a_hole_in_its_leaf() -> None:
+    from dataclasses import replace
+
+    from samcloud.bim.openings3d.evidence import build_line_evidence
+
+    evidence, plan, config = build_evidence(Scene(holes=[(1.0, 2.4, 0.9, 2.1)], windows=[(1.0, 2.4, 0.9, 2.1)]))
+    points_only = build_line_evidence(evidence.line, evidence.grids, None, config)
+    seed = seed_door("O009", 1.7, 0.9)
+    kinds = [[item.kind for item in points_only_detection({points_only.line.id: points_only}, [door], plan, config).openings] for door in (seed, replace(seed, evidence="scan-ray"))]
+    assert kinds == [["window"], ["door"]]
+
+
 def test_points_only_door_seed_without_gap_stays_a_plan_gap() -> None:
     evidence, plan, config = build_evidence(Scene())
     from samcloud.bim.openings3d.evidence import build_line_evidence

@@ -2,12 +2,16 @@
 """Scan projects: storeys by area, names from stations or terrain, storey clouds, two zones, measured walls, scan profile."""
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import laspy
 import numpy as np
 import pytest
+from scipy.spatial import cKDTree
+from shapely.geometry import LineString
+from shapely.ops import unary_union
 
 from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 from samcloud.dxf.las_source import Frame
@@ -196,6 +200,7 @@ def test_scan_profile_reaches_the_structure_detectors(scan_profile):
 
 
 def test_scan_profile_loads_and_allows_thick_walls(scan_profile):
+    from samcloud.cad_snap.config import load_cad_snap_settings
     from samcloud.dxf.config import load_dxf_config
     from samcloud.ortho.config import load_ortho_config
     from samcloud.ortho.plan import load_clean_plan_settings
@@ -203,6 +208,7 @@ def test_scan_profile_loads_and_allows_thick_walls(scan_profile):
     assert load_dxf_config().levels.min_floor_area_m2 > 0
     assert load_clean_plan_settings().walls.max_thickness_m == pytest.approx(0.9)
     assert load_clean_plan_settings().indoor_vertical.lowest_ceiling_m == pytest.approx(2.0)
+    assert not load_cad_snap_settings().enabled
     assert load_ortho_config().point_colours
 
 
@@ -266,6 +272,63 @@ def test_gap_between_walls_with_an_open_leaf_beside_it_is_a_door():
     scan = _walls_of(*surfaces)
     assert [opening.kind for opening in scan_openings(scan, [], empty, leaf, empty, grid, 1.0)] == ["DOOR"]
     assert scan_openings(scan, [], empty, empty, empty, grid, 1.0) == []
+
+
+def test_wall_surface_another_scan_looked_through_is_a_closed_door():
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.indoor import Opening
+
+    scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)))  # solid from y 0 to 0.2
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty = np.zeros((80, 140), dtype=bool)
+
+    def looked_through(low, walls=scan, known=(), beside=0.0):
+        x, z = (values.ravel() for values in np.meshgrid(np.concatenate((np.arange(2.0, 3.0, 0.01), 3.0 + np.arange(0.1, beside, 0.01))), np.arange(low, 2.0, 0.04)))
+        through = np.column_stack((x, np.full(x.size, 0.1), z))
+        scanner = np.tile((2.5, 1.5, 1.6), (x.size, 1))
+        rays = np.hstack((scanner, scanner + 2.5 * (through - scanner)))
+        return scan_openings(replace(walls, rays=rays), list(known), empty, empty if not known else ~empty, empty, grid, 1.0)
+
+    (door,) = looked_through(0.0)
+    assert door.kind == "DOOR" and door.width == pytest.approx(1.0, abs=0.11) and door.center == pytest.approx((2.5, 0.1), abs=0.06)
+    assert door.evidence == "scan-ray"
+    for centre, width, right in (((2.3, 0.1), 0.8, door), ((2.0, 0.1), 2.0, None)):  # off by 0.2 m; a double door with one leaf open
+        known = Opening("DOOR", centre, width, 0.0, 0.2)
+        (item,) = looked_through(0.0, known=[known])
+        assert (item.center, item.width, item.evidence) == ((right or known).center, (right or known).width, "scan-ray")
+    assert looked_through(1.0) == []  # a mirror or a hatch
+    assert looked_through(0.0, beside=0.5) == []  # no jamb stops the rays: a moved partition
+    assert looked_through(0.0, replace(scan, walls=[replace(scan.walls[0], exterior=True)])) == []  # the glass of a front
+
+
+def _rays_through(x, at_y):
+    """Rays that pass the plane y = ``at_y`` at ``x`` from floor to head height."""
+    x, z = (values.ravel() for values in np.meshgrid(x, np.arange(0.0, 2.0, 0.04)))
+    through, scanner = np.column_stack((x, np.full(x.size, at_y), z)), np.tile((2.5, at_y + 1.4, 1.6), (x.size, 1))
+    return np.hstack((scanner, scanner + 1.2 * (through - scanner)))  # ends before the front beside
+
+
+def test_leaf_that_stands_open_in_the_room_is_no_door_and_no_wall():
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.indoor import Opening
+    from samcloud.scan_cad.walls import without_open_leaves
+
+    grid, empty = RasterGrid(min_x=-1, max_y=4, pixel_size=0.05, width=140, height=120), np.zeros((120, 140), dtype=bool)
+    openings = lambda scan, known=(): scan_openings(scan, list(known), empty, empty if not known else ~empty, empty, grid, 1.0)
+    leaf = _wall_surface(2.0, 0, 3.05, 0, (2, -3), high=2.3)
+    front = _wall_surface(3.1, -1.5, 3.1, -0.05, (2, -1)), _wall_surface(3.1, 0.95, 3.1, 3.0, (2, 2))  # a wall with a gap of 1 m, the leaf hangs at its end
+    scan = replace(_walls_of(leaf, *front), rays=_rays_through(np.arange(2.05, 3.0, 0.01), 0.1))
+    points = np.vstack([part[0] for part in (leaf, *front)])
+    assert len(scan.walls) == 3 and openings(scan) == []  # closed in another scan: rays pass where it stands now
+    assert len(without_open_leaves(scan, points).walls) == 2
+    short = _wall_surface(2.0, 0, 3.05, 0, (2, -3))  # the same piece up to the ceiling is wall
+    assert len(without_open_leaves(scan, np.vstack((points, short[0]))).walls) == 3
+
+    rays = _rays_through(np.arange(-0.05, 0.95, 0.01), 3.2)[:, (1, 0, 2, 4, 3, 5)]  # through the gap itself
+    (door,) = openings(replace(without_open_leaves(scan, points), rays=rays), [Opening("DOOR", (3.2, 0.7), 0.7, np.pi / 2, 0.2)])
+    assert door.evidence == "scan-ray" and door.center == pytest.approx((3.2, 0.45), abs=0.06) and door.width == pytest.approx(1.0, abs=0.11)
 
 
 def test_door_on_a_closed_wall_is_dropped_unless_its_leaf_was_seen():
@@ -675,7 +738,7 @@ def test_edits_and_drawings_of_a_storey_whose_id_changed_are_set_aside(tmp_path)
     assert kept.parent == products / "assistant" / "deleted" and kept.name.startswith("level_3_")  # as for a deleted storey
     assert (kept / "edits.json").read_text() == (kept / "queue.json").read_text() == "level_3"
     assert set(before) <= {path.read_bytes() for path in products.rglob("*") if path.is_file()}  # nothing is lost
-    assert set_aside_changed_storeys(project) is None  # an interrupted run asks again
+    assert set_aside_changed_storeys(project)["edits_not_applied"] == aside["edits_not_applied"]  # an interrupted run asks again
 
 
 def test_storeys_that_stay_keep_their_edits_and_a_new_name_drops_the_old_export(tmp_path):
@@ -692,6 +755,41 @@ def test_storeys_that_stay_keep_their_edits_and_a_new_name_drops_the_old_export(
     aside = set_aside_changed_storeys(tmp_path)
     assert aside["levels"] == {} and (tmp_path / "products" / "assistant" / "level_2").is_dir()
     assert [path.name for path in exports.iterdir()] == [f"{tmp_path.name}_EG_3d.dxf"]
+
+
+def test_notice_about_edits_survives_the_detection_and_an_abort_between_the_moves(tmp_path, monkeypatch):
+    from samcloud.assistant.storeys import save_storeys
+    from samcloud.dxf import jobs
+    from samcloud.scan_cad.run import set_aside_changed_storeys
+
+    assistant, floors = tmp_path / "products" / "assistant", {"level_1": ("EG", 0.0), "level_2": ("1OG", 3.0), "level_3": ("2OG", 6.0)}
+    before = [{"id": level, "name": name, "floor_z": floor} for level, (name, floor) in floors.items()]
+    _storeys(tmp_path, floors)
+    for level in ("level_2", "level_3"):
+        (assistant / level).mkdir(parents=True)
+        (assistant / level / "edits.json").write_text("{}", encoding="utf-8")
+        (tmp_path / "products" / "dxf" / level).mkdir(parents=True)
+    state = DxfProjectState(levels=before[:1])
+    save_storeys(tmp_path, state, before)  # the storey detection puts the edits aside itself
+    assert not (assistant / "level_2").is_dir()
+    move, moved = jobs.replace_with_retry, []
+
+    def interrupted(source, target):
+        if moved:
+            raise KeyboardInterrupt
+        moved.append(source)
+        move(source, target)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(jobs, "replace_with_retry", interrupted)
+        set_aside_changed_storeys(tmp_path)
+    for _ in range(2):  # the next run, also when everything was moved before it
+        aside = set_aside_changed_storeys(tmp_path)
+        assert sorted(aside["edits_not_applied"]) == ["level_2", "level_3"]
+        assert all((Path(folder) / "edits.json").is_file() for folder in aside["edits_not_applied"].values())
+    time.sleep(0.05)
+    _storeys(tmp_path, {"level_1": ("EG", 0.0)})  # the next split knows the new storeys
+    assert set_aside_changed_storeys(tmp_path) is None
 
 
 def test_edits_in_use_stop_the_run_instead_of_acting_on_another_storey(tmp_path, monkeypatch):
@@ -859,6 +957,20 @@ def test_storey_area_ends_at_the_side_walls_of_a_terraced_house():
     assert storey[8:12, 25:36].all() and not storey[8:12, 55:].any() and not storey[20:35, 25:35].any()
 
 
+def test_wall_of_a_room_goes_on_where_the_ceiling_has_a_gap_but_not_past_the_room():
+    from samcloud.scan_cad.walls import ScanFace, _fronts_in_storey
+
+    def face(x, y0, y1, side, outdoor):
+        return ScanFace(np.array([x, y0]), np.array([x, y1]), np.array([side, 0.0]), outdoor)
+
+    faces = [face(0.2, 0.0, 6.0, 1.0, False), face(0.0, 2.6, 2.95, -1.0, True), face(-0.4, 3.3, 4.0, -1.0, True), face(0.0, 4.0, 6.0, -1.0, True),  # pieces of its outer side
+             face(9.0, 2.6, 2.95, 1.0, True), face(8.8, 2.6, 2.95, -1.0, True)]  # the end of a neighbour's front, seen from outdoors only
+    walls = _fronts_in_storey(faces, pair_faces(faces), cKDTree([[x, y] for x in (1.2, 1.7) for y in (0.1, 1.0, 2.0, 4.0)]))  # the room ends at 4 m, the neighbour's front goes on
+    bands = [wall_band(faces[wall.face], wall) for wall in walls]
+    assert max(band.bounds[2] for band in bands) < 1.0 and max(band.bounds[3] for band in bands) < 4.4
+    assert unary_union(bands).buffer(0.03).contains(LineString([(0.1, 0.05), (0.1, 3.95)]))
+
+
 def test_front_behind_a_cavity_stays_when_it_goes_on_on_both_sides():
     from samcloud.scan_cad.split import _interior, _with_walls
 
@@ -982,12 +1094,32 @@ def test_planes_of_one_window_give_one_window_and_a_pier_none():
     assert sorted(centres) == pytest.approx([0.75, 2.25, 5.25, 6.75], abs=0.1)
     column = _panel(0, 0.3, 2.9, 3.4, 0.0, 3.4, 100)  # the end of a partition reaches past a post
     assert sum(len(panes) for _, panes in find_panes(np.vstack((front, column)), 3.5, [0.0, np.pi / 2])) == 5
-    from scipy.spatial import cKDTree
-
     rooms = cKDTree(_plate(0, 0.5, 8, 4, 3.4, 101)[0][:, :2])
     blind, lining = _panel(0, -0.3, 0, 7.5, 0.0, 3.4, 100), _panel(0, 0.4, 0, 7.5, 0.0, 3.4, 100)  # in front of and behind clear panes
     for wall in (blind, lining):
         assert sum(len(panes) for _, panes in find_panes(np.vstack((front, wall)), 3.5, [0.0, np.pi / 2], rooms)) == 5
+
+
+def test_open_sash_and_dirt_leave_the_panes_of_a_row_whole():
+    from samcloud.scan_cad.glazing import panes_of_band
+    from samcloud.scan_cad.walls import ScanFace
+
+    band, front = ScanFace(np.array([0, 0.1]), np.array([7.5, 0.1]), np.array([0, 1.0])), _glazed_front()
+    sash = _panel(0, 0.3, 2.9, 3.35, 0.0, 3.4, 100), _panel(1, 3.35, 0.12, 0.3, 0.85, 1.6, 100)
+    dirt = [_panel(0, 0.1, lo, hi, 0.87 + 0.05 * row, 0.89 + 0.05 * row, 104) for lo, hi, rows in ((3.04, 4.46, 29), (3.6, 3.7, 32)) for row in range(rows)]
+    for extra in (sash, dirt):  # in the third field; two columns of the dirt are a little fuller than the others
+        assert [pane.width for pane in panes_of_band(np.vstack((front, *extra)), band, 3.5)] == pytest.approx([1.4] * 5, abs=0.06)
+
+
+def test_window_behind_a_drawn_curtain_is_one_window():
+    from samcloud.scan_cad.glazing import find_panes
+
+    parapet = _panel(0, 0, 0, 5, 0.0, 0.75, 100)  # a dormer: nothing was measured above the curtain
+    curtain = _panel(0, 0, 2, 3.3, 0.75, 2.2, 104)
+    thin = (curtain[:, 2] > 1.4) & (curtain[:, 2] < 1.75) & ((curtain[:, 0] > 2.25) & (curtain[:, 0] < 2.55) | (curtain[:, 0] > 2.75) & (curtain[:, 0] < 3.0))
+    ((_, panes),) = find_panes(np.vstack((parapet, curtain[~thin])), 2.5, [0.0, np.pi / 2])
+    assert [(pane.center[0], pane.width) for pane in panes] == [pytest.approx((2.65, 1.3), abs=0.11)]
+    assert (panes[0].sill, panes[0].head) == pytest.approx((0.75, 2.2), abs=0.10)
 
 
 def test_stair_with_treads_on_part_of_its_width_is_found_and_drawn_once():
