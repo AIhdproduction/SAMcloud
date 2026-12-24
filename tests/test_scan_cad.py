@@ -1264,3 +1264,42 @@ def test_files_of_the_import_are_read_in_the_plan_frame(tmp_path):
     assert reduced_frame(tmp_path, plan).origin.tolist() == [-94.0, -85.0, -6.0]
     local = Frame(np.array([-94.0, -85.0, -6.0]))
     assert reduced_frame(tmp_path, local) is local  # unknown system: the plan is measured in the reduced coordinates
+def _attic():
+    """Roof over y 0-8, ridge at 4, slope 0.6; stored things hide its foot at x 2-4."""
+    x, y = np.meshgrid(np.arange(0.05, 10, 0.05), np.arange(0.05, 8, 0.05))
+    height = 2.4 - 0.6 * np.abs(y - 4)
+    ceiling = np.column_stack((x.ravel(), y.ravel(), height.ravel()))
+    return ceiling[(ceiling[:, 2] >= 0.6) & ~((ceiling[:, 0] > 2) & (ceiling[:, 0] < 4) & (ceiling[:, 1] > 5.0))]
+
+
+def test_attic_ends_on_a_straight_line_where_the_roof_meets_the_floor():
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.eaves import find_eaves, rooms_to_eaves
+
+    scan = _walls_of(_wall_surface(0, 0, 0, 8, (5, 4)), _wall_surface(10, 0, 10, 8, (5, 4), seed=1))
+    scan.ceiling = _attic()
+    eaves = find_eaves(scan, 0.0)
+    assert len(eaves) == 2 and [eave.gables for eave in eaves] == [(True, True)] * 2
+    jagged = box(0, 1, 10, 7.8).difference(unary_union([box(2, 5, 4, 8), box(8, 7, 11, 8)]))
+    (room,) = rooms_to_eaves([jagged], eaves, [], 1.0)
+    assert len(room.simplify(0.01).exterior.coords) == 5
+    assert room.bounds == pytest.approx((0, 1, 10, 7.8), abs=0.1)
+    scan = _walls_of(_wall_surface(0, 6.5, 10, 6.5, (5, 4)), _wall_surface(0, 1.5, 10, 1.5, (5, 4), seed=1))
+    scan.ceiling = _attic()[np.abs(_attic()[:, 1] - 4) < 2.4]
+    assert find_eaves(scan, 0.0) == []  # knee walls close the room
+
+
+def test_board_outside_a_gable_is_no_wall():
+    from samcloud.scan_cad.eaves import Eave, without_verge_boards
+    from samcloud.scan_cad.walls import ScanFace, ScanWall
+
+    def wall(index, x, evidence):
+        return ScanFace(np.array([x, 0.0]), np.array([x, 8.0]), np.array([1.0, 0.0])), ScanWall(index, 0.0, 8.0, 0.2, True, evidence)
+
+    items = [wall(0, 0.0, "two-sided"), wall(1, -0.5, "one-sided")]
+    eave = Eave(np.pi / 2, 8.0, 5.5, 7.0, -10.0, 0.0, (True, True))
+    scan = ScanWalls([face for face, _ in items], [item for _, item in items], ceiling=_attic())
+    assert [item.evidence for item in without_verge_boards(scan, [eave]).walls] == ["two-sided"]
+    scan.ceiling = np.vstack((scan.ceiling, scan.ceiling - (10, 0, 0)))
+    assert len(without_verge_boards(scan, [eave]).walls) == 2  # a room follows: a partition

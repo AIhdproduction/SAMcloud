@@ -93,6 +93,7 @@ from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
+from samcloud.scan_cad.eaves import find_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
@@ -983,6 +984,10 @@ def _generate_indoor_clean_plan(
         faces = extract_axis_wall_faces(wall_points, grid, units_per_metre=units_per_metre, passable=free_space, extra_directions=plan_settings.indoor_wall_directions)
     else:
         faces = scan_plan_faces(scan)
+        eaves = find_eaves(scan, _indoor_wall_axis([face.line for face in faces if face.line is not None], [face.axis_snapped for face in faces if face.line is not None]))
+        if eaves:
+            scan = without_verge_boards(scan, eaves)
+            faces = scan_plan_faces(scan)
     # A door is never a wall: a face fitted along an open door leaf (door-class support ending below the ceiling) is dropped.
     faces, door_leaf_faces = (faces, []) if scan is not None else drop_door_leaf_faces(
         faces, wall_points, np.isin(classes, next((layer.codes for layer in indoor_layers if layer.name == "A-DOOR"), ())), grid, bands["wall"][1] / 0.94, units_per_metre,
@@ -1592,6 +1597,8 @@ def _generate_indoor_clean_plan(
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
+            if scan is not None and eaves:
+                sorted_rooms = rooms_to_eaves(sorted_rooms, eaves, double.closed_polygons, units_per_metre)
             if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no
                 # ceiling or it was scanned from outside; a stairwell has at least its landing
                 covered = ceiling_mask(scan.ceiling, grid, units_per_metre)
