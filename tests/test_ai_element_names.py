@@ -201,6 +201,45 @@ def test_learned_object_types_carry_both_names(tmp_path: Path) -> None:
     assert PLACE_TOOL in [spec["name"] for spec in tools.tool_specs()]
 
 
+@pytest.mark.parametrize("names", [{"name": "climbing WALL"}, {"name": "Kletterwand"}, {"name_de": "kletterwand"},
+                                   {"name_en": "Climbing wall"}, {"name": "Kletterwand", "name_en": "climbing wall"}])
+def test_placing_a_type_with_one_of_its_own_names_uses_its_pair(tmp_path: Path, names: dict[str, str]) -> None:
+    tools = _learned(tmp_path)
+    tools.define({"name": "climbing_wall", "category": "furniture", "recipe": copy.deepcopy(PARTS), **BOTH})
+    call = {"type": "climbing_wall", "placement": {"x": 3.0, "y": 3.5}}
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("add_custom_element", None, tools.op_params({**call, **names})[0]))
+    assert (proposal.plan.furniture[-1].label, proposal.plan.furniture[-1].label_en) == ("Kletterwand", "Climbing wall")
+    with pytest.raises(EditError, match="both languages"):  # another single name still needs its second language
+        Proposal(make_plan()).apply(EditOp("add_custom_element", None, tools.op_params({**call, "name": "Turnwand"})[0]))
+
+
+@pytest.mark.parametrize("german", ["Cheminée", "Chemine\u0301e"])  # one letter / letter + combining accent
+def test_accented_letters_stay_in_the_plan_the_type_the_dxf_and_the_ifc_name(german: str, tmp_path: Path) -> None:
+    from samcloud.assistant.edits_custom import custom_spec
+
+    names = {"name_de": german, "name_en": "Café fireplace"}
+    tools = _learned(tmp_path)
+    tools.define({"name": "fire", "category": "furniture", "recipe": copy.deepcopy(PARTS), **names})
+    params = tools.op_params({"type": "fire", "placement": {"x": 3.0, "y": 3.5}})[0]
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("add_custom_element", None, params))
+    item = proposal.plan.furniture[-1]
+    assert (item.label, item.label_en) == ("Cheminée", "Café fireplace")
+    element = next(e for e in build_level_scene(proposal.plan).elements.values() if e.tag == item.id)
+    assert element.properties["NameDE"].value == "Cheminée 01" and element.properties["NameEN"].value == "Café fireplace 01"
+    path, _missing = export_plan_localized(sync_result_with_plan(make_result(make_plan()), proposal.plan)[0], tmp_path, "de")
+    assert "Cheminée h=1.07" in _texts(path)
+    outdoor = custom_spec(proposal.ops[0].params, domain="outdoor")
+    assert (outdoor["name"], outdoor["name_en"]) == ("Cheminée", "Café fireplace")
+    # a stored edit replays with the label it was accepted with
+    stored = proposal.ops[0].to_dict()
+    stored["params"]["_item"]["label"] = "Chemine"
+    old = Proposal(make_plan())
+    old.apply(stored, replay=True)
+    assert old.plan.furniture[-1].label == "Chemine"
+
+
 def test_outdoor_elements_carry_both_names_in_scene_dxf_and_ifc_properties(tmp_path: Path) -> None:
     from samcloud.assistant.domains.outdoor_edits import _work_copy
     from samcloud.assistant.domains.outdoor_qa import frame_of

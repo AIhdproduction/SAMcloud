@@ -54,7 +54,7 @@ MAX_PATH_POINTS = 32
 CIRCLE_SEGMENTS = 16
 CUSTOM_KEY = "custom"
 BAD = "assistant.edit.bad_params"
-_NAME = re.compile(r"[^0-9A-Za-zÄÖÜäöüß _\-./()]+")
+_NAME = re.compile(r"[^0-9A-Za-zÀ-ÖØ-öø-ſ _\-./()]+")  # Latin letters with every accent (Cheminée)
 
 _NUM3 = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 PART_SCHEMA = {

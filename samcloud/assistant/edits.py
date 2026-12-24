@@ -27,6 +27,7 @@ import copy
 import logging
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -1409,7 +1410,8 @@ def element_name_pair(german: Any, english: Any, name: Any = None) -> dict[str, 
     language).  Raises ValueError with the reason."""
     from samcloud.dxf.text_language import table_names
 
-    de, en, single = (" ".join(str(value or "").split()) for value in (german, english, name))
+    # NFC: "é" is one letter, not "e" plus a combining accent (which the label cleaning would drop)
+    de, en, single = (" ".join(unicodedata.normalize("NFC", str(value or "")).split()) for value in (german, english, name))
     de = de or (single if en else "")  # ``name`` beside name_en is the German name
     if not (de or en or single):
         raise ValueError("the element has neither name_de nor name_en")

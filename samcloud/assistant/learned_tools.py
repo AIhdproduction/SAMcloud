@@ -40,6 +40,7 @@ import operator
 import re
 import shutil
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -812,11 +813,15 @@ class LearnedTools:
         except (ValueError, TypeError, ZeroDivisionError, SyntaxError) as error:
             use.refused += 1
             return None, f"{use.definition['name']}: {error}"[:300]
+        def plain_name(text: Any) -> str:
+            return " ".join(unicodedata.normalize("NFC", str(text)).split()).casefold()
+
         definition = use.definition
         named = {key: arguments[key] for key in ("name", "name_de", "name_en") if arguments.get(key)}
-        if not named:  # the names of the type; a type stored without them: its id, when the label tables know it
-            named = {key: definition[key] for key in ("name_de", "name_en") if definition.get(key)} or {
-                "name": definition["name"].replace("_", " ")}
+        own = {key: definition[key] for key in ("name_de", "name_en") if definition.get(key)}
+        if {plain_name(text) for text in named.values()} <= {plain_name(text) for text in own.values()}:
+            # no name, or only names of the type: its pair; a type stored without: its id, when the label tables know it
+            named = own or {"name": definition["name"].replace("_", " ")}
         params = {**named, "category": definition["category"],
                   "ifc_class": definition["ifc_class"], "mounting": definition.get("mounting") or "standing",
                   "placement": copy.deepcopy(arguments.get("placement") or {}), "parts": parts,
