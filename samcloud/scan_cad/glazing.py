@@ -41,6 +41,8 @@ FANLIGHT_SILL_M = 1.8
 WALL_DEPTH_M = 0.5  # window points this close in front of each other are frame, blind and outer frame in one wall
 MAX_GAP_M = 1.6  # bands of one line this close are one band: a pane whose frame has another class
 MAX_SASH_M, MEETING_STILE_M = 0.60, 0.25  # of a window with two sashes
+STILE_M = 0.10  # what is no wider and no deeper than this between two panes is a stile, a joint or the edge of a sash, not a post
+POST_DEPTH_M = 0.15  # a post stands out by this much from the blind, the curtain or the dirty glass it is seen through
 SAME_HEIGHT_M = 0.35  # sills and lintels of one row this close are one height (its median)
 FRAME_RUN_M = 0.60  # window points of a post over less than this height may be anything in front of the parapet
 SOLID_ROW = 0.60  # a row of the raster with points over this share of a field is parapet, rail or lintel
@@ -110,6 +112,24 @@ def _field_heights(filled: np.ndarray) -> tuple[float, float] | None:
     return rows.start * CELL_M, rows.stop * CELL_M
 
 
+def _depths(along: np.ndarray, across: np.ndarray, heights: np.ndarray, columns: int) -> np.ndarray:
+    """Depth of what stands in the plane of the frames, per column; ``along`` and ``heights`` from 0, ``across`` from the plane."""
+    plane, rows = int(WALL_DEPTH_M / CELL_M), int(heights.max(initial=0.0) / CELL_M) + 1
+    cells = np.zeros((columns, 2 * plane, rows), dtype=bool)
+    cells[np.clip((along / CELL_M).astype(int), 0, columns - 1), np.clip(((across + WALL_DEPTH_M) / CELL_M).astype(int), 0, 2 * plane - 1), (heights / CELL_M).astype(int)] = True
+    upright = np.pad(cells.mean(axis=2) >= POST_SHARE, ((0, 0), (3, 3)))
+    runs, _ = ndimage.label(ndimage.binary_closing(upright, np.ones((1, 4)))[:, 3:-3], [[0, 0, 0], [1, 1, 1], [0, 0, 0]])
+    size = np.bincount(runs.ravel())
+    size[0] = 0
+    return size[runs[:, plane - 2:plane + 2]].max(axis=1) * CELL_M
+
+
+def _narrow(mask: np.ndarray) -> np.ndarray:
+    """The runs of ``mask`` that are no wider than a post."""
+    labels, count = ndimage.label(mask)
+    return np.isin(labels, [index for index in range(1, count + 1) if (labels == index).sum() * CELL_M <= MAX_POST_M])
+
+
 def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None) -> list[Pane]:
     """Panes between the posts of ``band``; ``points``: x, y, height, class of everything near the plane."""
     relative = points[:, :2] - band.start
@@ -138,6 +158,8 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
         sides = [fill[max(part.start - 3, 0):part.start], fill[part.stop:part.stop + 3]]
         if part.stop - part.start <= 3 and fill[part].mean() - min(float(side.mean()) if len(side) else 0.0 for side in sides) < 0.1:
             posts[part] = False  # one of many columns of a dirty pane that just reached the share of a post
+    zone = (np.abs(relative @ band.facing) < WALL_DEPTH_M) & (along >= -0.3) & (along <= band.length + 0.3) & (points[:, 2] >= low) & (points[:, 2] < high)
+    depth = _depths(along[zone] + 0.3, relative[zone] @ band.facing, points[zone, 2] - low, columns)
     # outside, a pier is often taken for window; its inner face shows wall over the whole height (a wall in front of the glass is a blind)
     beside = [0 if rooms is None else np.isfinite(rooms.query(band.start + np.outer(np.arange(0.0, band.length, 0.25), band.direction) + side * band.facing, distance_upper_bound=0.25)[0]).sum() for side in (-1, 1)]
     inwards = float(np.sign(beside[1] - beside[0]))
@@ -156,8 +178,13 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
             if not wide or window[part].sum() <= 0.5 * seen[part].sum():
                 edges.append((part.start, part.stop))
                 continue
-            inner, _ = ndimage.label(middle[part].mean(axis=1) >= 0.9)  # a blind or dirty glass: only its posts are full height
-            inner_posts = [(part.start + item.start, part.start + item.stop) for (item,) in ndimage.find_objects(inner) if (item.stop - item.start) * CELL_M <= MAX_POST_M]
+            full = middle[part].mean(axis=1) >= 0.9  # a blind or dirty glass: only its posts are full height, or they stand out from it
+            out = depth[part] - np.median(depth[part])
+            raised = ndimage.binary_opening(_narrow(ndimage.binary_closing(full & (out > CELL_M / 2), np.ones(4))), np.ones(2))  # its two sides
+            margin = int(round(MIN_PANE_M / CELL_M))  # with a pane on either side; at the ends it is the reveal of the window
+            raised[:margin] = raised[len(raised) - margin:] = False
+            inner, _ = ndimage.label(_narrow(full) | ndimage.binary_propagation(raised & (out > POST_DEPTH_M - CELL_M / 2), mask=raised))
+            inner_posts = [(part.start + item.start, part.start + item.stop) for (item,) in ndimage.find_objects(inner)]
             stops = [part.start, *(at for post in inner_posts for at in post), next((at.start for (at,) in ndimage.find_objects(labels) if at.start > part.stop), columns)]
             if max(b - a for a, b in zip(stops[::2], stops[1::2])) * CELL_M < MIN_PANE_M:
                 inner_posts = []  # no pane fits between them: folds of a curtain
@@ -207,7 +234,8 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     panes = [pane for part in free if (pane := pane_of(*part) or whole(*part)) is not None]
     if len(panes) >= ROW_OF_PANES:  # only in a row the posts are sure to be the frame, not the edge of a pier
         panes = [pane for part in free if (pane := whole(*part) or pane_of(*part)) is not None]
-    panes = _sashes(panes)
+    depth[door[:, int(low / CELL_M):int(high / CELL_M)].mean(axis=1) >= 0.2] = math.inf  # the leaf of a door is no stile
+    panes = _sashes(panes, band, depth)
     panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
         other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
     if len(panes) < ROW_OF_PANES:
@@ -217,16 +245,25 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
             for pane in panes]
 
 
-def _sashes(panes: list[Pane]) -> list[Pane]:
-    """Two narrow panes of one height with a frame between them are the sashes of one window."""
+def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
+    """Two panes of one height with only a frame between them are one window: two narrow sashes, or a pane that a joint, a stile
+    or the edge of an open sash cuts in two.  ``depth`` of what stands in the columns of ``band``."""
+    # the posts of a row stand at one distance: a pane wider than the others took a post for a stile
+    widest = 1.25 * float(np.median([pane.width for pane in panes])) if len(panes) >= ROW_OF_PANES else MAX_PANE_M
     result: list[Pane] = []
     for pane in panes:  # in the order along the band
         last = result[-1] if result else None
-        apart = 0.0 if last is None else float((pane.center - last.center) @ pane.axis) - (pane.width + last.width) / 2
-        if last is None or max(last.width, pane.width) > MAX_SASH_M or apart > MEETING_STILE_M or abs(pane.sill - last.sill) > SAME_HEIGHT_M or abs(pane.head - last.head) > SAME_HEIGHT_M:
+        if last is None or abs(pane.sill - last.sill) > SAME_HEIGHT_M or abs(pane.head - last.head) > SAME_HEIGHT_M:
             result.append(pane)
             continue
+        first, end = (int(round((float((item.center - band.start) @ band.direction) + side * item.width / 2 + 0.3) / CELL_M)) for item, side in ((last, 1), (pane, -1)))
+        apart = (end - first) * CELL_M
         width = last.width + apart + pane.width
+        sashes = max(last.width, pane.width) <= MAX_SASH_M and apart <= MEETING_STILE_M
+        cut = min(last.width, pane.width) >= MIN_PANE_M and width <= widest and max(apart, depth[max(first - 1, 0):end + 1].max(initial=0.0)) <= STILE_M + CELL_M / 2
+        if not (sashes or cut):
+            result.append(pane)
+            continue
         result[-1] = replace(last, center=last.center + pane.axis * (width - last.width) / 2, width=width, sill=min(last.sill, pane.sill), head=max(last.head, pane.head),
                              window_frame=min(last.window_frame, pane.window_frame), leaf=last.leaf or pane.leaf, open_from=max(last.open_from, pane.open_from))
     return result
@@ -250,7 +287,17 @@ def find_panes(points: np.ndarray, top_m: float, directions: list[float], rooms:
         panes = [pane for pane in panes if not any(_crosses(pane, other) or _same_window(pane, others) for other, others in found)]
         if panes:
             found.append((band, panes))
-    return found
+    # a curtain or a sash leaves strips of a window in one plane; the plane that shows the window over them joins them
+    for band, panes in glazed:
+        for pane in (pane for pane in panes if pane.width > MAX_SASH_M):
+            strips = [other for _, others in found for other in others if _same_window(pane, [other])]
+            if not strips or max(strip.width for strip in strips) > MAX_SASH_M or any(_crosses(pane, other) for other, others in found if others):
+                continue
+            ends = [float((item.center - pane.center) @ pane.axis) + side * item.width / 2 for item in (pane, *strips) for side in (-1, 1)]
+            for _, others in found:
+                others[:] = [other for other in others if not any(other is strip for strip in strips)]
+            found.append((band, [replace(pane, center=pane.center + pane.axis * (min(ends) + max(ends)) / 2, width=max(ends) - min(ends))]))
+    return [(band, panes) for band, panes in found if panes]
 
 
 def _same_window(pane: Pane, others: list[Pane]) -> bool:
