@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 import json
 import logging
 import re
@@ -447,3 +448,35 @@ def test_publish_without_recorded_language_writes_no_sidecar(tmp_path: Path) -> 
     record_dxf_language(source, "de")
     published = publish_environment_exports(tmp_path / "drone2", {"dxf": source})["dxf"]
     assert jobs.exported_file_language(tmp_path / "drone2", published) == "de"
+
+
+def test_door_height_set_by_an_edit_reaches_dxf_and_ifc_also_in_an_older_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.edits import EditOp
+    from samcloud.assistant.export_consistency import model_consistency
+    from samcloud.assistant.history import History
+    from samcloud.assistant.paths import plan_model_path
+    from samcloud.bim.plan_model import load_plan_model
+    from samcloud.bim.scene_builder import build_scene
+
+    project = make_project(tmp_path, with_cloud=False)
+    _patch_job_inputs(monkeypatch, project)
+    path = plan_model_path(project, LEVEL_ID)
+    _accept(project, EditOp("set_opening", "O001", {"head_m": 2.1}), EditOp("set_opening", "O002", {"head_m": 2.1}))  # O002 is 2.1 m already
+    assert next(o for o in load_plan_model(path).openings if o.id == "O001").edited_sizes == ["head_m"]
+    # a plan edited by an older version: the same file without the mark, its state in line with it
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for opening in data["openings"]:
+        opening.pop("edited_sizes", None)
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+    state = project / "products" / "assistant" / LEVEL_ID / "state.json"
+    History.load(project, LEVEL_ID)._write_state(hashlib.sha256(path.read_bytes()).hexdigest())
+    assert state.is_file()
+    manifest = bim_jobs.run_ifc_export(project, LEVEL_ID)
+    assert manifest["assistant"]["error"] is None and manifest["assistant"]["changed"] is True
+    plan = load_plan_model(path)
+    assert {o.id: o.edited_sizes for o in plan.openings} == {"O001": ["head_m"], "O002": ["head_m"]}
+    assert next(e for e in build_scene(plan).elements.values() if e.tag == "O001" and e.kind.value == "opening").params.height == pytest.approx(2.1)
+    assert ("O001", "head") not in {tuple(key) for key in model_consistency(plan)["keys"]}
+    assert bim_jobs.run_ifc_export(project, LEVEL_ID)["assistant"]["changed"] is False  # marked once
+    History.load(project, LEVEL_ID).undo(History.load(project, LEVEL_ID).active_edits()[0]["id"])
+    assert all(not o.edited_sizes for o in load_plan_model(path).openings)

@@ -96,7 +96,7 @@ def environment_failure(status: dict[str, Any]) -> str:
 
 
 def no_outcome() -> dict[str, Any]:
-    return {"state": None, "error": None, "plan_stale": False}
+    return {"state": None, "error": None, "plan_stale": False, "warning": ""}
 
 
 @dataclass
@@ -113,8 +113,8 @@ class PageState:
     running: bool = False  # a job was running at the last look
     tick_error: str = ""  # last error of ``tick``, logged once
     runs: int = 0  # finished runs; every page compares it with the number it last showed
-    last: dict[str, Any] = field(default_factory=dict)  # the run that ended last: {"action", "state", "ours"}
-    # result of the last automatic update: {"state": None | "done" | "failed", "error", "plan_stale"}
+    last: dict[str, Any] = field(default_factory=dict)  # the run that ended last: {"action", "state", "ours", "warning"}
+    # result of the last automatic update: {"state": None | "done" | "failed", "error", "plan_stale", "warning"}
     outcome: dict[str, Any] = field(default_factory=no_outcome)
     failed: dict[tuple[str, str | None], str] = field(default_factory=dict)  # (view, storey) -> why its last export failed
 
@@ -232,13 +232,15 @@ def _finish_run(state: PageState) -> None:
         if error is not None:
             state.outcome = {"state": "failed", "plan_stale": False, "error": error}
         else:
+            if detail and detail not in state.outcome.get("warning", ""):  # done, but not everything was carried over
+                state.outcome["warning"] = "\n".join(filter(None, (state.outcome.get("warning"), detail)))
             if ours == "export":
                 state.outcome["plan_stale"] = bool((controller.last_export() or {}).get("plan_stale"))
             if not state.queue:
                 state.outcome["state"] = "done"
     if step[0] == "run_all" and job_state == "done":
         controller.set_plan_variant("ortho")
-    state.last = {"action": step[0], "state": job_state, "ours": ours is not None}
+    state.last = {"action": step[0], "state": job_state, "ours": ours is not None, "warning": detail if job_state == "done" else ""}
     state.runs += 1
 
 

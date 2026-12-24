@@ -581,3 +581,67 @@ def test_build_scene_closes_wall_head_gaps_with_the_closed_shell() -> None:
     walls = walls_by_name(scene)
     assert walls["W001"].params.height == pytest.approx(CEILING_Z + 0.45 - FLOOR_Z)
     assert walls["W005"].params.height == pytest.approx(1.07)
+
+
+def _overlapping(walls: list[PlanWall]) -> tuple[dict, list[dict]]:
+    """(walls of the scene by id, overlaps between their solids of any size) of ``walls`` inside the flat."""
+    plan = make_plan()
+    plan.walls = [wall for wall in plan.walls if wall.id not in ("W005", "W006")] + walls
+    plan.openings = []
+    scene = build_scene(plan, config={"qa": {"max_wall_overlap_share": 0.0}})
+    found = {element.tag: element.params for element in scene.elements.values() if element.kind == ElementKind.WALL}
+    return found, [row for row in scene.derived["samcloud_build"]["wall_overlaps"] if row["area_m2"] > 1e-3]
+
+
+def test_a_wall_beside_a_longer_one_only_loses_the_strip_inside_it() -> None:
+    # 5 cm of the 20 cm wall lie inside the longer parallel one: a wall of its own (a jog), not a duplicate
+    walls, overlaps = _overlapping([_wall("W010", (2, 2), (6, 2), 0.20, "interior"), _wall("W011", (3, 2.15), (4, 2.15), 0.20, "interior")])
+    assert {"W010", "W011"} <= set(walls) and overlaps == []
+    kept = walls["W011"]
+    assert kept.thickness == pytest.approx(0.15, abs=0.003) and kept.start[1] == pytest.approx(2.175, abs=0.003)  # outer face stays at 2.25
+    assert abs(kept.end[0] - kept.start[0]) == pytest.approx(1.0) and walls["W010"].thickness == pytest.approx(0.20)
+
+
+@pytest.mark.parametrize("others, thin", [
+    ([_wall("W010", (2, 2), (6, 2), 0.40, "interior")], _wall("W011", (3, 2.165), (4, 2.165), 0.10, "interior")),  # 85 % in one
+    ([_wall("W010", (2, 1.965), (6, 1.965), 0.20, "interior"), _wall("W012", (2, 2.195), (6, 2.195), 0.20, "interior")],
+     _wall("W011", (3, 2.08), (4, 2.08), 0.20, "interior")),  # 43 % in each of two
+])
+def test_a_wall_really_covered_by_others_is_still_removed(others: list[PlanWall], thin: PlanWall) -> None:
+    walls, overlaps = _overlapping([*others, thin])
+    assert "W011" not in walls and overlaps == []
+
+
+def test_a_short_end_overlap_is_still_cut_back() -> None:
+    walls, overlaps = _overlapping([_wall("W010", (1, 2), (4, 2), 0.20, "interior"), _wall("W011", (3.8, 2.13), (6, 2.13), 0.12, "interior")])
+    assert overlaps == [] and walls["W011"].thickness == pytest.approx(0.12)
+    assert min(walls["W011"].start[0], walls["W011"].end[0]) == pytest.approx(4.0, abs=0.01)
+
+
+def test_two_ends_facing_each_other_close_the_gap_once() -> None:
+    walls, overlaps = _overlapping([_wall("W010", (1, 2), (3, 2), 0.20, "interior"), _wall("W011", (3.1, 2), (5, 2), 0.12, "interior")])
+    assert overlaps == []
+    assert max(walls["W010"].start[0], walls["W010"].end[0]) == pytest.approx(min(walls["W011"].start[0], walls["W011"].end[0]), abs=0.003)
+
+
+@pytest.mark.parametrize("opening_id, kind, sizes", [
+    ("O001", "door", {"width_m": 0.83, "head_m": 2.07}), ("O002", "window", {"width_m": 1.23, "sill_m": 0.93, "head_m": 2.13}),
+])
+def test_opening_sizes_set_by_an_edit_are_not_snapped(opening_id: str, kind: str, sizes: dict[str, float]) -> None:
+    config = {"openings": {"standard_doors": {"enabled": True}, "standard_windows": {"enabled": True}}}
+
+    def exported(edited: list[str]) -> dict[str, float]:
+        plan = make_plan()
+        opening = next(item for item in plan.openings if item.id == opening_id)
+        for name, value in sizes.items():
+            setattr(opening, name, value)
+        opening.edited_sizes = edited
+        plan = BuildingPlan.from_dict(json.loads(json.dumps(plan.to_dict())))  # the mark survives the file
+        params = next(e.params for e in build_scene(plan, config=config).elements.values() if e.tag == opening_id and e.kind == ElementKind.OPENING)
+        return {"width_m": params.width, "sill_m": params.sill_height, "head_m": params.sill_height + params.height}
+
+    kept, detected = exported(list(sizes)), exported([])
+    for name, value in sizes.items():
+        assert kept[name] == pytest.approx(value, abs=1e-6)
+        assert abs(detected[name] - value) > 0.005  # a detected size still takes the standard
+    assert "edited_sizes" not in make_plan().openings[0].to_dict()  # files of plans without such an edit do not change

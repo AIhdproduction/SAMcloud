@@ -1098,14 +1098,15 @@ class DxfPage:
 
     def notify_finished_run(self) -> None:
         last = self.shared.last
-        job_state = str(last.get("state") or "")
+        job_state, warning = str(last.get("state") or ""), str(last.get("warning") or "")
+        text = t(
+            "dxf.job.finished",
+            action=_action_label(str(last.get("action", "")), t("dxf.job.fallback")),
+            state=job_state_label(job_state or "finished"),
+        )
         ui.notify(
-            t(
-                "dxf.job.finished",
-                action=_action_label(str(last.get("action", "")), t("dxf.job.fallback")),
-                state=job_state_label(job_state or "finished"),
-            ),
-            type="positive" if job_state == "done" else "warning" if job_state == "cancelled" else "negative",
+            f"{text} – {warning}" if warning else text,
+            type="warning" if warning or job_state == "cancelled" else "positive" if job_state == "done" else "negative",
         )
         self.notify_failed_export()
 

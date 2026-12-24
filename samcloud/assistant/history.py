@@ -47,7 +47,7 @@ from typing import Any, Iterator
 from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import Change, EditError, EditOp, Proposal, diff_plans, resolve_signature
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
-from samcloud.bim.plan_model import BuildingPlan, load_plan_model, save_plan_model
+from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
 
@@ -98,7 +98,10 @@ def _sha256(path: Path) -> str | None:
 
 
 def _plan_hash(plan: BuildingPlan) -> str:
-    return hashlib.sha256(json.dumps(plan.to_dict(), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+    data = plan.to_dict()
+    for opening in data["openings"]:
+        opening.pop("edited_sizes", None)  # an edited plan of an older version has no such marks and is the same plan
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -374,7 +377,7 @@ class History:
         state = self._state()
         active = [str(e["id"]) for e in self.active_edits()]
         if state is not None and not state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
-            return ReapplyReport(active, [], False)
+            return ReapplyReport(active, [], self._mark_edited_sizes())
         if state is not None and state.get("pending_sha256") and current_hash == state["pending_sha256"]:
             self._write_state(current_hash)
             return ReapplyReport(active, [], False)
@@ -396,6 +399,25 @@ class History:
         self._commit(plan)
         LOGGER.info("assistant: re-applied %d edit(s), %d stale, level %s", len(applied), len(stale), self.level_id)
         return ReapplyReport(applied, stale, True)
+
+    def _mark_edited_sizes(self) -> bool:
+        """Mark the opening sizes set by edits in a plan edited before ``PlanOpening.edited_sizes`` existed."""
+        ops = [op for edit in self.active_edits() for op in edit.get("ops") or [] if op.get("op") in ("set_opening", "add_opening")]
+        if not any((op.get("params") or {}).get(name) is not None for op in ops for name in OPENING_SIZES):
+            return False
+        base, plan = self.base_plan(), self.current_plan()
+        if base is None or not hasattr(plan, "openings") or any(opening.edited_sizes for opening in plan.openings):
+            return False
+        before = {opening.id: opening for opening in base.openings}
+        for opening in plan.openings:
+            old = before.get(opening.id)
+            asked = [(op.get("params") or {}) for op in ops if op.get("target") == opening.id]  # also a size that was so before
+            opening.edited_sizes = [name for name in OPENING_SIZES if old is None or getattr(old, name) != getattr(opening, name)
+                                    or any(params.get(name) == getattr(opening, name) for params in asked)]
+        if not any(opening.edited_sizes for opening in plan.openings):
+            return False
+        self._commit(plan)
+        return True
 
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
         """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale."""

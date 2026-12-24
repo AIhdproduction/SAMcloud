@@ -348,3 +348,17 @@ def test_height_of_a_measured_body_is_compared_with_the_body(tmp_path: Path, fie
         body["z_max"] -= 0.1
     changed = ec.files_consistency(tmp_path, LEVEL_ID, plan, ifc_path=tmp_path / "level.ifc")
     assert (item.id, "height") in _keys(changed)
+
+
+def test_a_height_set_by_an_edit_that_the_exporter_changes_is_found() -> None:
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = _plan()
+    door = next(o for o in plan.openings if o.id == "O001")
+    door.head_m, door.edited_sizes = 2.1, ["head_m"]
+    scene = build_scene(plan)
+    assert ec.model_consistency(plan, scene=scene)["ok"]
+    door.head_m = 2.05  # the scene still has 2.10 m
+    assert ("O001", "head") in _keys(ec.model_consistency(plan, scene=scene))
+    door.edited_sizes = []  # detected: standard sizes are the exporter's rule, no deviation
+    assert ec.model_consistency(plan, scene=scene)["ok"]

@@ -1164,3 +1164,24 @@ async def test_context_error_is_shown_like_other_errors(
         )
         await user.should_see(marker="assistant-retried-fresh")
     assert error_title("context") == "Context full"
+
+
+@pytest.mark.anyio
+async def test_a_warning_of_a_finished_export_is_shown_instead_of_plain_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    recorded = Jobs(monkeypatch, project)
+    message = "AI changes of EG were not fully carried over (step dxf_export): broken"
+    recorded.outcomes["export"] = [("done", message)]
+    _rename_provider(monkeypatch)
+    async with _dxf_user(project, monkeypatch) as user:
+        await _ask(user, "Raum umbenennen", "Raum R002 heisst jetzt Gast.")
+        user.find(marker="assistant-accept").click()
+        await user.should_see(marker="assistant-export-warning", retries=60)
+        await user.should_see(message)
+        assert "show the change" not in _text(user, "assistant-export-status")
+        assert not _has(user, "assistant-export-error")
+        assert any(message in str(note) for note in user.notify.messages)
+    assert recorded.actions() == [("export", LEVEL_ID), ("export_ifc", LEVEL_ID)]  # a warning does not stop the queue

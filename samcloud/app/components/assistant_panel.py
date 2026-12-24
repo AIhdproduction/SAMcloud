@@ -1263,7 +1263,8 @@ class AssistantPanel:
                     ),
                 )
             )
-        if not parts and job is None and self._outcome().get("state") == "done":
+        outcome = self._outcome()
+        if not parts and job is None and outcome.get("state") == "done" and not outcome.get("warning"):
             parts.append(
                 t(
                     "assistant.panel.update_done"
@@ -1395,6 +1396,10 @@ class AssistantPanel:
             ui.label(t("assistant.panel.update_plan_stale")).classes(
                 "sam-muted text-xs"
             ).mark("assistant-export-plan-stale")
+        if outcome.get("state") == "done" and outcome.get("warning"):
+            with ui.column().classes("gap-1 w-full sam-dxf-banner is-warning").mark("assistant-export-warning"):
+                ui.label(str(outcome["warning"])).classes("text-sm").style("white-space:pre-wrap")
+                ui.label(t("assistant.panel.update_kept")).classes("text-xs")
         if outcome.get("state") == "failed":
             with (
                 ui.column()

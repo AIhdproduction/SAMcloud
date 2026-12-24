@@ -1081,6 +1081,15 @@ def _bridge_exterior_t_gaps(
     return walls
 
 
+def _strip_inside(keep: _Wall, victim: _Wall, lo: float, hi: float) -> tuple[float, np.ndarray]:
+    """Width of the strip of ``victim`` inside the parallel ``keep`` between ``lo`` and ``hi`` along the victim, and the unit
+    normal that leads out of ``keep``."""
+    offsets = [keep.offset(victim.p0 + victim.direction * at) for at in (lo, hi)]
+    side = 1.0 if sum(offsets) >= 0.0 else -1.0
+    d = keep.direction
+    return (keep.thickness + victim.thickness) / 2.0 - min(side * value for value in offsets), side * np.array([-d[1], d[0]])
+
+
 def _trim_overlaps(
     walls: list[_Wall],
     cfg: dict[str, Any],
@@ -1092,8 +1101,11 @@ def _trim_overlaps(
     Pieces that are not collinear enough to be merged (different thickness or a small lateral
     jog) but overlap along the axis would stack their bodies.  The thinner (else shorter) piece is
     cut back to where the other starts.  A piece lying in the middle of another is left alone.
+    A piece that would lose most of its length although the other covers less than half of its thickness is a wall of its
+    own (a jog of a facade, a neighbour measured a little too thick): it only loses the strip inside the other.
     """
     max_angle = cfg["walls"]["dedup"]["max_angle_deg"]
+    measured = {id(wall): wall.thickness for wall in walls}
     changed = True
     while changed:
         changed = False
@@ -1123,6 +1135,16 @@ def _trim_overlaps(
                 if overlap <= 0.005:
                     continue
                 covers_start, covers_end = lo <= 0.0, hi >= victim.length
+                if overlap > victim.length / 2.0 and (covers_start or covers_end):
+                    strip, outward = _strip_inside(keep, victim, max(0.0, lo), min(victim.length, hi))
+                    if victim.thickness - strip > measured[id(victim)] / 2.0:
+                        if strip <= 0.001:
+                            continue  # they only touch
+                        victim.p0, victim.p1 = victim.p0 + outward * strip / 2.0, victim.p1 + outward * strip / 2.0
+                        victim.thickness -= strip
+                        report.trimmed_overlaps += 1
+                        changed = True
+                        break
                 if covers_start and covers_end:
                     walls.remove(victim)
                 elif covers_start:
@@ -1873,6 +1895,9 @@ def _extend_free_ends(
                 if _extension_blocked(wall, lo, hi, walls, {id(other)}):
                     continue
                 wall.set_interval(lo, hi)
+                if wall.id in footprints:  # the end facing this one must see that the gap is closed, else both cross it
+                    footprints[wall.id] = footprints[wall.id].union(band)
+                    grown[wall.id] = footprints[wall.id].buffer(2e-3, join_style=2)
                 extended.append(
                     {"wall": wall.id, "end": end, "to": other.id, "gap_m": round(distance, 3)}
                 )
@@ -2009,6 +2034,9 @@ def _standard_door(
     nominal = _nearest_standard(round(width - 2.0 * frame, 4), singles + doubles, w_tol)
     target_w = None if nominal is None else round(nominal + 2.0 * frame, 6)
     double = nominal is not None and nominal in doubles and nominal not in singles
+    if "width_m" in opening.edited_sizes:  # set on purpose by an edit
+        nominal = nominal if target_w is not None and abs(target_w - width) < 1e-6 else None
+        target_w = width
     # entrance door: a room on one side of the door only (probed beside the door on the host's axis)
     entrance = False
     if rooms:
@@ -2023,7 +2051,9 @@ def _standard_door(
         entrance = sides[0] != sides[1]
     measured_head = float(opening.head_m)
     head_measured = str(opening.height_source or "default") != "default"
-    if head_measured:
+    if "head_m" in opening.edited_sizes:
+        target_h = measured_head
+    elif head_measured:
         target_h = _nearest_standard(measured_head, [float(v) for v in dcfg.get("heights_m") or []], h_tol)
     else:
         target_h = float(dcfg.get("entrance_height_m" if entrance else "default_height_m", 2.0))
@@ -2081,7 +2111,8 @@ def _standard_window(
 
     measured_width = float(opening.width_m)
     # rounded to 0.1 mm, as for doors: a width exactly halfway between two nominal openings goes to the larger one
-    nominal_w = _nearest_standard(round(measured_width - 2.0 * frame, 4), widths, w_tol)
+    edited = opening.edited_sizes  # set on purpose by an edit: kept as they are
+    nominal_w = None if "width_m" in edited else _nearest_standard(round(measured_width - 2.0 * frame, 4), widths, w_tol)
     target_w = measured_width if nominal_w is None else round(nominal_w + 2.0 * frame, 6)
 
     sill0 = max(0.0, float(opening.sill_m))
@@ -2089,12 +2120,14 @@ def _standard_window(
     nominal_h = _nearest_standard(round(measured_height - 2.0 * frame, 4), heights, h_tol)
     target_h = measured_height if nominal_h is None else round(nominal_h + 2.0 * frame, 6)
 
-    sill_standard = _nearest_standard(sill0, sills, sill_tol)
+    sill_standard = None if "sill_m" in edited else _nearest_standard(sill0, sills, sill_tol)
     sill_target = sill0 if sill_standard is None else sill_standard
     sill_moved = abs(sill_target - sill0) > 1e-9
 
     head_target: float | None
-    if nominal_h is not None or sill_moved:
+    if "head_m" in edited:
+        nominal_h, target_h, head_target = None, float(opening.head_m) - sill_target, float(opening.head_m)
+    elif nominal_h is not None or sill_moved:
         head_target = sill_target + target_h
     else:
         head_target = None  # keep the measured head (sill and height unchanged)
@@ -2115,11 +2148,11 @@ def _standard_window(
         "head_m": round(float(opening.head_m) if head_target is None else head_target, 3),
     }
     flags = []
-    if nominal_w is None:
+    if nominal_w is None and "width_m" not in edited:
         flags.append(f"width {measured_width:.2f} m: no standard opening within {w_tol:.2f} m")
-    if nominal_h is None:
+    if nominal_h is None and "head_m" not in edited:
         flags.append(f"height {measured_height:.2f} m: no standard within {h_tol:.2f} m")
-    if sill_standard is None:
+    if sill_standard is None and "sill_m" not in edited:
         flags.append(f"sill {sill0:.2f} m: no standard within {sill_tol:.2f} m")
     if flags:
         entry["flag"] = "; ".join(flags)

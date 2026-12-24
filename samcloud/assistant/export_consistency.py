@@ -75,6 +75,9 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
         rows[str(opening.id)] = {"kind": "opening", "host": str(getattr(opening, "host_wall_id", "") or ""),
                                  "station": station, "width": float(opening.width_m),
                                  "centre": (np.asarray(opening.center, float)[:2] / upm).tolist()}
+        # only heights set by an edit: the exporter gives detected ones standard sizes, and a passage is open to the ceiling
+        if opening.kind != "passage":
+            rows[str(opening.id)] |= {key[:-2]: float(getattr(opening, key)) for key in ("sill_m", "head_m") if key in opening.edited_sizes}
     for room in getattr(plan, "rooms", None) or []:
         outline = (room.polygon or {}).get("exterior") if isinstance(getattr(room, "polygon", None), dict) else None
         rect = _rect([[x / upm, y / upm] for x, y in outline]) if outline else None
@@ -125,7 +128,8 @@ def scene_rows(scene: Any, plan: Any) -> dict[str, dict[str, Any]]:
                 axis = (end - start) / (np.linalg.norm(end - start) or 1.0)
                 centre = (start + axis * float(params.position_along_axis)).tolist()
             rows[tag] = {"kind": "opening", "host": str(host.tag) if host is not None else "",
-                         "station": float(params.position_along_axis), "width": float(params.width), "centre": centre}
+                         "station": float(params.position_along_axis), "width": float(params.width), "centre": centre,
+                         "sill": float(params.sill_height), "head": float(params.sill_height) + float(params.height)}
         elif kind == "space":
             rect = _rect(params.outline)
             if rect is not None:
@@ -297,6 +301,9 @@ def compare_rows(a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], *, 
                     left["station"] - right["station"])
             if abs(left["width"] - right["width"]) > tol_m:
                 add(element, kind, "width", left["width"], right["width"], left["width"] - right["width"])
+            for key in ("sill", "head"):
+                if left.get(key) is not None and right.get(key) is not None and abs(left[key] - right[key]) > tol_m:
+                    add(element, kind, key, left[key], right[key], left[key] - right[key])
         elif kind == "room":
             distance = float(np.linalg.norm(np.asarray(left["centre"]) - np.asarray(right["centre"])))
             if distance > tol_m:

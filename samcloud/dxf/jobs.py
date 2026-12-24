@@ -1257,6 +1257,9 @@ def _run_all_steps(
     def is_fresh(name: str) -> bool:
         return not force and workflow_step_status(project_dir, level_id, selected_source)[name] == "ok"
 
+    def last_step_failed(step: str, level: Any) -> bool:
+        return any(info.get("step") == step and info.get("level") == level_key_of(level) for info in reported_errors(project_dir))
+
     def export_is_fresh() -> bool:
         if force or not is_fresh("clean_plan"):
             return False
@@ -1268,7 +1271,7 @@ def _run_all_steps(
             return False
         if edits_newer_than(project_dir, level_key_of(level), exported):
             return False  # an assistant edit was accepted / undone / re-applied after this export
-        if any(info.get("step") == "dxf_export" and info.get("level") == level_key_of(level) for info in reported_errors(project_dir)):
+        if last_step_failed("dxf_export", level):
             return False  # the last export could not draw the assistant's edits: try again
         return language is None or exported_file_language(project_dir, exported) == normalize_dxf_language(language)
 
@@ -1282,6 +1285,8 @@ def _run_all_steps(
             from samcloud.dxf.writer3d import dxf3d_is_current
 
             level = _resolve_job_level(state, effective_mode, level_id, "IFC export")
+            if last_step_failed("ifc_export", level):
+                return False  # the last export could not apply the assistant's edits: try again
             return level is None or dxf3d_is_current(project_dir, level.id, level.name)
         except Exception:  # noqa: BLE001 - freshness of the extra product never blocks the workflow
             return True

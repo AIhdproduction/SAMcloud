@@ -312,3 +312,34 @@ def test_controller_accepts_export_ifc_and_reports_status(monkeypatch: pytest.Mo
     assert controller.ifc_export_status(LEVEL) == "fresh"
     bim_jobs.plan_model_file(project, LEVEL).write_text("{}", encoding="utf-8")
     assert controller.ifc_export_status(LEVEL) == "stale"
+
+
+def test_run_all_writes_the_ifc_again_after_an_edit_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _workdir("run_all_ifc_error")
+    calls = _configure(monkeypatch, "indoor", status="ok")
+    clean = project / "products" / "dxf" / LEVEL / "ortho" / "result.json"
+    clean.parent.mkdir(parents=True)
+    clean.write_text("{}", encoding="utf-8")
+    assistant = project / "products" / "assistant" / LEVEL
+    assistant.mkdir(parents=True)
+    (assistant / "edits.json").write_text(json.dumps({"version": 1, "edits": [{"id": "E1", "status": "active"}]}), encoding="utf-8")
+    export = project / "products" / "dxf" / "export"
+    export.mkdir(parents=True)
+    for name in ("clean", "3d"):
+        (export / f"{jobs.sanitize_dxf_name(project.name)}_1_{name}.dxf").write_text("dxf", encoding="utf-8")
+    monkeypatch.setattr(bim_jobs, "ifc_export_status", lambda *_a: "fresh")
+    monkeypatch.setattr(jobs, "ifc_export_status", lambda *_a: "fresh", raising=False)
+    monkeypatch.setattr("samcloud.dxf.writer3d.dxf3d_is_current", lambda *_a: True)
+    report = assistant / "pipeline_report.json"
+
+    def run(error: str | None) -> list[str]:
+        report.write_text(json.dumps({"ifc_export": {"level": LEVEL, "step": "ifc_export", "time": "2026", "error": error}}), encoding="utf-8")
+        calls.clear()
+        jobs.run_all(project, project / "c.las", LEVEL, lambda *_a: None, CancelToken(), LOGGER, mode="indoor")
+        return list(calls)
+
+    assert run(None) == []
+    assert run("EditError: broken") == ["export_ifc"]  # once per run, also when it fails again
+    assert run(None) == []
+    (assistant / "edits.json").unlink()  # no edits left: an old error never renews itself and must not count
+    assert run("EditError: broken") == []

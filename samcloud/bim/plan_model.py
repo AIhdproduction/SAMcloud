@@ -32,6 +32,7 @@ from samcloud.scan_cad.project import reduced_frame
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MIN_WALL_AXIS_M = 0.001  # shorter = a collapsed piece, not a wall
+OPENING_SIZES = ("width_m", "sill_m", "head_m")
 PLAN_MODEL_FILENAME = "plan_model.json"
 PASS1_PLAN_FILENAME = "plan_model_pass1.json"
 FURNITURE_LAYERS = ("A-FURN", "A-EINB", "A-OBEN", "P-SANI", "A-FURN-DETL")
@@ -137,9 +138,14 @@ class PlanOpening:
     # As detected (centre ON a wall face, own thickness estimate); None = same as centre / thickness.  Seeds of the refinement.
     detected_center: Point2 | None = None
     detected_thickness_m: float | None = None
+    # Sizes set on purpose by an edit (``OPENING_SIZES``): the exporter keeps them, detected ones take standard sizes.
+    edited_sizes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return _to_dict(self)
+        data = _to_dict(self)
+        if not self.edited_sizes:  # plans without such an edit keep their file bytes
+            del data["edited_sizes"]
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanOpening":

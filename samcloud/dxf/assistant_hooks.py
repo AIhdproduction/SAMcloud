@@ -145,6 +145,8 @@ def reported_errors(project_dir: Path | str, since: str = "") -> list[dict[str, 
     """The step infos with an ``error`` in the ``pipeline_report.json`` of all levels, recorded at or after ``since`` (ISO, UTC)."""
     found: list[dict[str, Any]] = []
     for path in sorted((Path(project_dir) / "products" / "assistant").glob(f"*/{PIPELINE_REPORT_FILENAME}")):
+        if not has_edits(project_dir, path.parent.name):
+            continue  # nothing left to carry over: the steps no longer renew their entry
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

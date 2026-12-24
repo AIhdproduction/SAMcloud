@@ -43,7 +43,7 @@ from samcloud.assistant.edits import (
     _storey_height_m,
     snapshot,
 )
-from samcloud.bim.plan_model import PlanRoom
+from samcloud.bim.plan_model import OPENING_SIZES, PlanRoom
 
 ROOM_HEIGHT_RANGE_M = (-1.5, 8.0)
 MIN_ROOM_CLEAR_M = 1.2
@@ -343,7 +343,8 @@ def _op_add_opening(ctx: _Context, op: EditOp) -> list[Change]:
                           wall_thickness_m=float(wall.thickness_m), host_wall_id=wall.id, sill_m=sill, head_m=head,
                           height_source="photo" if photo is not None else "assistant",
                           evidence="photo" if photo is not None else "assistant", leaf_detected=False if kind == "door" else None,
-                          glazed=bool(op.params.get("glazed")) if kind != "passage" else False)
+                          glazed=bool(op.params.get("glazed")) if kind != "passage" else False,
+                          edited_sizes=[name for name in OPENING_SIZES if op.params.get(name) is not None])
     if op.params.get("_user_only"):
         opening.evidence = "manual"
     if ctx.cloud is not None and not op.params.get("_checked"):
@@ -395,6 +396,7 @@ def _op_set_opening_kind(ctx: _Context, op: EditOp) -> list[Change]:
     if sill is not None and kind == "window":
         _in_range("sill", float(sill), 0.0, max(0.0, float(opening.head_m) - 0.3))
         opening.sill_m = float(sill)
+        opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or name == "sill_m"]
     if kind != "door":
         opening.hinge_side, opening.swing_side, opening.leaf_angle_deg, opening.leaf_detected = None, None, None, None
     if op.params.get("glazed") is not None:

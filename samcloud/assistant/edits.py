@@ -37,7 +37,7 @@ from shapely.ops import unary_union
 
 from samcloud.bim.outline_guard import NEAR_PARALLEL_DEG, safe_line_intersection
 from samcloud.assistant.evidence import FURNITURE_KINDS, MANUAL_LAYER, FurnitureKind, check_evidence, resolve_kind
-from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall
+from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1028,6 +1028,7 @@ def _op_set_opening(ctx: _Context, op: EditOp) -> list[Change]:
                 axis_u = _wall_axis(host[1])[2]
                 axis = axis_u if float(axis_u @ axis) >= 0 else -axis_u
         opening.center = [float(opening.center[0] + axis[0] * shift * upm), float(opening.center[1] + axis[1] * shift * upm)]
+    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or op.params.get(name) is not None]
     _check_in_host(plan, opening, allowed)
     return [Change(opening.id, "opening", "moved" if shift is not None and width is None and sill is None and head is None else "modified",
                    before, snapshot(plan, "opening", opening))]
