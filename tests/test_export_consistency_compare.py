@@ -260,3 +260,91 @@ def test_a_wall_with_its_own_id_moved_10_cm_sideways_is_found() -> None:
                                                  "end": (wall.params.end[0] + 0.10, wall.params.end[1])})
     found = _keys(ec.model_consistency(plan, scene=scene))
     assert any(element == "W002" for element, _what in found), found
+
+
+def _export_check(tmp_path: Path, plan: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    from samcloud.bim.core.ifc import write_ifc
+    from samcloud.bim.scene_builder import build_scene
+
+    scene = build_scene(plan)
+    path = tmp_path / "level.ifc"
+    write_ifc(scene, path)
+    return ec.model_consistency(plan, scene=scene), ec.files_consistency(tmp_path, LEVEL_ID, plan, ifc_path=path)
+
+
+def test_a_passage_is_found_as_an_opening_without_door(tmp_path: Path) -> None:
+    plan = _plan()
+    door = next(o for o in plan.openings if o.id == "O001")
+    door.kind = "passage"
+    _model, files = _export_check(tmp_path, plan)
+    assert files["ok"], files["mismatches"]
+    door.kind = "door"  # the plan wants a door, the file only has the hole
+    changed = ec.files_consistency(tmp_path, LEVEL_ID, plan, ifc_path=tmp_path / "level.ifc")
+    assert ("O001", "missing in ifc") in _keys(changed)
+
+
+def test_the_exporters_own_lintel_wall_is_not_missing_in_the_plan(tmp_path: Path) -> None:
+    from samcloud.bim.core.ifc import write_ifc
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = _plan()
+    for tag, reported in (("L_O003", False), ("L_O009", True)):  # O009 is no opening of the plan
+        scene = build_scene(plan)
+        wall = next(e for e in scene.elements.values() if e.tag == "W005")
+        params = wall.params.model_copy(update={"start": (2.0, 9.0), "end": (3.0, 9.0)})
+        scene.add(wall.model_copy(update={"id": tag, "tag": tag, "params": params}))
+        path = tmp_path / f"{tag}.ifc"
+        write_ifc(scene, path)
+        model, files = ec.model_consistency(plan, scene=scene), ec.files_consistency(tmp_path, LEVEL_ID, plan, ifc_path=path)
+        for result in (model, files):
+            assert ((tag, "missing in plan") in _keys(result)) is reported, result["mismatches"]
+
+
+def test_a_mesh_drawn_as_its_rectangle_has_no_false_position(tmp_path: Path) -> None:
+    import ezdxf
+
+    from samcloud.assistant.quality import indoor_layout
+    from shapely.geometry import Polygon
+
+    plan = _plan()
+    item = plan.furniture[0]
+    item.footprint = [[5.0, 2.0], [6.6, 2.0], [6.6, 2.4], [5.4, 2.4], [5.4, 2.8], [5.0, 2.8]]  # an L: centroid beside the rectangle's
+    rectangle = Polygon(item.footprint).minimum_rotated_rectangle
+    path = tmp_path / "level.dxf"
+    ezdxf.new().saveas(path)
+
+    def check(shape: Any) -> set[tuple[str, str]]:
+        drawn = {"shapes": [{"type": "LWPOLYLINE", "geometry": shape, "id": item.id}]}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(indoor_layout, "read_dxf_objects", lambda *_a, **_k: drawn)
+            patch.setattr(ec, "_insert_points", lambda *_a: {})
+            return _keys(ec.files_consistency(tmp_path, LEVEL_ID, plan, dxf_path=path))
+
+    assert (item.id, "position") in check(rectangle)  # not a mesh: the outline itself is drawn
+    item.shape_source = "mesh"
+    assert not {key for key in check(rectangle) if key[0] == item.id}
+    from shapely.affinity import translate
+
+    assert (item.id, "position") in check(translate(rectangle, 0.1))  # a really displaced one is still found
+
+
+@pytest.mark.parametrize("field", ["solids", "parts"])
+def test_height_of_a_measured_body_is_compared_with_the_body(tmp_path: Path, field: str) -> None:
+    """A shelf that starts above the floor (solids), a cabinet whose highest point lies above its body (parts)."""
+    plan = _plan()
+    item = plan.furniture[0]
+    ring = item.footprint
+    low, high = (item.z_max - 0.3, item.z_max) if field == "solids" else (FLOOR_Z, item.z_max - 0.2)
+    if field == "solids":
+        item.shape_source = "parametric"
+        item.solids = [{"type": "box", "outline": ring, "footprint": ring, "z_min": low, "z_max": high}]
+    else:
+        item.parts = [{"footprint": ring, "z_min": low, "z_max": high}]
+    _model, files = _export_check(tmp_path, plan)
+    height = ec.ifc_rows(tmp_path / "level.ifc")[0]
+    assert any(row.get("height") == pytest.approx(high - low, abs=1e-3) for row in height.values())
+    assert files["ok"], files["mismatches"]
+    for body in getattr(item, field):  # a body that differs from the file is still found
+        body["z_max"] -= 0.1
+    changed = ec.files_consistency(tmp_path, LEVEL_ID, plan, ifc_path=tmp_path / "level.ifc")
+    assert (item.id, "height") in _keys(changed)

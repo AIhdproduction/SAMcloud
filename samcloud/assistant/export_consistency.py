@@ -175,6 +175,18 @@ def match_walls(plan_walls: dict[str, dict[str, Any]], scene_walls: dict[str, di
     return found
 
 
+def _is_lintel(tag: str, plan_ids: Any) -> bool:
+    """The exporter's own wall over an opening that no plan wall can host (``L_<opening>``): no element of the plan."""
+    return tag.startswith("L_") and tag[2:] in plan_ids
+
+
+def _body_height(item: Any, upm: float) -> float | None:
+    """Height of the measured body of a furniture item (its solids or stepped parts; None = one box over the footprint)."""
+    bodies = [body for body in (getattr(item, "solids", None) or getattr(item, "parts", None) or [])
+              if body.get("z_min") is not None and body.get("z_max") is not None]
+    return (max(body["z_max"] for body in bodies) - min(body["z_min"] for body in bodies)) / upm if bodies else None
+
+
 def _wall_mismatches(plan_walls: dict[str, dict[str, Any]], scene_walls: dict[str, dict[str, Any]], *, tol_m: float,
                      source: str) -> list[dict[str, Any]]:
     """Wall deviations through :func:`match_walls`: a plan wall no scene wall carries is missing, a plan axis end
@@ -344,7 +356,8 @@ def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> 
                          "a": None, "b": None, "delta": None, "source": "plan/ifc"}], 0, {})
     left, right = plan_rows(plan), scene_rows(scene, plan)
     walls = ({k: v for k, v in left.items() if v["kind"] == "wall"}, {k: v for k, v in right.items() if v["kind"] == "wall"})
-    mismatches = _wall_mismatches(*walls, tol_m=tol_m, source="plan/ifc")
+    mismatches = [row for row in _wall_mismatches(*walls, tol_m=tol_m, source="plan/ifc")
+                  if not (row["what"] == "missing in plan" and _is_lintel(row["element"], left))]
     mismatches += compare_rows({k: v for k, v in left.items() if k not in walls[0]},
                                {k: v for k, v in right.items() if k not in walls[1]},
                                tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
@@ -403,6 +416,8 @@ def ifc_rows(path: Path) -> tuple[dict[str, dict[str, Any]], int]:
             rows[tag] = {"kind": "wall"}
         elif name in ("IfcDoor", "IfcWindow"):
             rows[tag] = {"kind": "opening"}
+        elif name == "IfcOpeningElement" and not product.HasFillings:
+            rows[tag] = {"kind": "passage"}  # an opening without door or window
         elif name == "IfcSpace":
             rows[tag] = {"kind": "room"}
         elif name in ("IfcFurniture", "IfcBuildingElementProxy", "IfcFurnishingElement", "IfcSanitaryTerminal",
@@ -448,6 +463,10 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
     ifc: dict[str, dict[str, Any]] = {}
     scene_walls: dict[str, dict[str, Any]] = {}
     grounded: set[str] = set()
+    built: dict[str, dict[str, Any]] = {}
+    upm = float(getattr(plan, "units_per_metre", 1.0) or 1.0)
+    items = {str(item.id): item for item in getattr(plan, "furniture", None) or []}
+    passages = {str(item.id) for item in getattr(plan, "openings", None) or [] if str(item.kind).lower() == "passage"}
     if ifc_path is None or not Path(ifc_path).is_file():
         mismatches.append({"element": "-", "kind": "file", "what": "no IFC file", "a": None, "b": None, "delta": None,
                            "source": "ifc"})
@@ -489,22 +508,28 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                 mismatches.append({"element": element, "kind": "room", "what": "missing in ifc", "a": True,
                                    "b": False, "delta": None, "source": "plan/ifc"})
             continue
-        if ifc and element not in ifc and kind in ("wall", "opening", "furniture"):
+        present = element in ifc and (ifc[element]["kind"] != "passage" or element in passages)
+        if ifc and not present and kind in ("wall", "opening", "furniture"):
             mismatches.append({"element": element, "kind": row["kind"], "what": "missing in ifc", "a": True, "b": False,
                                "delta": None, "source": "plan/ifc"})
         found = ifc.get(element)
         if found and kind == "furniture" and found.get("height") is not None and row.get("top") is not None:
             height = float(row["top"]) - (0.0 if element in grounded else float(row.get("bottom") or 0.0))
-            if abs(float(found["height"]) - height) > tol_m:
+            body = _body_height(items.get(element), upm)
+            # the box over the footprint reaches the measured top; a measured body is as high as it was measured
+            if min(abs(float(found["height"]) - value) for value in (height, body) if value is not None) > tol_m:
                 mismatches.append({"element": element, "kind": row["kind"], "what": "height", "a": height,
                                    "b": float(found["height"]), "delta": round(height - float(found["height"]), 4),
                                    "source": "plan/ifc"})
     for element, row in ifc.items():
-        if element not in expected and row["kind"] in ("wall", "opening", "furniture") and element not in carried:
+        if element not in expected and row["kind"] in ("wall", "opening", "furniture") and element not in carried \
+                and not _is_lintel(element, expected):
             mismatches.append({"element": element, "kind": row["kind"], "what": "missing in plan", "a": False,
                                "b": True, "delta": None, "source": "plan/ifc"})
     if dxf_path is not None and Path(dxf_path).is_file():
         try:
+            from shapely.geometry import Polygon
+
             from samcloud.assistant.quality.indoor_layout import read_dxf_objects
 
             dxf = read_dxf_objects(Path(dxf_path), plan)
@@ -528,7 +553,7 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                     # insert point (the back edge of the object) must lie on the plan footprint (generous tolerance)
                     point = inserts.get(element)
                     if point is not None and row.get("ring"):
-                        from shapely.geometry import Point, Polygon
+                        from shapely.geometry import Point
 
                         allowed = max(0.25, row["size"][1] / 2.0)
                         distance = float(Polygon(row["ring"]).distance(Point(point)))
@@ -541,6 +566,9 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                 ring = list(geometry.exterior.coords) if geometry.geom_type == "Polygon" else list(geometry.coords)
                 rect = _rect(ring)
                 if rect is not None:
+                    if getattr(items.get(element), "shape_source", None) == "mesh":  # drawn as the oriented rectangle of its IFC outline
+                        outline = Polygon((built.get(element) or row)["ring"])
+                        row = {**row, **(_rect(outline.minimum_rotated_rectangle.exterior.coords) or {})}
                     found = compare_rows({element: row}, {element: {**row, **rect}}, tol_m=tol_m, source="plan/dxf")
                     mismatches.extend(item for item in found if item["what"] in ("position", "length", "width",
                                                                                   "angle"))
