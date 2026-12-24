@@ -146,7 +146,9 @@ class ProtocolManager:
     def status(self, project_dir: Path | str) -> dict[str, Any]:
         progress = read_progress(project_dir)
         if progress.get("state") == "running" and not self.is_running(project_dir):
-            progress = {**progress, "state": "error", "error": "Der Vorgang wurde unterbrochen."}
+            progress = read_progress(project_dir)  # the job may have ended since the first read; a dead thread writes no more
+            if progress.get("state") == "running":
+                progress = {**progress, "state": "error", "error": "Der Vorgang wurde unterbrochen."}
         return progress
 
 

@@ -211,6 +211,19 @@ def test_manager_runs_one_job_per_project_and_flags_stale_progress(tmp_path: Pat
     assert ShareManager().status(project)["state"] == "error"
 
 
+def test_job_ending_during_status_is_not_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    writer = share_job._ProgressWriter(tmp_path)
+    writer.update(state="running")
+    manager = ShareManager()
+
+    def ended(project_dir: Path, **kwargs: Any) -> bool:  # the thread writes its result and ends between read and check
+        writer.update(state="done")
+        return False
+
+    monkeypatch.setattr(manager, "is_running", ended)
+    assert manager.status(tmp_path)["state"] == "done"
+
+
 @needs_converter
 def test_expiring_provider_sets_expires_at_lifecycle_and_extend_restarts_it(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone

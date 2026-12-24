@@ -126,6 +126,28 @@ def test_watcher_records_exit(tmp_path: Path) -> None:
     assert record["state"] == "finished" and record["returncode"] == 0
 
 
+def test_environment_job_exit_recorded_during_status_is_not_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project(tmp_path, "Race", drone=True)
+    record = {"state": "running", "pid": 1, "started_at": "t0"}
+    env_job.job_status_path(project).parent.mkdir(parents=True, exist_ok=True)
+    env_job.job_status_path(project).write_text(json.dumps(record), encoding="utf-8")
+
+    def recorded(pid: int) -> bool:  # the watcher records the exit between the read and the pid check
+        env_job._watch(project, _FakeProcess(), "t0")  # type: ignore[arg-type]
+        return False
+
+    monkeypatch.setattr(env_job, "_pid_alive", recorded)
+    status = env_job.environment_job_status(project)
+    assert status["state"] == "finished" and status["running"] is False and status["error"] is None
+
+    # process gone but its watcher has not recorded the exit yet: still running, not interrupted
+    env_job.job_status_path(project).write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(env_job, "_pid_alive", lambda pid: False)
+    monkeypatch.setitem(env_job._handles, str(project), _FakeProcess())
+    status = env_job.environment_job_status(project)
+    assert status["state"] == "running" and env_job.is_environment_job_running(project)
+
+
 def test_compute_card_rows_outdoor_environment_and_indoor_classic(tmp_path: Path) -> None:
     outdoor = _project(tmp_path, "Drone", drone=True)
     _write_state(outdoor, _MIXED)

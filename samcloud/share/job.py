@@ -424,7 +424,9 @@ class ShareManager:
         """Progress document; a ``running`` file without a live job (app restart) is reported as an error."""
         progress = read_progress(project_dir, kind=kind)
         if progress.get("state") in _ACTIVE_STATES and not self.is_running(project_dir, kind=kind):
-            progress = {**progress, "state": "error", "error": "Der Vorgang wurde unterbrochen."}
+            progress = read_progress(project_dir, kind=kind)  # the job may have ended since the first read; a dead thread writes no more
+            if progress.get("state") in _ACTIVE_STATES:
+                progress = {**progress, "state": "error", "error": "Der Vorgang wurde unterbrochen."}
         return progress
 
 

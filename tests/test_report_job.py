@@ -85,6 +85,19 @@ def test_stale_running_file_becomes_error(tmp_path: Path) -> None:
     assert status["state"] == "error" and status["error"]
 
 
+def test_job_ending_during_status_is_not_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    writer = job_module._ProgressWriter(tmp_path)
+    writer.update(state="running")
+    manager = ProtocolManager()
+
+    def ended(project_dir: Path) -> bool:  # the thread writes its result and ends between the read and this check
+        writer.update(state="done")
+        return False
+
+    monkeypatch.setattr(manager, "is_running", ended)
+    assert manager.status(tmp_path)["state"] == "done"
+
+
 def test_cancel_between_phases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reached = threading.Event()
     proceed = threading.Event()

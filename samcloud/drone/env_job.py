@@ -120,6 +120,17 @@ def _is_running(record: dict[str, Any]) -> bool:
     return record.get("state") == "running" and _pid_alive(int(record.get("pid") or 0))
 
 
+def _current_job(project: Path) -> tuple[dict[str, Any], bool]:
+    """The job record and whether the job still runs."""
+    record = _read_json(job_status_path(project), {}) or {}
+    running = _is_running(record)
+    if record.get("state") == "running" and not running:
+        with _lock:  # _watch drops the handle and records the exit under this lock: a handle means "not recorded yet"
+            record = _read_json(job_status_path(project), {}) or {}
+            running = record.get("state") == "running" and str(project) in _handles
+    return record, running
+
+
 def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> None:
     """Record the exit of ``process`` in job_status.json (daemon thread)."""
     code = process.wait()
@@ -169,7 +180,7 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
 
 def is_environment_job_running(project_dir: Path | str) -> bool:
     """True while this project's environment job is running."""
-    return _is_running(_read_json(job_status_path(project_dir), {}) or {})
+    return _current_job(Path(project_dir))[1]
 
 
 def qa_summary(project_dir: Path | str) -> dict[str, Any] | None:
@@ -190,12 +201,11 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
     skipped / running / pending), ``progress`` (0..1) and ``qa``.
     """
     project = Path(project_dir)
-    record = _read_json(job_status_path(project), {}) or {}
+    record, running = _current_job(project)
     state_path = environment_dir(project) / "state.json"
     raw = _read_json(state_path, {}) or {}
     raw_steps = raw.get("steps", {}) if isinstance(raw, dict) else {}
     state = str(record.get("state") or "idle")
-    running = _is_running(record)
     if state == "running" and not running:
         # The worker vanished without the watcher recording its exit (e.g. the app restarted).
         finished = raw_steps.get("report", {}).get("status") in ("done", "skipped")
