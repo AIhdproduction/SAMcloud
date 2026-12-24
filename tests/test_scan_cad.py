@@ -309,6 +309,31 @@ def _rays_through(x, at_y):
     return np.hstack((scanner, scanner + 1.2 * (through - scanner)))  # ends before the front beside
 
 
+def test_entrance_closed_in_every_scan_is_a_door():
+    from dataclasses import replace
+
+    scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)))  # solid from y 0 to 0.2
+    grid = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80)
+    empty = np.zeros((80, 140), dtype=bool)
+
+    def closed(door_to=2.4, exterior=True, walls=scan, floor=empty):
+        x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.005, 2.4, 0.02)))
+        code = np.where((x > 2) & (x < 2.9) & (z < door_to), 103, 100)
+        code[(x > 2.1) & (x < 2.8) & (z > 1.05) & (z < 1.9)] = 104  # its glass
+        frames = np.column_stack((x, np.full(x.size, 0.02), z, code))
+        return scan_openings(replace(walls, frames=frames, walls=[replace(wall, exterior=exterior) for wall in walls.walls]), [], floor, empty, empty, grid, 1.0)
+
+    (door,) = closed()
+    assert (door.kind, door.evidence) == ("DOOR", "scan-ray") and door.center == pytest.approx((2.45, 0.1), abs=0.04) and door.width == pytest.approx(0.9, abs=0.06)
+    pane = SimpleNamespace(center=np.array((3.0, 0.1)), axis=np.array((1.0, 0.0)), width=0.5, thickness=0.2, sill=1.0, head=1.9, window_frame=0.9, leaf=False)
+    (door,) = closed(walls=replace(scan, windows=[pane]))  # a fixed panel, its pane begins at x 2.75
+    assert door.center[0] + door.width / 2 == pytest.approx(2.75, abs=0.01) and door.width == pytest.approx(0.75, abs=0.04)
+    assert closed(door_to=0.7) == [] and closed(exterior=False) == []  # a chest in front of the wall; a cupboard called door
+    inner = [_wall_surface(x0, -0.6, x1, -0.6, (2, -3), low=low) for x0, x1, low in ((0, 2, 0.0), (2, 3, 2.0), (3, 5, 0.0))]  # with a passage
+    both = closed(walls=_walls_of(_wall_surface(0, 0, 5, 0, (2, -3)), *inner), floor=~empty)
+    assert sorted(item.kind for item in both) == ["DOOR", "passage"]
+
+
 def test_leaf_that_stands_open_in_the_room_is_no_door_and_no_wall():
     from dataclasses import replace
 

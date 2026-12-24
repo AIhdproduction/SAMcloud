@@ -197,6 +197,12 @@ def test_plan_door_gives_way_only_to_an_opening_of_its_own_wall() -> None:
     assert kinds(beside, scans) == ["door", "window"]
     assert kinds(own, scans) == kinds(replace(beside, evidence="gap"), scans) == ["window"]
 
+    evidence, plan, config = build_evidence(Scene(holes=[(1.0, 2.4, 0.0, 2.1)]))  # a passage under a canopy, the entrance 0.4 m behind it
+    points_only = build_line_evidence(evidence.line, evidence.grids, None, config)
+    behind = replace(own, center=[1.7, 0.4], wall_thickness_m=0.05)
+    counts = [len(points_only_detection({points_only.line.id: points_only}, [replace(behind, evidence=item)], plan, scans).openings) for item in ("scan-wall", "scan-ray")]
+    assert counts == [1, 2]
+
 
 def test_points_only_door_seed_without_gap_stays_a_plan_gap() -> None:
     evidence, plan, config = build_evidence(Scene())
