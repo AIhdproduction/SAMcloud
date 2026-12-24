@@ -1099,7 +1099,7 @@ def _generate_indoor_clean_plan(
         openings = [opening for opening in openings if opening.kind != "WINDOW"]
         openings += window_openings(scan, openings, units_per_metre)
         outside = seen_from_outside(project, frame, level.floor_z, grid)
-        openings = without_outdoor_doors(openings, outside, grid, units_per_metre)
+        openings = without_outdoor_doors(openings, faces, outside, grid, units_per_metre)
         openings += refined_windows(scan, refined, openings, outside, grid, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the

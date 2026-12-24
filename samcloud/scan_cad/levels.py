@@ -230,8 +230,8 @@ def scanner_shadows(project: Path | str, frame: Frame, floor_z: float, floor: np
 
 
 def seen_from_outside(project: Path | str, frame: Frame, floor_z: float, grid: Any) -> np.ndarray:
-    """Mask of ``grid``: ground at floor height that the outdoor scans show better than the scans of the storey, or over more
-    than a door lets through: a covered terrace with a station of its own."""
+    """Mask of ``grid``: ground at floor height that the outdoor scans show better than the scans of the storey.  On a covered
+    terrace with a station of its own they do so in spots all over it, behind a glass front or an open gate at most along it."""
     import laspy
     from scipy import ndimage
 
@@ -259,7 +259,8 @@ def seen_from_outside(project: Path | str, frame: Frame, floor_z: float, grid: A
     outdoor, indoor = counts(folder / f"{OUTDOOR}.las"), counts(folder / own)
     seen = outdoor >= 3
     broad = ndimage.binary_opening(ndimage.binary_closing(seen, np.ones((3, 3))), np.ones((5, 5)))  # 1 m
-    outside = seen & (outdoor > indoor) | broad
+    wins = seen & (outdoor > indoor)
+    outside = wins | broad & ndimage.maximum_filter(ndimage.binary_opening(wins, np.ones((2, 2))), 7)  # within 0.6 m of such a spot
     rows = np.minimum((np.arange(grid.height) + 0.5) * grid.pixel_size / cell, shape[0] - 1).astype(int)
     columns = np.minimum((np.arange(grid.width) + 0.5) * grid.pixel_size / cell, shape[1] - 1).astype(int)
     return outside[rows[:, None], columns[None]]
@@ -272,16 +273,34 @@ def on_mask(mask: np.ndarray, grid: Any, place: np.ndarray, upm: float) -> bool:
 
 
 NECK_M = 0.60  # narrower than any door
+OUTSIDE_SHARE = 0.50  # of a floor: a covered terrace reaches 0.8, a real room 0.2
 
 
-def without_outdoor_doors(openings: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
-    """Without the doors and passages that lead from outdoors to outdoors (under a canopy, between two screens of a terrace)."""
+def without_outdoor_doors(openings: list[Any], faces: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
+    """Without the doors and passages that lead from outdoors to outdoors (under a canopy, between two screens of a terrace).
+
+    Each side is judged over 2 m or up to the next wall: just behind a real entrance the outdoor scans may see the floor better too."""
+    from shapely import get_coordinates
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+
+    edge = box(grid.min_x, grid.max_y - grid.height * grid.pixel_size, grid.min_x + grid.width * grid.pixel_size, grid.max_y).exterior  # nothing is known beyond
+    walls = unary_union([edge, *(face.line for face in faces if face.line is not None)])
+
     def leads_out(opening: Any) -> bool:
         centre, width, depth = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm, float(opening.wall_thickness) / upm / 2
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
         normal = np.array([-axis[1], axis[0]])
-        return all(np.mean([on_mask(outside, grid, centre + axis * along * width + normal * side * (depth + step), upm)
-                            for along in (-0.4, -0.2, 0.0, 0.2, 0.4) for step in (0.15, 0.25, 0.35)]) >= 0.5 for side in (-1, 1))
+        for way in (-normal, normal):
+            seen = []
+            for along in (-0.4, -0.2, 0.0, 0.2, 0.4):
+                foot = centre + axis * along * width + way * depth
+                hits = get_coordinates(LineString([(foot + way * 0.05) * upm, (foot + way * 2.0) * upm]).intersection(walls)) / upm
+                free = min(((hit - foot) @ way for hit in hits), default=2.0)
+                seen += [on_mask(outside, grid, foot + way * step, upm) for step in np.arange(0.15, free, 0.1)]
+            if not seen or np.mean(seen) < 0.75:
+                return False
+        return True
 
     return [opening for opening in openings if opening.kind == "WINDOW" or not leads_out(opening)]
 
@@ -295,10 +314,10 @@ def without_outdoor_ground(rooms: list[Any], outside: np.ndarray, grid: Any, upm
         if mask_share(room, outside, grid) > 0.02:
             wide = room.buffer(-NECK_M / 2 * upm, join_style="mitre").buffer(NECK_M / 2 * upm, join_style="mitre")
             for part in getattr(wide, "geoms", [wide]):
-                if mask_share(part, outside, grid) > 0.3:
+                if mask_share(part, outside, grid) > OUTSIDE_SHARE:
                     room = room.difference(part.buffer(0.02 * upm, join_style="mitre"))
             room = max(getattr(room, "geoms", [room]), key=lambda part: part.area, default=room)
-        if not room.is_empty and mask_share(room, outside, grid) <= 0.3:
+        if not room.is_empty and mask_share(room, outside, grid) <= OUTSIDE_SHARE:
             result.append(room)
     return with_narrow_strips(result, upm)
 

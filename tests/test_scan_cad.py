@@ -673,18 +673,48 @@ def _area(*box_m):
     return mask
 
 
-def test_covered_terrace_with_its_own_station_is_outside(tmp_path):
+def _seen_outside(root: Path, indoor, outdoor):
+    """``seen_from_outside`` of a storey at height 0 with these floor plates (x0, y0, x1, y1, point spacing)."""
     from samcloud.scan_cad.levels import seen_from_outside
     from samcloud.scan_cad.project import OUTDOOR
 
-    # the terrace (x 12-18) was scanned from outside and, more densely, by a station counted as indoor; a view through a door reaches 0.4 m wide into the room
-    folder = tmp_path / "products" / "scan_cad"
-    for name, zone, parts in (("eg", 1, [_plate(0, 0, 18, 8, 0.0, 102, 0.05)]), (OUTDOOR, 2, [_plate(12, 0, 18, 8, 0.0, 2, 0.1), _plate(8, 4, 12, 4.4, 0.0, 2, 0.1)])):
-        xyz, codes = _join(parts)
+    folder = root / "products" / "scan_cad"
+    for name, zone, code, plates in (("eg", 1, 102, indoor), (OUTDOOR, 2, 2, outdoor)):
+        xyz, codes = _join([_plate(*plate[:4], 0.0, code, plate[4]) for plate in plates])
         _write_scan(folder / f"{name}.las", xyz, codes, np.full(len(xyz), zone, dtype=np.uint8))
     (folder / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "eg.las", "floor_z": 0.0}}}), encoding="utf-8")
-    outside = seen_from_outside(tmp_path, Frame(np.zeros(3)), 0.0, _ground_grid())
-    assert outside[120, 300] and not outside[100, 100] and not outside[116, 200]  # (15, 4) terrace, (5, 5) room, (10, 4.2) beam
+    return seen_from_outside(root, Frame(np.zeros(3)), 0.0, _ground_grid())
+
+
+def test_covered_terrace_with_its_own_station_is_outside(tmp_path):
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.levels import without_outdoor_ground
+
+    # the station counted as indoor shows the terrace (x 12-18) better in strips of 1 m, chairs and tables hide the 0.6 m between
+    # them; a view through a door reaches 0.4 m wide into the room
+    strips = [(12 + 1.6 * k, 0, 13 + 1.6 * k, 8, 0.05) for k in range(4)]
+    outside = _seen_outside(tmp_path, [(0, 0, 11.8, 8, 0.05), *strips], [(12, 0, 18, 8, 0.1), (8, 4, 12, 4.4, 0.1)])
+    assert outside[120, 250] and outside[120, 300] and not outside[100, 100] and not outside[116, 200]
+    room, terrace = box(0, 0, 11.8, 8), box(12, 0, 18, 8)
+    assert [kept.area for kept in without_outdoor_ground([room, terrace], outside, _ground_grid(), 1.0)] == pytest.approx([room.area])
+
+
+@pytest.mark.parametrize("opening, reach", [((1.0, 5.0), 2.0), ((2.0, 4.5), 4.0), ((2.5, 3.6), 1.5), ((0.0, 6.0), 5.0)],
+                         ids=["glass front", "open garage gate", "exterior door", "winter garden"])
+def test_room_the_outdoor_scans_look_into_stays(tmp_path, opening, reach):
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.levels import without_outdoor_doors, without_outdoor_ground
+
+    # room 6 x 5 m, its front at y 5; the outdoor scans see the floor behind the opening, right behind it even better than the indoor ones
+    a, b = opening
+    indoor, outdoor = [(0, 0, 6, 4.6, 0.02), (0, 4.6, 6, 5, 0.1)], [(0, 5.2, 6, 10, 0.05), (a, 5 - reach, b, 5, 0.05)]
+    outside, grid, room = _seen_outside(tmp_path, indoor, outdoor), _ground_grid(), box(0, 0, 6, 5)
+    assert outside[60, 60] and [kept.area for kept in without_outdoor_ground([room], outside, grid, 1.0)] == pytest.approx([30.0])
+    door = SimpleNamespace(kind="DOOR", center=((a + b) / 2, 5.1), axis_angle=0.0, width=1.0, wall_thickness=0.2)
+    inner = SimpleNamespace(kind="DOOR", center=((a + b) / 2, 3.9), axis_angle=0.0, width=1.0, wall_thickness=0.1)
+    assert without_outdoor_doors([door, inner], [], outside, grid, 1.0) == [door, inner]
 
 
 def test_covered_ground_outside_is_neither_room_nor_passage():
@@ -699,7 +729,13 @@ def test_covered_ground_outside_is_neither_room_nor_passage():
     door = dict(kind="DOOR", axis_angle=0.0, width=1.0, wall_thickness=0.2)
     front, screen = SimpleNamespace(center=(10, 4.15), **door), SimpleNamespace(center=(10, 2), **door)
     window = SimpleNamespace(center=(12, 2), **{**door, "kind": "WINDOW"})
-    assert without_outdoor_doors([front, screen, window], outside, grid, 1.0) == [front, window]
+    assert without_outdoor_doors([front, screen, window], [], outside, grid, 1.0) == [front, window]
+    at_the_edge = SimpleNamespace(center=(10, 1), **door)
+    assert without_outdoor_doors([at_the_edge], [], outside, grid, 1.0) == []
+    niche = _area(0, 0, 20, 4) | _area(8, 4, 12, 4.5)  # 0.4 m deep, the house wall behind it
+    wall = SimpleNamespace(line=LineString([(8, 4.55), (12, 4.55)]))
+    recess = SimpleNamespace(center=(10, 4.0), **door)
+    assert without_outdoor_doors([recess], [wall], niche, grid, 1.0) == [] and without_outdoor_doors([recess], [], niche, grid, 1.0) == [recess]
 
 
 def test_interrupted_scan_run_goes_on_where_it_stopped(tmp_path, monkeypatch):
