@@ -7,7 +7,7 @@
   const root = (currentScript && currentScript.getAttribute("data-root")) || "";
   const activeView = (currentScript && currentScript.getAttribute("data-view")) || "";
 
-  const i18n = {
+  const t = SAMLanguage.texts({
     de: {
       overview: "Übersicht",
       dxf: "Plan (DXF)",
@@ -20,9 +20,8 @@
       pc_desc: "Klassifizierte Punktwolke",
       ifc_desc: "BIM-Modell mit Kategorien",
       points: "Punkte",
-      created_with: "Erstellt mit SAMcloud",
-      loading: "Lädt …",
-      level: "Ebene"
+      level: "Ebene",
+      project: "Projekt"
     },
     en: {
       overview: "Overview",
@@ -36,11 +35,10 @@
       pc_desc: "Classified point cloud",
       ifc_desc: "BIM model with categories",
       points: "points",
-      created_with: "Created with SAMcloud",
-      loading: "Loading …",
-      level: "Level"
+      level: "Level",
+      project: "Project"
     }
-  };
+  });
 
   function getStoredLevel() {
     try {
@@ -72,13 +70,6 @@
   let lastRegH = 0;
   let inResizeDispatch = false;
 
-  function tFactory(lang) {
-    const table = i18n[lang] || i18n.de;
-    return function (key) {
-      return table[key] || (i18n.de && i18n.de[key]) || key;
-    };
-  }
-
   function updateRegHeight() {
     if (!navElement) return;
     const h = navElement.getBoundingClientRect().height;
@@ -106,7 +97,7 @@
     if (ifcLink) ifcLink.href = root + "ifc.html" + lvlQuery;
   }
 
-  function buildBar(project, lang, t) {
+  function buildBar(project) {
     if (navElement) return;
 
     if (!document.body) return;
@@ -120,8 +111,10 @@
     const homeLink = document.createElement("a");
     homeLink.className = "reg-home";
     homeLink.href = root + "index.html";
-    homeLink.setAttribute("aria-label", t("overview"));
-    homeLink.title = t("overview");
+    SAMLanguage.bind(function () {
+      homeLink.setAttribute("aria-label", t("overview"));
+      homeLink.title = t("overview");
+    });
     homeLink.innerHTML =
       '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1V9.5z"/></svg>';
     nav.appendChild(homeLink);
@@ -138,21 +131,13 @@
 
     for (const viewKey of views) {
       let href = "#";
-      let fullLabel = "";
-      let shortLabel = "";
 
       if (viewKey === "dxf") {
         href = root + "dxf.html" + lvlQuery;
-        fullLabel = t("dxf");
-        shortLabel = t("dxf_short");
       } else if (viewKey === "pc") {
         href = root + "pc/index.html";
-        fullLabel = t("pc");
-        shortLabel = t("pc_short");
       } else if (viewKey === "ifc") {
         href = root + "ifc.html" + lvlQuery;
-        fullLabel = t("ifc");
-        shortLabel = t("ifc_short");
       } else {
         continue;
       }
@@ -167,11 +152,13 @@
 
       const spanFull = document.createElement("span");
       spanFull.className = "reg-full";
-      spanFull.textContent = fullLabel;
 
       const spanShort = document.createElement("span");
       spanShort.className = "reg-short";
-      spanShort.textContent = shortLabel;
+      SAMLanguage.bind(function () {
+        spanFull.textContent = t(viewKey);
+        spanShort.textContent = t(viewKey + "_short");
+      });
 
       seg.appendChild(spanFull);
       seg.appendChild(spanShort);
@@ -186,6 +173,7 @@
     titleDiv.textContent = projName;
     titleDiv.title = projName;
     nav.appendChild(titleDiv);
+    nav.appendChild(SAMLanguage.createSwitch());
 
     // Insert as FIRST child of <body>
     if (document.body.firstChild) {
@@ -216,9 +204,6 @@
         return res.json();
       })
       .then(function (project) {
-        const lang = (project && project.lang === "en") ? "en" : "de";
-        const t = tFactory(lang);
-
         if (!currentLevel) {
           if (project && project.default_level) {
             currentLevel = project.default_level;
@@ -228,11 +213,10 @@
           if (currentLevel) setStoredLevel(currentLevel);
         }
 
-        buildBar(project, lang, t);
+        buildBar(project);
 
         window.SAMShare = {
           project: project,
-          lang: lang,
           t: t,
           root: root,
           level: currentLevel,
@@ -248,17 +232,13 @@
       .catch(function () {
         const fallbackProject = {
           name: "",
-          lang: "de",
           views: ["dxf", "pc", "ifc"]
         };
-        const lang = "de";
-        const t = tFactory(lang);
 
-        buildBar(fallbackProject, lang, t);
+        buildBar(fallbackProject);
 
         window.SAMShare = {
           project: fallbackProject,
-          lang: lang,
           t: t,
           root: root,
           level: currentLevel,

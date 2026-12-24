@@ -7,57 +7,48 @@
 <meta name="robots" content="noindex, nofollow">
 <title>SAMcloud</title>
 <link rel="stylesheet" href="css/register.css">
+<link rel="stylesheet" href="pc/css/language.css">
 <style>body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; } .start-title { overflow-wrap: anywhere; }</style>
 </head>
 <body>
 <div class="start-page">
   <div class="start-content">
     <div class="start-brand"><strong>SAM</strong>cloud</div>
-    <h1 class="start-title" id="start-title">Lädt …</h1>
+    <h1 class="start-title" id="start-title" data-de="Lädt …" data-en="Loading …"></h1>
     <div class="start-meta" id="start-meta"></div>
     <div class="start-levels" id="start-levels" hidden></div>
     <div class="start-cards" id="start-cards"></div>
-    <footer class="start-footer" id="start-footer">Erstellt mit SAMcloud</footer>
+    <footer class="start-footer" id="start-footer" data-de="Erstellt mit SAMcloud" data-en="Created with SAMcloud"></footer>
   </div>
 </div>
+<script src="pc/js/language.js"></script>
 <script src="js/register.js" data-root="" data-view="home"></script>
 <script>
 (function () {
   "use strict";
-
-  function formatPoints(num) {
-    if (!num && num !== 0) return "";
-    return String(Math.round(Number(num))).replace(/\B(?=(\d{3})+(?!\d))/g, "\u2009");
-  }
 
   function render(project) {
     const share = window.SAMShare || {};
     const t = share.t || function (k) { return k; };
     let currentLevel = share.level;
 
-    if (project.lang) {
-      document.documentElement.lang = project.lang;
-    }
-
     const titleEl = document.getElementById("start-title");
-    const projectName = String(project.name || "Projekt");
+    titleEl.removeAttribute("data-de"); // from here on the user's own project name
+    const projectName = String(project.name || t("project"));
     titleEl.textContent = "";
     projectName.split("_").forEach(function (part, i, arr) {
       titleEl.appendChild(document.createTextNode(i < arr.length - 1 ? part + "_" : part));
       if (i < arr.length - 1) titleEl.appendChild(document.createElement("wbr"));
     });
-    document.title = (project.name || "Projekt") + " – SAMcloud";
+    document.title = projectName + " – SAMcloud";
 
     const metaEl = document.getElementById("start-meta");
     const metaParts = [];
     if (project.created_at) metaParts.push(project.created_at);
     if (project.points != null) {
-      metaParts.push(formatPoints(project.points) + " " + t("points"));
+      metaParts.push(SAMLanguage.number(project.points) + " " + t("points"));
     }
     metaEl.textContent = metaParts.join(" · ");
-
-    const footerEl = document.getElementById("start-footer");
-    footerEl.textContent = t("created_with");
 
     // Level chooser chips
     const levelsEl = document.getElementById("start-levels");
@@ -75,7 +66,7 @@
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "start-level-chip" + (lvl.key === currentLevel ? " is-active" : "");
-        chip.textContent = lvl.label || lvl.key;
+        chip.textContent = SAMLanguage.data(lvl, "label") || lvl.key;
         chip.dataset.key = lvl.key;
         chip.addEventListener("click", function () {
           currentLevel = lvl.key;
@@ -158,12 +149,8 @@
   }
 
   window.addEventListener("samshare:project", function (ev) {
-    render(ev.detail || {});
+    SAMLanguage.bind(function () { render(ev.detail || {}); });
   });
-
-  if (window.SAMShare && window.SAMShare.project) {
-    render(window.SAMShare.project);
-  }
 })();
 </script>
 </body>

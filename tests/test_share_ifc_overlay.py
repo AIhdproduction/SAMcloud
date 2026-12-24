@@ -45,10 +45,7 @@ def _build(package_project: Path, package: Path, monkeypatch: pytest.MonkeyPatch
 
     def assemble(_source: Path, pc_dir: Path, **_kwargs: Any) -> dict[str, Any]:
         (pc_dir / "data").mkdir(parents=True)
-        (pc_dir / "index.html").write_text(
-            '<html><body><div id="toolbar">\n      <label class="share-size">size</label>\n</div></body></html>',
-            encoding="utf-8",
-        )
+        (pc_dir / "index.html").write_text((export.TEMPLATE_DIRECTORY / "index.html").read_text(encoding="utf-8"), encoding="utf-8")
         return {}
 
     monkeypatch.setattr(export, "assemble_package", assemble)
@@ -67,7 +64,9 @@ def test_package_build_writes_ifc_overlay_json_with_matrix_and_class_counts(tmp_
     assert len(model["matrix"]) == 16 and model["matrix"] == pytest.approx(
         [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
     )
-    assert category["count"] == 1 and category["label"]
+    assert category["count"] == 1 and category["label"] == category["label_i18n"]["de"] != category["label_i18n"]["en"]
+    assert model["label_i18n"] == {"de": "Gelände (Aussenbereich)", "en": "Site (outdoor)"}
+    assert set(overlay["texts_i18n"]["de"]) == set(overlay["texts_i18n"]["en"]) == set(overlay["texts"])
     assert model["glb_url"] == "../data/ifc/site/model.glb"
 
 
@@ -90,7 +89,8 @@ def test_generated_point_cloud_page_has_ifc_controls_only_with_overlay_json(tmp_
     disabled = (without_ifc / "pc" / "index.html").read_text(encoding="utf-8")
     source = (Path(__file__).resolve().parents[1] / "samcloud" / "share" / "viewer_template" / "js" / "share_viewer.js").read_text(encoding="utf-8")
     assert (with_ifc / "pc" / "data" / "ifc_overlay.json").is_file()
-    assert 'data-action="ifc"' in enabled and 'id="ifc-panel"' in enabled
+    toolbar, stage = enabled.split('id="toolbar"', 1)[1].split("    </div>", 1)
+    assert 'data-action="ifc"' in toolbar and 'id="ifc-panel"' not in toolbar and 'id="ifc-panel"' in stage
     assert 'data-action="ifc"' not in disabled and 'id="ifc-panel"' not in disabled
     assert 'import("../lib/three/loaders/GLTFLoader.js")' in source and 'if (!ifcButton || !ifcPanel) return;' in source
 

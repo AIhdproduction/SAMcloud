@@ -427,7 +427,8 @@ def test_package_without_photos_stays_as_before(tmp_path: Path, segmentation: No
     assert "photos" not in result
     assert not [path for path in package.rglob("*") if "photo" in path.name.lower()]
     for name in ("ifc.html", "js/ifc_viewer.js", "js/register.js", "index.html"):
-        assert (package / name).read_bytes() == (project.PROJECT_TEMPLATE_DIRECTORY / name).read_bytes()
+        built = (package / name).read_bytes().replace(b'<html lang="en">', b'<html lang="de">')  # start language
+        assert built == (project.PROJECT_TEMPLATE_DIRECTORY / name).read_bytes()
     assert "photo" not in (package / "pc" / "index.html").read_text(encoding="utf-8").lower()
     assert [key for key, _label, _weight in job.PROJECT.phases] == ["prepare", "octree", "dxf", "ifc", "assemble", "upload", "qr"]
 

@@ -63,7 +63,8 @@ def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, lis
     original = jobs.run_export
 
     def recording(*args: Any, **kwargs: Any) -> None:
-        calls.append(str(kwargs.get("language")))
+        if kwargs.get("out_dir") is None:  # with out_dir: the second language of the share, the project stays as it is
+            calls.append(str(kwargs.get("language")))
         original(*args, **kwargs)
 
     monkeypatch.setattr(jobs, "run_export", recording)
@@ -77,6 +78,13 @@ def _build(directory: Path, package: Path, monkeypatch: pytest.MonkeyPatch, mess
     monkeypatch.setattr(export, "scan_package", lambda *_a, **_k: [])
     return project.build_project_package(directory, package, config={}, check=lambda: None, max_points=100,
                                          progress_for_phase=lambda _index: (lambda _fraction, message="": messages.append(message)))
+
+
+def _translations(package: Path) -> dict[str, dict[str, str]]:
+    """``{"de": {own text: text}, "en": {...}}`` as the page shows them."""
+    data = json.loads((package / "data" / "dxf" / "site.json").read_text(encoding="utf-8"))
+    items = [item for layer in data["layers"] for item in layer["texts"]]
+    return {language: {item["s"]: item.get("s_i18n", {}).get(language, item["s"]) for item in items} for language in ("de", "en")}
 
 
 def _package_texts(package: Path) -> list[str]:
@@ -118,6 +126,52 @@ def test_share_keeps_an_export_in_the_current_language(tmp_path: Path, monkeypat
     assert "Küche  12.4 m²" in texts and "Treppe" in texts and "Fenster 1.20 m" in texts
     assert json.loads((package / "data" / "project.json").read_text(encoding="utf-8"))["lang"] == "de"
     assert "DXF aufbereiten" in messages and "IFC aufbereiten" in messages
+
+
+def test_share_holds_the_plan_in_both_languages_and_leaves_the_project_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, german_ui: None) -> None:
+    directory, calls = _project(tmp_path, monkeypatch)
+    cache = directory / "products" / "dxf" / "site" / "ortho"
+    result = _result()
+    result.layers["S-ANNO"].append({"type": "text", "text": "Kinderzimmer Mia  9.0 m²", "point": [2.0, 3.0], "height": 0.12, "rotation": 0.0,
+                                    "_room_names": {"de": "Kinderzimmer Mia", "en": "Mia's room"}})
+    save_cached_result(result, cache)
+    jobs.run_export(directory, directory / "cloud.las", None, lambda *_a: None, CancelToken(), LOGGER, variant="ortho", language="de")
+    export_dir = directory / "products" / "dxf" / "export"
+    before = {path.name: path.read_bytes() for path in export_dir.iterdir()}
+    calls.clear()
+
+    package = tmp_path / "out" / "package"
+    _build(directory, package, monkeypatch, [])
+    assert calls == []
+    assert {path.name: path.read_bytes() for path in export_dir.iterdir()} == before
+    shown = _translations(package)
+    assert shown["de"]["Küche  12.4 m²"] == "Küche  12.4 m²" and shown["en"]["Küche  12.4 m²"] == "Kitchen  12.4 m²"
+    assert shown["en"]["Kinderzimmer Mia  9.0 m²"] == "Mia's room  9.0 m²", "a name given in both languages, unknown to the tables"
+    note = next(text for text in shown["de"] if "Massstab" in text)
+    assert "scale 1" in shown["en"][note] and note.split(" | ")[-1:] == shown["de"][note].split(" | ")[-1:]
+    page = (package / "dxf.html").read_text(encoding="utf-8")
+    assert '<html lang="de">' in page
+
+    # a stale plan: the exported drawing itself is translated, in a copy
+    monkeypatch.setattr("samcloud.ortho.plan.clean_plan_fingerprint", lambda *_a, **_k: "other")
+    stale = tmp_path / "stale" / "package"
+    _build(directory, stale, monkeypatch, [])
+    assert _translations(stale)["en"]["Küche  12.4 m²"] == "Kitchen  12.4 m²"
+    assert {path.name: path.read_bytes() for path in export_dir.iterdir()} == before
+
+
+def test_drawing_with_other_texts_is_not_mixed_in(tmp_path: Path) -> None:
+    import ezdxf
+
+    paths = [tmp_path / "a.dxf", tmp_path / "b.dxf"]
+    for path, places in zip(paths, ([(0, 0), (4, 2)], [(0, 0), (4, 3)])):
+        document = ezdxf.new()
+        for place in places:
+            document.modelspace().add_text("Tür", height=0.2).set_placement(place)
+        document.saveas(path)
+    data = project.dxf_to_json(paths[0])
+    untouched = json.dumps(data)
+    assert project._add_dxf_language(data, "en", paths[1]) is False and json.dumps(data) == untouched
 
 
 def test_share_without_clean_plan_cache_relabels_the_export_in_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

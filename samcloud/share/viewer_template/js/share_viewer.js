@@ -12,7 +12,32 @@
     if (!response.ok) throw new Error(path + ": " + response.status);
     return response.json();
   });
-  const formatCount = value => Number(value || 0).toLocaleString("de-CH");
+  const TEXT = {
+    de: {
+      cloud: "Punktwolke", points: "Punkte", all: "Alle", none: "Keine", close: "Schliessen",
+      loading: "Punktwolke wird geladen …",
+      loadFailed: "Punktwolke konnte nicht geladen werden ({error}). Die Seite muss über http(s) geöffnet werden.",
+      legendFailed: "Legende nicht verfügbar: {error}",
+      ifcFailed: "IFC-Modell konnte nicht geladen werden ({error})",
+      unreachable: "Datei nicht erreichbar",
+      noMarkers: "Keine Passpunkte vorhanden",
+      reduced: "Darstellungsfehler – Punktdichte reduziert",
+      contextLost: "Grafikkontext verloren – wird wiederhergestellt",
+      contextRestored: "Grafikkontext wiederhergestellt – Punktdichte reduziert"
+    },
+    en: {
+      cloud: "Point cloud", points: "points", all: "All", none: "None", close: "Close",
+      loading: "Loading point cloud …",
+      loadFailed: "The point cloud could not be loaded ({error}). The page must be opened over http(s).",
+      legendFailed: "Legend not available: {error}",
+      ifcFailed: "Could not load the IFC model ({error})",
+      unreachable: "file not reachable",
+      noMarkers: "No control points available",
+      reduced: "Display error – point density reduced",
+      contextLost: "Graphics context lost – restoring it",
+      contextRestored: "Graphics context restored – point density reduced"
+    }
+  };
 
   /* Touch navigation (own controller; Potree's bundled handlers are blocked in the capture phase):
      1 finger = orbit around the pivot, 2 fingers = pinch zoom towards the pinch centre + parallel pan,
@@ -306,14 +331,14 @@
         /* a shader problem is not a memory problem: stop picking, reduce the budget at most once, keep rendering */
         flags.pickingDisabled = true;
         if (!shaderReduced) { shaderReduced = true; reduce(); }
-        if (hooks && hooks.notify) hooks.notify("Darstellungsfehler \u2013 Punktdichte reduziert");
+        if (hooks && hooks.notify) hooks.notify("reduced");
         return;
       }
       crashTimes.push(now);
       while (crashTimes.length && now - crashTimes[0] > 10000) crashTimes.shift();
       if (crashTimes.length >= 3) { originalCrash(error); return; }  // persistent: Potree's own crash page
       reduce();
-      if (hooks && hooks.notify) hooks.notify("Darstellungsfehler – Punktdichte reduziert");
+      if (hooks && hooks.notify) hooks.notify("reduced");
     };
     /* an exception in update() would leave the animation loop unscheduled; keep it running */
     const originalUpdate = viewer.update.bind(viewer);
@@ -325,11 +350,11 @@
       canvas.addEventListener("webglcontextlost", event => {
         event.preventDefault();
         record("webglcontextlost", new Error("WebGL context lost"));
-        if (hooks && hooks.notify) hooks.notify("Grafikkontext verloren – wird wiederhergestellt");
+        if (hooks && hooks.notify) hooks.notify("contextLost");
       }, false);
       canvas.addEventListener("webglcontextrestored", () => {
         reduce();
-        if (hooks && hooks.notify) hooks.notify("Grafikkontext wiederhergestellt – Punktdichte reduziert");
+        if (hooks && hooks.notify) hooks.notify("contextRestored");
       }, false);
     }
     win.addEventListener("error", event => {
@@ -381,22 +406,30 @@
   window.samcloudInstallTouchControls = installTouchControls;
   function start() {
     if (typeof Potree === "undefined" || typeof THREE === "undefined") { setTimeout(start, 100); return; }
+    const language = window.SAMLanguage;
+    const t = language.texts(TEXT);
+    const reason = error => (error && error.message) || t("unreachable");  // file loaders report an event without a message
+    let status = null;  // returns the text or element, so it can be drawn again in the other language
+    const drawStatus = () => statusBox.replaceChildren(...(status ? [status()] : []));
+    const setStatus = render => { status = render; drawStatus(); };
+    setStatus(() => t("loading"));
+    language.bind(drawStatus);
     const viewer = new Potree.Viewer(byId("potree-area"));
     const errorButton = byId("error-button");
     const errorPanel = byId("error-panel");
     const errorText = byId("error-text");
     const robust = installRobustness(viewer, {
-      notify: message => {
-        statusBox.textContent = "";
+      notify: key => setStatus(() => {
         const text = document.createElement("span");
-        text.textContent = message + " ";
+        text.textContent = t(key) + " ";
         const close = document.createElement("button");
         close.type = "button";
         close.textContent = "\u00d7";
-        close.setAttribute("aria-label", "Schliessen");
-        close.addEventListener("click", () => { statusBox.textContent = ""; });
-        statusBox.append(text, close);
-      },
+        close.setAttribute("aria-label", t("close"));
+        close.addEventListener("click", () => setStatus(null));
+        text.append(close);
+        return text;
+      }),
       errorRecorded: () => { errorButton.hidden = false; if (!errorPanel.hidden) errorText.textContent = robust.debugInfo(); },
     });
     window.samcloudShareRobust = robust;
@@ -452,8 +485,7 @@
       ifcScene.add(sunlight);
       const state = { config: null, model: null, visible: false, loading: false, opacity: 0.6, hidden: new Set(), loader: null };
       getIfcGroup = () => state.model?.group;
-      const text = key => String((state.config && state.config.texts && state.config.texts[key]) || key);
-      const setStatus = value => { statusBox.textContent = value; };
+      const text = key => String((state.config && (language.data(state.config, "texts") || {})[key]) || key);
       const applyVisibility = () => {
         if (!state.model) return;
         for (const [category, objects] of state.model.byCategory) {
@@ -497,7 +529,7 @@
           for (const item of config.models) {
             const option = document.createElement("option");
             option.value = item.key;
-            option.textContent = item.label || item.key;
+            option.textContent = language.data(item, "label") || item.key;
             option.selected = item.key === model.key;
             select.append(option);
           }
@@ -535,9 +567,9 @@
           const swatch = document.createElement("i");
           swatch.style.background = item.color || "#adb5bd";
           const name = document.createElement("span");
-          name.textContent = item.label || item.key;
+          name.textContent = language.data(item, "label") || item.key;
           const count = document.createElement("small");
-          count.textContent = Number(item.count || 0).toLocaleString(config.number_locale || "de-CH");
+          count.textContent = language.number(item.count);
           row.append(input, swatch, name, count);
           ifcPanel.append(row);
         }
@@ -591,10 +623,10 @@
       const loadModel = async key => {
         if (state.loading) return;
         state.loading = true;
-        const oldStatus = statusBox.textContent;
-        setStatus(text("loading"));
+        const oldStatus = status;
         try {
           if (!state.config) state.config = await getJson("data/ifc_overlay.json");
+          setStatus(() => text("loading"));
           const payload = (state.config.models || []).find(item => item.key === key) || state.config.models[0];
           if (!payload) throw new Error("No IFC model is available");
           if (!state.loader) {
@@ -606,7 +638,7 @@
           buildModel(payload, gltf);
           setStatus(oldStatus);
         } catch (error) {
-          setStatus(text("failed").replace("{error}", error && error.message ? error.message : String(error)));
+          setStatus(() => t("ifcFailed", { error: reason(error) }));
           state.visible = false;
           ifcButton.classList.remove("is-selected");
           ifcPanel.classList.remove("is-open");
@@ -614,10 +646,12 @@
           state.loading = false;
         }
       };
+      language.bind(renderPanel);
       toggleIfcOverlay = async () => {
         state.visible = !state.visible;
         ifcButton.classList.toggle("is-selected", state.visible);
         ifcPanel.classList.toggle("is-open", state.visible);
+        if (state.visible) legendBox.classList.remove("is-open");  // same place as the panel
         if (state.visible && !state.model) await loadModel(null);
         applyVisibility();
       };
@@ -684,18 +718,38 @@
     const refitIfUntouched = () => { if (!touched && cloudReady()) fit(true); };
     window.addEventListener("resize", refitIfUntouched);
     window.addEventListener("orientationchange", () => setTimeout(refitIfUntouched, 300));
-    getJson("data/legend.json").then(legend => {
-      byId("project-name").textContent = legend.project_name || "Punktwolke";
-      const parts = [legend.created_at, formatCount(legend.points) + " Punkte"];
+    const showLegend = legend => language.bind(() => {
+      const title = legend.project_name || t("cloud");
+      byId("project-name").textContent = title;
+      const parts = [legend.created_at, legend.points === undefined ? "" : language.number(legend.points) + " " + t("points")];
       byId("project-meta").textContent = parts.filter(Boolean).join(" · ");
-      document.title = (legend.project_name || "Punktwolke") + " – SAMcloud";
+      document.title = title + " – SAMcloud";
       buildLegend(legend.classes || []);
-    }).catch(error => { statusBox.textContent = "Legende nicht verfügbar: " + error.message; });
+    });
+    getJson("data/legend.json").then(legend => {
+      for (const item of legend.classes || []) {
+        const hex = /^#[0-9A-Fa-f]{6}$/.test(item.color) ? item.color : "#b0b0b0";
+        const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+        scheme[item.code] = { visible: true, name: item.name, color: [rgb[0], rgb[1], rgb[2], 1.0], hex };
+      }
+      viewer.setClassifications(scheme);
+      showLegend(legend);
+    }).catch(error => {
+      showLegend({});
+      setStatus(() => t("legendFailed", { error: error.message }));
+    });
+    legendBox.addEventListener("change", event => {
+      const code = event.target.dataset && event.target.dataset.code;
+      if (code === undefined) return;
+      scheme[code].visible = event.target.checked;
+      viewer.setClassifications(scheme);
+    });
 
     function buildLegend(classes) {
+      legendBox.replaceChildren();
       const actions = document.createElement("div");
       actions.className = "share-legend-actions";
-      for (const [label, value] of [["Alle", true], ["Keine", false]]) {
+      for (const [label, value] of [[t("all"), true], [t("none"), false]]) {
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = label;
@@ -710,30 +764,20 @@
       }
       legendBox.append(actions);
       for (const item of classes) {
-        const hex = /^#[0-9A-Fa-f]{6}$/.test(item.color) ? item.color : "#b0b0b0";
-        const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
-        scheme[item.code] = { visible: true, name: item.name, color: [rgb[0], rgb[1], rgb[2], 1.0] };
         const label = document.createElement("label");
         const input = document.createElement("input");
         input.type = "checkbox";
-        input.checked = true;
+        input.checked = scheme[item.code].visible;
         input.dataset.code = String(item.code);
         const swatch = document.createElement("i");
-        swatch.style.background = hex;
+        swatch.style.background = scheme[item.code].hex;
         const name = document.createElement("span");
-        name.textContent = item.name;
+        name.textContent = language.data(item, "name");
         const count = document.createElement("small");
-        count.textContent = formatCount(item.count);
+        count.textContent = language.number(item.count);
         label.append(input, swatch, name, count);
         legendBox.append(label);
       }
-      viewer.setClassifications(scheme);
-      legendBox.addEventListener("change", event => {
-        const code = event.target.dataset && event.target.dataset.code;
-        if (code === undefined) return;
-        scheme[code].visible = event.target.checked;
-        viewer.setClassifications(scheme);
-      });
     }
 
     Potree.loadPointCloud(absolute("pointcloud/metadata.json"), "cloud").then(event => {
@@ -744,11 +788,10 @@
       cloud.material.shape = Potree.PointShape.CIRCLE;
       cloud.material.activeAttributeName = "rgba";
       initialFit();
-      statusBox.textContent = "";
+      setStatus(null);
       loadMarkers();
     }).catch(error => {
-      statusBox.textContent = "Punktwolke konnte nicht geladen werden (" + (error && error.message ? error.message : error)
-        + "). Die Seite muss über http(s) geöffnet werden.";
+      setStatus(() => t("loadFailed", { error: reason(error) }));
     });
 
     function loadMarkers() {
@@ -783,7 +826,7 @@
           const button = byId("markers-button");
           button.disabled = true;
           button.style.opacity = ".5";
-          button.title = "Keine Passpunkte vorhanden";
+          language.bind(() => { button.title = t("noMarkers"); });
         }
       }).catch(() => { /* markers are optional */ });
     }

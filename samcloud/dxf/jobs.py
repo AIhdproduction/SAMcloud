@@ -588,8 +588,12 @@ def run_export(
     variant: str = "pointcloud",
     language: str | None = None,
     allow_stale_plan: bool = False,
+    out_dir: Path | None = None,
 ) -> None:
     """Export DXF files from cached results into products/dxf/export/.
+
+    ``out_dir`` writes the files there instead and leaves the project's export and its manifest as they are (project share:
+    the drawing in the second language).
 
     ``language`` ("de" / "en") writes every DXF text in that language (``samcloud.dxf.text_language``; the cached
     result stays unchanged) and records it in ``last_export.json``. ``None`` keeps today's output byte for byte.
@@ -669,7 +673,7 @@ def run_export(
 
     scan_origin = local_scan_origin(project_dir)
     # Export into a temp dir and move DXF files into products/dxf/export/ only when all succeeded
-    with tempfile.TemporaryDirectory(prefix=".export.", dir=dxf_dir) as temp_dir_str:
+    with tempfile.TemporaryDirectory(prefix=".export.", dir=out_dir or dxf_dir) as temp_dir_str:
         temp_dir = Path(temp_dir_str)
         exported_files: list[Path] = []
         untranslated: list[str] = []
@@ -728,6 +732,10 @@ def run_export(
         if cancel.is_cancelled():
             raise Cancelled("Job 'export' cancelled")
 
+        if out_dir is not None:
+            for temp_file in exported_files:
+                replace_with_retry(temp_file, out_dir / temp_file.name)
+            return
         export_dir.mkdir(parents=True, exist_ok=True)
         final_files: list[Path] = []
         for temp_file in exported_files:

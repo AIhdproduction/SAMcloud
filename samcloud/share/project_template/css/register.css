@@ -170,6 +170,17 @@ body.has-register .share-status:empty {
   .reg-project-name {
     display: none;
   }
+  /* room for the language switch */
+  .reg-segment {
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .reg-full {
+    display: none;
+  }
+  .reg-short {
+    display: inline;
+  }
 }
 
 /* Phone landscape: compact bar height 40px and short labels */

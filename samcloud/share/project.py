@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 from html import escape
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from ezdxf.path import make_path
 
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.share import export
+from samcloud.share.export import LANGUAGES, share_language
 
 LOGGER = logging.getLogger(__name__)
 
@@ -253,6 +255,63 @@ def dxf_to_json(dxf_path: Path | str, *, flatten_distance: float = 0.01) -> dict
     return result
 
 
+def _add_dxf_language(data: dict[str, Any], language: str, dxf_path: Path) -> bool:
+    """Add the texts of ``dxf_path``, the same drawing in ``language``, to :func:`dxf_to_json` data as ``s_i18n``.
+
+    False, with nothing added, when the drawing does not hold the same texts at the same places.
+    """
+    from samcloud.dxf.text_language import NOTE_LAYER, translate_note
+
+    texts: dict[str, list[tuple[float, float, float, float, str]]] = {}
+    for entity, layer in _flatten_entities(ezdxf.readfile(str(dxf_path)).modelspace()):
+        if entity.dxftype() in {"TEXT", "MTEXT", "ATTRIB"} and (item := _text_item(entity)) is not None:
+            texts.setdefault(layer, []).append(item)
+    pairs: list[tuple[dict[str, Any], str]] = []
+    for layer in data["layers"]:
+        others = texts.get(layer["name"], [])
+        if len(others) != len(layer["texts"]):
+            return False
+        for own, other in zip(layer["texts"], others):
+            if any(abs(own[axis] * 0.001 + data["origin"][index] - other[index]) > 0.01 for index, axis in enumerate("xy")):
+                return False
+            # the header line names the export date, which stays that of the drawing itself
+            pairs.append((own, translate_note(own["s"], language) if layer["name"] == NOTE_LAYER else other[4]))
+    for own, text in pairs:
+        if text != own["s"] or "s_i18n" in own:
+            own.setdefault("s_i18n", {})[language] = text
+    return True
+
+
+def add_dxf_languages(project_dir: Path, level: Level, data: dict[str, Any]) -> None:
+    """Add the level's DXF texts in both languages; the project's own files stay as they are.
+
+    The drawing is exported again from the clean plan (it knows names given in both languages), else a copy is relabelled.
+    """
+    from samcloud.dxf.jobs import exported_file_language
+    from samcloud.dxf.text_language import relabel_dxf_file
+
+    recorded = exported_file_language(project_dir, level.dxf)
+    for language in LANGUAGES:
+        if language == recorded:
+            continue
+        with tempfile.TemporaryDirectory(prefix="samcloud_share_dxf_") as folder:
+            added = False
+            if _has_clean_plan_cache(project_dir, level.key):
+                try:
+                    added = (reexport_dxf_level(project_dir, level.key, language, out_dir=Path(folder))
+                             and _add_dxf_language(data, language, Path(folder) / level.dxf.name))
+                except Exception as error:  # noqa: BLE001 - e.g. a stale plan: the exported drawing itself is translated below
+                    LOGGER.info("project share: no DXF of level %s in '%s' from the plan: %s", level.key, language, error)
+            if not added:
+                copy = Path(folder) / f"copy_{level.dxf.name}"
+                try:
+                    shutil.copyfile(level.dxf, copy)
+                    relabel_dxf_file(copy, language)
+                    added = _add_dxf_language(data, language, copy)
+                except Exception as error:  # noqa: BLE001 - the plan then keeps its texts in this language
+                    LOGGER.warning("project share: DXF texts of level %s in '%s' failed: %s", level.key, language, error)
+
+
 def _category_labels(language: str) -> dict[str, str]:
     path = PROJECT_ROOT / "samcloud" / "app" / "locales" / language / "ifc.json"
     try:
@@ -277,11 +336,12 @@ def ifc_view_json(level_key: str, ifc_dir: Path | str, lang: str) -> dict[str, A
     counts = dict(cfg.get("counts", {}))
     outdoor = bool(cfg.get("outdoor"))
     order = [name for name in ui_data.OUTDOOR_CATEGORY_ORDER if name in counts] if outdoor else sorted(counts, key=lambda name: (-int(counts[name]), name))
-    translations = _category_labels(lang)
+    translations = {language: _category_labels(language) for language in (lang, *LANGUAGES)}
+    labels = {language: {name: table.get(name, name) for name in order} for language, table in translations.items()}
     names = _project_level_names(directory.parents[2]) if len(directory.parents) >= 3 else {}
     label = names.get(level_key, "Site" if level_key == "site" else level_key)
     return {"key": level_key, "label": label, "outdoor": outdoor, "order": order,
-            "labels": {name: translations.get(name, name) for name in order}, "counts": counts,
+            "labels": labels[lang], "labels_i18n": {language: labels[language] for language in LANGUAGES}, "counts": counts,
             "hidden": sorted(cfg.get("hidden", set())), "colors": dict(cfg.get("colors", {})),
             "by_node": dict(cfg.get("by_node", {}))}
 
@@ -304,7 +364,7 @@ def _locale_text(language: str, key: str, fallback: str, **params: Any) -> str:
 _SHARE_IFC_TEXT_KEYS = {
     "button": "viewer.ifc.button", "tooltip": "viewer.ifc.tooltip", "classes": "viewer.ifc.classes",
     "model": "viewer.ifc.model", "opacity": "viewer.ifc.opacity", "all": "viewer.ifc.all",
-    "none": "viewer.ifc.none", "loading": "viewer.ifc.loading", "failed": "viewer.ifc.failed",
+    "none": "viewer.ifc.none", "loading": "viewer.ifc.loading",
     "unaligned": "viewer.ifc.unaligned",
 }
 
@@ -314,35 +374,43 @@ def ifc_overlay_json(project_dir: Path | str, language: str) -> dict[str, Any] |
     from samcloud.app import ifc_overlay
 
     directory = Path(project_dir)
-    translate = lambda key, fallback, **params: _locale_text(language, key, fallback, **params)
+    def translator(code: str) -> Callable[..., str]:
+        return lambda key, fallback, **params: _locale_text(code, key, fallback, **params)
+
+    translate = translator(language)
     models: list[dict[str, Any]] = []
     for key in ifc_overlay.overlay_models(directory):
         payload = ifc_overlay.overlay_payload(directory, key, translate=translate)
         if not payload.get("available"):
             continue
         label = next((item["label"] for item in payload["models"] if item["key"] == key), key)
+        for item in payload["categories"]:
+            item["label_i18n"] = {code: ifc_overlay.category_label(item["key"], payload["outdoor"], translator(code)) for code in LANGUAGES}
         models.append({
-            "key": key, "label": label, "glb_url": f"../data/ifc/{key}/model.glb",
+            "key": key, "label": label, "label_i18n": {code: ifc_overlay.model_label(directory, key, translator(code)) for code in LANGUAGES},
+            "glb_url": f"../data/ifc/{key}/model.glb",
             "matrix": payload["matrix"], "frame": payload["frame"], "outdoor": payload["outdoor"],
             "categories": payload["categories"], "by_node": payload["by_node"],
         })
     if not models:
         return None
-    return {"version": 1, "opacity": 0.6, "number_locale": _locale_text(language, "viewer.number_locale", "de-CH"), "models": models,
-            "texts": {name: translate(key, key) for name, key in _SHARE_IFC_TEXT_KEYS.items()}}
+    return {"version": 1, "opacity": 0.6, "models": models,
+            "texts": {name: translate(key, key) for name, key in _SHARE_IFC_TEXT_KEYS.items()},
+            "texts_i18n": {code: {name: translator(code)(key, key) for name, key in _SHARE_IFC_TEXT_KEYS.items()} for code in LANGUAGES}}
 
 
 def _add_ifc_overlay_markup(pc_index: Path, overlay: dict[str, Any]) -> None:
     """Add the optional IFC controls to the generated point-cloud page only."""
     html = pc_index.read_text(encoding="utf-8")
-    button = escape(str(overlay["texts"]["button"]))
-    tooltip = escape(str(overlay["texts"]["tooltip"]))
-    markup = (f'      <button type="button" data-action="ifc" id="ifc-button" title="{tooltip}">{button}</button>\n'
-              '      <aside id="ifc-panel" class="share-ifc-panel" aria-live="polite"></aside>\n')
-    anchor = '      <label class="share-size">'
-    if anchor not in html:
-        raise RuntimeError("project share point-cloud toolbar markup is missing")
-    pc_index.write_text(html.replace(anchor, markup + anchor, 1), encoding="utf-8")
+    texts = " ".join(f'data-{code}="{escape(table["button"])}" data-title-{code}="{escape(table["tooltip"])}"'
+                     for code, table in overlay["texts_i18n"].items())
+    # the panel belongs beside the toolbar: inside, its max-height would be measured against the toolbar
+    for anchor, markup in (('      <label class="share-size">', f'      <button type="button" data-action="ifc" id="ifc-button" {texts}></button>\n'),
+                           ('    <aside id="legend"', '    <aside id="ifc-panel" class="share-ifc-panel" aria-live="polite"></aside>\n')):
+        if anchor not in html:
+            raise RuntimeError("project share point-cloud toolbar markup is missing")
+        html = html.replace(anchor, markup + anchor, 1)
+    pc_index.write_text(html, encoding="utf-8")
 
 
 def _copy_pc_ifc_loader(package_dir: Path) -> None:
@@ -364,16 +432,6 @@ def _text(key: str, fallback: str, **params: Any) -> str:
         return fallback.format(**params) if params else fallback
 
 
-def share_language() -> str:
-    """The UI language the package is built in ("de" or "en")."""
-    try:
-        from samcloud.app.i18n import current_language
-        language = current_language()
-    except Exception:
-        language = "de"
-    return language if language in {"de", "en"} else "de"
-
-
 def _dxf_point_source(project_dir: Path) -> Path | None:
     """The point source the DXF jobs of the project use (chosen LAS, else the classified LAS / PLY)."""
     from samcloud.app.dxf_controller import chosen_las_path, project_point_source
@@ -384,11 +442,11 @@ def _dxf_point_source(project_dir: Path) -> Path | None:
     return project_point_source(project_dir)
 
 
-def reexport_dxf_level(project_dir: Path | str, level_key: str, language: str) -> bool:
+def reexport_dxf_level(project_dir: Path | str, level_key: str, language: str, *, out_dir: Path | None = None) -> bool:
     """Re-run only the DXF export step of one level (``"site"`` = outdoor) with the texts in ``language``.
 
     In-process call of the same ``samcloud.dxf.jobs.run_export`` the DXF job uses (clean plan variant). Returns False
-    when the project has no point source; export errors propagate.
+    when the project has no point source; export errors propagate. ``out_dir``: write there, not into the project.
     """
     from samcloud.dxf import jobs
     from samcloud.dxf.cancel import CancelToken
@@ -398,7 +456,7 @@ def reexport_dxf_level(project_dir: Path | str, level_key: str, language: str) -
     if point_source is None:
         return False
     jobs.run_export(directory, point_source, None if level_key == "site" else level_key, lambda *_args: None, CancelToken(), LOGGER,
-                    variant="ortho", language=language)
+                    variant="ortho", language=language, out_dir=out_dir)
     return True
 
 
@@ -491,6 +549,12 @@ def write_shared_edits(project_dir: Path | str, package_dir: Path | str, levels:
     return written
 
 
+def _generic_label(level: Level) -> dict[str, dict[str, str]]:
+    """``label_i18n`` of the site and the whole building; storey names come from the user and stay as they are."""
+    key = {("site", "Site"): "viewer.ifc.site", ("building", "building"): "ifc.card.building"}.get((level.key, level.label))
+    return {"label_i18n": {code: _locale_text(code, key, level.label) for code in LANGUAGES}} if key else {}
+
+
 def _copy_tree(source: Path, destination: Path) -> None:
     for path in source.rglob("*"):
         if path.is_file():
@@ -526,7 +590,9 @@ def build_project_package(project_dir: Path | str, package_dir: Path | str, *, c
         check()
         target = package / "data" / "dxf" / f"{level.key}.json"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(dxf_to_json(level.dxf), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        data = dxf_to_json(level.dxf)
+        add_dxf_languages(directory, level, data)
+        target.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         dxf_progress(index / len(dxf_levels), dxf_phase)
     if not dxf_levels:
         dxf_progress(1.0, dxf_phase)
@@ -555,6 +621,8 @@ def build_project_package(project_dir: Path | str, package_dir: Path | str, *, c
         _copy_pc_ifc_loader(package)
         _add_ifc_overlay_markup(pc_index, overlay)
     _copy_tree(PROJECT_TEMPLATE_DIRECTORY, package)
+    for page in PROJECT_TEMPLATE_DIRECTORY.glob("*.html"):
+        export.set_start_language(package / page.name, language)
     for name in _THREE_FILES:
         target = package / "lib" / "three" / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -563,7 +631,7 @@ def build_project_package(project_dir: Path | str, package_dir: Path | str, *, c
     document = export._load_project(directory)
     name = str(document.get("project", {}).get("name") or directory.name)
     view_names = [name for name, present in (("dxf", dxf_levels), ("pc", True), ("ifc", ifc_levels)) if present]
-    level_rows = [{"key": level.key, "label": level.label,
+    level_rows = [{"key": level.key, "label": level.label, **_generic_label(level),
                    "dxf": f"data/dxf/{level.key}.json" if level.dxf else None,
                    "ifc": f"data/ifc/{level.key}/" if level.ifc_dir else None,
                    **({"edits": edit_files[level.key]} if level.key in edit_files else {})} for level in levels]

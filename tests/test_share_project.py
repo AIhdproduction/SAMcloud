@@ -98,6 +98,7 @@ def test_ifc_view_json_has_contract_keys_for_both_languages(tmp_path: Path) -> N
         assert {"key", "label", "outdoor", "order", "labels", "counts", "hidden", "colors", "by_node"} <= set(data)
         assert isinstance(data["hidden"], list) and data["by_node"] == {"id": "roofs"}
         assert data["labels"]["roofs"]
+        assert data["labels_i18n"] == {"de": {"roofs": "Dächer"}, "en": {"roofs": "Roofs"}}
 
 
 def test_scan_package_accepts_nested_potree_resources_and_glb(tmp_path: Path) -> None:
@@ -159,7 +160,8 @@ def test_build_project_package_contract(tmp_path: Path, monkeypatch: pytest.Monk
     data = json.loads((package / "data" / "project.json").read_text(encoding="utf-8"))
     assert set(data) == {"version", "name", "created_at", "lang", "generator", "points", "views", "default_level", "levels"}
     assert data["default_level"] == "site" and data["points"] == result["points"] > 0
-    assert set(data["levels"][0]) == {"key", "label", "dxf", "ifc"}
+    assert set(data["levels"][0]) == {"key", "label", "label_i18n", "dxf", "ifc"}
+    assert data["levels"][0]["label_i18n"] == {"de": "Gelände (Aussenbereich)", "en": "Site (outdoor)"}
     assert data["levels"][0]["ifc"] == "data/ifc/site/" and data["levels"][0]["dxf"] == "data/dxf/site.json"
     assert (package / "data" / "dxf" / "site.json").is_file()
     assert (package / "data" / "ifc" / "site" / "model.glb").is_file() and (package / "data" / "ifc" / "site" / "view.json").is_file()

@@ -4,7 +4,7 @@ html, body { margin: 0; height: 100%; overscroll-behavior: none; background: #05
 .share-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 14px; background: #0b1722; border-bottom: 1px solid #28475b; }
 .share-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .share-meta { margin-left: 10px; color: #8fb3c9; font-size: 12px; }
-.share-brand { font-size: 16px; letter-spacing: .02em; color: #dcecf6; white-space: nowrap; }
+.share-brand { margin-left: auto; font-size: 16px; letter-spacing: .02em; color: #dcecf6; white-space: nowrap; }
 .share-brand strong { color: #26b7ef; }
 .share-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* own stacking context: Potree's marker labels (z-index 100..1000) stay below the toolbar, legend and status */
@@ -43,8 +43,8 @@ html, body { margin: 0; height: 100%; overscroll-behavior: none; background: #05
 /* touch: the render area (canvas and Potree's label layer) owns every gesture; labels never swallow touches */
 .share-area, .share-area * { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .share-area .annotation, .share-area .annotation * { pointer-events: none; }
-.share-toolbar, .share-legend { touch-action: manipulation; }
-.share-legend { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.share-toolbar, .share-legend, .share-ifc-panel { touch-action: manipulation; }
+.share-legend, .share-ifc-panel { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
 /* error details (appears only when an error was caught) */
 .share-error-button { position: absolute; z-index: 45; right: 10px; bottom: 10px; border: 1px solid #ef6b73; border-radius: 6px; padding: 8px 12px; background: #3a1519; color: #ffd9dc; font-size: 13px; cursor: pointer; touch-action: manipulation; }
