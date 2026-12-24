@@ -81,10 +81,20 @@ unfinished step.
 
 The project then contains:
 
-- the classified point cloud (LAS and PLY) in the coordinates of the scan
+- the classified point cloud (LAS in the coordinates of the scan, PLY in local
+  ones), thinned to 1 cm
+- the classified point cloud in full resolution: every point of the E57 files
+  with the class of its 2 cm cell, as LAZ, one file per station (static scanner)
+  or per scan (mobile scanner), in
+  `products/scan_classes/<variant>/scan_full/`
 - the point cloud in the browser viewer
 - DXF plans and an IFC model, when **Create DXF/IFC automatically** is on
 - the AI review of the plans, when it is switched on in the settings
+
+The run writes the full resolution by itself, and the home page then shows its
+folder. If only this step fails, the other results stay valid, and the home page
+offers **Export LAS in full resolution**, which writes the same LAZ files and
+continues after an interruption.
 
 Scanner type, indoor/outdoor, coordinate system and point spacing can be changed
 later on the settings page. A change needs a new run; only the steps that depend
