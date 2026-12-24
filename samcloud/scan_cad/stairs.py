@@ -34,6 +34,7 @@ LANDING_WINDOW_M = 4.0  # looked at around the end of a flight
 UNSEEN_AT_FLOOR = 3
 LONG_FLIGHT = 6  # treads in a row that nothing but a stair has ...
 PART_WIDTH_M = 0.40  # ... even where they show over no more than this
+CROSSED_WALL_M = 0.50  # of wall inside a flight; a railing or a post measures less
 MAX_UNSEEN = 10  # steps added up to a floor or landing that lies on the line of the flight
 LAYER_M = 0.80  # points of one cell this far apart belong to stacked parts
 
@@ -246,8 +247,15 @@ def _is_landing(xyz: np.ndarray, at: np.ndarray, z: float, direction: np.ndarray
     return float(np.median(depths)) > max(2.5 * tread, LANDING_DEPTH_M)
 
 
-def detect_scan_stairs(points: LevelPoints, settings: StructureSettings) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
-    """Flights and landings of the storey: from this floor up to ``settings.stair_top_m``, the floor of the next storey."""
+def runs_through_walls(stair: Stair, walls: Any) -> bool:
+    """Most steps are completed, not seen, and walls (metres) stand on them."""
+    return stair.evidence["steps_seen"] < 0.5 * stair.riser_count and walls.intersection(stair.footprint.buffer(-0.15)).length / 2 > CROSSED_WALL_M
+
+
+def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: Any = None) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
+    """Flights and landings of the storey: from this floor up to ``settings.stair_top_m``, the floor of the next storey.
+
+    ``walls``: wall bodies in metres; a flight mostly completed, not seen, that runs through them is none (winding steps)."""
     top_m = float(settings.stair_top_m if settings.stair_top_m is not None else points.storey_height_m)
     used = points.mask((FLOOR, STAIRS)) & (points.xyz[:, 2] >= -0.10) & (points.xyz[:, 2] <= top_m + LEVEL_M)
     # the upper floor seen through the stairwell is often called ceiling
@@ -303,6 +311,9 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings) -> tupl
                 start=(float(foot[0]), float(foot[1])), direction_deg=angle if angle <= 180 else angle - 360.0, width_m=width, riser_count=treads + 1, riser_height_m=riser,
                 tread_depth_m=tread, from_z_m=from_z, to_z_m=from_z + (treads + 1) * riser, footprint=Polygon(corners),
                 confidence=round(min(1.0, len(strips) * STRIP_M / width), 3), evidence=info))
+    if walls is not None:
+        rejected += [{**stair.evidence, "reason": "through_walls"} for stair in stairs if runs_through_walls(stair, walls)]
+        stairs = [stair for stair in stairs if not runs_through_walls(stair, walls)]
     stairs = _without_doubles(stairs)
     landings: list[Landing] = []
     for stair in stairs:
