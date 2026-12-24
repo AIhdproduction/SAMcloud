@@ -1260,7 +1260,7 @@ def test_post_separates_two_windows():
     two = [pytest.approx((1.75, 1.3), abs=0.12), pytest.approx((3.25, 1.3), abs=0.12)]
     assert _places(np.vstack((wide, _post(2.5, 0.3)))) == two
     blind = _panel(0, 0.0, 1.0, 4.0, 0.8, 2.2, 104)  # both windows closed by a blind: only the depth shows the post
-    left, right = _places(np.vstack((wide, blind, _post(2.5, 0.3))))
+    left, right = _places(np.vstack((wide, blind, _post(2.5, 0.35, across=-0.2))))
     assert (left[0] + left[1] / 2, right[0] - right[1] / 2) == pytest.approx((2.4, 2.6), abs=0.12)
     assert len(_places(np.vstack((wide, blind)))) == 1
 
@@ -1275,6 +1275,23 @@ def test_what_stands_apart_from_the_glass_separates_nothing():
         assert _places(np.vstack((wide, thing))) == [pytest.approx(whole[0], abs=0.06)]
     for shutter in (_panel(0, 0.0, 1.1, 3.9, 1.5, 2.2, 104), _panel(0, -0.1, 1.1, 3.9, 1.5, 2.2, 104)):  # half closed
         assert _places(np.vstack((wide, shutter))) == [pytest.approx(whole[0], abs=0.06)]
+
+
+@pytest.mark.parametrize("across", [0.075, 0.125, 0.15, 0.175, 0.2, 0.3])
+@pytest.mark.parametrize("side", [-1, 1])
+def test_thing_near_a_blind_does_not_split_the_window(across, side):
+    closed = np.vstack((_window((1.0, 1.1), (3.9, 4.0)), _panel(0, 0.0, 1.0, 4.0, 0.8, 2.2, 104)))
+    whole, = _places(closed)
+    strip = _panel(0, side * across, 2.45, 2.55, 0.8, 2.2, 104)
+    folds = np.vstack([_panel(0, side * (0.05 + 0.05 * abs(np.sin(np.pi * step / 5))), 2.3 + 0.02 * step, 2.32 + 0.02 * step, 0.8, 2.2, 104, step=0.01) for step in range(20)])
+    deep = np.vstack([_panel(0, side * (0.05 + 0.15 * abs(np.sin(np.pi * step / 7))), 2.3 + 0.02 * step, 2.32 + 0.02 * step, 0.8, 2.2, 104, step=0.01) for step in range(20)])
+    for thing in (strip, folds, deep):
+        assert _places(np.vstack((closed, thing))) == [pytest.approx(whole, abs=0.06)]
+
+
+def test_glass_down_to_the_floor_is_not_joined():
+    front = _window((1.0, 1.06), (1.97, 2.0), (2.94, 3.0), sill=0.1)  # fixed glass and a glass door, nothing called door
+    assert [width for _, width in _places(front)] == pytest.approx([0.9, 0.9], abs=0.12)
 
 
 def test_fixed_glass_beside_a_door_stays_a_window_of_its_own():
