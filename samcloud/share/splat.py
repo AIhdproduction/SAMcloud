@@ -17,6 +17,7 @@ from typing import Any, Callable
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.share import export
 from samcloud.splat.meta import load_splat_meta, splat_directory
+from samcloud.splat.settings import read_splat_settings
 
 SPLAT_TEMPLATE_DIRECTORY = Path(__file__).resolve().parent / "splat_template"
 SPLAT_VIEWER = PROJECT_ROOT / "samcloud" / "viewer" / "splat_viewer"
@@ -26,14 +27,14 @@ _META_FIELDS = ("schema", "quality", "environment", "up", "coordinates", "bounds
 
 
 def splat_share_available(project_dir: Path | str, project: dict[str, Any] | None = None) -> bool:
-    """True when the project has a finished splat."""
-    return load_splat_meta(project_dir) is not None
+    """True when the project has a finished splat and the splat is switched on."""
+    return bool(file_sizes(project_dir))
 
 
 def file_sizes(project_dir: Path | str) -> dict[str, int]:
-    """Size in bytes of every splat file of the project, smallest first (empty = no finished splat)."""
+    """Size in bytes of every splat file of the project, smallest first (empty = none finished, or switched off)."""
     meta = load_splat_meta(project_dir)
-    if meta is None:
+    if meta is None or not read_splat_settings(project_dir)["enabled"]:
         return {}
     folder = splat_directory(project_dir)
     sizes = {key: (folder / entry["path"]).stat().st_size for key, entry in meta["files"].items()}
@@ -67,10 +68,9 @@ def add_splat(project_dir: Path | str, target: Path, wanted: str, *, limit: int 
     from samcloud.share.project import _text
 
     directory = Path(project_dir)
-    meta = load_splat_meta(directory)
-    if meta is None:
+    meta, sizes = load_splat_meta(directory), file_sizes(directory)
+    if meta is None or not sizes:
         raise RuntimeError(_text("share.splat.unavailable_error", "Das Projekt hat keinen fertigen Splat."))
-    sizes = file_sizes(directory)
     key = choose_file(sizes, wanted, limit)
     reduced = shared_meta(meta, key)
 

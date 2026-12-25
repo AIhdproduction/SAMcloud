@@ -14,6 +14,7 @@ from nicegui import run, ui
 from samcloud.acquisition.scan import is_scan
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.share.ui import render_splat_share_button
 from samcloud.splat import plan, trainer
 from samcloud.splat.meta import load_splat_meta
 from samcloud.splat.settings import QUALITIES, splat_settings, write_splat_settings
@@ -166,8 +167,13 @@ def _result(project_dir: Path) -> None:
         if meta is not None:
             link = {"base": "/api/splat/files", "lang": current_language()}
             full = f"/splat-viewer/index.html?{urlencode(link)}"
-            ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
-                "outline dense no-caps").mark("splat-full")
+            with ui.row().classes("items-center gap-2"):
+                try:
+                    render_splat_share_button(project_dir)
+                except Exception:  # sharing is optional and must never break the viewer page
+                    logging.getLogger(__name__).exception("share button unavailable")
+                ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
+                    "outline dense no-caps").mark("splat-full")
     if meta is None:
         with ui.column().classes("w-full items-center text-center gap-2 q-py-xl").mark("splat-empty"):
             ui.icon("blur_on").classes("text-5xl sam-muted")

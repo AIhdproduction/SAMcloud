@@ -19,6 +19,7 @@ from samcloud.share import export, job, project
 from samcloud.share import splat as splat_share
 from samcloud.share import ui as share_ui
 from samcloud.share.providers import LocalProvider
+from samcloud.splat.settings import write_splat_settings
 from share_browser import CHROME, browse
 from test_apriltag_gui import _element, _page_user
 from test_share_export import make_project
@@ -32,6 +33,7 @@ REPOSITORY = "https://github.com/AIhdproduction/SAMcloud"
 
 def add_splat(directory: Path, sizes: dict[str, int]) -> Path:
     folder = directory / "products" / "splat"
+    write_splat_settings(directory, enabled=True)
     (folder / "web").mkdir(parents=True)
     (folder / "scene").mkdir()
     (folder / "scene" / "photo.jpg").write_bytes(b"private")
@@ -89,6 +91,17 @@ def test_size_limit_falls_back_to_compact_or_stops_with_a_reason(tmp_path: Path)
     result, _site = _share(directory, tmp_path, kind=job.SPLAT, splat="fine", limit=100)
     progress = job.read_progress(directory, kind=job.SPLAT)
     assert result is None and progress["state"] == "error" and "too large" in progress["error"]
+
+
+def test_a_splat_that_is_switched_off_is_not_shared(tmp_path: Path) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"compact": 300})
+    assert splat_share.splat_share_available(directory)
+    write_splat_settings(directory, enabled=False)
+    assert not splat_share.splat_share_available(directory) and splat_share.file_sizes(directory) == {}
+    with pytest.raises(RuntimeError):
+        splat_share.add_splat(directory, tmp_path / "package", "compact")
+    assert not (tmp_path / "package").exists()
 
 
 def test_r2_limit_is_what_extending_a_link_can_copy() -> None:
