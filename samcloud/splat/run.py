@@ -402,9 +402,10 @@ def run_splat(project_dir: Path | str, quality: str | None = None) -> int:
         return 1
 
     def ended(state: str, key: str, error: str = "") -> None:
-        status = meta.read_json(meta.splat_directory(project_dir) / "splat_status.json") or {}
-        meta.write_status(project_dir, state, status.get("step", ""), float(status.get("progress") or 0), started_at=started,
-                          message_key=key, error=error)
+        path = meta.splat_directory(project_dir) / "splat_status.json"
+        if meta.run_process(meta.read_json(path)) is None:  # ended before the first step
+            meta.write_status(project_dir, "running", started_at=started)
+        meta.write_json(path, {**meta.ended(project_dir, meta.read_json(path) or {}, state, key, error), "updated_at": meta.now()})
 
     try:
         data = make_splat(project_dir, quality or read_splat_settings(project_dir)["quality"])

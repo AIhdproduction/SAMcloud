@@ -106,13 +106,23 @@ def write_status(project_dir: Path | str, state: str, step: str = "", progress: 
         "pid_started_at": process.create_time()})
 
 
+def ended(project_dir: Path | str, status: dict[str, Any], state: str, message_key: str, error: str = "") -> dict[str, Any]:
+    """Status after an attempt without a result. A valid earlier result stays what counts: the state is then ``done``
+    and ``last_attempt`` tells what went wrong; otherwise the state is ``failed`` or ``cancelled`` itself."""
+    attempt = {"state": state, "message_key": message_key, "error": error}
+    if load_splat_meta(project_dir) is None:
+        return {**status, **attempt}
+    return {**status, "state": "done", "step": "publish", "progress": 1.0, "message_key": "splat.status.done", "error": "",
+            "last_attempt": {**attempt, "step": status.get("step", ""), "ended_at": now()}}
+
+
 def load_splat_status(project_dir: Path | str) -> dict[str, Any] | None:
-    """The status; a ``running`` one whose process is gone is reported as ``failed``."""
+    """The status; a ``running`` one whose process is gone has ended without a result."""
     status = read_json(splat_directory(project_dir) / "splat_status.json")
     if status is None or status.get("state") not in STATES:
         return None
     if status["state"] == "running" and run_process(status) is None:
-        status.update(state="failed", message_key="splat.error.interrupted")
+        status = ended(project_dir, status, "failed", "splat.error.interrupted")
     return status
 
 
@@ -135,5 +145,5 @@ def cancel_run(project_dir: Path | str) -> bool:
         except psutil.NoSuchProcess:
             pass
     psutil.wait_procs(family, timeout=10)
-    write_json(path, {**status, "state": "cancelled", "message_key": "splat.status.cancelled", "updated_at": now()})
+    write_json(path, {**ended(project_dir, status, "cancelled", "splat.status.cancelled"), "updated_at": now()})
     return True
