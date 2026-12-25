@@ -48,6 +48,7 @@ class QueueBox:
         self.working = False  # sending or changing the plan: the buttons of the list are locked
         self._lock = asyncio.Lock()  # one change at a time, in the order of the clicks
         self._last: Any = None  # the change clicked last
+        self._going = ""  # the request whose location was clicked last
         self.hidden = _HIDDEN.setdefault(panel.key, set())
         self._loading = 0
         self._seen: Any = None
@@ -238,7 +239,7 @@ class QueueBox:
         done, _result = await self._work(self.queue.edit, uid, text=text, selections=selections)
         if not done:
             return
-        if self.editing == uid:  # not the editor of another request, opened meanwhile
+        if self.editing == uid and self.edit_text == text:  # not another editor opened, or text typed, meanwhile
             self.editing = None
         if place:
             self.panel.selection = [entry for entry in self.panel.selection if entry not in selections]
@@ -251,13 +252,14 @@ class QueueBox:
         self.box.refresh()
 
     async def go_to(self, uid: str) -> None:
-        """Move the shown view to the location of a request."""
+        """Move the shown view to the location of a request; of several clicked while the locations load, to the last."""
+        self._going = uid
         spot = self.spots.get(uid)
         if spot is None:  # perhaps only not loaded yet: the page just opened or the list just changed
             done, loaded = await self._work(self._load, frozenset(self.hidden))
             if not done or loaded is None:
                 return
-            spot = loaded["spots"].get(uid)
+            spot = loaded["spots"].get(self._going)
         if spot is None:
             self._notify(t("assistant.queue.location_lost"))
             return

@@ -209,6 +209,23 @@ def test_the_model_is_saved_while_a_page_reads_it(tmp_path) -> None:
         assert path.stat().st_size > 2
 
 
+def test_a_failed_save_leaves_no_temporary_file(tmp_path, monkeypatch) -> None:
+    from samcloud.bim.core.model.scene import Scene
+    from samcloud.dxf import jobs
+
+    def refused(*_args) -> None:
+        raise PermissionError("open in another program")
+
+    project = make_project(tmp_path)
+    target = plan_model_path(project, LEVEL_ID)
+    plan, before = load_plan_model(target), target.read_bytes()
+    monkeypatch.setattr(jobs, "replace_with_retry", refused)
+    for save in (lambda: save_plan_model(plan, target.parent), lambda: Scene.model_construct().save(tmp_path / "scene.json")):
+        with pytest.raises(PermissionError, match="another program"):
+            save()
+    assert not list(tmp_path.rglob("*.tmp")) and target.read_bytes() == before
+
+
 def test_is_locked_is_non_blocking(tmp_path) -> None:
     import threading
 

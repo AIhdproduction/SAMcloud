@@ -420,6 +420,8 @@ async def test_go_to_works_before_the_locations_are_loaded(
     _use(monkeypatch, FakeProvider([]))
     service = AssistantService(project, LEVEL_ID)
     service.queue.add([DOOR], "make it 80 cm")
+    service.queue.add([WINDOW], "sill at 1 m")
+    window = service.queue.spots(service.queue.view(), service.queue.items())[service.queue.items()[1]["uid"]]["bounds"]
     clicked, go_on, spots, loads, calls = threading.Event(), threading.Event(), RequestQueue.spots, [], []
 
     def slow_first(self: RequestQueue, *args: Any) -> Any:
@@ -436,10 +438,56 @@ async def test_go_to_works_before_the_locations_are_loaded(
             clicked.set()
             user.find(marker="assistant-queue-go-1").click()
             await _eventually(lambda: bool(calls))
+            box = next(panel.queue for panel in panel_module.live_panels(panel_module._level_key(service)))
+            assert box.spots == {}  # the page itself has still loaded nothing
+            clicked.clear()
+            seen = len(loads)
+            user.find(marker="assistant-queue-go-1").click()
+            await _eventually(lambda: len(loads) > seen)
+            user.find(marker="assistant-queue-go-2").click()  # clicked while "go to 1" loads: the last one is shown
+            await asyncio.sleep(0.3)
+            go_on.set()
+            await _eventually(lambda: len(calls) > 1)
+            await asyncio.sleep(0.3)
+            assert calls[-1] == pytest.approx(window)
         finally:
             go_on.set()
             await asyncio.sleep(0.5)  # the page draws what it loaded before it goes
         assert calls[0][0] <= 4.01 <= calls[0][2]
+
+
+@pytest.mark.anyio
+async def test_text_typed_after_save_keeps_the_editor_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "make it 80 cm")
+    started, go_on, edit = threading.Event(), threading.Event(), RequestQueue.edit
+
+    def slow_edit(self: RequestQueue, *args: Any, **kwargs: Any) -> None:
+        started.set()
+        go_on.wait(20)
+        edit(self, *args, **kwargs)
+
+    monkeypatch.setattr(RequestQueue, "edit", slow_edit)
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-edit-1"))
+        user.find(marker="assistant-queue-edit-1").click()
+        await _eventually(lambda: _has(user, "assistant-queue-edit-text"))
+        _set(user, "assistant-queue-edit-text", "make it 85 cm")
+        user.find(marker="assistant-queue-edit-save").click()
+        await _eventually(started.is_set)
+        _set(user, "assistant-queue-edit-text", "make it 85 cm, hinges left")
+        go_on.set()
+        await _eventually(lambda: service.queue.items()[0]["text"] == "make it 85 cm")
+        await asyncio.sleep(0.5)
+        assert _element(user, "assistant-queue-edit-text").value == "make it 85 cm, hinges left"
+        user.find(marker="assistant-queue-edit-save").click()
+        await _eventually(lambda: not _has(user, "assistant-queue-edit-text"))
+        assert service.queue.items()[0]["text"] == "make it 85 cm, hinges left"
 
 
 @pytest.mark.anyio

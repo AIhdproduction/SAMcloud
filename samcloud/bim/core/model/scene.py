@@ -210,7 +210,11 @@ class Scene(_Strict):
         temporary.write_bytes(self.to_json().encode("utf-8"))
         from samcloud.dxf.jobs import replace_with_retry  # lazy: heavy imports
 
-        replace_with_retry(temporary, target)  # Windows refuses it while a page reads the file
+        try:
+            replace_with_retry(temporary, target)  # Windows refuses it while a page reads the file
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: str | Path) -> Scene:

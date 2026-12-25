@@ -346,7 +346,11 @@ def save_plan_model(plan: BuildingPlan, directory: Path | str) -> Path:
     )
     from samcloud.dxf.jobs import replace_with_retry  # lazy: heavy imports
 
-    replace_with_retry(temporary, destination)  # Windows refuses it while a page reads the file
+    try:
+        replace_with_retry(temporary, destination)  # Windows refuses it while a page reads the file
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
     return destination
 
 
