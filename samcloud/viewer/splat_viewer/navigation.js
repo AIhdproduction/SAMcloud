@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+/* Camera and input. Speeds, directions and damping follow Potree's first person controls ("eye", "free") and earth
+   controls ("cloud"), so the splat moves like the point cloud viewer. The horizon is always level: the camera only
+   has yaw and pitch, z is up. */
+import * as THREE from "three";
+
+const WALK = 1.4, FAST = 3, WHEEL_STEP = 0.4;  // m/s, factor with Shift, m per wheel notch
+const LOOK = 2.4;  // rad per dragged screen width; the picture follows the hand
+const MAX_PITCH = Math.PI / 2 - 0.05;
+const NEAR_START = 0.6;  // m from a start view: eye level keeps the place, otherwise it goes to the start view
+const UP = new THREE.Vector3(0, 0, 1);
+const KEYS = {
+  KeyW: "forward", ArrowUp: "forward", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
+  KeyE: "up", KeyR: "up", PageUp: "up", KeyQ: "down", KeyF: "down", PageDown: "down",
+};
+const clampPitch = pitch => Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch));
+
+/* scene: { starts: [{ position, yaw, pitch }], floors: [z], eye, speed }; pick(ray, tolerance) -> Vector3 | null */
+export function createNavigation(canvas, camera, scene, pick) {
+  const view = { position: new THREE.Vector3(), yaw: 0, pitch: 0, radius: 3 };
+  const held = new Map();  // key code -> movement; the on-screen pad uses the same codes
+  const pointers = new Map();
+  const zoom = new THREE.Vector3();  // rest of a wheel zoom in "cloud"
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  let mode = "eye", shift = false, wheel = 0, turnYaw = 0, turnPitch = 0, flight = null, drag = null, lastTap = null;
+
+  const direction = () => new THREE.Vector3(-Math.sin(view.yaw) * Math.cos(view.pitch), Math.cos(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch));
+  const side = () => new THREE.Vector3(Math.cos(view.yaw), Math.sin(view.yaw), 0);
+  const applyCamera = () => {
+    camera.position.copy(view.position);
+    camera.rotation.set(Math.PI / 2 + view.pitch, 0, view.yaw, "ZXY");
+    camera.updateMatrixWorld();
+  };
+
+  const raycaster = new THREE.Raycaster();
+  const rayAt = (x, y) => {
+    const box = canvas.getBoundingClientRect();
+    applyCamera();
+    raycaster.setFromCamera({ x: 2 * (x - box.left) / box.width - 1, y: 1 - 2 * (y - box.top) / box.height }, camera);
+    return raycaster.ray.clone();
+  };
+  const pixelAngle = () => camera.fov * Math.PI / 180 / canvas.clientHeight;
+  const pickAt = (x, y) => pick(rayAt(x, y), 12 * pixelAngle());
+  /* the point under the cursor, else a point in the open at the last known distance */
+  const pivotAt = (x, y) => {
+    const ray = rayAt(x, y);
+    const hit = pick(ray, 12 * pixelAngle());
+    if (hit) view.radius = hit.distanceTo(view.position);
+    return hit ?? ray.at(view.radius, new THREE.Vector3());
+  };
+
+  /* Eye height at p: the storey p is on; without floors (terrain) the height of the closest start view. */
+  const eyeHeight = p => {
+    if (scene.floors.length) {
+      return scene.floors.map(z => z + scene.eye).reduce((best, z) => (Math.abs(z - p.z) < Math.abs(best - p.z) ? z : best));
+    }
+    return closestStart(p).position.z;
+  };
+  const closestStart = p => scene.starts.reduce((best, start) => (start.position.distanceTo(p) < best.position.distanceTo(p) ? start : best));
+
+  const stop = () => { wheel = turnYaw = turnPitch = 0; zoom.set(0, 0, 0); flight = null; };
+  const flyTo = (position, yaw, pitch, seconds) => {
+    stop();
+    const turn = Math.atan2(Math.sin(yaw - view.yaw), Math.cos(yaw - view.yaw));
+    flight = { from: { position: view.position.clone(), yaw: view.yaw, pitch: view.pitch }, position: position.clone(), turn, pitch,
+      time: 0, seconds: reducedMotion.matches ? 0 : seconds };
+  };
+
+  const goTo = start => {
+    stop();
+    held.clear();
+    view.position.copy(start.position);
+    view.yaw = start.yaw;
+    view.pitch = start.pitch;
+  };
+
+  /* Returns the start view "eye" lands on. */
+  const setMode = name => {
+    stop();
+    mode = name;
+    if (name !== "eye") return null;
+    // Eye level always ends at a free place: where we are only if that is a start view, never inside a wall.
+    const start = closestStart(new THREE.Vector3(view.position.x, view.position.y, eyeHeight(view.position)));
+    const here = Math.hypot(start.position.x - view.position.x, start.position.y - view.position.y) < NEAR_START;
+    flyTo(start.position, here ? view.yaw : start.yaw, here ? 0 : start.pitch, here ? 0.3 : 0.8);
+    return start;
+  };
+
+  /* ---------- one finger / left button: look or orbit; two fingers / right button: move ---------- */
+  const look = (dx, dy, width) => {
+    turnYaw += dx / width * LOOK;
+    turnPitch += dy / width * LOOK;
+  };
+  const orbit = (dx, dy) => {
+    const yaw = -dx / canvas.clientWidth * 5;
+    const pitch = clampPitch(view.pitch - dy / canvas.clientHeight * 2) - view.pitch;
+    const arm = view.position.clone().sub(drag.pivot).applyAxisAngle(side(), pitch).applyAxisAngle(UP, yaw);
+    view.position.copy(drag.pivot).add(arm);
+    view.yaw += yaw;
+    view.pitch += pitch;
+  };
+  const beginPan = (x, y) => {
+    drag.pivot = pivotAt(x, y);
+    const ray = rayAt(x, y);
+    // Grab the ground plane; with a level view that plane runs away, so grab a plane facing the camera.
+    const normal = Math.abs(ray.direction.z) > 0.25 && mode === "cloud" ? UP : direction();
+    drag.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, drag.pivot);
+    drag.start = view.position.clone();
+  };
+  const pan = (x, y) => {
+    const ray = rayAt(x, y);
+    ray.origin.copy(drag.start);
+    const point = ray.intersectPlane(drag.plane, new THREE.Vector3());
+    if (!point || point.distanceTo(drag.start) > 20 * drag.pivot.distanceTo(drag.start)) return;
+    view.position.copy(drag.start).add(drag.pivot).sub(point);
+  };
+  const moveBy = (right, up, forward) => {
+    const ahead = direction();
+    if (mode === "eye") { ahead.z = 0; ahead.normalize(); up = 0; }
+    view.position.addScaledVector(side(), right).addScaledVector(ahead, forward).addScaledVector(UP, up);
+  };
+  const fingers = () => {
+    const [a, b] = [...pointers.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) };
+  };
+  const flyToPoint = (x, y) => {
+    const hit = pickAt(x, y);
+    if (!hit) return;
+    const distance = hit.distanceTo(view.position);
+    view.radius = Math.max(0.5, distance * 0.3);
+    flyTo(hit.clone().addScaledVector(direction(), -view.radius), view.yaw, view.pitch, 0.6);
+  };
+
+  const beginDrag = event => {
+    drag = { x: event.clientX, y: event.clientY, right: event.button === 2 || event.button === 1, moved: 0, time: performance.now() };
+    if (pointers.size === 2) {
+      drag.fingers = fingers();
+      if (mode === "cloud") drag.pivot = pivotAt(drag.fingers.x, drag.fingers.y);
+    } else if (drag.right) beginPan(event.clientX, event.clientY);
+    else if (mode === "cloud") drag.pivot = pivotAt(event.clientX, event.clientY);
+  };
+  canvas.addEventListener("pointerdown", event => {
+    canvas.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size > 2) return;
+    stop();
+    canvas.classList.add("is-dragging");
+    beginDrag(event);
+  });
+  canvas.addEventListener("pointermove", event => {
+    if (!pointers.has(event.pointerId) || !drag) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (drag.fingers) {
+      if (pointers.size < 2) return;  // the finger left over from a two-finger gesture does nothing
+      const now = fingers(), before = drag.fingers;
+      drag.fingers = now;
+      const metres = view.radius * 2 * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
+      if (mode === "cloud") {
+        const factor = Math.min(2, Math.max(0.5, before.span / now.span));
+        view.position.sub(drag.pivot).multiplyScalar(factor).add(drag.pivot);
+        view.radius = Math.max(0.05, view.radius * factor);
+        const shiftBy = side().multiplyScalar(-(now.x - before.x) * metres)
+          .add(side().cross(direction()).multiplyScalar((now.y - before.y) * metres));
+        view.position.add(shiftBy);
+        drag.pivot.add(shiftBy);
+      } else {
+        const reach = 6 * scene.speed / canvas.clientHeight;  // m per pixel
+        moveBy(-(now.x - before.x) * reach, (now.y - before.y) * reach, (now.span - before.span) * reach);
+      }
+      return;
+    }
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drag.moved += Math.hypot(dx, dy);
+    if (drag.right) pan(event.clientX, event.clientY);
+    else if (mode === "cloud") orbit(dx, dy);
+    else look(dx, dy, Math.max(canvas.clientWidth, canvas.clientHeight));
+  });
+  const endPointer = event => {
+    if (!pointers.delete(event.pointerId)) return;
+    if (pointers.size || !drag) return;
+    canvas.classList.remove("is-dragging");
+    const tap = event.type === "pointerup" && event.pointerType === "touch" && !drag.fingers && drag.moved < 10 && performance.now() - drag.time < 350;
+    drag = null;
+    if (!tap) return;
+    if (lastTap && performance.now() - lastTap.time < 350 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40) {
+      lastTap = null;
+      if (mode === "cloud") flyToPoint(event.clientX, event.clientY);
+    } else lastTap = { x: event.clientX, y: event.clientY, time: performance.now() };
+  };
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("contextmenu", event => event.preventDefault());
+  canvas.addEventListener("dblclick", event => { if (mode === "cloud") flyToPoint(event.clientX, event.clientY); });
+  canvas.addEventListener("wheel", event => {
+    event.preventDefault();
+    flight = null;
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+    const notches = -Math.max(-3, Math.min(3, pixels / 100));  // a touchpad sends many small steps
+    if (mode !== "cloud") { wheel += notches * WHEEL_STEP * scene.speed / WALK * (shift ? FAST : 1); return; }
+    const target = view.position.clone().add(zoom);
+    const hit = pivotAt(event.clientX, event.clientY);
+    const ahead = hit.clone().sub(view.position).normalize();
+    target.addScaledVector(ahead, hit.distanceTo(target) * 0.2 * notches);
+    zoom.subVectors(target, view.position);
+    view.radius = hit.distanceTo(target);
+  }, { passive: false });
+
+  /* ---------- keyboard ---------- */
+  window.addEventListener("keydown", event => {
+    shift = event.shiftKey;
+    if (event.ctrlKey || event.metaKey || event.altKey || !KEYS[event.code] || /^(SELECT|INPUT)$/.test(event.target.tagName)) return;
+    event.preventDefault();
+    flight = null;
+    held.set(event.code, KEYS[event.code]);
+  });
+  window.addEventListener("keyup", event => { shift = event.shiftKey; held.delete(event.code); });
+  window.addEventListener("blur", () => { held.clear(); shift = false; });  // without focus the release never arrives
+
+  /* One frame; true while the picture still changes. */
+  const before = new THREE.Vector3();
+  const update = seconds => {
+    const dt = Math.min(seconds, 0.25);
+    before.copy(view.position);
+    const yaw = view.yaw, pitch = view.pitch;
+    if (flight) {
+      const f = flight;
+      f.time += dt;
+      const t = f.seconds ? Math.min(1, f.time / f.seconds) : 1, s = t * t * (3 - 2 * t);
+      view.position.lerpVectors(f.from.position, f.position, s);
+      view.yaw = f.from.yaw + f.turn * s;
+      view.pitch = f.from.pitch + (f.pitch - f.from.pitch) * s;
+      if (t === 1) flight = null;
+    } else {
+      const turn = 1 - Math.exp(-50 * dt);
+      view.yaw += turnYaw * turn;
+      view.pitch = clampPitch(view.pitch + turnPitch * turn);
+      turnYaw *= 1 - turn;
+      turnPitch *= 1 - turn;
+      const moves = new Set(held.values());
+      const axis = (plus, minus) => (moves.has(plus) ? 1 : 0) - (moves.has(minus) ? 1 : 0);
+      const step = scene.speed * (shift ? FAST : 1) * dt;
+      const roll = wheel * (1 - Math.exp(-10 * dt));
+      wheel -= roll;
+      if (moves.size || Math.abs(roll) > 1e-5) moveBy(axis("right", "left") * step, axis("up", "down") * step, axis("forward", "back") * step + roll);
+      if (zoom.lengthSq() > 1e-8) {
+        const fade = Math.pow(0.5, 20 * dt);
+        view.position.addScaledVector(zoom, 1 - fade);
+        zoom.multiplyScalar(fade);
+      }
+      if (mode === "eye") {
+        // The height follows the floor with the distance walked: standing still never moves the view.
+        const walked = Math.hypot(view.position.x - before.x, view.position.y - before.y);
+        view.position.z += (eyeHeight(view.position) - view.position.z) * (1 - Math.exp(-walked / 0.5));
+      }
+    }
+    applyCamera();
+    return Boolean(flight || drag || held.size) || !before.equals(view.position) || yaw !== view.yaw || pitch !== view.pitch;
+  };
+
+  return { view, goTo, setMode, update, press: code => { flight = null; held.set(code, KEYS[code]); }, release: code => held.delete(code), get mode() { return mode; } };
+}
