@@ -38,6 +38,7 @@ TEMPLATE_DIRECTORY = Path(__file__).resolve().parent / "viewer_template"
 POTREE_ASSETS = PROJECT_ROOT / "assets" / "potree"
 DEFAULT_MAX_POINTS = 20_000_000
 OCTREE_DIRECTORY = "pointcloud"
+LOGO_FILE = "img/samcloud-logo.png"
 LANGUAGES = ("de", "en")  # every package holds its texts in both; <field>_i18n = {language: text} beside <field>
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -386,6 +387,21 @@ def set_start_language(page: Path, language: str) -> None:
     page.write_text(html.replace('<html lang="de">', f'<html lang="{language}">', 1), encoding="utf-8")
 
 
+def add_project_bar(page: Path, view: str) -> None:
+    """Give a page in a subfolder of a project share the bar with all views instead of its own header."""
+    html = page.read_text(encoding="utf-8")
+    html = html.replace("</head>", '<link rel="stylesheet" href="../css/register.css">\n</head>', 1)
+    html = html.replace("</body>", f'<script src="../js/register.js" data-root="../" data-view="{view}"></script>\n</body>', 1)
+    page.write_text(html, encoding="utf-8")
+
+
+def copy_look(target: Path) -> None:
+    """Copy header, stylesheets, font and logo shared by all pages (they live in the point cloud template)."""
+    for name in ("css/samcloud.css", "css/language.css", "js/language.js", "js/header.js", LOGO_FILE, "fonts/roboto-latin.woff2", "fonts/LICENSE.txt"):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(TEMPLATE_DIRECTORY / name, target / name)
+
+
 def _copy_tree(source: Path, destination: Path) -> None:
     for path in source.rglob("*"):
         if path.is_file():
@@ -402,11 +418,7 @@ def assemble_package(project_dir: Path, package_dir: Path, *, points: PointSet, 
     _copy_tree(TEMPLATE_DIRECTORY, package_dir)
     set_start_language(package_dir / "index.html", share_language())
     if register:
-        index = package_dir / "index.html"
-        html = index.read_text(encoding="utf-8")
-        html = html.replace("</head>", '<link rel="stylesheet" href="../css/register.css">\n</head>', 1)
-        html = html.replace("</body>", '<script src="../js/register.js" data-root="../" data-view="pc"></script>\n</body>', 1)
-        index.write_text(html, encoding="utf-8")
+        add_project_bar(package_dir / "index.html", "pc")
     for source, destination in _LIBRARY_FILES:
         target = package_dir / destination
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -423,6 +435,8 @@ def assemble_package(project_dir: Path, package_dir: Path, *, points: PointSet, 
         "source_points": int(original_points),
         "generator": "SAMcloud",
         "bounds": metadata.get("boundingBox"),
+        # what the first view shows: the box of the octree is a cube, and stray points would make the cloud tiny
+        "view": np.percentile(points.xyz, [0.5, 99.5], axis=0).round(2).tolist(),
         "classes": build_legend(project_dir, points.classes),
     }
     markers = collect_markers(project_dir)
@@ -475,13 +489,20 @@ def _listed_photos(root: Path) -> set[str]:
         return set()
 
 
+def _ply_header(path: Path) -> str:
+    """Text header of a PLY file (its comments may come from the program that wrote it)."""
+    with path.open("rb") as handle:
+        return handle.read(65536).split(b"end_header", 1)[0].decode("utf-8", errors="replace")
+
+
 def scan_package(package_dir: Path, *, allowed_image_dirs: tuple[str, ...] = (RESOURCE_PREFIX,)) -> list[str]:
     """Return privacy violations of a package: images, absolute local paths, ``gps_ref`` data (empty = clean).
 
-    Allowed images: Potree's icons and the photos of the camera list (``samcloud.share.photos``) without any metadata.
+    Allowed images: Potree's icons, the SAMcloud logo and the photos of the camera list (``samcloud.share.photos``) without any metadata.
     """
     root = Path(package_dir)
     photos = _listed_photos(root)
+    logo = (TEMPLATE_DIRECTORY / LOGO_FILE).read_bytes()
     problems: list[str] = []
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root).as_posix()
@@ -489,6 +510,8 @@ def scan_package(package_dir: Path, *, allowed_image_dirs: tuple[str, ...] = (RE
         if relative in photos and relative.startswith(f"{PHOTO_DIRECTORY}/") and suffix == ".jpg":
             if not _jpeg_is_bare(path.read_bytes()):
                 problems.append(f"photo with metadata: {relative}")
+            continue
+        if suffix == ".png" and path.stat().st_size == len(logo) and path.read_bytes() == logo:
             continue
         in_potree_resources = "/lib/potree/resources/" in f"/{relative}"
         if suffix in _FORBIDDEN_SUFFIXES and not (in_potree_resources or any(relative.startswith(prefix) for prefix in allowed_image_dirs)):
@@ -499,11 +522,11 @@ def scan_package(package_dir: Path, *, allowed_image_dirs: tuple[str, ...] = (RE
             continue
         if suffix == ".glb":
             continue
-        if suffix in _TEXT_SUFFIXES:
-            text = path.read_text(encoding="utf-8", errors="replace")
+        if suffix in _TEXT_SUFFIXES or suffix == ".ply":
+            text = _ply_header(path) if suffix == ".ply" else path.read_text(encoding="utf-8", errors="replace")
             if "gps_ref" in text:
                 problems.append(f"gps_ref reference: {relative}")
-            if "/lib/" in f"/{relative}":  # third-party libraries: URLs in comments are not local paths
+            if "/lib/" in f"/{relative}" or "/viewer/vendor/" in f"/{relative}":  # third-party libraries: URLs in comments are not local paths
                 continue
             if _WINDOWS_PATH.search(text) or _UNIX_HOME.search(text):
                 problems.append(f"absolute path: {relative}")

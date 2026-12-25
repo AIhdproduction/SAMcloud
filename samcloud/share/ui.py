@@ -10,7 +10,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from nicegui import run, ui
 
@@ -21,6 +21,7 @@ from samcloud.share import export
 from samcloud.share.job import (
     POINTCLOUD,
     PROJECT,
+    SPLAT,
     ShareKind,
     delete_share,
     extend_share,
@@ -32,6 +33,7 @@ from samcloud.share.job import (
 from samcloud.share.photos import estimate
 from samcloud.share.project import project_share_available
 from samcloud.share.providers import ProviderError
+from samcloud.share.splat import DEFAULT_FILE, file_sizes, splat_share_available
 
 LOGGER = logging.getLogger(__name__)
 FIELD_KEYS = creds.FIELDS
@@ -191,9 +193,10 @@ def render_settings_card() -> None:
 class ShareDialog:
     """Progress, result (QR + link) and management of the share link of one project."""
 
-    def __init__(self, project_dir: Path, kind: ShareKind = POINTCLOUD) -> None:
+    def __init__(self, project_dir: Path, kind: ShareKind = POINTCLOUD, on_gone: Callable[[], Any] = lambda: None) -> None:
         self.project_dir = Path(project_dir)
         self.kind = kind
+        self.on_gone = on_gone  # the link was deleted and the project has nothing to share any more
         self.dialog: ui.dialog | None = None
         self.body: ui.column | None = None
         self.timer: ui.timer | None = None
@@ -201,6 +204,9 @@ class ShareDialog:
         self._bar: ui.linear_progress | None = None
         self._text: ui.label | None = None
         self.photos = kind is PROJECT  # "share photos (pixelated)" is on by default
+        self.splat_sizes = {} if kind is POINTCLOUD else file_sizes(self.project_dir)
+        # the file to share, None = without the splat; the small one is the default, "Fein" is offered with its size
+        self.splat = DEFAULT_FILE if DEFAULT_FILE in self.splat_sizes else next(iter(self.splat_sizes), None)
         self._photo_estimate: dict[str, Any] | None = None
 
     # opening -----------------------------------------------------------------------------------
@@ -227,7 +233,7 @@ class ShareDialog:
         fallback = t(f"share.{key}", **params)
         if self.kind is POINTCLOUD:
             return fallback
-        return translate_or(f"share.project.{key}", fallback, **params)
+        return translate_or(f"share.{self.kind.name}.{key}", fallback, **params)
 
     # state -------------------------------------------------------------------------------------
     def _state_key(self) -> tuple[Any, ...]:
@@ -284,6 +290,8 @@ class ShareDialog:
             if progress.get("state") == "running":
                 self._render_running(progress)
             elif block is not None:
+                if progress.get("state") == "error":
+                    ui.label(str(progress.get("error") or self._t("error_unknown"))).classes("text-sm text-negative").mark("share-message")
                 self._render_result(block, share_state(block))
             elif progress.get("state") == "error":
                 self._render_message(str(progress.get("error") or self._t("error_unknown")), error=True)
@@ -328,15 +336,38 @@ class ShareDialog:
         show()
         ui.timer(0.1, count, once=True)
 
+    def _render_splat_choice(self) -> None:
+        """Project: checkbox "share splat"; both kinds: the file with its size when there is more than one."""
+        if not self.splat_sizes:
+            return
+        first = next(iter(self.splat_sizes))
+        options = {key: t(f"share.splat.file_{key}", size=max(1, round(size / 1e6))) for key, size in self.splat_sizes.items()}
+        chosen = self.splat or (DEFAULT_FILE if DEFAULT_FILE in options else first)
+
+        def update() -> None:
+            self.splat = files.value if include is None or include.value else None
+            files.set_enabled(self.splat is not None)
+
+        include = None
+        if self.kind is PROJECT:
+            include = ui.checkbox(t("share.splat.include"), value=self.splat is not None, on_change=update).mark("share-splat")
+        files = ui.select(options, value=chosen, label=t("share.splat.file"), on_change=update).props("outlined dense").classes("w-full").mark("share-splat-file")
+        ui.label(t("share.splat.hint")).classes("text-xs sam-muted")
+        update()
+
+    def _render_choices(self) -> None:
+        self._render_photo_choice()
+        self._render_splat_choice()
+
     def _render_start(self) -> None:
         max_points = f"{int(export.load_share_config()['max_points']):,}".replace(",", "'")
         ui.label(self._t("intro", max_points=max_points)).classes("text-sm")
-        self._render_photo_choice()
+        self._render_choices()
         self._footer((self._t("start"), self.start, "share-start"))
 
     def _render_message(self, message: str, *, error: bool = False) -> None:
         ui.label(message).classes("text-sm text-negative" if error else "text-sm").mark("share-message")
-        self._render_photo_choice()
+        self._render_choices()
         self._footer((self._t("retry"), self.start, "share-start"))
 
     def _render_running(self, progress: dict[str, Any]) -> None:
@@ -371,7 +402,7 @@ class ShareDialog:
                 ui.label(self._t("valid_until", date=_format_date(block["expires_at"]))).classes("text-sm").mark("share-valid-until")
             ui.label(self._t("info", points=f"{int(block.get('points', 0)):,}".replace(",", "'"), size=block.get("size_mb", 0))).classes("text-xs sam-muted")
             if self.kind is PROJECT:
-                labels = {"dxf": self._t("view_dxf"), "pc": self._t("view_pc"), "ifc": self._t("view_ifc")}
+                labels = {view: self._t(f"view_{view}") for view in ("dxf", "pc", "ifc", "splat")}
                 views = [labels[view] for view in block.get("views", []) if view in labels]
                 if views:
                     details = self._t("views_line", views=" · ".join(views))
@@ -384,15 +415,25 @@ class ShareDialog:
                     ui.label(self._t("photos_line", count=photos.get("included", 0))).classes("text-xs sam-muted").mark("share-photos-result")
                     if photos.get("withheld"):
                         ui.label(self._t("photos_withheld", count=photos["withheld"])).classes("text-xs text-warning").mark("share-photos-withheld")
+            splat = block.get("splat")
+            if isinstance(splat, dict):
+                ui.label(t(f"share.splat.file_{splat['file']}", size=max(1, round(splat["size_mb"])))).classes("text-xs sam-muted").mark("share-splat-result")
+                if splat.get("fallback"):
+                    ui.label(t("share.splat.fallback")).classes("text-xs text-warning").mark("share-splat-fallback")
             with ui.row().classes("gap-2"):
                 ui.button(self._t("copy"), on_click=lambda: self._copy(str(block["url"]))).props("outline dense").mark("share-copy")
                 ui.button(self._t("save_png"), on_click=self._save_png).props("outline dense").mark("share-save-png")
                 ui.button(self._t("open"), on_click=lambda: ui.navigate.to(str(block["url"]), new_tab=True)).props("outline dense").mark("share-open")
-        self._render_photo_choice()
+        available = self.kind.available(self.project_dir, None)
+        if available:
+            self._render_choices()
+        else:
+            ui.label(t("share.source_gone")).classes("text-sm text-warning").mark("share-source-gone")
         buttons: list[tuple[str, Any, str]] = []
         if not expired and block.get("expires_at"):
             buttons.append((self._t("extend"), self.extend, "share-extend"))
-        buttons.append((self._t("recreate"), self.recreate, "share-recreate"))
+        if available:
+            buttons.append((self._t("recreate"), self.recreate, "share-recreate"))
         buttons.append((self._t("delete"), self.delete, "share-delete"))
         self._footer(*buttons)
 
@@ -407,16 +448,21 @@ class ShareDialog:
             ui.label(self._t("confirm")).classes("text-sm")
             if self.photos:
                 ui.label(self._t("confirm_photos")).classes("text-sm").mark("share-confirm-photos")
+            if self.kind is PROJECT and self.splat:
+                ui.label(t("share.splat.confirm")).classes("text-sm").mark("share-confirm-splat")
             with ui.row().classes("justify-end w-full gap-2"):
                 ui.button(self._t("confirm_no"), on_click=confirm.close).props("flat").mark("share-confirm-no")
                 ui.button(self._t("confirm_yes"), on_click=lambda: self._confirmed(confirm)).mark("share-confirm-yes")
         confirm.open()
 
     def _confirmation_keys(self) -> list[str]:
-        """Photos need their own consent: an earlier confirmation was given for a package without them."""
+        """Photos and splat need their own consent: an earlier confirmation was given for a package without them."""
         if self.kind is POINTCLOUD:
             return ["share_confirmed"]
-        return ["project_share_confirmed", *(["project_share_photos_confirmed"] if self.photos else [])]
+        if self.kind is SPLAT:
+            return ["splat_share_confirmed"]
+        return ["project_share_confirmed", *(["project_share_photos_confirmed"] if self.photos else []),
+                *(["project_share_splat_confirmed"] if self.splat else [])]
 
     def _confirmed(self, confirm: ui.dialog) -> None:
         manager = ProjectManager()
@@ -429,7 +475,8 @@ class ShareDialog:
 
     def _launch(self) -> None:
         try:
-            share_manager.start(self.project_dir, kind=self.kind, **({"photos": True} if self.photos else {}))
+            share_manager.start(self.project_dir, kind=self.kind, **({"photos": True} if self.photos else {}),
+                                **({"splat": self.splat} if self.splat else {}))
         except Exception as error:  # e.g. missing credentials: show it, never hang
             LOGGER.warning("share start failed: %s", error)
             ui.notify(str(error), type="negative")
@@ -449,8 +496,8 @@ class ShareDialog:
         self.render()
 
     def recreate(self) -> None:
-        if self.photos:
-            self.start()  # asks once more when photos are new in this share
+        if self.photos or self.splat:
+            self.start()  # asks once more when photos or the splat are new in this share
         else:
             self._launch()
 
@@ -461,7 +508,11 @@ class ShareDialog:
             ui.notify(str(error), type="negative")
             return
         ui.notify(self._t("deleted"))
-        self.render()
+        if self.kind.available(self.project_dir, None):
+            self.render()
+        else:
+            self.close()
+            self.on_gone()
 
     def _copy(self, url: str) -> None:
         ui.run_javascript(f"navigator.clipboard.writeText({url!r})")
@@ -477,45 +528,48 @@ class ShareDialog:
 # button
 # ------------------------------------------------------------------------------------------------
 
+def _open_on_click(button: ui.button, project_dir: Path, kind: ShareKind) -> None:
+    """The click opens the share dialog of ``kind``, after the Cloudflare setup when that is still missing."""
+
+    def open_share() -> None:
+        ShareDialog(project_dir, kind=kind, on_gone=button.delete).open()
+
+    button.on_click(lambda: open_setup_dialog(open_share) if needs_credentials() else open_share())
+
+
+def _has_link(project_dir: Path, kind: ShareKind) -> bool:
+    """A link exists or is being made: it must stay reachable in the app even when its data is gone or switched off."""
+    return get_share(project_dir, kind=kind) is not None or share_manager.status(project_dir, kind=kind).get("state") == "running"
+
+
 def render_share_button(project_dir: Path | None, project: dict[str, Any] | None) -> ui.button | None:
     """"Teilen (QR)" button: disabled with a tooltip until step 6 is done; opens setup or share dialog."""
     if project_dir is None:
         return None
-    available = share_available(project_dir, project)
+    available = share_available(project_dir, project) or _has_link(project_dir, POINTCLOUD)
     button = ui.button(t("share.button"), icon="qr_code_2").props("outline dense no-caps").mark("share-button")
     if not available:
         button.props("disable")
         with button:
             ui.tooltip(t("share.unavailable"))
         return button
-
-    def open_share() -> None:
-        ShareDialog(project_dir).open()
-
-    def clicked() -> None:
-        if needs_credentials():
-            open_setup_dialog(open_share)
-        else:
-            open_share()
-
-    button.on_click(clicked)
+    _open_on_click(button, project_dir, POINTCLOUD)
     return button
 
 
 def render_project_share_button(project_dir: Path | None, project: dict[str, Any] | None) -> ui.button | None:
-    """Render the complete-project QR sharing button when all project views are available."""
-    if project_dir is None or not project_share_available(project_dir, project):
+    """Render the complete-project QR sharing button when all project views are available or a link exists."""
+    if project_dir is None or not (project_share_available(project_dir, project) or _has_link(project_dir, PROJECT)):
         return None
     button = ui.button(t("share.project.button"), icon="qr_code_2").props("outline dense no-caps").classes("w-full q-mt-sm").mark("project-share-button")
+    _open_on_click(button, project_dir, PROJECT)
+    return button
 
-    def open_share() -> None:
-        ShareDialog(project_dir, kind=PROJECT).open()
 
-    def clicked() -> None:
-        if needs_credentials():
-            open_setup_dialog(open_share)
-        else:
-            open_share()
-
-    button.on_click(clicked)
+def render_splat_share_button(project_dir: Path | None, project: dict[str, Any] | None = None) -> ui.button | None:
+    """"Teilen (QR)" of the splat section: shares the splat alone; nothing without a finished splat or an existing link."""
+    if project_dir is None or not (splat_share_available(project_dir, project) or _has_link(project_dir, SPLAT)):
+        return None
+    button = ui.button(t("share.button"), icon="qr_code_2").props("outline dense no-caps").mark("splat-share-button")
+    _open_on_click(button, project_dir, SPLAT)
     return button

@@ -39,7 +39,7 @@ NiceGUI pages  (samcloud/app)
 | `samcloud/bench/` | benchmark harness (`python -m samcloud.bench`, `samcloud.bench.optimize_loop`): measures a `*_bench` copy of a project on fixed metric sets and compares candidate states |
 | `samcloud/report/` | processing report PDF and its data layer (`collect.py`, `run_metrics_writer.py`); see [protocol.md](protocol.md) |
 | `samcloud/splat/` | optional Gaussian splat of a photo project; everything about the external trainer is in `trainer.py` and `trainer_worker.py`; see [splat.md](splat.md) |
-| `samcloud/share/` | sharing a classified point cloud and the exports as a static viewer package with a QR code; `photos.py` adds the pixelated photos and documents the camera list `data/photos.json` |
+| `samcloud/share/` | sharing a classified point cloud and the exports as a static viewer package with a QR code; `photos.py` adds the pixelated photos and documents the camera list `data/photos.json`, `splat.py` packs the splat with the viewer of `samcloud/viewer/splat_viewer`; look, header and footer of all pages: `viewer_template/css/samcloud.css` and `js/header.js` |
 | `samcloud/tools/` | command-line helpers (class import from a Nomivox preset, gravity alignment, `class_audit` for comparing classification variants, `capture_figures` for the figures of the [capture guides](capture/360_camera.md)) |
 | `samcloud/engine/` | the processing implementation; see below |
 

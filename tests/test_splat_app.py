@@ -212,6 +212,7 @@ async def test_finished_section_embeds_the_viewer_and_asks_before_it_replaces(tm
     _result(project)
     async with _page("/splat", _splat_route, project, monkeypatch) as user:
         assert "/splat-viewer/index.html" in _element(user, "splat-frame").props["src"]
+        await user.should_see(marker="splat-share-button")
         await user.should_see("8,600,000")
         await user.should_see("137 MB")
         user.find(marker="splat-start").click()
