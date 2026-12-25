@@ -65,19 +65,16 @@ def view_score(eye: np.ndarray, yaw: float, pitch: float, cloud: np.ndarray, uni
 
 def storeys(floors: np.ndarray, unit: float = 1.0) -> list[float]:
     """Heights of the distinct floors the captures stand on, lowest first; stairs in between are left out."""
-    heights = np.sort(floors)
-    groups = np.split(heights, np.flatnonzero(np.diff(heights) > 0.25 * unit) + 1)
-    levels: list[tuple[float, int]] = []
-    for group in groups:
-        z, count = float(np.median(group)), len(group)
-        if count < 0.05 * len(heights):
-            continue
-        if levels and z - levels[-1][0] < STOREY_M * unit:
-            if count > levels[-1][1]:
-                levels[-1] = (z, count)
-        else:
-            levels.append((z, count))
-    return [z for z, _ in levels]
+    left, levels = np.sort(floors), []
+    while len(left):
+        # most captures within 15 cm
+        counts = np.searchsorted(left, left + 0.15 * unit, "right") - np.searchsorted(left, left - 0.15 * unit)
+        best = left[counts.argmax()]
+        if counts.max() < max(1, 0.05 * len(floors)):
+            break
+        levels.append(float(np.median(left[np.abs(left - best) <= 0.15 * unit])))
+        left = left[np.abs(left - best) > STOREY_M * unit]
+    return sorted(levels)
 
 
 def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, unit: float = 1.0, indoor: bool = False,

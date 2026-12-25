@@ -22,6 +22,7 @@ DEFAULT_RATES: dict[str, float] = {
     "undistortion": 0.03,          # per image
     "dense_stereo": 15.4,          # per image and pass at 3200 px / 3 iterations
     "dense_fusion": 1.45,          # per image
+    "splat": 2.0,                  # per image (optional; masks and trainings)
     "classification": 4.6,         # per image
     "depth_prior": 0.6,            # per image (Depth-Anything-V2, indoor only)
     "point_cleaning": 0.4,         # per image (free-space check over all views)
@@ -78,6 +79,7 @@ STAGE_LABELS: dict[str, str] = {
     "undistortion": "Bilder entzerren",
     "dense_stereo": "Tiefenkarten",
     "dense_fusion": "Dichte Punktwolke fusionieren",
+    "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
     "depth_prior": "Tiefenschätzung (Depth-Anything-V2)",
     "point_cleaning": "Streupunkte entfernen",
@@ -100,6 +102,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "mapping": re.compile(r"Registering image #\d+ \(num_reg_frames=(\d+)\)"),
     "dense_stereo": re.compile(r"Processing view (\d+) / (\d+)"),
     "dense_fusion": re.compile(r"Fusing image \[(\d+)/(\d+)\]"),
+    "splat": re.compile(r"\[splat\] \w+ (\d+)/(\d+)"),
     "classification": re.compile(r"images:\s+\d+%\|.*?\|\s*(\d+)/(\d+)"),
 }
 
@@ -182,7 +185,7 @@ class RateStore:
 class _Stage:
     name: str
     units: float
-    status: str = "pending"          # pending | running | done | skipped
+    status: str = "pending"          # pending | running | done | skipped | failed
     done_fraction: float = 0.0
     started_at: float | None = None
     finished_at: float | None = None
@@ -238,6 +241,12 @@ class ProgressEstimator:
         if learn and stage.started_at is not None:
             self.rates.update(stage.name, stage.finished_at - stage.started_at, stage.units)
 
+    def fail_stage(self) -> None:
+        """End the running optional stage as failed; its time teaches nothing and the run goes on."""
+        stage = self.current
+        if stage is not None:
+            stage.status, stage.finished_at = "failed", self.clock()
+
     def set_units(self, name: str, units: float) -> None:
         """Change the planned work of a stage that has not finished yet."""
         stage = self._find(name)
@@ -290,6 +299,9 @@ class ProgressEstimator:
             self.update((self._stereo_pass - 1) * views + view - 1, max(passes, self._stereo_pass) * views)
             return True
         if stage.name == "dense_fusion" and (match := _PATTERNS["dense_fusion"].search(line)):
+            self.update(int(match.group(1)), int(match.group(2)))
+            return True
+        if stage.name == "splat" and (match := _PATTERNS["splat"].search(line)):
             self.update(int(match.group(1)), int(match.group(2)))
             return True
         if stage.name == "classification" and (match := _PATTERNS["classification"].search(line)):

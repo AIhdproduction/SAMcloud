@@ -65,13 +65,14 @@ _PHASE_STAGES = {
     "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
     "control_points": ("control_points",),
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
+    "splat": ("splat",),
     "classification": ("classification",),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
                    "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
 }
 
 # Order of the processing phases; the live status follows the estimator's running stage.
-_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "classification", "refinement")
+_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
 
 _TIME_GROUPS = (
     ("Bilder vorbereiten", ("Preparing images",)),
@@ -675,7 +676,7 @@ def _phase_eta(stage: str, statuses: dict, progress: dict) -> float | None:
     remaining = 0.0
     found = False
     for item in _phase_items(stage, progress):
-        if item.get("status") in {"done", "skipped"}:
+        if item.get("status") in {"done", "skipped", "failed"}:
             continue
         found = True
         if item.get("status") == "running" and progress.get("stage_eta_seconds") is not None:

@@ -39,6 +39,7 @@
     "undistortion": "Bilder entzerren",
     "dense_stereo": "Tiefenkarten",
     "dense_fusion": "Dichte Punktwolke fusionieren",
+    "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
     "depth_prior": "Tiefenschätzung (Depth Anything V2)",
     "point_cleaning": "Streupunkte entfernen",
