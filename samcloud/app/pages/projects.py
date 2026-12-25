@@ -12,6 +12,7 @@ from nicegui import events, ui
 from samcloud.acquisition.preflight import PreflightResult
 from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined, project_recordings
 from samcloud.acquisition.scan import SCAN
+from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
 from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
 from samcloud.app.components.project_focus import FocusField
@@ -27,6 +28,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
+from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
@@ -50,6 +52,7 @@ from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
 from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
+from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
 
 
 class TranslatedOptions(Mapping):
@@ -485,6 +488,17 @@ def render() -> None:
                 value="large",
             ).mark("create-depth-model")
 
+            with ui.column().classes("w-full gap-1") as splat_box:
+                splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
+                with ui.column().classes("q-pl-md"):
+                    licence_note()
+                with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
+                    splat_quality = ui.select(
+                        quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
+                    ).classes("w-full max-w-md").mark("create-splat-quality")
+                    ui.label(t("splat.create.hint")).classes("sam-muted text-sm max-w-[52rem]")
+                    trainer_note()
+
             ai_defaults = creation_ai_defaults()
             try:
                 ai_settings: Any = load_settings()
@@ -803,7 +817,7 @@ def render() -> None:
                 """A laser scan needs its files and the classification only; everything about photos disappears."""
                 scan = capture_type.value == SCAN
                 for element in (class_set, apriltag_switch, tag_fields, control_points_mode, depth_model,
-                                storage_card):
+                                splat_box, storage_card):
                     element.set_visibility(not scan)
                 classification_engine.set_visibility(not scan and class_set.value == "outdoor")
                 # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
@@ -881,6 +895,8 @@ def render() -> None:
                         apriltag_crs=tag_crs.value if tag_upload["path"] else None,
                     )
                     scan_form.cancel()
+                    if splat_switch.value and not scan:
+                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value)
                     if focus_field is not None:
                         project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)
@@ -1037,7 +1053,7 @@ def _extend_project(project_directory: Path) -> None:
 
 def _project_is_processing(project_directory: Path) -> bool:
     """Protect projects with active persisted or in-memory processing jobs."""
-    if state.processing.is_running(project_directory):
+    if state.processing.is_running(project_directory) or splat_jobs.status(project_directory)["state"] in {"waiting", "running"}:
         return True
     project = state.projects.load(project_directory)
     return any(

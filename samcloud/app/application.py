@@ -10,8 +10,8 @@ import numpy as np
 from nicegui import app, ui
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from samcloud.app import export_queue
-from samcloud.app.pages import control_points, dense_cloud, dxf, home, projects, settings, sparse_cloud, targets
+from samcloud.app import export_queue, splat_jobs
+from samcloud.app.pages import control_points, dense_cloud, dxf, home, projects, settings, sparse_cloud, splat, targets
 from samcloud.app.i18n import current_language, t
 from samcloud.app.state import state
 from samcloud.app.dxf_controller import DxfPageController
@@ -27,6 +27,7 @@ from samcloud.control_points.repository import (
     set_detection_observation_enabled,
     set_detection_role,
 )
+from samcloud.splat.meta import load_splat_meta, splat_directory
 from samcloud.viewer.preview import _ply_header_size, _read_ply_header, ensure_preview
 from samcloud.viewer.potree import ensure_potree, potree_status, start_potree_build
 from samcloud.viewer.cameras import camera_payload, camera_thumbnail
@@ -520,6 +521,19 @@ def bim_ifc(level_key: str):
     return FileResponse(path, media_type="application/x-step", filename=path.name, headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/splat/files/{file_path:path}")
+def splat_file(file_path: str):
+    """Serve splat_meta.json and the files it lists, nothing else of products/splat."""
+    project_directory = state.active_project_directory
+    if project_directory is None:
+        return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
+    meta = load_splat_meta(project_directory)
+    if meta is None or file_path not in {"splat_meta.json", *(entry["path"] for entry in meta["files"].values())}:
+        return JSONResponse({"error": t("app.errors.file_not_found")}, status_code=404)
+    # "identity": the app must not compress hundreds of megabytes once more on the way
+    return FileResponse(splat_directory(project_directory) / file_path, headers={"Cache-Control": "no-cache", "Content-Encoding": "identity"})
+
+
 def _review_action(payload: dict[str, object], action):
     project_directory = state.active_project_directory
     if project_directory is None:
@@ -543,14 +557,17 @@ def _required_text(payload: dict[str, object], key: str) -> str:
 def create_application() -> None:
     """Register every page before the NiceGUI server starts."""
     app.add_static_files("/assets-static", ASSETS_DIRECTORY)
+    app.add_static_files("/splat-viewer", Path(__file__).resolve().parents[1] / "viewer" / "splat_viewer")
     ui.page("/")(home.render)
     ui.page("/projects")(projects.render)
     ui.page("/sparse")(sparse_cloud.render)
     ui.page("/control-points")(control_points.render)
     ui.page("/targets")(targets.render)
     ui.page("/dense")(dense_cloud.render)
+    ui.page("/splat")(splat.render)
     app.get("/dxf", include_in_schema=False)(dxf.redirect_to_plan)
     ui.page("/dxf/plan")(dxf.render_plan)
     ui.page("/dxf/ifc")(dxf.render_ifc)
     ui.page("/settings")(settings.render)
     app.timer(1.0, export_queue.tick)  # exports go on whatever page is open
+    app.timer(1.0, splat_jobs.tick)

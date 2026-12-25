@@ -1,0 +1,121 @@
+{
+  "title": "Gaussian Splat",
+  "not_survey": "Visualisierung, keine Vermessungsdaten",
+  "no_project": "Öffne ein Projekt, um seinen Gaussian Splat anzuzeigen.",
+  "off": "Der Gaussian Splat ist für dieses Projekt ausgeschaltet. Einschalten geht auf der Seite der dichten Punktwolke.",
+  "open_full": "Im ganzen Fenster öffnen",
+  "start": "Splat berechnen",
+  "recompute": "Neu berechnen",
+  "cancel": "Abbrechen",
+  "waiting": "Wartet, bis die Grafikkarte frei ist",
+  "waiting_hint": "Eine andere Berechnung läuft noch. Der Splat startet danach von selbst, solange SAMcloud geöffnet bleibt.",
+  "running_hint": "Du kannst diese Seite verlassen, die Berechnung läuft weiter. Andere Berechnungen mit der Grafikkarte sind so lange gesperrt.",
+  "failed": "Die Berechnung ist fehlgeschlagen",
+  "cancelled": "Die letzte Berechnung wurde abgebrochen.",
+  "error_details": "Technische Details",
+  "empty": {
+    "title": "Noch kein Gaussian Splat",
+    "text": "Ein Gaussian Splat zeigt das Projekt fast wie auf den Fotos. Man kann sich darin frei bewegen. Zum Messen ist er nicht gedacht, dafür bleibt die Punktwolke."
+  },
+  "compute": {
+    "title": "Berechnung"
+  },
+  "quality": {
+    "label": "Qualität",
+    "fine": "Fein (Standard, passt sich der Grösse an)",
+    "compact": "Kompakt",
+    "rooms": "Nach Räumen bzw. Bereichen"
+  },
+  "quality_hint": {
+    "fine": "Ein einziger Splat für das ganze Projekt. Die Detailmenge richtet sich nach der Grösse.",
+    "compact": "Kleinere Datei für Handy und langsame Verbindungen, mit weniger Details.",
+    "rooms": "Jeder Raum oder Bereich wird einzeln berechnet und am Schluss zusammengefügt. Das dauert länger und lohnt sich bei grossen Projekten."
+  },
+  "estimate": {
+    "calculating": "Schätzung wird berechnet …",
+    "failed": "Für dieses Projekt ist keine Schätzung möglich.",
+    "text": "Etwa {splats} Splats, {size}, Dauer rund {time}",
+    "recommended": "Empfohlen ist hier «{quality}». {reason}"
+  },
+  "span": {
+    "short": "unter 1 min",
+    "minutes": "{minutes} min",
+    "hours": "{hours} h {minutes} min"
+  },
+  "facts": {
+    "splats": "Splats",
+    "size": "Dateigrösse",
+    "photos": "Fotos",
+    "total": "Rechenzeit",
+    "created": "Erstellt am",
+    "details": "Wie er berechnet wurde",
+    "made_with": "Berechnet mit {name}"
+  },
+  "replace": {
+    "title": "Splat neu berechnen?",
+    "text": "Das neue Ergebnis ersetzt den vorhandenen Splat."
+  },
+  "trainer": {
+    "unavailable": "Der Splat lässt sich auf diesem Computer noch nicht berechnen. Vorhandene Splats kannst du trotzdem ansehen.",
+    "missing": "Das Trainingsprogramm PERF-GS wurde nicht gefunden. Es gehört nicht zu SAMcloud und muss separat eingerichtet werden. Den Ordner trägst du in config/splat.yaml ein.",
+    "no_environment": "PERF-GS ist vorhanden, aber seine Python-Umgebung fehlt. Schliesse die Installation von PERF-GS ab.",
+    "wrong_version": "Die installierte Version von PERF-GS passt nicht zu SAMcloud.",
+    "no_gpu": "Es wurde keine NVIDIA-Grafikkarte gefunden."
+  },
+  "switch": {
+    "label": "Gaussian Splat",
+    "hint": "Zusätzliche, fotoähnliche 3D-Ansicht. Beim Einschalten wird noch nichts berechnet.",
+    "on": "Beim Ausschalten wird nur der Abschnitt ausgeblendet, Ergebnisse bleiben erhalten.",
+    "open": "Zum Gaussian Splat",
+    "busy": "Der Splat wird gerade berechnet. Brich die Berechnung zuerst ab."
+  },
+  "create": {
+    "switch": "Gaussian Splat berechnen",
+    "hint": "Zusätzliche, fotoähnliche 3D-Ansicht zum Anschauen, nicht zum Messen. Sie wird direkt nach der dichten Punktwolke berechnet und verlängert die Verarbeitung. Wie lange das dauert, zeigt das Projekt, sobald die Punktwolke fertig ist."
+  },
+  "step": {
+    "starting": "Wird gestartet",
+    "prepare": "Vorbereiten",
+    "masks": "Personen und Tiere ausblenden",
+    "masks_persons": "Personen ausblenden",
+    "masks_pets": "Tiere ausblenden",
+    "masks_combine": "Masken zusammenführen",
+    "points": "Punkte vorbereiten",
+    "reference": "Erster Durchgang für die Helligkeit",
+    "exposure": "Helligkeit der Fotos angleichen",
+    "start_points": "Startpunkte setzen",
+    "compact": "Kompakten Splat trainieren",
+    "train": "Splat trainieren",
+    "train_area": "Bereich {number} trainieren",
+    "merge": "Bereiche zusammenfügen",
+    "joint": "Übergänge angleichen",
+    "evaluate": "Ergebnis prüfen",
+    "publish": "Dateien schreiben"
+  },
+  "error": {
+    "no_dense": "Der Splat braucht die fertige dichte Punktwolke. Schliesse zuerst die Verarbeitung ab.",
+    "already_running": "Der Splat dieses Projekts wird bereits berechnet.",
+    "interrupted": "Die Berechnung wurde unterbrochen, zum Beispiel durch einen Neustart des Computers. Starte sie erneut, fertige Schritte werden übernommen.",
+    "blocks_other_jobs": "Für «{project}» wird gerade ein Gaussian Splat berechnet. Warte, bis er fertig ist, oder brich ihn ab.",
+    "gpu_memory": "Auf der Grafikkarte ist zu wenig Speicher frei. Schliesse andere Programme, die sie nutzen, und versuche es noch einmal.",
+    "too_large": "Die Punktwolke ist zu gross für einen Splat.",
+    "no_project": "Der Projektordner wurde nicht gefunden.",
+    "scan": "Ein Scan-Projekt hat keine Fotos, aus denen ein Splat entstehen könnte.",
+    "memory": "Der Arbeitsspeicher oder der Speicher der Grafikkarte hat nicht gereicht. Schliesse andere Programme oder wähle die Qualität «Kompakt».",
+    "timeout": "Die Berechnung kam lange nicht voran und wurde beendet. Starte sie erneut.",
+    "training": "Das Trainingsprogramm hat mit einem Fehler abgebrochen.",
+    "failed": "Die Berechnung ist an einem unerwarteten Fehler gescheitert.",
+    "no_photos": "Die Fotos des Projekts fehlen oder haben sich seit der Berechnung der Punktwolke geändert.",
+    "no_points": "Für einen Bereich gibt es keine passenden Fotos.",
+    "photo": "Ein Foto konnte nicht gelesen werden."
+  },
+  "reason": {
+    "low_memory": "Auf der Grafikkarte ist zu wenig Speicher für eine feinere Qualität frei.",
+    "large": "Das Projekt ist gross. In Teilen berechnet, bleiben mehr Details erhalten."
+  },
+  "step_optional": "Optional · {status}",
+  "licence": {
+    "title": "Nicht kommerziell nutzbar",
+    "text": "Die Lizenz des Splat-Rechners (PERF-GS) ist für kommerzielle Nutzung noch nicht bestätigt."
+  }
+}

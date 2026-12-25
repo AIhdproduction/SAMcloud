@@ -1,0 +1,392 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Gaussian splat in the app: switch, section states, creation option and the runs next to other heavy jobs."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import psutil
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from nicegui import ui
+from nicegui.testing.user import User
+from nicegui.testing.user_simulation import user_simulation
+
+from samcloud.app import export_queue, layout, splat_jobs
+from samcloud.app.pages import dense_cloud, home as home_page, projects as projects_page, splat as splat_page
+from samcloud.app.state import state as app_state
+from samcloud.splat import plan, trainer
+from samcloud.splat.meta import now, write_json
+from samcloud.splat.settings import read_splat_settings, write_splat_settings
+
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+ESTIMATE = {"splats": 2_400_000, "steps": 30_000, "minutes": 65.0, "vram_gb": 8.0, "file_mb": 40.0, "pieces": 1,
+            "recommended": "rooms", "reason_key": "splat.reason.large"}
+
+
+def _project(root: Path, name: str = "Flat", *, enabled: bool = True, scan: bool = False, dense: str = "completed") -> Path:
+    project = (root / name).resolve()
+    project.mkdir(parents=True)
+    document: dict[str, Any] = {"project": {"name": name, "updated_at": "2026-01-01T00:00:00+00:00"},
+                                "settings": {"classification": {"class_set": "indoor"}, "splat": {"enabled": enabled, "quality": "fine"}},
+                                "workflow": {"dense_cloud": dense}}
+    if scan:
+        document["acquisition"] = {"type": "scan"}
+    (project / "project.samcloud.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    return project
+
+
+def _status(project: Path, state: str, **values: Any) -> None:
+    write_json(project / "products/splat/splat_status.json",
+               {"state": state, "step": "train", "progress": 0.0, "message_key": "", "error": "", "started_at": now(), "updated_at": now(), **values})
+
+
+def _running(project: Path, process: psutil.Process, progress: float = 0.42) -> None:
+    _status(project, "running", progress=progress, pid=process.pid, pid_started_at=process.create_time())
+
+
+def _result(project: Path) -> None:
+    folder = project / "products/splat"
+    (folder / "web").mkdir(parents=True, exist_ok=True)
+    (folder / "web/fine.spz").write_bytes(b"splats")
+    (folder / "secret.txt").write_text("no", encoding="utf-8")
+    write_json(folder / "splat_meta.json", {
+        "schema": 1, "quality": "fine", "created_at": "2026-12-25T10:00:00+00:00", "environment": "indoor",
+        "files": {"fine": {"path": "web/fine.spz", "bytes": 137_000_000, "splats": 8_600_000, "sh_degree": 1}},
+        "default_file": "fine", "bounds": {"min": [0, 0, 0], "max": [5, 5, 3]}, "eye_height_m": 1.6,
+        "start_views": [{"position": [1, 1, 1.6], "look_at": [3, 3, 1.6], "label_de": "", "label_en": ""}], "floors": [],
+        "timings_s": {"train": 3600}, "total_s": 4500, "metrics": {"photos_total": 2231}, "trainer": {"name": "Trainer", "version": "1"}})
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(app_state.projects, "projects_directory", tmp_path)
+    monkeypatch.setattr(trainer, "availability", lambda: {"ok": True, "reason_key": "", "path": ""})
+    monkeypatch.setattr(plan, "estimate", lambda project, quality: {**ESTIMATE})
+    monkeypatch.setattr(app_state.processing, "any_running", lambda: False)
+    monkeypatch.setattr(export_queue, "any_running", lambda: False)
+    for store in (splat_jobs._processes, splat_jobs._waiting, splat_jobs._start_errors):
+        store.clear()
+    yield
+    for process in splat_jobs._processes.values():
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    for store in (splat_jobs._processes, splat_jobs._waiting, splat_jobs._start_errors):
+        store.clear()
+
+
+@pytest.fixture
+def sleeper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs are a process that only waits."""
+    monkeypatch.setattr(splat_jobs, "_launch", lambda _project: subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+
+
+def _splat_route() -> None:
+    splat_page.render()
+
+
+def _dense_route() -> None:
+    dense_cloud.render()
+
+
+def _workflow_route() -> None:
+    home_page._render_workflow(app_state.active_project())
+
+
+def _projects_route() -> None:
+    projects_page.render()
+
+
+# NiceGUI's test reset drops sys.modules entries of page modules outside "tests."; keep samcloud loaded.
+for _route in (_splat_route, _dense_route, _projects_route, _workflow_route):
+    _route.__module__ = "tests.splat_app_route"
+
+
+@asynccontextmanager
+async def _page(path: str, route: Any, project: Path | None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[User]:
+    monkeypatch.setattr(app_state, "active_project_directory", project)
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/dense")(_dense_route)
+        ui.page("/splat")(_splat_route)
+        if path in ("/projects", "/workflow"):
+            ui.page(path)(route)
+        await user.open(path)
+        yield user
+
+
+def _element(user: User, marker: str) -> Any:
+    return next(iter(user.find(marker=marker).elements))
+
+
+# --------------------------------------------------------------------------- navigation and switch
+
+
+def test_navigation_shows_the_section_below_the_dense_cloud_only_when_switched_on(tmp_path: Path) -> None:
+    def paths(project: Path) -> list[str]:
+        return [path for _, path, _ in layout._visible_navigation(True, project)]
+
+    on = paths(_project(tmp_path, "On"))
+    assert on.index("/splat") == on.index("/dense") + 1
+    assert "/splat" not in paths(_project(tmp_path, "Off", enabled=False))
+    assert "/splat" not in paths(_project(tmp_path, "Scan", scan=True))
+
+
+@pytest.mark.anyio
+async def test_switch_turns_the_section_on_and_off_and_keeps_the_result(tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path, enabled=False)
+    _result(project)
+    async with _page("/dense", _dense_route, project, monkeypatch) as user:
+        user.find(marker="splat-switch").click()
+        await user.should_see(marker="splat-facts")
+        assert read_splat_settings(project)["enabled"]
+        await user.open("/dense")
+        user.find(marker="splat-switch").click()
+        await user.should_not_see(marker="splat-open")
+        assert not read_splat_settings(project)["enabled"]
+    assert (project / "products/splat/web/fine.spz").is_file()
+
+
+@pytest.mark.anyio
+async def test_scan_project_offers_no_switch(tmp_path, monkeypatch) -> None:
+    async with _page("/dense", _dense_route, _project(tmp_path, scan=True), monkeypatch) as user:
+        await user.should_not_see(marker="splat-switch")
+
+
+# --------------------------------------------------------------------------- section states
+
+
+@pytest.mark.anyio
+async def test_empty_section_shows_the_estimate_and_the_better_quality(tmp_path, monkeypatch) -> None:
+    async with _page("/splat", _splat_route, _project(tmp_path), monkeypatch) as user:
+        await user.should_see(marker="splat-empty")
+        await user.should_see("About 2,400,000 splats, 40 MB, takes around 1 h 05 min")
+        await user.should_see("By rooms or areas")
+        await user.should_see("it keeps more detail")
+        await user.should_see("Visualisation, not survey data")
+        assert _element(user, "splat-start").enabled
+
+
+@pytest.mark.anyio
+async def test_missing_trainer_and_unfinished_cloud_disable_the_button(tmp_path, monkeypatch) -> None:
+    async with _page("/splat", _splat_route, _project(tmp_path, dense="running"), monkeypatch) as user:
+        await user.should_see(marker="splat-not-ready")
+        assert not _element(user, "splat-start").enabled
+    monkeypatch.setattr(trainer, "availability", lambda: {"ok": False, "reason_key": "splat.trainer.missing", "path": ""})
+    async with _page("/splat", _splat_route, _project(tmp_path, "Other"), monkeypatch) as user:
+        await user.should_see(marker="splat-no-trainer")
+        assert not _element(user, "splat-start").enabled
+
+
+@pytest.mark.anyio
+async def test_progress_of_a_run_from_before_an_app_restart_is_shown(tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path)
+    _running(project, psutil.Process())
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_see("42 %")
+        await user.should_see(marker="splat-cancel")
+        await user.should_not_see(marker="splat-start")
+
+
+@pytest.mark.anyio
+async def test_failed_section_shows_the_reason_and_can_start_again(tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path)
+    _status(project, "failed", message_key="splat.error.gpu_memory", error="CUDA out of memory")
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_see("does not have enough free memory")
+        assert _element(user, "splat-start").enabled
+
+
+@pytest.mark.anyio
+async def test_finished_section_embeds_the_viewer_and_asks_before_it_replaces(tmp_path, monkeypatch, sleeper) -> None:
+    project = _project(tmp_path)
+    _result(project)
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        assert "/splat-viewer/index.html" in _element(user, "splat-frame").props["src"]
+        await user.should_see("8,600,000")
+        await user.should_see("137 MB")
+        user.find(marker="splat-start").click()
+        await user.should_see(marker="splat-replace")
+        assert splat_jobs.status(project)["state"] == "idle"
+        user.find(marker="splat-replace").click()
+        await user.should_see(marker="splat-progress")
+        assert splat_jobs.status(project)["state"] == "running"
+
+
+# --------------------------------------------------------------------------- workflow step
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("state", "text", "css"), [
+    ("ready", "Optional · Ready", ""), ("not_started", "Optional · Not started", ""), ("waiting", "Optional · Queued", ""),
+    ("running", "Running · 42 %", "is-active"), ("done", "Completed · 1 h 15 min", "is-complete"),
+    ("failed", "Optional · Failed", ""), ("cancelled", "Optional · Cancelled", "")])
+async def test_workflow_step_follows_the_dense_cloud_in_every_state(tmp_path, monkeypatch, state, text, css) -> None:
+    project = _project(tmp_path, dense="not_started" if state == "not_started" else "completed")
+    if state == "done":
+        _result(project)
+    if state == "running":
+        _running(project, psutil.Process())
+    elif state == "waiting":
+        splat_jobs._waiting.append(project)
+    elif state in ("done", "failed", "cancelled"):
+        _status(project, state)
+    async with _page("/workflow", _workflow_route, project, monkeypatch) as user:
+        assert _element(user, "splat-step-status").text.lower() == text.lower()
+        classes = _element(user, "splat-step-item").classes
+        assert [name for name in classes if name.startswith("is-")] == ([css] if css else [])
+        await (user.should_see if state == "running" else user.should_not_see)(marker="splat-step-bar")
+        await user.should_see(marker="splat-step-open")
+
+
+@pytest.mark.anyio
+async def test_workflow_is_unchanged_without_the_splat_and_numbered_with_it(tmp_path, monkeypatch) -> None:
+    on, off = _project(tmp_path, "On"), _project(tmp_path, "Off", enabled=False)
+    keys = {p.name: [key for _, key in home_page._workflow_steps(app_state.projects.load(p))] for p in (on, off)}
+    assert "splat" not in keys["Off"] and [key for key in keys["On"] if key != "splat"] == keys["Off"]
+    assert keys["On"].index("splat") == keys["On"].index("dense_cloud") + 1
+    assert "splat" not in [key for _, key in home_page._workflow_steps(None)]
+    async with _page("/workflow", _workflow_route, off, monkeypatch) as user:
+        await user.should_not_see(marker="splat-step-item")
+        reloads: list[bool] = []
+        monkeypatch.setattr(ui.navigate, "reload", lambda: reloads.append(True))
+        write_splat_settings(off, enabled=True)
+        for _ in range(60):
+            if reloads:
+                break
+            await asyncio.sleep(0.1)
+        assert reloads
+
+
+def test_computing_time_and_protocol_count_the_splat_once(tmp_path) -> None:
+    from samcloud.report.collect import _Builder, _runtimes
+
+    project = _project(tmp_path)
+    _result(project)
+    (project / "reports").mkdir()
+    metrics: dict[str, Any] = {
+        "status": "Completed", "started_at": "2026-01-01", "total_seconds": 100.0,
+        "stage_seconds": {"Sparse reconstruction": 40.0, "Dense fusion": 50.0, "SAM3 classification": 10.0}}
+
+    def save() -> None:
+        for name in ("run_metrics.json", "run_metrics_1.json"):
+            write_json(project / "reports" / name, metrics)
+
+    save()
+    summary = home_page._processing_time_summary(project)
+    assert summary["groups"]["Gaussian Splat"] == 4500 and summary["total_seconds"] == 4600
+    names = [step["name"] for step in _runtimes(_Builder(project, "runtimes", {})).data["steps"]]
+    assert names == ["Sparse reconstruction", "Dense fusion", "Gaussian splat", "SAM3 classification"]
+    write_splat_settings(project, enabled=False)
+    assert home_page._processing_time_summary(project)["total_seconds"] == 100
+    write_splat_settings(project, enabled=True)
+    metrics["stage_seconds"]["Splat"], metrics["total_seconds"] = 30.0, 130.0  # made by the pipeline itself
+    save()
+    assert home_page._processing_time_summary(project)["total_seconds"] == 130
+    assert "Gaussian splat" not in [step["name"] for step in _runtimes(_Builder(project, "runtimes", {})).data["steps"]]
+
+
+# --------------------------------------------------------------------------- creation
+
+
+@pytest.mark.anyio
+async def test_creation_option_is_off_and_hidden_for_scans(tmp_path, monkeypatch) -> None:
+    async with _page("/projects", _projects_route, None, monkeypatch) as user:
+        assert _element(user, "create-splat").value is False
+        box = _element(user, "create-splat").parent_slot.parent
+        assert box.visible
+        select = next(e for e in user.find(ui.select).elements if "scan" in (e.options or {}))
+        with user:
+            select.value = "scan"
+        assert not box.visible
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/projects", "/dense", "/splat"])
+async def test_every_splat_option_says_that_commercial_use_is_not_allowed(tmp_path, monkeypatch, path) -> None:
+    async with _page(path, _projects_route, _project(tmp_path, enabled=path == "/splat"), monkeypatch) as user:
+        await user.should_see("Not for commercial use")
+        await user.should_see("The licence of the splat trainer (PERF-GS) is not yet confirmed for commercial use.")
+
+
+# --------------------------------------------------------------------------- runs
+
+
+def test_run_waits_for_other_jobs_and_only_one_runs(tmp_path, monkeypatch, sleeper) -> None:
+    busy = [True]
+    monkeypatch.setattr(app_state.processing, "any_running", lambda: busy[0])
+    first, second = _project(tmp_path, "A"), _project(tmp_path, "B")
+    splat_jobs.request(first, "compact")
+    splat_jobs.request(second)
+    assert read_splat_settings(first)["quality"] == "compact"
+    assert [splat_jobs.status(p)["state"] for p in (first, second)] == ["waiting", "waiting"]
+    with pytest.raises(ValueError):
+        splat_jobs.request(first)
+    busy[0] = False
+    splat_jobs.tick()
+    splat_jobs.tick()
+    assert [splat_jobs.status(p)["state"] for p in (first, second)] == ["running", "waiting"]
+    with pytest.raises(ValueError, match="A"):
+        splat_jobs.require_idle()
+    splat_jobs.cancel(first)
+    assert splat_jobs.status(first)["state"] == "cancelled"
+    splat_jobs.tick()
+    assert splat_jobs.status(second)["state"] == "running"
+    splat_jobs.cancel(second)
+    splat_jobs.require_idle()
+
+
+def test_run_from_before_a_restart_blocks_others_and_can_be_cancelled(tmp_path) -> None:
+    project = _project(tmp_path)
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        _running(project, psutil.Process(process.pid))
+        assert splat_jobs.running_project() == project
+        splat_jobs.cancel(project)
+        process.wait(timeout=10)
+        assert splat_jobs.status(project)["state"] == "cancelled"
+        assert splat_jobs.running_project() is None
+    finally:
+        process.kill()
+
+
+def test_other_heavy_jobs_are_refused_while_a_splat_runs(tmp_path) -> None:
+    project, other = _project(tmp_path, "A"), _project(tmp_path, "B")
+    _running(project, psutil.Process())
+    with pytest.raises(ValueError, match="A"):
+        app_state.processing.start_pipeline(other)
+
+
+def test_run_that_cannot_start_is_reported_in_the_section(tmp_path, monkeypatch) -> None:
+    def broken(_project: Path) -> None:
+        raise OSError("no disk space")
+
+    monkeypatch.setattr(splat_jobs, "_launch", broken)
+    project = _project(tmp_path)
+    splat_jobs.request(project)
+    assert splat_jobs.status(project) == {"state": "failed", "error": "no disk space"}
+
+
+# --------------------------------------------------------------------------- files
+
+
+def test_only_the_files_of_the_splat_are_served(tmp_path, monkeypatch) -> None:
+    from nicegui import app
+
+    import samcloud.app.application  # noqa: F401 - registers the routes
+
+    project = _project(tmp_path)
+    _result(project)
+    monkeypatch.setattr(app_state, "active_project_directory", project)
+    client = TestClient(app)
+    assert client.get("/api/splat/files/splat_meta.json").json()["schema"] == 1
+    assert client.get("/api/splat/files/web/fine.spz").content == b"splats"
+    for path in ("secret.txt", "splat_status.json", "web/..%2Fsecret.txt", "..%2F..%2Fproject.samcloud.yml"):
+        assert client.get(f"/api/splat/files/{path}").status_code == 404
