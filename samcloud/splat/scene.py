@@ -19,7 +19,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from samcloud.splat.meta import read_json, write_json
 from samcloud.splat.plan import EXTRA_SHARE, local_spacing, voxel_first
 from samcloud.splat.source import Cameras, Photo, SplatError
 
@@ -60,24 +59,14 @@ def link(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
-def photo_digests(folder: Path, names: list[str], store: Path) -> list[str]:
-    """SHA-256 of every photo. ``store`` keeps them with size and time of the file: only changed photos are read again."""
-    known = (read_json(store) or {}).get(str(folder), {})
-
-    def digest(name: str) -> list:
-        path = folder / name
-        state = path.stat()
-        old = known.get(name)
-        if old and old[:2] == [state.st_size, state.st_mtime_ns]:
-            return old
-        with path.open("rb") as file:
-            return [state.st_size, state.st_mtime_ns, hashlib.file_digest(file, "sha256").hexdigest()]
+def photo_digests(folder: Path, names: list[str]) -> list[str]:
+    """SHA-256 of every photo. Always read: a changed copy can have the size and the time of the original."""
+    def digest(name: str) -> str:
+        with (folder / name).open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
 
     with ThreadPoolExecutor(8) as pool:
-        found = dict(zip(names, pool.map(digest, names)))
-    if found != known:
-        write_json(store, {**(read_json(store) or {}), str(folder): found})
-    return [found[name][2] for name in names]
+        return list(pool.map(digest, names))
 
 
 def identity_of(names: list[str], digests: list[str]) -> str:
@@ -94,7 +83,7 @@ class Photos:
         held = set(self.held_out)
         self.train = [i for i in range(len(self.items)) if i not in held]
         names = [photo.name for photo in self.items]
-        digests = photo_digests(folder, names, work / "photos.json")
+        digests = photo_digests(folder, names)
         # Named by the content of the photo: the label of one photo can never cover another. Indoors there is no sky.
         self._labels = [self.labels / f"{digest[:32]}_{'in' if indoor else 'out'}.png" for digest in digests]
         self.identity = identity_of(names, digests)

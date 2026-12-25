@@ -431,7 +431,7 @@ def test_finished_run_removes_its_intermediate_files_only(fake_run, quality):
     assert all(path.read_bytes() == b"mine" for path in foreign)
     assert all(path.read_bytes() == content for path, content in photos.items())  # hard links in work point at them
     left = {name for name in _files(folder / "work") if not name.startswith(("labels/", "logs/")) and name != "run.lock"}
-    small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json", "photos.json"}
+    small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json"}
     assert left == small | {"notes.txt", "free_a/1.jpg", "scene/my.txt", "even/plan.jpg"}
     assert set(meta.load_splat_meta(project)["files"]) == {"compact", quality} and cleanup.intermediate_files(project) == []
 
@@ -646,36 +646,47 @@ def test_persons_of_a_new_photo_set_are_masked_and_the_trainer_sees_the_new_phot
     assert cv2.imread(str(work / "scene/masks/00005.png"), 0)[20, 15] == 0
 
 
+def _originals(project, monkeypatch):
+    """The photos the dense ones were made from, on their own disk, and a COLMAP that only copies them."""
+    folder = project.parent / "photos"
+    shutil.copytree(project / "products/dense/images", folder)
+    path = project / "project.samcloud.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["acquisition"]["sources"] = {"image_directory": str(folder)}
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def undistort(project_dir, data, cameras, work):
+        assert not list((work / "undistorted").rglob("*.*")), "nothing of an earlier run is left"
+        shutil.copytree(folder, work / "undistorted/images", dirs_exist_ok=True)
+
+    monkeypatch.setattr(run, "_undistort", undistort)
+    return folder
+
+
+def _blacken(photo, size=None):
+    """Replace a photo by a black one that is older than everything else; ``size`` pads the file to that length."""
+    cv2.imwrite(str(photo), np.zeros((48, 64, 3), np.uint8))
+    if size:
+        photo.write_bytes(photo.read_bytes().ljust(size, b"\0"))
+        assert photo.stat().st_size == size
+    os.utime(photo, (1e9, 1e9))
+
+
+def _trained_picture(project):
+    return cv2.imread(str(meta.splat_directory(project) / "work/scene_plain/images/00007.jpg"))
+
+
 @pytest.mark.parametrize("originals", [False, True])
 def test_a_replaced_photo_is_trained_again_after_a_finished_run(fake_run, monkeypatch, originals):
     """Somebody makes a person unrecognisable in one photo; the dense cloud stays the same."""
     project, state = fake_run
-    dense = project / "products/dense/images/front"
-    folder = dense
-    if originals:  # the project also has the photos the dense ones were made from
-        folder = project.parent / "photos" / "front"
-        shutil.copytree(dense, folder)
-        for path in folder.iterdir():
-            os.utime(path, (1e9, 1e9))
-        path = project / "project.samcloud.yml"
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        data["acquisition"]["sources"] = {"image_directory": str(folder.parent)}
-        path.write_text(yaml.safe_dump(data), encoding="utf-8")
-
-        def undistort(project_dir, data, cameras, work):
-            shutil.copytree(folder.parent, work / "undistorted/images", dirs_exist_ok=True)
-
-        monkeypatch.setattr(run, "_undistort", undistort)
+    folder = _originals(project, monkeypatch) if originals else project / "products/dense/images"
     assert run.run_splat(project, "fine") == 0 and run.run_splat(project, "rooms") == 0
-    photo, trained = folder / "a 008.jpg", len(state["trained"])
+    photo, trained = folder / "front/a 008.jpg", len(state["trained"])
     before = photo.read_bytes()
-    reads = []
-    real = scene.hashlib.file_digest
-    monkeypatch.setattr(scene.hashlib, "file_digest", lambda file, name: reads.append(1) or real(file, name))
-    assert run.run_splat(project, "rooms") == 0 and len(state["trained"]) == trained and reads == []  # nothing changed, nothing read
     os.utime(photo)
     assert run.run_splat(project, "rooms") == 0 and len(state["trained"]) == trained  # only the time changed
-    cv2.imwrite(str(photo), np.zeros((48, 64, 3), np.uint8))
+    _blacken(photo)
     _keep_work(project)
     state["stop"], state["error"] = "compact", source.SplatError("splat.error.memory", "full")
     assert run.run_splat(project, "rooms") == 1
@@ -685,16 +696,58 @@ def test_a_replaced_photo_is_trained_again_after_a_finished_run(fake_run, monkey
     assert run.run_splat(project, "rooms") == 0 and "area_1" in state["trained"]
     data = meta.load_splat_meta(project)
     assert data["outdated"] is False and set(data["files"]) == {"compact", "rooms"}  # not the old fine one
-    assert cv2.imread(str(meta.splat_directory(project) / "work/scene_plain/images/00007.jpg")).max() == 0
+    assert _trained_picture(project).max() == 0  # and not the old picture, although the copy is older than the dense ones
     state["trained"] = []
     assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
     photo.write_bytes(before)
     state["trained"] = []
     assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
-    if originals:  # the disk with the photos is not connected
-        folder.parent.rename(project.parent / "away")
-        state["trained"] = []
-        assert run.run_splat(project, "fine") == 0 and state["trained"] == []
+    assert _trained_picture(project).max() > 0
+
+
+def test_a_replaced_photo_of_the_same_size_and_time_is_noticed(fake_run, monkeypatch):
+    project, state = fake_run
+    photo = _originals(project, monkeypatch) / "front/a 008.jpg"
+    os.utime(photo, (1e9, 1e9))
+    _keep_work(project)
+    assert run.run_splat(project, "fine") == 0 and _trained_picture(project).max() > 0
+    _blacken(photo, photo.stat().st_size)
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"] and _trained_picture(project).max() == 0
+
+
+def test_photos_replaced_while_their_disk_was_away_are_noticed(fake_run, monkeypatch):
+    """The first run only had the copies of the dense step: that says nothing about the real photos."""
+    project, state = fake_run
+    folder, away = _originals(project, monkeypatch), project.parent / "away"
+    folder.rename(away)
+    _keep_work(project)
+    assert run.run_splat(project, "fine") == 0 and meta.load_splat_meta(project)["photos"][0] == "dense"
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and state["trained"] == []  # still away, same copies
+    _blacken(away / "front/a 008.jpg")
+    away.rename(folder)
+    assert meta.load_splat_meta(project)["outdated"] is False  # can be viewed until somebody makes it again
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"] and _trained_picture(project).max() == 0
+    assert meta.load_splat_meta(project)["photos"][0] == "source"
+    folder.rename(away)  # away again: the dense copies show the old picture and are not used
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 1 and state["trained"] == []
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["last_attempt"]["message_key"] == "splat.error.no_photos"
+
+
+def test_a_result_that_does_not_know_its_photos_stays_visible_and_is_made_again(fake_run):
+    project, state = fake_run
+    assert run.run_splat(project, "fine") == 0
+    folder = meta.splat_directory(project)
+    for path in folder / "splat_meta.json", folder / "work/steps.json":
+        data = meta.read_json(path)
+        (data if "photos" in data else data["done_fine"]["meta"]).pop("photos")
+        meta.write_json(path, data)
+    assert meta.load_splat_meta(project)["outdated"] is False
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
 
 
 def test_link_replaces_the_picture_of_another_source(tmp_path, monkeypatch):
@@ -710,22 +763,35 @@ def test_link_replaces_the_picture_of_another_source(tmp_path, monkeypatch):
     assert target.read_bytes() == b"old"
 
 
-def test_own_undistorted_photos_only_count_for_the_same_dense_cloud(tmp_path, monkeypatch):
+def test_own_undistorted_photos_only_count_for_the_same_dense_cloud_and_photos(tmp_path, monkeypatch):
     project = _project(tmp_path / "project", photos=2)
-    cameras, work, calls = source.read_cameras(project / "products/dense/sparse"), tmp_path / "work", []
-    (project / "products/dense/images").rename(tmp_path / "moved")
+    photos = _originals(project, monkeypatch)
+    data = source.load_project(project)
+    cameras, work, calls = source.read_cameras(project / "products/dense/sparse"), project / "products/splat/work", []
+    copy = run._undistort
+    monkeypatch.setattr(run, "_undistort", lambda *a: calls.append(1) or copy(*a))
+    own = work / "undistorted/images"
+    shutil.copytree(photos, own)  # left by a stopped run, without a note
+    (own / "front/gone.jpg").write_bytes(b"old")
+    for dense, identity, expected in ([4], ["source", "a"], 1), ([4], ["source", "a"], 1), ([5], ["source", "a"], 2), ([5], ["source", "b"], 3):
+        assert run._photo_folder(project, data, cameras, work, dense, identity) == own
+        assert len(calls) == expected and not (own / "front/gone.jpg").exists()
+    monkeypatch.setattr(run, "_undistort", lambda *a: (_ for _ in ()).throw(source.SplatError("splat.error.no_photos", "stopped")))
+    with pytest.raises(source.SplatError):
+        run._photo_folder(project, data, cameras, work, [5], ["source", "c"])
+    assert not (work / "undistorted/source.json").exists()  # nothing half made can count later
 
-    def undistort(project_dir, data, cameras, work):
-        calls.append(1)
-        for photo in cameras.photos:
-            path = work / "undistorted/images" / photo.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes((tmp_path / "moved" / photo.name).read_bytes())
 
-    monkeypatch.setattr(run, "_undistort", undistort)
-    for made_from, expected in ([4, "a"], 1), ([4, "a"], 1), ([4, "b"], 2):
-        assert run._photo_folder(project, {}, cameras, work, made_from) == work / "undistorted/images"
-        assert len(calls) == expected
+def test_undistorted_photos_behind_a_link_are_not_used(tmp_path, monkeypatch):
+    project = _project(tmp_path / "project", photos=2)
+    photos = _originals(project, monkeypatch)
+    cameras, work = source.read_cameras(project / "products/dense/sparse"), project / "products/splat/work"
+    (work / "undistorted").mkdir(parents=True)
+    _junction(work / "undistorted/images", photos)
+    before = _files(photos)
+    with pytest.raises(OSError):
+        run._photo_folder(project, source.load_project(project), cameras, work, [4], ["source", "a"])
+    assert _files(photos) == before
 
 
 def test_splat_of_another_dense_cloud_is_outdated(fake_run):

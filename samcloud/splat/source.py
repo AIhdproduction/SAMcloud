@@ -118,53 +118,46 @@ def read_cameras(model_dir: Path) -> Cameras:
     return Cameras(table, photos, points)
 
 
-def source_photos(project_dir: Path, project: dict[str, Any]) -> Path | None:
-    """Folder with the photos the dense ones are made from: cube faces of a 360 capture, frames of a video or the photos."""
+def source_folder(project_dir: Path, project: dict[str, Any]) -> Path | None:
+    """Where the photos are that the dense ones are made from: cube faces of a 360 capture, frames of a video or the
+    photos. The folder can be missing (disk not connected)."""
     from samcloud.acquisition.video import effective_image_directory
 
     cubemap = Path(project_dir) / "inputs" / "cubemap"
-    folder = cubemap if cubemap.is_dir() else effective_image_directory(project_dir, project)
-    return folder if folder is not None and folder.is_dir() else None
+    return cubemap if cubemap.is_dir() else effective_image_directory(project_dir, project)
 
 
-def photo_folder(project_dir: Path, cameras: Cameras, undistorted: Path | None = None, originals: Path | None = None) -> Path | None:
-    """Folder with the photos of the dense cameras; 360 cube faces are used directly. None: undistort first.
+def holds(folder: Path, cameras: Cameras) -> bool:
+    return all((folder / photo.name).is_file() for photo in cameras.photos)
 
-    ``undistorted``: photos the splat step made itself, if they belong to these cameras. Copies in the dense folders do
-    not count when one of the ``originals`` was changed after them."""
+
+def fits(folder: Path, cameras: Cameras) -> bool:
+    """All photos are there, in the size of the dense cameras."""
     from PIL import Image
 
-    products = Path(project_dir) / "products"
-    sparse = resolve_sparse_model(products / "sparse")
-    candidates = [products / "dense" / "images", Path(project_dir) / "processing_cache" / "dense" / "images"]
-    if originals is not None:
-        candidates = [folder for folder in candidates if not _older(folder, originals, cameras)]
-    if undistorted is not None:
-        candidates.append(undistorted)
-    cubemap = Path(project_dir) / "inputs" / "cubemap"
-    if cubemap.is_dir() and sparse is not None:
-        try:  # undistortion changed nothing: identical pinhole cameras
-            if read_cameras(sparse).table == cameras.table:
-                candidates.append(cubemap)
-        except SplatError:
-            pass
-    for folder in candidates:
-        if all((folder / photo.name).is_file() for photo in cameras.photos):
-            sizes = cameras.table[cameras.photos[0].camera_id][:2]
-            with Image.open(folder / cameras.photos[0].name) as image:
-                if image.size == tuple(sizes):
-                    return folder
+    if not holds(folder, cameras):
+        return False
+    with Image.open(folder / cameras.photos[0].name) as image:
+        return image.size == tuple(cameras.table[cameras.photos[0].camera_id][:2])
+
+
+def dense_copies(project_dir: Path, cameras: Cameras) -> Path | None:
+    """Undistorted photos the dense step left. Nothing proves which version of the photos they show."""
+    for folder in (Path(project_dir) / "products" / "dense" / "images", Path(project_dir) / "processing_cache" / "dense" / "images"):
+        if fits(folder, cameras):
+            return folder
     return None
 
 
-def _older(folder: Path, originals: Path, cameras: Cameras) -> bool:
-    for photo in cameras.photos:
-        try:
-            if (originals / photo.name).stat().st_mtime_ns > (folder / photo.name).stat().st_mtime_ns:
-                return True
-        except OSError:
-            continue
-    return False
+def needs_no_undistortion(project_dir: Path, folder: Path, cameras: Cameras) -> bool:
+    """Cube faces: the cameras of the alignment are already those of the dense cloud."""
+    sparse = resolve_sparse_model(Path(project_dir) / "products" / "sparse")
+    if folder != Path(project_dir) / "inputs" / "cubemap" or sparse is None:
+        return False
+    try:
+        return read_cameras(sparse).table == cameras.table and fits(folder, cameras)
+    except SplatError:
+        return False
 
 
 def cloud_file(project_dir: Path) -> Path:

@@ -51,6 +51,17 @@ def intermediate_files(project_dir: Path) -> list[Path]:
     return found
 
 
+def clear_undistorted(project_dir: Path) -> None:
+    """Remove the photos undistorted by an earlier run; raises OSError when something is left that is not ours."""
+    products = Path(os.path.realpath(project_dir)) / "products"
+    folder = products / "splat" / "work" / "undistorted"
+    for path in intermediate_files(project_dir):
+        if folder in path.parents:
+            remove_generated(path, products)
+    if any(not path.is_dir() or path.is_symlink() for path in (folder / "images").rglob("*")):
+        raise OSError(f"Files that the splat step did not make are in {folder}")
+
+
 def clean_work(project_dir: Path, project: dict) -> int:
     """Remove the intermediate files after a successful run; returns the size of the removed files.
 

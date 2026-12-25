@@ -55,5 +55,11 @@ everything. Files that the splat step did not write itself, and links, are never
 
 A splat belongs to one dense reconstruction. After a new one `load_splat_meta` and `load_splat_status` return
 `outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
-result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again;
-pages do not look for it, because that would check every photo each time. Only one run per project works at a time (`work/run.lock`, released by the operating system when a run ends or dies).
+result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again
+with the new photo: it compares the content of all photos, never their times, and does not use the undistorted copies of
+the dense step, which may still show the old picture. Pages do not look for it, because that would check every photo
+each time. If the photos are not there (disk not connected), a new run stops with a message and the existing splat
+stays; only a project whose photos no run has seen is trained from the copies of the dense step, and again from the
+photos as soon as they are there. For a 360 project the photos are the cube faces: after changing a panorama, the cube
+faces must be made again first, otherwise the splat still shows the old picture. Only one run per project works at a
+time (`work/run.lock`, released by the operating system when a run ends or dies).
