@@ -71,7 +71,7 @@
     "hint": "Compact loads fastest, also on a phone. The splat is a visualisation, not survey data.",
     "fallback": "The chosen file is larger than the storage allows per file. The smaller file was shared instead.",
     "too_large": "The splat is too large for the storage: {size} MB, the limit is {limit} MB per file.",
-    "outdated": "The splat is outdated: the point cloud is newer. It can be shared again after it has been computed again.",
+    "outdated": "The splat is outdated: the point cloud or photos have changed. It can be shared again after it has been computed again.",
     "unavailable_error": "The project has no finished splat."
   },
   "setup": {

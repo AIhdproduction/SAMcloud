@@ -40,7 +40,7 @@ def unavailable_text(project_dir: Path | str) -> str:
     from samcloud.share.project import _text
 
     if splat_outdated(project_dir):
-        return _text("share.splat.outdated", "Der Splat ist veraltet: Die Punktwolke ist neuer. Er kann erst nach dem Neuberechnen geteilt werden.")
+        return _text("share.splat.outdated", "Der Splat ist veraltet: Punktwolke oder Fotos haben sich geändert. Er kann erst nach dem Neuberechnen geteilt werden.")
     return _text("share.splat.unavailable_error", "Das Projekt hat keinen fertigen Splat.")
 
 
