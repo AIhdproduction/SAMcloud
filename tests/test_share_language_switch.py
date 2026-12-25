@@ -33,7 +33,7 @@ def test_every_script_text_exists_in_both_languages() -> None:
         source = script.read_text(encoding="utf-8")
         table = re.search(r"(?:SAMLanguage\.texts\(|const TEXT = )(\{\n\s*de: \{.*?\n\s*\})\)?;\n", source, re.S)
         if table is None:
-            assert script.name in {"language.js", "hidden_cloud_navigation.js"}, script.name
+            assert script.name in {"language.js", "header.js", "hidden_cloud_navigation.js"}, script.name
             continue
         checked += 1
         texts = json.loads(subprocess.run(["node", "-e", f"console.log(JSON.stringify({table.group(1)}))"], capture_output=True, text=True,
@@ -45,15 +45,15 @@ def test_every_script_text_exists_in_both_languages() -> None:
         used = set(re.findall(r"""\b(?:t|text|setStatus|notify)\("(\w+)"[,)]""", source.replace(table.group(0), "")))
         known = set(texts["de"]) | (set(project._SHARE_IFC_TEXT_KEYS) if script.name == "share_viewer.js" else set())  # IFC texts: in the package
         assert used and used <= known, (script.name, used - known)
-    assert checked == 5
+    assert checked == 6
 
 
 def test_every_page_text_exists_in_both_languages() -> None:
-    assert len(PAGES) == 4
+    assert len(PAGES) == 5
     for page in PAGES:
         html = page.read_text(encoding="utf-8")
         assert "js/language.js" in html and "css/language.css" in html, page.name
-        assert html.index("js/language.js") < min(html.index(name) for name in ("js/register.js", "js/share_viewer.js") if name in html)
+        assert html.index("js/language.js") < min(html.index(name) for name in ("js/register.js", "js/share_viewer.js", "js/splat_page.js") if name in html)
         for kind in ("", "title-", "label-"):
             german, english = (re.findall(rf'data-{kind}{language}="([^"]+)"', html) for language in export.LANGUAGES)
             assert len(german) == len(english), (page.name, kind)

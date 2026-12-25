@@ -978,7 +978,8 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 | Button | Where | Available when | Content |
 |---|---|---|---|
 | **Share (QR)** | Dense cloud | step 6 is finished | classified point cloud |
-| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos |
+| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos and the splat |
+| **Share (QR)** in the splat section | Overview | the splat is finished | the splat alone |
 
 A project share of the indoor example (apartment `test_home_v13_tag`) is online:
 [point cloud, DXF plan and IFC model](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html).
@@ -997,6 +998,15 @@ the neighbouring positions. Persons, screens and licence plates are pixelated wi
 the copy is written, and the copies carry no EXIF or GPS data. A photo that
 cannot be pixelated (for example without a free GPU) is left out, never shared
 as it is. Automatic detection can miss a person or a plate: check the shared photos.
+
+**Splat.** A finished Gaussian splat can be part of the project share or be shared
+alone. The dialog offers the splat files with their size: *Compact* is the default,
+*Fine* looks better and loads longer. If a file is larger than the storage takes,
+the smaller one is shared and the dialog says so. The splat shows the rooms
+photo-realistically and is **not** pixelated; photos and training data are never included.
+
+All shared pages have the look of the app, a link to this repository and the
+**DE | EN** switch.
 
 The files are uploaded to your own Cloudflare R2 bucket; a setup guide in the
 app asks for the five values it needs and stores them outside the repository
