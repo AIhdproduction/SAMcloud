@@ -57,6 +57,7 @@ Further documentation in [`docs/`](docs/):
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
+- [Splat](docs/splat.md): optional picture-like 3D view from an external, non-commercial trainer
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
 - [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
 - [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6

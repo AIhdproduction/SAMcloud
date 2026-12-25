@@ -13,7 +13,6 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.core.configuration import load_yaml
 from samcloud.core.project_manager import PROJECT_FILENAME
 from samcloud.core.sparse_model import resolve_sparse_model
-from samcloud.engine.ply_io import read_vertex_array
 
 
 class SplatError(RuntimeError):
@@ -68,25 +67,27 @@ def is_indoor(project: dict[str, Any]) -> bool:
     return ((project.get("settings") or {}).get("classification") or {}).get("class_set") == "indoor"
 
 
-def units_per_metre(project_dir: Path, indoor: bool = False) -> float:
-    """Cloud units per metre: 1 when metric, else the known, estimated or (indoors) storey-height scale, else 1."""
+CAMERA_HEIGHT_M, AERIAL_HEIGHT_M = 1.6, 30.0
+
+
+def units_per_metre(project_dir: Path, cameras: Cameras, cloud: np.ndarray) -> float:
+    """Cloud units per metre: 1 when metric, else the known or estimated scale. Right after the dense cloud there is
+    no estimate yet: then the capture height over the ground tells it (hand-held 1.6 m, looking down from the air 30 m)."""
     from samcloud.core.metric_scale import metric_scale_decision
+    from samcloud.splat.views import floor_below
 
     decision = metric_scale_decision(project_dir, with_estimate=True)
     if decision.units_per_metre:
         return float(decision.units_per_metre)
-    cloud = Path(project_dir) / "products" / "classified" / "classified.ply"
-    if decision.metric or not indoor or not cloud.is_file():
+    if decision.metric:
         return 1.0
-    from samcloud.colmap.surface_fusion import derive_units_per_metre
-    from samcloud.engine.class_refine.stage import class_names
-
-    vertex = read_vertex_array(cloud)
-    if "scalar_class" not in vertex.dtype.names:
+    centres = cameras.centres[:: max(1, len(cameras.photos) // 200)]
+    looking_down = np.mean([photo.forward[2] for photo in cameras.photos]) < -0.3
+    try:
+        height = float(np.median(centres[:, 2] - floor_below(centres, cloud[:: max(1, len(cloud) // 1_500_000)])))
+    except ValueError:
         return 1.0
-    names = [name.lower() for name in class_names("indoor")]
-    ids = {name: names.index(name) for name in ("floor", "ceiling") if name in names}
-    return float(derive_units_per_metre(vertex["z"], vertex["scalar_class"], ids)["units_per_metre"])
+    return height / (AERIAL_HEIGHT_M if looking_down else CAMERA_HEIGHT_M)
 
 
 def dense_model(project_dir: Path) -> Path:

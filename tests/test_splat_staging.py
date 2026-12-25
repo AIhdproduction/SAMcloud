@@ -1,198 +1,409 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""CPU tests of the Gaussian splat staging and report helpers with synthetic data."""
+"""The splat step without a graphics card: size, settings, meta and status, start views, browser file, trainer, run."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
+import struct
 import subprocess
 import sys
+import time
 
+import cv2
 import numpy as np
+import psutil
 import pycolmap
 import pytest
-from PIL import Image
+import yaml
 
-from samcloud.tools import splat_runs
-from samcloud.tools.splat_report import RUNS, choose_views
-from samcloud.tools.splat_runs import _JOB
-from samcloud.tools.splat_staging import stage_project, voxel_subsample
-
-OFFSET = np.array([2_688_100.0, 1_282_510.0, 460.0])
-NAMES = [f"{face}/panorama_{i:06d}.jpg" for face in ("front", "back", "left") for i in range(2)]
+from samcloud.splat import export, meta, plan, run, scene, settings, source, trainer, views
 
 
-def _project(root, points: bool, origin=OFFSET):
-    """Six cameras, by default in national coordinates; the base names repeat in every face folder."""
+def _facts(photos=2550, scale=1.0, **changes):
+    counts = {str(factor): round(9_600_000 * scale / factor**2) for factor in plan.LADDER}
+    return {"photos": photos, "width": 1232, "height": 1232, "focal": 615.0, "indoor": True, "units_per_metre": 1.0,
+            "counts": counts, **changes}
+
+
+# ---- size ----
+
+
+def test_steps_follow_the_photos_and_splats_the_surface():
+    flat, small = plan.size_for(_facts(), "fine", 20.0), plan.size_for(_facts(300, 0.2), "fine", 20.0)
+    assert flat["fine"].spacing == pytest.approx(0.012) and flat["pieces"] == 1 and flat["recommended"] == "fine"
+    assert flat["fine"].steps == pytest.approx(100_000, rel=0.01)
+    assert small["fine"].splats == pytest.approx(0.2 * flat["fine"].splats, rel=0.01) and small["fine"].steps == 30_000
+    assert flat["compact"].splats <= plan.MAX_COMPACT and flat["compact"].downsample == 2
+
+
+def test_spacing_uses_the_scale_of_the_cloud():
+    assert plan.size_for(_facts(units_per_metre=0.4), "fine", 20.0)["fine"].spacing == pytest.approx(0.0048)
+
+
+def test_too_large_for_the_card_recommends_rooms():
+    sizes = plan.size_for(_facts(scale=4), "fine", 20.0)
+    assert sizes["recommended"] == "rooms" and sizes["fine"].splats <= plan.capacity(20.0)
+    rooms = plan.size_for(_facts(scale=4), "rooms", 20.0)
+    assert rooms["pieces"] >= 2 and sizes["fine"].splats < rooms["rooms"].splats <= plan.MAX_TOTAL
+    assert 1.33 * rooms["rooms"].splats / rooms["pieces"] <= 1.01 * plan.capacity(20.0)
+
+
+def test_little_graphics_memory():
+    sizes = plan.size_for(_facts(), "fine", 8.6)
+    assert sizes["recommended"] == "compact" and sizes["fine"].splats <= plan.capacity(8.6)
+    with pytest.raises(source.SplatError) as error:
+        plan.size_for(_facts(), "fine", 5.0)
+    assert error.value.key == "splat.error.gpu_memory"
+
+
+def test_large_photos_are_trained_smaller():
+    drone = _facts(width=5280, height=3956)
+    assert plan.downsample_for(drone, 64) == 3 and plan.downsample_for(_facts(), 64) == 1
+    assert plan.downsample_for(_facts(), 8) > 1  # little RAM
+
+
+def test_far_surfaces_get_coarser_points():
+    spacing = plan.local_spacing(np.array([0.5, 2.0, 40.0]), 615.0, 0.012)
+    assert spacing[0] == spacing[1] == 0.012 and 0.1 < spacing[2] <= 3.3 * 40 / 615
+    xyz = np.random.default_rng(0).uniform(0, 1, (20_000, 3))
+    index = plan.voxel_first(xyz, np.where(xyz[:, 0] < 0.5, 0.05, 0.2))
+    assert (xyz[index, 0] < 0.5).sum() > 20 * (xyz[index, 0] >= 0.5).sum()
+
+
+# ---- project ----
+
+
+def _project(root, *, scan=False, photos=48):
+    """A room of 4 x 4 x 2.5 m with cameras on a circle; photos are plain pictures."""
     dense = root / "products" / "dense"
     (dense / "sparse").mkdir(parents=True)
-    (root / "project.samcloud.yml").write_text("{}", encoding="utf-8")
+    data = {"project": {"name": "test"}, "acquisition": {"capture_type": "laser_scan" if scan else "camera"}, "settings": {"classification": {"class_set": "indoor"},
+            "scale": {"cloud_units": "metric"}}}
+    (root / "project.samcloud.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
     model = pycolmap.Reconstruction()
-    model.add_camera_with_trivial_rig(pycolmap.Camera(model="PINHOLE", width=16, height=16, params=[8, 8, 8, 8], camera_id=1))
-    centres, rng = {}, np.random.default_rng(3)
-    for index, name in enumerate(NAMES, start=1):
-        quat = rng.normal(size=4)
-        rotation = pycolmap.Rotation3d(quat / np.linalg.norm(quat))
-        centres[name] = origin + rng.uniform(-5, 5, 3)
-        pose = pycolmap.Rigid3d(rotation, -rotation.matrix() @ centres[name])
-        model.add_image_with_trivial_frame(pycolmap.Image(name=name, camera_id=1, image_id=index), pose)
-        path = dense / "images" / name
+    model.add_camera_with_trivial_rig(pycolmap.Camera(model="PINHOLE", width=64, height=48, params=[40, 40, 32, 24], camera_id=1))
+    rng = np.random.default_rng(3)
+    for index in range(1, photos + 1):
+        turn = 2 * np.pi * index / photos
+        eye = np.array([1.0 * np.cos(turn), 1.0 * np.sin(turn), 1.5])
+        pose = np.array(run._look(eye.tolist(), (eye * [3, 3, 1]).tolist()))
+        model.add_image_with_trivial_frame(pycolmap.Image(name=f"front/a {index:03d}.jpg", camera_id=1, image_id=index),
+                                           pycolmap.Rigid3d(pycolmap.Rotation3d(pose[:, :3]), pose[:, 3]))
+        path = dense / "images" / "front" / f"a {index:03d}.jpg"
         path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (16, 16), (index * 30, 0, 0)).save(path)
-    if points:
-        model.add_point3D(origin + [1, 2, 3], pycolmap.Track(), np.array([10, 20, 30], np.uint8))
+        cv2.imwrite(str(path), rng.integers(60, 200, (48, 64, 3), np.uint8))
     model.write(dense / "sparse")
-    return centres
-
-
-def _read_like_perf_gs(scene):
-    """PERF-GS drops blank lines and then takes every second line as an image."""
-    lines = [line.split() for line in (scene / "sparse/0/images.txt").read_text().splitlines() if line.strip()][::2]
-    poses = {}
-    for parts in lines:
-        w, x, y, z = map(float, parts[1:5])
-        poses[parts[9]] = (pycolmap.Rotation3d(np.array([x, y, z, w])).matrix(), np.array(parts[5:8], float))
-    return poses
-
-
-def test_offset_and_names(tmp_path):
-    centres = _project(tmp_path, points=True)
-    with pytest.raises(ValueError, match="--offset"):
-        stage_project(tmp_path)
-    meta = stage_project(tmp_path, exclude_faces=("left",), offset=OFFSET)
-    scene = tmp_path / "products/splat/scene"
-    poses = _read_like_perf_gs(scene)
-    assert set(poses) == {name for name in NAMES if not name.startswith("left/")}
-    for name, (rotation, translation) in poses.items():
-        np.testing.assert_allclose(-rotation.T @ translation, centres[name] - OFFSET, atol=1e-6)
-        assert (scene / "images" / name).read_bytes() == (tmp_path / "products/dense/images" / name).read_bytes()
-    point = (scene / "sparse/0/points3D.txt").read_text().split()
-    np.testing.assert_allclose(np.array(point[1:4], float), [1, 2, 3], atol=1e-6)
-    assert point[4:7] == ["10", "20", "30"]
-    assert meta["offset"] == OFFSET.tolist()
-    assert stage_project(tmp_path, exclude_faces=("left",), offset=OFFSET) == meta
-
-
-def test_seed_from_cloud_without_sparse_points(tmp_path):
-    _project(tmp_path, points=False)
-    cloud = np.zeros(4000, [("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("red", "u1"), ("green", "u1"), ("blue", "u1")])
-    cloud["x"] = np.random.default_rng(0).uniform(0, 4, 4000)
-    header = "ply\nformat binary_little_endian 1.0\nelement vertex 4000\n" + "".join(
+    side = rng.uniform(-2, 2, (60_000, 3))
+    side[:, 2] = rng.uniform(0, 2.5, 60_000)
+    face = rng.integers(0, 6, 60_000)
+    for n, (axis, value) in enumerate([(0, -2), (0, 2), (1, -2), (1, 2), (2, 0), (2, 2.5)]):
+        side[face == n, axis] = value
+    cloud = np.zeros(60_000, [("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("red", "u1"), ("green", "u1"), ("blue", "u1")])
+    for n, name in enumerate("xyz"):
+        cloud[name] = side[:, n]
+    header = "ply\nformat binary_little_endian 1.0\nelement vertex 60000\n" + "".join(
         f"property {'float' if name in 'xyz' else 'uchar'} {name}\n" for name in cloud.dtype.names) + "end_header\n"
-    (tmp_path / "products/dense/fused.ply").write_bytes(header.encode() + cloud.tobytes())
-    meta = stage_project(tmp_path, offset=OFFSET, seed_points=50)
-    assert 0 < meta["initial_points"] <= 50
-    xyz = np.random.default_rng(1).uniform(0, 3, (5000, 3))
-    first, second = voxel_subsample(xyz, 200), voxel_subsample(xyz, 200)
-    assert len(first[0]) <= 200 and np.array_equal(first[0], second[0])
+    (dense / "fused.ply").write_bytes(header.encode() + cloud.tobytes())
+    return root
 
 
-VIEWS = [{"image_name": NAMES[i % 6], "psnr_srgb": 20.0 + (i * 7) % 12, "ssim_srgb": 0.8, "width": 8, "height": 8,
-          "render_png": "cam_0000.png"} for i in range(12)]
+def test_settings_are_off_by_default_and_never_on_for_scans(tmp_path):
+    project = _project(tmp_path / "photo")
+    assert settings.read_splat_settings(project) == {"enabled": False, "quality": "fine"}
+    assert settings.write_splat_settings(project, enabled=True, quality="rooms") == {"enabled": True, "quality": "rooms"}
+    assert settings.read_splat_settings(project) == {"enabled": True, "quality": "rooms"}
+    with pytest.raises(ValueError):
+        settings.write_splat_settings(project, quality="best")
+
+
+def test_scan_projects_are_refused(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    monkeypatch.setattr(source, "is_scan", lambda data: True)
+    monkeypatch.setattr(settings, "is_scan", lambda data: True)
+    with pytest.raises(ValueError):
+        settings.write_splat_settings(project, enabled=True)
+    assert plan.estimate(project, "fine")["reason_key"] == "splat.error.scan"
+    assert run.run_splat(project, "fine") == 1
+    assert meta.load_splat_status(project)["message_key"] == "splat.error.scan"
+
+
+def test_estimate_without_a_dense_cloud(tmp_path):
+    (tmp_path / "project.samcloud.yml").write_text("{}", encoding="utf-8")
+    assert plan.estimate(tmp_path, "fine")["reason_key"] == "splat.error.no_dense"
+
+
+# ---- meta and status ----
+
+
+def _meta(folder):
+    (folder / "web").mkdir(parents=True, exist_ok=True)
+    (folder / "web" / "fine.spz").write_bytes(b"x")
+    return {"schema": 1, "quality": "fine", "files": {"fine": {"path": "web/fine.spz", "bytes": 1, "splats": 1, "sh_degree": 1}},
+            "default_file": "fine", "start_views": [{"position": [0, 0, 1.6], "look_at": [1, 0, 1.6]}],
+            "bounds": {"min": [0, 0, 0], "max": [1, 1, 1]}}
+
+
+def test_meta_is_only_accepted_when_complete_and_inside_the_folder(tmp_path):
+    folder = meta.splat_directory(tmp_path)
+    good = _meta(folder)
+    meta.write_json(folder / "splat_meta.json", good)
+    assert meta.load_splat_meta(tmp_path)["quality"] == "fine"
+    (tmp_path / "secret.spz").write_bytes(b"x")
+    for change in ({"files": {"fine": {"path": "../../secret.spz"}}}, {"files": {"fine": {"path": str(tmp_path / "secret.spz")}}},
+                   {"files": {"fine": {"path": "web/none.spz"}}}, {"start_views": []}, {"schema": 2}, {"default_file": "rooms"},
+                   {"bounds": {"min": [0, 0], "max": [1, 1, 1]}}, {"files": {}}):
+        assert not meta.valid_meta({**good, **change}, folder), change
+    (folder / "splat_meta.json").write_text("{", encoding="utf-8")
+    assert meta.load_splat_meta(tmp_path) is None
+
+
+def test_status_of_a_dead_or_reused_process_is_failed(tmp_path):
+    assert meta.load_splat_status(tmp_path) is None
+    meta.write_status(tmp_path, "running", "train", 0.5, started_at=meta.now())
+    path = meta.splat_directory(tmp_path) / "splat_status.json"
+    status = meta.load_splat_status(tmp_path)
+    assert status["state"] == "running" and status["pid"] == os.getpid()
+    meta.write_json(path, {**status, "pid_started_at": status["pid_started_at"] - 100})
+    assert meta.load_splat_status(tmp_path)["message_key"] == "splat.error.interrupted"
+    assert meta.cancel_run(tmp_path) is False  # the pid belongs to somebody else
+
+
+def test_cancel_stops_the_run_and_its_children(tmp_path):
+    code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+    process = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        # the venv python.exe is a launcher: the process that works is its child
+        own, end = psutil.Process(process.pid), time.time() + 20
+        while len(own.children(recursive=True)) < (3 if sys.prefix != sys.base_prefix else 1) and time.time() < end:
+            time.sleep(0.1)
+        family = [own, *own.children(recursive=True)]
+        assert len(family) > 1
+        meta.write_json(meta.splat_directory(tmp_path) / "splat_status.json", {
+            "state": "running", "step": "train", "progress": 0.4, "pid": own.pid, "pid_started_at": own.create_time()})
+        assert meta.cancel_run(tmp_path) is True
+        assert not psutil.wait_procs(family, timeout=10)[1]
+        assert meta.load_splat_status(tmp_path)["state"] == "cancelled"
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+# ---- start views ----
+
+
+def test_start_view_has_free_space_and_looks_along_the_room():
+    rng = np.random.default_rng(0)
+    cloud = rng.uniform([0, 0, 0], [8, 3, 2.5], (200_000, 3))
+    wall = rng.integers(0, 6, len(cloud))
+    for n, (axis, value) in enumerate([(0, 0), (0, 8), (1, 0), (1, 3), (2, 0), (2, 2.5)]):
+        cloud[wall == n, axis] = value
+    centres = np.array([[0.2, 0.2, 1.4], [1.5, 1.5, 1.4], [4, 1.5, 1.4], [7.8, 1.5, 1.4]])
+    about = views.describe(centres, np.tile([1.0, 0, 0], (4, 1)), cloud, indoor=True)
+    first = about["start_views"][0]
+    look = np.array(first["look_at"]) - first["position"]
+    assert first["position"][:2] in ([1.5, 1.5], [4, 1.5]) and first["position"][2] == pytest.approx(1.6, abs=0.05)
+    assert abs(look[0]) > 5 * abs(look[1]) and look[2] == 0
+    assert [floor["z"] for floor in about["floors"]] == [pytest.approx(0, abs=0.05)]
+    scaled = views.describe(centres * 0.4, np.tile([1.0, 0, 0], (4, 1)), cloud * 0.4, unit=0.4, indoor=False)
+    assert scaled["eye_height_m"] == pytest.approx(0.64) and scaled["floors"] == []
+    assert scaled["start_views"][0]["position"][2] == pytest.approx(0.64, abs=0.03)
+
+
+def test_storeys_leave_the_stairs_out():
+    floors = np.concatenate([np.zeros(50), np.linspace(0.2, 2.6, 12), np.full(40, 2.8)])
+    assert views.storeys(floors) == [pytest.approx(0, abs=0.1), pytest.approx(2.8, abs=0.1)]
+
+
+# ---- browser file ----
+
+
+def test_browser_file_keeps_place_colour_and_size(tmp_path):
+    names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", *(f"f_rest_{n}" for n in range(9)), "opacity", "scale_0", "scale_1",
+             "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "filter_3D"]
+    data = np.zeros(3, [(name, "<f4") for name in names])
+    data["x"], data["y"], data["f_dc_1"], data["f_rest_3"] = [1.5, -2.25, 9000], [0, 0.5, 0], [0.5, -1, 0], [0.25, -0.5, 0]
+    data["opacity"], data["rot_0"] = 2.0, [-1, 1, 1]
+    for n in range(3):
+        data[f"scale_{n}"] = np.log(0.01)
+    data["filter_3D"] = [0, 0.02, 0]
+    (tmp_path / "in.ply").write_bytes(("ply\nformat binary_little_endian 1.0\nelement vertex 3\n" + "".join(
+        f"property float {name}\n" for name in names) + "end_header\n").encode() + data.tobytes())
+    info = export.write_spz(tmp_path / "in.ply", tmp_path / "web" / "out.spz")
+    raw = gzip.decompress((tmp_path / "web" / "out.spz").read_bytes())
+    magic, version, count, degree, bits = struct.unpack("<IIIBB", raw[:14])
+    assert (magic, version, count, degree) == (0x5053474E, 2, 2, 1) and info["splats"] == 2  # the far one cannot be stored
+    assert len(raw) == 16 + 2 * 28
+    whole = np.frombuffer(raw, np.uint8, 18, 16).reshape(2, 3, 3).astype(int)
+    fixed = whole[..., 0] | whole[..., 1] << 8 | whole[..., 2] << 16
+    x = np.where(fixed >= 1 << 23, fixed - (1 << 24), fixed) / (1 << bits)
+    first = int(np.argmax(x[:, 0]))
+    assert x[first].tolist() == [1.5, 0, 0] and x[1 - first].tolist() == [-2.25, 0.5, 0]
+    alpha = np.frombuffer(raw, np.uint8, 2, 34)
+    size = np.exp(np.frombuffer(raw, np.uint8, 6, 42).reshape(2, 3) / 16 - 10)
+    assert alpha[first] == round(255 / (1 + np.exp(-2))) and alpha[1 - first] < alpha[first] / 5
+    assert size[first] == pytest.approx(0.01, rel=0.04) and size[1 - first] == pytest.approx(np.hypot(0.01, 0.02), rel=0.04)
+    sh = (np.frombuffer(raw, np.uint8, 18, 54).reshape(2, 3, 3).astype(float) - 128) / 128  # splat, coefficient, channel
+    assert sh[first, 0, 1] == 0.25 and sh[1 - first, 0, 1] == -0.5 and np.count_nonzero(sh) == 2
+
+
+# ---- trainer ----
+
+
+def test_missing_trainer_is_reported_and_does_not_crash(tmp_path, monkeypatch):
+    monkeypatch.setenv(trainer.ENVIRONMENT, str(tmp_path / "nothing"))
+    assert trainer.availability() == {"ok": False, "reason_key": "splat.trainer.missing", "path": str(tmp_path / "nothing")}
+    project = _project(tmp_path / "project")
+    assert run.run_splat(project, "fine") == 1
+    status = meta.load_splat_status(project)
+    assert status["state"] == "failed" and status["message_key"] == "splat.trainer.missing"
+    assert meta.load_splat_meta(project) is None
+
+
+def _fake_trainer(root, monkeypatch):
+    monkeypatch.setenv(trainer.ENVIRONMENT, str(root))
+    python = trainer._python(root)
+    for path in (python, root / "src" / "trainer" / "x.py", root / "LICENSE", root / "NOTICE.md"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    hashes = {}
+    for name in trainer._HASHES:
+        text = "".join(f"{anchor}\n" for file, anchor, _ in trainer._PATCH if file == name)
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(text.replace("\n", "\r\n").encode())
+        hashes[name] = trainer.hashlib.sha256(text.encode()).hexdigest()
+    monkeypatch.setattr(trainer, "_HASHES", hashes)
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: [[24000.0]])
+
+
+def test_patch_goes_into_a_copy_and_only_fits_the_known_version(tmp_path, monkeypatch):
+    root = tmp_path / "perf-gs"
+    _fake_trainer(root, monkeypatch)
+    before = {name: (root / name).read_bytes() for name in trainer._HASHES}
+    assert trainer.availability()["ok"]
+    copy = trainer.patched_copy(root)
+    assert copy != root and copy == trainer.patched_copy(root)
+    assert "samcloud_hooks" in (copy / trainer._APP).read_text(encoding="utf-8")
+    assert {name: (root / name).read_bytes() for name in trainer._HASHES} == before
+    (root / trainer._APP).write_text("another version", encoding="utf-8")
+    assert trainer.availability()["reason_key"] == "splat.trainer.wrong_version"
+
+
+# ---- run ----
 
 
 @pytest.fixture
-def runner(tmp_path, monkeypatch):
-    """The real runner with a fake training: ``state`` sets the exit code per run, GPU jobs and free RAM."""
-    _project(tmp_path, points=True, origin=np.zeros(3))
-    state = {"exit": {}, "gpu": [], "ram": 2**40, "started": []}
+def fake_run(tmp_path, monkeypatch):
+    """The real run with a trainer, SAM and a graphics card that only pretend; ``state["stop"]`` names a training to break."""
+    project = _project(tmp_path / "project")
+    state = {"stop": None, "error": KeyboardInterrupt, "trained": []}
+    names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
 
-    def train(command, cwd, log, timeout):
-        name = command[command.index("--run-name") + 1]
-        state["started"].append(name)
-        run = cwd / "outputs/train" / name
-        (run / "test_renders").mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (8, 8)).save(run / "test_renders/cam_0000.png")
-        (run / "output.ply").write_bytes(b"x")
-        (run / "run_report.json").write_text(json.dumps({
-            "quality": {"psnr_srgb": 25.0, "ssim_srgb": 0.8, "per_view": VIEWS}, "model": {"n_gaussians": 5},
-            "scene": {"width": 8, "height": 8, "n_train": 5, "n_test": 1, "n_init_points": 8}, "iters_completed": 3000,
-            "timing": {"train_wall_s": 4.0}, "memory": {"max_splats": 10, "vram_usage_bytes": 2**30}}))
-        return {"exit_code": state["exit"].get(name, 0), "process_seconds": 9.0, "peak_vram_mib": 2048}
+    def train(folder, start, name, *, cwd, splats, on_progress, **options):
+        state["trained"].append(name)
+        if state["stop"] == name:
+            raise state["error"]
+        if str(start).endswith(".npz"):
+            with np.load(start) as stored:
+                xyz = stored["xyz"]
+        else:
+            data = export.read_splats(start)[1]
+            xyz = np.column_stack([data[k] for k in "xyz"])
+        data = np.zeros(len(xyz), [(key, "<f4") for key in names])
+        for n, key in enumerate("xyz"):
+            data[key] = xyz[:, n]
+        data["rot_0"], data["opacity"] = 1, 3
+        output = cwd / "outputs" / "train" / name / "output.ply"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(data)}\n" + "".join(
+            f"property float {key}\n" for key in names) + "end_header\n").encode() + data.tobytes())
+        on_progress(1.0)
+        return output, {"seconds": 1.0}
 
-    monkeypatch.setattr(splat_runs, "_train", train)
-    monkeypatch.setattr(splat_runs, "gpu_jobs", lambda: state["gpu"])
-    monkeypatch.setattr(splat_runs.psutil, "virtual_memory", lambda: type("Memory", (), {"available": state["ram"]}))
-    monkeypatch.setattr(splat_runs, "LOCK_FILE", tmp_path / "runs.lock")
+    def labels(photos, indoor, progress):
+        for i in range(len(photos.items)):
+            label = np.zeros((48, 64), np.uint8)
+            label[10:30, 10:20] = scene.PERSON if i == 5 else 0
+            scene.write_image(photos.label(i), label)
 
-    def start():
-        state["started"].clear()
-        code = splat_runs.main([str(tmp_path), "--perf-gs", "perf-gs"])
-        report = tmp_path / "products/splat/report.html"
-        return code, list(state["started"]), report.read_text(encoding="utf-8") if report.is_file() else None
+    def worker(arguments, log, *, cwd, on_line, **options):
+        job = json.loads(open(arguments[1], encoding="utf-8").read())
+        part = {"psnr": 25.0, "ssim": 0.8}
+        result = {str(photo["index"]): [1.0, 1.1, 0.9] if arguments[0] == "gains" else
+                  {"all": part, "no_persons": part, "even": {"no_persons": part}} if "path" in photo else {} for photo in job["photos"]}
+        open(job["out"], "w", encoding="utf-8").write(json.dumps(result))
 
-    return state, start
-
-
-ALL = [run.name for run in RUNS]
-
-
-def test_resume_skips_only_finished_runs_and_retries_failures(runner):
-    state, start = runner
-    state["exit"] = {"quality_ds2": "timeout", "quality_ds1": 1}
-    code, started, page = start()
-    assert code == 1 and started == ALL  # a failure does not stop the later runs
-    assert "FAILED (exit timeout)" in page and "FAILED (exit 1)" in page
-    state["gpu"] = ["busy job"]
-    code, started, page = start()
-    assert code == 1 and started == []  # still failed, and the open retry is visible
-    assert "FAILED (exit timeout), see quality_ds2/train.log; retry not run: GPU not free: busy job" in page
-    state["gpu"], state["exit"] = [], {}
-    code, started, page = start()
-    assert code == 0 and started == ["quality_ds2", "quality_ds1"]
-    assert "FAILED" not in page and "not run" not in page
-    assert start()[:2] == (0, [])
+    monkeypatch.setattr(trainer, "availability", lambda: {"ok": True, "reason_key": "", "path": "x"})
+    monkeypatch.setattr(trainer, "train", train)
+    monkeypatch.setattr(trainer, "run_worker", worker)
+    monkeypatch.setattr(scene, "label_photos", labels)
+    monkeypatch.setattr(plan, "free_memory_gb", lambda: 20.0)
+    monkeypatch.setattr(plan, "SPACING_M", 0.05)
+    return project, state
 
 
-def test_skipped_runs_are_listed_with_their_reason(runner):
-    state, start = runner
-    state["ram"] = 6 * 16 * 16 * 16 / 4 * 1.3  # enough for downsample 2 only
-    code, started, page = start()
-    assert code == 1 and started == ["balanced_ds2", "quality_ds2", "qualityplus_ds2"]
-    assert page.count("not run: needs") == 1
-    assert all(run.label in page for run in RUNS)
+@pytest.mark.parametrize("quality", ["compact", "fine", "rooms"])
+def test_run_writes_the_contract_files(fake_run, quality):
+    project, state = fake_run
+    assert run.run_splat(project, quality) == 0
+    data = meta.load_splat_meta(project)
+    assert data["default_file"] == quality and set(data["files"]) == {quality, "compact"} and data["environment"] == "indoor"
+    assert data["metrics"]["photos_held_out"] == 6 and data["metrics"]["psnr"] == 25.0
+    assert data["total_s"] == pytest.approx(sum(data["timings_s"].values()), abs=0.2)
+    assert meta.load_splat_status(project)["state"] == "done"
+    assert any("1 photos" in note for note in data["notes"])
+    scene_names = (project / "products/splat/work/scene/sparse/0/images.txt").read_text().splitlines()
+    assert len(scene_names) == 2 * 42 and " " not in scene_names[0].split(maxsplit=9)[9]
+    trained = len(state["trained"])
+    assert run.run_splat(project, quality) == 0 and len(state["trained"]) == trained  # nothing is made twice
 
 
-def test_busy_gpu_leaves_an_unstaged_project_untouched(runner, tmp_path):
-    state, start = runner
-    state["gpu"] = ["busy job"]
-    assert start() == (1, [], None)
-    assert not (tmp_path / "products/splat").exists()
+def test_stopped_run_goes_on_where_it_was(fake_run):
+    project, state = fake_run
+    state["stop"] = "fine"
+    assert run.run_splat(project, "fine") == 130
+    assert meta.load_splat_status(project)["state"] == "cancelled" and meta.load_splat_meta(project) is None
+    state["error"] = source.SplatError("splat.error.memory", "full")
+    assert run.run_splat(project, "fine") == 1
+    assert meta.load_splat_status(project)["message_key"] == "splat.error.memory"
+    state["stop"] = None
+    assert run.run_splat(project, "fine") == 0
+    assert state["trained"] == ["reference", "compact", "fine", "fine", "fine"]
 
 
-def test_never_started_runs_are_listed(tmp_path):
-    from samcloud.tools.splat_report import write_report
-
-    _project(tmp_path, points=True)
-    stage_project(tmp_path, offset=OFFSET)
-    assert write_report(tmp_path).read_text(encoding="utf-8").count("not run: never started") == len(RUNS)
-
-
-def test_second_instance_is_refused_until_the_first_process_dies(runner, tmp_path):
-    _, start = runner
-    code = ("import sys, time; from samcloud.assistant.history import _try_lock\n"
-            f"lock = open({str(tmp_path / 'runs.lock')!r}, 'a+b'); print(_try_lock(lock), flush=True); time.sleep(60)")
-    other = subprocess.Popen([sys._base_executable, "-c", code], stdout=subprocess.PIPE, text=True,
-                             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-    try:
-        assert other.stdout.readline().strip() == "True"
-        assert start()[:2] == (4, [])
-    finally:
-        other.kill()
-        other.wait()
-    assert start()[0] == 0
+def test_person_masks_leave_out_the_person_only(fake_run):
+    project, _ = fake_run
+    assert run.run_splat(project, "compact") == 0
+    masks = project / "products/splat/work/masks"
+    assert (cv2.imread(str(masks / "00004.png"), 0) == 255).all()
+    mask = cv2.imread(str(masks / "00005.png"), 0)
+    assert mask[20, 15] == 0 and mask[20, 40] == 255
 
 
-def test_report_shows_worst_views_and_start_points(runner):
-    chosen = choose_views(VIEWS)
-    assert len(chosen) == 8 and [view["psnr_srgb"] for _, view in chosen[:3]] == [20.0, 21.0, 22.0]
-    page = runner[1]()[2]
-    assert page.count("<figure>") == 8 * len(RUNS) and page.count("<b>worst view") == 3 * len(RUNS)
-    assert "<td>1 + 7</td>" in page and "additional, longer training" in page
+# ---- pipeline ----
 
 
-def test_other_gpu_jobs_are_recognised():
-    assert _JOB.search(r"D:\x\python.exe -u -m samcloud.scan.run --project p")
-    assert _JOB.search("colmap.exe patch_match_stereo --workspace_path x")
-    assert not _JOB.search("python -m samcloud.tools.splat_runs --perf-gs x")
-    assert not _JOB.search("ollama.exe serve")
+def test_pipeline_step_exists_only_when_switched_on_and_never_fails_the_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+    from samcloud.engine.eta import ProgressEstimator, RateStore
+
+    project = _project(tmp_path)
+    args = SimpleNamespace(outdir=str(project / "products"))
+    summary = SimpleNamespace(settings={}, record_stage=lambda *a: None)
+    calls = []
+    monkeypatch.setattr(pipeline, "run", lambda command, **options: calls.append(command) or SimpleNamespace(returncode=1))
+    pipeline._splat_stage(args, summary, None)
+    assert calls == [] and summary.settings == {}
+    settings.write_splat_settings(project, enabled=True)
+    tracker = pipeline.ProgressTracker(tmp_path / "progress.json", ProgressEstimator([("splat", 48), ("classification", 48)], RateStore(None)))
+    pipeline._splat_stage(args, summary, tracker)
+    assert calls[0][1:3] == ["-m", "samcloud.splat.run"] and summary.settings["splat"] == "failed"
+    tracker.begin("classification")
+    stages = json.loads((tmp_path / "progress.json").read_text())["stages"]
+    assert [stage["status"] for stage in stages] == ["failed", "running"]
+    estimator = ProgressEstimator([("splat", 48)], RateStore(None))
+    estimator.start_stage("splat")
+    assert estimator.parse_line("[splat] train_1 250/1000\n") and estimator.snapshot()["stage_percent"] == 25.0

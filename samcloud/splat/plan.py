@@ -9,6 +9,7 @@ training per room or area) is recommended.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,18 +83,19 @@ def survey(project_dir: Path) -> dict[str, Any]:
     """Photos, resolution and number of start points per spacing; stored, because the first call reads the cloud."""
     project_dir = Path(project_dir)
     project = source.load_project(project_dir)
-    cloud, model = source.cloud_file(project_dir), source.dense_model(project_dir) / "images.bin"
-    signature = [3, cloud.name, cloud.stat().st_size, cloud.stat().st_mtime_ns, model.stat().st_mtime_ns]
+    # The camera file only: the pipeline packs the cloud and removes its other files after the splat step.
+    model = source.dense_model(project_dir) / "images.bin"
+    signature = [4, hashlib.sha256(model.read_bytes()).hexdigest()]
     path = splat_directory(project_dir) / "work" / "survey.json"
     stored = read_json(path)
     if stored is not None and stored.get("signature") == signature:
         return stored
     indoor = source.is_indoor(project)
-    unit = source.units_per_metre(project_dir, indoor)
     cameras = source.read_cameras(model.parent)
     width, height, focal = cameras.table[cameras.photos[0].camera_id][:3]
     xyz = source.read_dense_points(project_dir)
     xyz = xyz[within_scene(xyz)]
+    unit = source.units_per_metre(project_dir, cameras, xyz)
     share = 1.0
     if len(xyz) > 3_000_000:  # whole 0.25 m blocks, so the density inside stays what it is
         block = np.floor((xyz - xyz.min(axis=0)) / (0.25 * unit)).astype(np.int64)
