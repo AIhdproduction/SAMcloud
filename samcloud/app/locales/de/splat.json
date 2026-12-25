@@ -12,6 +12,10 @@
   "running_hint": "Du kannst diese Seite verlassen, die Berechnung läuft weiter. Andere Berechnungen mit der Grafikkarte sind so lange gesperrt.",
   "failed": "Die Berechnung ist fehlgeschlagen",
   "cancelled": "Die letzte Berechnung wurde abgebrochen.",
+  "last_attempt": {
+    "cancelled": "Letzter Versuch abgebrochen. Das bisherige Ergebnis bleibt.",
+    "failed": "Letzter Versuch fehlgeschlagen: {reason}. Das bisherige Ergebnis bleibt."
+  },
   "error_details": "Technische Details",
   "empty": {
     "title": "Noch kein Gaussian Splat",

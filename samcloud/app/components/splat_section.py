@@ -95,7 +95,7 @@ def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> No
                 licence_note()
             if enabled:
                 ui.button(t("splat.switch.open"), icon="blur_on", on_click=lambda: ui.navigate.to("/splat")).props(
-                    "outline no-caps").classes("sam-button-secondary").mark("splat-open")
+                    "outline no-caps no-wrap").classes("sam-button-secondary").mark("splat-open")
 
 
 def render_splat_step(index: int, project_dir: Path) -> None:
@@ -137,23 +137,29 @@ def _percent(current: dict[str, Any]) -> int:
 def render_splat_section(project_dir: Path) -> None:
     """Result, facts and the controls to compute the splat; polls the status file, so any reload shows the live state."""
     # Made for this page only: a refresh must not reload the viewer in other open windows.
-    result, computation = ui.refreshable(_result), ui.refreshable(_computation)
+    result, attempt, computation = ui.refreshable(_result), ui.refreshable(_last_attempt), ui.refreshable(_computation)
     with ui.column().classes("w-full gap-4"):
         with ui.card().classes("w-full"):
             result(project_dir)
+            attempt(project_dir)
         with ui.card().classes("w-full"):
             computation(project_dir, lambda: computation.refresh())
-    shown = splat_jobs.status(project_dir)["state"]
+    def look() -> tuple[str, Any]:
+        current = splat_jobs.status(project_dir)
+        return current["state"], current.get("last_attempt")
+
+    shown = look()
 
     def watch() -> None:
         nonlocal shown
-        state = splat_jobs.status(project_dir)["state"]
+        state = look()
         if state == shown:
             return
+        shown = state
         # Only a new result reloads the viewer: it holds hundreds of megabytes.
-        shown, finished = state, state == "done"
-        if finished:
+        if state == ("done", None):
             result.refresh()
+        attempt.refresh()
         computation.refresh()
 
     ui.timer(2.0, watch)
@@ -177,6 +183,19 @@ def _result(project_dir: Path) -> None:
     ui.element("iframe").props(f'src="{full}&embed=1" allow="fullscreen" title="{t("splat.title")}"').classes("w-full").style(
         "height:min(68vh,720px); min-height:420px; border:0; border-radius:7px; background:#09131d").mark("splat-frame")
     _facts(meta)
+
+
+def _last_attempt(project_dir: Path) -> None:
+    """A later run that ended without a result, next to the earlier result that stays."""
+    attempt = splat_jobs.status(project_dir).get("last_attempt")
+    if not attempt:
+        return
+    if attempt.get("state") == "cancelled":
+        text = t("splat.last_attempt.cancelled")
+    else:
+        reason = splat_jobs.reason_text(attempt.get("message_key")) or str(attempt.get("error") or "").strip()[-300:]
+        text = t("splat.last_attempt.failed", reason=(reason or t("splat.error.failed")).rstrip("."))
+    ui.label(text).classes("text-sm text-amber-4 q-mt-sm").mark("splat-last-attempt")
 
 
 def _facts(meta: dict[str, Any]) -> None:

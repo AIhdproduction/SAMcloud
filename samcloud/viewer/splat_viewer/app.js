@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { SparkRenderer } from "@sparkjsdev/spark";
 import { loadSplat } from "./centres.js";
 import { createNavigation } from "./navigation.js";
+import { createSight } from "./sight.js";
 
 const $ = id => document.getElementById(id);
 const parameters = new URLSearchParams(location.search);
@@ -69,6 +70,12 @@ function createStage(canvas) {
   const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 2000);
   const spark = new SparkRenderer({ renderer, originDistance: 0.5 });
   scene.add(spark);
+  // Two gaps in Spark 0.1.8 when the eye moves during a sort: the finished sort puts the older collection of the same splats
+  // back on screen, and a collection of a new file waiting for its sort is forgotten.
+  const view = spark.defaultView, { updateDisplay, autoPoll } = view;
+  view.updateDisplay = sorted => updateDisplay.call(view, { ...sorted,
+    displayed: sorted.displayed || sorted.accumulator.mappingVersion === view.display?.accumulator.mappingVersion });
+  view.autoPoll = ({ accumulator }) => autoPoll.call(view, { accumulator: accumulator ?? (view.pending?.displayed ? undefined : view.pending?.accumulator) });
   // Most splats are nearly transparent: blending them in 8 bit rounds their colour away, so blend in half float.
   // Opacity is stored in 8 bit too: dividing by the remaining alpha restores the lost brightness.
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -295,6 +302,8 @@ async function main() {
       if (signal.aborted) { mesh?.dispose(); return; }
       stage.spark.blurAmount = blur ? Number(blur[1]) : BLUR;
       picker.fill(mesh, meta.bounds);
+      // Photographed from the air: all ground in the open is seen, and the captures are far above the eye.
+      scene.sight = meta.ground.length && !meta.aerial ? createSight(mesh, meta.ground, meta.bounds, meta.unit) : null;
       stage.mesh = mesh;
       stage.scene.add(mesh);
       stage.spark.geometry.instanceCount = 0;

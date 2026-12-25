@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator
 import psutil
 import pytest
 import yaml
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nicegui import ui
 from nicegui.testing.user import User
@@ -372,7 +373,7 @@ def test_run_that_cannot_start_is_reported_in_the_section(tmp_path, monkeypatch)
     monkeypatch.setattr(splat_jobs, "_launch", broken)
     project = _project(tmp_path)
     splat_jobs.request(project)
-    assert splat_jobs.status(project) == {"state": "failed", "error": "no disk space"}
+    assert splat_jobs.status(project) == {"state": "failed", "message_key": "", "error": "no disk space"}
 
 
 def test_every_message_and_step_of_a_run_has_a_text() -> None:
@@ -388,15 +389,50 @@ def test_every_message_and_step_of_a_run_has_a_text() -> None:
 
 
 def test_only_the_files_of_the_splat_are_served(tmp_path, monkeypatch) -> None:
-    from nicegui import app
-
-    import samcloud.app.application  # noqa: F401 - registers the routes
+    from samcloud.app.application import splat_file
 
     project = _project(tmp_path)
     _result(project)
     monkeypatch.setattr(app_state, "active_project_directory", project)
-    client = TestClient(app)
+    bare = FastAPI()  # NiceGUI's own app loses its routes when another test resets it
+    bare.get("/api/splat/files/{file_path:path}")(splat_file)
+    client = TestClient(bare)
     assert client.get("/api/splat/files/splat_meta.json").json()["schema"] == 1
     assert client.get("/api/splat/files/web/fine.spz").content == b"splats"
     for path in ("secret.txt", "splat_status.json", "web/..%2Fsecret.txt", "..%2F..%2Fproject.samcloud.yml"):
         assert client.get(f"/api/splat/files/{path}").status_code == 404
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("attempt", "words"), [
+    ({"state": "failed", "message_key": "splat.error.gpu_memory", "error": "out of memory"}, "Last attempt failed: "),
+    ({"state": "cancelled", "message_key": "splat.status.cancelled", "error": ""}, "Last attempt cancelled. "),
+])
+async def test_failed_repeat_is_a_note_next_to_the_result_that_stays(tmp_path, monkeypatch, attempt, words) -> None:
+    project = _project(tmp_path)
+    _result(project)
+    _status(project, "done", last_attempt={**attempt, "step": "train", "ended_at": now()})
+    assert splat_jobs.step(project)["status"] == "completed"
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        text = _element(user, "splat-last-attempt").text
+        assert text.startswith(words) and text.endswith("The previous result is kept.") and ".." not in text
+        await user.should_see(marker="splat-frame")
+        await user.should_not_see(marker="splat-failed")
+        frame = _element(user, "splat-frame")
+        _status(project, "done", last_attempt={"state": "failed", "message_key": "", "error": "disk full", "step": "train", "ended_at": now()})
+        await user.should_see("Last attempt failed: disk full. The previous result is kept.", retries=40)
+        assert _element(user, "splat-frame") is frame  # the viewer is not loaded again
+        _status(project, "done")
+        await user.should_not_see(marker="splat-last-attempt", retries=40)
+
+
+def test_repeat_that_never_got_going_keeps_the_result(tmp_path, monkeypatch, sleeper) -> None:
+    project = _project(tmp_path)
+    _result(project)
+    splat_jobs._start_errors[project] = "no disk space"
+    current = splat_jobs.status(project)
+    assert current["state"] == "done" and current["last_attempt"]["error"] == "no disk space"
+    splat_jobs.request(project)
+    splat_jobs.cancel(project)  # before the run wrote a status of its own
+    current = splat_jobs.status(project)
+    assert current["state"] == "done" and current["last_attempt"]["state"] == "cancelled"

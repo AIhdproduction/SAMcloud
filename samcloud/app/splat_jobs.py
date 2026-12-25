@@ -18,14 +18,12 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-import psutil
-
 from samcloud.acquisition.scan import is_scan
 from samcloud.app import export_queue
 from samcloud.app.i18n import t, translate_or
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.splat import trainer
-from samcloud.splat.meta import cancel_run, load_splat_meta, load_splat_status, splat_directory, write_json
+from samcloud.splat.meta import cancel_run, ended, load_splat_meta, load_splat_status, splat_directory, write_json
 from samcloud.splat.settings import read_splat_settings, splat_settings, write_splat_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -73,9 +71,9 @@ def status(project_dir: Path | str) -> dict[str, Any]:
     if alive and stored["state"] != "running":  # just started, the file is still the one of the run before
         return {"state": "running", "step": "", "progress": 0.0}
     if process is not None and not alive and stored["state"] == "running":
-        return {**stored, "state": "failed", "message_key": "splat.error.interrupted"}
+        return ended(project_dir, stored, "failed", "splat.error.interrupted")
     if error:
-        return {"state": "failed", "error": error}
+        return ended(project_dir, {}, "failed", "", error)
     return stored
 
 
@@ -182,6 +180,8 @@ def cancel(project_dir: Path | str) -> None:
         process = _processes.get(project_dir)
     if cancel_run(project_dir) or process is None or process.poll() is not None:
         return
+    import psutil  # here, so that the app opens without it
+
     # Started a moment ago: no status of its own yet
     family = [*psutil.Process(process.pid).children(recursive=True), process]
     for member in family:
@@ -192,7 +192,7 @@ def cancel(project_dir: Path | str) -> None:
     process.wait(timeout=20)
     now = datetime.now(timezone.utc).isoformat()
     write_json(splat_directory(project_dir) / "splat_status.json",
-               {"state": "cancelled", "step": "", "progress": 0.0, "message_key": "", "error": "", "started_at": now, "updated_at": now})
+               ended(project_dir, {"step": "", "progress": 0.0, "started_at": now, "updated_at": now}, "cancelled", "splat.status.cancelled"))
 
 
 def reason_text(key: str | None) -> str:

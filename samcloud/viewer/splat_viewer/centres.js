@@ -2,7 +2,7 @@
 /* Exact splat positions. Spark keeps a centre as three 16-bit floats: 1.6 cm steps from 16 m on, 6 cm from 64 m on.
    Here every splat also names its cell of a coarse grid and the 16-bit floats only hold the way from the middle of that cell. */
 import * as THREE from "three";
-import { PlyReader, SplatMesh, dyno, getSplatFileType, utils } from "@sparkjsdev/spark";
+import { PlyReader, SplatMesh, dyno, fromHalf, getSplatFileType, utils } from "@sparkjsdev/spark";
 
 const CELL = 16;  // m; at most 8 m from the middle: rounded to 0.2 cm. 127 cells reach 2 km, further out it gets coarser.
 const CHUNK = 1 << 18;
@@ -111,6 +111,18 @@ class CellMesh extends SplatMesh {
     const splat = this.packedSplats.getSplat(index);
     if (this.cells) splat.center.addScaledVector(new THREE.Vector3().fromArray(this.cells.value.image.data, 4 * index), this.cell);
     return splat;
+  }
+
+  /* Calls visit(x, y, z) for every splat above this opacity; fast enough for millions. */
+  eachOpaque(opacity, visit) {
+    const { packedArray, numSplats } = this.packedSplats, least = opacity * 255;
+    const cells = this.cells?.value.image.data, value = Float32Array.from({ length: 65536 }, (_, half) => fromHalf(half));
+    for (let i = 0; i < 4 * numSplats; i += 4) {
+      if (packedArray[i] >>> 24 <= least) continue;
+      const x = value[packedArray[i + 1] & 0xffff], y = value[packedArray[i + 1] >>> 16], z = value[packedArray[i + 2] & 0xffff];
+      if (cells) visit(x + cells[i] * this.cell, y + cells[i + 1] * this.cell, z + cells[i + 2] * this.cell);
+      else visit(x, y, z);
+    }
   }
 
   dispose() {

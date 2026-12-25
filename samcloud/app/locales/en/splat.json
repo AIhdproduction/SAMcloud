@@ -12,6 +12,10 @@
   "running_hint": "You can leave this page, the computation goes on. Other computations on the graphics card are blocked until it ends.",
   "failed": "The computation failed",
   "cancelled": "The last computation was cancelled.",
+  "last_attempt": {
+    "cancelled": "Last attempt cancelled. The previous result is kept.",
+    "failed": "Last attempt failed: {reason}. The previous result is kept."
+  },
   "error_details": "Technical details",
   "empty": {
     "title": "No Gaussian splat yet",

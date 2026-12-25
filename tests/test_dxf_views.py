@@ -102,7 +102,7 @@ def test_application_serves_both_views_and_the_redirect(monkeypatch: pytest.Monk
     monkeypatch.setattr(application, "app", SimpleNamespace(
         get=register, add_static_files=lambda *_args: None, timer=lambda *args: timers.append(args)))
     application.create_application()
-    assert timers == [(1.0, export_queue.tick)]
+    assert timers == [(1.0, export_queue.tick), (1.0, splat_jobs.tick)]
     assert routes["/dxf"] is application.dxf.redirect_to_plan
     assert routes["/dxf/plan"] is application.dxf.render_plan
     assert routes["/dxf/ifc"] is application.dxf.render_ifc
@@ -597,7 +597,7 @@ async def test_waiting_computation_is_shown_and_can_be_cancelled(
         state = export_queue.page_state_for(project)
         state.queue = [("run_all", None)]
         await _eventually(lambda: "Gaussian Splat" in _element(user, "job-stage").text or "Gaussian splat" in _element(user, "job-stage").text)
-        user.find("Abbrechen").click()
+        user.find("Cancel").click()
         await _eventually(lambda: state.queue == [])
         await _eventually(lambda: "Gaussian" not in _element(user, "job-stage").text)
     assert held.calls == []

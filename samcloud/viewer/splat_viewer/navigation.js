@@ -15,7 +15,7 @@ const KEYS = {
 };
 const clampPitch = pitch => Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch));
 
-/* scene: { starts: [{ position, yaw, pitch }], floors: [z], ground: [[x, y, z, floor]], aerial, eye, unit, speed };
+/* scene: { starts: [{ position, yaw, pitch }], floors: [z], ground: [[x, y, z, floor]], aerial, eye, unit, speed, sight? };
    lengths in cloud units, unit = cloud units per metre; pick(ray, tolerance) -> Vector3 | null */
 export function createNavigation(canvas, camera, scene, pick) {
   const view = { position: new THREE.Vector3(), yaw: 0, pitch: 0, radius: 3 };
@@ -131,12 +131,32 @@ export function createNavigation(canvas, camera, scene, pick) {
     ray.origin.copy(drag.start);
     const point = ray.intersectPlane(drag.plane, new THREE.Vector3());
     if (!point || point.distanceTo(drag.start) > 20 * drag.pivot.distanceTo(drag.start)) return;
-    view.position.copy(drag.start).add(drag.pivot).sub(point);
+    const to = drag.start.clone().add(drag.pivot).sub(point);
+    if (mode === "eye") walk(to);
+    else view.position.copy(to);
+  };
+  /* Eye level only: to `to`, or along the edge of what the photos show. Every step towards a capture position is allowed,
+     so a place outside is always left again. */
+  let turnFirst = 1;
+  const walk = to => {
+    const from = view.position.clone(), step = to.clone().sub(from);
+    const allowed = p => !scene.sight || scene.sight.nearest(p) < scene.sight.nearest(from) - 1e-6 || scene.sight.seen(p);
+    if (!step.lengthSq()) return;
+    if (allowed(to)) { view.position.copy(to); return; }
+    for (const degrees of [20, 40, 60, 80]) {
+      for (const sign of [turnFirst, -turnFirst]) {
+        const angle = sign * degrees * Math.PI / 180;
+        const beside = step.clone().applyAxisAngle(UP, angle).multiplyScalar(Math.cos(angle)).add(from);
+        if (allowed(beside)) { turnFirst = sign; view.position.copy(beside); return; }
+      }
+    }
   };
   const moveBy = (right, up, forward) => {
     const ahead = direction();
     if (mode === "eye") { ahead.z = 0; ahead.normalize(); up = 0; }
-    view.position.addScaledVector(side(), right).addScaledVector(ahead, forward).addScaledVector(UP, up);
+    const to = view.position.clone().addScaledVector(side(), right).addScaledVector(ahead, forward).addScaledVector(UP, up);
+    if (mode === "eye") walk(to);
+    else view.position.copy(to);
   };
   const fingers = () => {
     const [a, b] = [...pointers.values()];
