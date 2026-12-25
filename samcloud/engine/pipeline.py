@@ -196,6 +196,9 @@ def _splat_requested(args) -> bool:
 def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
     """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
     try:
+        from samcloud.splat.meta import note_outdated
+
+        note_outdated(Path(args.outdir).resolve().parent)
         if not _splat_requested(args):
             return
         if progress:

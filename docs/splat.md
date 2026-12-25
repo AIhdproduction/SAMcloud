@@ -52,3 +52,7 @@ of finished results stay (a few MB): the same quality again, or going back to on
 quality that was not made yet repeats the preparation (points, reference training, exposure, `compact`). A failed or
 cancelled run removes nothing, so that it can go on. The storage option `keep_processing_cache` of the project keeps
 everything. Files that the splat step did not write itself, and links, are never touched.
+
+A splat belongs to one dense reconstruction. After a new one `load_splat_meta` and `load_splat_status` return
+`outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
+result. Only one run per project works at a time (`work/run.lock`, released by the operating system when a run ends or dies).

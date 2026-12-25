@@ -17,12 +17,13 @@ from samcloud.core.storage import remove_generated, storage_settings
 from samcloud.splat import meta
 
 _OWN = re.compile("|".join((
+    r"labels/\d{5}\.png",  # of earlier versions: named by position, not by photo
     r"(even|masks)/\d{5}\.(jpg|png)(\.tmp)?",
     r"(scene|scene_plain|area_\d+)/(images|masks)/\d{5}\.\w+",
     r"(scene|scene_plain|area_\d+)/sparse/0/(cameras|images|points3D)\.txt",
     r"outputs/train/(reference|compact|fine|joint|area_\d+)/.+",
     r"pictures_(fine|compact|rooms)/(\d+|view_\d+)\.jpg",
-    r"undistorted/((images|sparse|stereo)/.+|run-colmap-\w+\.sh)",
+    r"undistorted/((images|sparse|stereo)/.+|run-colmap-\w+\.sh|source\.json)",
     r"(base|start|start_(reference|compact|fine|rooms|\d+))\.npz",
     r"merged\.ply",
 )))

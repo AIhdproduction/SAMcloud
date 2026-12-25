@@ -118,14 +118,17 @@ def read_cameras(model_dir: Path) -> Cameras:
     return Cameras(table, photos, points)
 
 
-def photo_folder(project_dir: Path, cameras: Cameras) -> Path | None:
-    """Folder with the photos of the dense cameras; 360 cube faces are used directly. None: undistort first."""
+def photo_folder(project_dir: Path, cameras: Cameras, undistorted: Path | None = None) -> Path | None:
+    """Folder with the photos of the dense cameras; 360 cube faces are used directly. None: undistort first.
+
+    ``undistorted``: photos the splat step made itself, if they belong to these cameras."""
     from PIL import Image
 
     products = Path(project_dir) / "products"
     sparse = resolve_sparse_model(products / "sparse")
-    candidates = [products / "dense" / "images", Path(project_dir) / "processing_cache" / "dense" / "images",
-                  products / "splat" / "work" / "undistorted" / "images"]
+    candidates = [products / "dense" / "images", Path(project_dir) / "processing_cache" / "dense" / "images"]
+    if undistorted is not None:
+        candidates.append(undistorted)
     cubemap = Path(project_dir) / "inputs" / "cubemap"
     if cubemap.is_dir() and sparse is not None:
         try:  # undistortion changed nothing: identical pinhole cameras

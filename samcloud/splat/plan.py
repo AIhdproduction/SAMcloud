@@ -9,8 +9,9 @@ training per room or area) is recommended.
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import math
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from scipy.spatial import cKDTree
 
 from samcloud.core.gpu_memory import nvidia_smi
 from samcloud.splat import source
-from samcloud.splat.meta import read_json, splat_directory, write_json
+from samcloud.splat.meta import current_source, read_json, splat_directory, write_json
 from samcloud.splat.settings import QUALITIES
 
 SPACING_M = 0.012
@@ -78,19 +79,44 @@ def within_scene(xyz: np.ndarray) -> np.ndarray:
     return ((xyz >= low - pad) & (xyz <= high + pad)).all(axis=1)
 
 
+@functools.lru_cache(maxsize=64)
+def _checksum(path: str, modified: int, size: int) -> list[int]:
+    """CRC-32 and size of the content; a packed file carries them at its end, so packing a cloud changes nothing."""
+    with open(path, "rb") as file:
+        if path.endswith(".gz"):
+            file.seek(-8, 2)
+            tail = file.read(8)
+            return [int.from_bytes(tail[:4], "little"), int.from_bytes(tail[4:], "little")]
+        checksum = 0
+        while block := file.read(1 << 24):
+            checksum = zlib.crc32(block, checksum)
+    return [checksum, size % 2**32]
+
+
+def _signature(project_dir: Path, project: dict[str, Any]) -> list[Any]:
+    """Everything the survey is made from: cameras, dense points, class set and scale."""
+    from samcloud.core.metric_scale import metric_scale_decision
+
+    clouds = []
+    for path in (source.cloud_file(project_dir), project_dir / "products" / "depth" / "depth_points.npz"):
+        if path.is_file():
+            state = path.stat()
+            clouds.append(_checksum(str(path.resolve()), state.st_mtime_ns, state.st_size))
+    scale = metric_scale_decision(project_dir, with_estimate=True)
+    return [*current_source(project_dir), clouds, source.is_indoor(project), scale.metric, scale.units_per_metre]
+
+
 def survey(project_dir: Path) -> dict[str, Any]:
     """Photos, resolution and number of start points per spacing; stored, because the first call reads the cloud."""
     project_dir = Path(project_dir)
     project = source.load_project(project_dir)
-    # The camera file only: the pipeline packs the cloud and removes its other files after the splat step.
-    model = source.dense_model(project_dir) / "images.bin"
-    signature = [4, hashlib.sha256(model.read_bytes()).hexdigest()]
+    signature = _signature(project_dir, project)
     path = splat_directory(project_dir) / "work" / "survey.json"
     stored = read_json(path)
     if stored is not None and stored.get("signature") == signature:
         return stored
     indoor = source.is_indoor(project)
-    cameras = source.read_cameras(model.parent)
+    cameras = source.read_cameras(source.dense_model(project_dir))
     width, height, focal = cameras.table[cameras.photos[0].camera_id][:3]
     xyz = source.read_dense_points(project_dir)
     xyz = xyz[within_scene(xyz)]
@@ -103,7 +129,7 @@ def survey(project_dir: Path) -> dict[str, Any]:
     near = cKDTree(cameras.centres).query(xyz, workers=-1)[0]
     counts = {str(factor): round(len(voxel_first(xyz, local_spacing(near, focal, factor * SPACING_M * unit))) / share)
               for factor in LADDER}
-    result = {"signature": signature, "photos": len(cameras.photos), "width": width, "height": height, "focal": focal,
+    result = {"signature": signature, "source": signature[:2], "photos": len(cameras.photos), "width": width, "height": height, "focal": focal,
               "indoor": indoor, "units_per_metre": unit, "counts": counts,
               "near_median_m": round(float(np.median(near)) / unit, 3)}
     write_json(path, result)
