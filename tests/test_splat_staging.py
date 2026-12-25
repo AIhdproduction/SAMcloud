@@ -453,3 +453,8 @@ def test_worker_stops_and_says_which_memory_ran_short(tmp_path, monkeypatch):
     with pytest.raises(source.SplatError, match="1.0 GB graphics memory were free") as error:
         trainer.run_worker([], tmp_path / "worker.log", cwd=tmp_path)
     assert error.value.key == "splat.error.gpu_memory"
+
+
+def test_app_modules_open_without_psutil():
+    code = "import sys; sys.modules['psutil'] = None; from samcloud.splat import meta, plan, settings, trainer"
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=os.path.dirname(os.path.dirname(__file__)))

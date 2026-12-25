@@ -21,7 +21,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import psutil
 
 from samcloud.core.configuration import load_global_config
 from samcloud.core.gpu_memory import nvidia_smi
@@ -180,6 +179,8 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
     """Run ``trainer_worker.py`` with the trainer's Python; it ends when this process ends.
 
     Returns seconds and memory figures; raises :class:`SplatError` on failure or when the machine runs out of memory."""
+    import psutil  # here, so that the app opens without it
+
     root = trainer_directory()
     copy = patched_copy(root)
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(copy / "src"), **(environment or {})}
