@@ -5,6 +5,7 @@
   "control_points": "Passpunkte",
   "targets": "Zielmarken",
   "dense": "Dichte Punktwolke",
+  "splat": "Gaussian Splat",
   "dxf": "DXF/IFC",
   "dxf_plan": "DXF",
   "dxf_ifc": "IFC",

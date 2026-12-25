@@ -147,6 +147,11 @@ def is_running(controller: Any) -> bool:
     return controller.environment_running() if controller.uses_environment_chain else controller.is_running()
 
 
+def any_running() -> bool:
+    """Whether a DXF/IFC or environment job of any project opened since the app started is running."""
+    return any(is_running(state.controller) for state in list(_PAGE_STATES.values()) if state.controller is not None)
+
+
 def running_step(state: PageState) -> Step:
     """The running job; its storey is unknown (None) when another page or process started it."""
     if state.step is not None:

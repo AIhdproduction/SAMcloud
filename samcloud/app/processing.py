@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
+from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
@@ -105,6 +106,11 @@ class ProcessingManager:
             self._jobs.pop(project_directory, None)
             return False
 
+    def any_running(self) -> bool:
+        """Whether a pipeline, export or control-point job of any project is still running."""
+        with self._lock:
+            return bool(self._review_jobs) or any(process.poll() is None for process in self._jobs.values())
+
     def optimize_control_points(self, project_directory: Path) -> None:
         """Start only the reviewed GCP adjustment, never a new dense pipeline."""
         project_directory = project_directory.resolve()
@@ -151,6 +157,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_idle()
 
         project = self._state.projects.load(project_directory)
         workflow = project.setdefault("workflow", {})
@@ -282,6 +289,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_idle()
         if load_manifest(project_directory) is None:
             raise ValueError(t("processing.error.no_cache"))
         project = self._state.projects.load(project_directory)
@@ -309,6 +317,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_idle()
         if not reclassification_available(project_directory):
             raise ValueError(t("processing.error.dense_not_kept"))
         project = self._state.projects.load(project_directory)
@@ -339,6 +348,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_idle()
         project = self._state.projects.load(project_directory)
         if project.get("workflow", {}).get("control_points") != "waiting":
             raise ValueError(t("processing.error.control_points_not_waiting"))

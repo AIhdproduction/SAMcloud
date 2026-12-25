@@ -5,6 +5,7 @@
   "control_points": "Control points",
   "targets": "Targets",
   "dense": "Dense cloud",
+  "splat": "Gaussian splat",
   "dxf": "DXF/IFC",
   "dxf_plan": "DXF",
   "dxf_ifc": "IFC",

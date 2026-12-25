@@ -1,0 +1,121 @@
+{
+  "title": "Gaussian splat",
+  "not_survey": "Visualisation, not survey data",
+  "no_project": "Open a project to see its Gaussian splat.",
+  "off": "The Gaussian splat is switched off for this project. You can switch it on on the dense cloud page.",
+  "open_full": "Open in full window",
+  "start": "Compute splat",
+  "recompute": "Compute again",
+  "cancel": "Cancel",
+  "waiting": "Waiting for the graphics card",
+  "waiting_hint": "Another computation is still running. The splat starts by itself afterwards, as long as SAMcloud stays open.",
+  "running_hint": "You can leave this page, the computation goes on. Other computations on the graphics card are blocked until it ends.",
+  "failed": "The computation failed",
+  "cancelled": "The last computation was cancelled.",
+  "error_details": "Technical details",
+  "empty": {
+    "title": "No Gaussian splat yet",
+    "text": "A Gaussian splat shows the project almost as in the photos, and you can move around in it freely. It is not meant for measuring, that is what the point cloud is for."
+  },
+  "compute": {
+    "title": "Computation"
+  },
+  "quality": {
+    "label": "Quality",
+    "fine": "Fine (default, adapts to the size)",
+    "compact": "Compact",
+    "rooms": "By rooms or areas"
+  },
+  "quality_hint": {
+    "fine": "One splat for the whole project. The amount of detail follows its size.",
+    "compact": "Smaller file for phones and slow connections, with less detail.",
+    "rooms": "Every room or area is computed separately and joined at the end. This takes longer and pays off for large projects."
+  },
+  "estimate": {
+    "calculating": "Estimating …",
+    "failed": "No estimate is possible for this project.",
+    "text": "About {splats} splats, {size}, takes around {time}",
+    "recommended": "“{quality}” is recommended here. {reason}"
+  },
+  "span": {
+    "short": "under 1 min",
+    "minutes": "{minutes} min",
+    "hours": "{hours} h {minutes} min"
+  },
+  "facts": {
+    "splats": "Splats",
+    "size": "File size",
+    "photos": "Photos",
+    "total": "Computing time",
+    "created": "Created on",
+    "details": "How it was made",
+    "made_with": "Computed with {name}"
+  },
+  "replace": {
+    "title": "Compute the splat again?",
+    "text": "The new result replaces the existing splat."
+  },
+  "trainer": {
+    "unavailable": "This computer cannot compute the splat yet. You can still view existing splats.",
+    "missing": "The training program PERF-GS was not found. It is not part of SAMcloud and has to be set up separately. Enter its folder in config/splat.yaml.",
+    "no_environment": "PERF-GS is there, but its Python environment is missing. Complete the installation of PERF-GS.",
+    "wrong_version": "The installed version of PERF-GS does not match SAMcloud.",
+    "no_gpu": "No NVIDIA graphics card was found."
+  },
+  "switch": {
+    "label": "Gaussian splat",
+    "hint": "Additional photo-like 3D view. Switching it on does not compute anything yet.",
+    "on": "Switching it off only hides the section, results are kept.",
+    "open": "Go to the Gaussian splat",
+    "busy": "The splat is being computed. Cancel the computation first."
+  },
+  "create": {
+    "switch": "Compute a Gaussian splat",
+    "hint": "Additional photo-like 3D view for looking at, not for measuring. It is computed right after the dense cloud and makes the processing longer. The project shows how long it takes once the point cloud is ready."
+  },
+  "step": {
+    "starting": "Starting",
+    "prepare": "Preparing",
+    "masks": "Removing people and animals",
+    "masks_persons": "Removing people",
+    "masks_pets": "Removing animals",
+    "masks_combine": "Combining masks",
+    "points": "Preparing points",
+    "reference": "First pass for the brightness",
+    "exposure": "Matching the brightness of the photos",
+    "start_points": "Placing start points",
+    "compact": "Training the compact splat",
+    "train": "Training the splat",
+    "train_area": "Training area {number}",
+    "merge": "Joining the areas",
+    "joint": "Matching the transitions",
+    "evaluate": "Checking the result",
+    "publish": "Writing files"
+  },
+  "error": {
+    "no_dense": "The splat needs the finished dense cloud. Complete the processing first.",
+    "already_running": "The splat of this project is already being computed.",
+    "interrupted": "The computation was interrupted, for example by a restart of the computer. Start it again, finished steps are reused.",
+    "blocks_other_jobs": "A Gaussian splat is being computed for “{project}”. Wait until it is finished or cancel it.",
+    "gpu_memory": "The graphics card does not have enough free memory. Close other programs that use it and try again.",
+    "too_large": "The point cloud is too large for a splat.",
+    "no_project": "The project folder was not found.",
+    "scan": "A scan project has no photos a splat could be made from.",
+    "memory": "The memory of the computer or the graphics card was not enough. Close other programs or choose the quality “Compact”.",
+    "timeout": "The computation made no progress for a long time and was ended. Start it again.",
+    "training": "The training program stopped with an error.",
+    "failed": "The computation stopped with an unexpected error.",
+    "no_photos": "The photos of the project are missing or have changed since the point cloud was computed.",
+    "no_points": "There are no matching photos for one of the areas.",
+    "photo": "A photo could not be read."
+  },
+  "reason": {
+    "low_memory": "The graphics card does not have enough free memory for a finer quality.",
+    "large": "The project is large. Computed in parts, it keeps more detail."
+  },
+  "step_optional": "Optional · {status}",
+  "licence": {
+    "title": "Not for commercial use",
+    "text": "The licence of the splat trainer (PERF-GS) is not yet confirmed for commercial use."
+  }
+}

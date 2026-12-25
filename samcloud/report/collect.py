@@ -75,6 +75,8 @@ from samcloud.acquisition.recordings import load_manifest
 from samcloud.colmap.capture_sources import load_report
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
+from samcloud.splat.meta import load_splat_meta
+from samcloud.splat.settings import splat_settings
 
 LOGGER = logging.getLogger(__name__)
 PROTOCOL_DATA_VERSION = 1
@@ -753,6 +755,11 @@ def _runtimes(b: _Builder) -> Section:
     else:
         dataset = _dict(b.json("reports/dataset_report.json"))
         hardware = _dict(dataset.get("hardware")) or None
+    if not any(step["name"] == "Splat" for step in steps) and splat_settings(writer.read_project_config(b.project_dir))["enabled"]:
+        seconds = _num(_dict(load_splat_meta(b.project_dir)).get("total_s"))
+        if seconds:  # in the workflow the splat follows the dense cloud
+            after = max((index for index, step in enumerate(steps, start=1) if step["name"] == "Dense fusion"), default=len(steps))
+            steps.insert(after, {"name": "Gaussian splat", "seconds": seconds})
     b.derived = bool(steps)
     b.has = bool(steps) or bool(hardware)
     b.data = {"steps": steps, "total_seconds": _num(_dict(run_metrics).get("total_seconds")), "hardware": hardware}
