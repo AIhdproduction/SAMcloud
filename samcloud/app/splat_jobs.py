@@ -124,7 +124,8 @@ def require_idle() -> None:
 
 
 def busy() -> bool:
-    return _manager().processing.any_running() or export_queue.any_running() or running_project() is not None
+    return (_manager().processing.any_running() or export_queue.any_running() or export_queue.gpu_step_waiting()
+            or running_project() is not None)
 
 
 def request(project_dir: Path | str, quality: str | None = None) -> None:

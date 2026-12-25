@@ -34,6 +34,7 @@
     "idle": "No DXF job has run yet.",
     "last": "Last job: {action} {state}{message}",
     "started": "{action} started",
+    "waits_for_splat": "{action} waits until the Gaussian splat is finished and then starts by itself",
     "finished": "{action} {state}"
   },
   "job_state": {

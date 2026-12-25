@@ -41,7 +41,7 @@ from samcloud.app.dxf_review_canvas import (
 )
 from samcloud.app.dxf_side_canvas import DxfSideCanvas
 from samcloud.app.dxf_side_view import encode_png_data_url, render_side_view
-from samcloud.app import export_queue
+from samcloud.app import export_queue, splat_jobs
 from samcloud.app.export_queue import (
     VIEW_IFC,
     VIEW_PLAN,
@@ -883,7 +883,7 @@ class DxfPage:
         for button, enabled in self.job_buttons:
             button.set_enabled(enabled and not running)
         if self.cancel_button is not None:
-            self.cancel_button.set_visibility(running)
+            self.cancel_button.set_visibility(running or export_queue.waits_for_splat(self.shared))
 
     # ------------------------------------------------------------------ header
 
@@ -1007,6 +1007,7 @@ class DxfPage:
     def update_job_bar(self, status: dict[str, Any], running: bool) -> None:
         if self.job_stage is None or self.job_progress is None or self.job_log is None:
             return
+        waiting = False
         raw_action = str(status.get("action", ""))
         action = _action_label(raw_action, raw_action or t("dxf.job.fallback"))
         job_state = str(status.get("state", "idle"))
@@ -1019,6 +1020,8 @@ class DxfPage:
                     percent=f"{float(status.get('fraction', 0.0)) * 100:.0f}",
                 )
             )
+        elif waiting := export_queue.waits_for_splat(self.shared):
+            self.job_stage.set_text(self.waiting_text())
         elif job_state == "idle":
             self.job_stage.set_text(t("dxf.job.idle"))
         else:
@@ -1033,20 +1036,22 @@ class DxfPage:
             )
         self.job_progress.set_value(
             float(status.get("fraction", 0.0))
-            if running or job_state == "done"
+            if running or (job_state == "done" and not waiting)
             else 0.0
         )
-        show_log = not running and job_state in ("failed", "cancelled", "unknown")
+        show_log = not running and not waiting and job_state in ("failed", "cancelled", "unknown")
         self.job_log.set_text(
             "\n".join(self.controller.log_tail(25)) if show_log else ""
         )
         self.job_log.set_visibility(show_log)
         if self.cancel_button is not None:
-            self.cancel_button.set_visibility(running)
+            self.cancel_button.set_visibility(running or waiting)
 
     def start(
         self, action: str, level_id: str | None = None, *, force: bool = False
     ) -> None:
+        if self.queue_after_splat((action, level_id), force, self.follow_up_exports(action, level_id)):
+            return
         try:
             self.controller.start_job(action, level_id, force=force)
         except (ValueError, RuntimeError) as error:
@@ -1063,6 +1068,28 @@ class DxfPage:
         self.refresh_update_status(True)
         ui.notify(t("dxf.job.started", action=_action_label(action)))
 
+    def queue_after_splat(self, step: tuple[str, str | None], force: bool, follow_ups: list[tuple[str, str | None]]) -> bool:
+        """Let a computation wait while a Gaussian splat uses the graphics card; False when it can start now."""
+        if self.controller.blocked_message is not None or not export_queue.needs_gpu(step[0]) or splat_jobs.running_project() is None:
+            return False
+        steps = [step, *follow_ups]
+        self.assistant_queue = steps + [other for other in self.assistant_queue if other not in steps]
+        self.assistant_outcome = export_queue.no_outcome()
+        self.shared.forced = step if force else None
+        self.show_waiting()
+        return True
+
+    def waiting_text(self) -> str:
+        return t("dxf.job.waits_for_splat", action=_action_label(self.assistant_queue[0][0]))
+
+    def show_waiting(self) -> None:
+        if self.controller.uses_environment_chain:
+            self.update_environment_status()
+        else:
+            self.update_job_bar(self.controller.job_status(), False)
+        self.refresh_update_status(False)
+        ui.notify(self.waiting_text(), type="info")
+
     def follow_up_exports(self, action: str, level_id: str | None) -> list[tuple[str, str | None]]:
         """Exports that keep the DXF and the IFC on the same model after a manual step ("Compute everything" writes both
         itself; the IFC of projects without the environment chain exists indoors only)."""
@@ -1077,7 +1104,11 @@ class DxfPage:
     async def cancel(self) -> None:
         if self.cancel_button is not None:
             self.cancel_button.disable()
-        await run.io_bound(self.controller.cancel_job)
+        if export_queue.waits_for_splat(self.shared) and not self.controller.is_running():
+            self.assistant_queue, self.shared.forced = [], None
+            self.cancel_button.enable()
+        else:
+            await run.io_bound(self.controller.cancel_job)
         self.poll()
 
     def poll(self) -> None:
@@ -1316,10 +1347,13 @@ class DxfPage:
     def request_exports(self, steps: list[tuple[str, str | None]]) -> bool:
         """Replace the waiting exports by ``steps`` and start; a running job is waited for."""
         self.assistant_outcome = export_queue.no_outcome()
-        self.shared.manual = None
+        self.shared.manual = self.shared.forced = None
         self.assistant_queue = steps
         if self.assistant_jobs_running():
             return True  # started when the running job ends
+        if export_queue.waits_for_splat(self.shared):
+            self.show_waiting()
+            return True
         if not export_queue.start_next(self.shared):
             self.refresh_update_status(False)
             ui.notify(str(self.assistant_outcome["error"]), type="negative")
@@ -1750,7 +1784,8 @@ class DxfPage:
             return
         card = self.controller.compute_card_rows(None)
         status = card["status"]
-        signature = repr((card["rows"], card["qa"], status["state"]))
+        waiting = not status["running"] and export_queue.waits_for_splat(self.shared)
+        signature = repr((card["rows"], card["qa"], status["state"], waiting))
         if signature == self.env_signature:
             return
         self.env_signature = signature
@@ -1762,6 +1797,8 @@ class DxfPage:
             self.env_stage.set_text(
                 t("dxf.compute.env_progress", done=done, total=len(steps))
             )
+        elif waiting:
+            self.env_stage.set_text(self.waiting_text())
         elif status["state"] == "finished":
             self.env_stage.set_text(t("dxf.compute.env_finished"))
         elif status["state"] == "failed":
@@ -1775,7 +1812,7 @@ class DxfPage:
             self.env_stage.set_text(t("dxf.compute.env_idle"))
         self.env_progress.set_value(
             float(status["progress"])
-            if status["running"] or status["state"] == "finished"
+            if status["running"] or (status["state"] == "finished" and not waiting)
             else 0.0
         )
         self.env_rows.clear()
@@ -1804,6 +1841,8 @@ class DxfPage:
                     ).classes("sam-muted text-sm")
 
     def start_environment(self, rerun_all: bool) -> None:
+        if self.queue_after_splat((export_queue.ENV_ACTION_PREFIX, None), rerun_all, []):
+            return
         try:
             self.controller.start_environment_job(rerun_all)
         except (ValueError, RuntimeError) as error:
