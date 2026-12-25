@@ -233,7 +233,7 @@ async def test_finished_section_embeds_the_viewer_and_asks_before_it_replaces(tm
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("state", "text", "css"), [
-    ("ready", "Optional · Ready", ""), ("not_started", "Optional · Not started", ""), ("waiting", "Optional · Queued", ""),
+    ("ready", "Optional · Ready", ""), ("not_started", "Optional · Not Started", ""), ("waiting", "Optional · Queued", ""),
     ("running", "Running · 42 %", "is-active"), ("done", "Completed · 1 h 15 min", "is-complete"),
     ("failed", "Optional · Failed", ""), ("cancelled", "Optional · Cancelled", "")])
 async def test_workflow_step_follows_the_dense_cloud_in_every_state(tmp_path, monkeypatch, state, text, css) -> None:
@@ -247,7 +247,7 @@ async def test_workflow_step_follows_the_dense_cloud_in_every_state(tmp_path, mo
     elif state in ("done", "failed", "cancelled"):
         _status(project, state)
     async with _page("/workflow", _workflow_route, project, monkeypatch) as user:
-        assert _element(user, "splat-step-status").text.lower() == text.lower()
+        assert _element(user, "splat-step-status").text == text
         classes = _element(user, "splat-step-item").classes
         assert [name for name in classes if name.startswith("is-")] == ([css] if css else [])
         await (user.should_see if state == "running" else user.should_not_see)(marker="splat-step-bar")
