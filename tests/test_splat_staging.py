@@ -429,7 +429,7 @@ def test_finished_run_removes_its_intermediate_files_only(fake_run, quality):
     assert run.run_splat(project, quality) == 0
     assert all(path.read_bytes() == b"mine" for path in foreign)
     assert all(path.read_bytes() == content for path, content in photos.items())  # hard links in work point at them
-    left = {name for name in _files(folder / "work") if not name.startswith(("labels/", "logs/"))}
+    left = {name for name in _files(folder / "work") if not name.startswith(("labels/", "logs/")) and name != "run.lock"}
     small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json"}
     assert left == small | {"notes.txt", "free_a/1.jpg", "scene/my.txt", "even/plan.jpg"}
     assert set(meta.load_splat_meta(project)["files"]) == {"compact", quality} and cleanup.intermediate_files(project) == []
@@ -569,3 +569,223 @@ def test_worker_stops_and_says_which_memory_ran_short(tmp_path, monkeypatch):
 def test_app_modules_open_without_psutil():
     code = "import sys; sys.modules['psutil'] = None; from samcloud.splat import meta, plan, settings, trainer"
     subprocess.run([sys.executable, "-c", code], check=True, cwd=os.path.dirname(os.path.dirname(__file__)))
+
+
+# ---- another dense cloud, two runs at once ----
+
+
+def _realign(project):
+    """Another alignment: the same photos with other poses."""
+    path = project / "products" / "dense" / "sparse"
+    model = pycolmap.Reconstruction(str(path))
+    for frame in model.frames.values():
+        pose = frame.rig_from_world
+        frame.rig_from_world = pycolmap.Rigid3d(pose.rotation, pose.translation + [0.05, 0, 0])
+    model.write(path)
+
+
+def test_labels_belong_to_the_photo_and_not_to_its_number(tmp_path, monkeypatch):
+    from types import ModuleType
+
+    project, sizes = _project(tmp_path / "project", photos=4), []
+
+    class Labeler:
+        def __init__(self, names, prompts):
+            pass
+
+        def label_image_scores(self, image):
+            sizes.append(image.shape[:2])
+            return np.full(image.shape[:2], int(image[0, 0, 0]) % 4), None
+
+    fake = ModuleType("samcloud.engine.sam_labeler")
+    fake.SemanticLabeler = Labeler
+    monkeypatch.setitem(sys.modules, "samcloud.engine.sam_labeler", fake)
+    cameras, folder = source.read_cameras(project / "products/dense/sparse"), project / "products/dense/images"
+    work = tmp_path / "work"
+
+    def label(indoor=True):
+        photos = scene.Photos(cameras, folder, work, indoor)
+        scene.label_photos(photos, indoor, lambda p: None)
+        for i in range(4):
+            image = scene.read_image(photos.original(i))
+            found = scene.read_image(photos.label(i), 0)
+            assert found.shape == image.shape[:2] and (found == int(image[0, 0, 2]) % 4).all()
+        return photos.identity
+
+    first = label()
+    assert label() == first and len(sizes) == 4
+    names = [folder / photo.name for photo in cameras.photos]
+    contents = [path.read_bytes() for path in names]
+    for path, content in zip(names, contents[1:] + contents[:1]):  # the same photos under other numbers
+        path.write_bytes(content)
+    assert label() != first and len(sizes) == 4
+    cv2.imwrite(str(names[0]), np.full((96, 128, 3), 77, np.uint8))  # another photo, another size
+    label()
+    assert len(sizes) == 5 and sizes[-1] == (96, 128)
+    label(indoor=False)  # outdoors the sky is labelled, too
+    assert len(sizes) == 9
+
+
+def test_persons_of_a_new_photo_set_are_masked_and_the_trainer_sees_the_new_photos(fake_run):
+    project, state = fake_run
+    state["stop"] = "compact"  # stopped: nothing of the first run is cleaned up
+    assert run.run_splat(project, "compact") == 130
+    work, folder = meta.splat_directory(project) / "work", project / "products/dense/images/front"
+    old = (work / "scene/images/00001.jpg").read_bytes()
+    for path in folder.glob("*.jpg"):
+        cv2.imwrite(str(path), cv2.imread(str(path))[::-1])
+    _realign(project)
+    state["stop"] = None
+    _keep_work(project)
+    assert run.run_splat(project, "compact") == 0
+    assert (work / "scene/images/00001.jpg").read_bytes() != old
+    for i in (1, 7):
+        assert os.path.samefile(work / f"scene/images/{i:05d}.jpg", work / f"even/{i:05d}.jpg")
+        assert os.path.samefile(work / f"scene_plain/images/{i:05d}.jpg", folder / f"a {i + 1:03d}.jpg")
+    assert cv2.imread(str(work / "scene/masks/00005.png"), 0)[20, 15] == 0
+
+
+def test_link_replaces_the_picture_of_another_source(tmp_path, monkeypatch):
+    first, second, target = tmp_path / "a.jpg", tmp_path / "b.jpg", tmp_path / "scene" / "1.jpg"
+    first.write_bytes(b"old")
+    second.write_bytes(b"new")
+    scene.link(first, target)
+    scene.link(first, target)
+    scene.link(second, target)
+    assert target.read_bytes() == b"new" and os.path.samefile(second, target) and first.read_bytes() == b"old"
+    monkeypatch.setattr(os, "link", lambda *a: (_ for _ in ()).throw(OSError("another disk")))
+    scene.link(first, target)
+    assert target.read_bytes() == b"old"
+
+
+def test_own_undistorted_photos_only_count_for_the_same_dense_cloud(tmp_path, monkeypatch):
+    project = _project(tmp_path / "project", photos=2)
+    cameras, work, calls = source.read_cameras(project / "products/dense/sparse"), tmp_path / "work", []
+    (project / "products/dense/images").rename(tmp_path / "moved")
+
+    def undistort(project_dir, data, cameras, work):
+        calls.append(1)
+        for photo in cameras.photos:
+            path = work / "undistorted/images" / photo.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((tmp_path / "moved" / photo.name).read_bytes())
+
+    monkeypatch.setattr(run, "_undistort", undistort)
+    for made_from, expected in ([4, "a"], 1), ([4, "a"], 1), ([4, "b"], 2):
+        assert run._photo_folder(project, {}, cameras, work, made_from) == work / "undistorted/images"
+        assert len(calls) == expected
+
+
+def test_splat_of_another_dense_cloud_is_outdated(fake_run):
+    project, state = fake_run
+    assert run.run_splat(project, "fine") == 0
+    assert meta.load_splat_meta(project)["outdated"] is False and meta.load_splat_status(project)["outdated"] is False
+    _realign(project)
+    assert meta.load_splat_meta(project)["outdated"] is True
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["outdated"] is True
+    state["stop"], state["error"] = "compact", source.SplatError("splat.error.memory", "full")
+    assert run.run_splat(project, "fine") == 1  # the old result does not count as the result of this run
+    status = meta.load_splat_status(project)
+    assert status["state"] == "failed" and status["outdated"] is True and "last_attempt" not in status
+    meta.note_outdated(project)
+    model = project / "products/dense/sparse/images.bin"
+    content = model.read_bytes()
+    model.unlink()  # storage compaction can remove the cameras
+    assert meta.load_splat_meta(project)["outdated"] is True
+    model.write_bytes(content)
+    state["stop"] = None
+    assert run.run_splat(project, "fine") == 0
+    assert meta.load_splat_meta(project)["outdated"] is False and meta.load_splat_status(project)["state"] == "done"
+    assert "outdated" not in meta.read_json(meta.splat_directory(project) / "splat_meta.json")
+
+
+def test_pipeline_notes_an_outdated_splat_even_when_switched_off(fake_run):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    project, _ = fake_run
+    assert run.run_splat(project, "compact") == 0
+    _realign(project)
+    pipeline._splat_stage(SimpleNamespace(outdir=str(project / "products")), SimpleNamespace(settings={}), None)
+    assert meta.read_json(meta.splat_directory(project) / "splat_meta.json")["outdated"] is True
+
+
+def test_complete_splat_without_a_status_file_is_done(tmp_path):
+    project = _project(tmp_path, photos=2)
+    folder, model = meta.splat_directory(project), project / "products/dense/sparse/images.bin"
+    assert meta.load_splat_status(project) is None
+    meta.write_json(folder / "splat_meta.json", {**_meta(folder), "created_at": meta.now()})  # an early one without its source
+    os.utime(model, (1e9, 1e9))
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["progress"] == 1.0 and status["outdated"] is False
+    os.utime(model, (time.time() + 100,) * 2)  # a newer dense cloud
+    assert meta.load_splat_status(project) is None and meta.load_splat_meta(project)["outdated"] is True
+
+
+def test_only_one_of_several_runs_started_together_works(tmp_path):
+    project = _project(tmp_path / "project", photos=2)
+    code = ("import sys, time; from pathlib import Path; from samcloud.splat import run\n"
+            "def work(project, quality):\n    print('works', flush=True); time.sleep(60)\n"
+            "run.make_splat = work\nPath(sys.argv[2]).touch()\n"
+            "while not Path(sys.argv[3]).exists(): time.sleep(0.005)\n"
+            "sys.exit(run.run_splat(sys.argv[1], 'fine'))")
+    root = os.path.dirname(os.path.dirname(__file__))
+
+    def start(name):
+        return subprocess.Popen([sys.executable, "-c", code, str(project), str(tmp_path / name), str(tmp_path / "go")], cwd=root,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def stop(process):
+        for member in [*psutil.Process(process.pid).children(recursive=True), process]:  # the venv python.exe is a launcher
+            member.kill()
+        process.wait()
+
+    runs = [start(f"ready{n}") for n in range(5)]
+    last = None
+    try:
+        end = time.time() + 90
+        while len(list(tmp_path.glob("ready*"))) < 5 and time.time() < end:
+            time.sleep(0.05)
+        (tmp_path / "go").touch()
+        while sum(process.poll() is None for process in runs) > 1 and time.time() < end:
+            time.sleep(0.05)
+        working = [process for process in runs if process.poll() is None]
+        assert len(working) == 1 and all(process.returncode == 1 for process in runs if process not in working)
+        stop(working[0])  # killed: its lock must not block the next run
+        last = start("ready5")
+        assert last.stdout.readline().strip() == "works"
+    finally:
+        for process in [*runs, *([last] if last else [])]:
+            if process.poll() is None:
+                stop(process)
+
+
+def test_survey_is_made_again_when_cloud_scale_or_class_set_change(tmp_path):
+    from samcloud.core.storage import compress_file
+
+    project = _project(tmp_path, photos=4)
+    path = project / "project.samcloud.yml"
+    first = plan.survey(project)
+    cloud = project / "products/dense/fused.ply"
+    compress_file(cloud)  # packed by the pipeline: the same cloud
+    assert not cloud.exists() and plan.survey(project)["signature"] == first["signature"]
+    signatures = [first["signature"]]
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["settings"]["classification"]["class_set"] = "outdoor"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    facts = plan.survey(project)
+    assert facts["indoor"] is False
+    signatures.append(facts["signature"])
+    data["settings"]["scale"] = {"units_per_metre": 0.5}
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    facts = plan.survey(project)
+    assert facts["units_per_metre"] == 0.5
+    signatures.append(facts["signature"])
+    raw = bytearray(gzip.decompress((cloud.parent / "fused.ply.gz").read_bytes()))
+    raw[-15 * 20_000:] = raw[-15 * 40_000:-15 * 20_000]
+    (cloud.parent / "fused.ply.gz").write_bytes(gzip.compress(bytes(raw)))
+    signatures.append(plan.survey(project)["signature"])
+    assert len({json.dumps(signature) for signature in signatures}) == 4
+    assert all(signature[:2] == first["source"] for signature in signatures)  # the same cameras: not outdated

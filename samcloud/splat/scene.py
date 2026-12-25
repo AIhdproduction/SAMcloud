@@ -9,6 +9,7 @@ geometry, sky included (gets its own shell of points far outside the scene).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 from collections.abc import Callable, Iterator
@@ -46,10 +47,12 @@ def write_image(path: Path, image: np.ndarray, options: list[int] | None = None)
 
 
 def link(source: Path, target: Path) -> None:
-    """Hard link (both sides only read), else a copy."""
+    """Hard link (both sides only read), else a copy. A target of an earlier run with another source is replaced."""
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
-        return
+        if os.path.samefile(source, target):
+            return
+        target.unlink()
     try:
         os.link(source, target)
     except OSError:
@@ -59,12 +62,17 @@ def link(source: Path, target: Path) -> None:
 class Photos:
     """The photos under short names without spaces or repeated names, as the trainer needs them."""
 
-    def __init__(self, cameras: Cameras, folder: Path, work: Path) -> None:
+    def __init__(self, cameras: Cameras, folder: Path, work: Path, indoor: bool) -> None:
         self.cameras, self.items = cameras, cameras.photos
         self.originals, self.labels, self.masks, self.even = folder, work / "labels", work / "masks", work / "even"
         self.held_out = list(range(0, len(self.items), HELD_OUT)) if len(self.items) >= 40 else []
         held = set(self.held_out)
         self.train = [i for i in range(len(self.items)) if i not in held]
+        with ThreadPoolExecutor(8) as pool:
+            digests = list(pool.map(lambda i: hashlib.sha256(self.original(i).read_bytes()).hexdigest(), range(len(self.items))))
+        # Named by the content of the photo: the label of one photo can never cover another. Indoors there is no sky.
+        self._labels = [self.labels / f"{digest[:32]}_{'in' if indoor else 'out'}.png" for digest in digests]
+        self.identity = hashlib.sha256("\n".join(f"{photo.name} {digest}" for photo, digest in zip(self.items, digests)).encode()).hexdigest()
 
     def original(self, index: int) -> Path:
         return self.originals / self.items[index].name
@@ -73,7 +81,7 @@ class Photos:
         return self.masks / f"{index:05d}.png"
 
     def label(self, index: int) -> Path:
-        return self.labels / f"{index:05d}.png"
+        return self._labels[index]
 
     def even_photo(self, index: int) -> Path:
         return self.even / f"{index:05d}.jpg"

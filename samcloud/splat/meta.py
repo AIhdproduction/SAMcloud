@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import math
 import os
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from samcloud.splat.settings import QUALITIES
+from samcloud.splat.source import SplatError, dense_model
 
 SCHEMA = 1
 STATES = ("running", "done", "failed", "cancelled")
@@ -73,10 +76,45 @@ def valid_meta(meta: Any, folder: Path) -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=64)
+def _digest(path: str, modified: int, size: int) -> str:
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def current_source(project_dir: Path | str) -> list[Any]:
+    """Which dense reconstruction the project has now: its photos and their poses. Read once per version of the file."""
+    path = dense_model(Path(project_dir)) / "images.bin"
+    state = path.stat()
+    return [4, _digest(str(path.resolve()), state.st_mtime_ns, state.st_size)]
+
+
+def _outdated(project_dir: Path | str, meta: dict[str, Any]) -> bool:
+    """True when the splat was made from another dense reconstruction than the project has now."""
+    try:
+        if "source" in meta:
+            return meta["source"] != current_source(project_dir)
+        changed = (dense_model(Path(project_dir)) / "images.bin").stat().st_mtime
+        return changed > datetime.fromisoformat(meta["created_at"]).timestamp()
+    except (SplatError, OSError):  # the cameras were removed to save space: what the last run noted
+        return bool(meta.get("outdated"))
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 def load_splat_meta(project_dir: Path | str) -> dict[str, Any] | None:
+    """The meta data of a complete splat, else None. ``outdated`` (always set) is True when the project got another dense
+    reconstruction since: such a splat has other coordinates and must not be offered as the current one."""
     folder = splat_directory(project_dir)
     meta = read_json(folder / "splat_meta.json")
-    return meta if meta is not None and valid_meta(meta, folder) else None
+    return {**meta, "outdated": _outdated(project_dir, meta)} if meta is not None and valid_meta(meta, folder) else None
+
+
+def note_outdated(project_dir: Path | str) -> None:
+    """Keep the answer in the file: storage compaction can remove the cameras it is found with."""
+    meta = load_splat_meta(project_dir)
+    if meta is not None and meta["outdated"]:
+        write_json(splat_directory(project_dir) / "splat_meta.json", meta)
 
 
 def run_process(status: dict[str, Any] | None) -> Any | None:
@@ -107,23 +145,30 @@ def write_status(project_dir: Path | str, state: str, step: str = "", progress: 
 
 
 def ended(project_dir: Path | str, status: dict[str, Any], state: str, message_key: str, error: str = "") -> dict[str, Any]:
-    """Status after an attempt without a result. A valid earlier result stays what counts: the state is then ``done``
+    """Status after an attempt without a result. A valid result of the same photos stays what counts: the state is then ``done``
     and ``last_attempt`` tells what went wrong; otherwise the state is ``failed`` or ``cancelled`` itself."""
     attempt = {"state": state, "message_key": message_key, "error": error}
-    if load_splat_meta(project_dir) is None:
+    meta = load_splat_meta(project_dir)
+    if meta is None or meta["outdated"]:
         return {**status, **attempt}
     return {**status, "state": "done", "step": "publish", "progress": 1.0, "message_key": "splat.status.done", "error": "",
             "last_attempt": {**attempt, "step": status.get("step", ""), "ended_at": now()}}
 
 
 def load_splat_status(project_dir: Path | str) -> dict[str, Any] | None:
-    """The status; a ``running`` one whose process is gone has ended without a result."""
-    status = read_json(splat_directory(project_dir) / "splat_status.json")
+    """The status with ``outdated`` of :func:`load_splat_meta`; a ``running`` one whose process is gone has ended
+    without a result. A complete, current splat without a status file is ``done``; None: there was no run."""
+    status, meta = read_json(splat_directory(project_dir) / "splat_status.json"), load_splat_meta(project_dir)
+    outdated = meta is not None and meta["outdated"]
     if status is None or status.get("state") not in STATES:
-        return None
+        if meta is None or outdated:
+            return None
+        made = str(meta.get("created_at", ""))
+        status = {"state": "done", "step": "publish", "progress": 1.0, "message_key": "splat.status.done", "error": "",
+                  "started_at": made, "updated_at": made}
     if status["state"] == "running" and run_process(status) is None:
         status = ended(project_dir, status, "failed", "splat.error.interrupted")
-    return status
+    return {**status, "outdated": outdated}
 
 
 def cancel_run(project_dir: Path | str) -> bool:

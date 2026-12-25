@@ -22,6 +22,7 @@ import numpy as np
 import psutil
 from scipy.spatial import cKDTree
 
+from samcloud.assistant.history import _try_lock, _unlock
 from samcloud.splat import areas, cleanup, export, meta, plan, scene, source, trainer, views
 from samcloud.splat.settings import QUALITIES, read_splat_settings
 from samcloud.splat.source import SplatError
@@ -85,6 +86,20 @@ def _sizes(run: Run, facts: dict[str, Any], quality: str) -> dict[str, Any]:
     meta.write_json(path, {"key": key, "largest": largest,
                            "sizes": {name: asdict(value) if isinstance(value, plan.Size) else value for name, value in sizes.items()}})
     return sizes
+
+
+def _photo_folder(project_dir: Path, project: dict[str, Any], cameras: source.Cameras, work: Path, made_from: list[Any]) -> Path:
+    """Photos of the dense cameras. Those undistorted here before only count for the same dense reconstruction."""
+    own, note = work / "undistorted" / "images", work / "undistorted" / "source.json"
+    known = (meta.read_json(note) or {}).get("source") == made_from
+    folder = source.photo_folder(project_dir, cameras, own if known else None)
+    if folder is None:
+        _undistort(project_dir, project, cameras, work)
+        meta.write_json(note, {"source": made_from})
+        folder = source.photo_folder(project_dir, cameras, own)
+        if folder is None:
+            raise SplatError("splat.error.no_photos", "The undistorted photos do not fit the dense model")
+    return folder
 
 
 def _undistort(project_dir: Path, project: dict[str, Any], cameras: source.Cameras, work: Path) -> None:
@@ -268,7 +283,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     facts = plan.survey(project_dir)
     cameras = source.read_cameras(source.dense_model(project_dir))
     inputs = _inputs(project_dir, facts, cameras, quality)
-    finished = _finished(run, inputs, facts["signature"], quality)
+    finished = _finished(run, inputs, facts["source"], quality)
     if finished is not None:
         return _finish(run, project, finished)
     sizes = _sizes(run, facts, quality)
@@ -285,14 +300,8 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     if np.abs(cameras.centres).max() > 1000:
         raise SplatError("splat.error.too_large", "The coordinates are too large; the project needs a local origin")
-    folder = source.photo_folder(project_dir, cameras)
-    if folder is None:
-        _undistort(project_dir, project, cameras, run.work)
-        folder = source.photo_folder(project_dir, cameras)
-        if folder is None:
-            raise SplatError("splat.error.no_photos", "The undistorted photos do not fit the dense model")
-    photos = scene.Photos(cameras, folder, run.work)
-    run.signature = json.dumps([RECIPE, facts["signature"], unit])
+    photos = scene.Photos(cameras, _photo_folder(project_dir, project, cameras, run.work, facts["source"]), run.work, indoor)
+    run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity])
 
     clouds: list[tuple] = []  # read once, and only if a step needs it
 
@@ -303,8 +312,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
             clouds.append((xyz, cKDTree(cameras.centres).query(xyz, workers=-1)[0]))
         return clouds[0]
 
-    last = photos.label(count - 1)
-    run.step("masks", [last], lambda progress: scene.label_photos(photos, indoor, progress), indoor=indoor)
+    run.step("masks", [photos.label(i) for i in range(count)], lambda progress: scene.label_photos(photos, indoor, progress), indoor=indoor)
 
     base_path, coarse = run.work / "base.npz", run.work / "start_reference.npz"
     away = np.linalg.norm(cameras.points - np.median(cameras.centres, axis=0), axis=1)
@@ -398,7 +406,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     def publish(progress: Callable[[float], None]) -> dict[str, Any]:
         files = {}
         old = meta.load_splat_meta(project_dir)
-        if old and old.get("source") == facts["signature"]:  # another quality made from the same photos stays
+        if old and old.get("source") == facts["source"]:  # another quality made from the same photos stays
             files = {name: entry for name, entry in old["files"].items() if name not in results}
         for n, (name, ply) in enumerate(results.items(), 1):
             files[name] = {"path": f"web/{name}.spz", **export.write_spz(ply, folder / "web" / f"{name}.spz")}
@@ -414,13 +422,13 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     data = {"schema": meta.SCHEMA, "quality": quality, "created_at": meta.now(), "environment": "indoor" if indoor else "outdoor",
             "files": files, "default_file": quality, "up": [0, 0, 1], "coordinates": "same local frame as the point cloud viewer",
             **describe(), "timings_s": run.timings, "total_s": round(sum(run.timings.values()), 1), "metrics": metrics,
-            "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["signature"],
+            "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["source"],
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:
         data["background_radius"] = round(radius, 3)
     # results of other photos are gone from web/ or will be replaced
     run.record = {key: value for key, value in run.record.items()
-                  if not key.startswith("done_") or value["meta"]["source"] == facts["signature"]}
+                  if not key.startswith("done_") or value["meta"]["source"] == facts["source"]}
     run.record[f"done_{quality}"] = {"inputs": inputs, "meta": data}
     meta.write_json(run.work / "steps.json", run.record)
     return _finish(run, project, data)
@@ -433,11 +441,20 @@ def run_splat(project_dir: Path | str, quality: str | None = None) -> int:
     if not (project_dir / source.PROJECT_FILENAME).is_file():  # no status file in a folder that is no project
         print(f"Not a SAMcloud project: {project_dir}", file=sys.stderr)
         return 1
-    other = meta.run_process(meta.read_json(meta.splat_directory(project_dir) / "splat_status.json"))
-    if other is not None and other.pid != psutil.Process().pid:
-        print(f"A splat run of this project is already working (process {other.pid}).", file=sys.stderr)
-        return 1
+    lock = meta.splat_directory(project_dir) / "work" / "run.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # A lock of the operating system: it ends with its process, so a crashed run never leaves a stale one behind.
+    with lock.open("a+b") as handle:
+        if not _try_lock(handle):
+            print("A splat run of this project is already working.", file=sys.stderr)
+            return 1
+        try:
+            return _run_locked(project_dir, quality, started)
+        finally:
+            _unlock(handle)
 
+
+def _run_locked(project_dir: Path, quality: str | None, started: str) -> int:
     def ended(state: str, key: str, error: str = "") -> None:
         path = meta.splat_directory(project_dir) / "splat_status.json"
         if meta.run_process(meta.read_json(path)) is None:  # ended before the first step
