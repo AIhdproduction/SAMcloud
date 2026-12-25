@@ -16,7 +16,7 @@ from nicegui.testing.user_simulation import user_simulation
 from starlette.requests import Request
 
 from assistant_synthetic import LEVEL_ID
-from samcloud.app import export_queue, layout
+from samcloud.app import export_queue, layout, splat_jobs
 from samcloud.app.pages import dxf as dxf_page
 from samcloud.app.state import state as app_state
 from samcloud.assistant.service import AssistantService
@@ -516,3 +516,107 @@ def test_newer_scene_outdates_the_outdoor_files(tmp_path: Path, monkeypatch: pyt
     assert controller.export_outdated(None, "plan") and controller.export_outdated(None, "ifc")
     monkeypatch.setattr(type(controller), "environment_running", lambda self: True)
     assert not controller.export_outdated(None, "plan")  # the running chain publishes them at its end
+
+
+# ------------------------------------------------------------------------------------------------- next to a Gaussian splat
+
+
+@pytest.fixture
+def splat(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """``running``: the project whose splat is being computed; ``started``: splats that left their queue."""
+    state: dict[str, Any] = {"running": None, "started": []}
+    monkeypatch.setattr(splat_jobs, "running_project", lambda: state["running"])
+    monkeypatch.setattr(splat_jobs, "_launch", state["started"].append)
+    monkeypatch.setattr(splat_jobs, "_waiting", [])
+    monkeypatch.setattr(splat_jobs, "_processes", {})
+    monkeypatch.setattr(app_state.processing, "any_running", lambda: False)
+    return state
+
+
+@pytest.mark.parametrize("missing_plan", [False, True])
+def test_queued_full_computation_waits_for_the_splat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, splat: dict[str, Any], missing_plan: bool
+) -> None:
+    page = _page(_project(tmp_path), monkeypatch)
+    if missing_plan:  # the export turns into the full computation
+        monkeypatch.setattr(page.controller, "assistant_export_ready", lambda _level: False)
+    splat["running"] = tmp_path / "Other"
+    assert page.request_exports([("export" if missing_plan else "run_all", LEVEL_ID)])
+    for _second in range(3):
+        export_queue.tick()
+        page.poll()
+    assert held.calls == [] and len(page.shared.queue) == 1
+    assert page.shared.outcome["state"] is None and page.shared.failed == {}
+
+    splat_jobs._waiting.append(tmp_path / "Next")  # the next splat does not overtake the waiting computation
+    splat["running"] = None
+    splat_jobs.tick()
+    assert splat["started"] == []
+    export_queue.tick()
+    assert held.calls == [("run_all", LEVEL_ID)] and page.shared.queue == []
+    splat_jobs.tick()
+    assert splat["started"] == []
+    held.end()
+    export_queue.tick()
+    splat_jobs.tick()
+    assert splat["started"] == [tmp_path / "Next"] and page.shared.outcome["state"] == "done"
+
+
+def test_quick_exports_do_not_wait_for_the_splat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, splat: dict[str, Any]
+) -> None:
+    page = _page(_project(tmp_path), monkeypatch)
+    splat["running"] = tmp_path / "Other"
+    page.request_exports([("export", LEVEL_ID), ("export_ifc", LEVEL_ID)])
+    held.end()
+    export_queue.tick()
+    assert held.calls == [("export", LEVEL_ID), ("export_ifc", LEVEL_ID)]
+
+
+def test_started_computation_waits_for_the_splat_with_its_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, splat: dict[str, Any]
+) -> None:
+    page = _page(_project(tmp_path), monkeypatch)
+    splat["running"] = tmp_path / "Other"
+    page.start("run_all", None, force=True)
+    page.start("run_all", None, force=True)  # a second click changes nothing
+    assert held.calls == [] and page.shared.queue == [("run_all", None)]
+    splat["running"] = None
+    page.poll()
+    assert held.calls == [("run_all", None)] and held.options[0]["force"] is True
+    assert page.shared.forced is None
+
+
+@pytest.mark.anyio
+async def test_waiting_computation_is_shown_and_can_be_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, splat: dict[str, Any]
+) -> None:
+    project = _project(tmp_path)
+    splat["running"] = tmp_path / "Other"
+    async with _dxf_user(project, monkeypatch) as user:
+        state = export_queue.page_state_for(project)
+        state.queue = [("run_all", None)]
+        await _eventually(lambda: "Gaussian Splat" in _element(user, "job-stage").text or "Gaussian splat" in _element(user, "job-stage").text)
+        user.find("Abbrechen").click()
+        await _eventually(lambda: state.queue == [])
+        await _eventually(lambda: "Gaussian" not in _element(user, "job-stage").text)
+    assert held.calls == []
+
+
+def test_environment_computation_waits_for_the_splat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, splat: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(export_queue, "_PAGE_STATES", {})
+    started: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(export_queue.env_job, "start_environment_job",
+                        lambda _project, rerun_all, steps, cad_only: started.append((rerun_all, steps, cad_only)))
+    state = export_queue.page_state_for(tmp_path)
+    state.controller = SimpleNamespace(uses_environment_chain=True, environment_running=lambda: False, blocked_message=None, project_dir=tmp_path)
+    splat["running"] = tmp_path / "Other"
+    state.queue = [("env:", None)]
+    state.forced = ("env:", None)
+    export_queue.tick()
+    assert started == [] and state.queue
+    splat["running"] = None
+    export_queue.tick()
+    assert started == [(True, None, False)] and not state.queue

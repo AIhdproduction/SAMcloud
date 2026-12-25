@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import psutil
 from scipy.spatial import cKDTree
 
 from samcloud.core.gpu_memory import nvidia_smi
@@ -207,6 +206,8 @@ def estimate(project_dir: Path | str, quality: str) -> dict[str, Any]:
 
     The first call of a project reads its dense cloud (some seconds to a minute); later ones are instant."""
     empty = {"splats": 0, "steps": 0, "minutes": 0.0, "vram_gb": 0.0, "file_mb": 0.0, "pieces": 0, "recommended": "fine"}
+    import psutil  # here, so that the app opens without it
+
     try:
         facts = survey(Path(project_dir))
         sizes = size_for(facts, quality, free_memory_gb(), psutil.virtual_memory().available / 2**30)

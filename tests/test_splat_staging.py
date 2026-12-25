@@ -372,6 +372,38 @@ def test_stopped_run_goes_on_where_it_was(fake_run):
     assert state["trained"] == ["reference", "compact", "fine", "fine", "fine"]
 
 
+def test_changing_the_quality_back_repeats_nothing(fake_run):
+    project, state = fake_run
+    assert run.run_splat(project, "fine") == 0 and run.run_splat(project, "rooms") == 0
+    data, trained = meta.load_splat_meta(project), len(state["trained"])
+    assert set(data["files"]) == {"compact", "fine", "rooms"} and data["default_file"] == "rooms"
+    assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained
+    data = meta.load_splat_meta(project)
+    assert data["default_file"] == "fine" and "train" in data["timings_s"] and "train_1" not in data["timings_s"]
+
+
+def test_failed_second_quality_does_not_hide_the_first_result(fake_run, monkeypatch):
+    project, state = fake_run
+    assert run.run_splat(project, "fine") == 0
+    before = meta.load_splat_meta(project)
+    monkeypatch.setattr(plan, "free_memory_gb", lambda: 2.0)  # another program took the graphics card
+    assert run.run_splat(project, "rooms") == 1
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["error"] == "" and meta.load_splat_meta(project) == before
+    assert status["last_attempt"]["state"] == "failed" and status["last_attempt"]["message_key"] == "splat.error.gpu_memory"
+    monkeypatch.setattr(plan, "free_memory_gb", lambda: 20.0)
+    state["stop"] = "area_2"
+    assert run.run_splat(project, "rooms") == 130
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["last_attempt"]["state"] == "cancelled" and status["last_attempt"]["step"] == "train_2"
+    path = meta.splat_directory(project) / "splat_status.json"
+    meta.write_json(path, {"state": "running", "step": "train_1", "pid": os.getpid(), "pid_started_at": 1.0})  # the computer was restarted
+    status = meta.load_splat_status(project)
+    assert status["state"] == "done" and status["last_attempt"]["message_key"] == "splat.error.interrupted"
+    state["stop"] = None
+    assert run.run_splat(project, "rooms") == 0 and "last_attempt" not in meta.load_splat_status(project)
+
+
 def test_person_masks_leave_out_the_person_only(fake_run):
     project, _ = fake_run
     assert run.run_splat(project, "compact") == 0

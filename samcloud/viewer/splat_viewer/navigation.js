@@ -81,9 +81,11 @@ export function createNavigation(canvas, camera, scene, pick) {
       time: 0, seconds: reducedMotion.matches ? 0 : seconds };
   };
 
+  let jumped = false;  // the next update has to report the change, even when nothing else moves
   const goTo = start => {
     stop();
     held.clear();
+    jumped = true;
     view.position.copy(start.position);
     view.yaw = start.yaw;
     view.pitch = start.pitch;
@@ -238,7 +240,8 @@ export function createNavigation(canvas, camera, scene, pick) {
   /* One frame; true while the picture still changes. */
   const before = new THREE.Vector3();
   const update = seconds => {
-    const dt = Math.min(seconds, 0.25);
+    const dt = Math.min(seconds, 0.25), changed = jumped;
+    jumped = false;
     before.copy(view.position);
     const yaw = view.yaw, pitch = view.pitch;
     if (flight) {
@@ -273,7 +276,7 @@ export function createNavigation(canvas, camera, scene, pick) {
       }
     }
     applyCamera();
-    return Boolean(flight || drag || held.size) || !before.equals(view.position) || yaw !== view.yaw || pitch !== view.pitch;
+    return Boolean(changed || flight || drag || held.size) || !before.equals(view.position) || yaw !== view.yaw || pitch !== view.pitch;
   };
 
   return { view, goTo, setMode, update, press: code => { flight = null; held.set(code, KEYS[code]); }, release: code => held.delete(code), get mode() { return mode; } };

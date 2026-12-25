@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 
 from samcloud.app import splat_jobs
+from samcloud.app.export_queue import GPU_ACTIONS
 from samcloud.app.i18n import t
 from samcloud.classification.profiles import ProfileInfo
 from samcloud.core.configuration import load_yaml
@@ -1002,7 +1003,7 @@ class DxfPageController:
             raise ValueError(t("dxf_ui.errors.no_las", action=action))
         if action not in {"preview", "align", "levels", "generate", "export", "export_ifc", "ortho", "segment", "clean_plan", "prepare_levels", "run_all"}:
             raise ValueError(t("dxf_ui.errors.unsupported_action", action=action))
-        if action in {"ortho", "segment", "clean_plan", "run_all"}:  # they need the graphics card
+        if action in GPU_ACTIONS:
             splat_jobs.require_idle()
         options: dict[str, Any] = {}
         if action in {"segment", "clean_plan", "run_all"}:

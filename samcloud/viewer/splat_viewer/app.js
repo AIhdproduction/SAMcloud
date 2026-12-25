@@ -3,7 +3,8 @@
    base   folder with splat_meta.json, relative to this page (default "."), same origin only
    lang   de | en     embed=1  without the header     file=fine|compact|rooms   the file to start with */
 import * as THREE from "three";
-import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+import { SparkRenderer } from "@sparkjsdev/spark";
+import { loadSplat } from "./centres.js";
 import { createNavigation } from "./navigation.js";
 
 const $ = id => document.getElementById(id);
@@ -66,7 +67,7 @@ function createStage(canvas) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 2000);
-  const spark = new SparkRenderer({ renderer });
+  const spark = new SparkRenderer({ renderer, originDistance: 0.5 });
   scene.add(spark);
   // Most splats are nearly transparent: blending them in 8 bit rounds their colour away, so blend in half float.
   // Opacity is stored in 8 bit too: dividing by the remaining alpha restores the lost brightness.
@@ -93,12 +94,24 @@ function createStage(canvas) {
     return true;
   };
   const draw = () => {
+    // Spark collects all splats as 16-bit floats around this point: keep it at the eye, where the steps are finest.
+    // Whole numbers, so that far splats do not tremble with every small move.
+    spark.position.copy(camera.position).round();
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
     renderer.setRenderTarget(null);
     renderer.render(screen, camera);
   };
-  return { renderer, scene, camera, spark, resize, draw, mesh: null, frames: 0 };
+  /* Whether the picture shows the splats collected and sorted for this place: a slow device needs longer than the rest time. */
+  const settled = () => {
+    const { display, sorting, pending } = spark.viewpoint;
+    if (!stage.mesh) return true;
+    if (!display || sorting || pending || display.accumulator !== spark.active) return false;
+    const now = camera.matrixWorld.elements, then = display.viewToWorld.elements;
+    return Math.hypot(now[12] - then[12], now[13] - then[13], now[14] - then[14]) < 0.011 && now[8] * then[8] + now[9] * then[9] + now[10] * then[10] > 0.95;
+  };
+  const stage = { renderer, scene, camera, spark, resize, draw, settled, mesh: null, frames: 0 };
+  return stage;
 }
 
 /* The surface under the cursor from a sample of the opaque splats, like Potree's point picking. */
@@ -106,9 +119,9 @@ function createPicker() {
   let points = new Float32Array(0);
   return {
     fill(mesh, bounds) {
-      const { packedSplats } = mesh, step = Math.max(1, Math.floor(packedSplats.numSplats / 300000)), found = [];
-      for (let i = 0; i < packedSplats.numSplats; i += step) {
-        const { center, opacity } = packedSplats.getSplat(i);
+      const count = mesh.packedSplats.numSplats, step = Math.max(1, Math.floor(count / 300000)), found = [];
+      for (let i = 0; i < count; i += step) {
+        const { center, opacity } = mesh.splat(i);
         if (opacity > 0.4 && (!bounds || bounds.containsPoint(center))) found.push(center.x, center.y, center.z);
       }
       points = new Float32Array(found);
@@ -274,14 +287,12 @@ async function main() {
       const blur = new TextDecoder("latin1").decode(fileBytes.subarray(0, 4096)).match(/mip_kernel_size_v1 ([\d.]+)/);
       let mesh;
       try {
-        mesh = new SplatMesh({ fileBytes, fileName: entry.path });
-        await mesh.initialized;
-        if (!mesh.packedSplats.numSplats) throw new Error("no splats");
+        mesh = await loadSplat(fileBytes, entry.path, meta.unit, signal);
       } catch (error) {
         console.error(error);
         throw new ViewerError("damaged");
       }
-      if (signal.aborted) { mesh.dispose(); return; }
+      if (signal.aborted) { mesh?.dispose(); return; }
       stage.spark.blurAmount = blur ? Number(blur[1]) : BLUR;
       picker.fill(mesh, meta.bounds);
       stage.mesh = mesh;
@@ -309,6 +320,7 @@ async function main() {
     const moved = navigation.update(Math.max(0, now - last) / 1000);
     last = now;
     if (stage.resize() || moved) wake();
+    if (!stage.settled()) awakeUntil = Math.max(awakeUntil, now + 200);  // and then the settled picture itself
     if (now > awakeUntil || stage.failed) return;
     stage.draw();
     stage.frames += 1;

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from samcloud.splat.export import write_spz
 from share_browser import CHROME, browse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +99,15 @@ def test_start_view_modes_and_drag_direction(site: Path, tmp_path: Path):
         assert page.js("Math.abs(splatPage.stage.camera.matrixWorld.elements[2])") < 1e-6  # the horizon stays level
         page.js("document.getElementById('start').click()")
         page.wait(f"Math.abs({VIEW}[0] - 2) < 0.01")
+
+        page.js("window.rested = -1")  # at rest nothing is drawn; choosing a place wakes the view
+        page.wait("(() => { const same = rested === splatPage.stage.frames; rested = splatPage.stage.frames; return same; })()")
+        picture = page.screenshot()
+        page.js("(() => { const list = document.getElementById('place'); list.value = '1'; list.dispatchEvent(new Event('change')); })()")
+        page.wait("splatPage.stage.frames > rested && splatPage.stage.settled()")
+        page.js("new Promise(done => setTimeout(done, 500))")
+        assert np.abs(page.screenshot().astype(int) - picture).mean() > 5
+        page.js("document.getElementById('start').click()")
         assert page.js("splatPage.navigation.mode") == "eye"
         assert all(url.startswith((page.origin, "data:", "blob:")) for url in page.requests), page.requests
         assert not page.errors
@@ -142,3 +152,85 @@ def test_phone_takes_the_compact_file_and_errors_are_readable(site: Path, tmp_pa
         page.open("viewer/index.html?base=../nothing&lang=en", 375, 812, phone=True)
         page.wait("document.querySelector('.notice.is-error')")
         assert "No Gaussian splat was found" in page.js("document.getElementById('notice').innerText")
+
+
+SITES = (5, 30, 100, 300)  # m from the origin
+# What the graphics card draws: Spark's collected splats (16-bit floats around a movable point) as [x, y, z, red, green, blue].
+DRAWN = """(() => {
+  const { spark, renderer } = splatPage.stage, { splats, toWorld } = spark.viewpoint.display.accumulator, gl = renderer.getContext();
+  const half = v => { const e = v >> 10 & 31, f = v & 1023; return (v >> 15 ? -1 : 1) * (e ? 2 ** (e - 15) * (1 + f / 1024) : f * 2 ** -24); };
+  const buffer = gl.createFramebuffer(), rows = Math.ceil(splats.numSplats / 2048), data = new Uint32Array(rows * 2048 * 4), out = [];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+  gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, renderer.properties.get(splats.target.texture).__webglTexture, 0, 0);
+  gl.readPixels(0, 0, 2048, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, data);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(buffer);
+  renderer.resetState();
+  for (let i = 0; i < splats.numSplats; i++) {
+    const [colour, xy, z] = data.subarray(4 * i, 4 * i + 3), o = toWorld.elements;
+    out.push([o[12] + half(xy & 65535), o[13] + half(xy >>> 16), o[14] + half(z & 65535), colour & 255, colour >> 8 & 255, colour >> 16 & 255]);
+  }
+  return out;
+})()"""
+
+
+def _write_sites(path: Path) -> np.ndarray:
+    """A wall of 2 x 2 m with a brick pattern at every distance; the red changes with the viewing direction."""
+    names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", *(f"f_rest_{k}" for k in range(9)),
+             "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+    side, up = (axis.ravel() for axis in np.meshgrid(np.arange(-1, 1, 0.02), np.arange(0, 2, 0.02)))
+    joint = (np.round(up / 0.02) % 10 == 0) | (np.round(side / 0.02 + 5 * (up // 0.2 % 2)) % 15 == 0)
+    rows = np.zeros((len(SITES) * len(side), len(names)), "<f4")
+    for site, distance in enumerate(SITES):
+        part = rows[site * len(side):(site + 1) * len(side)]
+        part[:, 0], part[:, 1], part[:, 2] = distance * 0.8 + side, distance * 0.6 + 0.0037, up + 0.0041
+        part[:, 3:6] = np.where(joint, 1.2, -1.2)[:, None]
+    rows[:, 6] = 0.5  # red, first coefficient: -0.4886 * y
+    rows[:, 15], rows[:, 16:19], rows[:, 19] = 6, math.log(0.007), 1
+    header = ["ply", "format binary_little_endian 1.0", f"element vertex {len(rows)}", *(f"property float {n}" for n in names), "end_header", ""]
+    path.write_bytes("\n".join(header).encode() + rows.tobytes())
+    return rows[:, :3].astype(float)
+
+
+def _look_at_site(page, site: int, back: float = 3) -> None:
+    """Stand in front of a wall and wait until Spark has collected and sorted the splats for this place."""
+    x, y = SITES[site] * 0.8, SITES[site] * 0.6 - back
+    page.js("document.querySelector('[data-mode=free]').click();"
+            f"splatPage.navigation.goTo({{ position: splatPage.meta.starts[0].position.clone().set({x}, {y}, 1.0), yaw: 0, pitch: 0 }})")
+    page.wait(f"Math.hypot(splatPage.stage.camera.matrixWorld.elements[12] - {x}, splatPage.stage.camera.matrixWorld.elements[13] - {y}) < 0.01 && splatPage.stage.settled()")
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_positions_stay_exact_far_from_the_origin(site: Path, tmp_path: Path):
+    truth = _write_sites(site / "data/web/fine.ply")
+    write_spz(site / "data/web/fine.ply", site / "data/web/compact.spz")
+    path = site / "data/splat_meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8")) | {"environment": "outdoor", "floors": [], "bounds": {"min": [-10, -10, -2], "max": [300, 300, 10]}}
+    meta["files"] = {"fine": {"path": "web/fine.ply"}, "compact": {"path": "web/compact.spz"}}
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    with browse(site, tmp_path / "profile") as page:
+        for file in meta["files"]:
+            page.open(f"viewer/index.html?base=../data&lang=en&file={file}", 900, 700)
+            page.wait(f"document.body.dataset.ready === '{file}'")
+            for number, distance in enumerate(SITES):
+                _look_at_site(page, number)
+                drawn = np.array(page.js(DRAWN))
+                wall = drawn[np.linalg.norm(drawn[:, :3] - truth[number * 10000 + 5050], axis=1) < 1.6]
+                expected = truth[number * 10000:(number + 1) * 10000]
+                gap = np.linalg.norm(wall[:, None, :3] - expected[None, ::7], axis=2).min(0) if len(wall) else np.array([np.inf])
+                assert gap.max() < 0.005, (file, distance, gap.max())
+                # the direction to the wall also counts from the exact place: red is darker than green by 0.4886 * 0.5 * y
+                view = wall[:, :3] - [distance * 0.8, distance * 0.6 - 3, 1.0]
+                bright = wall[:, 4] > 128
+                darker = (0.4886 * 0.5 * view[:, 1] / np.linalg.norm(view, axis=1) * 255)[bright]
+                assert wall[bright, 4] - wall[bright, 3] == pytest.approx(darker, abs=4)
+            pictures = []
+            for number in (0, 3):  # and the picture at 300 m looks like the one at 5 m
+                _look_at_site(page, number, 1.5)
+                page.js("new Promise(done => setTimeout(done, 1000))")
+                pictures.append(page.screenshot()[150:600, 200:700].astype(int))
+            assert np.abs(pictures[0] - pictures[1]).mean() < 12
+            page.js("splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(240, 177, 1), yaw: 0, pitch: 0 })")
+            hit = page.js("(() => { const c = splatPage.stage.camera, p = c.position.clone().set(240, 177, 1); return splatPage.picker.pick({ origin: p, direction: p.clone().set(0, 1, 0) }, 0.01).toArray(); })()")
+            assert hit == pytest.approx([240, 180, 1], abs=0.02)
+        assert not page.errors
