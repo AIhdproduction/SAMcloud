@@ -435,6 +435,8 @@ def assemble_package(project_dir: Path, package_dir: Path, *, points: PointSet, 
         "source_points": int(original_points),
         "generator": "SAMcloud",
         "bounds": metadata.get("boundingBox"),
+        # what the first view shows: the box of the octree is a cube, and stray points would make the cloud tiny
+        "view": np.percentile(points.xyz, [0.5, 99.5], axis=0).round(2).tolist(),
         "classes": build_legend(project_dir, points.classes),
     }
     markers = collect_markers(project_dir)

@@ -699,10 +699,37 @@
       const v = viewer.scene.view;
       return v.position.length() > 1e-6 && v.pitch < 0;
     };
+    /* Camera at the given angle so that the whole box fills the view below the toolbar, whatever its shape. */
+    let viewBounds = null;  // [min, max] of legend.json
+    const fitBox = () => {
+      const pc = viewer.scene.pointclouds[0], view = viewer.scene.view, own = viewer.scene.cameraP;
+      const box = (pc.pcoGeometry.tightBoundingBox || pc.boundingBox).clone().applyMatrix4(pc.matrixWorld);
+      if (viewBounds) { box.min.fromArray(viewBounds[0]); box.max.fromArray(viewBounds[1]); }
+      const stage = byId("potree-area"), { clientWidth: width, clientHeight: height } = stage;
+      if (!width || !height || box.isEmpty()) return;
+      const yaw = view.yaw, pitch = view.pitch, c = [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)];
+      const axes = [[c[0], c[1], 0], [c[1] * c[3], -c[0] * c[3], c[2]], [-c[1] * c[2], c[0] * c[2], c[3]]];  // right, up, ahead
+      const middle = [(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2];
+      const tan = Math.tan(own.fov * Math.PI / 360), side = 0.94 * tan * width / height;
+      const bar = document.querySelector(".share-toolbar").getBoundingClientRect().bottom - stage.getBoundingClientRect().top;
+      const top = tan * (0.94 - 2 * Math.min(Math.max(bar, 0) / height, 0.4)), bottom = 0.94 * tan;
+      const need = [-Infinity, -Infinity, -Infinity, -Infinity];  // right, left, top, bottom
+      for (let i = 0; i < 8; i++) {
+        const p = [(i & 1 ? box.max : box.min).x - middle[0], (i & 2 ? box.max : box.min).y - middle[1], (i & 4 ? box.max : box.min).z - middle[2]];
+        const [x, y, z] = axes.map(axis => axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2]);
+        [x / side - z, -x / side - z, y / top - z, -y / bottom - z].forEach((value, k) => { need[k] = Math.max(need[k], value); });
+      }
+      const shiftX = (need[0] - need[1]) * side / 2, shiftY = (need[2] - need[3]) / (1 / top + 1 / bottom);
+      const distance = Math.max(need[0] - shiftX / side, need[2] - shiftY / top);
+      const at = [0, 1, 2].map(k => middle[k] + axes[0][k] * shiftX + axes[1][k] * shiftY - axes[2][k] * distance);
+      view.position.set(at[0], at[1], at[2]);
+      view.radius = distance;
+      viewer.controls.stop();
+    };
     const fit = force => {
       if (touched && force !== true) return;
       if (force === true || !established()) defaultOrientation();
-      try { viewer.fitToScreen(0.55); } catch (_error) { /* not loaded yet */ }
+      try { fitBox(); } catch (_error) { /* not loaded yet */ }
     };
     /* The initial view is established exactly like the reset button, directly after the point cloud was added: its
        bounding box is known from metadata.json at once. (Waiting for visible octree nodes would deadlock: with the
@@ -733,6 +760,8 @@
         scheme[item.code] = { visible: true, name: item.name, color: [rgb[0], rgb[1], rgb[2], 1.0], hex };
       }
       viewer.setClassifications(scheme);
+      viewBounds = legend.view || null;
+      refitIfUntouched();
       showLegend(legend);
     }).catch(error => {
       showLegend({});

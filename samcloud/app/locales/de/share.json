@@ -56,6 +56,8 @@
     "phase_photos": "Fotos verpixeln",
     "view_splat": "Splat"
   },
+  "source_gone": "Für eine neue Version fehlen die Daten, oder sie sind ausgeschaltet. Der Link bleibt erreichbar, bis er abläuft oder du ihn löschst.",
+  "previous_failed": "Der bisherige Link konnte nicht gelöscht werden und bleibt online: {error}",
   "splat": {
     "title": "Splat per QR-Code teilen",
     "intro": "Die Foto-3D-Ansicht (Gaussian Splat) wird als Web-Ansicht hochgeladen. Danach erhältst du einen QR-Code und einen Link. Fotos und Trainingsdaten werden nicht geteilt.",

@@ -7,7 +7,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from nicegui import events, ui
+from nicegui import events, run, ui
 
 from samcloud.acquisition.preflight import PreflightResult
 from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined, project_recordings
@@ -52,6 +52,8 @@ from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
 from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
+from samcloud.share.job import delete_share, online_shares
+from samcloud.share.providers import ProviderError
 from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
 
 
@@ -1074,21 +1076,25 @@ def _confirm_delete(project_directory: Path, refresh_projects) -> None:
         ui.label(t("projects.delete.message", name=project_directory.name)).classes(
             "text-sm"
         )
+        if online_shares(project_directory):
+            ui.label(t("projects.delete.shares")).classes("text-sm text-warning").mark("project-delete-shares")
         with ui.row().classes("justify-end w-full gap-2 q-mt-md"):
             ui.button(t("common.cancel"), on_click=dialog.close).props("flat")
 
-            def delete_confirmed() -> None:
+            async def delete_confirmed() -> None:
                 try:
+                    for kind in online_shares(project_directory):  # nobody could delete the links after the project is gone
+                        await run.io_bound(delete_share, project_directory, kind=kind)
                     delete_project(state.projects.projects_directory, project_directory)
                     if state.active_project_directory == project_directory.resolve():
                         state.active_project_directory = None
                     dialog.close()
                     refresh_projects()
                     ui.notify(t("projects.delete.done", name=project_directory.name))
-                except (OSError, ValueError) as error:
+                except (OSError, ValueError, ProviderError) as error:
                     ui.notify(str(error), type="negative")
 
             ui.button(
                 t("projects.delete.confirm"), icon="delete", on_click=delete_confirmed
-            ).props("color=negative")
+            ).props("color=negative").mark("project-delete-confirm")
     dialog.open()

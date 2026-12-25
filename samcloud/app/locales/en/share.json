@@ -56,6 +56,8 @@
     "phase_photos": "Pixelating photos",
     "view_splat": "Splat"
   },
+  "source_gone": "The data for a new version is missing or switched off. The link stays reachable until it expires or you delete it.",
+  "previous_failed": "The previous link could not be deleted and stays online: {error}",
   "splat": {
     "title": "Share splat via QR code",
     "intro": "The photo 3D view (Gaussian splat) is uploaded as a web view. You then get a QR code and a link. Photos and training data are not shared.",

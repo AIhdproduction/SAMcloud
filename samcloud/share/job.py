@@ -127,6 +127,11 @@ def get_share(project_dir: Path | str, project: dict[str, Any] | None = None, *,
     return dict(block) if isinstance(block, dict) and block.get("url") else None
 
 
+def online_shares(project_dir: Path | str) -> list[ShareKind]:
+    """The kinds whose link is still reachable, whatever became of the data in the project."""
+    return [kind for kind in (POINTCLOUD, PROJECT, SPLAT) if share_state(get_share(project_dir, kind=kind)) == "active"]
+
+
 def read_progress(project_dir: Path | str, *, kind: ShareKind = POINTCLOUD) -> dict[str, Any]:
     """Current progress document (``{"state": "idle"}`` when there is none)."""
     from samcloud.assistant.history import _read_text  # waits while a writer replaces the file (Windows); lazy: heavy imports
@@ -331,13 +336,17 @@ class ShareJob:
         manager.save(self.project_dir, project)
 
     def _drop_previous_share(self) -> None:
+        """An old link that stays online must stay known to the project: without its removal there is no new one."""
         previous = get_share(self.project_dir, kind=self.kind)
         if previous is None:
             return
         try:
             get_provider(self.config, self.project_dir, name=previous.get("provider")).delete(str(previous["share_id"]))
-        except Exception as error:  # an old link that cannot be removed must not block the new one
-            LOGGER.warning("share: previous package could not be removed: %s", error)
+        except Exception as error:
+            if share_state(previous) != "expired":
+                raise RuntimeError(project_share._text("share.previous_failed", "Der bisherige Link konnte nicht gelöscht werden und bleibt online: {error}",
+                                                       error=error)) from error
+            LOGGER.warning("share: expired package could not be removed: %s", error)
 
     def _rollback(self, provider: ShareProvider | None, share_id: str | None) -> None:
         if provider is not None and share_id:

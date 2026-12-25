@@ -133,6 +133,7 @@
     "created": "Created {date}"
   },
   "delete": {
+    "shares": "The project has shared links. They are deleted first and can no longer be opened.",
     "busy": "This project is still processing and cannot be deleted.",
     "title": "Delete project?",
     "message": "This permanently removes {name} and all generated files.",

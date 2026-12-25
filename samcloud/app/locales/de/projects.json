@@ -133,6 +133,7 @@
     "created": "Erstellt {date}"
   },
   "delete": {
+    "shares": "Das Projekt hat geteilte Links. Sie werden zuerst gelöscht und sind danach nicht mehr erreichbar.",
     "busy": "Dieses Projekt wird noch verarbeitet und kann nicht gelöscht werden.",
     "title": "Projekt löschen?",
     "message": "Dadurch werden {name} und alle erzeugten Dateien endgültig entfernt.",

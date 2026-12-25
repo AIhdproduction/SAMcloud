@@ -10,7 +10,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from nicegui import run, ui
 
@@ -193,9 +193,10 @@ def render_settings_card() -> None:
 class ShareDialog:
     """Progress, result (QR + link) and management of the share link of one project."""
 
-    def __init__(self, project_dir: Path, kind: ShareKind = POINTCLOUD) -> None:
+    def __init__(self, project_dir: Path, kind: ShareKind = POINTCLOUD, on_gone: Callable[[], Any] = lambda: None) -> None:
         self.project_dir = Path(project_dir)
         self.kind = kind
+        self.on_gone = on_gone  # the link was deleted and the project has nothing to share any more
         self.dialog: ui.dialog | None = None
         self.body: ui.column | None = None
         self.timer: ui.timer | None = None
@@ -289,6 +290,8 @@ class ShareDialog:
             if progress.get("state") == "running":
                 self._render_running(progress)
             elif block is not None:
+                if progress.get("state") == "error":
+                    ui.label(str(progress.get("error") or self._t("error_unknown"))).classes("text-sm text-negative").mark("share-message")
                 self._render_result(block, share_state(block))
             elif progress.get("state") == "error":
                 self._render_message(str(progress.get("error") or self._t("error_unknown")), error=True)
@@ -421,11 +424,16 @@ class ShareDialog:
                 ui.button(self._t("copy"), on_click=lambda: self._copy(str(block["url"]))).props("outline dense").mark("share-copy")
                 ui.button(self._t("save_png"), on_click=self._save_png).props("outline dense").mark("share-save-png")
                 ui.button(self._t("open"), on_click=lambda: ui.navigate.to(str(block["url"]), new_tab=True)).props("outline dense").mark("share-open")
-        self._render_choices()
+        available = self.kind.available(self.project_dir, None)
+        if available:
+            self._render_choices()
+        else:
+            ui.label(t("share.source_gone")).classes("text-sm text-warning").mark("share-source-gone")
         buttons: list[tuple[str, Any, str]] = []
         if not expired and block.get("expires_at"):
             buttons.append((self._t("extend"), self.extend, "share-extend"))
-        buttons.append((self._t("recreate"), self.recreate, "share-recreate"))
+        if available:
+            buttons.append((self._t("recreate"), self.recreate, "share-recreate"))
         buttons.append((self._t("delete"), self.delete, "share-delete"))
         self._footer(*buttons)
 
@@ -500,7 +508,11 @@ class ShareDialog:
             ui.notify(str(error), type="negative")
             return
         ui.notify(self._t("deleted"))
-        self.render()
+        if self.kind.available(self.project_dir, None):
+            self.render()
+        else:
+            self.close()
+            self.on_gone()
 
     def _copy(self, url: str) -> None:
         ui.run_javascript(f"navigator.clipboard.writeText({url!r})")
@@ -520,16 +532,21 @@ def _open_on_click(button: ui.button, project_dir: Path, kind: ShareKind) -> Non
     """The click opens the share dialog of ``kind``, after the Cloudflare setup when that is still missing."""
 
     def open_share() -> None:
-        ShareDialog(project_dir, kind=kind).open()
+        ShareDialog(project_dir, kind=kind, on_gone=button.delete).open()
 
     button.on_click(lambda: open_setup_dialog(open_share) if needs_credentials() else open_share())
+
+
+def _has_link(project_dir: Path, kind: ShareKind) -> bool:
+    """A link exists or is being made: it must stay reachable in the app even when its data is gone or switched off."""
+    return get_share(project_dir, kind=kind) is not None or share_manager.status(project_dir, kind=kind).get("state") == "running"
 
 
 def render_share_button(project_dir: Path | None, project: dict[str, Any] | None) -> ui.button | None:
     """"Teilen (QR)" button: disabled with a tooltip until step 6 is done; opens setup or share dialog."""
     if project_dir is None:
         return None
-    available = share_available(project_dir, project)
+    available = share_available(project_dir, project) or _has_link(project_dir, POINTCLOUD)
     button = ui.button(t("share.button"), icon="qr_code_2").props("outline dense no-caps").mark("share-button")
     if not available:
         button.props("disable")
@@ -541,8 +558,8 @@ def render_share_button(project_dir: Path | None, project: dict[str, Any] | None
 
 
 def render_project_share_button(project_dir: Path | None, project: dict[str, Any] | None) -> ui.button | None:
-    """Render the complete-project QR sharing button when all project views are available."""
-    if project_dir is None or not project_share_available(project_dir, project):
+    """Render the complete-project QR sharing button when all project views are available or a link exists."""
+    if project_dir is None or not (project_share_available(project_dir, project) or _has_link(project_dir, PROJECT)):
         return None
     button = ui.button(t("share.project.button"), icon="qr_code_2").props("outline dense no-caps").classes("w-full q-mt-sm").mark("project-share-button")
     _open_on_click(button, project_dir, PROJECT)
@@ -550,8 +567,8 @@ def render_project_share_button(project_dir: Path | None, project: dict[str, Any
 
 
 def render_splat_share_button(project_dir: Path | None, project: dict[str, Any] | None = None) -> ui.button | None:
-    """"Teilen (QR)" of the splat section: shares the splat alone; nothing without a finished splat."""
-    if project_dir is None or not splat_share_available(project_dir, project):
+    """"Teilen (QR)" of the splat section: shares the splat alone; nothing without a finished splat or an existing link."""
+    if project_dir is None or not (splat_share_available(project_dir, project) or _has_link(project_dir, SPLAT)):
         return None
     button = ui.button(t("share.button"), icon="qr_code_2").props("outline dense no-caps").mark("splat-share-button")
     _open_on_click(button, project_dir, SPLAT)

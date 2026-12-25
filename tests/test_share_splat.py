@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import re
@@ -270,3 +271,138 @@ def test_dialog_texts_exist_in_both_languages() -> None:
     german, english = (i18n.catalogue(language) for language in export.LANGUAGES)
     keys = {key for key in english if key.startswith("share.splat.")}
     assert len(keys) > 12 and keys == {key for key in german if key.startswith("share.splat.")}
+
+
+# links never get lost --------------------------------------------------------------------------------------------------
+
+def _link(directory: Path, site: Path, kind: job.ShareKind, share_id: str, **values: Any) -> Path:
+    """A link that is online in the local store and known to the project."""
+    package = site / share_id
+    package.mkdir(parents=True)
+    (package / "index.html").write_text("x", encoding="utf-8")
+    path = directory / "project.samcloud.yml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document[kind.key] = {"url": f"https://example.test/{share_id}", "share_id": share_id, "provider": "local", "points": 1, "size_mb": 1.0, **values}
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return package
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    site = tmp_path / "site"
+    monkeypatch.setattr(job, "get_provider", lambda *_args, **_options: LocalProvider(site))
+    return site
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["switched_off", "result_missing"])
+async def test_splat_link_stays_visible_and_can_be_deleted_without_the_splat(tmp_path, monkeypatch, started, store, state) -> None:
+    from samcloud.app.components import splat_section
+
+    directory = make_project(tmp_path, with_cloud=False)
+    folder = add_splat(directory, {"compact": 300})
+    if state == "switched_off":
+        write_splat_settings(directory, enabled=False)
+        content = lambda: splat_section.render_splat_switch(directory, yaml.safe_load((directory / "project.samcloud.yml").read_text(encoding="utf-8")))  # noqa: E731
+    else:
+        (folder / "splat_meta.json").write_text("{}", encoding="utf-8")
+        content = lambda: splat_section._result(directory)  # noqa: E731
+    async with _page_user("/", _route(content), directory, monkeypatch) as user:
+        assert _markers(user, "splat-share-button") == 0
+    package = _link(directory, store, job.SPLAT, "a" * 22)
+    async with _page_user("/", _route(content), directory, monkeypatch) as user:
+        user.find(marker="splat-share-button").click()
+        await user.should_see(marker="share-source-gone")
+        assert _markers(user, "share-link") == 1 and _markers(user, "share-recreate") == 0
+        user.find(marker="share-delete").click()
+        await user.should_not_see(marker="splat-share-button")
+    assert not package.exists() and job.get_share(directory, kind=job.SPLAT) is None
+
+
+@pytest.mark.anyio
+async def test_other_links_stay_reachable_without_their_data(tmp_path, monkeypatch, started, store) -> None:
+    directory = make_project(tmp_path, with_cloud=False, refinement="pending")
+
+    def content() -> None:
+        share_ui.render_share_button(directory, None)
+        share_ui.render_project_share_button(directory, None)
+
+    async with _page_user("/", _route(content), directory, monkeypatch) as user:
+        assert _markers(user, "project-share-button") == 0 and "disable" in _element(user, "share-button").props
+    _link(directory, store, job.POINTCLOUD, "b" * 22)
+    _link(directory, store, job.PROJECT, "c" * 22)
+    async with _page_user("/", _route(content), directory, monkeypatch) as user:
+        assert _markers(user, "project-share-button") == 1 and "disable" not in _element(user, "share-button").props
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_a_link_that_cannot_be_deleted_is_not_forgotten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expired: bool) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"compact": 300})
+    _link(directory, tmp_path / "site", job.SPLAT, "d" * 22, **({"expires_at": "2020-01-01T00:00:00+00:00"} if expired else {}))
+
+    def broken(*_args: Any, **_options: Any) -> Any:
+        raise share_ui.ProviderError("offline")
+
+    monkeypatch.setattr(job, "get_provider", broken)
+    result, _site = _share(directory, tmp_path, kind=job.SPLAT)
+    block = job.get_share(directory, kind=job.SPLAT)
+    if expired:
+        assert result and block["share_id"] == result["share_id"]
+    else:
+        assert result is None and block["share_id"] == "d" * 22 and "offline" in job.read_progress(directory, kind=job.SPLAT)["error"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("offline", [False, True])
+async def test_deleting_a_project_deletes_its_links_first(tmp_path, monkeypatch, store, offline) -> None:
+    from samcloud.app.pages import projects as projects_page
+
+    directory = make_project(tmp_path / "projects", with_cloud=False)
+    packages = [_link(directory, store, kind, letter * 22) for kind, letter in ((job.SPLAT, "e"), (job.PROJECT, "f"))]
+    removed: list[Path] = []
+    monkeypatch.setattr(projects_page, "delete_project", lambda _root, project: removed.append(project))
+    if offline:
+        def broken(*_args: Any, **_options: Any) -> Any:
+            raise share_ui.ProviderError("offline")
+        monkeypatch.setattr(job, "get_provider", broken)
+    async with _page_user("/", _route(lambda: projects_page._confirm_delete(directory, lambda: None)), directory, monkeypatch) as user:
+        await user.should_see(marker="project-delete-shares")
+        user.find(marker="project-delete-confirm").click()
+        if offline:
+            await user.should_see("offline")
+        else:
+            for _ in range(100):
+                if removed:
+                    break
+                await asyncio.sleep(0.05)
+    assert [package.exists() for package in packages] == [offline, offline]
+    assert removed == ([] if offline else [directory])
+
+
+@pytest.mark.skipif(not CHROME.is_file() or importlib.util.find_spec("websockets") is None, reason="Chrome or websockets missing")
+def test_whole_cloud_is_inside_the_view_at_every_size(tmp_path: Path) -> None:
+    from test_share_export import local_potree
+
+    if not local_potree.POTREE_CONVERTER.is_file():
+        pytest.skip("PotreeConverter missing")
+    directory = make_project(tmp_path, points=40_000)
+    result, site = _share(directory, tmp_path, kind=job.POINTCLOUD)
+    assert result
+    corners = """(() => { const v = samcloudShareViewer, pc = v.scene.pointclouds[0], a = document.querySelector('#potree-area').getBoundingClientRect();
+      const b = pc.boundingBox.clone(), camera = v.scene.getActiveCamera(), ys = [], xs = [];
+      b.min.fromArray(LOW); b.max.fromArray(HIGH); camera.updateMatrixWorld(true);
+      for (let i = 0; i < 8; i++) { const p = b.min.clone().set((i & 1 ? b.max : b.min).x, (i & 2 ? b.max : b.min).y, (i & 4 ? b.max : b.min).z).project(camera);
+        xs.push(a.left + (p.x + 1) / 2 * a.width); ys.push(a.top + (1 - p.y) / 2 * a.height); }
+      return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys), document.querySelector('.share-toolbar').getBoundingClientRect().bottom, a.bottom, innerWidth, innerHeight]; })()"""
+    low, high = json.loads((site / result["share_id"] / "data" / "legend.json").read_text(encoding="utf-8"))["view"]
+    assert 0 <= low[0] < 1 and 59 < high[0] <= 60 and 7.5 < high[2] < 8.5, "the points, not the cube of the octree"
+    corners = corners.replace("LOW", str(low)).replace("HIGH", str(high))
+    with browse(site / result["share_id"], tmp_path / "chrome") as page:
+        for width, height, phone in ((1440, 900, False), (375, 812, True), (812, 375, True)):
+            page.open("index.html", width, height, phone=phone)
+            page.wait("window.samcloudShareViewer && samcloudShareViewer.scene.pointclouds.length && samcloudShareViewer.scene.view.position.length() > 1")
+            page.js("new Promise(done => setTimeout(done, 2500))")
+            left, right, top, bottom, bar, end, inner_width, inner_height = page.js(corners)
+            assert 0 <= left and right <= inner_width and bar <= top and bottom <= end <= inner_height, (width, height, left, right, top, bottom, bar, end)
+            assert right - left > 0.85 * inner_width or bottom - top > 0.8 * (end - bar), "as large as the view allows"
