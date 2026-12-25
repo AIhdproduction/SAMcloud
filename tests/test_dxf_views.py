@@ -620,3 +620,43 @@ def test_environment_computation_waits_for_the_splat(
     splat["running"] = None
     export_queue.tick()
     assert started == [(True, None, False)] and not state.queue
+
+
+@pytest.mark.anyio
+async def test_waiting_environment_run_can_be_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, splat: dict[str, Any]
+) -> None:
+    project = _result_project(tmp_path, "OutdoorScene")
+    environment = project / "products" / "environment"
+    environment.mkdir(parents=True)
+    (environment / "state.json").write_text("{}", encoding="utf-8")
+    started: list[Any] = []
+    monkeypatch.setattr(export_queue.env_job, "start_environment_job", lambda *args, **_options: started.append(args))
+    splat["running"] = tmp_path / "Other"
+    async with _dxf_user(project, monkeypatch) as user:
+        def button() -> Any:
+            return next(item for item in _elements(user, ui.button) if item.text == "Cancel" and item.props.get("icon") == "stop")
+
+        state = export_queue.page_state_for(project)
+        await _eventually(lambda: _has(user, "env-stage"))
+        assert not button().visible
+        state.queue, state.forced = [("env:", None)], ("env:", None)
+        await _eventually(lambda: "splat" in _element(user, "env-stage").text.lower() and button().visible)
+        user.find("Cancel").click()
+        await _eventually(lambda: state.queue == [] and state.forced is None)
+        await _eventually(lambda: not button().visible and "splat" not in _element(user, "env-stage").text.lower())
+        splat["running"] = None
+        export_queue.tick()
+
+        # the run itself has no cancel button, whatever else is waiting
+        monkeypatch.setattr(dxf_page.DxfPageController, "environment_running", lambda self: True)
+        state.queue, splat["running"] = [("env:", None)], tmp_path / "Other"
+        await _eventually(lambda: "splat" not in _element(user, "env-stage").text.lower())
+        assert not button().visible
+        state.queue = []
+    assert started == []
+
+
+def _elements(user: Any, kind: type) -> list[Any]:
+    with user.client:
+        return list(ElementFilter(kind=kind))

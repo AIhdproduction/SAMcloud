@@ -883,7 +883,11 @@ class DxfPage:
         for button, enabled in self.job_buttons:
             button.set_enabled(enabled and not running)
         if self.cancel_button is not None:
-            self.cancel_button.set_visibility(running or export_queue.waits_for_splat(self.shared))
+            self.cancel_button.set_visibility(
+                not self.controller.uses_environment_chain
+                if running
+                else export_queue.waits_for_splat(self.shared)
+            )
 
     # ------------------------------------------------------------------ header
 
@@ -998,11 +1002,14 @@ class DxfPage:
             self.job_progress = ui.linear_progress(value=0.0, show_value=False).classes(
                 "flex-1"
             )
-            self.cancel_button = ui.button(
-                t("common.cancel"), icon="stop", on_click=self.cancel
-            ).props("flat no-caps color=negative")
+            self.build_cancel_button()
         self.job_log = ui.label("").classes("sam-dxf-log w-full")
         self.update_job_bar(status, self.controller.is_running())
+
+    def build_cancel_button(self) -> None:
+        self.cancel_button = ui.button(
+            t("common.cancel"), icon="stop", on_click=self.cancel
+        ).props("flat no-caps color=negative")
 
     def update_job_bar(self, status: dict[str, Any], running: bool) -> None:
         if self.job_stage is None or self.job_progress is None or self.job_log is None:
@@ -1104,6 +1111,13 @@ class DxfPage:
     async def cancel(self) -> None:
         if self.cancel_button is not None:
             self.cancel_button.disable()
+        if self.controller.uses_environment_chain:  # its button only takes a waiting run back
+            if not self.env_running() and export_queue.waits_for_splat(self.shared):
+                self.assistant_queue, self.shared.forced = [], None
+                self.refresh_update_status(False)
+            self.cancel_button.enable()
+            self.update_environment_status()
+            return
         if export_queue.waits_for_splat(self.shared) and not self.controller.is_running():
             self.assistant_queue, self.shared.forced = [], None
             self.cancel_button.enable()
@@ -1771,7 +1785,9 @@ class DxfPage:
 
     def build_environment_status(self) -> None:
         """Step lines + QA summary of the environment chain, refreshed by ``poll_environment``."""
-        self.env_stage = ui.label("").classes("text-sm").mark("env-stage")
+        with ui.row().classes("items-center w-full gap-3 no-wrap"):
+            self.env_stage = ui.label("").classes("text-sm").mark("env-stage")
+            self.build_cancel_button()
         self.env_progress = ui.linear_progress(value=0.0, show_value=False).classes(
             "w-full"
         )
@@ -1789,6 +1805,8 @@ class DxfPage:
         if signature == self.env_signature:
             return
         self.env_signature = signature
+        if self.cancel_button is not None:
+            self.cancel_button.set_visibility(waiting)
         steps = status["steps"]
         if status["running"]:
             done = sum(

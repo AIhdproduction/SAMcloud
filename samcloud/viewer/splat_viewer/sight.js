@@ -35,9 +35,9 @@ export function createSight(mesh, ground, bounds, unit) {
     return sum > MOST;
   };
   const free = (p, [x, y, z], distance) => {
-    const steps = Math.max(2, Math.floor(distance / cell));
-    for (let s = 1; s < steps; s++) {
-      const t = s / (steps - 1);
+    const steps = Math.max(1, Math.ceil(distance / cell));
+    for (let s = 0; s <= steps; s++) {  // with p itself: inside a thin hedge the far side is no way on
+      const t = s / steps;
       if (blocked(p.x + (x - p.x) * t, p.y + (y - p.y) * t, p.z + (z - p.z) * t)) return false;
     }
     return true;

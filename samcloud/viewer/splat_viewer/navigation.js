@@ -135,8 +135,8 @@ export function createNavigation(canvas, camera, scene, pick) {
     if (mode === "eye") walk(to);
     else view.position.copy(to);
   };
-  /* Eye level only: to `to`, or along the edge of what the photos show. Every step towards the closest capture position is allowed,
-     so a place outside is always left again. The height follows the floor with the distance walked. */
+  /* Eye level only: to `to`, or along the edge of what the photos show. From a place outside, every step towards the closest capture
+     position is allowed, so it is always left again. The height follows the floor with the distance walked. */
   let turnFirst = 1;
   const walk = to => {
     const from = view.position.clone(), step = to.clone().sub(from).setZ(0);
@@ -145,7 +145,7 @@ export function createNavigation(canvas, camera, scene, pick) {
       return p;
     };
     stand(to);
-    const allowed = p => !scene.sight || scene.sight.closer(from, p) || scene.sight.seen(p);
+    const allowed = p => !scene.sight || scene.sight.seen(p) || (!scene.sight.seen(from) && scene.sight.closer(from, p));
     if (!step.lengthSq()) return;
     if (allowed(to)) { view.position.copy(to); return; }
     for (const degrees of [20, 40, 60, 80]) {

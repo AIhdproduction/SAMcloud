@@ -161,6 +161,12 @@ def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: P
         assert walk(6, 3, west)[0] < 3  # from outside back to the captures, through the hedge
         page.js("document.querySelector('[data-mode=free]').click()")
         assert walk(2, 3, east)[0] > 7
+
+        meta["ground"].append([4.8, 5.6, 1.6, 0.0])  # the closest capture is behind the hedge: no way through either
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        page.open("viewer/index.html?base=../data&lang=en&again=1", 1000, 700)
+        page.wait("document.body.dataset.ready === 'fine'")
+        assert walk(4.3, 5.6, east, 0.5)[0] < 4.6
         assert not page.errors
 
 
