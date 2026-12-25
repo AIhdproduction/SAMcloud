@@ -233,6 +233,12 @@ class BadResponse(ProviderError):
     kind = "error"
 
 
+class OutputLimitError(BadResponse):
+    """The answer was cut off at the output limit and the server reports that as an error; ``tokens`` = the limit if named."""
+
+    tokens: int = 0
+
+
 class ContextError(BadResponse):
     """The prompt did not fit the model's context window or the model got stuck repeating itself."""
 
@@ -375,6 +381,8 @@ def map_http_error(
         return ContextError(
             t("assistant.settings.error.context", code=code, detail=detail)
         )
+    if code == 500 and "invalid tool call arguments" in lowered and "unexpected end of json" in lowered:
+        return OutputLimitError(t("assistant.settings.error.http", code=code, detail=detail))  # Ollama: a tool call cut off
     if code == 429:
         retry = _retry_after(headers)
         if retry is not None:

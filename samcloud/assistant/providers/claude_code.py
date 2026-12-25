@@ -24,6 +24,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -50,6 +51,7 @@ from samcloud.assistant.providers.base import (
     ConnectionResult,
     ModelInfo,
     ModelMissing,
+    OutputLimitError,
     ProviderError,
     ProviderTimeout,
     RateLimited,
@@ -307,6 +309,12 @@ def _result_error(message: Any, secrets: tuple[str, ...]) -> ProviderError:
     )[:300]
     status = getattr(message, "api_error_status", None)
     lowered = detail.lower()
+    # the CLI's own text ("Claude's response exceeded the 32000 output token maximum"); no other field tells it from a full window
+    cut = re.search(r"exceeded the (\d+) output token maximum", lowered)
+    if cut:
+        error = OutputLimitError(t("assistant.settings.error.http", code=status or "-", detail=detail))
+        error.tokens = int(cut[1])
+        return error
     if status in (401, 403) or any(marker in lowered for marker in _AUTH_MARKERS):
         return AuthError(
             t(

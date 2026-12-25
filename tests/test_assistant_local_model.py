@@ -537,6 +537,7 @@ def test_empty_or_truncated_answer_is_retried(
     replies = iter([chat_reply(""), chat_reply("Proposal: nothing to change.")])  # empty but not cut off
     result = turn(project, server, history=long_history(1, chars=300))
     assert result.ok and result.retried_fresh
+    assert len(chat_requests(server)) == 4
 
 
 class ScriptedCloud:

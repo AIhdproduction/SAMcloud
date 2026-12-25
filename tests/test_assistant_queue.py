@@ -25,7 +25,7 @@ from samcloud.assistant.chat_store import ChatStore
 from samcloud.assistant.history import History, HistoryError
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import (
-    BadResponse, ChatMessage, ChatResponse, ContextError, ModelInfo, RateLimited, ToolCall, Usage)
+    BadResponse, ChatMessage, ChatResponse, ContextError, ModelInfo, RateLimited, ToolCall, Usage, map_http_error)
 from samcloud.assistant.qa import QaResult
 from samcloud.assistant.service import AssistantService
 from test_assistant_agent import FakeProvider, call, calls, say
@@ -1128,3 +1128,89 @@ def test_the_chat_says_what_really_happened(service: AssistantService, monkeypat
     state = "applied" if mode else "proposed"
     assert status(service) == {1: state}
     assert ChatStore(service.project, LEVEL_ID).load()[-1]["text"] == f"1. {t('assistant.queue.status.' + state)}: Measured."
+
+
+def test_only_the_clicked_object_counts_as_confirmed(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    marking = service.add_marking(7.0, 4.0, None)
+    uid = service.queue.add([marking], "add a climbing wall")["uid"]
+    custom = {**CLIMBING, "marking": marking["id"]}
+    shelf = {"kind": "shelf", "size_m": [1.0, 0.15, 1.8], "marking": marking["id"], "box": EMPTY_BOX}
+    use(monkeypatch, Model([answer((1, "add_custom_element", custom), (1, "question", "Place it?")), say("ok")]))
+    service.queue.send()
+    service.queue.confirm_place(uid)
+    use(monkeypatch, Model([answer((1, "add_furniture", shelf), (1, "question", "Nothing there.")), say("ok")]))
+    service.queue.send()
+    item = by_number(service, 1)
+    assert item["status"] == "question" and item["place"]["names"]["en"] == "Shelf" and item["allow_manual"] is False
+    service.queue.choose(uid, True)  # sent again without pressing the button
+    provider = use(monkeypatch, Model([answer((1, "add_furniture", {**shelf, "manual": True}), (1, "question", "Place it?")), say("ok")]))
+    service.queue.send()
+    assert "confirmed" not in provider.requests[0][-1].content
+    assert status(service) == {1: "question"} and by_number(service, 1)["change"] is None
+    service.queue.confirm_place(uid)  # now the shelf is what the button named
+    use(monkeypatch, Model([answer((1, "add_furniture", {**shelf, "manual": True}), (1, "done", "")), say("ok")]))
+    service.queue.send()
+    assert status(service) == {1: "proposed"}
+
+
+def _cut_tool_call() -> Exception:
+    return map_http_error(500, json.dumps({"error": 'llama-server returned invalid tool call arguments for "section": '
+                                                    "unexpected end of JSON input"}), {})
+
+
+def test_a_tool_call_cut_off_by_the_server_is_an_output_limit(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(service)
+    monkeypatch.setattr(queue_module.RequestQueue, "_most_requests", staticmethod(lambda _settings: 1))
+    provider = use(monkeypatch, Thinker([_cut_tool_call(), _steps(0, 2), say("ok"),  # helped by the larger limit
+                                         _cut_tool_call(), _cut_tool_call(),  # not helped: only this packet fails
+                                         _steps(4, 6), say("ok")]))
+    report = service.queue.send()
+    assert provider.limits == [4096, 16384, 4096, 4096, 16384, 4096, 4096]
+    assert report.error is None and status(service) == {1: "proposed", 2: "failed", 3: "proposed"}
+    assert OUTPUT_LIMIT in by_number(service, 2)["message"] and "16384" in by_number(service, 2)["message"]
+
+
+def _turn(service: AssistantService, provider: Any, name: str, **kwargs: Any) -> TurnResult:
+    settings = ai_settings.load_settings()
+    settings.provider, settings.model = name, "fake-model"
+    return agent_module.run_turn(project=service.project, level_id=LEVEL_ID, prompt="check", selection=[], settings=settings,
+                                 creds={}, provider=provider, **kwargs)
+
+
+def test_the_review_is_not_asked_again_with_a_larger_limit(service: AssistantService) -> None:
+    provider = Thinker([CUT, CUT])
+    result = _turn(service, provider, "ollama", review=True)
+    assert provider.limits == [4096, 4096] and result.retried_fresh and result.error_kind == "context"
+    error = _cut_tool_call()
+    provider = Thinker([error])
+    result = _turn(service, provider, "ollama", review=True)
+    assert provider.limits == [4096] and (result.error, result.error_kind) == (str(error), "error")
+
+
+def test_a_paid_turn_gets_one_larger_limit_also_after_a_fresh_start(service: AssistantService) -> None:
+    provider = Thinker([CUT, calls(("list_elements", {})), ContextError("prompt is too long"), CUT, say("never asked")])
+    result = _turn(service, provider, "openai")
+    assert provider.limits == [4096, 16384, 4096, 4096]
+    assert result.retried_fresh and result.error_kind == "output_limit"
+
+
+@pytest.mark.parametrize("text, stops", [
+    ("API Error: Claude's response exceeded the 32000 output token maximum. To configure this behavior, set the "
+     "CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.", False),
+    ("API Error: 529 overloaded", True)])
+def test_an_output_limit_of_the_claude_cli_fails_only_its_packet(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                                 text: str, stops: bool) -> None:
+    from test_assistant_claude_code import ResultMessage, _provider
+
+    three(service)
+    service.queue.choose(by_number(service, 3)["uid"], False)
+    monkeypatch.setattr(queue_module.RequestQueue, "_most_requests", staticmethod(lambda _settings: 1))
+    done = [(item.name, dict(item.arguments)) for item in THREE_DONE[0].tool_calls[2:4]]
+    claude, _record = _provider(monkeypatch, [{"text": text, "result": ResultMessage(result=text, is_error=True)},
+                                              {"tools": done, "text": "ok", "result": ResultMessage(result="ok")}])
+    use(monkeypatch, claude)
+    report = service.queue.send()
+    assert (report.error_kind == "error") is stops
+    assert status(service) == {1: "draft" if stops else "failed", 2: "draft" if stops else "proposed", 3: "draft"}
+    if not stops:
+        assert OUTPUT_LIMIT in by_number(service, 1)["message"] and "32000" in by_number(service, 1)["message"]

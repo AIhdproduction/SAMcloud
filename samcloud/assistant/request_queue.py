@@ -302,7 +302,7 @@ class RequestQueue:
         if selections is None and self.item(uid)["status"] == "lost":
             raise _error("assistant.queue.location_lost")
         old = self.item(uid)["selection"]
-        self._change(uid, lambda item: item.update(values, status="draft", send=True, message="", allow_manual=False, place=None), EDITABLE)
+        self._change(uid, lambda item: item.update(values, status="draft", send=True, message="", allow_manual=False, confirmed=None), EDITABLE)
         if selections is not None and old.get("id") != values["selection"].get("id"):
             self._drop_marking(old)
 
@@ -310,8 +310,9 @@ class RequestQueue:
         self._change(uid, lambda item: item.update(send=bool(send)), SENDABLE)
 
     def confirm_place(self, uid: str) -> None:
-        """The user wants the element although the point cloud shows nothing there."""
-        self._change(uid, lambda item: item.update(status="draft", send=True, message="", allow_manual=True), ("question",))
+        """The user wants the element the button names (``place``) although the point cloud shows nothing there."""
+        self._change(uid, lambda item: item.update(status="draft", send=True, message="", allow_manual=True,
+                                                   confirmed=item.get("place")), ("question",))
 
     def move(self, uid: str, step: int) -> None:
         def swap(data: dict[str, Any]) -> None:
@@ -542,7 +543,7 @@ class RequestQueue:
 
     def _prompt_item(self, item: dict[str, Any], selection: dict[str, Any]) -> BatchItem:
         return BatchItem(int(item["number"]), item["text"], self.service.chip_label(selection), selection,
-                         bool(item.get("allow_manual")), item.get("place") if item.get("allow_manual") else None)
+                         bool(item.get("allow_manual")), item.get("confirmed") if item.get("allow_manual") else None)
 
     def _request_text(self, item: BatchItem) -> str:
         """One request for the prompt, its instruction right beside its location."""
@@ -810,7 +811,9 @@ class RequestQueue:
                     message = t("assistant.queue.not_confirmed")
                 manual = bool(outcome.refused and outcome.outcome == "question")
                 item.update(status=outcome.outcome, message=_redact(message), send=False, change=None, manual=manual,
-                            place=outcome.wish if manual else item.get("place"), selection=places[uid])
+                            place=outcome.wish if manual else None, selection=places[uid])
+                if outcome.outcome == "question":  # a new question: what was confirmed before does not answer it
+                    item.update(allow_manual=False, confirmed=None)
                 if uid in changes:
                     seq += 1
                     item["change"] = {**changes[uid], "seq": seq}

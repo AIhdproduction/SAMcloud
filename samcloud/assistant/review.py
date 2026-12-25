@@ -3131,7 +3131,7 @@ def _review(
         record_result(result, [str(row["id"]) for row in live], prompt_text)
         if result.error is not None:
             log(f"batch {label}: {result.error_kind}: {str(result.error)[:200]}")
-            if result.error_kind in ("context", "output_limit"):
+            if result.error_kind == "context":
                 report.context_overflows += 1
             if result.error_kind in FATAL_KINDS:
                 fatal = str(result.error)
@@ -3473,7 +3473,7 @@ def _review(
                     log(
                         f"final turn {number}/{len(parts)}: {result.error_kind}: {str(result.error)[:200]}"
                     )
-                    if result.error_kind in ("context", "output_limit"):
+                    if result.error_kind == "context":
                         report.context_overflows += 1
                     if result.error_kind in FATAL_KINDS:
                         fatal = str(result.error)
@@ -3498,7 +3498,7 @@ def _review(
             record_result(result, [], prompt_text)
             if result.error is not None:
                 log(f"{label}: {result.error_kind}: {str(result.error)[:200]}")
-                if result.error_kind in ("context", "output_limit"):
+                if result.error_kind == "context":
                     report.context_overflows += 1
                 # a provider error here does not fail the finished review: the end gate decides as planned
             return result

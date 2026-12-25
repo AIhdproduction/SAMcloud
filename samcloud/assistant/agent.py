@@ -52,6 +52,7 @@ from samcloud.assistant.providers.base import (
     ChatMessage,
     ToolCall,
     ModelInfo,
+    OutputLimitError,
     ProviderError,
     ToolSpec,
     Usage,
@@ -197,6 +198,7 @@ class TurnResult:
     session_resumed: bool = False
     session_seeded: bool = False
     tool_names: list[str] = field(default_factory=list)
+    output_retried: bool = False  # an answer that was cut off was asked for again with a larger output limit
     images_seen: bool = False  # the user's own photos went to the model with the question
     # guided question without a selection: {"question", "candidates": [element ids]} when the assistant asks back
     asked: dict[str, Any] = field(default_factory=dict)
@@ -856,6 +858,8 @@ def run_turn(
             requests=requests,
         )
     except ProviderError as error:
+        if isinstance(error, OutputLimitError) and not review:
+            return _error_result(result, t("assistant.agent.output_limit", tokens=error.tokens), "output_limit", secrets)
         return _error_result(result, str(error), error.kind, secrets)
     except _Stop as stop:
         return _error_result(result, stop.message, stop.kind, secrets)
@@ -1175,7 +1179,6 @@ def _attempt(
     qa: QaResult | None = None
     reply = ""
     raised = 0  # larger output limit after an answer that was cut off; stays for unbilled providers
-    output_retried = False
     billed = result.provider not in UNLIMITED_PROVIDERS
 
     while True:
@@ -1209,16 +1212,23 @@ def _attempt(
             return answered
 
         limit = max(budget.max_output, min(raised, budget.window - tokens - OUTPUT_MARGIN_TOKENS))
-        response = ask(limit)
         cut_at = 0  # output limit that cut the answer off although the context window had room
-        if response.stop_reason == "max_tokens":
-            larger = larger_output(budget, max(response.usage.total_input_tokens, budget.tokens(chars)), limit)
+        try:
+            response = ask(limit)
+        except OutputLimitError:
+            if review:
+                raise
+            response = None
+        # the review keeps its own way (fresh context, smaller batches): no longer and dearer turns
+        if not review and (response is None or response.stop_reason == "max_tokens"):
+            used = response.usage.total_input_tokens if response is not None else 0
+            larger = larger_output(budget, max(used, budget.tokens(chars)), limit)
             cut_at = limit if larger else 0
-            if larger and not (billed and output_retried) and not check_limits(
+            if larger and not (billed and result.output_retried) and not check_limits(
                 settings, estimate_request_cost(chars, larger, price), ledger, provider=result.provider, model=model
             ):
                 LOGGER.info("assistant: answer cut off at %d tokens, asking again with %d", limit, larger)
-                output_retried = True
+                result.output_retried = True
                 try:
                     response = ask(larger)
                     cut_at = larger
@@ -1227,7 +1237,11 @@ def _attempt(
                 except ProviderError as error:  # the model does not take this limit: the first answer counts
                     if not isinstance(error, BadResponse):
                         raise
-                    LOGGER.info("assistant: larger output limit refused (%s)", type(error).__name__)
+                    if isinstance(error, OutputLimitError):
+                        cut_at = larger
+                    LOGGER.info("assistant: larger output limit did not help (%s)", type(error).__name__)
+            if response is None:
+                raise _cut_off(cut_at)
         answer = response.message
         answer.images = []
         conv.loop.append(  # provider blocks (Anthropic thinking) go back unchanged with the tool results
