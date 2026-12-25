@@ -193,12 +193,23 @@ def _splat_requested(args) -> bool:
     return (project / PROJECT_FILENAME).is_file() and read_splat_settings(project)["enabled"]  # the pipeline also runs without a project file
 
 
-def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
-    """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
+def _note_outdated_splat(args) -> None:
+    """A splat made from an earlier dense cloud is marked, also when the step is off. Without a splat nothing happens."""
+    outdir = getattr(args, "outdir", None)
+    if not outdir or not (Path(outdir) / "splat" / "splat_meta.json").is_file():
+        return
     try:
         from samcloud.splat.meta import note_outdated
 
-        note_outdated(Path(args.outdir).resolve().parent)
+        note_outdated(Path(outdir).resolve().parent)
+    except Exception as error:  # noqa: BLE001 - only a note
+        print(f"WARNING: The existing splat could not be checked: {error}")
+
+
+def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
+    """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
+    _note_outdated_splat(args)
+    try:
         if not _splat_requested(args):
             return
         if progress:
@@ -214,7 +225,8 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
                 progress.estimator.fail_stage()
     except Exception as error:  # noqa: BLE001 - optional step
         print(f"WARNING: The splat step could not run: {error}")
-        summary.settings["splat"] = "failed"
+        if isinstance(getattr(summary, "settings", None), dict):
+            summary.settings["splat"] = "failed"
 
 
 def _build_estimator(

@@ -712,6 +712,43 @@ def test_pipeline_notes_an_outdated_splat_even_when_switched_off(fake_run):
     assert meta.read_json(meta.splat_directory(project) / "splat_meta.json")["outdated"] is True
 
 
+def test_pipeline_leaves_a_project_without_a_splat_untouched_when_switched_off(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    project = _project(tmp_path, photos=2)
+    monkeypatch.setattr(meta, "note_outdated", lambda path: pytest.fail("there is no splat to check"))
+    monkeypatch.setattr(pipeline, "run", lambda *a, **k: pytest.fail("the step is off"))
+    before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
+    summary = SimpleNamespace(settings={})
+    pipeline._splat_stage(SimpleNamespace(outdir=str(project / "products")), summary, None)
+    pipeline._splat_stage(SimpleNamespace(), SimpleNamespace(), None)
+    assert summary.settings == {} and {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == before
+    assert capsys.readouterr().out == ""
+
+
+def test_pipeline_splat_step_never_raises(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk gone")
+
+    folder = meta.splat_directory(tmp_path)
+    meta.write_json(folder / "splat_meta.json", _meta(folder))
+    monkeypatch.setattr(meta, "note_outdated", broken)
+    monkeypatch.setattr(pipeline, "_splat_requested", lambda args: False)
+    args, summary = SimpleNamespace(outdir=str(tmp_path / "products")), SimpleNamespace(settings={})
+    pipeline._splat_stage(args, summary, None)
+    assert summary.settings == {} and "could not be checked" in capsys.readouterr().out  # off: not a failed splat
+    monkeypatch.setattr(pipeline, "_splat_requested", broken)
+    pipeline._splat_stage(args, SimpleNamespace(), None)
+    pipeline._splat_stage(args, summary, None)
+    assert summary.settings == {"splat": "failed"}
+
+
 def test_complete_splat_without_a_status_file_is_done(tmp_path):
     project = _project(tmp_path, photos=2)
     folder, model = meta.splat_directory(project), project / "products/dense/sparse/images.bin"
