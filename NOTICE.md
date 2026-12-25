@@ -154,6 +154,10 @@ SAMcloud's own code. It does not use LIMAP (which links the GPL-2.0 JLinkage lib
 SuperGlue, LineTR, L2D2, SOLD2, HAWP or the DeepLSD wireframe weights; with Depth-Anything-V2 Small it adds no
 non-commercial component. LIMAP's BSD-3-Clause sources were only read for ideas; no code was copied.
 
+The optional splat step (`samcloud/splat`) starts PERF-GS as an external program that the user installs. PERF-GS is not
+part of SAMcloud and no code of it is included. Its own NOTICE names parts under the Inria licence for research and
+evaluation; splats made with it are for non-commercial use only (see `docs/splat.md`).
+
 Cyclone 3DR is a trademark of Leica Geosystems. SAMcloud only writes
 classification codes and layer names that Cyclone 3DR can read and is not
 affiliated with Leica Geosystems.

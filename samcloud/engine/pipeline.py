@@ -184,6 +184,36 @@ def run(
     return result
 
 
+def _splat_requested(args) -> bool:
+    """The optional splat step (project setting ``splat.enabled``)."""
+    from samcloud.core.project_manager import PROJECT_FILENAME
+    from samcloud.splat.settings import read_splat_settings
+
+    project = Path(getattr(args, "outdir", None) or ".").resolve().parent
+    return (project / PROJECT_FILENAME).is_file() and read_splat_settings(project)["enabled"]  # the pipeline also runs without a project file
+
+
+def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
+    """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
+    try:
+        if not _splat_requested(args):
+            return
+        if progress:
+            progress.begin("splat")
+            progress.update(84, "Creating splat")
+        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(Path(args.outdir).resolve().parent)],
+                     summary=summary, stage="Splat", allow_failure=True, cwd=PROJECT_ROOT)
+        ok = result.returncode == 0
+        summary.settings["splat"] = "completed" if ok else "failed"
+        if not ok:
+            print("WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).")
+            if progress and progress.estimator is not None:
+                progress.estimator.fail_stage()
+    except Exception as error:  # noqa: BLE001 - optional step
+        print(f"WARNING: The splat step could not run: {error}")
+        summary.settings["splat"] = "failed"
+
+
 def _build_estimator(
     args, num_images: int, colmap_config: dict, *, resume: bool, dense_max_image_size: int | None = None,
     prepare_units: float | None = None,
@@ -228,7 +258,10 @@ def _build_estimator(
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
-                 ("dense_fusion", num_images), ("classification", num_images)]
+                 ("dense_fusion", num_images)]
+        if _splat_requested(args):
+            plan.append(("splat", num_images))
+        plan.append(("classification", num_images))
         if _depth_prior_settings(args) is not None:
             plan.append(("depth_prior", num_images))
         if _depth_fill_settings(args) is not None:
@@ -3590,6 +3623,7 @@ def _classify_and_finish(
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
+    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
     classify_command = [sys.executable, str(classify_script), "--dense-dir", str(dense_dir),
@@ -4466,6 +4500,7 @@ def main():
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
+    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
         progress.update(87, "Classifying point cloud")

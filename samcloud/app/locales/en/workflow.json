@@ -39,6 +39,7 @@
     "undistortion": "Image undistortion",
     "dense_stereo": "Depth maps",
     "dense_fusion": "Dense fusion",
+    "splat": "Create splat",
     "classification": "SAM classification",
     "depth_prior": "Depth estimation (Depth Anything V2)",
     "point_cleaning": "Removing stray points",
