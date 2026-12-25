@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+# The external trainer is found in this order: environment variable SAMCLOUD_PERF_GS, this setting, tools/perf-gs.
+# It is not part of SAMcloud; parts of it are for non-commercial use only (see docs/splat.md).
+trainer_directory: ""
