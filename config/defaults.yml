@@ -22,6 +22,11 @@ workflow:
   control_points_mode: none
   export_format: LAS
 
+# Optional Gaussian splat (picture-like 3D view, not survey data); needs an external trainer, see docs/splat.md.
+splat:
+  enabled: false
+  quality: fine   # fine | compact | rooms
+
 control_points:
   crs: EPSG:2056+5728
   min_points: 3

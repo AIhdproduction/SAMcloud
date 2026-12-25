@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""How fine a splat gets: spacing of the start points, splats, steps and memory from the project and the graphics card.
+
+Reference is a flat of 2,231 training photos on a 24 GB card: start points every 12 mm (8.6 million), 45 steps per
+photo, full resolution. ``fine`` aims for that density. Surfaces only seen from afar get coarser points, because a
+photo shows no more there. If the points do not fit the card, the spacing grows until they do, and ``rooms`` (one
+training per room or area) is recommended.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import psutil
+from scipy.spatial import cKDTree
+
+from samcloud.core.gpu_memory import nvidia_smi
+from samcloud.splat import source
+from samcloud.splat.meta import read_json, splat_directory, write_json
+from samcloud.splat.settings import QUALITIES
+
+SPACING_M = 0.012
+COMPACT_FACTOR = 2.5       # compact: every 30 mm, half resolution
+FAR_PX = 3.3               # smallest useful distance of two start points in the nearest photo
+STEPS_PER_PHOTO = {"fine": 45.0, "compact": 13.5, "joint": 9.0}
+STEP_LIMITS = {"fine": (30_000, 200_000), "compact": (10_000, 60_000), "joint": (5_000, 40_000), "piece": (10_000, 200_000)}
+MAX_PIECE = 10_000_000     # splats of one training; also what a desktop browser still shows smoothly
+MAX_TOTAL = 16_000_000     # all pieces of ``rooms``
+MAX_COMPACT = 2_500_000    # phones
+EXTRA_SHARE = 0.12         # outdoors: room for filled walls and the background shell
+MAX_PIXELS = 4_000_000     # training resolution of one photo
+RESERVE_GB = 3.0           # always left free on the card for other programs
+VRAM_BASE_GB, VRAM_PER_MILLION_GB = 4.9, 0.67  # measured
+SPZ_BYTES = 16.0           # per splat, measured
+LADDER = (1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0)
+
+
+@dataclass(frozen=True)
+class Size:
+    """One training: ``spacing`` in cloud units."""
+
+    spacing: float
+    splats: int
+    steps: int
+    downsample: int
+
+
+def voxel_first(xyz: np.ndarray, voxel: np.ndarray | float) -> np.ndarray:
+    """Sorted indices of the first point in every voxel; ``voxel`` may differ per point (few distinct values)."""
+    if not len(xyz):
+        return np.empty(0, np.int64)
+    low, sizes = xyz.min(axis=0), np.broadcast_to(np.asarray(voxel, float), len(xyz))
+    chosen = []
+    for size in np.unique(sizes):
+        rows = np.flatnonzero(sizes == size)
+        cell = np.floor((xyz[rows] - low) / size).astype(np.int64)
+        if cell.max() >= 1 << 21:
+            raise source.SplatError("splat.error.too_large", "The cloud is too large for the spacing of the start points")
+        _, first = np.unique((cell[:, 0] << 42) | (cell[:, 1] << 21) | cell[:, 2], return_index=True)
+        chosen.append(rows[first])
+    return np.sort(np.concatenate(chosen))
+
+
+def local_spacing(near: np.ndarray, focal: float, base: float) -> np.ndarray:
+    """Spacing per point: ``base``, coarser where even the nearest camera is far; in steps of a factor 1.41."""
+    wanted = np.maximum(base, FAR_PX * near / focal)
+    return base * 2.0 ** (np.floor(2 * np.log2(wanted / base)) / 2)
+
+
+def within_scene(xyz: np.ndarray) -> np.ndarray:
+    """False for stray points far outside (a single one would blow up the voxel grid)."""
+    low, high = np.percentile(xyz[:: max(1, len(xyz) // 1_000_000)], [0.1, 99.9], axis=0)
+    pad = 0.5 * (high - low).max()
+    return ((xyz >= low - pad) & (xyz <= high + pad)).all(axis=1)
+
+
+def survey(project_dir: Path) -> dict[str, Any]:
+    """Photos, resolution and number of start points per spacing; stored, because the first call reads the cloud."""
+    project_dir = Path(project_dir)
+    project = source.load_project(project_dir)
+    cloud, model = source.cloud_file(project_dir), source.dense_model(project_dir) / "images.bin"
+    signature = [3, cloud.name, cloud.stat().st_size, cloud.stat().st_mtime_ns, model.stat().st_mtime_ns]
+    path = splat_directory(project_dir) / "work" / "survey.json"
+    stored = read_json(path)
+    if stored is not None and stored.get("signature") == signature:
+        return stored
+    indoor = source.is_indoor(project)
+    unit = source.units_per_metre(project_dir, indoor)
+    cameras = source.read_cameras(model.parent)
+    width, height, focal = cameras.table[cameras.photos[0].camera_id][:3]
+    xyz = source.read_dense_points(project_dir)
+    xyz = xyz[within_scene(xyz)]
+    share = 1.0
+    if len(xyz) > 3_000_000:  # whole 0.25 m blocks, so the density inside stays what it is
+        block = np.floor((xyz - xyz.min(axis=0)) / (0.25 * unit)).astype(np.int64)
+        picked = ((block @ np.array([73856093, 19349663, 83492791])) % 1009) < 202
+        share, xyz = 202 / 1009, xyz[picked]
+    near = cKDTree(cameras.centres).query(xyz, workers=-1)[0]
+    counts = {str(factor): round(len(voxel_first(xyz, local_spacing(near, focal, factor * SPACING_M * unit))) / share)
+              for factor in LADDER}
+    result = {"signature": signature, "photos": len(cameras.photos), "width": width, "height": height, "focal": focal,
+              "indoor": indoor, "units_per_metre": unit, "counts": counts,
+              "near_median_m": round(float(np.median(near)) / unit, 3)}
+    write_json(path, result)
+    return result
+
+
+def points_at(counts: dict[str, int], factor: float) -> float:
+    """Start points at ``factor`` times the target spacing (log-log between the counted ones)."""
+    known = sorted((float(key), max(1, value)) for key, value in counts.items())
+    x, y = np.log([k for k, _ in known]), np.log([v for _, v in known])
+    if factor > known[-1][0]:
+        return float(np.exp(y[-1] - 2 * (math.log(factor) - x[-1])))
+    return float(np.exp(np.interp(math.log(factor), x, y)))
+
+
+def fitting_factor(counts: dict[str, int], limit: float, start: float = 1.0) -> float:
+    """Smallest factor >= ``start`` whose start points stay within ``limit``."""
+    factor = start
+    while points_at(counts, factor) > limit:
+        factor *= 1.02
+    return factor
+
+
+def capacity(free_gb: float | None) -> int:
+    """Splats one training can hold with ``free_gb`` free on the card (unknown: a 12 GB card)."""
+    usable = (9.0 if free_gb is None else free_gb) - RESERVE_GB - VRAM_BASE_GB
+    return int(min(MAX_PIECE, max(0.0, usable / VRAM_PER_MILLION_GB * 1e6)))
+
+
+def steps_for(kind: str, photos: int) -> int:
+    low, high = STEP_LIMITS[kind]
+    return int(min(high, max(low, STEPS_PER_PHOTO["fine" if kind == "piece" else kind] * photos)))
+
+
+def downsample_for(facts: dict[str, Any], free_ram_gb: float) -> int:
+    """Training resolution: at most ``MAX_PIXELS``, and all photos (4 bytes per pixel) in 60 % of the free RAM."""
+    pixels = min(MAX_PIXELS, 0.6 * free_ram_gb * 2**30 / 4 / facts["photos"])
+    return max(1, math.ceil(math.sqrt(facts["width"] * facts["height"] / pixels) - 1e-6))
+
+
+def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ram_gb: float = 64.0) -> dict[str, Any]:
+    """``{"fine"|"rooms"|"compact": Size, "pieces", "factor", "recommended", "reason_key"}`` from the survey."""
+    if quality not in QUALITIES:
+        raise ValueError(f"Unknown splat quality: {quality}")
+    counts, unit, photos = facts["counts"], facts["units_per_metre"], facts["photos"] - facts["photos"] // 8
+    extra = 1.0 if facts["indoor"] else 1.0 + EXTRA_SHARE
+    room, down = capacity(free_gb), downsample_for(facts, free_ram_gb)
+    if room < 500_000:
+        raise source.SplatError("splat.error.gpu_memory", "Not enough free memory on the graphics card for a splat")
+    result: dict[str, Any] = {"pieces": 1}
+
+    def size(kind: str, factor: float) -> Size:
+        return Size(factor * SPACING_M * unit, round(points_at(counts, factor) * extra), steps_for(kind, photos),
+                    2 * down if kind == "compact" else down)
+
+    result["compact"] = size("compact", fitting_factor(counts, min(room, MAX_COMPACT) / extra, COMPACT_FACTOR))
+    fine = fitting_factor(counts, room / extra)
+    result["factor"] = fine
+    result["recommended"], result["reason_key"] = (
+        ("compact", "splat.reason.low_memory") if room < 1_500_000 else
+        ("rooms", "splat.reason.large") if fine > 1.3 else ("fine", ""))
+    if quality == "fine":
+        result["fine"] = size("fine", fine)
+    elif quality == "rooms":
+        # 25 % of a piece is overlap with its neighbours and the coarse backdrop
+        factor = fitting_factor(counts, MAX_TOTAL / extra)
+        result["rooms"], result["factor"] = size("fine", factor), factor
+        result["pieces"] = max(2, math.ceil(result["rooms"].splats / (0.75 * room)))
+    return result
+
+
+def training_seconds(splats: float, pixels: float, steps: int) -> float:
+    """Fitted to the measured runs on an RTX 4090, loading and saving included."""
+    return steps * (2.2 + 1.15 * splats / 1e6 + 1.6 * pixels / 1e6) / 1000 + 25 + 6 * splats / 1e6
+
+
+def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str) -> float:
+    photos, pixels = facts["photos"], facts["width"] * facts["height"]
+
+    def seconds(size: Size) -> float:
+        return training_seconds(size.splats, pixels / size.downsample**2, size.steps)
+
+    total = 0.4 * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
+    if quality == "fine":
+        total += seconds(sizes["fine"])
+    elif quality == "rooms":
+        whole, pieces = sizes["rooms"], sizes["pieces"]
+        total += pieces * training_seconds(whole.splats * 1.33 / pieces, pixels / whole.downsample**2,
+                                           round(whole.steps * 1.5 / pieces))
+    return total / 60
+
+
+def free_memory_gb() -> float | None:
+    rows = nvidia_smi("memory.free")
+    return rows[0][0] / 1024 if rows else None
+
+
+def estimate(project_dir: Path | str, quality: str) -> dict[str, Any]:
+    """What a run would need now. Without a dense cloud all numbers are 0 and ``reason_key`` says why.
+
+    The first call of a project reads its dense cloud (some seconds to a minute); later ones are instant."""
+    empty = {"splats": 0, "steps": 0, "minutes": 0.0, "vram_gb": 0.0, "file_mb": 0.0, "pieces": 0, "recommended": "fine"}
+    try:
+        facts = survey(Path(project_dir))
+        sizes = size_for(facts, quality, free_memory_gb(), psutil.virtual_memory().available / 2**30)
+    except source.SplatError as error:
+        return {**empty, "reason_key": error.key}
+    main = sizes[quality]
+    piece = main.splats if quality != "rooms" else 1.33 * main.splats / sizes["pieces"]
+    return {"splats": main.splats, "steps": main.steps, "minutes": round(minutes_for(facts, sizes, quality), 1),
+            "vram_gb": round(VRAM_BASE_GB + VRAM_PER_MILLION_GB * piece / 1e6, 1),
+            "file_mb": round(main.splats * SPZ_BYTES / 1e6, 1), "pieces": sizes["pieces"],
+            "recommended": sizes["recommended"], "reason_key": sizes["reason_key"]}
