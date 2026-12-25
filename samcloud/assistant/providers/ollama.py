@@ -876,7 +876,7 @@ class OllamaProvider(BaseProvider):
                 )
             )
         done_reason = str(data.get("done_reason") or "").strip()
-        if calls:
+        if calls and done_reason != "length":  # cut off: the last call may be incomplete
             reason = "tool_use"
         elif not done_reason:
             reason = "end_turn"

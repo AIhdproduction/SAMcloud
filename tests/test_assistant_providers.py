@@ -1004,3 +1004,11 @@ def test_claude_code_sdk_effort_levels_and_options(
     claude_code.sdk_effort_levels.cache_clear()
     assert claude_code.sdk_effort_levels() == ()
     claude_code.sdk_effort_levels.cache_clear()
+
+
+def test_a_cut_off_answer_with_a_tool_call_is_reported_as_cut_off(server: FakeServer) -> None:
+    call = {"function": {"name": "a", "arguments": {}}}
+    server.routes[("POST", "/api/chat")] = (200, {"message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                                                  "done_reason": "length"})
+    answer = OllamaProvider(server.url).chat([ChatMessage("user", "hi")], [TOOL], model="m", max_tokens=8, timeout=5)
+    assert answer.stop_reason == "max_tokens" and len(answer.message.tool_calls) == 1

@@ -188,6 +188,7 @@
     "context_failed": "The request does not fit the model's context, not even in a new chat context. {detail} Tip: choose a larger model or a larger context (Settings, AI assistant).",
     "context_full": "Estimated {tokens} tokens, the context window has {window} tokens.",
     "empty_answer": "The model answered empty or cut off.",
+    "output_limit": "The AI's answer was cut off because the limit for the answer length ({tokens} tokens) was reached. Please send it again, word it more simply or lower the model's thinking effort.",
     "apply_failed": "Not applied: {reason}"
   },
   "panel": {
@@ -355,6 +356,7 @@
       "unexpected": "Unexpected error",
       "http": "Server error",
       "bad_json": "Unreadable answer",
+      "output_limit": "Answer cut off",
       "context": "Context full"
     },
     "unexpected": "The request failed unexpectedly ({detail}). Nothing was changed.",
@@ -620,6 +622,8 @@
       "save_place": "Save with new location",
       "take_place": "Use the clicked place as location",
       "place_anyway": "Place it anyway",
+      "place_named": "Place “{name}” anyway",
+      "reason": "Note from the AI: {text}",
       "send_one": "Send 1 request",
       "send": "Send {count} requests",
       "packets_one": "Goes to the AI in 1 packet.",

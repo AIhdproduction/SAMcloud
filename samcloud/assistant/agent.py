@@ -48,6 +48,7 @@ from samcloud.assistant.focus import prompt_block
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import (
     CHARS_PER_TOKEN,
+    BadResponse,
     ChatMessage,
     ToolCall,
     ModelInfo,
@@ -88,6 +89,8 @@ DEFAULT_CONTEXT_TOKENS = (
 CONTEXT_BUDGET_RATIO = 0.80
 OUTPUT_SHARE = 5  # the answer gets at most 1/OUTPUT_SHARE of the window (16k: 3276 tokens, 32k and more: max_output_tokens)
 OUTPUT_MARGIN_TOKENS = 256
+OUTPUT_RETRY_FACTOR = 4  # an answer cut off at its limit is asked for once more with up to this many times the tokens,
+OUTPUT_RETRY_TOKENS = 16_384  # but at most this, or twice the limit when that is more (a thinking model used 8,038)
 MIN_OUTPUT_TOKENS = 256
 MIN_CHARS_PER_TOKEN = (
     2.0  # calibration never goes below this (protects against odd usage numbers)
@@ -312,6 +315,15 @@ def context_budget(window: int, max_tokens: int) -> ContextBudget:
     return ContextBudget(
         window=window, prompt_tokens=max(512, prompt), max_output=max_output
     )
+
+
+def larger_output(budget: ContextBudget, input_tokens: int, limit: int) -> int:
+    """Output limit for asking again after an answer was cut off at ``limit``; 0 when the context window has no room for
+    clearly more, which means the window itself is full."""
+    room = budget.window - input_tokens - OUTPUT_MARGIN_TOKENS
+    if room < 2 * limit:
+        return 0
+    return min(room, OUTPUT_RETRY_FACTOR * limit, max(OUTPUT_RETRY_TOKENS, 2 * limit))
 
 
 def context_window(provider: Any, info: ModelInfo, settings: Any = None) -> int:
@@ -708,6 +720,11 @@ def _add_cost(
             )
 
 
+def _cut_off(limit: int) -> Exception:
+    """What an empty answer means: its output limit was too small (``limit``), or the context is full (0)."""
+    return _Stop(t("assistant.agent.output_limit", tokens=limit), "output_limit") if limit else _EmptyAnswer()
+
+
 def _is_context_problem(error: BaseException) -> bool:
     if isinstance(error, ProviderError):
         return is_context_error(error)
@@ -1077,6 +1094,8 @@ def _attempt(
         window=budget.window,
         extra_tools=extra_tools,
     )
+    if requests is not None:
+        tools = [*tools, *requests.own_type_tools(domain, tier)]
     if markings:
         from samcloud.assistant.markings import with_marking_parameter
 
@@ -1155,6 +1174,9 @@ def _attempt(
     qa_corrections = 0
     qa: QaResult | None = None
     reply = ""
+    raised = 0  # larger output limit after an answer that was cut off; stays for unbilled providers
+    output_retried = False
+    billed = result.provider not in UNLIMITED_PROVIDERS
 
     while True:
         if not images_allowed:
@@ -1171,17 +1193,41 @@ def _attempt(
             raise _Stop(reason, "cost_limit")
         effort = _effort_of(settings)
         effort_kwargs = {"effort": effort} if effort else {}
-        with budget.request(chars):
-            response = provider.chat(
-                messages,
-                tools,
-                model=model,
-                max_tokens=budget.max_output,
-                timeout=timeout,
-                **effort_kwargs,
-            )
-        _add_cost(result, response.usage, price, ledger)
-        budget.calibrate(chars, response.usage.total_input_tokens)
+
+        def ask(limit: int) -> Any:
+            with budget.request(chars):
+                answered = provider.chat(
+                    messages,
+                    tools,
+                    model=model,
+                    max_tokens=limit,
+                    timeout=timeout * max(1.0, limit / budget.max_output),  # a longer answer takes longer
+                    **effort_kwargs,
+                )
+            _add_cost(result, answered.usage, price, ledger)
+            budget.calibrate(chars, answered.usage.total_input_tokens)
+            return answered
+
+        limit = max(budget.max_output, min(raised, budget.window - tokens - OUTPUT_MARGIN_TOKENS))
+        response = ask(limit)
+        cut_at = 0  # output limit that cut the answer off although the context window had room
+        if response.stop_reason == "max_tokens":
+            larger = larger_output(budget, max(response.usage.total_input_tokens, budget.tokens(chars)), limit)
+            cut_at = limit if larger else 0
+            if larger and not (billed and output_retried) and not check_limits(
+                settings, estimate_request_cost(chars, larger, price), ledger, provider=result.provider, model=model
+            ):
+                LOGGER.info("assistant: answer cut off at %d tokens, asking again with %d", limit, larger)
+                output_retried = True
+                try:
+                    response = ask(larger)
+                    cut_at = larger
+                    if not billed:
+                        raised = larger
+                except ProviderError as error:  # the model does not take this limit: the first answer counts
+                    if not isinstance(error, BadResponse):
+                        raise
+                    LOGGER.info("assistant: larger output limit refused (%s)", type(error).__name__)
         answer = response.message
         answer.images = []
         conv.loop.append(  # provider blocks (Anthropic thinking) go back unchanged with the tool results
@@ -1271,7 +1317,7 @@ def _attempt(
         reply = (answer.content or "").strip()
         if requests is not None:
             if not reply and response.stop_reason == "max_tokens":
-                raise _EmptyAnswer()
+                raise _cut_off(cut_at)
             correction = requests.settle()
             if correction and qa_corrections < MAX_QA_CORRECTIONS:
                 qa_corrections += 1
@@ -1286,7 +1332,7 @@ def _attempt(
             and not (review and ctx.proposal.summary())
             and (response.stop_reason == "max_tokens" or not ctx.proposal.summary())
         ):
-            raise _EmptyAnswer()
+            raise _cut_off(cut_at if response.stop_reason == "max_tokens" else 0)
         if review:  # The open attempt targets of the turn apply their best variant before the QA
             for tool in (extra or {}).values():
                 finish_turn = getattr(getattr(getattr(tool, "handler", None), "__self__", None), "finish_turn", None)

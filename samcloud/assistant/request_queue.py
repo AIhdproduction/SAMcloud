@@ -302,7 +302,7 @@ class RequestQueue:
         if selections is None and self.item(uid)["status"] == "lost":
             raise _error("assistant.queue.location_lost")
         old = self.item(uid)["selection"]
-        self._change(uid, lambda item: item.update(values, status="draft", send=True, message="", allow_manual=False), EDITABLE)
+        self._change(uid, lambda item: item.update(values, status="draft", send=True, message="", allow_manual=False, place=None), EDITABLE)
         if selections is not None and old.get("id") != values["selection"].get("id"):
             self._drop_marking(old)
 
@@ -542,7 +542,7 @@ class RequestQueue:
 
     def _prompt_item(self, item: dict[str, Any], selection: dict[str, Any]) -> BatchItem:
         return BatchItem(int(item["number"]), item["text"], self.service.chip_label(selection), selection,
-                         bool(item.get("allow_manual")))
+                         bool(item.get("allow_manual")), item.get("place") if item.get("allow_manual") else None)
 
     def _request_text(self, item: BatchItem) -> str:
         """One request for the prompt, its instruction right beside its location."""
@@ -558,6 +558,9 @@ class RequestQueue:
             if item.allow_manual:
                 place += ("\nThe user confirmed this request although the point cloud shows nothing there: use manual=true "
                           "where the tool has this parameter.")
+        if item.confirmed:
+            place += (f"\nThe user confirmed exactly this object: {json.dumps(item.confirmed['names'], ensure_ascii=False)} "
+                      f"with {item.confirmed['tool']}.")
         return request_text(item, place)
 
     def _packets(self, turn: _Turn, items: list[BatchItem], model: Any) -> tuple[list[list[BatchItem]], list[BatchItem]]:
@@ -573,7 +576,8 @@ class RequestQueue:
         system = f"{prompts.system_prompt(language, vocabulary=turn.domain.vocabulary(language), tier=turn.tier)}\n\n{RULES}"
         tools, _extra = agent_module.turn_tools(turn.domain, turn.tier, images_allowed=turn.images, review=False, window=turn.window)
         edit_names = {tool.name for tool in tool_defs(turn.domain, turn.tier) if tool.is_edit}
-        tools = RequestBatch(items).tools(tools, edit_names)
+        batch = RequestBatch(items)
+        tools = batch.tools([*tools, *batch.own_type_tools(turn.domain, turn.tier)], edit_names)
         context = turn.domain.context_message(model, [], language, max_elements=agent_module.FRESH_ELEMENT_CAP)
         plain = len(turn.domain.context_message(model, [], language, max_elements=0))
         output = int(getattr(turn.settings, "max_output_tokens", 4096) or 4096)
@@ -759,10 +763,13 @@ class RequestQueue:
         still_open = [uid_of[item.number] for item in chosen if item.outcome == "open"]
         self._store(batch, view, uid_of, result, turn.domain)
         report.sent += len(chosen) - len(still_open)
-        self._log(chosen, result)
         self._apply_by_mode(turn, [uid_of[item.number] for item in chosen if item.outcome == "proposed" and item.reported], report)
+        self._log(chosen, result)
         self._follow(batch, view, turn.domain)
         if result.error is None or not still_open:
+            return []
+        if result.error_kind == "output_limit":  # not a question of size: fewer requests would not help, the next packet may
+            self._finish({uid: ("failed", result.error) for uid in still_open})
             return []
         if result.error_kind not in ("context", "too_many_tools"):
             report.error, report.error_kind = result.error, result.error_kind
@@ -785,7 +792,7 @@ class RequestQueue:
                 changes[uid] = {
                     "ops": [op.to_dict() for op in proposal.ops], "signatures": copy.deepcopy(proposal.signatures),
                     "depends": self._depends(item, view, uid_of), "confirm": bool(proposal.needs_confirmation()),
-                    "summary": _summary(proposal.summary()),
+                    "summary": _summary(proposal.summary()), "reason": _redact(item.reason),
                     "preview": domain.preview(proposal), "provider": result.provider, "model": result.model,
                     "checked": domain.history_backend().semantic_hash(proposal.base),
                 }
@@ -801,8 +808,9 @@ class RequestQueue:
                 message = outcome.message
                 if outcome.outcome == "proposed" and not outcome.reported:
                     message = t("assistant.queue.not_confirmed")
-                item.update(status=outcome.outcome, message=_redact(message), send=False, change=None,
-                            manual=bool(outcome.refused and outcome.outcome == "question"), selection=places[uid])
+                manual = bool(outcome.refused and outcome.outcome == "question")
+                item.update(status=outcome.outcome, message=_redact(message), send=False, change=None, manual=manual,
+                            place=outcome.wish if manual else item.get("place"), selection=places[uid])
                 if uid in changes:
                     seq += 1
                     item["change"] = {**changes[uid], "seq": seq}
@@ -855,8 +863,13 @@ class RequestQueue:
         store = ChatStore(self.service.project, self.service.level_id)
         store.append("user", "\n".join(f"{item.number}. {item.text}" for item in items),
                      {"selection": [item.label for item in items], "provider": result.provider, "model": result.model})
-        lines = [f"{item.number}. {t('assistant.queue.status.' + ('draft' if item.outcome == 'open' else item.outcome))}"
-                 + (f": {item.message}" if item.message else "") for item in items]
+        rows = {int(row["number"]): row for row in self.items()}  # as stored now: an applied change is no proposal any more
+        lines = []
+        for number in (item.number for item in items if item.number in rows):
+            row = rows[number]
+            note = row["message"] or (row.get("change") or {}).get("reason")
+            lines.append(f"{number}. {t('assistant.queue.status.' + ('draft' if row['status'] == 'sending' else row['status']))}"
+                         + (f": {note}" if note else ""))
         store.append("assistant", "\n".join([*([result.error] if result.error else []), *lines]), {
             "tools": result.tool_log, "cost_usd": result.cost_usd, "provider": result.provider, "model": result.model,
             "input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens,

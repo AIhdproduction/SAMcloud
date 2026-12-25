@@ -24,7 +24,8 @@ from samcloud.assistant.agent import TurnResult
 from samcloud.assistant.chat_store import ChatStore
 from samcloud.assistant.history import History, HistoryError
 from samcloud.assistant.paths import assistant_dir
-from samcloud.assistant.providers.base import ChatMessage, ContextError, ModelInfo, RateLimited, ToolCall
+from samcloud.assistant.providers.base import (
+    BadResponse, ChatMessage, ChatResponse, ContextError, ModelInfo, RateLimited, ToolCall, Usage)
 from samcloud.assistant.qa import QaResult
 from samcloud.assistant.service import AssistantService
 from test_assistant_agent import FakeProvider, call, calls, say
@@ -983,3 +984,147 @@ def test_a_list_of_an_earlier_build_is_still_read(service: AssistantService, mon
     model = service.model()
     next(item for item in model.furniture if item.id == "F001").id = "F009"
     assert service.queue._locate(by_number(service, 3), service._work_domain(), model) is None  # never a guess
+
+
+# ------------------------------------------------------------------------- answers cut off, reasons, unknown objects, log
+
+CUT = object()
+OUTPUT_LIMIT = "limit for the answer length"
+
+
+class Thinker(Model):
+    """CUT in the script = the model used all its output tokens for thinking: empty answer, stop reason max_tokens."""
+
+    def __init__(self, script: list[Any], window: int = 98_304, *, tokens: int = 18_814, **kwargs: Any) -> None:
+        super().__init__(script, window, **kwargs)
+        self.tokens, self.limits = tokens, []
+
+    def chat(self, messages: list[ChatMessage], tools: list[Any], *, max_tokens: int, **kwargs: Any) -> ChatResponse:
+        self.limits.append(max_tokens)
+        if self.script and self.script[0] is CUT:
+            self.script.pop(0)
+            self.requests.append(copy.deepcopy(messages))
+            return ChatResponse(ChatMessage("assistant", ""), Usage(self.tokens, max_tokens), "max_tokens", "fake-model")
+        return super().chat(messages, tools, max_tokens=max_tokens, **kwargs)
+
+
+def _steps(first: int, last: int) -> ChatMessage:
+    return ChatMessage("assistant", "", THREE_DONE[0].tool_calls[first:last])
+
+
+@pytest.mark.parametrize("provider_name", ["ollama", "openai"])
+def test_a_cut_off_answer_is_asked_once_more_with_more_room(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                            provider_name: str) -> None:
+    three(service)
+    settings = ai_settings.load_settings()
+    settings.provider = provider_name
+    ai_settings.save_settings(settings)
+    monkeypatch.setattr(AssistantService, "is_available", lambda _self: (True, None))
+    provider = use(monkeypatch, Thinker([_steps(0, 2), CUT, _steps(2, 6), say("ok")]))
+    report = service.queue.send()
+    assert report.error is None and report.packets == 1  # nothing split, the finished request 1 is kept in the turn
+    assert status(service) == {1: "proposed", 2: "proposed", 3: "proposed"}
+    assert provider.requests[2] == provider.requests[1]  # the same call
+    # paid: the larger limit counts for the one repeated call only
+    assert provider.limits == [4096, 4096, 16384, 16384 if provider_name == "ollama" else 4096]
+
+
+@pytest.mark.parametrize("again", [CUT, BadResponse("max_tokens: 16384 > 8192")])
+def test_an_answer_cut_off_twice_has_its_own_message_and_keeps_the_rest(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
+                                                                        again: Any) -> None:
+    three(service)
+    monkeypatch.setattr(queue_module.RequestQueue, "_most_requests", staticmethod(lambda _settings: 2))
+    provider = use(monkeypatch, Thinker([_steps(0, 2), CUT, again, _steps(4, 6), say("ok")]))
+    report = service.queue.send()
+    assert report.error is None and report.packets == 2 and len(provider.limits) == 5  # one retry, the next packet still goes
+    assert status(service) == {1: "proposed", 2: "failed", 3: "proposed"}
+    assert OUTPUT_LIMIT in by_number(service, 2)["message"]
+    assert by_number(service, 2)["message"] != t("assistant.queue.too_large")
+
+
+def test_a_cut_off_answer_costs_a_paid_provider_one_retry_within_the_limit(service: AssistantService,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    add(service, DOOR, "make it 80 cm")
+    settings = ai_settings.load_settings()
+    settings.provider, settings.cost_limit_request_usd = "openai", 0.3
+    ai_settings.save_settings(settings)
+    monkeypatch.setattr(AssistantService, "is_available", lambda _self: (True, None))
+    provider = use(monkeypatch, Thinker([CUT, CUT, CUT], price=(1.0, 40.0)))  # 4096 tokens fit, 16384 cost 0.66 USD
+    service.queue.send()
+    assert provider.limits == [4096] and OUTPUT_LIMIT in by_number(service, 1)["message"]
+    settings.cost_limit_request_usd = 0.0
+    ai_settings.save_settings(settings)
+    service.queue.choose(by_number(service, 1)["uid"], True)
+    provider = use(monkeypatch, Thinker([_steps(0, 1), CUT, _steps(1, 2), CUT, CUT], price=(1.0, 40.0)))
+    service.queue.send()
+    assert provider.limits == [4096, 4096, 16384, 4096]  # the second cut-off is not paid for again
+    assert status(service) == {1: "proposed"}
+
+
+def test_a_full_context_window_is_still_a_question_of_size(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    add(service, DOOR, "make it 80 cm")
+    use(monkeypatch, Thinker([CUT, CUT], tokens=94_000))  # nothing left of 98,304
+    service.queue.send()
+    assert by_number(service, 1)["message"] == t("assistant.queue.too_large")
+
+
+def test_the_reason_of_a_finished_request_is_kept(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    uid = add(service, DOOR, "make it 80 cm")
+    use(monkeypatch, Model([answer((1, "set_opening", {"target": "O001", "width_m": 0.8}), (1, "done", "Hinge side unknown.")), say("ok")]))
+    service.queue.send()
+    assert by_number(service, 1)["change"]["reason"] == "Hinge side unknown."
+    service.queue.accept(uid)
+    assert by_number(service, 1)["change"]["reason"] == "Hinge side unknown."
+
+
+CLIMBING = {"name_de": "Kletterwand", "name_en": "Climbing wall", "category": "building_part", "mounting": "wall",
+            "parts": [{"type": "box", "at": [0, 0, 0], "size": [1.0, 0.15, 1.8]}]}
+
+
+def test_an_object_without_its_own_kind_is_placed_only_as_what_was_confirmed(service: AssistantService,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    marking = service.add_marking(7.0, 4.0, None)
+    uid = service.queue.add([marking], "add a climbing wall")["uid"]
+    add(service, DOOR, "make it 80 cm")
+    custom = {**CLIMBING, "marking": marking["id"]}
+    provider = use(monkeypatch, Model([answer((1, "add_custom_element", custom), (1, "question", "Nothing there. Place it?"),
+                                              (2, "add_custom_element", {**CLIMBING, "name_de": "", "name_en": ""}), (2, "not_done", "no")),
+                                       say("ok")]))
+    service.queue.send()
+    item = by_number(service, 1)
+    assert "add_custom_element" in provider.tools_seen[0] and item["status"] == "question" and item["change"] is None
+    assert item["manual"] is True and item["place"]["names"] == {"de": "Kletterwand", "en": "Climbing wall"}
+    assert any("needs name_de" in message.content for message in provider.requests[1]) and status(service)[2] == "not_done"
+    service.queue.remove(by_number(service, 2)["uid"])
+
+    service.queue.confirm_place(uid)
+    shelf = {"kind": "shelf", "manual": True, "size_m": [1.0, 0.15, 1.8], "marking": marking["id"], "box": EMPTY_BOX}
+    provider = use(monkeypatch, Model([answer((1, "add_furniture", shelf)),
+                                       answer((1, "add_custom_element", {**custom, "name_de": "Regal", "name_en": "Shelf"}), (1, "done", "")),
+                                       say("ok")]))
+    service.queue.send()
+    assert "Kletterwand" in provider.requests[0][-1].content and "confirmed exactly" in provider.requests[1][-1].content
+    assert status(service) == {1: "proposed"}
+    service.queue.accept(uid)
+    placed = service.model().furniture[-1]
+    assert (placed.label, placed.label_en) == ("Kletterwand", "Climbing wall")
+
+
+def test_without_a_new_object_the_tool_is_not_offered(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
+    add(service, DOOR, "make it 80 cm")
+    provider = use(monkeypatch, Model([_steps(0, 2), say("ok")]))
+    service.queue.send()
+    assert "add_custom_element" not in provider.tools_seen[0]
+
+
+@pytest.mark.parametrize("mode", ["", "yes"])
+def test_the_chat_says_what_really_happened(service: AssistantService, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    settings = ai_settings.load_settings()
+    settings.apply_mode = mode or "ask"
+    ai_settings.save_settings(settings)
+    add(service, DOOR, "make it 80 cm")
+    use(monkeypatch, Model([answer((1, "set_opening", {"target": "O001", "width_m": 0.8}), (1, "done", "Measured.")), say("ok")]))
+    service.queue.send()
+    state = "applied" if mode else "proposed"
+    assert status(service) == {1: state}
+    assert ChatStore(service.project, LEVEL_ID).load()[-1]["text"] == f"1. {t('assistant.queue.status.' + state)}: Measured."

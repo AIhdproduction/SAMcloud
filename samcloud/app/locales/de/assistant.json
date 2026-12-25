@@ -188,6 +188,7 @@
     "context_failed": "Die Anfrage passt nicht in den Kontext des Modells, auch nicht in einem neuen Chat-Kontext. {detail} Tipp: ein grösseres Modell oder einen grösseren Kontext wählen (Einstellungen, KI-Assistent).",
     "context_full": "Geschätzt {tokens} Tokens, das Kontextfenster hat {window} Tokens.",
     "empty_answer": "Das Modell hat leer oder abgeschnitten geantwortet.",
+    "output_limit": "Die Antwort der KI wurde abgeschnitten, weil das Limit für die Antwortlänge ({tokens} Tokens) erreicht war. Bitte nochmals senden, einfacher formulieren oder den Denkaufwand des Modells senken.",
     "apply_failed": "Nicht angewendet: {reason}"
   },
   "panel": {
@@ -355,6 +356,7 @@
       "unexpected": "Unerwarteter Fehler",
       "http": "Serverfehler",
       "bad_json": "Antwort unlesbar",
+      "output_limit": "Antwort abgeschnitten",
       "context": "Kontext voll"
     },
     "unexpected": "Die Anfrage ist unerwartet fehlgeschlagen ({detail}). Es wurde nichts geändert.",
@@ -620,6 +622,8 @@
       "save_place": "Speichern mit neuem Ort",
       "take_place": "Angeklickte Stelle als Ort nehmen",
       "place_anyway": "Trotzdem einsetzen",
+      "place_named": "«{name}» trotzdem einsetzen",
+      "reason": "Hinweis der KI: {text}",
       "send_one": "1 Auftrag senden",
       "send": "{count} Aufträge senden",
       "packets_one": "Geht in 1 Paket an die KI.",

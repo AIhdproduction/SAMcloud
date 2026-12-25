@@ -529,8 +529,14 @@ def test_empty_or_truncated_answer_is_retried(
     )
     server.routes[("POST", "/api/chat")] = lambda r: next(replies)
     result = turn(project, server, history=long_history(1, chars=300))
+    assert result.ok and not result.retried_fresh  # room left in the window: the same call with a larger output limit
+    first, second = chat_requests(server)
+    assert second["messages"] == first["messages"]
+    assert second["options"]["num_predict"] == 4 * first["options"]["num_predict"]
+
+    replies = iter([chat_reply(""), chat_reply("Proposal: nothing to change.")])  # empty but not cut off
+    result = turn(project, server, history=long_history(1, chars=300))
     assert result.ok and result.retried_fresh
-    assert len(chat_requests(server)) == 2
 
 
 class ScriptedCloud:

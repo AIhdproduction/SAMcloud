@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
 
-from samcloud.app.i18n import t
+from samcloud.app.i18n import current_language, t
 
 LOGGER = logging.getLogger(__name__)
 
@@ -580,6 +580,9 @@ class QueueBox:
             ui.label(item["text"]).classes("text-sm").style("white-space:pre-wrap;overflow-wrap:anywhere")
             if status in WITH_CHANGE and item.get("change"):
                 ui.label(self._change_text(item)).classes("sam-ai-detail")
+                if item["change"].get("reason"):
+                    ui.label(t("assistant.queue.ui.reason", text=item["change"]["reason"])).classes("sam-ai-detail").style(
+                        "white-space:pre-wrap;overflow-wrap:anywhere").mark(f"assistant-queue-reason-{number}")
             message = item["message"]
             if status in SENDABLE and self.view is not None and uid not in self.spots:
                 message = t("assistant.queue.location_lost")
@@ -621,7 +624,9 @@ class QueueBox:
                 ui.button(t("assistant.panel.undo"), icon="undo", on_click=lambda _event=None: self.undo(item)).props(
                     "flat dense no-caps size=sm").mark(f"assistant-queue-undo-{number}").set_enabled(not locked)
             elif status == "question" and item.get("manual"):
-                ui.button(t("assistant.queue.ui.place_anyway"), icon="add_location_alt",
+                names = (item.get("place") or {}).get("names") or {}
+                name = names.get("en" if current_language() == "en" else "de")
+                ui.button(t("assistant.queue.ui.place_named", name=name) if name else t("assistant.queue.ui.place_anyway"), icon="add_location_alt",
                           on_click=lambda _event=None: self._change(self.queue.confirm_place, uid)).props(
                     "flat dense no-caps size=sm").mark(f"assistant-queue-manual-{number}").set_enabled(not locked)
             if status == "lost" or (status in ("draft", "failed") and self.view is not None and uid not in self.spots):

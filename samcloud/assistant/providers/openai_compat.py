@@ -431,7 +431,7 @@ class OpenAICompatProvider(BaseProvider):
                 )
             )
         finish = str(choice.get("finish_reason") or ("tool_calls" if calls else "stop"))
-        reason = "tool_use" if calls else _STOP_REASONS.get(finish, finish)
+        reason = "tool_use" if calls and finish != "length" else _STOP_REASONS.get(finish, finish)
         usage_data = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         details = (
             usage_data.get("prompt_tokens_details")

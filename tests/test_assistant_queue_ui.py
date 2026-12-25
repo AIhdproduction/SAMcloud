@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from assistant_synthetic import LEVEL_ID, make_plan
+from assistant_synthetic import EMPTY_BOX, LEVEL_ID, make_plan
 from samcloud.app.components import assistant_panel as panel_module
 from samcloud.app.components import assistant_queue as queue_ui
 from samcloud.app.dxf_review_canvas import review_payload
@@ -515,6 +515,25 @@ async def test_a_request_is_collected_while_the_list_is_being_sent(
         finally:
             go_on.set()
         await _eventually(lambda: [item["status"] for item in service.queue.items()] == ["answered", "draft"])
+
+
+@pytest.mark.anyio
+async def test_the_row_shows_the_reason_and_names_what_would_be_placed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list,  # noqa: F811
+) -> None:
+    _enable_assistant()
+    project = _project(tmp_path)
+    _use(monkeypatch, FakeProvider([answer(
+        (1, "set_opening", {"target": "O001", "width_m": 0.8}), (1, "done", "Hinge side unknown."),
+        (2, "add_furniture", {"box": EMPTY_BOX, "kind": "table"}), (2, "question", "Nothing there.")), say("ok")]))
+    service = AssistantService(project, LEVEL_ID)
+    service.queue.add([DOOR], "make it 80 cm")
+    service.queue.add([{"type": "point", "x": 7.0, "y": 4.0}], "put a table here")
+    service.queue.send()
+    async with _dxf_user(project, monkeypatch) as user:
+        await _eventually(lambda: _has(user, "assistant-queue-reason-1") and _has(user, "assistant-queue-manual-2"))
+        assert "Hinge side unknown." in _element(user, "assistant-queue-reason-1").text
+        assert "Table" in _element(user, "assistant-queue-manual-2").text
 
 
 def test_both_languages_name_every_status() -> None:
