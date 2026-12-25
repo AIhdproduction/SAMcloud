@@ -89,7 +89,7 @@ def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> No
 
     with ui.card().classes("w-full"):
         with ui.row().classes("items-center justify-between gap-3 w-full"):
-            with ui.column().classes("gap-0 flex-1 min-w-[15rem]"):
+            with ui.column().classes("gap-0").style("flex:1 1 220px; min-width:0"):
                 switch = ui.switch(t("splat.switch.label"), value=enabled, on_change=changed).mark("splat-switch")
                 ui.label(t("splat.switch.on" if enabled else "splat.switch.hint")).classes("sam-muted text-sm")
                 licence_note()
