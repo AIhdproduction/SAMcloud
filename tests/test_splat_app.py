@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -372,6 +373,15 @@ def test_run_that_cannot_start_is_reported_in_the_section(tmp_path, monkeypatch)
     project = _project(tmp_path)
     splat_jobs.request(project)
     assert splat_jobs.status(project) == {"state": "failed", "error": "no disk space"}
+
+
+def test_every_message_and_step_of_a_run_has_a_text() -> None:
+    from samcloud.app.i18n import catalogue
+
+    source = "\n".join(path.read_text(encoding="utf-8") for path in Path(plan.__file__).parent.glob("*.py"))
+    keys = set(re.findall(r'"(splat\.(?:error|reason|trainer)\.\w+)"', source))
+    steps = {f"splat.step.{name}" for name in re.findall(r'run\.step\("(\w+)"', source)}
+    assert keys and steps and not (keys | steps) - set(catalogue("de"))
 
 
 # --------------------------------------------------------------------------- files
