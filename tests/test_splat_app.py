@@ -10,6 +10,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
 import psutil
@@ -24,12 +25,15 @@ from nicegui.testing.user_simulation import user_simulation
 from samcloud.app import export_queue, layout, splat_jobs
 from samcloud.app.pages import dense_cloud, home as home_page, projects as projects_page, splat as splat_page
 from samcloud.app.state import state as app_state
+from samcloud.drone import env_job
+from samcloud.dxf.job_runner import DxfJobRunner
 from samcloud.splat import plan, trainer
 from samcloud.splat.meta import now, write_json
 from samcloud.splat.settings import read_splat_settings, write_splat_settings
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
+ANY_JOB_RUNNING = export_queue.any_running  # ``_clean`` replaces it
 ESTIMATE = {"splats": 2_400_000, "steps": 30_000, "minutes": 65.0, "vram_gb": 8.0, "file_mb": 40.0, "pieces": 1,
             "recommended": "rooms", "reason_key": "splat.reason.large"}
 
@@ -482,3 +486,37 @@ async def test_outdated_splat_is_marked_everywhere_and_can_still_be_viewed(tmp_p
     async with _page("/workflow", _workflow_route, project, monkeypatch) as user:
         await user.should_see("Optional · Stale")
         assert "is-complete" not in _element(user, "splat-step-item").classes
+
+
+@pytest.mark.parametrize("kind", ["dxf", "environment"])
+def test_dead_job_whose_pid_was_given_away_does_not_block_the_splat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The computer went down during a job; its pid now belongs to another program, which nobody may stop either."""
+    monkeypatch.setattr(export_queue, "any_running", ANY_JOB_RUNNING)
+    launched: list[Path] = []
+    monkeypatch.setattr(splat_jobs, "_launch", lambda project: launched.append(project) or subprocess.Popen([sys.executable, "-c", ""]))
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        project = _project(tmp_path)
+        runner = DxfJobRunner(project)
+        file = runner.status_file if kind == "dxf" else env_job.job_status_path(project)
+
+        def record(started: str) -> None:
+            write_json(file, {"state": "running", "action": "run_all", "pid": other.pid, "started": started, "started_at": started})
+
+        export_queue.page_state_for(project).controller = SimpleNamespace(
+            uses_environment_chain=kind == "environment", is_running=runner.is_running,
+            environment_running=lambda: env_job.is_environment_job_running(project))
+        record(now())
+        splat_jobs.request(project)
+        assert launched == [] and splat_jobs.status(project)["state"] == "waiting"  # a job that really runs
+        record("2026-01-01T00:00:00+00:00")
+        splat_jobs.tick()
+        assert launched == [project]
+        if kind == "dxf":
+            runner.cancel()
+            assert other.poll() is None and runner.status()["state"] == "cancelled"
+    finally:
+        other.kill()
+        other.wait()

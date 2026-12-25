@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.core.processes import pid_reused
 from samcloud.dxf.jobs import replace_with_retry
 
 _WINDOWS_NO_CONSOLE = 0x08000000
@@ -87,11 +88,15 @@ class DxfJobRunner:
                 return True
             self._process = None
         current_status = self.status()
-        if current_status.get("state") == "running":
-            pid = current_status.get("pid")
-            if isinstance(pid, int) and is_process_alive(pid):
-                return True
-        return False
+        return current_status.get("state") == "running" and self._recorded_pid(current_status) is not None
+
+    @staticmethod
+    def _recorded_pid(status: dict[str, Any]) -> int | None:
+        """The pid of the status file while the job itself still has it."""
+        pid = status.get("pid")
+        if isinstance(pid, int) and is_process_alive(pid) and not pid_reused(pid, status.get("started")):
+            return pid
+        return None
 
     def status(self) -> dict[str, Any]:
         """Return the current parsed job_status.json payload or idle defaults."""
@@ -259,8 +264,8 @@ class DxfJobRunner:
         else:
             status = self.status()
             if status.get("state") == "running":
-                pid = status.get("pid")
-                if isinstance(pid, int) and is_process_alive(pid):
+                pid = self._recorded_pid(status)
+                if pid is not None:
                     start_time = time.monotonic()
                     while time.monotonic() - start_time < 5.0:
                         if not is_process_alive(pid):
