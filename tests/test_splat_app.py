@@ -479,7 +479,7 @@ async def test_outdated_splat_is_marked_everywhere_and_can_still_be_viewed(tmp_p
     write_json(path.with_name("splat_status.json"), {"state": "done", "step": "publish", "progress": 1.0})
     assert splat_jobs.step(project)["status"] == "stale"
     async with _page("/splat", _splat_route, project, monkeypatch) as user:
-        await user.should_see("Outdated: the point cloud is newer than this splat.")
+        await user.should_see("Outdated: the point cloud or photos have changed.")
         await user.should_see(marker="splat-frame")
         await user.open("/dense")
         await user.should_see(marker="splat-outdated")
