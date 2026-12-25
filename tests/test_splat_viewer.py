@@ -104,6 +104,26 @@ def test_start_view_modes_and_drag_direction(site: Path, tmp_path: Path):
 
 
 @pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_photos_from_the_air_start_there_and_eye_level_follows_the_ground(site: Path, tmp_path: Path):
+    path = site / "data/splat_meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta |= {"environment": "outdoor", "aerial": True, "floors": [], "units_per_metre": 1.0,
+             "ground": [[x, 3, 20, 0.5 * x] for x in range(9)],
+             "start_views": [{"position": [2, 3, 20], "look_at": [7, 3, 10], "label_de": "", "label_en": ""}]}
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
+        page.wait("document.body.dataset.ready === 'fine'")
+        assert page.js("splatPage.navigation.mode") == "free" and page.js(VIEW)[2] == pytest.approx(20)
+        page.js("document.querySelector('[data-mode=eye]').click()")
+        page.wait(f"Math.abs({VIEW}[2] - 2.6) < 0.5 && {VIEW}[4] === 0")  # ground 1 m + eye height
+        page.js("splatPage.navigation.press('KeyW')")  # uphill
+        page.wait(f"{VIEW}[0] > 5")
+        page.js("splatPage.navigation.release('KeyW')")
+        assert page.js(VIEW)[2] > 3.2
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
 def test_phone_takes_the_compact_file_and_errors_are_readable(site: Path, tmp_path: Path):
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=de", 375, 812, phone=True)

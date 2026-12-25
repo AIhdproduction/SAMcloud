@@ -56,6 +56,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid #26b7ef; outline
 
 @media (pointer: coarse) { button, select, .language-switch button { min-height: 44px; } }
 @media (max-width: 600px) {
+  .toolbar button, .toolbar select { font-size: 12px; }
   .toolbar .group { flex: 1 0 100%; }
   .toolbar .group button { flex: 1 1 auto; padding: 7px 6px; }
   .toolbar > button { flex: 0 0 auto; }

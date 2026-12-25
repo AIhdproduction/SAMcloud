@@ -35,6 +35,7 @@ const t = SAMLanguage.texts({
   },
 });
 const ORDER = ["fine", "rooms", "compact"];
+const BLUR = 0.1;  // px²: the screen filter the splats were trained with (PERF-GS, mip_kernel_size_v1)
 const DETAILS = { eye: "helpEye", free: "helpFree", cloud: "helpCloud" };
 
 /* An error whose text follows the language switch. */
@@ -143,6 +144,8 @@ function readMeta(meta) {
   return {
     files, starts, outdoor: meta.environment === "outdoor", defaultFile: files[meta.default_file] ? meta.default_file : Object.keys(files)[0],
     bounds: low && high ? new THREE.Box3(low, high) : null, eye: Number(meta.eye_height_m) || 1.6,
+    unit: Number(meta.units_per_metre) || 1, aerial: Boolean(meta.aerial),
+    ground: (meta.ground ?? []).filter(row => Array.isArray(row) && row.length === 4 && row.every(Number.isFinite)),
     floors: (meta.floors ?? []).filter(floor => Number.isFinite(floor.z)),
   };
 }
@@ -196,15 +199,15 @@ async function main() {
   const meta = readMeta(raw);
   const picker = createPicker();
   const extent = meta.bounds ? Math.hypot(meta.bounds.max.x - meta.bounds.min.x, meta.bounds.max.y - meta.bounds.min.y) : 0;
-  const walkSpeed = 1.4;  // m/s; free flight over a large site is faster, or it takes minutes to cross
-  const scene = { starts: meta.starts, floors: meta.floors.map(floor => floor.z), eye: meta.eye, speed: walkSpeed };
+  const walkSpeed = 1.4 * meta.unit;  // 1.4 m/s; free flight over a large site is faster, or it takes minutes to cross
+  const scene = { ...meta, floors: meta.floors.map(floor => floor.z), speed: walkSpeed };
   const navigation = createNavigation(canvas, stage.camera, scene, picker.pick);
 
   const touch = matchMedia("(pointer: coarse)").matches;
   const state = { file: null, place: 0 };
 
   const setMode = mode => {
-    scene.speed = mode === "free" && meta.outdoor ? walkSpeed * Math.max(1, Math.min(10, extent / 30)) : walkSpeed;
+    scene.speed = mode === "free" && meta.outdoor ? walkSpeed * Math.max(1, Math.min(10, extent / meta.unit / 30)) : walkSpeed;
     const landed = navigation.setMode(mode);
     if (landed) $("place").value = String(state.place = meta.starts.indexOf(landed));
     drawControls();
@@ -215,12 +218,10 @@ async function main() {
     $("help").textContent = t(DETAILS[navigation.mode]);
   }
   function goTo(index) {
+    setMode(meta.aerial ? "free" : "eye");  // photographed from the air: the view stays up there
+    navigation.goTo(meta.starts[index]);
     state.place = index;
     $("place").value = String(index);
-    navigation.goTo(meta.starts[index]);
-    scene.speed = walkSpeed;
-    navigation.setMode("eye");
-    drawControls();
   }
 
   const languageCode = () => SAMLanguage.current;
@@ -269,7 +270,7 @@ async function main() {
       progress(0, entry.bytes || 1);
       const fileBytes = await download(new URL(entry.path, base), entry.bytes, signal, progress);
       show({ title: "loading", text: "unpack" });
-      // The trainer's screen filter (Mip-Splatting) is written into the header of the PLY.
+      // The trainer writes its screen filter (Mip-Splatting) into the header of a PLY.
       const blur = new TextDecoder("latin1").decode(fileBytes.subarray(0, 4096)).match(/mip_kernel_size_v1 ([\d.]+)/);
       let mesh;
       try {
@@ -281,7 +282,7 @@ async function main() {
         throw new ViewerError("damaged");
       }
       if (signal.aborted) { mesh.dispose(); return; }
-      stage.spark.blurAmount = blur ? Number(blur[1]) : 0;
+      stage.spark.blurAmount = blur ? Number(blur[1]) : BLUR;
       picker.fill(mesh, meta.bounds);
       stage.mesh = mesh;
       stage.scene.add(mesh);

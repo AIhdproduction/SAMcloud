@@ -4,10 +4,10 @@
    has yaw and pitch, z is up. */
 import * as THREE from "three";
 
-const WALK = 1.4, FAST = 3, WHEEL_STEP = 0.4;  // m/s, factor with Shift, m per wheel notch
+const FAST = 3, WHEEL_SECONDS = 0.29;  // factor with Shift; one wheel notch walks as far as this time (0.4 m)
 const LOOK = 2.4;  // rad per dragged screen width; the picture follows the hand
 const MAX_PITCH = Math.PI / 2 - 0.05;
-const NEAR_START = 0.6;  // m from a start view: eye level keeps the place, otherwise it goes to the start view
+const NEAR_START = 0.6;  // m (times scene.unit) from a start view: eye level keeps the place, otherwise it goes to the start view
 const UP = new THREE.Vector3(0, 0, 1);
 const KEYS = {
   KeyW: "forward", ArrowUp: "forward", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
@@ -15,7 +15,8 @@ const KEYS = {
 };
 const clampPitch = pitch => Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch));
 
-/* scene: { starts: [{ position, yaw, pitch }], floors: [z], eye, speed }; pick(ray, tolerance) -> Vector3 | null */
+/* scene: { starts: [{ position, yaw, pitch }], floors: [z], ground: [[x, y, z, floor]], aerial, eye, unit, speed };
+   lengths in cloud units, unit = cloud units per metre; pick(ray, tolerance) -> Vector3 | null */
 export function createNavigation(canvas, camera, scene, pick) {
   const view = { position: new THREE.Vector3(), yaw: 0, pitch: 0, radius: 3 };
   const held = new Map();  // key code -> movement; the on-screen pad uses the same codes
@@ -49,8 +50,22 @@ export function createNavigation(canvas, camera, scene, pick) {
     return hit ?? ray.at(view.radius, new THREE.Vector3());
   };
 
-  /* Eye height at p: the storey p is on; without floors (terrain) the height of the closest start view. */
+  /* Eye height at p: the floor blended from the closest captures, which follows stairs, storeys and terrain; without them
+     the storey p is on, else the height of the closest start view. */
   const eyeHeight = p => {
+    if (scene.ground.length) {
+      const near = [];  // the 8 closest, sorted
+      for (const [x, y, z, floor] of scene.ground) {
+        const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2;
+        if (near.length === 8 && d2 >= near[7][0]) continue;
+        near.push([d2, floor]);
+        near.sort((a, b) => a[0] - b[0]);
+        if (near.length > 8) near.pop();
+      }
+      let sum = 0, weight = 0;
+      for (const [d2, floor] of near) { const w = 1 / (d2 + 0.1 * scene.unit ** 2); sum += w * floor; weight += w; }
+      return sum / weight + scene.eye;
+    }
     if (scene.floors.length) {
       return scene.floors.map(z => z + scene.eye).reduce((best, z) => (Math.abs(z - p.z) < Math.abs(best - p.z) ? z : best));
     }
@@ -80,9 +95,11 @@ export function createNavigation(canvas, camera, scene, pick) {
     mode = name;
     if (name !== "eye") return null;
     // Eye level always ends at a free place: where we are only if that is a start view, never inside a wall.
-    const start = closestStart(new THREE.Vector3(view.position.x, view.position.y, eyeHeight(view.position)));
-    const here = Math.hypot(start.position.x - view.position.x, start.position.y - view.position.y) < NEAR_START;
-    flyTo(start.position, here ? view.yaw : start.yaw, here ? 0 : start.pitch, here ? 0.3 : 0.8);
+    const start = closestStart(view.position);
+    const here = Math.hypot(start.position.x - view.position.x, start.position.y - view.position.y) < NEAR_START * scene.unit;
+    const place = start.position.clone();
+    if (scene.aerial) place.z = eyeHeight(place);  // photographed from the air: down to the ground
+    flyTo(place, here ? view.yaw : start.yaw, 0, here ? 0.3 : 0.8);
     return start;
   };
 
@@ -127,7 +144,7 @@ export function createNavigation(canvas, camera, scene, pick) {
     const hit = pickAt(x, y);
     if (!hit) return;
     const distance = hit.distanceTo(view.position);
-    view.radius = Math.max(0.5, distance * 0.3);
+    view.radius = Math.max(0.2 * scene.unit, distance * 0.3);
     flyTo(hit.clone().addScaledVector(direction(), -view.radius), view.yaw, view.pitch, 0.6);
   };
 
@@ -198,7 +215,7 @@ export function createNavigation(canvas, camera, scene, pick) {
     flight = null;
     const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
     const notches = -Math.max(-3, Math.min(3, pixels / 100));  // a touchpad sends many small steps
-    if (mode !== "cloud") { wheel += notches * WHEEL_STEP * scene.speed / WALK * (shift ? FAST : 1); return; }
+    if (mode !== "cloud") { wheel += notches * WHEEL_SECONDS * scene.speed * (shift ? FAST : 1); return; }
     const target = view.position.clone().add(zoom);
     const hit = pivotAt(event.clientX, event.clientY);
     const ahead = hit.clone().sub(view.position).normalize();
@@ -252,7 +269,7 @@ export function createNavigation(canvas, camera, scene, pick) {
       if (mode === "eye") {
         // The height follows the floor with the distance walked: standing still never moves the view.
         const walked = Math.hypot(view.position.x - before.x, view.position.y - before.y);
-        view.position.z += (eyeHeight(view.position) - view.position.z) * (1 - Math.exp(-walked / 0.5));
+        view.position.z += (eyeHeight(view.position) - view.position.z) * (1 - Math.exp(-walked / (0.5 * scene.unit)));
       }
     }
     applyCamera();
