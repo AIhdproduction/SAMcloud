@@ -18,7 +18,7 @@ import pycolmap
 import pytest
 import yaml
 
-from samcloud.splat import export, meta, plan, run, scene, settings, source, trainer, views
+from samcloud.splat import cleanup, export, meta, plan, run, scene, settings, source, trainer, views
 
 
 def _facts(photos=2550, scale=1.0, **changes):
@@ -343,9 +343,21 @@ def fake_run(tmp_path, monkeypatch):
     return project, state
 
 
+def _keep_work(project, keep=True):
+    path = project / "project.samcloud.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["settings"]["storage"] = {"keep_processing_cache": keep}
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _files(folder):
+    return {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
+
+
 @pytest.mark.parametrize("quality", ["compact", "fine", "rooms"])
 def test_run_writes_the_contract_files(fake_run, quality):
     project, state = fake_run
+    _keep_work(project)
     assert run.run_splat(project, quality) == 0
     data = meta.load_splat_meta(project)
     assert data["default_file"] == quality and set(data["files"]) == {quality, "compact"} and data["environment"] == "indoor"
@@ -404,8 +416,107 @@ def test_failed_second_quality_does_not_hide_the_first_result(fake_run, monkeypa
     assert run.run_splat(project, "rooms") == 0 and "last_attempt" not in meta.load_splat_status(project)
 
 
+@pytest.mark.parametrize("quality", ["compact", "fine", "rooms"])
+def test_finished_run_removes_its_intermediate_files_only(fake_run, quality):
+    project, _ = fake_run
+    folder = meta.splat_directory(project)
+    foreign = [folder / name for name in ("work/notes.txt", "work/free_a/1.jpg", "work/scene/my.txt", "work/even/plan.jpg",
+                                          "attempt_rooms/web/rooms.spz", "attempt_rooms/work/merged.ply", "outputs/train/fine/output.ply")]
+    for path in foreign:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mine")
+    photos = {path: path.read_bytes() for path in (project / "products/dense/images").rglob("*.jpg")}
+    assert run.run_splat(project, quality) == 0
+    assert all(path.read_bytes() == b"mine" for path in foreign)
+    assert all(path.read_bytes() == content for path, content in photos.items())  # hard links in work point at them
+    left = {name for name in _files(folder / "work") if not name.startswith(("labels/", "logs/"))}
+    small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json"}
+    assert left == small | {"notes.txt", "free_a/1.jpg", "scene/my.txt", "even/plan.jpg"}
+    assert set(meta.load_splat_meta(project)["files"]) == {"compact", quality} and cleanup.intermediate_files(project) == []
+
+
+def test_removed_files_are_not_needed_afterwards(fake_run, monkeypatch):
+    project, state = fake_run
+    work = meta.splat_directory(project) / "work"
+    assert run.run_splat(project, "fine") == 0
+    first = meta.load_splat_meta(project)
+    trained = len(state["trained"])
+    with monkeypatch.context() as patch:  # the app's estimate and the same quality again: no cloud, no graphics card
+        patch.setattr(source, "read_dense_points", lambda path: pytest.fail("the cloud was read"))
+        assert plan.estimate(project, "rooms")["splats"] > 0
+        patch.setattr(plan, "free_memory_gb", lambda: 0.0)
+        assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained
+    assert meta.load_splat_meta(project) == first
+    state["stop"] = "area_2"  # another quality, stopped: everything stays, and it goes on where it was
+    assert run.run_splat(project, "rooms") == 130
+    assert (work / "outputs/train/area_1/output.ply").is_file() and (work / "even").is_dir()
+    state.update(stop=None, trained=[])
+    assert run.run_splat(project, "rooms") == 0
+    assert "area_1" not in state["trained"] and "reference" not in state["trained"] and cleanup.intermediate_files(project) == []
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and state["trained"] == []
+    data = meta.load_splat_meta(project)
+    assert data["default_file"] == "fine" and set(data["files"]) == {"compact", "fine", "rooms"}
+    (meta.splat_directory(project) / "web" / "fine.spz").unlink()  # the browser file is lost: made again
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
+    state["trained"] = []
+    assert run.run_splat(project, "rooms") == 0 and state["trained"] == []
+    assert set(meta.load_splat_meta(project)["files"]) == {"compact", "fine", "rooms"}
+
+
+def test_half_removed_files_do_not_count_as_finished_steps(fake_run, monkeypatch):
+    project, state = fake_run
+    real, count = cleanup.remove_generated, []
+
+    def locked(path, products):
+        count.append(path)
+        if len(count) > 5:
+            raise PermissionError("in use")
+        return real(path, products)
+
+    monkeypatch.setattr(cleanup, "remove_generated", locked)
+    assert run.run_splat(project, "fine") == 0 and meta.load_splat_status(project)["state"] == "done"
+    assert set(meta.read_json(meta.splat_directory(project) / "work" / "steps.json")) == {"masks", "done_fine"}
+    monkeypatch.setattr(cleanup, "remove_generated", real)
+    assert run.run_splat(project, "rooms") == 0 and "reference" in state["trained"][3:]
+
+
+def _junction(link, target):
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_cleaning_never_follows_links_and_respects_the_setting(tmp_path):
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    work = project / "products/splat/work"
+    names = ["outputs/train/fine/output.ply", "images/00001.jpg", "00001.jpg", "merged.ply"]
+    for name in names:
+        (outside / name).parent.mkdir(parents=True, exist_ok=True)
+        (outside / name).write_bytes(b"other")
+    work.mkdir(parents=True)
+    (project / "project.samcloud.yml").write_text("{}", encoding="utf-8")
+    _junction(work / "outputs", outside / "outputs")
+    _junction(work / "even", outside)
+    (work / "scene").mkdir()
+    _junction(work / "scene" / "images", outside / "images")
+    (work / "merged.ply").write_bytes(b"own")
+    assert cleanup.clean_work(project, {"settings": {"storage": {"keep_processing_cache": True}}}) == 0
+    assert (work / "merged.ply").is_file()
+    assert cleanup.clean_work(project, {}) == 3 and not (work / "merged.ply").exists()
+    assert all((outside / name).read_bytes() == b"other" for name in names)
+    assert (work / "outputs").exists() and (work / "even").exists() and (work / "scene" / "images").exists()
+    linked = tmp_path / "linked"  # the whole work folder is a link
+    (linked / "products/splat").mkdir(parents=True)
+    (linked / "project.samcloud.yml").write_text("{}", encoding="utf-8")
+    _junction(linked / "products/splat/work", outside)
+    assert cleanup.clean_work(linked, {}) == 0 and (outside / "merged.ply").is_file()
+
+
 def test_person_masks_leave_out_the_person_only(fake_run):
     project, _ = fake_run
+    _keep_work(project)
     assert run.run_splat(project, "compact") == 0
     masks = project / "products/splat/work/masks"
     assert (cv2.imread(str(masks / "00004.png"), 0) == 255).all()

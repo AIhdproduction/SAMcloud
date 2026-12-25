@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Make the splat of a project: ``python -m samcloud.splat.run --project DIR [--quality fine|compact|rooms]``.
 
-Finished steps are kept in ``products/splat/work`` and not repeated, so a stopped run goes on where it was. Exit code 0
-only on success. Everything outside ``products/splat`` is only read.
+Finished steps are kept in ``products/splat/work`` and not repeated, so a stopped run goes on where it was. After a
+successful run the large intermediate files are removed (cleanup.py). Exit code 0 only on success. Everything outside ``products/splat`` is only read.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import numpy as np
 import psutil
 from scipy.spatial import cKDTree
 
-from samcloud.splat import areas, export, meta, plan, scene, source, trainer, views
+from samcloud.splat import areas, cleanup, export, meta, plan, scene, source, trainer, views
 from samcloud.splat.settings import QUALITIES, read_splat_settings
 from samcloud.splat.source import SplatError
 
@@ -225,6 +225,38 @@ def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coars
     return output
 
 
+def _inputs(project_dir: Path, facts: dict[str, Any], cameras: source.Cameras, quality: str) -> str:
+    """What a finished result depends on; ``rooms`` also on the rooms of the plan, which can appear later."""
+    rooms = areas.rooms_from_plan(project_dir, cameras.centres) if quality == "rooms" else []
+    return json.dumps([RECIPE, facts["signature"], facts["units_per_metre"], facts["indoor"],
+                       [[np.round(room.ring, 4).tolist(), str(room.low)] for room in rooms]])
+
+
+def _finished(run: Run, inputs: str, signature: Any, quality: str) -> dict[str, Any] | None:
+    """The meta data of this quality if it was made from the same inputs and its browser file is still there."""
+    done, folder = run.record.get(f"done_{quality}"), meta.splat_directory(run.project_dir)
+    if not done or done["inputs"] != inputs:
+        return None
+    old = meta.load_splat_meta(run.project_dir)
+    files = {**done["meta"]["files"], **(old["files"] if old and old.get("source") == signature else {})}
+    files = {name: entry for name, entry in files.items()
+             if (folder / entry["path"]).is_file() and (folder / entry["path"]).stat().st_size == entry["bytes"]}
+    return {**done["meta"], "files": files} if quality in files else None
+
+
+def _finish(run: Run, project: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    meta.write_json(meta.splat_directory(run.project_dir) / "splat_meta.json", data)
+    if meta.load_splat_meta(run.project_dir) is None:
+        raise SplatError("splat.error.failed", "The written splat_meta.json is not valid")
+    try:
+        freed = cleanup.clean_work(run.project_dir, project)
+        print(f"Splat: {freed / 1e6:.0f} MB of intermediate files removed", flush=True)
+    except (OSError, ValueError) as error:  # the result is complete; the next run tries again
+        print(f"WARNING: Splat intermediate files were not removed: {error}", flush=True)
+    meta.write_status(run.project_dir, "done", "publish", 1.0, started_at=run.started_at, message_key="splat.status.done")
+    return data
+
+
 def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     """All steps; returns the written meta data. Raises :class:`SplatError` with a message key."""
     run = Run(project_dir)
@@ -234,6 +266,11 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     if not available["ok"]:
         raise SplatError(str(available["reason_key"]), f"The splat trainer cannot be used: {available['path']}")
     facts = plan.survey(project_dir)
+    cameras = source.read_cameras(source.dense_model(project_dir))
+    inputs = _inputs(project_dir, facts, cameras, quality)
+    finished = _finished(run, inputs, facts["signature"], quality)
+    if finished is not None:
+        return _finish(run, project, finished)
     sizes = _sizes(run, facts, quality)
     indoor, unit = source.is_indoor(project), facts["units_per_metre"]
     count, compact = facts["photos"], sizes["compact"]
@@ -246,7 +283,6 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
         run.weights[f"start_points_{quality}"] = 30 + 0.05 * count
         run.weights["train"] = plan.training_seconds(whole.splats, pixels / whole.downsample**2, whole.steps)
 
-    cameras = source.read_cameras(source.dense_model(project_dir))
     if np.abs(cameras.centres).max() > 1000:
         raise SplatError("splat.error.too_large", "The coordinates are too large; the project needs a local origin")
     folder = source.photo_folder(project_dir, cameras)
@@ -382,11 +418,12 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:
         data["background_radius"] = round(radius, 3)
-    meta.write_json(folder / "splat_meta.json", data)
-    if meta.load_splat_meta(project_dir) is None:
-        raise SplatError("splat.error.failed", "The written splat_meta.json is not valid")
-    meta.write_status(project_dir, "done", "publish", 1.0, started_at=run.started_at, message_key="splat.status.done")
-    return data
+    # results of other photos are gone from web/ or will be replaced
+    run.record = {key: value for key, value in run.record.items()
+                  if not key.startswith("done_") or value["meta"]["source"] == facts["signature"]}
+    run.record[f"done_{quality}"] = {"inputs": inputs, "meta": data}
+    meta.write_json(run.work / "steps.json", run.record)
+    return _finish(run, project, data)
 
 
 def run_splat(project_dir: Path | str, quality: str | None = None) -> int:

@@ -45,4 +45,10 @@ At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the traini
 ## Files
 
 `products/splat/web/*.spz` (what the viewer loads), `splat_meta.json` (views, size, timings, quality), `splat_status.json`
-(progress) and `work/` (photos, masks and trainings; several GB, only needed to go on with a stopped run).
+(progress) and `work/` (photos, masks and trainings; several GB while it works).
+
+After a successful run the large files in `work/` are removed. The SAM result, the size estimate, the logs and the record
+of finished results stay (a few MB): the same quality again, or going back to one already made, needs no training. A
+quality that was not made yet repeats the preparation (points, reference training, exposure, `compact`). A failed or
+cancelled run removes nothing, so that it can go on. The storage option `keep_processing_cache` of the project keeps
+everything. Files that the splat step did not write itself, and links, are never touched.
