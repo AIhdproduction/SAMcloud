@@ -19,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from samcloud.splat.meta import read_json, write_json
 from samcloud.splat.plan import EXTRA_SHARE, local_spacing, voxel_first
 from samcloud.splat.source import Cameras, Photo, SplatError
 
@@ -59,6 +60,30 @@ def link(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
+def photo_digests(folder: Path, names: list[str], store: Path) -> list[str]:
+    """SHA-256 of every photo. ``store`` keeps them with size and time of the file: only changed photos are read again."""
+    known = (read_json(store) or {}).get(str(folder), {})
+
+    def digest(name: str) -> list:
+        path = folder / name
+        state = path.stat()
+        old = known.get(name)
+        if old and old[:2] == [state.st_size, state.st_mtime_ns]:
+            return old
+        with path.open("rb") as file:
+            return [state.st_size, state.st_mtime_ns, hashlib.file_digest(file, "sha256").hexdigest()]
+
+    with ThreadPoolExecutor(8) as pool:
+        found = dict(zip(names, pool.map(digest, names)))
+    if found != known:
+        write_json(store, {**(read_json(store) or {}), str(folder): found})
+    return [found[name][2] for name in names]
+
+
+def identity_of(names: list[str], digests: list[str]) -> str:
+    return hashlib.sha256("\n".join(f"{name} {digest}" for name, digest in zip(names, digests)).encode()).hexdigest()
+
+
 class Photos:
     """The photos under short names without spaces or repeated names, as the trainer needs them."""
 
@@ -68,11 +93,11 @@ class Photos:
         self.held_out = list(range(0, len(self.items), HELD_OUT)) if len(self.items) >= 40 else []
         held = set(self.held_out)
         self.train = [i for i in range(len(self.items)) if i not in held]
-        with ThreadPoolExecutor(8) as pool:
-            digests = list(pool.map(lambda i: hashlib.sha256(self.original(i).read_bytes()).hexdigest(), range(len(self.items))))
+        names = [photo.name for photo in self.items]
+        digests = photo_digests(folder, names, work / "photos.json")
         # Named by the content of the photo: the label of one photo can never cover another. Indoors there is no sky.
         self._labels = [self.labels / f"{digest[:32]}_{'in' if indoor else 'out'}.png" for digest in digests]
-        self.identity = hashlib.sha256("\n".join(f"{photo.name} {digest}" for photo, digest in zip(self.items, digests)).encode()).hexdigest()
+        self.identity = identity_of(names, digests)
 
     def original(self, index: int) -> Path:
         return self.originals / self.items[index].name

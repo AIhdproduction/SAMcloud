@@ -90,7 +90,10 @@ def current_source(project_dir: Path | str) -> list[Any]:
 
 
 def _outdated(project_dir: Path | str, meta: dict[str, Any]) -> bool:
-    """True when the splat was made from another dense reconstruction than the project has now."""
+    """True when the splat was made from another dense reconstruction than the project has now, or when a run found that
+    photos were replaced (comparing them here would read thousands of files whenever a page asks)."""
+    if meta.get("photos_changed"):
+        return True
     try:
         if "source" in meta:
             return meta["source"] != current_source(project_dir)
