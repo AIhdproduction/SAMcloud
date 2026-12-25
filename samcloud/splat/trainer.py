@@ -211,7 +211,8 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
                 figures["peak_mib"] = max(figures["peak_mib"], rows[0][0] - figures["baseline_mib"])
             low = low + 1 if ram < MIN_FREE_RAM_GB or free < MIN_FREE_GPU_GB else 0
             if low >= 3 or time.perf_counter() - started > timeout_s:
-                reason.append("splat.error.memory" if low >= 3 else "splat.error.timeout")
+                key = "splat.error.timeout" if low < 3 else "splat.error.memory" if ram < MIN_FREE_RAM_GB else "splat.error.gpu_memory"
+                reason[:] = [key, f"{ram:.1f} GB main memory and {free:.1f} GB graphics memory were free"]
                 kill()
                 return
 
@@ -233,7 +234,7 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
         stop.set()
         watcher.join()
     if reason:
-        raise SplatError(reason[0], f"Stopped, see {log}")
+        raise SplatError(reason[0], f"Stopped, {reason[1]}; see {log}")
     if code != 0:
         raise SplatError("splat.error.training", f"The trainer ended with code {code}, see {log}: " + " | ".join(tail[-4:]))
     return {"seconds": round(time.perf_counter() - started, 1), **figures}

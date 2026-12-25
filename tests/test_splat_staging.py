@@ -439,3 +439,17 @@ def test_pipeline_step_exists_only_when_switched_on_and_never_fails_the_run(tmp_
     estimator = ProgressEstimator([("splat", 48)], RateStore(None))
     estimator.start_stage("splat")
     assert estimator.parse_line("[splat] train_1 250/1000\n") and estimator.snapshot()["stage_percent"] == 25.0
+
+
+def test_worker_stops_and_says_which_memory_ran_short(tmp_path, monkeypatch):
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(trainer, "trainer_directory", lambda: tmp_path)
+    monkeypatch.setattr(trainer, "patched_copy", lambda root: tmp_path)
+    monkeypatch.setattr(trainer, "_python", lambda root: sys.executable)
+    monkeypatch.setattr(trainer, "WORKER", sleeper)
+    monkeypatch.setattr(trainer, "MIN_FREE_RAM_GB", 0.0)
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: [[23000.0, 24000.0]])  # another program fills the card
+    with pytest.raises(source.SplatError, match="1.0 GB graphics memory were free") as error:
+        trainer.run_worker([], tmp_path / "worker.log", cwd=tmp_path)
+    assert error.value.key == "splat.error.gpu_memory"
