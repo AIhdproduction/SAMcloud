@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -430,7 +431,7 @@ def test_finished_run_removes_its_intermediate_files_only(fake_run, quality):
     assert all(path.read_bytes() == b"mine" for path in foreign)
     assert all(path.read_bytes() == content for path, content in photos.items())  # hard links in work point at them
     left = {name for name in _files(folder / "work") if not name.startswith(("labels/", "logs/")) and name != "run.lock"}
-    small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json"}
+    small = {"steps.json", "survey.json", f"plan_{quality}.json", "gains.json", "gains_result.json", "score.json", "score_result.json", "photos.json"}
     assert left == small | {"notes.txt", "free_a/1.jpg", "scene/my.txt", "even/plan.jpg"}
     assert set(meta.load_splat_meta(project)["files"]) == {"compact", quality} and cleanup.intermediate_files(project) == []
 
@@ -645,6 +646,57 @@ def test_persons_of_a_new_photo_set_are_masked_and_the_trainer_sees_the_new_phot
     assert cv2.imread(str(work / "scene/masks/00005.png"), 0)[20, 15] == 0
 
 
+@pytest.mark.parametrize("originals", [False, True])
+def test_a_replaced_photo_is_trained_again_after_a_finished_run(fake_run, monkeypatch, originals):
+    """Somebody makes a person unrecognisable in one photo; the dense cloud stays the same."""
+    project, state = fake_run
+    dense = project / "products/dense/images/front"
+    folder = dense
+    if originals:  # the project also has the photos the dense ones were made from
+        folder = project.parent / "photos" / "front"
+        shutil.copytree(dense, folder)
+        for path in folder.iterdir():
+            os.utime(path, (1e9, 1e9))
+        path = project / "project.samcloud.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data["acquisition"]["sources"] = {"image_directory": str(folder.parent)}
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+        def undistort(project_dir, data, cameras, work):
+            shutil.copytree(folder.parent, work / "undistorted/images", dirs_exist_ok=True)
+
+        monkeypatch.setattr(run, "_undistort", undistort)
+    assert run.run_splat(project, "fine") == 0 and run.run_splat(project, "rooms") == 0
+    photo, trained = folder / "a 008.jpg", len(state["trained"])
+    before = photo.read_bytes()
+    reads = []
+    real = scene.hashlib.file_digest
+    monkeypatch.setattr(scene.hashlib, "file_digest", lambda file, name: reads.append(1) or real(file, name))
+    assert run.run_splat(project, "rooms") == 0 and len(state["trained"]) == trained and reads == []  # nothing changed, nothing read
+    os.utime(photo)
+    assert run.run_splat(project, "rooms") == 0 and len(state["trained"]) == trained  # only the time changed
+    cv2.imwrite(str(photo), np.zeros((48, 64, 3), np.uint8))
+    _keep_work(project)
+    state["stop"], state["error"] = "compact", source.SplatError("splat.error.memory", "full")
+    assert run.run_splat(project, "rooms") == 1
+    status = meta.load_splat_status(project)  # the old result still shows the person: not offered as current
+    assert status["state"] == "failed" and status["outdated"] is True
+    state["stop"], state["trained"] = None, []
+    assert run.run_splat(project, "rooms") == 0 and "area_1" in state["trained"]
+    data = meta.load_splat_meta(project)
+    assert data["outdated"] is False and set(data["files"]) == {"compact", "rooms"}  # not the old fine one
+    assert cv2.imread(str(meta.splat_directory(project) / "work/scene_plain/images/00007.jpg")).max() == 0
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
+    photo.write_bytes(before)
+    state["trained"] = []
+    assert run.run_splat(project, "fine") == 0 and "fine" in state["trained"]
+    if originals:  # the disk with the photos is not connected
+        folder.parent.rename(project.parent / "away")
+        state["trained"] = []
+        assert run.run_splat(project, "fine") == 0 and state["trained"] == []
+
+
 def test_link_replaces_the_picture_of_another_source(tmp_path, monkeypatch):
     first, second, target = tmp_path / "a.jpg", tmp_path / "b.jpg", tmp_path / "scene" / "1.jpg"
     first.write_bytes(b"old")
@@ -710,6 +762,43 @@ def test_pipeline_notes_an_outdated_splat_even_when_switched_off(fake_run):
     _realign(project)
     pipeline._splat_stage(SimpleNamespace(outdir=str(project / "products")), SimpleNamespace(settings={}), None)
     assert meta.read_json(meta.splat_directory(project) / "splat_meta.json")["outdated"] is True
+
+
+def test_pipeline_leaves_a_project_without_a_splat_untouched_when_switched_off(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    project = _project(tmp_path, photos=2)
+    monkeypatch.setattr(meta, "note_outdated", lambda path: pytest.fail("there is no splat to check"))
+    monkeypatch.setattr(pipeline, "run", lambda *a, **k: pytest.fail("the step is off"))
+    before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
+    summary = SimpleNamespace(settings={})
+    pipeline._splat_stage(SimpleNamespace(outdir=str(project / "products")), summary, None)
+    pipeline._splat_stage(SimpleNamespace(), SimpleNamespace(), None)
+    assert summary.settings == {} and {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == before
+    assert capsys.readouterr().out == ""
+
+
+def test_pipeline_splat_step_never_raises(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk gone")
+
+    folder = meta.splat_directory(tmp_path)
+    meta.write_json(folder / "splat_meta.json", _meta(folder))
+    monkeypatch.setattr(meta, "note_outdated", broken)
+    monkeypatch.setattr(pipeline, "_splat_requested", lambda args: False)
+    args, summary = SimpleNamespace(outdir=str(tmp_path / "products")), SimpleNamespace(settings={})
+    pipeline._splat_stage(args, summary, None)
+    assert summary.settings == {} and "could not be checked" in capsys.readouterr().out  # off: not a failed splat
+    monkeypatch.setattr(pipeline, "_splat_requested", broken)
+    pipeline._splat_stage(args, SimpleNamespace(), None)
+    pipeline._splat_stage(args, summary, None)
+    assert summary.settings == {"splat": "failed"}
 
 
 def test_complete_splat_without_a_status_file_is_done(tmp_path):

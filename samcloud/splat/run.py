@@ -89,14 +89,15 @@ def _sizes(run: Run, facts: dict[str, Any], quality: str) -> dict[str, Any]:
 
 
 def _photo_folder(project_dir: Path, project: dict[str, Any], cameras: source.Cameras, work: Path, made_from: list[Any]) -> Path:
-    """Photos of the dense cameras. Those undistorted here before only count for the same dense reconstruction."""
+    """Photos of the dense cameras. Those undistorted here before only count for the same dense cloud and photos."""
+    originals = source.source_photos(project_dir, project)
     own, note = work / "undistorted" / "images", work / "undistorted" / "source.json"
     known = (meta.read_json(note) or {}).get("source") == made_from
-    folder = source.photo_folder(project_dir, cameras, own if known else None)
+    folder = source.photo_folder(project_dir, cameras, own if known else None, originals)
     if folder is None:
         _undistort(project_dir, project, cameras, work)
         meta.write_json(note, {"source": made_from})
-        folder = source.photo_folder(project_dir, cameras, own)
+        folder = source.photo_folder(project_dir, cameras, own, originals)
         if folder is None:
             raise SplatError("splat.error.no_photos", "The undistorted photos do not fit the dense model")
     return folder
@@ -104,14 +105,12 @@ def _photo_folder(project_dir: Path, project: dict[str, Any], cameras: source.Ca
 
 def _undistort(project_dir: Path, project: dict[str, Any], cameras: source.Cameras, work: Path) -> None:
     """The project no longer has its undistorted photos: make them again from the photos and the aligned cameras."""
-    from samcloud.acquisition.video import effective_image_directory
     from samcloud.core.sparse_model import resolve_sparse_model
     from samcloud.engine.pipeline import find_colmap_exe
 
     products = project_dir / "products"
-    sparse, cubemap = resolve_sparse_model(products / "sparse"), project_dir / "inputs" / "cubemap"
-    images = cubemap if cubemap.is_dir() else effective_image_directory(project_dir, project)
-    if sparse is None or images is None or not images.is_dir():
+    sparse, images = resolve_sparse_model(products / "sparse"), source.source_photos(project_dir, project)
+    if sparse is None or images is None:
         raise SplatError("splat.error.no_photos", "The project no longer has its photos")
     command = [find_colmap_exe(None), "image_undistorter", "--image_path", str(images), "--input_path", str(sparse),
                "--output_path", str(work / "undistorted"), "--output_type", "COLMAP",
@@ -247,13 +246,27 @@ def _inputs(project_dir: Path, facts: dict[str, Any], cameras: source.Cameras, q
                        [[np.round(room.ring, 4).tolist(), str(room.low)] for room in rooms]])
 
 
-def _finished(run: Run, inputs: str, signature: Any, quality: str) -> dict[str, Any] | None:
+def _photo_identity(project_dir: Path, project: dict[str, Any], cameras: source.Cameras, work: Path) -> list[str] | None:
+    """Kind of folder and content of the photos the splat comes from; None when they are not there."""
+    names = [photo.name for photo in cameras.photos]
+    for kind, folder in (("source", source.source_photos(project_dir, project)), ("dense", source.photo_folder(project_dir, cameras))):
+        if folder is not None and all((folder / name).is_file() for name in names):
+            return [kind, scene.identity_of(names, scene.photo_digests(folder, names, work / "photos.json"))]
+    return None
+
+
+def _same_photos(old: list[str] | None, new: list[str] | None) -> bool:
+    """False only when it is known: photos on a disk that is not connected did not change."""
+    return not old or not new or old[0] != new[0] or old == new
+
+
+def _finished(run: Run, inputs: str, identity: list[str] | None, signature: Any, quality: str) -> dict[str, Any] | None:
     """The meta data of this quality if it was made from the same inputs and its browser file is still there."""
     done, folder = run.record.get(f"done_{quality}"), meta.splat_directory(run.project_dir)
-    if not done or done["inputs"] != inputs:
+    if not done or done["inputs"] != inputs or not _same_photos(done["meta"].get("photos"), identity):
         return None
     old = meta.load_splat_meta(run.project_dir)
-    files = {**done["meta"]["files"], **(old["files"] if old and old.get("source") == signature else {})}
+    files = {**done["meta"]["files"], **(old["files"] if old and not old["outdated"] and old.get("source") == signature else {})}
     files = {name: entry for name, entry in files.items()
              if (folder / entry["path"]).is_file() and (folder / entry["path"]).stat().st_size == entry["bytes"]}
     return {**done["meta"], "files": files} if quality in files else None
@@ -283,7 +296,11 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     facts = plan.survey(project_dir)
     cameras = source.read_cameras(source.dense_model(project_dir))
     inputs = _inputs(project_dir, facts, cameras, quality)
-    finished = _finished(run, inputs, facts["source"], quality)
+    identity = _photo_identity(project_dir, project, cameras, run.work)
+    shown = meta.load_splat_meta(project_dir)
+    if shown and not _same_photos(shown.get("photos"), identity):  # it still shows what was replaced: not current any more
+        meta.write_json(meta.splat_directory(project_dir) / "splat_meta.json", {**shown, "photos_changed": True})
+    finished = _finished(run, inputs, identity, facts["source"], quality)
     if finished is not None:
         return _finish(run, project, finished)
     sizes = _sizes(run, facts, quality)
@@ -300,7 +317,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     if np.abs(cameras.centres).max() > 1000:
         raise SplatError("splat.error.too_large", "The coordinates are too large; the project needs a local origin")
-    photos = scene.Photos(cameras, _photo_folder(project_dir, project, cameras, run.work, facts["source"]), run.work, indoor)
+    photos = scene.Photos(cameras, _photo_folder(project_dir, project, cameras, run.work, [facts["source"], identity]), run.work, indoor)
     run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity])
 
     clouds: list[tuple] = []  # read once, and only if a step needs it
@@ -406,7 +423,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     def publish(progress: Callable[[float], None]) -> dict[str, Any]:
         files = {}
         old = meta.load_splat_meta(project_dir)
-        if old and old.get("source") == facts["source"]:  # another quality made from the same photos stays
+        if old and not old["outdated"] and old.get("source") == facts["source"]:  # another quality made from the same photos stays
             files = {name: entry for name, entry in old["files"].items() if name not in results}
         for n, (name, ply) in enumerate(results.items(), 1):
             files[name] = {"path": f"web/{name}.spz", **export.write_spz(ply, folder / "web" / f"{name}.spz")}
@@ -422,13 +439,13 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     data = {"schema": meta.SCHEMA, "quality": quality, "created_at": meta.now(), "environment": "indoor" if indoor else "outdoor",
             "files": files, "default_file": quality, "up": [0, 0, 1], "coordinates": "same local frame as the point cloud viewer",
             **describe(), "timings_s": run.timings, "total_s": round(sum(run.timings.values()), 1), "metrics": metrics,
-            "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["source"],
+            "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["source"], "photos": identity,
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:
         data["background_radius"] = round(radius, 3)
     # results of other photos are gone from web/ or will be replaced
     run.record = {key: value for key, value in run.record.items()
-                  if not key.startswith("done_") or value["meta"]["source"] == facts["source"]}
+                  if not key.startswith("done_") or (value["meta"]["source"] == facts["source"] and _same_photos(value["meta"].get("photos"), identity))}
     run.record[f"done_{quality}"] = {"inputs": inputs, "meta": data}
     meta.write_json(run.work / "steps.json", run.record)
     return _finish(run, project, data)

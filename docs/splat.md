@@ -55,4 +55,5 @@ everything. Files that the splat step did not write itself, and links, are never
 
 A splat belongs to one dense reconstruction. After a new one `load_splat_meta` and `load_splat_status` return
 `outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
-result. Only one run per project works at a time (`work/run.lock`, released by the operating system when a run ends or dies).
+result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again;
+pages do not look for it, because that would check every photo each time. Only one run per project works at a time (`work/run.lock`, released by the operating system when a run ends or dies).

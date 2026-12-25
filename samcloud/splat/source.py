@@ -118,15 +118,27 @@ def read_cameras(model_dir: Path) -> Cameras:
     return Cameras(table, photos, points)
 
 
-def photo_folder(project_dir: Path, cameras: Cameras, undistorted: Path | None = None) -> Path | None:
+def source_photos(project_dir: Path, project: dict[str, Any]) -> Path | None:
+    """Folder with the photos the dense ones are made from: cube faces of a 360 capture, frames of a video or the photos."""
+    from samcloud.acquisition.video import effective_image_directory
+
+    cubemap = Path(project_dir) / "inputs" / "cubemap"
+    folder = cubemap if cubemap.is_dir() else effective_image_directory(project_dir, project)
+    return folder if folder is not None and folder.is_dir() else None
+
+
+def photo_folder(project_dir: Path, cameras: Cameras, undistorted: Path | None = None, originals: Path | None = None) -> Path | None:
     """Folder with the photos of the dense cameras; 360 cube faces are used directly. None: undistort first.
 
-    ``undistorted``: photos the splat step made itself, if they belong to these cameras."""
+    ``undistorted``: photos the splat step made itself, if they belong to these cameras. Copies in the dense folders do
+    not count when one of the ``originals`` was changed after them."""
     from PIL import Image
 
     products = Path(project_dir) / "products"
     sparse = resolve_sparse_model(products / "sparse")
     candidates = [products / "dense" / "images", Path(project_dir) / "processing_cache" / "dense" / "images"]
+    if originals is not None:
+        candidates = [folder for folder in candidates if not _older(folder, originals, cameras)]
     if undistorted is not None:
         candidates.append(undistorted)
     cubemap = Path(project_dir) / "inputs" / "cubemap"
@@ -143,6 +155,16 @@ def photo_folder(project_dir: Path, cameras: Cameras, undistorted: Path | None =
                 if image.size == tuple(sizes):
                     return folder
     return None
+
+
+def _older(folder: Path, originals: Path, cameras: Cameras) -> bool:
+    for photo in cameras.photos:
+        try:
+            if (originals / photo.name).stat().st_mtime_ns > (folder / photo.name).stat().st_mtime_ns:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def cloud_file(project_dir: Path) -> Path:
