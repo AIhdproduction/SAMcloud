@@ -1138,6 +1138,40 @@ def test_landing_beside_the_rooms_stays_in_the_storey_but_not_a_terrace(tmp_path
     assert x.max() > 9.8 and x.min() > -1.5
 
 
+def test_front_of_rooms_nobody_scanned_belongs_to_the_storey_between_scanned_ones(tmp_path):
+    parts, zones = [], []
+
+    def add(zone, *part):
+        parts.append(part)
+        zones.append(np.full(len(part[1]), zone, dtype=np.uint8))
+
+    for floor, depth in ((0.0, 10), (4.0, 4), (8.0, 10), (12.0, 4)):  # nobody entered the rooms behind y = 4 of the second and the fourth storey
+        add(1, *_plate(0, 0, 12, depth, floor, 102))
+        add(1, *_plate(0, 0, 12, depth, floor + 3.6, 101))
+    add(1, *_plate(5, 6, 6, 7, 5.0, 117))  # a table seen through the window
+    x, z = np.meshgrid(np.arange(-10, 22, 0.1) + 0.05, np.arange(0.3, 15.5, 0.1))
+    front = np.column_stack((x.ravel(), np.full(x.size, 10.3), z.ravel()))  # of a terrace of houses
+    add(2, front, np.where(x.ravel() % 2 < 1, 6, 104).astype(np.uint8))
+    add(2, *_plate(0, 10, 12, 11, 5.0, 5))  # a hedge in front of it
+    xyz, classes = _join(parts)
+    source = tmp_path / "products" / "classified" / "classified.las"
+    _write_scan(source, xyz, classes, np.concatenate(zones))
+    levels = [{"id": f"level_{i}", "name": str(i), "floor_z": z, "ceiling_z": z + 3.6} for i, z in enumerate((0.0, 4.0, 8.0, 12.0), 1)]
+    save_state(tmp_path, DxfProjectState(levels=levels))
+    split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+
+    def far(level):
+        cloud = laspy.read(storey_cloud(tmp_path, level))
+        behind = np.asarray(cloud.y) > 5.5
+        return np.asarray(cloud.x)[behind], np.asarray(cloud.z)[behind], np.asarray(cloud.classification)[behind]
+
+    x, z, codes = far("level_2")
+    assert set(np.unique(codes)) == {100, 104}  # wall and glass, no hedge and nothing of the furniture
+    assert x.min() < 0.2 and x.max() > 11.8 and x.min() > -1.1 and x.max() < 13.1  # not the neighbours' front
+    assert z.min() > 3.6 and z.max() < 8.4
+    assert not len(far("level_4")[0])  # nothing above says that the house goes on there
+
+
 def test_shifted_raster_wins_only_with_a_clearly_larger_flight():
     from shapely.geometry import Polygon
 

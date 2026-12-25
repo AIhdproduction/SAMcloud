@@ -308,7 +308,11 @@ def enclosed_spaces(
         if hole.area < min_area_m2 or hole.buffer(-0.5 * min_width_m).is_empty:
             continue
         # back to the wall faces (the barrier grew rooms and faces by ``face_gap_m`` into the space), never into a room
-        grown = hole.buffer(face_gap_m, join_style=2).difference(known)
+        grown = hole.buffer(face_gap_m, join_style=2)
+        try:
+            grown = grown.difference(known)
+        except shapely.errors.GEOSException:  # edges that all but coincide: the same on a grid of a millimetre
+            grown = shapely.difference(grown, known, grid_size=0.001)
         pieces = [piece for piece in getattr(grown, "geoms", [grown]) if isinstance(piece, Polygon) and not piece.is_empty]
         if pieces:
             spaces.append(max(pieces, key=lambda piece: piece.area))

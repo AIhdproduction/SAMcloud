@@ -32,6 +32,7 @@ TOP_M = 1.5  # without a storey above and without a ceiling height
 OUTDOOR_CODES = (2, 3, 5, 6, 9, 11, 14, 72, 73, 74, 75, 77, 81, 82, 84, 91, 95, 151)
 # Facade seen from outside: the outer face of the storey's exterior walls, so their thickness is measured
 FACADE_CODES = {6: 100, 100: 100, 103: 103, 104: 104}
+WALL_CODES = tuple(set(FACADE_CODES.values()))  # all a storey takes from a room nobody scanned: what is seen of the rest is no plan of it
 
 
 def _zone(chunk: Any) -> np.ndarray:
@@ -138,6 +139,20 @@ def _with_walls(interior: np.ndarray) -> np.ndarray:
     return out | recesses
 
 
+def _unscanned_fronts(interiors: list[np.ndarray], footprints: list[np.ndarray]) -> list[np.ndarray]:
+    """Per storey (lowest first) the cells of rooms nobody scanned, with their walls: outside its footprint, but with rooms in a
+    storey below and in one above, so inside the house.  A neighbour's house, a terrace or the garden has none in one of them."""
+    fronts = []
+    for index, (interior, footprint) in enumerate(zip(interiors, footprints)):
+        below, above = (np.logical_or.reduce(part) if part else np.zeros_like(interior) for part in (interiors[:index], interiors[index + 1:]))
+        house = below & above
+        for line in (np.ones((int(RECESS_M / CELL_M), 1)), np.ones((1, int(RECESS_M / CELL_M)))):  # clutter hides a part of their floors
+            house = house | ndimage.binary_closing(np.pad(house, line.size), line)[line.size:-line.size, line.size:-line.size]
+        rooms = ndimage.binary_opening(house & ~footprint, np.ones((EAVES_CELLS - 1, EAVES_CELLS - 1)))  # not the ragged edge of an outline
+        fronts.append(_with_walls(interior | rooms) & ~footprint)
+    return fronts
+
+
 def split_storeys(
     project: Path, source: Path, frame: Frame, levels: list[dict[str, Any]], bounds: tuple[np.ndarray, np.ndarray], *,
     progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
@@ -180,6 +195,7 @@ def split_storeys(
             floor = floor | ndimage.binary_opening(landing & interiors[0], np.ones((EAVES_CELLS, EAVES_CELLS)))
         interiors.insert(0, _interior(floor, ceiling))
     footprints = [_with_walls(cells) for cells in interiors]
+    fronts = _unscanned_fronts(interiors, footprints)
     opened = []
     for index, window in enumerate(windows):  # large part of the storey without a slab above: a double-height room
         void = footprints[index] & ~ndimage.binary_closing(slabs[index] >= 3, iterations=2)
@@ -214,6 +230,7 @@ def split_storeys(
                 mask = low.copy()
                 mask[low] = footprints[index][cells[low, 0], cells[low, 1]] & (
                     (z[low] <= window["z1"]) | (opened[index][cells[low, 0], cells[low, 1]] & ~facade[low]))
+                mask[low] |= fronts[index][cells[low, 0], cells[low, 1]] & (z[low] <= window["z1"]) & np.isin(storey_codes[low], WALL_CODES)
                 if mask.any():
                     writers[str(window["id"])].write_points(_record(chunk, xyz, mask, header, storey_codes))
                     counts[str(window["id"])] += int(mask.sum())
