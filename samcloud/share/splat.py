@@ -27,14 +27,27 @@ _META_FIELDS = ("schema", "quality", "environment", "up", "coordinates", "bounds
 
 
 def splat_share_available(project_dir: Path | str, project: dict[str, Any] | None = None) -> bool:
-    """True when the project has a finished splat and the splat is switched on."""
+    """True when the project has a finished, current splat and the splat is switched on."""
     return bool(file_sizes(project_dir))
 
 
+def splat_outdated(project_dir: Path | str) -> bool:
+    """True when the point cloud is newer than the splat: it has other coordinates and is not offered for sharing."""
+    return bool((load_splat_meta(project_dir) or {}).get("outdated")) and read_splat_settings(project_dir)["enabled"]
+
+
+def unavailable_text(project_dir: Path | str) -> str:
+    from samcloud.share.project import _text
+
+    if splat_outdated(project_dir):
+        return _text("share.splat.outdated", "Der Splat ist veraltet: Die Punktwolke ist neuer. Er kann erst nach dem Neuberechnen geteilt werden.")
+    return _text("share.splat.unavailable_error", "Das Projekt hat keinen fertigen Splat.")
+
+
 def file_sizes(project_dir: Path | str) -> dict[str, int]:
-    """Size in bytes of every splat file of the project, smallest first (empty = none finished, or switched off)."""
+    """Size in bytes of every splat file of the project, smallest first (empty = none finished, outdated, or switched off)."""
     meta = load_splat_meta(project_dir)
-    if meta is None or not read_splat_settings(project_dir)["enabled"]:
+    if meta is None or meta.get("outdated") or not read_splat_settings(project_dir)["enabled"]:
         return {}
     folder = splat_directory(project_dir)
     sizes = {key: (folder / entry["path"]).stat().st_size for key, entry in meta["files"].items()}
@@ -65,12 +78,10 @@ def shared_meta(meta: dict[str, Any], key: str) -> dict[str, Any]:
 def add_splat(project_dir: Path | str, target: Path, wanted: str, *, limit: int | None = None, register: bool = False,
               check: Callable[[], None] = lambda: None) -> dict[str, Any]:
     """Write the splat page into ``target``; returns the included file (``fallback``: another one than ``wanted``)."""
-    from samcloud.share.project import _text
-
     directory = Path(project_dir)
     meta, sizes = load_splat_meta(directory), file_sizes(directory)
     if meta is None or not sizes:
-        raise RuntimeError(_text("share.splat.unavailable_error", "Das Projekt hat keinen fertigen Splat."))
+        raise RuntimeError(unavailable_text(directory))
     key = choose_file(sizes, wanted, limit)
     reduced = shared_meta(meta, key)
 

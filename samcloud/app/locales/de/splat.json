@@ -117,6 +117,7 @@
     "low_memory": "Auf der Grafikkarte ist zu wenig Speicher für eine feinere Qualität frei.",
     "large": "Das Projekt ist gross. In Teilen berechnet, bleiben mehr Details erhalten."
   },
+  "outdated": "Veraltet: Die Punktwolke ist neuer als dieser Splat. Bitte neu berechnen.",
   "step_optional": "Optional · {status}",
   "licence": {
     "title": "Nicht kommerziell nutzbar",

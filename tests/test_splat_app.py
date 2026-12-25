@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import json
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -217,7 +218,7 @@ async def test_finished_section_embeds_the_viewer_and_asks_before_it_replaces(tm
         await user.should_see("137 MB")
         user.find(marker="splat-start").click()
         await user.should_see(marker="splat-replace")
-        assert splat_jobs.status(project)["state"] == "idle"
+        assert splat_jobs.status(project)["state"] == "done"
         user.find(marker="splat-replace").click()
         await user.should_see(marker="splat-progress")
         assert splat_jobs.status(project)["state"] == "running"
@@ -456,3 +457,28 @@ def test_finished_pipeline_does_not_start_the_splat_again(tmp_path, monkeypatch)
         splat_jobs.tick()
     assert launched == [] and splat_jobs._waiting == [] and splat_jobs.step(project)["status"] == "completed"
     assert not hasattr(splat_jobs, "after_pipeline")
+
+
+# --------------------------------------------------------------------------- outdated result
+
+
+@pytest.mark.anyio
+async def test_outdated_splat_is_marked_everywhere_and_can_still_be_viewed(tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path)
+    _result(project)
+    assert splat_jobs.step(project)["status"] == "completed"
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_not_see(marker="splat-outdated")
+    path = project / "products/splat/splat_meta.json"
+    write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "outdated": True})
+    assert splat_jobs.step(project)["status"] == "stale"
+    write_json(path.with_name("splat_status.json"), {"state": "done", "step": "publish", "progress": 1.0})
+    assert splat_jobs.step(project)["status"] == "stale"
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_see("Outdated: the point cloud is newer than this splat.")
+        await user.should_see(marker="splat-frame")
+        await user.open("/dense")
+        await user.should_see(marker="splat-outdated")
+    async with _page("/workflow", _workflow_route, project, monkeypatch) as user:
+        await user.should_see("Optional · Stale")
+        assert "is-complete" not in _element(user, "splat-step-item").classes

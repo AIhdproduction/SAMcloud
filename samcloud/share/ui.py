@@ -33,7 +33,7 @@ from samcloud.share.job import (
 from samcloud.share.photos import estimate
 from samcloud.share.project import project_share_available
 from samcloud.share.providers import ProviderError
-from samcloud.share.splat import DEFAULT_FILE, file_sizes, splat_share_available
+from samcloud.share.splat import DEFAULT_FILE, file_sizes, splat_outdated, splat_share_available
 
 LOGGER = logging.getLogger(__name__)
 FIELD_KEYS = creds.FIELDS
@@ -339,6 +339,8 @@ class ShareDialog:
     def _render_splat_choice(self) -> None:
         """Project: checkbox "share splat"; both kinds: the file with its size when there is more than one."""
         if not self.splat_sizes:
+            if self.kind is PROJECT and splat_outdated(self.project_dir):
+                ui.label(t("share.splat.outdated")).classes("text-sm text-warning").mark("share-splat-outdated")
             return
         first = next(iter(self.splat_sizes))
         options = {key: t(f"share.splat.file_{key}", size=max(1, round(size / 1e6))) for key, size in self.splat_sizes.items()}
@@ -428,6 +430,8 @@ class ShareDialog:
         if available:
             self._render_choices()
         else:
+            if self.kind is SPLAT and splat_outdated(self.project_dir):
+                ui.label(t("share.splat.outdated")).classes("text-sm text-warning").mark("share-splat-outdated")
             ui.label(t("share.source_gone")).classes("text-sm text-warning").mark("share-source-gone")
         buttons: list[tuple[str, Any, str]] = []
         if not expired and block.get("expires_at"):

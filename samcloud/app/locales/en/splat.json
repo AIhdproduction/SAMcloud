@@ -117,6 +117,7 @@
     "low_memory": "The graphics card does not have enough free memory for a finer quality.",
     "large": "The project is large. Computed in parts, it keeps more detail."
   },
+  "outdated": "Outdated: the point cloud is newer than this splat. Please compute it again.",
   "step_optional": "Optional · {status}",
   "licence": {
     "title": "Not for commercial use",

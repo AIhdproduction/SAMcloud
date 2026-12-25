@@ -75,6 +75,12 @@ def _share_button(project_dir: Path) -> None:
         logging.getLogger(__name__).exception("share button unavailable")
 
 
+def _outdated_note(project_dir: Path) -> None:
+    """The splat of an earlier point cloud can still be looked at, but not without this note."""
+    if (load_splat_meta(project_dir) or {}).get("outdated"):
+        ui.label(t("splat.outdated")).classes("text-sm text-amber-4").mark("splat-outdated")
+
+
 def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> None:
     """Slim card that switches the section on and off; switching off keeps every result."""
     if project_dir is None or is_scan(project):
@@ -100,6 +106,8 @@ def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> No
             with ui.column().classes("gap-0").style("flex:1 1 220px; min-width:0"):
                 switch = ui.switch(t("splat.switch.label"), value=enabled, on_change=changed).mark("splat-switch")
                 ui.label(t("splat.switch.on" if enabled else "splat.switch.hint")).classes("sam-muted text-sm")
+                if enabled:
+                    _outdated_note(project_dir)
                 licence_note()
             if enabled:
                 ui.button(t("splat.switch.open"), icon="blur_on", on_click=lambda: ui.navigate.to("/splat")).props(
@@ -147,16 +155,18 @@ def _percent(current: dict[str, Any]) -> int:
 def render_splat_section(project_dir: Path) -> None:
     """Result, facts and the controls to compute the splat; polls the status file, so any reload shows the live state."""
     # Made for this page only: a refresh must not reload the viewer in other open windows.
+    outdated = ui.refreshable(_outdated_note)
     result, attempt, computation = ui.refreshable(_result), ui.refreshable(_last_attempt), ui.refreshable(_computation)
     with ui.column().classes("w-full gap-4"):
         with ui.card().classes("w-full"):
+            outdated(project_dir)
             result(project_dir)
             attempt(project_dir)
         with ui.card().classes("w-full"):
             computation(project_dir, lambda: computation.refresh())
-    def look() -> tuple[str, Any]:
+    def look() -> tuple[str, Any, bool]:
         current = splat_jobs.status(project_dir)
-        return current["state"], current.get("last_attempt")
+        return current["state"], current.get("last_attempt"), bool((load_splat_meta(project_dir) or {}).get("outdated"))
 
     shown = look()
 
@@ -167,8 +177,9 @@ def render_splat_section(project_dir: Path) -> None:
             return
         shown = state
         # Only a new result reloads the viewer: it holds hundreds of megabytes.
-        if state == ("done", None):
+        if state[:2] == ("done", None):
             result.refresh()
+        outdated.refresh()
         attempt.refresh()
         computation.refresh()
 

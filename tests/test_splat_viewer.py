@@ -79,7 +79,7 @@ def test_language_file_differs_from_the_share_pages_only_at_the_start():
 def test_start_view_modes_and_drag_direction(site: Path, tmp_path: Path):
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
-        page.wait("document.body.dataset.ready === 'fine'")
+        page.wait("document.body?.dataset.ready === 'fine'")
         assert page.js(VIEW) == pytest.approx([2, 3, 1.6, -math.pi / 2, 0], abs=1e-3)
         assert page.js("document.querySelector('.label').textContent") == "Visualisation, not survey data"
         assert page.js("[...document.getElementById('place').options].map(o => o.text)") == ["Living room", "Place 2"]
@@ -126,7 +126,7 @@ def test_photos_from_the_air_start_there_and_eye_level_follows_the_ground(site: 
     path.write_text(json.dumps(meta), encoding="utf-8")
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
-        page.wait("document.body.dataset.ready === 'fine'")
+        page.wait("document.body?.dataset.ready === 'fine'")
         assert page.js("splatPage.navigation.mode") == "free" and page.js(VIEW)[2] == pytest.approx(20)
         page.js("document.querySelector('[data-mode=eye]').click()")
         page.wait(f"Math.abs({VIEW}[2] - 2.6) < 0.5 && {VIEW}[4] === 0")  # ground 1 m + eye height
@@ -154,7 +154,7 @@ def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: P
 
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
-        page.wait("document.body.dataset.ready === 'fine'")
+        page.wait("document.body?.dataset.ready === 'fine'")
         assert 4.0 < walk(2, 3, east)[0] < 4.75  # up to the hedge, not through it
         x, y, _ = walk(2, 1.5, east + 0.9)
         assert 4.0 < x < 4.75 and y > 4  # along the hedge instead of stopping
@@ -165,7 +165,7 @@ def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: P
         meta["ground"].append([4.8, 5.6, 1.6, 0.0])  # the closest capture is behind the hedge: no way through either
         path.write_text(json.dumps(meta), encoding="utf-8")
         page.open("viewer/index.html?base=../data&lang=en&again=1", 1000, 700)
-        page.wait("document.body.dataset.ready === 'fine'")
+        page.wait("document.body?.dataset.ready === 'fine'")
         assert walk(4.3, 5.6, east, 0.5)[0] < 4.6
         assert not page.errors
 
@@ -174,7 +174,7 @@ def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: P
 def test_phone_takes_the_compact_file_and_errors_are_readable(site: Path, tmp_path: Path):
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=de", 375, 812, phone=True)
-        page.wait("document.body.dataset.ready === 'compact'")
+        page.wait("document.body?.dataset.ready === 'compact'")
         assert page.js("document.documentElement.scrollWidth") == 375
         assert not page.js("document.getElementById('pad').hidden")
 
@@ -248,7 +248,7 @@ def test_positions_stay_exact_far_from_the_origin(site: Path, tmp_path: Path):
     with browse(site, tmp_path / "profile") as page:
         for file in meta["files"]:
             page.open(f"viewer/index.html?base=../data&lang=en&file={file}", 900, 700)
-            page.wait(f"document.body.dataset.ready === '{file}'")
+            page.wait(f"document.body?.dataset.ready === '{file}'")
             for number, distance in enumerate(SITES):
                 _look_at_site(page, number)
                 drawn = np.array(page.js(DRAWN))

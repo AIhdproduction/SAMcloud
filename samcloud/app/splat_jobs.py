@@ -90,12 +90,14 @@ def step(project_dir: Path | str) -> dict[str, Any]:
     state, percent = current["state"], round(100 * min(1.0, max(0.0, float(current.get("progress") or 0))))
     if state == "idle":
         workflow = load_project(project_dir).get("workflow", {})
-        if load_splat_meta(project_dir) is not None:
-            state = "done"
+        if (meta := load_splat_meta(project_dir)) is not None:
+            state = "stale" if meta.get("outdated") else "done"
         elif any(workflow.get(phase) in {"running", "queued"} for phase in ("alignment", "dense_cloud", "classification", "refinement")):
             state = "waiting"  # its turn comes after the dense cloud
         else:
             state = "ready" if workflow.get("dense_cloud") == "completed" else "not_started"
+    elif state == "done" and current.get("outdated"):
+        state = "stale"
     names = {"waiting": "queued", "done": "completed"}
     return {"status": names.get(state, state), "percent": percent}
 

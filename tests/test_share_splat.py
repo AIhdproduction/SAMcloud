@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -353,31 +354,181 @@ def test_a_link_that_cannot_be_deleted_is_not_forgotten(tmp_path: Path, monkeypa
         assert result is None and block["share_id"] == "d" * 22 and "offline" in job.read_progress(directory, kind=job.SPLAT)["error"]
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("offline", [False, True])
-async def test_deleting_a_project_deletes_its_links_first(tmp_path, monkeypatch, store, offline) -> None:
+class _Store(LocalProvider):
+    """Counts the deletions; they can be slow or fail."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self.deleted: list[str] = []
+        self.fails = False
+        self.go_on = threading.Event()
+        self.go_on.set()
+
+    def delete(self, share_id: str) -> None:
+        self.deleted.append(share_id)
+        assert self.go_on.wait(20)
+        if self.fails:
+            raise share_ui.ProviderError("offline")
+        super().delete(share_id)
+
+
+@pytest.fixture
+def deletion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, _Store, Any]:
+    """A project that really gets deleted, its store and the page with the open question."""
     from samcloud.app.pages import projects as projects_page
 
     directory = make_project(tmp_path / "projects", with_cloud=False)
-    packages = [_link(directory, store, kind, letter * 22) for kind, letter in ((job.SPLAT, "e"), (job.PROJECT, "f"))]
-    removed: list[Path] = []
-    monkeypatch.setattr(projects_page, "delete_project", lambda _root, project: removed.append(project))
-    if offline:
-        def broken(*_args: Any, **_options: Any) -> Any:
-            raise share_ui.ProviderError("offline")
-        monkeypatch.setattr(job, "get_provider", broken)
-    async with _page_user("/", _route(lambda: projects_page._confirm_delete(directory, lambda: None)), directory, monkeypatch) as user:
+    monkeypatch.setattr(projects_page.state.projects, "projects_directory", directory.parent)
+    remote = _Store(tmp_path / "site")
+    monkeypatch.setattr(job, "get_provider", lambda *_args, **_options: remote)
+    return directory, remote, _route(lambda: projects_page._confirm_delete(directory, lambda: None))
+
+
+async def _until(condition: Any) -> None:
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("timeout")
+
+
+@pytest.mark.anyio
+async def test_deleting_a_project_deletes_all_its_links_first(deletion, monkeypatch) -> None:
+    directory, remote, route = deletion
+    packages = [_link(directory, remote.directory, job.SPLAT, "e" * 22), _link(directory, remote.directory, job.PROJECT, "f" * 22),
+                _link(directory, remote.directory, job.POINTCLOUD, "g" * 22, expires_at="2020-01-01T00:00:00+00:00")]
+    async with _page_user("/", route, directory, monkeypatch) as user:
         await user.should_see(marker="project-delete-shares")
         user.find(marker="project-delete-confirm").click()
-        if offline:
-            await user.should_see("offline")
+        await _until(lambda: not directory.exists())
+    assert not any(package.exists() for package in packages) and len(remote.deleted) == 3, "an expired link too"
+
+
+@pytest.mark.anyio
+async def test_nothing_is_deleted_after_a_cancel_and_a_double_click_runs_once(deletion, monkeypatch) -> None:
+    directory, remote, route = deletion
+    _link(directory, remote.directory, job.SPLAT, "e" * 22)
+    remote.go_on.clear()  # the storage answers slowly
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        dialog = next(element for element in user.client.elements.values() if type(element).__name__ == "Dialog")
+        confirm, cancel = _element(user, "project-delete-confirm"), _element(user, "project-delete-cancel")
+        user.find(marker="project-delete-confirm").click()
+        user.find(marker="project-delete-confirm").click()
+        await _until(lambda: remote.deleted)
+        assert not confirm.enabled and not cancel.enabled and "persistent" in dialog.props
+        dialog.close()  # what a click beside the dialog or a cancel already on its way does
+        remote.go_on.set()
+        await _until(lambda: job.get_share(directory, kind=job.SPLAT) is None)
+        await asyncio.sleep(0.5)
+        assert directory.is_dir() and (directory / "project.samcloud.yml").is_file()
+    assert len(remote.deleted) == 1
+
+
+@pytest.mark.anyio
+async def test_double_click_deletes_once(deletion, monkeypatch) -> None:
+    from samcloud.app.pages import projects as projects_page
+
+    directory, remote, route = deletion
+    _link(directory, remote.directory, job.SPLAT, "e" * 22)
+    calls: list[Path] = []
+    real = projects_page.delete_project
+    monkeypatch.setattr(projects_page, "delete_project", lambda root, path: (calls.append(path), real(root, path)))
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        for _ in range(3):
+            user.find(marker="project-delete-confirm").click()
+        await _until(lambda: not directory.exists())
+        await asyncio.sleep(0.3)
+    assert calls == [directory] and len(remote.deleted) == 1
+
+
+@pytest.mark.anyio
+async def test_processing_that_starts_meanwhile_keeps_the_project(deletion, monkeypatch) -> None:
+    from samcloud.app.pages import projects as projects_page
+
+    directory, remote, route = deletion
+    _link(directory, remote.directory, job.SPLAT, "e" * 22)
+    remote.go_on.clear()
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        user.find(marker="project-delete-confirm").click()
+        await _until(lambda: remote.deleted)
+        monkeypatch.setattr(projects_page.state.processing, "is_running", lambda _project: True)
+        remote.go_on.set()
+        await user.should_see("still being processed or shared", retries=50)
+        assert directory.is_dir()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyway", [False, True])
+async def test_a_link_that_stays_online_needs_a_second_yes(deletion, monkeypatch, anyway) -> None:
+    directory, remote, route = deletion
+    package = _link(directory, remote.directory, job.SPLAT, "e" * 22, expires_at="2099-02-03T00:00:00+00:00")
+    remote.fails = True
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        user.find(marker="project-delete-confirm").click()
+        await user.should_see(marker="project-delete-links-online", retries=50)
+        await user.should_see("https://example.test/" + "e" * 22)
+        await user.should_see("2099")
+        assert directory.is_dir() and "autofocus" in _element(user, "project-delete-keep").props
+        user.find(marker="project-delete-anyway" if anyway else "project-delete-keep").click()
+        if anyway:
+            await _until(lambda: not directory.exists())
         else:
-            for _ in range(100):
-                if removed:
-                    break
-                await asyncio.sleep(0.05)
-    assert [package.exists() for package in packages] == [offline, offline]
-    assert removed == ([] if offline else [directory])
+            await asyncio.sleep(0.5)
+            assert directory.is_dir() and job.get_share(directory, kind=job.SPLAT)
+    assert package.exists()
+
+
+@pytest.mark.anyio
+async def test_an_expired_link_that_cannot_be_deleted_blocks_nothing(deletion, monkeypatch) -> None:
+    directory, remote, route = deletion
+    _link(directory, remote.directory, job.PROJECT, "f" * 22, expires_at="2020-01-01T00:00:00+00:00")
+    remote.fails = True
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        user.find(marker="project-delete-confirm").click()
+        await _until(lambda: not directory.exists())
+    assert remote.deleted == ["f" * 22]
+
+
+@pytest.mark.parametrize("kind", job.KINDS, ids=lambda kind: kind.name)
+def test_a_running_share_blocks_the_deletion_of_its_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: job.ShareKind) -> None:
+    from samcloud.app.pages import projects as projects_page
+
+    directory = make_project(tmp_path, with_cloud=False)
+    assert not projects_page._project_is_processing(directory)
+    monkeypatch.setattr(job.share_manager, "is_running", lambda _project, *, kind=job.POINTCLOUD, running=kind: kind is running)
+    assert projects_page._project_is_processing(directory)
+
+
+# outdated splat --------------------------------------------------------------------------------------------------------
+
+def _make_outdated(directory: Path) -> None:
+    path = directory / "products" / "splat" / "splat_meta.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "outdated": True}), encoding="utf-8")
+
+
+def test_an_outdated_splat_is_not_shared(tmp_path: Path) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"compact": 300})
+    assert splat_share.file_sizes(directory) and not splat_share.splat_outdated(directory)
+    _make_outdated(directory)
+    assert splat_share.file_sizes(directory) == {} and splat_share.splat_outdated(directory)
+    result, _site = _share(directory, tmp_path, kind=job.SPLAT)
+    assert result is None and "outdated" in job.read_progress(directory, kind=job.SPLAT)["error"]
+
+
+@pytest.mark.anyio
+async def test_dialogs_say_why_an_outdated_splat_is_missing_and_keep_its_link(tmp_path, monkeypatch, started, store) -> None:
+    directory = _complete_project(tmp_path)
+    add_splat(directory, {"compact": 300})
+    _make_outdated(directory)
+    async with _page_user("/", _route(lambda: share_ui.ShareDialog(directory, kind=job.PROJECT).open()), directory, monkeypatch) as user:
+        await user.should_see(marker="share-splat-outdated")
+        assert _markers(user, "share-splat") == 0
+    _link(directory, store, job.SPLAT, "a" * 22)
+    async with _page_user("/", _route(lambda: share_ui.render_splat_share_button(directory)), directory, monkeypatch) as user:
+        user.find(marker="splat-share-button").click()
+        await user.should_see(marker="share-splat-outdated")
+        assert _markers(user, "share-link") == _markers(user, "share-delete") == 1 and _markers(user, "share-recreate") == 0
 
 
 @pytest.mark.skipif(not CHROME.is_file() or importlib.util.find_spec("websockets") is None, reason="Chrome or websockets missing")

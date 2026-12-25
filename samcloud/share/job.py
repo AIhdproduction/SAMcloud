@@ -103,6 +103,8 @@ PROJECT = ShareKind("project", "project_share", Path("reports") / "project_share
 SPLAT = ShareKind("splat", "splat_share", Path("reports") / "splat_share_progress.json", Path("products") / "share" / "splat",
                   _SPLAT_PHASES, splat_share.splat_share_available, splat_share.build_splat_package)
 
+KINDS = (POINTCLOUD, PROJECT, SPLAT)
+
 
 def share_kind(kind: ShareKind, *, photos: bool = False, splat: str | None = None) -> ShareKind:
     """``kind`` with the chosen parts: pixelated photos (project) and the splat file (project, splat alone)."""
@@ -127,9 +129,23 @@ def get_share(project_dir: Path | str, project: dict[str, Any] | None = None, *,
     return dict(block) if isinstance(block, dict) and block.get("url") else None
 
 
-def online_shares(project_dir: Path | str) -> list[ShareKind]:
-    """The kinds whose link is still reachable, whatever became of the data in the project."""
-    return [kind for kind in (POINTCLOUD, PROJECT, SPLAT) if share_state(get_share(project_dir, kind=kind)) == "active"]
+def online_shares(project_dir: Path | str) -> list[dict[str, Any]]:
+    """The blocks of all links that are still reachable, whatever became of the data in the project."""
+    return [block for kind in KINDS if share_state(block := get_share(project_dir, kind=kind)) == "active"]
+
+
+def share_running(project_dir: Path | str) -> bool:
+    """True while a share of any kind is being made or uploaded."""
+    return any(share_manager.is_running(project_dir, kind=kind) for kind in KINDS)
+
+
+def delete_all_shares(project_dir: Path | str) -> None:
+    """Try to delete every link of the project, expired ones too; ``online_shares`` tells afterwards what is left."""
+    for kind in KINDS:
+        try:
+            delete_share(project_dir, kind=kind)
+        except Exception as error:  # no network, no credentials, ...: the caller decides what happens to the project
+            LOGGER.warning("share: %s link could not be deleted: %s", kind.name, error)
 
 
 def read_progress(project_dir: Path | str, *, kind: ShareKind = POINTCLOUD) -> dict[str, Any]:
@@ -251,7 +267,7 @@ class ShareJob:
             self.progress.update(state="running", started_at=time.time(), error=None, result=None, phases_done=[])
             if not self.kind.available(self.project_dir, None):
                 if self.kind.name == SPLAT.name:
-                    raise RuntimeError(project_share._text("share.splat.unavailable_error", "Das Projekt hat keinen fertigen Splat."))
+                    raise RuntimeError(splat_share.unavailable_text(self.project_dir))
                 raise RuntimeError(
                     project_share._text("share.project.unavailable_error", "Verfügbar nach dem DXF/IFC-Export: Punktwolke, DXF und IFC-Modell müssen vorhanden sein.")
                     if self.kind.name == PROJECT.name else "Verfügbar nach Schritt 6: die klassifizierte Punktwolke fehlt.")
