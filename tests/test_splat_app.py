@@ -436,3 +436,22 @@ def test_repeat_that_never_got_going_keeps_the_result(tmp_path, monkeypatch, sle
     splat_jobs.cancel(project)  # before the run wrote a status of its own
     current = splat_jobs.status(project)
     assert current["state"] == "done" and current["last_attempt"]["state"] == "cancelled"
+
+
+def test_finished_pipeline_does_not_start_the_splat_again(tmp_path, monkeypatch) -> None:
+    """The pipeline makes the splat itself; the app starts only what somebody asked for on the page."""
+    launched: list[Path] = []
+    monkeypatch.setattr(splat_jobs, "_launch", launched.append)
+    project = _project(tmp_path, dense="running")
+    monkeypatch.setattr(app_state.processing, "any_running", lambda: True)
+    splat_jobs.tick()
+    assert splat_jobs.step(project)["status"] == "queued"  # shown as the next step, but not in the app's own queue
+    _project_file = project / "project.samcloud.yml"
+    _project_file.write_text(_project_file.read_text(encoding="utf-8").replace("dense_cloud: running", "dense_cloud: completed"), encoding="utf-8")
+    _result(project)
+    _status(project, "done")
+    monkeypatch.setattr(app_state.processing, "any_running", lambda: False)
+    for _second in range(3):
+        splat_jobs.tick()
+    assert launched == [] and splat_jobs._waiting == [] and splat_jobs.step(project)["status"] == "completed"
+    assert not hasattr(splat_jobs, "after_pipeline")

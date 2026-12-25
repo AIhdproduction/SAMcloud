@@ -135,18 +135,23 @@ export function createNavigation(canvas, camera, scene, pick) {
     if (mode === "eye") walk(to);
     else view.position.copy(to);
   };
-  /* Eye level only: to `to`, or along the edge of what the photos show. Every step towards a capture position is allowed,
-     so a place outside is always left again. */
+  /* Eye level only: to `to`, or along the edge of what the photos show. Every step towards the closest capture position is allowed,
+     so a place outside is always left again. The height follows the floor with the distance walked. */
   let turnFirst = 1;
   const walk = to => {
-    const from = view.position.clone(), step = to.clone().sub(from);
-    const allowed = p => !scene.sight || scene.sight.nearest(p) < scene.sight.nearest(from) - 1e-6 || scene.sight.seen(p);
+    const from = view.position.clone(), step = to.clone().sub(from).setZ(0);
+    const stand = p => {
+      p.z = from.z + (eyeHeight(p.setZ(from.z)) - from.z) * (1 - Math.exp(-Math.hypot(p.x - from.x, p.y - from.y) / (0.5 * scene.unit)));
+      return p;
+    };
+    stand(to);
+    const allowed = p => !scene.sight || scene.sight.closer(from, p) || scene.sight.seen(p);
     if (!step.lengthSq()) return;
     if (allowed(to)) { view.position.copy(to); return; }
     for (const degrees of [20, 40, 60, 80]) {
       for (const sign of [turnFirst, -turnFirst]) {
         const angle = sign * degrees * Math.PI / 180;
-        const beside = step.clone().applyAxisAngle(UP, angle).multiplyScalar(Math.cos(angle)).add(from);
+        const beside = stand(step.clone().applyAxisAngle(UP, angle).multiplyScalar(Math.cos(angle)).add(from));
         if (allowed(beside)) { turnFirst = sign; view.position.copy(beside); return; }
       }
     }
@@ -288,11 +293,6 @@ export function createNavigation(canvas, camera, scene, pick) {
         const fade = Math.pow(0.5, 20 * dt);
         view.position.addScaledVector(zoom, 1 - fade);
         zoom.multiplyScalar(fade);
-      }
-      if (mode === "eye") {
-        // The height follows the floor with the distance walked: standing still never moves the view.
-        const walked = Math.hypot(view.position.x - before.x, view.position.y - before.y);
-        view.position.z += (eyeHeight(view.position) - view.position.z) * (1 - Math.exp(-walked / (0.5 * scene.unit)));
       }
     }
     applyCamera();

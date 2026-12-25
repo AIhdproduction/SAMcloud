@@ -18,12 +18,15 @@ VIEWER = ROOT / "samcloud" / "viewer" / "splat_viewer"
 VIEW = "(() => { const v = splatPage.navigation.view; return [...v.position.toArray(), v.yaw, v.pitch]; })()"
 
 
-def _write_room(path: Path) -> int:
-    """A closed 8 x 6 x 3 m box of round grey splats as a 3DGS PLY."""
+def _write_room(path: Path, hedge: bool = False) -> int:
+    """A closed 8 x 6 x 3 m box of round grey splats as a 3DGS PLY; ``hedge``: a dense wall across it at x = 4.5."""
     rng = np.random.default_rng(1)
     size, points = np.array([8.0, 6.0, 3.0]), rng.random((6000, 3))
     wall = rng.integers(0, 3, len(points))
     points[np.arange(len(points)), wall] = rng.integers(0, 2, len(points))
+    if hedge:
+        y, z = (axis.ravel() for axis in np.meshgrid(np.arange(0, 6, 0.05), np.arange(0, 3, 0.05)))
+        points = np.vstack([points, np.stack([np.full(len(y), 4.5), y, z], 1) / size])
     names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
     rows = np.zeros((len(points), len(names)), "<f4")
     rows[:, :3] = points * size
@@ -131,6 +134,34 @@ def test_photos_from_the_air_start_there_and_eye_level_follows_the_ground(site: 
         page.wait(f"{VIEW}[0] > 5")
         page.js("splatPage.navigation.release('KeyW')")
         assert page.js(VIEW)[2] > 3.2
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: Path):
+    _write_room(site / "data/web/fine.ply", hedge=True)
+    path = site / "data/splat_meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["files"]["fine"].pop("bytes")
+    meta |= {"units_per_metre": 1.0, "ground": [[x / 2, y, 1.6, 0.0] for x in range(2, 8) for y in range(1, 6)]}  # only this side of the hedge
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    place = "splatPage.navigation.goTo({{ position: splatPage.meta.starts[0].position.clone().set({}, {}, 1.6), yaw: {}, pitch: 0 }})"
+    east, west = -math.pi / 2, math.pi / 2
+
+    def walk(x: float, y: float, yaw: float, seconds: float = 4) -> list[float]:
+        page.js(place.format(x, y, yaw))
+        page.js(f"(() => {{ for (let t = 0; t < {seconds}; t += 0.05) {{ splatPage.navigation.press('KeyW'); splatPage.navigation.update(0.05); }} splatPage.navigation.release('KeyW'); }})()")
+        return page.js(VIEW)[:3]
+
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
+        page.wait("document.body.dataset.ready === 'fine'")
+        assert 4.0 < walk(2, 3, east)[0] < 4.75  # up to the hedge, not through it
+        x, y, _ = walk(2, 1.5, east + 0.9)
+        assert 4.0 < x < 4.75 and y > 4  # along the hedge instead of stopping
+        assert walk(6, 3, west)[0] < 3  # from outside back to the captures, through the hedge
+        page.js("document.querySelector('[data-mode=free]').click()")
+        assert walk(2, 3, east)[0] > 7
+        assert not page.errors
 
 
 @pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")

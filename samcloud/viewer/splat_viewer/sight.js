@@ -6,7 +6,7 @@ const MOST_CELLS = 1 << 26;  // bytes: 100 x 65 x 10 m with full detail, larger 
 const MOST = 4;  // more opaque splats than this in a cube of two cells block the view
 const NEAREST = 8;
 
-/* ground: [[x, y, z, floor]]. Returns { seen(p), nearest(p) }: whether p is seen, and its distance to the closest capture. */
+/* ground: [[x, y, z, floor]]. Returns { seen(p), closer(from, to) }: whether p is seen, and whether a step leads towards the capture closest to `from`. */
 export function createSight(mesh, ground, bounds, unit) {
   const low = [0, 1, 2].map(axis => Math.min(...ground.map(row => row[axis])) - (axis < 2 ? MARGIN : 1) * unit);
   const high = [0, 1, 2].map(axis => Math.max(...ground.map(row => row[axis])) + (axis < 2 ? MARGIN : 1) * unit);
@@ -48,6 +48,9 @@ export function createSight(mesh, ground, bounds, unit) {
       const rows = ground.map(row => [distanceTo(p, row), row]).sort((a, b) => a[0] - b[0]).slice(0, NEAREST);
       return rows.some(([distance, row]) => free(p, row, distance));
     },
-    nearest: p => ground.reduce((best, row) => Math.min(best, distanceTo(p, row)), Infinity),
+    closer(from, to) {
+      const row = ground.reduce((best, next) => (distanceTo(from, next) < distanceTo(from, best) ? next : best));
+      return distanceTo(to, row) < distanceTo(from, row) - 1e-6;
+    },
   };
 }
