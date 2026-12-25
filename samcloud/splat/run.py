@@ -38,7 +38,8 @@ class Run:
         self.record = meta.read_json(self.work / "steps.json") or {}
         self.started_at, self.signature = meta.now(), ""
         self.weights: dict[str, float] = {}
-        self.current, self.done, self._written = "prepare", 0.0, 0.0
+        self.current, self.key, self.done, self._written = "prepare", "", 0.0, 0.0
+        self.timings: dict[str, float] = {}
 
     def report(self, fraction: float = 0.0, *, force: bool = False) -> None:
         now = time.monotonic()
@@ -46,23 +47,28 @@ class Run:
             return
         self._written = now
         total = sum(self.weights.values()) or 1.0
-        overall = (self.done + self.weights.get(self.current, 0.0) * min(1.0, fraction)) / total
+        overall = (self.done + self.weights.get(self.key, 0.0) * min(1.0, fraction)) / total
         meta.write_status(self.project_dir, "running", self.current, overall, started_at=self.started_at)
         print(f"[splat] {self.current} {round(1000 * overall)}/1000", flush=True)  # read by the pipeline
 
-    def step(self, name: str, outputs: list[Path], work: Callable[[Callable[[float], None]], Any], **settings: Any) -> Any:
-        """Run ``work(progress)`` unless it finished before with the same settings and the same steps before it."""
+    def step(self, name: str, outputs: list[Path], work: Callable[[Callable[[float], None]], Any], *, part: str = "",
+             **settings: Any) -> Any:
+        """Run ``work(progress)`` unless it finished before with the same settings and the same steps before it.
+
+        ``part`` keeps the results of a step apart per quality, so that changing the quality back repeats nothing."""
         self.signature = hashlib.sha256(json.dumps([self.signature, name, settings], sort_keys=True).encode()).hexdigest()[:16]
-        old = self.record.get(name)
-        self.current = name
+        key = f"{name}_{part}" if part else name
+        old = self.record.get(key)
+        self.current, self.key = name, key
         self.report(force=True)
         if not (old and old["signature"] == self.signature and all(path.exists() for path in outputs)):
             started = time.perf_counter()
             result = work(self.report)
-            self.record[name] = {"signature": self.signature, "seconds": round(time.perf_counter() - started, 1), "result": result}
+            self.record[key] = {"signature": self.signature, "seconds": round(time.perf_counter() - started, 1), "result": result}
             meta.write_json(self.work / "steps.json", self.record)
-        self.done += self.weights.get(name, 0.0)
-        return self.record[name]["result"]
+        self.done += self.weights.get(key, 0.0)
+        self.timings[name] = round(self.timings.get(name, 0.0) + self.record[key]["seconds"], 1)
+        return self.record[key]["result"]
 
 
 def _sizes(run: Run, facts: dict[str, Any], quality: str) -> dict[str, Any]:
@@ -178,10 +184,10 @@ def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coars
     probe = backdrop[np.random.default_rng(0).permutation(len(backdrop))[:40_000]]
     visible = scene.visibility(photos, photos.train, probe, unit)
     owner = areas.owner_of(probe, rooms)
-    share = 1 / len(rooms)
+    weight = run.weights.pop("train") / len(rooms)
     outputs = []
+    run.weights.update({f"train_{n + 1}": weight for n in range(len(rooms))})
     for n in range(len(rooms)):
-        run.weights[f"train_{n + 1}"] = run.weights.get("train", 0) * share
 
         def train(progress: Callable[[float], None], n: int = n) -> dict[str, Any]:
             inside = areas.training_points(xyz, rooms, n, areas.MARGIN_M * unit)
@@ -234,9 +240,10 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     pixels = facts["width"] * facts["height"]
     small = plan.training_seconds(compact.splats, pixels / compact.downsample**2, compact.steps)
     run.weights = {"masks": 0.3 * count, "points": 60 + 0.05 * count, "reference": small, "exposure": 20 + 0.06 * count,
-                   "start_points": 60 + 0.05 * count, "compact": small, "evaluate": 30 + 0.03 * count, "publish": 40}
+                   "start_points": 15 + 0.03 * count, "compact": small, f"evaluate_{quality}": 30 + 0.03 * count, f"publish_{quality}": 40}
     if quality != "compact":
         whole = sizes[quality]
+        run.weights[f"start_points_{quality}"] = 30 + 0.05 * count
         run.weights["train"] = plan.training_seconds(whole.splats, pixels / whole.downsample**2, whole.steps)
 
     cameras = source.read_cameras(source.dense_model(project_dir))
@@ -303,26 +310,24 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     run.step("exposure", [photos.even_photo(photos.train[-1])], exposure)
 
-    compact_start, start = run.work / "start_compact.npz", run.work / "start.npz"
+    compact_start, start = run.work / "start_compact.npz", run.work / f"start_{quality}.npz"
     main = sizes[quality]
 
-    def coloured(progress: Callable[[float], None]) -> dict[str, Any]:
+    def coloured_compact(progress: Callable[[float], None]) -> dict[str, int]:
         with np.load(base_path) as stored:
-            base, filled = stored["base"], stored["filled"]
-        result = {"compact": scene.start_points(photos, base, filled, compact_start, unit=unit, indoor=indoor, radius=radius, even=True,
-                                                limit=max(compact.splats, 500_000), progress=lambda p: progress(0.4 * p))}
-        if quality != "compact":
-            fine = np.concatenate([scene.base_points(*cloud(), facts["focal"], main.spacing), ties])
-            if not indoor:
-                fine = fine[scene.drop_sky_fringe(photos, fine, unit, lambda p: progress(0.4 + 0.2 * p))]
-            result[quality] = scene.start_points(photos, fine, filled, start, unit=unit, indoor=indoor, radius=radius, even=True,
-                                                 limit=main.splats, progress=lambda p: progress(0.6 + 0.4 * p))
-        return result
+            return scene.start_points(photos, stored["base"], stored["filled"], compact_start, unit=unit, indoor=indoor, radius=radius,
+                                      even=True, limit=max(compact.splats, 500_000), progress=progress)
 
-    counts = run.step("start_points", [compact_start, *([start] if quality != "compact" else [])], coloured, quality=quality, size=asdict(main))
-    clouds.clear()
+    def coloured(progress: Callable[[float], None]) -> dict[str, int]:
+        with np.load(base_path) as stored:
+            filled = stored["filled"]
+        fine = np.concatenate([scene.base_points(*cloud(), facts["focal"], main.spacing), ties])
+        if not indoor:
+            fine = fine[scene.drop_sky_fringe(photos, fine, unit, lambda p: progress(0.4 * p))]
+        return scene.start_points(photos, fine, filled, start, unit=unit, indoor=indoor, radius=radius, even=True,
+                                  limit=main.splats, progress=lambda p: progress(0.4 + 0.6 * p))
 
-    def train_whole(name: str, points_file: Path, size: plan.Size) -> Path:
+    def train_whole(name: str, step: str, points_file: Path, size: plan.Size) -> Path:
         def train(progress: Callable[[float], None]) -> dict[str, Any]:
             photos.write_scene(even, photos.train, even=True)
             with np.load(points_file) as stored:
@@ -331,12 +336,16 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
                                  free_gb=plan.free_memory_gb(), on_progress=progress)[1]
 
         output = trained / name / "output.ply"
-        run.step("compact" if name == "compact" else "train", [output], train, size=asdict(size))
+        run.step(step, [output], train, size=asdict(size))
         return output
 
-    results = {"compact": train_whole("compact", compact_start, compact)}
+    counts = {"compact": run.step("start_points", [compact_start], coloured_compact, size=asdict(compact))}
+    results = {"compact": train_whole("compact", "compact", compact_start, compact)}
+    if quality != "compact":
+        counts[quality] = run.step("start_points", [start], coloured, part=quality, size=asdict(main))
+        clouds.clear()
     if quality == "fine":
-        results["fine"] = train_whole("fine", start, main)
+        results["fine"] = train_whole("fine", "train", start, main)
     elif quality == "rooms":
         results["rooms"] = _train_pieces(run, photos, even, start, compact_start, main, sizes["pieces"], unit)
 
@@ -348,7 +357,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
                                         source.read_xyz(source.viewer_cloud_file(project_dir)), unit=unit, indoor=indoor))
         return about
 
-    metrics = run.step("evaluate", [], lambda progress: _score(run, photos, results[quality], describe(), quality, progress))
+    metrics = run.step("evaluate", [], lambda progress: _score(run, photos, results[quality], describe(), quality, progress), part=quality)
 
     def publish(progress: Callable[[float], None]) -> dict[str, Any]:
         files = {}
@@ -360,8 +369,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
             progress(n / len(results))
         return files
 
-    files = run.step("publish", [folder / "web" / f"{name}.spz" for name in results], publish)
-    timings = {name: entry["seconds"] for name, entry in run.record.items() if name in run.weights or name in ("merge", "joint")}
+    files = run.step("publish", [folder / "web" / f"{name}.spz" for name in results], publish, part=quality)
     notes = ["Picture-like view, not survey data.",
              f"Trained on {len(photos.train)} of {count} photos; the others were kept back to measure the quality.",
              "Trained with PERF-GS; parts of it are for non-commercial use only."]
@@ -369,7 +377,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
         notes.append(f"Persons and pets were left out in {made['photos_with_persons']} photos.")
     data = {"schema": meta.SCHEMA, "quality": quality, "created_at": meta.now(), "environment": "indoor" if indoor else "outdoor",
             "files": files, "default_file": quality, "up": [0, 0, 1], "coordinates": "same local frame as the point cloud viewer",
-            **describe(), "timings_s": timings, "total_s": round(sum(timings.values()), 1), "metrics": metrics,
+            **describe(), "timings_s": run.timings, "total_s": round(sum(run.timings.values()), 1), "metrics": metrics,
             "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["signature"],
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:

@@ -11,8 +11,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import psutil
-
 from samcloud.splat.settings import QUALITIES
 
 SCHEMA = 1
@@ -81,8 +79,12 @@ def load_splat_meta(project_dir: Path | str) -> dict[str, Any] | None:
     return meta if meta is not None and valid_meta(meta, folder) else None
 
 
-def run_process(status: dict[str, Any] | None) -> psutil.Process | None:
-    """The process that wrote a ``running`` status; pid and creation time must both match (pids are reused)."""
+def run_process(status: dict[str, Any] | None) -> Any | None:
+    """The psutil process that wrote a ``running`` status; pid and creation time must both match (pids are reused)."""
+    try:
+        import psutil  # here, so that the app opens without it
+    except ImportError:
+        return None
     try:
         if status["state"] != "running":
             return None
@@ -95,6 +97,8 @@ def run_process(status: dict[str, Any] | None) -> psutil.Process | None:
 def write_status(project_dir: Path | str, state: str, step: str = "", progress: float = 0.0, *, started_at: str,
                  message_key: str = "", error: str = "") -> None:
     """Status of the calling process; ``pid_started_at`` is its creation time in seconds since 1970."""
+    import psutil
+
     process = psutil.Process()
     write_json(splat_directory(project_dir) / "splat_status.json", {
         "state": state, "step": step, "progress": round(min(1.0, max(0.0, progress)), 4), "message_key": message_key,
@@ -119,6 +123,8 @@ def cancel_run(project_dir: Path | str) -> bool:
     process = run_process(status)
     if process is None:
         return False
+    import psutil
+
     try:
         family = [process, *process.children(recursive=True)]  # the runner first: it must not start another child
     except psutil.Error:
