@@ -98,6 +98,17 @@ def _no_automatic_ai_review(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SAMCLOUD_AI_REVIEW_STEP", "0")
 
 
+@pytest.fixture(autouse=True)
+def _no_page_state_left_behind():
+    """A queued or running job on the DXF page of one test keeps the graphics card from the splat runs of the next."""
+    yield
+    import sys
+
+    export_queue = sys.modules.get("samcloud.app.export_queue")
+    if export_queue is not None:
+        export_queue._PAGE_STATES.clear()
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _release_gpu_cache_after_module():
     """Hand torch's cached GPU memory back after every test module (the orthophoto tests otherwise keep ~16 GB reserved

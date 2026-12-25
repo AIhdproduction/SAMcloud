@@ -425,6 +425,26 @@ async def test_nothing_is_deleted_after_a_cancel_and_a_double_click_runs_once(de
 
 
 @pytest.mark.anyio
+async def test_project_stays_when_the_page_is_closed_meanwhile(deletion, monkeypatch, caplog) -> None:
+    from samcloud.app.pages import projects as projects_page
+
+    directory, remote, route = deletion
+    _link(directory, remote.directory, job.SPLAT, "e" * 22)
+    remote.go_on.clear()
+    looked: list[Path] = []
+    async with _page_user("/", route, directory, monkeypatch) as user:
+        user.find(marker="project-delete-confirm").click()
+        await _until(lambda: remote.deleted)
+        monkeypatch.setattr(projects_page, "online_shares", lambda path: looked.append(path) or [])
+        user.client.delete()
+        remote.go_on.set()
+        await _until(lambda: job.get_share(directory, kind=job.SPLAT) is None)
+        await asyncio.sleep(0.5)
+        assert (directory / "project.samcloud.yml").is_file() and looked == []
+    assert not [record for record in caplog.records if record.exc_info or record.levelname == "ERROR"]
+
+
+@pytest.mark.anyio
 async def test_double_click_deletes_once(deletion, monkeypatch) -> None:
     from samcloud.app.pages import projects as projects_page
 

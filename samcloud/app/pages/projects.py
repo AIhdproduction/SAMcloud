@@ -1127,6 +1127,8 @@ def _confirm_delete(project_directory: Path, refresh_projects) -> None:
                 confirm.props("loading")
                 if not _project_is_processing(project_directory):  # else remove() says so
                     await run.io_bound(delete_all_shares, project_directory)  # nobody could do it after the project is gone
+                    if dialog.is_deleted:  # the page was closed meanwhile: the project stays
+                        return
                 links = online_shares(project_directory) if dialog.value else []
                 if links and not _project_is_processing(project_directory):
                     dialog.close()

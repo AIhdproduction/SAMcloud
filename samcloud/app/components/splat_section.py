@@ -131,6 +131,8 @@ def render_splat_step(index: int, project_dir: Path) -> None:
         current = splat_jobs.step(project_dir)
         status = current["status"]
         words = translate_or(f"home.status.{status}", translate_or(f"workflow.status.{status}", status))
+        if current_language() == "en":  # like the CSS of the other steps, which would also turn "46 min" into "46 Min"
+            words = " ".join(word[:1].upper() + word[1:] for word in words.split(" "))
         if status == "running":
             words += f" · {current['percent']} %"
         elif status == "completed":

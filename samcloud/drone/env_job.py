@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.core.processes import pid_reused
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,8 @@ def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list
 
 
 def _is_running(record: dict[str, Any]) -> bool:
-    return record.get("state") == "running" and _pid_alive(int(record.get("pid") or 0))
+    pid = int(record.get("pid") or 0)
+    return record.get("state") == "running" and _pid_alive(pid) and not pid_reused(pid, record.get("started_at"))
 
 
 def _current_job(project: Path) -> tuple[dict[str, Any], bool]:
