@@ -4,27 +4,27 @@
 .photo-layer > canvas:first-child, .photo-view, .photo-hotspots { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .photo-view { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
 .photo-view:active { cursor: grabbing; }
-.photo-view:focus-visible { outline: 3px solid #26b7ef; outline-offset: -3px; }
+.photo-view:focus-visible { outline: 3px solid var(--sam-accent); outline-offset: -3px; }
 .photo-hotspots { pointer-events: none; overflow: hidden; }
 .photo-layer:not(.is-open) > :not(canvas:first-child), .photo-layer [hidden], .photo-layer[hidden] { display: none; }
 /* the photo has its own controls; the model controls would move the camera out of it */
 .photo-open > .share-toolbar, .photo-open > .share-legend, .photo-open > .share-ifc-panel, .photo-open > .share-status,
 .photo-open > .ifc-toolbar, .photo-open > .ifc-legend, .photo-open > .ifc-status { display: none; }
 
-.photo-layer button { min-width: 44px; min-height: 44px; border: 1px solid #47718a; border-radius: 6px; padding: 8px 12px; background: #102131; color: #dcecf6; font: inherit; font-size: 13px; cursor: pointer; touch-action: manipulation; }
-.photo-layer button.is-selected { border-color: #26b7ef; background: #16516c; }
+.photo-layer button { min-width: 44px; min-height: 44px; border: 1px solid var(--view-button-line); border-radius: 6px; padding: 8px 12px; background: var(--view-button); color: var(--view-button-text); font: inherit; font-size: 13px; cursor: pointer; touch-action: manipulation; }
+.photo-layer button.is-selected { border-color: var(--sam-accent); background: var(--view-active); }
 .photo-layer button:disabled { opacity: .4; cursor: default; }
-.photo-layer button:focus-visible, .photo-layer input:focus-visible, #photos-button:focus-visible, #photos-nearest:focus-visible { outline: 3px solid #26b7ef; outline-offset: 2px; }
+.photo-layer button:focus-visible, .photo-layer input:focus-visible, #photos-button:focus-visible, #photos-nearest:focus-visible { outline: 3px solid var(--sam-accent); outline-offset: 2px; }
 .photo-layer .photo-hotspot { position: absolute; top: 0; left: 0; width: 48px; height: 48px; padding: 6px 0 0; border: 2px solid #fff; border-radius: 50%; background: rgba(16, 33, 49, .75); color: #fff; font-size: 26px; line-height: 1; pointer-events: auto; }
-.photo-layer .photo-hotspot:hover { background: #16516c; }
+.photo-layer .photo-hotspot:hover { background: var(--view-active); }
 .photo-back { position: absolute; top: 10px; left: calc(10px + env(safe-area-inset-left)); }
-.photo-map { position: absolute; top: 10px; right: calc(10px + env(safe-area-inset-right)); width: 112px; height: 112px; border: 1px solid #28475b; border-radius: 6px; background: rgba(9, 19, 29, .8); pointer-events: none; }
-.photo-panel { position: absolute; right: 0; bottom: calc(10px + env(safe-area-inset-bottom)); left: 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; box-sizing: border-box; width: fit-content; max-width: calc(100% - 20px); margin: 0 auto; padding: 8px 12px; border: 1px solid #28475b; border-radius: 8px; background: rgba(9, 19, 29, .92); color: #dcecf6; font-size: 13px; }
+.photo-map { position: absolute; top: 10px; right: calc(10px + env(safe-area-inset-right)); width: 112px; height: 112px; border: 1px solid var(--view-line); border-radius: 6px; background: var(--view-panel); pointer-events: none; }
+.photo-panel { position: absolute; right: 0; bottom: calc(10px + env(safe-area-inset-bottom)); left: 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; box-sizing: border-box; width: fit-content; max-width: calc(100% - 20px); margin: 0 auto; padding: 8px 12px; border: 1px solid var(--view-line); border-radius: 8px; background: var(--view-panel); color: var(--view-button-text); font-size: 13px; }
 .photo-steps, .photo-blend { display: flex; gap: 8px; align-items: center; }
 .photo-label { min-width: 118px; text-align: center; font-variant-numeric: tabular-nums; }
 .photo-layer .photo-step { font-size: 22px; line-height: 1; }
 .photo-blend { flex: 1 1 260px; }
-.photo-blend input { flex: 1; min-width: 80px; height: 32px; margin: 0; accent-color: #26b7ef; }
+.photo-blend input { flex: 1; min-width: 80px; height: 32px; margin: 0; accent-color: var(--sam-accent); }
 @media (max-width: 600px) {
   .photo-panel { width: calc(100% - 20px); justify-content: center; }
 }

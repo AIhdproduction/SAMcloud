@@ -11,9 +11,8 @@ html, body {
   overflow: hidden;
   position: fixed;
   inset: 0;
-  background: #050b12;
-  color: #eaf2f8;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--view-bg);
+  color: var(--sam-text);
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   -webkit-user-select: none;
@@ -26,7 +25,7 @@ html, body {
   top: var(--reg-h, 48px);
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--foot-h, 0px);
   overflow: hidden;
   touch-action: none;
   background: #0d1b2a;
@@ -62,12 +61,12 @@ html, body {
 }
 
 .dxf-toolbar button {
-  border: 1px solid #47718a;
+  border: 1px solid var(--view-button-line);
   border-radius: 6px;
   padding: 8px 14px;
   min-height: 44px;
-  background: #102131;
-  color: #dcecf6;
+  background: var(--view-button);
+  color: var(--view-button-text);
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -87,19 +86,19 @@ html, body {
 }
 
 .dxf-toolbar button.is-selected {
-  border-color: #26b7ef;
-  background: #16516c;
+  border-color: var(--sam-accent);
+  background: var(--view-active);
   color: #ffffff;
   font-weight: 600;
 }
 
 .dxf-level-select {
-  border: 1px solid #47718a;
+  border: 1px solid var(--view-button-line);
   border-radius: 6px;
   padding: 8px 12px;
   min-height: 44px;
-  background: #102131;
-  color: #dcecf6;
+  background: var(--view-button);
+  color: var(--view-button-text);
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
@@ -110,7 +109,7 @@ html, body {
 }
 
 .dxf-level-select:focus {
-  border-color: #26b7ef;
+  border-color: var(--sam-accent);
 }
 
 /* Layer panel (legend) */
@@ -122,9 +121,9 @@ html, body {
   width: min(320px, 80vw);
   max-height: calc(100% - 70px);
   padding: 12px;
-  border: 1px solid #365c74;
+  border: 1px solid var(--view-panel-line);
   border-radius: 8px;
-  background: rgba(9, 19, 29, 0.95);
+  background: var(--view-panel);
   font-size: 13px;
   display: flex;
   flex-direction: column;
@@ -148,7 +147,7 @@ html, body {
   gap: 8px;
   margin-bottom: 10px;
   padding-bottom: 8px;
-  border-bottom: 1px solid #28475b;
+  border-bottom: 1px solid var(--view-line);
 }
 
 .dxf-legend-actions {
@@ -157,12 +156,12 @@ html, body {
 }
 
 .dxf-legend-actions button {
-  border: 1px solid #47718a;
+  border: 1px solid var(--view-button-line);
   border-radius: 5px;
   padding: 6px 12px;
   min-height: 44px;
-  background: #102131;
-  color: #dcecf6;
+  background: var(--view-button);
+  color: var(--view-button-text);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -178,7 +177,7 @@ html, body {
 .dxf-legend-close {
   border: none;
   background: transparent;
-  color: #8fb3c9;
+  color: var(--sam-muted);
   font-size: 22px;
   line-height: 1;
   cursor: pointer;
@@ -191,8 +190,8 @@ html, body {
   border-radius: 4px;
 }
 .dxf-legend-close:hover {
-  color: #dcecf6;
-  background: #102131;
+  color: var(--view-button-text);
+  background: var(--view-button);
 }
 
 .dxf-layer-list {
@@ -226,7 +225,7 @@ html, body {
   width: 18px;
   height: 18px;
   margin: 0;
-  accent-color: #26b7ef;
+  accent-color: var(--sam-accent);
   cursor: pointer;
   flex: none;
 }
@@ -246,7 +245,7 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #dcecf6;
+  color: var(--view-button-text);
 }
 
 /* Bottom sheet mode on mobile phones */
@@ -275,10 +274,10 @@ html, body {
   align-items: flex-start;
   gap: 3px;
   pointer-events: none;
-  background: rgba(9, 19, 29, 0.85);
+  background: var(--view-panel);
   padding: 6px 10px;
   border-radius: 6px;
-  border: 1px solid #28475b;
+  border: 1px solid var(--view-line);
 }
 
 .dxf-scale[hidden] {
@@ -287,7 +286,7 @@ html, body {
 
 .dxf-scale-bar {
   height: 4px;
-  background: #26b7ef;
+  background: var(--sam-accent);
   border-left: 2px solid #ffffff;
   border-right: 2px solid #ffffff;
   box-sizing: border-box;
@@ -296,7 +295,7 @@ html, body {
 .dxf-scale-label {
   font-size: 11px;
   font-weight: 600;
-  color: #dcecf6;
+  color: var(--view-button-text);
   white-space: nowrap;
 }
 
@@ -308,9 +307,9 @@ html, body {
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
   padding: 7px 12px;
   border-radius: 6px;
-  background: rgba(9, 19, 29, 0.92);
-  border: 1px solid #28475b;
-  color: #b9ccda;
+  background: var(--view-panel);
+  border: 1px solid var(--view-line);
+  color: var(--view-label);
   font-size: 12px;
   pointer-events: none;
   max-width: calc(100% - 24px);
@@ -353,9 +352,9 @@ html, body {
   inset: 50px 10px 50px 10px;
   display: flex;
   flex-direction: column;
-  border: 1px solid #365c74;
+  border: 1px solid var(--view-panel-line);
   border-radius: 8px;
-  background: rgba(9, 19, 29, 0.97);
+  background: var(--view-panel);
   touch-action: manipulation;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
 }
@@ -368,16 +367,16 @@ html, body {
   display: flex;
   gap: 8px;
   padding: 10px;
-  border-bottom: 1px solid #28475b;
+  border-bottom: 1px solid var(--view-line);
 }
 
 .dxf-error-actions button {
-  border: 1px solid #47718a;
+  border: 1px solid var(--view-button-line);
   border-radius: 5px;
   padding: 8px 14px;
   min-height: 38px;
-  background: #102131;
-  color: #dcecf6;
+  background: var(--view-button);
+  color: var(--view-button-text);
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
@@ -397,7 +396,7 @@ html, body {
   line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #dcecf6;
+  color: var(--view-button-text);
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
   -webkit-overflow-scrolling: touch;
   user-select: text;

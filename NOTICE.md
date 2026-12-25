@@ -78,6 +78,10 @@ notices (d3 and the BSD/MIT terms ask for the copyright notice to be kept).
 Spark 0.1.8 (`@sparkjsdev/spark@0.1.8`, MIT, Copyright 2025 World Labs Technologies, Inc.), which draws the Gaussian splats.
 Both `LICENSE` files lie next to them and are copied into a share together with the viewer.
 
+`samcloud/share/viewer_template/fonts/roboto-latin.woff2` is part of the repository: the Latin subset of Roboto (Copyright 2011 The
+Roboto Project Authors, SIL Open Font License 1.1) as bundled with NiceGUI, the font of the app. Every share contains it with its
+`LICENSE.txt`. The GitHub mark in the header of the shared pages only links to the repository; it is a trademark of GitHub, Inc.
+
 The following components are installed by hand into `assets/potree/` and `tools/`. These folders are excluded from Git.
 Their own license files stay with them.
 

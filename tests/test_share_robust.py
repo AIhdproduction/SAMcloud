@@ -168,7 +168,7 @@ def test_ios_safari_page_gesture_and_scroll_blocking() -> None:
     assert "{ passive: false }" in js and "blockPageZoom(document)" in js
     assert "maxTouchPoints" in js and "/Macintosh/" in js and "profile.ios ? 700000" in js
     assert "pointerdown" not in js and ".force" not in js and "radiusX" not in js, "plain touch events only"
-    css = (TEMPLATE / "css" / "share.css").read_text(encoding="utf-8")
+    css = "".join((TEMPLATE / "css" / name).read_text(encoding="utf-8") for name in ("samcloud.css", "share.css"))
     assert re.search(r"html, body \{[^}]*position: fixed[^}]*overflow: hidden[^}]*overscroll-behavior: none", css)
     assert re.search(r"\.share-app \{[^}]*height: 100vh; height: 100dvh;", css)
     area = re.search(r"\.share-area, \.share-area \* \{([^}]*)\}", css).group(1)
