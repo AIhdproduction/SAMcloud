@@ -26,14 +26,16 @@ _UNIT = 512.0 * 512.0  # squared length of a SIFT descriptor stored as uint8
 _MAX_SIMILARITIES = 200_000_000  # per block (0.8 GB float32); larger image pairs are compared in blocks
 
 
-def _two_best(first, second, limit: int):
+def _two_best(first, second, buffer):
     """Best index, best and second-best similarity in ``second`` for each row of ``first``."""
     import torch
 
-    rows = max(1, limit // max(len(second), 1))
+    rows = max(1, len(buffer) // len(second))
     index, best, runner_up = [], [], []
     for start in range(0, len(first), rows):
-        similarity = first[start:start + rows] @ second.T
+        block = first[start:start + rows]
+        similarity = buffer[:len(block) * len(second)].view(len(block), len(second))
+        torch.mm(block, second.T, out=similarity)
         value, position = similarity.max(1)
         similarity.scatter_(1, position[:, None], 0.0)
         index.append(position)
@@ -43,17 +45,20 @@ def _two_best(first, second, limit: int):
 
 
 def match_descriptors(
-    first, second, *, max_distance: float = MAX_DISTANCE, max_ratio: float = MAX_RATIO, limit: int = _MAX_SIMILARITIES,
+    first, second, *, max_distance: float = MAX_DISTANCE, max_ratio: float = MAX_RATIO, buffer=None,
 ):
     """Mutual nearest neighbours of two uint8 descriptor tensors as an (m, 2) index tensor.
 
     Same rule as COLMAP: the angle to the best neighbour is at most ``max_distance`` and below ``max_ratio`` times
     the angle to the second best, in both directions. uint8 products summed over 128 values stay below 2^24, so
-    float32 is exact.
+    float32 is exact. ``buffer`` (1-D float32, at least as long as either set) is reused for the similarities: a new
+    block for every pair size would let PyTorch reserve the whole GPU memory.
     """
     import torch
 
     first, second = first.float(), second.float()
+    if buffer is None:
+        buffer = torch.empty(max(len(first) * len(second), 1), device=first.device)
 
     def accepted(best, runner_up):
         angle = torch.acos((best / _UNIT).clamp(max=1.0))
@@ -61,12 +66,12 @@ def match_descriptors(
 
     if not len(first) or not len(second):
         return torch.empty((0, 2), dtype=torch.long, device=first.device)
-    index, best, runner_up = _two_best(first, second, limit)
+    index, best, runner_up = _two_best(first, second, buffer)
     rows = torch.nonzero(accepted(best, runner_up))[:, 0]
     if not len(rows):
         return torch.empty((0, 2), dtype=torch.long, device=first.device)
     columns = index[rows]
-    back, best, runner_up = _two_best(second[columns], first, limit)
+    back, best, runner_up = _two_best(second[columns], first, buffer)
     keep = (back == rows) & accepted(best, runner_up)
     return torch.stack((rows[keep], columns[keep]), 1)
 
@@ -130,6 +135,7 @@ def _pair_generator(command: str, options: dict[str, str], database):
 def match_database(command: str, options: dict[str, str], *, device: str = "cuda") -> int:
     """Match every selected pair that is not in the database yet; returns the number of compared pairs."""
     import pycolmap
+    import torch
 
     options = dict(options)
     path = options.pop("database_path")
@@ -144,6 +150,7 @@ def match_database(command: str, options: dict[str, str], *, device: str = "cuda
         images = database.read_all_images()
         frame = {image.image_id: image.frame_id for image in images}
         count = {image_id: database.num_descriptors_for_image(image_id) for image_id in frame}
+        buffer = torch.empty(_MAX_SIMILARITIES, device=device)
         descriptors = _Descriptors(database, device)
         while not generator.has_finished():
             pairs = generator.next()  # logs "Processing block/image [i/n]", which drives the progress display
@@ -155,7 +162,7 @@ def match_database(command: str, options: dict[str, str], *, device: str = "cuda
                         continue
                     matches = np.empty((0, 2), dtype=np.uint32)
                     if min(count[first], count[second]) >= MIN_MATCHES:
-                        found = match_descriptors(descriptors[first], descriptors[second])
+                        found = match_descriptors(descriptors[first], descriptors[second], buffer=buffer)
                         if len(found) >= MIN_MATCHES:
                             matches = found.cpu().numpy().astype(np.uint32)
                     database.write_matches(first, second, matches)  # an empty entry marks the pair as done

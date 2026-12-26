@@ -115,12 +115,13 @@ def scene() -> tuple[np.ndarray, np.ndarray]:
     return first, second
 
 
-@pytest.mark.parametrize("limit", [10**9, 5000])
-def test_matches_equal_brute_force(scene, limit: int) -> None:
+@pytest.mark.parametrize("size", [None, 200_000, 5000])
+def test_matches_equal_brute_force(scene, size: int | None) -> None:
     import torch
 
     first, second = scene
-    found = matching.match_descriptors(torch.from_numpy(first), torch.from_numpy(second), limit=limit)
+    found = matching.match_descriptors(
+        torch.from_numpy(first), torch.from_numpy(second), buffer=None if size is None else torch.empty(size))
     expected = _brute_force(first, second)
     assert len(expected) > 200
     assert {tuple(pair) for pair in found.tolist()} == expected
