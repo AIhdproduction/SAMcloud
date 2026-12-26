@@ -723,6 +723,15 @@ def test_equally_flush_pieces_beside_each_other_the_longest_wins(swapped: bool) 
     assert joined.members == ["F", long] and joined.p1[0] == pytest.approx(5.0)
 
 
+def test_a_thick_pier_keeps_its_body_where_asked() -> None:
+    from samcloud.bim.scene_builder import SceneBuildReport, _bridge_exterior_t_gaps, _Wall, load_scene_config
+
+    for limit, left in ((0.25, 3), (float("inf"), 2)):
+        inner = _Wall("P", np.array([3.2, -3.0]), np.array([3.2, -0.1]), 0.15, "interior", ["P"])
+        walls = [_raw_wall("F", 0.0, 3.0, 0.0, 0.20), _raw_wall("K", 3.4, 4.8, 0.05, 0.76), inner]
+        assert len(_bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {}, limit)) == left
+
+
 @pytest.mark.parametrize("names", [("A", "B", "Q"), ("Q", "B", "A")])
 def test_a_split_wall_remembers_its_original_thickness(names: tuple[str, str, str]) -> None:
     from samcloud.bim.scene_builder import SceneBuildReport, _split_crossings, _trim_overlaps, _Wall, load_scene_config

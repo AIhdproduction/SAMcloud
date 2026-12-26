@@ -389,10 +389,10 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     grid, empty = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80), np.zeros((80, 140), dtype=bool)
     side = np.sign(scan.faces[scan.walls[0].face].facing[1])  # into the room
 
-    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, notice=False, known=()):
+    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, notice=False, neighbour=False, known=()):
         x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.105, 2.4, 0.02)))
         leaf = (x > 2) & (x < 2 + width) & (z < 2.1)
-        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf & ~(notice & (x > 2.35) & (x < 2.65) & (z > 0.4)) | notice & leaf & (z > 1.9), 103, 100)))]
+        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf & ~(notice & (x > 2.35) & (x < 2.65) & (z > 0.4)) | notice & leaf & (z > 1.9) | neighbour & (x > 1.3) & (x <= 2) & (z > 0.8) & (z < 2.1), 103, 100)))]
         if handle:
             u, v = (values.ravel() for values in np.meshgrid(np.arange(2.05, 2.17, 0.01), np.arange(1.0, 1.04, 0.01)))
             parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.05)), v, np.full(u.size, 103))))
@@ -416,6 +416,7 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     assert closed(step=0.0) == []  # a stretch of wall called door, with a switch
     assert closed(handle=False) == [] == closed(step=0.0, handle=False, notice=True)  # panelling, a wall with a notice
     assert closed(width=3.0) == []  # a gate
+    assert any(door.width == pytest.approx(2.0, abs=0.08) for door in closed(width=2.0, neighbour=True))  # a leaf called wall further down beside it
     assert closed(step=0.02, wall_behind=True) == []  # a fitted cupboard
     assert closed(tilt=0.1) == []  # a leaf that stands ajar
 
@@ -499,6 +500,12 @@ def test_leaf_that_stands_open_in_the_room_is_no_door_and_no_wall():
     assert len(without_open_leaves(scan, points).walls) == 2
     short = _wall_surface(2.0, 0, 3.05, 0, (2, -3))  # the same piece up to the ceiling is wall
     assert len(without_open_leaves(scan, np.vstack((points, short[0]))).walls) == 3
+    beside = _wall_surface(3.1, -1.5, 3.1, 3.0, (2, 2))  # no gap as wide as the leaf: read as a door for the most part it is one all the same
+    whole, over = _walls_of(leaf, beside), np.array([(x, y, 3.0) for x in np.arange(2, 3, 0.05) for y in np.arange(-0.4, 0.4, 0.05)])
+    places = np.vstack((leaf[0], beside[0]))
+    for code, height, left in ((103.0, 3.0, 1), (100.0, 3.0, 2), (103.0, 2.2, 2)):  # under a low ceiling a wall is no taller either
+        read = replace(whole, frames=np.column_stack((leaf[0][:, :3], np.full(len(leaf[0]), code))), ceiling=over * (1, 1, height / 3))
+        assert len(without_open_leaves(read, places).walls) == left
 
     rays = _rays_through(np.arange(-0.05, 0.95, 0.01), 3.2)[:, (1, 0, 2, 4, 3, 5)]  # through the gap itself
     (door,) = openings(replace(without_open_leaves(scan, points), rays=rays), [Opening("DOOR", (3.2, 0.7), 0.7, np.pi / 2, 0.2)])
@@ -1723,3 +1730,5 @@ def test_a_wall_goes_on_behind_the_shelves_that_hide_it():
     found = with_hidden_walls(replace(beside, floor=over, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=door), door)
     (leaf,) = found.walls[len(beside.walls):]
     assert found.faces[leaf.face].start[1] == pytest.approx(-side * 0.3, abs=0.05)  # a closed door at the bottom of its niche
+    door[:, 1] = -side * 0.02
+    assert len(with_hidden_walls(replace(beside, floor=over, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=door), door).walls) == len(beside.walls)  # in the line of the wall: the gap stays open for the door

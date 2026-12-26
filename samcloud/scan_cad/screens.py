@@ -10,7 +10,7 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial import cKDTree
 
-from samcloud.scan_cad.walls import HEIGHT_M, ScanFace, ScanWall, ScanWalls, _runs
+from samcloud.scan_cad.walls import HEIGHT_M, ScanFace, ScanWall, ScanWalls, _runs, _solid_leaves
 
 ACROSS_M = 0.05
 COLUMN_M = 0.10
@@ -30,6 +30,7 @@ FLOOR_HERE, FLOOR_THERE = 0.5, 0.1  # share of the strip beside it with floor: i
 THICK_M = 0.10
 HIDDEN_M = 12.0  # longest stretch of a wall behind shelves
 NICHE_M = 0.45
+DOORWAY_M = 2.6  # widest gap of a door
 BEHIND_SHELF_M = 0.8  # what hides it stands this close before it
 UNSEEN = 0.1  # share of the stretch with anything seen on the other side: an opening, not a hidden wall
 DOOR_COLUMNS = 25  # a wall goes on over its doors and passages
@@ -84,7 +85,8 @@ def with_hidden_walls(scan: ScanWalls, others: np.ndarray) -> ScanWalls:
                     if max(abs(low), abs(high)) <= IN_LINE_M:
                         gaps.append(min(float((a - start) @ axis), float((b - start) @ axis)))
                 elif turn > 0.7 and low - IN_LINE_M <= 0 <= high + IN_LINE_M:
-                    gaps.append(float((a - start) @ axis + min(max(sides[0] / (sides[0] - sides[1]), 0.0), 1.0) * (b - a) @ axis))
+                    face_at = float((a - start) @ axis + min(max(sides[0] / (sides[0] - sides[1]), 0.0), 1.0) * (b - a) @ axis)
+                    gaps.append(face_at - max(0.0, float(other_face.facing @ axis)) * other.thickness)  # up to the near side of the crossing wall
             gap = min((value for value in gaps if value > 0.05), default=0.0)
             if not gap:  # no wall at the other end: as far as something stands before it
                 near = strip(standing, start, axis, -face.facing, HIDDEN_M, -BEHIND_SHELF_M, BEHIND_SHELF_M)
@@ -93,6 +95,8 @@ def with_hidden_walls(scan: ScanWalls, others: np.ndarray) -> ScanWalls:
             if not GOES_ON_M <= gap <= HIDDEN_M:
                 continue
             columns = int(gap / COLUMN_M)
+            closed = strip(leaves, start, axis, -face.facing, gap, -0.10, 0.10)
+            doorway = gap <= DOORWAY_M and len(np.unique(((leaves[closed, :2] - start) @ axis / COLUMN_M).astype(int))) >= FILLED * columns
             for out in (-face.facing, face.facing):  # the side nothing was seen on
                 niche = strip(leaves, start, axis, -face.facing, gap, 0.10, NICHE_M) if out @ face.facing < 0 else np.zeros(0, dtype=int)
                 deep = len(np.unique(((leaves[niche, :2] - start) @ axis / COLUMN_M).astype(int))) >= FILLED * columns  # a closed door at the bottom of its niche
@@ -111,8 +115,11 @@ def with_hidden_walls(scan: ScanWalls, others: np.ndarray) -> ScanWalls:
                     continue
                 hidden = ScanFace(origin, origin + axis * gap, face.facing) if axis @ face.direction > 0 else ScanFace(origin + axis * gap, origin, face.facing)
                 hidden.solid = np.ones(max(1, int(round(hidden.length / 0.05))), dtype=bool)
+                added = ScanWall(len(faces), 0.0, hidden.length, wall.thickness, wall.exterior, "one-sided")
+                if doorway and not _solid_leaves(replace(scan, faces=[*faces, hidden], walls=[added])):
+                    break  # the leaf in the line of the wall is not measured well enough to open it again: the gap stays for the door
                 faces.append(hidden)
-                walls.append(ScanWall(len(faces) - 1, 0.0, hidden.length, wall.thickness, wall.exterior, "one-sided"))
+                walls.append(added)
                 break
     if len(walls) == len(scan.walls):
         return scan
