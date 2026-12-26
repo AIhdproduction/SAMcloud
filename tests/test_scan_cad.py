@@ -195,6 +195,24 @@ def test_storey_clouds_hold_one_storey_and_the_outdoor_zone_apart(tmp_path):
     assert set(np.unique(outside.classification)) == {2, 6} and manifest["outdoor"]["points"] == len(outside)
 
 
+def test_a_wall_seen_from_inside_stays_whole_however_often_it_was_seen_from_outside(tmp_path):
+    side, up = np.meshgrid(np.linspace(0, 8, 161), np.linspace(0.05, 2.5, 50))
+    inner = np.column_stack((np.full(side.size, 0.05), side.ravel(), up.ravel()))  # the outer wall from the room
+    room = _join([_plate(0, 0, 6, 8, 0.0, 102), _plate(3, 0, 6, 8, 2.6, 101)])  # no ceiling was seen along the wall
+    outer = np.repeat(inner - [0.35, 0, 0], 4, axis=0)
+    garden = _plate(-8, -5, 0, 12, -0.1, 2)
+    xyz = np.vstack((room[0], inner, outer, garden[0]))
+    classes = np.concatenate((room[1], np.full(len(inner), 100), np.full(len(outer), 6), garden[1])).astype(np.uint8)
+    source = tmp_path / "products" / "classified" / "classified.las"
+    _write_scan(source, xyz, classes, np.r_[np.full(len(room[0]) + len(inner), 1), np.full(len(outer) + len(garden[0]), 2)].astype(np.uint8))
+    levels = [{"id": "level_1", "name": "EG", "floor_z": 0.0, "ceiling_z": 2.6}]
+    save_state(tmp_path, DxfProjectState(levels=levels))
+    split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+    storey = laspy.read(storey_cloud(tmp_path, "level_1"))
+    kept = (np.asarray(storey.classification) == 100) & (np.abs(np.asarray(storey.x) - 0.05) < 0.01)
+    assert kept.sum() == len(inner)
+
+
 def test_outdated_storey_cloud_is_refused(tmp_path):
     source, _ = _split_project(tmp_path)
     assert storey_cloud(tmp_path, "level_1").is_file()
