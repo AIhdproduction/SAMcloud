@@ -364,7 +364,8 @@ def _rows_going_on(found: list[tuple[ScanFace, list[Pane]]], points: np.ndarray,
     for index, (band, panes) in enumerate(found):
         if len(panes) < ROW_OF_PANES:
             continue
-        row = replace(panes[0], **{name: float(np.median([getattr(pane, name) for pane in panes])) for name in ("width", "sill", "head")})
+        inner = panes[1:-1] if len(panes) > ROW_OF_PANES else panes  # the fields at its ends may be cut
+        row = replace(panes[0], **{name: float(np.median([getattr(pane, name) for pane in inner])) for name in ("width", "sill", "head")})
         for side in (-1, 1):
             line, axis = band, band.direction * side
             while line is not None:
@@ -383,7 +384,9 @@ def _next_panes(found: list[tuple[ScanFace, list[Pane]]], index: int, line: Scan
     def far(pane: Pane, side: int = 1) -> float:
         return float((pane.center - line.start) @ forward) + side * pane.width / 2
 
-    edge = max(far(pane) for pane in panes)
+    last_pane = max(panes, key=far)
+    cut = [last_pane] if last_pane.width < 0.75 * row.width and len(panes) > 1 else []  # what a curtain or a sash leaves of a field: read again
+    edge = max(far(pane) for pane in panes if not any(pane is part for part in cut))
     relative = solid[:, :2] - line.start
     near = (np.abs(relative @ line.facing) <= SAME_LINE_M) & (solid[:, 2] > row.sill) & (solid[:, 2] < row.head)
     beyond = np.unique(np.floor(relative[near] @ forward / CELL_M)) * CELL_M
@@ -391,19 +394,22 @@ def _next_panes(found: list[tuple[ScanFace, list[Pane]]], index: int, line: Scan
     gaps = np.flatnonzero(np.diff(beyond) > MAX_GAP_M)
     reach, joined = float(beyond[gaps[0] if len(gaps) else -1]), None
     for other, (band, others) in enumerate(found):
-        if other != index and others and _in_line(band, line):
+        if other != index and others and (_in_line(band, line) or min(abs(float((point - line.start) @ line.facing)) for point in (band.start, band.end)) <= 2 * SAME_LINE_M
+                                          and abs(float(band.direction @ line.facing)) * band.length <= 2 * SAME_LINE_M):  # either band is that sure of its line
             start = min(far(pane, -1) for pane in others)
             if edge < start < reach:
                 reach, joined = start, other
     if reach - edge < row.width:
         return None
     piece = replace(line, start=line.start + forward * edge, end=line.start + forward * reach)
-    first, last = part_in_storey(piece.start, piece.end, rooms)
-    piece = replace(piece, start=piece.start + forward * first, end=piece.start + forward * last)
+    if joined is None:  # between two glazings of the storey the front is of the storey too, also before a room nobody scanned
+        first, last = part_in_storey(piece.start, piece.end, rooms)
+        piece = replace(piece, start=piece.start + forward * first, end=piece.start + forward * last)
     if piece.length < row.width:
         return None
     added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row)
-             if not any(_crosses(pane, band) or _same_window(pane, others) for band, others in found if others)]
+             if not any(_crosses(pane, band) or _same_window(pane, [other for other in others if not any(other is part for part in cut)]) for band, others in found if others)]
+    panes[:] = [pane for pane in panes if not (any(pane is part for part in cut) and _same_window(pane, added))]
     panes += added
     if joined is None or not added or reach - max(far(pane) for pane in added) > MAX_POST_M:
         return None
@@ -608,7 +614,7 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
 
     def across_a_front(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
         """The frame at the end of a glazed front, or one of its posts, seen from the side: the front runs through the opening.  A
-        window of the room that only reaches into the front at its end is a corner window."""
+        window of the room that reaches into the front with less than a quarter of its width is a corner window."""
         normal = np.asarray((-axis[1], axis[0]))
         corner = min(rooms.query(centre + side * 0.80 * normal)[0] for side in (-1, 1)) <= 0.25
         for wall in scan.walls:
@@ -616,7 +622,7 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
             if wall.exterior and wall.evidence.startswith("glazing") and abs(float(face.direction @ axis)) < 0.1:
                 relative = centre - face.start
                 inside = width / 2 - abs(float(relative @ face.facing) + wall.thickness / 2)
-                if inside > (wall.thickness / 2 + HOST_M if corner else 0.0) and wall.start - MAX_POST_M <= float(relative @ face.direction) <= wall.end + MAX_POST_M:
+                if inside > (min(wall.thickness / 2 + HOST_M, width / 4) if corner else 0.0) and wall.start - MAX_POST_M <= float(relative @ face.direction) <= wall.end + MAX_POST_M:
                     return True
         return False
 

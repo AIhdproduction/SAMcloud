@@ -665,11 +665,34 @@ def test_row_of_panes_goes_on_through_frames_classed_as_wall():
     assert _fields_of(_front_classed_as_wall(hidden=(6,))) == [0, 1, 2, 3, 4, 8, 9][:5]  # nothing measured: no window, and the front beyond is not sure to be the same
 
 
+def test_row_goes_on_before_a_room_nobody_scanned_only_between_glazing_of_the_storey():
+    from samcloud.scan_cad.glazing import find_panes
+
+    points = _front_classed_as_wall()
+    points[(points[:, 0] > 10.4) & (points[:, 2] > 0.79), 3] = 104  # fields 7 to 9 have their frame in the window class again
+    def fields(points, *rooms):
+        ceiling = cKDTree(np.vstack([_plate(x0, 0.3, x1, 4, 2.5, 101, 0.1)[0][:, :2] for x0, x1 in rooms]))
+        return sorted(int(pane.center[0] // 1.5) for _, panes in find_panes(points, 3.2, [0.0, np.pi / 2], ceiling) for pane in panes)
+    assert fields(points, (0, 6), (10.5, 15)) == list(range(10))
+    assert fields(_front_classed_as_wall(), (0, 6)) == [0, 1, 2, 3]  # the neighbour's front is not of this storey
+
+
 def test_pane_of_a_row_starts_at_its_rail_where_nothing_is_seen_below():
     points = _front_classed_as_wall()
     dark = (points[:, 0] > 7.6) & (points[:, 0] < 8.9)  # field 5: the panel below the rail gives no echo
     assert _fields_of(points[~dark | (points[:, 2] >= 0.8)]) == list(range(10))
     assert 5 not in _fields_of(points[~dark | (points[:, 2] >= 0.95)])  # nor does the rail: no frame, no window
+
+
+def test_row_reads_the_cut_field_at_its_end_again_and_meets_the_next_glazing():
+    points = _front_classed_as_wall()
+    points[(points[:, 0] > 10.4) & (points[:, 2] > 0.79), 3] = 104
+    curtain = _panel(0, 0.0, 10.55, 11.3, 0.85, 3.0, 104)  # over the first half of field 7
+    curtain[:, 1] += 0.03
+    front = np.vstack((points, curtain[::3]))
+    front[front[:, 0] > 9.0, 1] += 0.055  # the two bands miss one line by a little more than the tolerance of one of them
+    found = _fields_of(front)
+    assert set(range(7)) <= set(found) and len(found) == len(set(found))
 
 
 def test_wall_without_any_proven_row_gets_no_window():
@@ -1651,7 +1674,7 @@ def test_window_behind_a_drawn_curtain_is_one_window():
     assert (panes[0].sill, panes[0].head) == pytest.approx((0.75, 2.2), abs=0.10)
 
 
-@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0), ("end of a front", 0), ("beside a front", 1), ("inner glazing", 1), ("corner", 1), ("outside a corner", 0),
+@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0), ("end of a front", 0), ("beside a front", 1), ("inner glazing", 1), ("corner", 1), ("outside a corner", 0), ("thick front", 0),
                                         ("in front of the wall", 0), ("no wall", 0)])
 def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
     from samcloud.scan_cad.glazing import refined_windows
@@ -1662,12 +1685,13 @@ def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
         frame[:, 1] = 5.03
     scan.frames = frame
     scan.ceiling = _plate(0, 0 if case == "inner wall" else 5, 6, 9, 2.5, 101)[0]
-    if case in ("corner", "outside a corner"):  # the glazed side front stands at the end of the window; the room lies on one side of it
+    if case in ("corner", "outside a corner", "thick front"):  # the glazed side front stands at the end of the window; the room lies on one side of it
         from samcloud.scan_cad.walls import ScanFace, ScanWall
 
-        scan.ceiling = _plate(*((0, 5, 3.0, 9) if case == "corner" else (3.4, 5, 6, 9)), 2.5, 101)[0]
-        scan.walls.append(ScanWall(len(scan.faces), 0.0, 4.0, 0.2, True, "glazing"))
-        scan.faces.append(ScanFace(np.array([3.25, 5.0]), np.array([3.25, 9.0]), np.array([1.0, 0.0])))
+        scan.ceiling = _plate(*((3.4, 5, 6, 9) if case == "outside a corner" else (0, 5, 3.0, 9)), 2.5, 101)[0]
+        face, thickness = (3.10, 0.5) if case == "thick front" else (3.25, 0.2)  # its middle at 2.85 or 3.15; the opening ends at 3.2
+        scan.walls.append(ScanWall(len(scan.faces), 0.0, 4.0, thickness, True, "glazing"))
+        scan.faces.append(ScanFace(np.array([face, 5.0]), np.array([face, 9.0]), np.array([1.0, 0.0])))
     if case == "no wall":
         scan.walls.clear()
     if case in ("end of a front", "beside a front", "inner glazing"):  # a glazed front at a right angle: the frame at its end is no window
