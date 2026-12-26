@@ -48,7 +48,7 @@ PANORAMA_RATES: dict[str, float] = {
     "dense_stereo": 38.0,          # per unit; small faces have a high per-view overhead
     "dense_fusion": 0.17,
     "classification": 1.7,         # Nomivox prompts, one SAM pass per face (~2.1 s), ~78 % of faces carry points
-    "depth_prior": 0.15,
+    "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
     "point_cleaning": 0.1,
     "plane_fill": 0.05,
     "depth_fill": 0.4,
