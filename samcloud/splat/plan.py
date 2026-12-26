@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import math
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from scipy.spatial import cKDTree
 from samcloud.core.gpu_memory import nvidia_smi
 from samcloud.splat import source
 from samcloud.splat.meta import current_source, read_json, splat_directory, write_json
-from samcloud.splat.settings import QUALITIES
+from samcloud.splat.settings import DEFAULT_TRAINER, QUALITIES, read_splat_settings
 
 SPACING_M = 0.012
 COMPACT_FACTOR = 2.5       # compact: every 30 mm, half resolution
@@ -35,7 +36,10 @@ MAX_COMPACT = 2_500_000    # phones
 EXTRA_SHARE = 0.12         # outdoors: room for filled walls and the background shell
 MAX_PIXELS = 4_000_000     # training resolution of one photo
 RESERVE_GB = 3.0           # always left free on the card for other programs
-VRAM_BASE_GB, VRAM_PER_MILLION_GB = 4.9, 0.67  # measured
+VRAM_GB = {"gsplat": (4.9, 0.67), "perf_gs": (4.9, 0.67)}  # fixed, per million splats; measured
+STEP_MS = {"gsplat": (2.2, 1.15, 1.6), "perf_gs": (2.2, 1.15, 1.6)}  # fixed, per million splats, per megapixel; measured
+OWN_DEPTH_S = (60.0, 0.25)  # fixed, per photo; measured
+OWN_DEPTH = 1               # raise when depth_points.py gives other points
 SPZ_BYTES = 16.0           # per splat, measured
 LADDER = (1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0)
 
@@ -93,34 +97,48 @@ def _checksum(path: str, modified: int, size: int) -> list[int]:
     return [checksum, size % 2**32]
 
 
-def _signature(project_dir: Path, project: dict[str, Any]) -> list[Any]:
-    """Everything the survey is made from: cameras, dense points, class set and scale."""
+def _signature(project_dir: Path, project: dict[str, Any], own: bool) -> list[Any]:
+    """Everything the survey is made from: cameras, dense points, class set and scale. ``own``: with own depth points."""
     from samcloud.core.metric_scale import metric_scale_decision
+    from samcloud.splat import depth_points
 
     clouds = []
     for path in (source.cloud_file(project_dir), project_dir / "products" / "depth" / "depth_points.npz"):
-        if path.is_file():
+        if path.is_file() and not (own and path.name == "depth_points.npz"):
             state = path.stat()
             clouds.append(_checksum(str(path.resolve()), state.st_mtime_ns, state.st_size))
     scale = metric_scale_decision(project_dir, with_estimate=True)
-    return [*current_source(project_dir), clouds, source.is_indoor(project), scale.metric, scale.units_per_metre]
+    return [*current_source(project_dir), clouds, source.is_indoor(project), scale.metric, scale.units_per_metre,
+            *(["own depth", OWN_DEPTH if depth_points.available() is None else 0] if own else [])]
 
 
-def survey(project_dir: Path) -> dict[str, Any]:
-    """Photos, resolution and number of start points per spacing; stored, because the first call reads the cloud."""
+OwnPoints = Callable[[np.ndarray, float], np.ndarray]
+
+
+def survey(project_dir: Path, own_points: OwnPoints | None = None) -> dict[str, Any]:
+    """Photos, resolution and number of start points per spacing; stored, because the first call reads the cloud.
+
+    ``own_points(stereo cloud, units per metre)`` adds points that replace the depth points of the project."""
     project_dir = Path(project_dir)
     project = source.load_project(project_dir)
-    signature = _signature(project_dir, project)
-    path = splat_directory(project_dir) / "work" / "survey.json"
+    own = own_points is not None
+    signature = _signature(project_dir, project, own)
+    path = splat_directory(project_dir) / "work" / ("survey_own.json" if own else "survey.json")
     stored = read_json(path)
     if stored is not None and stored.get("signature") == signature:
         return stored
     indoor = source.is_indoor(project)
     cameras = source.read_cameras(source.dense_model(project_dir))
     width, height, focal = cameras.table[cameras.photos[0].camera_id][:3]
-    xyz = source.read_dense_points(project_dir)
-    xyz = xyz[within_scene(xyz)]
-    unit = source.units_per_metre(project_dir, cameras, xyz)
+    if own:
+        xyz = source.read_stereo_points(project_dir, cameras)
+        xyz = xyz[within_scene(xyz)]
+        unit = source.units_per_metre(project_dir, cameras, xyz)
+        xyz = own_points(xyz, unit)
+    else:
+        xyz = source.read_dense_points(project_dir)
+        xyz = xyz[within_scene(xyz)]
+        unit = source.units_per_metre(project_dir, cameras, xyz)
     share = 1.0
     if len(xyz) > 3_000_000:  # whole 0.25 m blocks, so the density inside stays what it is
         block = np.floor((xyz - xyz.min(axis=0)) / (0.25 * unit)).astype(np.int64)
@@ -153,10 +171,11 @@ def fitting_factor(counts: dict[str, int], limit: float, start: float = 1.0) -> 
     return factor
 
 
-def capacity(free_gb: float | None) -> int:
+def capacity(free_gb: float | None, trainer: str = DEFAULT_TRAINER) -> int:
     """Splats one training can hold with ``free_gb`` free on the card (unknown: a 12 GB card)."""
-    usable = (9.0 if free_gb is None else free_gb) - RESERVE_GB - VRAM_BASE_GB
-    return int(min(MAX_PIECE, max(0.0, usable / VRAM_PER_MILLION_GB * 1e6)))
+    fixed, per_million = VRAM_GB[trainer]
+    usable = (9.0 if free_gb is None else free_gb) - RESERVE_GB - fixed
+    return int(min(MAX_PIECE, max(0.0, usable / per_million * 1e6)))
 
 
 def steps_for(kind: str, photos: int) -> int:
@@ -170,13 +189,14 @@ def downsample_for(facts: dict[str, Any], free_ram_gb: float) -> int:
     return max(1, math.ceil(math.sqrt(facts["width"] * facts["height"] / pixels) - 1e-6))
 
 
-def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ram_gb: float = 64.0) -> dict[str, Any]:
+def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ram_gb: float = 64.0,
+             trainer: str = DEFAULT_TRAINER) -> dict[str, Any]:
     """``{"fine"|"rooms"|"compact": Size, "pieces", "factor", "recommended", "reason_key"}`` from the survey."""
     if quality not in QUALITIES:
         raise ValueError(f"Unknown splat quality: {quality}")
     counts, unit, photos = facts["counts"], facts["units_per_metre"], facts["photos"] - facts["photos"] // 8
     extra = 1.0 if facts["indoor"] else 1.0 + EXTRA_SHARE
-    room, down = capacity(free_gb), downsample_for(facts, free_ram_gb)
+    room, down = capacity(free_gb, trainer), downsample_for(facts, free_ram_gb)
     if room < 500_000:
         raise source.SplatError("splat.error.gpu_memory", "Not enough free memory on the graphics card for a splat")
     result: dict[str, Any] = {"pieces": 1}
@@ -201,16 +221,17 @@ def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ra
     return result
 
 
-def training_seconds(splats: float, pixels: float, steps: int) -> float:
+def training_seconds(splats: float, pixels: float, steps: int, trainer: str = DEFAULT_TRAINER) -> float:
     """Fitted to the measured runs on an RTX 4090, loading and saving included."""
-    return steps * (2.2 + 1.15 * splats / 1e6 + 1.6 * pixels / 1e6) / 1000 + 25 + 6 * splats / 1e6
+    fixed, per_million, per_megapixel = STEP_MS[trainer]
+    return steps * (fixed + per_million * splats / 1e6 + per_megapixel * pixels / 1e6) / 1000 + 25 + 6 * splats / 1e6
 
 
-def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str) -> float:
+def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str, trainer: str = DEFAULT_TRAINER) -> float:
     photos, pixels = facts["photos"], facts["width"] * facts["height"]
 
     def seconds(size: Size) -> float:
-        return training_seconds(size.splats, pixels / size.downsample**2, size.steps)
+        return training_seconds(size.splats, pixels / size.downsample**2, size.steps, trainer)
 
     total = 0.4 * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
     if quality == "fine":
@@ -218,7 +239,7 @@ def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str) -> f
     elif quality == "rooms":
         whole, pieces = sizes["rooms"], sizes["pieces"]
         total += pieces * training_seconds(whole.splats * 1.33 / pieces, pixels / whole.downsample**2,
-                                           round(whole.steps * 1.5 / pieces))
+                                           round(whole.steps * 1.5 / pieces), trainer)
     return total / 60
 
 
@@ -227,7 +248,7 @@ def free_memory_gb() -> float | None:
     return rows[0][0] / 1024 if rows else None
 
 
-def estimate(project_dir: Path | str, quality: str) -> dict[str, Any]:
+def estimate(project_dir: Path | str, quality: str, trainer: str | None = None) -> dict[str, Any]:
     """What a run would need now. Without a dense cloud all numbers are 0 and ``reason_key`` says why.
 
     The first call of a project reads its dense cloud (some seconds to a minute); later ones are instant."""
@@ -235,13 +256,18 @@ def estimate(project_dir: Path | str, quality: str) -> dict[str, Any]:
     import psutil  # here, so that the app opens without it
 
     try:
+        trainer = trainer or read_splat_settings(project_dir)["trainer"]
         facts = survey(Path(project_dir))
-        sizes = size_for(facts, quality, free_memory_gb(), psutil.virtual_memory().available / 2**30)
+        sizes = size_for(facts, quality, free_memory_gb(), psutil.virtual_memory().available / 2**30, trainer)
     except source.SplatError as error:
         return {**empty, "reason_key": error.key}
     main = sizes[quality]
     piece = main.splats if quality != "rooms" else 1.33 * main.splats / sizes["pieces"]
-    return {"splats": main.splats, "steps": main.steps, "minutes": round(minutes_for(facts, sizes, quality), 1),
-            "vram_gb": round(VRAM_BASE_GB + VRAM_PER_MILLION_GB * piece / 1e6, 1),
+    minutes = minutes_for(facts, sizes, quality, trainer)
+    if source.own_depth(project_dir, trainer):
+        minutes += (OWN_DEPTH_S[0] + OWN_DEPTH_S[1] * facts["photos"]) / 60
+    fixed, per_million = VRAM_GB[trainer]
+    return {"splats": main.splats, "steps": main.steps, "minutes": round(minutes, 1),
+            "vram_gb": round(fixed + per_million * piece / 1e6, 1),
             "file_mb": round(main.splats * SPZ_BYTES / 1e6, 1), "pieces": sizes["pieces"],
             "recommended": sizes["recommended"], "reason_key": sizes["reason_key"]}

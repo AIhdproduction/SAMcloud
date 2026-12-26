@@ -57,7 +57,7 @@ Further documentation in [`docs/`](docs/):
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
-- [Splat](docs/splat.md): optional picture-like 3D view from an external, non-commercial trainer
+- [Splat](docs/splat.md): optional picture-like 3D view; trainers, licences and setup
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
 - [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
 - [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6
@@ -924,7 +924,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
-| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. The licence of the external trainer (PERF-GS) is not yet confirmed for commercial use |
+| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
 | DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 

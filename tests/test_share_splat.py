@@ -21,6 +21,7 @@ from samcloud.share import export, job, project
 from samcloud.share import splat as splat_share
 from samcloud.share import ui as share_ui
 from samcloud.share.providers import LocalProvider
+from samcloud.splat.meta import load_splat_meta
 from samcloud.splat.settings import write_splat_settings
 from share_browser import CHROME, browse
 from test_apriltag_gui import _element, _page_user
@@ -524,6 +525,14 @@ def test_a_running_share_blocks_the_deletion_of_its_project(tmp_path: Path, monk
 def _make_outdated(directory: Path) -> None:
     path = directory / "products" / "splat" / "splat_meta.json"
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "outdated": True}), encoding="utf-8")
+
+
+def test_a_splat_of_another_trainer_stays_shareable(tmp_path: Path) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"fine": 900, "compact": 300})
+    write_splat_settings(directory, trainer="gsplat")  # the finished splat is from PERF-GS
+    assert load_splat_meta(directory)["outdated_reason"] == "trainer"
+    assert splat_share.file_sizes(directory) and not splat_share.splat_outdated(directory)
 
 
 def test_an_outdated_splat_is_not_shared(tmp_path: Path) -> None:

@@ -28,7 +28,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
-from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note
+from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note, trainer_options
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
@@ -54,7 +54,8 @@ from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
-from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
+from samcloud.splat.licence import licence_status
+from samcloud.splat.settings import DEFAULT_QUALITY, DEFAULT_TRAINER, write_splat_settings
 
 
 class TranslatedOptions(Mapping):
@@ -492,14 +493,21 @@ def render() -> None:
 
             with ui.column().classes("w-full gap-1") as splat_box:
                 splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
-                with ui.column().classes("q-pl-md"):
-                    licence_note()
                 with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
                     splat_quality = ui.select(
                         quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
                     ).classes("w-full max-w-md").mark("create-splat-quality")
                     ui.label(t("splat.create.hint")).classes("sam-muted text-sm max-w-[52rem]")
-                    trainer_note()
+
+                    @ui.refreshable
+                    def splat_notes() -> None:
+                        licence_note(licence_status(None, splat_trainer.value))
+                        trainer_note(splat_trainer.value)
+
+                    splat_trainer = ui.select(
+                        trainer_options(), label=t("splat.trainer.label"), value=DEFAULT_TRAINER, on_change=splat_notes.refresh
+                    ).classes("w-full max-w-md").mark("create-splat-trainer")
+                    splat_notes()
 
             ai_defaults = creation_ai_defaults()
             try:
@@ -898,7 +906,8 @@ def render() -> None:
                     )
                     scan_form.cancel()
                     if splat_switch.value and not scan:
-                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value)
+                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value,
+                                             trainer=splat_trainer.value)
                     if focus_field is not None:
                         project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)

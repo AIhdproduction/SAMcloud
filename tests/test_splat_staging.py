@@ -112,9 +112,15 @@ def _project(root, *, scan=False, photos=48):
 
 def test_settings_are_off_by_default_and_never_on_for_scans(tmp_path):
     project = _project(tmp_path / "photo")
-    assert settings.read_splat_settings(project) == {"enabled": False, "quality": "fine"}
-    assert settings.write_splat_settings(project, enabled=True, quality="rooms") == {"enabled": True, "quality": "rooms"}
-    assert settings.read_splat_settings(project) == {"enabled": True, "quality": "rooms"}
+    assert settings.read_splat_settings(project) == {"enabled": False, "quality": "fine", "trainer": "gsplat"}
+    assert settings.write_splat_settings(project, enabled=True, quality="rooms") == {"enabled": True, "quality": "rooms", "trainer": "gsplat"}
+    data = yaml.safe_load((project / "project.samcloud.yml").read_text(encoding="utf-8"))
+    assert data["settings"]["splat"] == {"enabled": True, "quality": "rooms"}  # the trainer only once somebody picks one
+    assert settings.chosen_trainer(data) is None
+    assert settings.write_splat_settings(project, trainer="perf_gs")["trainer"] == "perf_gs"
+    assert settings.write_splat_settings(project, quality="fine")["trainer"] == "perf_gs" == settings.read_splat_settings(project)["trainer"]
+    with pytest.raises(ValueError):
+        settings.write_splat_settings(project, trainer="other")
     with pytest.raises(ValueError):
         settings.write_splat_settings(project, quality="best")
 
@@ -253,13 +259,33 @@ def test_browser_file_keeps_place_colour_and_size(tmp_path):
 
 
 def test_missing_trainer_is_reported_and_does_not_crash(tmp_path, monkeypatch):
-    monkeypatch.setenv(trainer.ENVIRONMENT, str(tmp_path / "nothing"))
-    assert trainer.availability() == {"ok": False, "reason_key": "splat.trainer.missing", "path": str(tmp_path / "nothing")}
     project = _project(tmp_path / "project")
-    assert run.run_splat(project, "fine") == 1
-    status = meta.load_splat_status(project)
-    assert status["state"] == "failed" and status["message_key"] == "splat.trainer.missing"
-    assert meta.load_splat_meta(project) is None
+    for kind, variable, key in (("perf_gs", trainer.ENVIRONMENT, "missing"), ("gsplat", trainer.GSPLAT_ENVIRONMENT, "gsplat_missing")):
+        monkeypatch.setenv(variable, str(tmp_path / "nothing"))
+        assert trainer.availability(kind) == {"ok": False, "reason_key": f"splat.trainer.{key}", "path": str(tmp_path / "nothing")}
+        settings.write_splat_settings(project, trainer=kind)
+        assert run.run_splat(project, "fine") == 1
+        status = meta.load_splat_status(project)
+        assert status["state"] == "failed" and status["message_key"] == f"splat.trainer.{key}"
+        assert meta.load_splat_meta(project) is None
+    assert trainer.availability()["reason_key"] == "splat.trainer.gsplat_missing"  # the default
+
+
+def test_gsplat_needs_its_python_the_known_version_and_a_graphics_card(tmp_path, monkeypatch):
+    monkeypatch.setenv(trainer.GSPLAT_ENVIRONMENT, str(tmp_path))
+    cards = [[[24000.0]], []]
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: cards[0])
+    package = tmp_path / ".venv/Lib/site-packages/gsplat-1.5.3+pt24cu124.dist-info"
+    package.mkdir(parents=True)
+    assert trainer.availability()["reason_key"] == "splat.trainer.gsplat_missing"  # no Python
+    python = trainer._python(tmp_path)
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("x", encoding="utf-8")
+    assert trainer.availability()["ok"]
+    cards.reverse()
+    assert trainer.availability()["reason_key"] == "splat.trainer.no_gpu"
+    package.rename(package.with_name("gsplat-2.0.0.dist-info"))
+    assert trainer.availability()["reason_key"] == "splat.trainer.gsplat_version"
 
 
 def _fake_trainer(root, monkeypatch):
@@ -282,13 +308,13 @@ def test_patch_goes_into_a_copy_and_only_fits_the_known_version(tmp_path, monkey
     root = tmp_path / "perf-gs"
     _fake_trainer(root, monkeypatch)
     before = {name: (root / name).read_bytes() for name in trainer._HASHES}
-    assert trainer.availability()["ok"]
+    assert trainer.availability("perf_gs")["ok"]
     copy = trainer.patched_copy(root)
     assert copy != root and copy == trainer.patched_copy(root)
     assert "samcloud_hooks" in (copy / trainer._APP).read_text(encoding="utf-8")
     assert {name: (root / name).read_bytes() for name in trainer._HASHES} == before
     (root / trainer._APP).write_text("another version", encoding="utf-8")
-    assert trainer.availability()["reason_key"] == "splat.trainer.wrong_version"
+    assert trainer.availability("perf_gs")["reason_key"] == "splat.trainer.wrong_version"
 
 
 # ---- run ----
@@ -335,7 +361,7 @@ def fake_run(tmp_path, monkeypatch):
                   {"all": part, "no_persons": part, "even": {"no_persons": part}} if "path" in photo else {} for photo in job["photos"]}
         open(job["out"], "w", encoding="utf-8").write(json.dumps(result))
 
-    monkeypatch.setattr(trainer, "availability", lambda: {"ok": True, "reason_key": "", "path": "x"})
+    monkeypatch.setattr(trainer, "availability", lambda kind="gsplat": {"ok": True, "reason_key": "", "path": "x"})
     monkeypatch.setattr(trainer, "train", train)
     monkeypatch.setattr(trainer, "run_worker", worker)
     monkeypatch.setattr(scene, "label_photos", labels)
@@ -556,7 +582,7 @@ def test_pipeline_step_exists_only_when_switched_on_and_never_fails_the_run(tmp_
 def test_worker_stops_and_says_which_memory_ran_short(tmp_path, monkeypatch):
     sleeper = tmp_path / "sleeper.py"
     sleeper.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
-    monkeypatch.setattr(trainer, "trainer_directory", lambda: tmp_path)
+    monkeypatch.setattr(trainer, "trainer_directory", lambda kind: tmp_path)
     monkeypatch.setattr(trainer, "patched_copy", lambda root: tmp_path)
     monkeypatch.setattr(trainer, "_python", lambda root: sys.executable)
     monkeypatch.setattr(trainer, "WORKER", sleeper)

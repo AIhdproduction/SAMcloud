@@ -33,7 +33,7 @@ def splat_share_available(project_dir: Path | str, project: dict[str, Any] | Non
 
 def splat_outdated(project_dir: Path | str) -> bool:
     """True when the point cloud is newer than the splat: it has other coordinates and is not offered for sharing."""
-    return bool((load_splat_meta(project_dir) or {}).get("outdated")) and read_splat_settings(project_dir)["enabled"]
+    return (load_splat_meta(project_dir) or {}).get("outdated_reason") == "source" and read_splat_settings(project_dir)["enabled"]
 
 
 def unavailable_text(project_dir: Path | str) -> str:
@@ -47,7 +47,7 @@ def unavailable_text(project_dir: Path | str) -> str:
 def file_sizes(project_dir: Path | str) -> dict[str, int]:
     """Size in bytes of every splat file of the project, smallest first (empty = none finished, outdated, or switched off)."""
     meta = load_splat_meta(project_dir)
-    if meta is None or meta.get("outdated") or not read_splat_settings(project_dir)["enabled"]:
+    if meta is None or meta["outdated_reason"] == "source" or not read_splat_settings(project_dir)["enabled"]:
         return {}
     folder = splat_directory(project_dir)
     sizes = {key: (folder / entry["path"]).stat().st_size for key, entry in meta["files"].items()}
