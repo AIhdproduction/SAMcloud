@@ -112,6 +112,19 @@ def test_walls_and_rooms_of_an_attic_follow_the_roof(tmp_path):
     assert max(highest) == pytest.approx(3.0, abs=0.05) and min(highest) < 1.4
 
 
+def test_the_front_of_rooms_nobody_scanned_keeps_its_height():
+    from copy import deepcopy
+
+    plan = _attic()
+    front = deepcopy(next(wall for wall in plan.walls if abs(wall.centreline[0][1] - wall.centreline[1][1]) < 0.01 and wall.thickness_m > 0.25))
+    front.id, front.body_id, front.height_m = "W_FRONT", None, 2.9
+    front.centreline = [[x, -9.0] for x, _ in front.centreline]
+    plan.walls.append(front)
+    walls = {wall.tag: wall.params for wall in build_scene(plan).elements.values() if hasattr(wall.params, "follows_ceiling")}
+    assert walls["W_FRONT"].height == pytest.approx(front.height_m) and not walls["W_FRONT"].follows_ceiling  # the ceiling nearest to it belongs to a room 9 m away
+    assert any(params.follows_ceiling for params in walls.values())
+
+
 def _scan(walls, frames=(), floor=None, rays=None):
     """``walls``: (start, end, facing, thickness, exterior, evidence)."""
     faces = [ScanFace(np.asarray(a, dtype=float), np.asarray(b, dtype=float), np.asarray(f, dtype=float), solid=np.ones(1, dtype=bool)) for a, b, f, *_ in walls]

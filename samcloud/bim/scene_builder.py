@@ -3502,6 +3502,7 @@ def _end_walls_below_stairs(scene: Scene, plan: BuildingPlan, footprints: dict[s
 
 
 LOW_UNDER_ROOF = 0.6  # a wall lower than this share of the roof over it stays a low wall
+NO_ROOM_M = 2.0  # a wall this far from every room has no known ceiling: the front of rooms nobody scanned
 
 
 def _end_walls_at_the_roof(
@@ -3509,7 +3510,8 @@ def _end_walls_at_the_roof(
 ) -> list[dict[str, Any]]:
     """Let every wall under a roof slope end at the ceiling pieces above it (``WallParams.follows_ceiling``); a wall that stands where
     the roof lies on the floor is removed.  Only storeys with a ceiling measured slope by slope (``PlanRoom.ceiling_steps`` planes):
-    in other storeys a wall may reach above a suspended ceiling."""
+    in other storeys a wall may reach above a suspended ceiling.  A wall without a room beside it keeps its height: the ceiling
+    spread over it belongs to a room elsewhere."""
     from samcloud.bim.core.geometry.roof import top_faces, top_z, volume
     from samcloud.bim.structure_scene import room_ceiling_pieces
 
@@ -3518,8 +3520,10 @@ def _end_walls_at_the_roof(
     pieces = [(outline, (0.0, 0.0, z) if normal is None else (-normal[0], -normal[1], offset))
               for (room, *_), cover in zip(pending, grown) for part in _polygons(make_valid(cover))
               for outline, z, normal, offset, _measured in room_ceiling_pieces(room, upm, elevation + height, part)]
-    changed = []
+    rooms, changed = unary_union([shell for *_, shell in pending]), []
     for key, footprint in footprints.items():
+        if footprint.distance(rooms) > NO_ROOM_M:
+            continue
         wall = scene.elements.get(key)
         over = [plane for outline, plane in pieces if outline.intersection(footprint).area > 1e-4]
         base = elevation + float(wall.params.base_offset) if wall is not None else 0.0
