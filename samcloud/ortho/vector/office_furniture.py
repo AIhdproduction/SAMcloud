@@ -873,6 +873,44 @@ def disproven_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, t
     return _labelled_otherwise(xy, h, names, outline)
 
 
+def _on_legs(xy: np.ndarray, h: np.ndarray) -> bool:
+    """Legs near the floor: three or more separate thin spots, spread both ways (a crate or a rack base is one long piece)."""
+    low = xy[(h > 0.05) & (h < 0.30)]
+    if len(low) < _LEG_MIN_POINTS:
+        return False
+    origin = low.min(0) - 0.1
+    size = np.ceil((low.max(0) + 0.1 - origin) / _CELL).astype(int) + 1
+    raster = _Raster(float(origin[0]), float(origin[1]), int(size[0]), int(size[1]))
+    _, _, stats, centres = cv2.connectedComponentsWithStats(cv2.dilate(raster.mask(low), _kernel(3)), connectivity=8)
+    spots = stats[1:]
+    if len(spots) < 3 or spots[:, [cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT]].max() * _CELL > 0.18:
+        return False
+    return float(np.ptp(centres[1:], axis=0).min()) * _CELL >= 0.2
+
+
+def proven_new_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, floor_z: float, units_per_metre: float) -> bool:
+    """A chair to be ADDED needs a proof (plan units, the instance's points): a seat label, or legs, or a seat with room
+    under it (a box has a level top too, but its sides are closed down to the floor)."""
+    upm = float(units_per_metre)
+    outline = shapely.affinity.scale(footprint, 1.0 / upm, 1.0 / upm, origin=(0.0, 0.0))
+    xy, h = points[:, :2] / upm, (points[:, 2] - floor_z) / upm
+    pick = names[(h > 0.05) & (h < 1.4)]
+    if len(pick) and np.mean([any(word in name for word in _SEAT_WORDS) for name in pick]) >= _MIN_CHAIR_SHARE:
+        return True
+    if _on_legs(xy, h):
+        return True
+    seat = seat_of(xy, h, outline)
+    if seat is None or seat.under < _SEAT_MIN_UNDER:
+        return False
+    corners = [np.asarray(point) for point in outline.minimum_rotated_rectangle.exterior.coords[:4]]
+    low, high = np.min(corners, axis=0) - 0.3, np.max(corners, axis=0) + 0.3
+    size = np.ceil((high - low) / _CELL).astype(int) + 1
+    raster = _Raster(float(low[0]), float(low[1]), int(size[0]), int(size[1]))
+    below = [(0.08, max(seat.level - 0.08, 0.2))]
+    sides = _closed_sides(corners, xy, h, raster.mask(xy[:0]), raster, seat.level, below)
+    return sum(share >= _CLOSED_SIDE for share, _ in sides) < 2
+
+
 def free_top(table: Found, xy: np.ndarray, h: np.ndarray, cls: np.ndarray, chairs: list[Found]) -> bool:
     """A desk-high plate that is no corpus: no long side closed from floor to top, and two or more chairs along a long side."""
     if not _MIN_TOP <= table.top_m <= _STANDING_FROM:

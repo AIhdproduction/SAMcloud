@@ -697,6 +697,33 @@ def add_table_legs(items: list[Any], floor_z: float, upm: float, settings: Furni
         report.setdefault("table_prior_legs", []).append({"id": item.id, "label": label, "gap_m": round((bottom - floor_z) / upm, 3)})
 
 
+def _is_measured_table(item: Any) -> bool:
+    return (item.fit or {}).get("measured_by") == "office_furniture" and str(item.semantic_label or "").lower() in ("table", "desk")
+
+
+def _stop_at_storage(shape: Polygon, shift: tuple[float, float], items: list[Any], item: Any, upm: float) -> tuple[float, float] | None:
+    """The longest part of ``shift`` that does not push ``shape`` further into a cabinet, shelf or built-in; None for none."""
+    from shapely.affinity import translate
+
+    from samcloud.ortho.vector.office_furniture import _STORAGE
+
+    storage = unary_union([polygon for other in items if other is not item
+                           and (other.layer == "A-EINB" or {str(other.semantic_label or "").lower(), str(other.label or "").lower()} & _STORAGE)
+                           and (polygon := _polygon(other.footprint)) is not None])
+    limit = shape.intersection(storage).area + 1e-4 * upm * upm
+
+    def free(part: float) -> bool:
+        return translate(shape, part * shift[0], part * shift[1]).intersection(storage).area <= limit
+
+    if free(1.0):
+        return shift
+    low, high = 0.0, 1.0
+    for _ in range(12):
+        middle = (low + high) / 2
+        low, high = (middle, high) if free(middle) else (low, middle)
+    return None if low * np.hypot(*shift) < 0.005 * upm else (low * shift[0], low * shift[1])
+
+
 def move_furniture_out_of_walls(
     items: list[Any],
     wall_area: Any,
@@ -704,11 +731,12 @@ def move_furniture_out_of_walls(
     settings: FurnitureTidySettings,
     report: dict[str, Any],
 ) -> None:
-    """Items reaching into a wall body move out of it (kitchen units excluded: :func:`cut_kitchen_at_walls`)."""
+    """Items reaching into a wall body move out of it (kitchen units excluded: :func:`cut_kitchen_at_walls`).
+    A measured table goes last and stops where it touches a storage piece."""
     if not settings.furniture_wall_shift or wall_area is None or wall_area.is_empty:
         return
     max_shift = float(settings.furniture_wall_max_shift_m) * upm
-    for item in items:
+    for item in sorted(items, key=_is_measured_table):
         if _kind(item) in _KITCHEN_KINDS:
             continue
         shape = _polygon(item.footprint)
@@ -724,6 +752,11 @@ def move_furniture_out_of_walls(
         if shift is None:
             report.setdefault("furniture_in_walls_left", []).append({"id": item.id, "m2": round(inside / (upm * upm), 3)})
             continue
+        if _is_measured_table(item):
+            shift = _stop_at_storage(shape, shift, items, item, upm)
+            if shift is None:
+                report.setdefault("furniture_in_walls_left", []).append({"id": item.id, "m2": round(inside / (upm * upm), 3)})
+                continue
         _translate_item(item, shift[0], shift[1])
         report.setdefault("furniture_moved_out_of_walls", []).append(
             {"id": item.id, "label": item.semantic_label or item.label, "m2": round(inside / (upm * upm), 3),

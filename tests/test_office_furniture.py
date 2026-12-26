@@ -12,7 +12,7 @@ from samcloud.bim.furniture_recon.discover import discover_missing_items
 from samcloud.bim.furniture_recon.pipeline import reconstruct_items
 from samcloud.bim.plan_model import PlanFurniture, _apply_depth_rules
 from samcloud.dxf.las_source import Frame
-from samcloud.ortho.vector.office_furniture import (add_office_furniture, check_table_items, disproven_chair, find_office_furniture,
+from samcloud.ortho.vector.office_furniture import (add_office_furniture, check_table_items, disproven_chair, find_office_furniture, proven_new_chair,
                                                     free_top, measured_item, merge_into_layers)
 
 STEP = 0.015
@@ -549,3 +549,19 @@ def test_a_plan_table_that_cannot_be_one_is_not_called_a_table():
     assert [item.id for item in kept] == ["F2", "F3", "F4", "F5"]
     assert [item.semantic_label for item in kept] == ["furniture", "furniture", "coffee table", "table"]
     assert [entry["id"] for entry in report] == ["F1", "F2", "F3"]
+
+
+def test_a_chair_is_only_added_with_a_seat_label_legs_or_a_seat_with_room_under_it():
+    chair, crate, rack = Scene(), Scene(), Scene()
+    chair.chair(0.3, 0.2)
+    crate.solid(0.05, 0.02, 0.55, 0.4, 0.45)  # a level top at seat height, closed to the floor
+    for y in (0.0, 0.4):  # two long beams on the floor and an upright board
+        rack.face((0.0, y), (0.8, y), 0.05, 0.12)
+    rack.face((0.4, 0.0), (0.4, 0.4), 0.12, 1.0)
+    for scene, proven in ((chair, True), (crate, False), (rack, False)):
+        points, names = _points(scene)
+        outline = box(*points[:, :2].min(0), *points[:, :2].max(0))
+        unlabelled = np.full(len(points), "", dtype="<U20")
+        assert proven_new_chair(points, unlabelled, outline, 0.0, 1.0) == proven
+        assert proven_new_chair(points, np.full(len(points), "table", dtype="<U20"), outline, 0.0, 1.0) == proven
+        assert proven_new_chair(points, np.full(len(points), "armchair", dtype="<U20"), outline, 0.0, 1.0)

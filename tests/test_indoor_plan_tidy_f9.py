@@ -9,7 +9,7 @@ from shapely.geometry import Polygon, box
 
 from samcloud.bim.plan_model import PlanFurniture
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, WallRun, _Face, _facade_flucht
-from samcloud.ortho.vector.plan_furniture_tidy import FurnitureTidySettings, desks_under_monitors, tidy_plan_furniture
+from samcloud.ortho.vector.plan_furniture_tidy import FurnitureTidySettings, desks_under_monitors, move_furniture_out_of_walls, tidy_plan_furniture
 
 
 def _ring(x0, y0, x1, y1):
@@ -127,3 +127,22 @@ def test_a_lowered_desk_keeps_no_monitor_in_its_mesh() -> None:
     monitor = _monitor("F002", (0.5, 0.3, 1.0, 0.4), z0=0.83)
     desks_under_monitors([desk, monitor], [], None, 0.0, 1.0, FurnitureTidySettings(), {})
     assert desk.z_max == pytest.approx(0.83) and max(v[2] for v in desk.mesh["vertices"]) == pytest.approx(0.83)
+
+
+def test_the_wall_rule_does_not_push_a_measured_table_into_a_cabinet() -> None:
+    wall = box(-0.5, 0.0, 0.0, 6.0)
+    shelf = _item("F002", "Regal", None, "A-FURN", (0.0, 0.0, 1.5, 1.0), 0.0, 1.1, semantic="shelf")
+    table = _item("F001", "Schreibtisch", None, "A-FURN", (-0.16, 1.05, 1.44, 4.0), 0.0, 0.72, semantic="desk",
+                  fit={"measured_by": "office_furniture"})
+    settings = FurnitureTidySettings()
+    report: dict = {}
+    move_furniture_out_of_walls([table, shelf], wall, 1.0, settings, report)
+    desk = Polygon(table.footprint)
+    assert desk.intersection(wall).area < 0.01 and desk.intersection(Polygon(shelf.footprint)).area < 0.001
+    # a shelf right beside it along the whole way: the table only comes as far as touching
+    blocking = _item("F002", "Regal", None, "A-FURN", (1.5, 1.0, 2.0, 4.0), 0.0, 1.1, semantic="shelf")
+    west = _item("F001", "Schreibtisch", None, "A-FURN", (-0.16, 1.05, 1.44, 4.0), 0.0, 0.72, semantic="desk",
+                 fit={"measured_by": "office_furniture"})
+    move_furniture_out_of_walls([west, blocking], wall, 1.0, settings, report)
+    assert Polygon(west.footprint).intersection(Polygon(blocking.footprint)).area < 0.001
+    assert Polygon(west.footprint).bounds[2] == pytest.approx(1.5, abs=0.002)
