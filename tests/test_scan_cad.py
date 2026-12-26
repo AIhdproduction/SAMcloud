@@ -1679,3 +1679,33 @@ def test_what_stands_at_the_edge_of_the_floor_up_to_the_ceiling_bounds_the_room(
     behind = _walls_of(_wall_surface(0, 0, 8, 0, (2, 3)), _wall_surface(0, 4.6, 8, 4.6, (2, 3)))
     assert added(scan=behind) == []  # fitted cupboards before a wall
     assert with_screens(room, np.zeros((0, 4))) is room
+
+
+def test_a_wall_goes_on_behind_the_shelves_that_hide_it():
+    from dataclasses import replace
+
+    from samcloud.scan_cad.screens import with_hidden_walls
+
+    xy = lambda x0, x1, y0, y1, step=0.05: np.stack(np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step)), axis=-1).reshape(-1, 2)
+    room = _walls_of(_wall_surface(0, 0, 3, 0, (2, 3)), _wall_surface(8, 0, 11, 0, (2, 3)), _wall_surface(0, 0, 0, 4, (2, 3)), _wall_surface(11, 0, 11, 4, (2, 3)))
+    side = 1 if room.faces[0].facing[1] > 0 else -1  # the side of the room
+
+    def added(shelf=(3.0, 8.0), depth=0.4, floor_from=0.0, code=117, scan=room):
+        boards = [np.column_stack((np.arange(*shelf, 0.03), np.full(len(np.arange(*shelf, 0.03)), side * depth), np.full(len(np.arange(*shelf, 0.03)), at))) for at in np.arange(0.2, 2.0, 0.3)]
+        points, over = np.vstack(boards), xy(0, 11, 0.45, 4) * (1, side)
+        floor = xy(0, 11, floor_from, 4) * (1, side)
+        found = with_hidden_walls(replace(scan, floor=floor, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=np.zeros((0, 4))), np.column_stack((points, np.full(len(points), code))))
+        return found.walls[len(scan.walls):]
+
+    (hidden,) = added()
+    assert hidden.end - hidden.start == pytest.approx(5.0, abs=0.3) and hidden.evidence == "one-sided"
+    assert added(shelf=(3.0, 5.0)) == []  # nothing stands in the rest of the opening: nothing hides a wall there
+    assert added(floor_from=-3.0) == []  # the floor goes on behind the shelf: a wide opening
+    assert added(depth=1.5) == []  # a shelf in the room
+    assert added(code=105) == []  # a flight
+    beside = _walls_of(_wall_surface(0, 0, 3, 0, (2, 3)), _wall_surface(4.2, 0, 4.2, 4, (2, 3)))
+    door = np.array([(x, -side * 0.3, z, 103.0) for x in np.arange(3.02, 4.2, 0.03) for z in np.linspace(0.12, 2.05, 40)])
+    over = xy(0, 4.2, 0.1, 4) * (1, side)
+    found = with_hidden_walls(replace(beside, floor=over, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=door), door)
+    (leaf,) = found.walls[len(beside.walls):]
+    assert found.faces[leaf.face].start[1] == pytest.approx(-side * 0.3, abs=0.05)  # a closed door at the bottom of its niche

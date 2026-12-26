@@ -106,6 +106,7 @@ class ScanWalls:
     rays: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))  # scanner and measured point, each x, y, height
     frames: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # wall, door and window points: x, y, height, class
     floor: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # plan points where the floor was seen
+    others: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # points of no wall, floor, ceiling or plant class: x, y, height, class
 
 
 def _runs(flags: np.ndarray, gap: int) -> list[tuple[int, int]]:
@@ -581,16 +582,16 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     from samcloud.scan_cad.evidence import without_refuted_walls
     from samcloud.scan_cad.glazing import MAX_POST_M, glaze
     from samcloud.scan_cad.roof import sloped_wall_points
-    from samcloud.scan_cad.screens import with_screens
+    from samcloud.scan_cad.screens import with_hidden_walls, with_screens
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
     rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
     slopes = sloped_wall_points(points[~outdoor], ceiling)  # from outdoors the tiles are seen
     ceiling = np.vstack((ceiling, slopes[slopes[:, 2] >= KNEE_M]))
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
-    scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
+    scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor, others=others))
     scan = glaze(leaves_as_one_wall(scan, MAX_POST_M), framed, top_m)  # the panes stand in the whole wall, but in no wider one
-    scan = without_reveals(with_screens(leaves_as_one_wall(scan), others))
+    scan = without_reveals(with_screens(with_hidden_walls(leaves_as_one_wall(scan), others), others))
     scan = without_moved_leaves(scan)
     return without_open_leaves(scan, points) if top_m - 0.25 > FRAME_HEAD_M[1] else scan  # in a lower storey a wall is no taller than a door
 
@@ -916,6 +917,7 @@ def _closed_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float,
     return found
 
 
+LEAF_TILT = 0.02
 SOLID_LEAF_M = (0.70, 2.40)  # one leaf or two
 STEP_M = 0.005  # a leaf lies this far before or behind the wall beside it; a stretch of wall called door is flush with it
 HANDLE_M = (0.025, 0.09)  # reach of a handle from the leaf
@@ -958,6 +960,15 @@ def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
             return (all(len(np.unique((height[side] / 0.1).astype(int))) >= 0.7 * 18 for side in sides)
                     and len(np.unique(column[head])) >= 0.7 * (high - low) / ALONG_M)
 
+        def between_jambs(a: int, b: int) -> tuple[int, int]:
+            """The door points go on over the wall beside the leaf: the leaf is what lies between the two jambs."""
+            inside = door & front & (column >= a) & (column < b) & (height < 1.9)
+            if not inside.any():
+                return a, b
+            off = np.abs(across - np.median(across[inside]))
+            jambs = np.flatnonzero(((raster((off > HANDLE_M[0]) & (off < 0.12)) >= 1).mean(axis=1) >= 0.9)[a:b + 1]) + a
+            return (int(jambs[0]), int(jambs[-1]) + 1) if len(jambs) and LEAF_M[0] <= (jambs[-1] - jambs[0]) * ALONG_M <= LEAF_M[1] else (a, b)
+
         every, doors = raster(front), raster(front & door)
         filled = ((every >= 2) & (doors > 0.5 * every)).mean(axis=1)
         heads = np.zeros(columns, dtype=bool)
@@ -966,14 +977,20 @@ def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
         # notices on the leaf or a table before it: the head of the frame over it, door on both sides or as wide as the head, the surface goes on
         noticed = [(a, b) for (a, end), (start, b) in zip(runs, runs[1:]) if (b - a) * ALONG_M <= LEAF_M[1] and heads[a:b].mean() >= 0.8
                    and (every[end:start] >= 2).mean() >= 0.7 and filled[a:b].mean() >= 0.45]
-        noticed += [(a, b) for a, b in _runs(heads, 1) if (b - a) * ALONG_M <= LEAF_M[1] and (every[a:b] >= 2).mean() >= 0.6 and filled[a:b].mean() >= 0.35]
+        noticed += [(a, b) for a, b in (between_jambs(*run) for run in _runs(heads, 1)) if (b - a) * ALONG_M <= LEAF_M[1] and (every[a:b] >= 2).mean() >= 0.6 and filled[a:b].mean() >= 0.35]
+        taken: list[tuple[int, int]] = []
         for a, b in [*runs, *noticed]:
             low, high = a * ALONG_M, b * ALONG_M
-            if not SOLID_LEAF_M[0] <= high - low <= SOLID_LEAF_M[1] or min(high, length - SOLID_BEYOND_M) - max(low, SOLID_BEYOND_M) < 0.30 or (a, b) not in noticed and filled[a:b].mean() < 0.65:
+            if any(a < end and start < b for start, end in taken) or not SOLID_LEAF_M[0] <= high - low <= SOLID_LEAF_M[1]:
+                continue
+            if min(high, length - SOLID_BEYOND_M) - max(low, SOLID_BEYOND_M) < (0.10 if (a, b) in noticed else 0.30) or (a, b) not in noticed and filled[a:b].mean() < 0.65:
                 continue
             inside = (along > low + 0.05) & (along < high - 0.05) & front
             leaf = float(np.median(across[inside & door]))
-            if np.mean(np.abs(across[inside & door & (height < 1.9)] - leaf) <= (0.015 if (a, b) in noticed else 0.01)) < 0.7:
+            low_door = inside & door & (height < 1.9) & (np.abs(across - leaf) <= 0.04)
+            tilt = float(np.polyfit(along[low_door], across[low_door], 1)[0]) if (a, b) in noticed and low_door.sum() >= 50 else 0.0
+            plane = leaf + float(np.clip(tilt, -LEAF_TILT, LEAF_TILT)) * (along - (low + high) / 2)  # never quite parallel to the wall
+            if np.mean(np.abs(across - plane)[inside & door & (height < 1.9)] <= (0.015 if (a, b) in noticed else 0.01)) < 0.7:
                 continue  # no plane: a leaf that stands open, or door points of several things
             steps = []
             for first, last in ((low - 0.35, low - 0.05), (high + 0.05, high + 0.35)):
@@ -989,6 +1006,7 @@ def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
             behind = raster((off < -WALL_BEHIND_M[0]) & ~door)[a:b]
             if (behind >= 2).mean() >= 0.5:
                 continue
+            taken.append((a, b))
             found.append((origin + face.direction * (low + high) / 2 - face.facing * wall.thickness / 2, face.direction, high - low, wall.thickness))
     return found
 

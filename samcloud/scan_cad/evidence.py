@@ -41,6 +41,9 @@ DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
 FRAMED = 0.08  # share of door and window surface: three posts and a rail
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
+SAME_PLANE_M = 0.04
+SAME_SHEET = 0.6
+SHEET_LENGTH_M = 1.0  # a person before a wall is narrower
 RAILING_M = 1.3  # above the treads: higher than any railing
 ABOVE_STAIR = 0.35
 
@@ -121,7 +124,7 @@ def _why_refuted(
 
 def refuted_walls(scan: ScanWalls) -> dict[int, str]:
     """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``open`` | ``indoors`` | ``doubled``.  Glass is judged by its panes, not here."""
-    frames, floor, ceiling = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling))
+    frames, floor, ceiling, others = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling, scan.others))
     found: dict[int, str] = {}
     framed: set[int] = set()
     if not len(frames):
@@ -156,6 +159,13 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
             top = max(top, rows * HEIGHT_M)
 
         if rows > 0:
+            same, place = _near(others, scan.faces[wall.face].start + axis * wall.start, axis, length, SAME_PLANE_M)
+            same, place = (values[~np.isin(others[same, 3], (105, 107))] for values in (same, place))
+            lower = np.zeros((columns, 40), dtype=bool)
+            lower[raster(place), np.clip((others[same, 2] / HEIGHT_M).astype(int), 0, 39)] = True
+            under = int(np.percentile(height, 5) / HEIGHT_M) if len(height) else 0
+            if under and length >= SHEET_LENGTH_M and lower[:, :under].mean() >= SAME_SHEET:  # the lower part of the same sheet is called furniture; clothes or a chest below a sash are not one plane
+                along, height = np.concatenate((along, place)), np.concatenate((height, others[same, 2]))
             tall = np.zeros((columns, rows + 3), dtype=int)  # under a slope the wall is higher at one end
             row = (height / HEIGHT_M).astype(int)
             np.add.at(tall, (raster(along[row < rows + 3]), row[row < rows + 3]), 1)

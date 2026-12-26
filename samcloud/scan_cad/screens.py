@@ -5,6 +5,7 @@ a rough cellar wall the classes know nothing about.  Heights are metres above th
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -27,6 +28,10 @@ FILLED = 0.8
 WALL_NEAR_M = 0.9  # a wall this close bounds the room already, the things before it are furniture
 FLOOR_HERE, FLOOR_THERE = 0.5, 0.1  # share of the strip beside it with floor: it stands at the edge of the storey, not in a room
 THICK_M = 0.10
+HIDDEN_M = 12.0  # longest stretch of a wall behind shelves
+NICHE_M = 0.45
+BEHIND_SHELF_M = 0.8  # what hides it stands this close before it
+UNSEEN = 0.1  # share of the stretch with anything seen on the other side: an opening, not a hidden wall
 DOOR_COLUMNS = 25  # a wall goes on over its doors and passages
 
 
@@ -45,11 +50,78 @@ def _beside_walls(scan: ScanWalls, start: np.ndarray, axis: np.ndarray, columns:
     return covered
 
 
+def with_hidden_walls(scan: ScanWalls, others: np.ndarray) -> ScanWalls:
+    """``scan`` with a wall ("one-sided") that goes on behind shelves: from the end of a wall in its line to the next wall, with
+    something standing before it along the whole stretch, the room on that side and nothing at all seen on the other."""
+    if not len(others) or not len(scan.ceiling):
+        return scan
+    low = [points[points[:, 2] < 2.1] for points in (others, scan.frames)]  # over a low ceiling the storey above may begin
+    seen = np.vstack((low[0][:, :2], low[1][:, :2], scan.floor[:, :2], scan.ceiling[:, :2]))
+    standing = np.vstack((low[0][~np.isin(low[0][:, 3], STAIR_CODES)], low[1]))
+    standing, room = standing[standing[:, 2] > 0.1], np.vstack((scan.floor[:, :2], scan.ceiling[:, :2]))
+    leaves = standing[standing[:, 3] == 103]
+
+    def strip(points: np.ndarray, start: np.ndarray, axis: np.ndarray, out: np.ndarray, length: float, near: float, far: float) -> np.ndarray:
+        relative = points[:, :2] - start
+        along, across = relative @ axis, relative @ out
+        return np.flatnonzero((along >= 0) & (along < length) & (across > near) & (across < far))
+
+    bodies = [(face.start + face.direction * wall.start, face.start + face.direction * wall.end, face, wall) for wall in scan.walls for face in (scan.faces[wall.face],)]
+    faces, walls = list(scan.faces), list(scan.walls)
+    for first, last, face, wall in bodies:
+        if wall.evidence in ("arc", "sheet") or wall.end - wall.start < GOES_ON_M:
+            continue
+        for start, axis in ((last, face.direction), (first, -face.direction)):
+            gaps = []
+            for a, b, other_face, other in bodies:
+                if other is wall:
+                    continue
+                turn = abs(float(axis[0] * other_face.direction[1] - axis[1] * other_face.direction[0]))
+                normal = np.asarray((-axis[1], axis[0]))
+                sides = float((a - start) @ normal), float((b - start) @ normal)
+                low, high = sorted(sides)
+                if turn < 0.1:
+                    if max(abs(low), abs(high)) <= IN_LINE_M:
+                        gaps.append(min(float((a - start) @ axis), float((b - start) @ axis)))
+                elif turn > 0.7 and low - IN_LINE_M <= 0 <= high + IN_LINE_M:
+                    gaps.append(float((a - start) @ axis + min(max(sides[0] / (sides[0] - sides[1]), 0.0), 1.0) * (b - a) @ axis))
+            gap = min((value for value in gaps if value > 0.05), default=0.0)
+            if not gap:  # no wall at the other end: as far as something stands before it
+                near = strip(standing, start, axis, -face.facing, HIDDEN_M, -BEHIND_SHELF_M, BEHIND_SHELF_M)
+                runs = _runs(np.bincount(((standing[near, :2] - start) @ axis / COLUMN_M).astype(int), minlength=1) >= ROWS, 3)
+                gap = runs[0][1] * COLUMN_M if runs and runs[0][0] <= 3 and runs[0][1] * COLUMN_M >= MIN_LENGTH_M else 0.0
+            if not GOES_ON_M <= gap <= HIDDEN_M:
+                continue
+            columns = int(gap / COLUMN_M)
+            for out in (-face.facing, face.facing):  # the side nothing was seen on
+                niche = strip(leaves, start, axis, -face.facing, gap, 0.10, NICHE_M) if out @ face.facing < 0 else np.zeros(0, dtype=int)
+                deep = len(np.unique(((leaves[niche, :2] - start) @ axis / COLUMN_M).astype(int))) >= FILLED * columns  # a closed door at the bottom of its niche
+                origin = start - face.facing * float(np.median((start - leaves[niche, :2]) @ face.facing)) if deep else start
+                edge = origin - face.facing * (wall.thickness if out @ face.facing < 0 else 0.0)
+                beyond = strip(seen, edge, axis, out, gap, 0.10, 1.2)
+                if len(np.unique(((seen[beyond] - start) @ axis / COLUMN_M).astype(int))) > UNSEEN * columns:
+                    continue
+                before = strip(standing, origin, axis, -out, gap, -0.10, BEHIND_SHELF_M)
+                cells = np.zeros((columns + 1, int(2.2 / HEIGHT_M) + 1), dtype=bool)
+                cells[((standing[before, :2] - start) @ axis / COLUMN_M).astype(int), (standing[before, 2] / HEIGHT_M).astype(int)] = True
+                inside = np.unique(((room[strip(room, start, axis, -out, gap, 0.10, 1.2)] - start) @ axis / COLUMN_M).astype(int))
+                if (cells.sum(axis=1)[:columns] >= ROWS).mean() < FILLED or len(inside) < FILLED * columns:
+                    continue
+                if _beside_walls(replace(scan, faces=faces, walls=walls), start, axis, columns, IN_LINE_M).mean() > 0.3:
+                    continue
+                hidden = ScanFace(origin, origin + axis * gap, face.facing) if axis @ face.direction > 0 else ScanFace(origin + axis * gap, origin, face.facing)
+                hidden.solid = np.ones(max(1, int(round(hidden.length / 0.05))), dtype=bool)
+                faces.append(hidden)
+                walls.append(ScanWall(len(faces) - 1, 0.0, hidden.length, wall.thickness, wall.exterior, "one-sided"))
+                break
+    if len(walls) == len(scan.walls):
+        return scan
+    return replace(scan, faces=faces, walls=walls)
+
+
 def with_screens(scan: ScanWalls, others: np.ndarray) -> ScanWalls:
     """``scan`` with a wall ("one-sided") where ``others`` (x, y, height, class; points of no wall class) and the wall points stand in one
     line up to the ceiling, with floor on one side only and no wall near it."""
-    from dataclasses import replace
-
     if not len(others) or not len(scan.floor) or not len(scan.ceiling) or not scan.walls:
         return scan
     longest = max((wall for wall in scan.walls if wall.evidence != "arc"), key=lambda wall: wall.end - wall.start, default=None)
