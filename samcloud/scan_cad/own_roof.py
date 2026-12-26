@@ -19,6 +19,7 @@ SEEN_SHARE = 0.6  # of the house outline that must show a roof
 CLEAR_M = 1.8  # typical height of a roof above the top floor
 FACE_SEEN = 0.4  # of a roof face that must lie on points
 FACE_REACH_M = 0.25
+CLOSED_M, BESIDE_M = 0.5, 0.3  # gaps between the rooms of a storey; how far beside a wall its two sides are looked at
 VEGETATION_CODES = (3, 4, 5)
 
 
@@ -110,6 +111,68 @@ def build_own_roof(xyz: np.ndarray, codes: np.ndarray, storeys: list[tuple[Any, 
     return building.model_copy(update={"name": "Dach", "metrics": metrics, "params": params.model_copy(update={
         "vertices": [tuple(row) for row in vertices[used].tolist()], "triangles": [tuple(row) for row in triangles.reshape(-1, 3).tolist()],
         "face_roles": [2] * len(kept), "roof_slabs": [{**slab, "faces": [renumbered[int(index)] for index in indices]} for slab, indices in slabs]})}), ""
+
+
+def walls_to_the_roof(roof: Any, walls: list[tuple[np.ndarray, np.ndarray, float, float]], storeys: list[tuple[Any, float]]) -> Any:
+    """``roof`` with what is missing between the outer walls of the storeys and its underside, as wall faces: the strip up to the
+    eaves and the gables.  ``walls``: (start, end, thickness, height of the top), ``storeys``: outline and floor height (m)."""
+    import shapely
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+
+    vertices, faces, roles = [tuple(v) for v in roof.params.vertices], [tuple(t) for t in roof.params.triangles], list(roof.params.face_roles)
+    corners = np.asarray(vertices, dtype=float)
+    planes = []
+    for slab in getattr(roof.params, "roof_slabs", None) or [{"faces": range(len(faces))}]:
+        shapes = corners[np.asarray([faces[index] for index in slab["faces"]])]
+        normals = np.cross(shapes[:, 1] - shapes[:, 0], shapes[:, 2] - shapes[:, 0])
+        flat = np.abs(normals[:, 2]) > 1e-6
+        if flat.any():  # the plane of the largest face; the sides of an edge board are upright
+            best = int(np.argmax(np.where(flat, np.linalg.norm(normals, axis=1), 0)))
+            planes.append((unary_union([Polygon(shape[:, :2]) for shape in shapes[flat]]).buffer(1e-3), shapes[best, 0], normals[best] / normals[best, 2]))
+    done = Polygon()
+    for start, end, thickness, top in walls:
+        axis = LineString([start, end])
+        below = [floor for _, floor in storeys if floor < top - 1.0]
+        own = unary_union([outline for outline, floor in storeys if below and max(below) - 1.0 < floor < top - 1.0]).buffer(CLOSED_M, join_style=2)
+        own = unary_union([Polygon(part.exterior) for part in getattr(own, "geoms", [own]) if not part.is_empty]).buffer(-CLOSED_M, join_style=2)
+        # outdoors on one side, a room on the other: a wall between two rooms ends at the ceiling
+        beside = [side.intersection(own).length / side.length for side in (axis.offset_curve(sign * (thickness / 2.0 + BESIDE_M)) for sign in (1, -1))]
+        if min(beside) > 0.5 or max(beside) < 0.5:
+            continue
+        # under the overhang of a higher storey the roof belongs to that storey
+        above = [outline.buffer(EAVES_M, join_style=2) for outline, floor in storeys if floor >= top - 1.0]
+        body = axis.buffer(thickness / 2.0, cap_style=2)
+        free = body.difference(unary_union(above))
+        if free.area < 0.5 * body.area:
+            continue
+        free, done = free.difference(done), done.union(free)
+        for cover, origin, normal in planes:
+            def height(x: float, y: float) -> float:
+                return float(origin[2] - normal[0] * (x - origin[0]) - normal[1] * (y - origin[1]))
+
+            for part in shapely.get_parts(free.intersection(cover)):
+                if part.geom_type != "Polygon" or part.area < 1e-3:
+                    continue
+                part = shapely.set_precision(part, 1e-4)
+                rings = [np.asarray(ring.coords)[:-1] for ring in (part.exterior, *part.interiors)]
+                if min(height(x, y) for ring in rings for x, y in ring) < top + 0.01:  # a wall that reaches into the roof has no gap
+                    continue
+                for triangle in shapely.get_parts(shapely.constrained_delaunay_triangles(part)):
+                    ring = np.asarray(shapely.geometry.polygon.orient(triangle).exterior.coords)[:3]
+                    first = len(vertices)
+                    vertices += [(float(x), float(y), top) for x, y in ring] + [(float(x), float(y), height(x, y)) for x, y in ring]
+                    faces += [(first + 2, first + 1, first), (first + 3, first + 4, first + 5)]
+                    roles += [1, 1]
+                for ring, turn in ((part.exterior, 1), *((hole, -1) for hole in part.interiors)):
+                    points = np.asarray(ring.coords)[:-1]
+                    points = points[::turn if ring.is_ccw else -turn]
+                    for (x0, y0), (x1, y1) in zip(points, np.roll(points, -1, axis=0)):
+                        first = len(vertices)
+                        vertices += [(float(x0), float(y0), top), (float(x1), float(y1), top), (float(x1), float(y1), height(x1, y1)), (float(x0), float(y0), height(x0, y0))]
+                        faces += [(first, first + 1, first + 2), (first, first + 2, first + 3)]
+                        roles += [1, 1]
+    return roof.model_copy(update={"params": roof.params.model_copy(update={"vertices": vertices, "triangles": faces, "face_roles": roles})})
 
 
 def _seen(corners: np.ndarray, tree: Any) -> bool:

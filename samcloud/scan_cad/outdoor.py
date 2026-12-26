@@ -58,6 +58,17 @@ def has_site(project: Path | str, plans: list[Any] | None = None) -> bool:
         not plans or not is_combined(project) or _same_frame(state.get("frame"), plan_frame_of(plans[0])))
 
 
+def site_left_over(project: Path | str) -> bool:
+    """Do the site plan and site model of the project belong to an earlier calculation?  A drone project has its own chain."""
+    from samcloud.bim.building_export import level_plan_models
+
+    project = Path(project)
+    if is_scan_project(project) or is_combined(project):
+        return not has_site(project, level_plan_models(project))
+    # combined once, now classified as one side only
+    return (clouds_dir(project) / MANIFEST).is_file() and not (project / "products" / "environment").is_dir()
+
+
 def _outdoor_source(project: Path | str) -> Path:
     return clouds_dir(project) / f"{OUTDOOR}.{'ply' if is_combined(project) else 'las'}"
 
@@ -165,13 +176,14 @@ def own_roof(project: Path | str) -> Any:
         return None
 
 
-def _add_own_roof(scene: Any, project: Path | str, outline: Any) -> bool:
+def _add_own_roof(scene: Any, project: Path | str, outline: Any, plans: list[Any] = ()) -> bool:
     """Give the building of the storeys its measured roof, unless the storeys already bring one: ceilings that slope over
     most of the house (``outline``) follow the roof from inside, a second skin above them would double it."""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
 
-    from samcloud.bim.core.model import CeilingElement
+    from samcloud.bim.core.model import CeilingElement, WallElement
+    from samcloud.scan_cad.own_roof import walls_to_the_roof
 
     roof = own_roof(project)
     house = next(iter(scene.buildings), None)
@@ -179,6 +191,11 @@ def _add_own_roof(scene: Any, project: Path | str, outline: Any) -> bool:
                           if isinstance(element, CeilingElement) and element.params.plane_normal is not None])
     if roof is None or house is None or sloped.intersection(outline).area > SLOPED_SHARE * outline.area:
         return False
+    walls = [(np.asarray(wall.params.start, dtype=float), np.asarray(wall.params.end, dtype=float), wall.params.thickness,
+              scene.storeys[wall.storey_id].elevation + wall.params.base_offset + wall.params.height)
+             for wall in scene.elements.values() if isinstance(wall, WallElement) and wall.storey_id in scene.storeys]
+    storeys = [(_house([plan], -math.inf), plan.floor_z / plan.units_per_metre) for plan in plans]
+    roof = walls_to_the_roof(roof, walls, storeys)
     slabs = [{**slab, "id": f"{house}-{slab['id']}"} for slab in getattr(roof.params, "roof_slabs", None) or []]
     scene.add(roof.model_copy(update={"id": house, "building_id": None, "params": roof.params.model_copy(update={"roof_slabs": slabs})}))
     return True
@@ -389,7 +406,7 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     if left_out:
         kinds = [ElementKind(outdoor.elements[key].kind).value for key in left_out]
         print("Left out (only a front or upper part seen, or nothing below): " + ", ".join(f"{kinds.count(kind)} {kind}" for kind in sorted(set(kinds))), flush=True)
-    if _add_own_roof(scene, project, house):
+    if _add_own_roof(scene, project, house, plans):
         counts["roof"] = 1
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
