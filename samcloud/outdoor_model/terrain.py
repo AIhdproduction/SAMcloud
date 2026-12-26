@@ -260,8 +260,8 @@ def build_terrain_elements(
     in the element evidence (``contour_minor_m``, ``dtm_noise_rms_m``, ``dtm_median_slope``).
     ``site_walls`` (``SiteWallElement``): the terrain is cut away under their footprints too and meets each wall
     at its foot on the low side and at the ground level on the high side (:func:`settle_terrain_at_site_walls`);
-    vertices on measured DTM cells and in the ``True`` cells of ``measured_ground`` (rasters like ``dtm``, extent
-    ``bounds``; e.g. restored terraces) are not moved there by more than a few cm.
+    vertices in the ``True`` cells of ``measured_ground`` (raster like ``dtm``, extent ``bounds``: dense measured ground,
+    e.g. restored terraces) are not lowered there, and vertices on measured DTM cells not raised, by more than a few cm.
     """
     cfg = config if config is not None else c.load_drone_config()
     qa: list[c.QAEntry] = []
@@ -277,7 +277,7 @@ def build_terrain_elements(
         cut_v, cut_t, cut_l, cut_report = cut_footprints(terrain.vertices, terrain.triangles, [*footprints, *wall_polygons],
                                                          labels=np.asarray(terrain.labels))
         if walls:
-            protect = None
+            protect = hold = None
             if bounds is not None and resolution is not None and (measured_ground is not None or validity is not None):
                 from samcloud.terrain.clean import points_in_mask
 
@@ -285,11 +285,13 @@ def build_terrain_elements(
                 if validity is not None:  # the DTM holds where it was measured (+ 0.25 m gaps between measured cells)
                     mask = ndimage.binary_dilation(np.asarray(validity) == MEASURED,
                                                    iterations=max(1, round(0.25 / float(resolution))))
-                if measured_ground is not None:
+                if measured_ground is not None:  # dense measured ground is measured too
                     mask = np.asarray(measured_ground, dtype=bool) if mask is None else mask | np.asarray(measured_ground, dtype=bool)
-                protect = points_in_mask(cut_v, mask, bounds, float(resolution))
+                hold = points_in_mask(cut_v, mask, bounds, float(resolution))
+                if measured_ground is not None:
+                    protect = points_in_mask(cut_v, np.asarray(measured_ground, dtype=bool), bounds, float(resolution))
             cut_v, wall_report = settle_terrain_at_site_walls(cut_v, cut_t, walls, band_m=float(
-                ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)), protect=protect)
+                ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)), protect=protect, hold=hold)
         terrain = c.LabeledTin(vertices=cut_v, triangles=cut_t, labels=cut_l)
     vertices = np.asarray(terrain.vertices, dtype=np.float64)
     triangles = np.asarray(terrain.triangles, dtype=np.int64)
@@ -464,7 +466,7 @@ def building_footprints(elements: Iterable) -> list:
 
 
 SITE_WALL_BAND_M = 1.5  # terrain within this of a site wall is re-levelled to the wall foot / the ground behind the wall
-SITE_WALL_PROTECT_DROP_M = 0.05  # measured ground (``protect``) is lowered / raised at most this much by the settling
+SITE_WALL_PROTECT_DROP_M = 0.05  # the settling lowers ``protect`` ground and raises ``hold`` ground at most this much
 
 
 def site_wall_footprints(elements: Iterable) -> list:
@@ -484,7 +486,7 @@ def site_wall_footprints(elements: Iterable) -> list:
 
 
 def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, walls: Sequence, *, band_m: float = SITE_WALL_BAND_M,
-                                 protect: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+                                 protect: np.ndarray | None = None, hold: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """Terrain vertices beside site walls (cut mesh: nothing under the walls) re-levelled: ``(vertices, report)``.
 
     A TIN built over the whole site runs as a ramp from the ground in front of a retaining wall up to the ground
@@ -495,8 +497,9 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
     Where the site step measured the ground beside the wall (``evidence["ground_left_z"]`` / ``["ground_right_z"]`` per
     axis vertex, from the ground points), the terrain meets the wall at that height (clipped to foot..top) instead.
     So the terrain ends at the wall foot, the wall rises, and the ground continues on top.
-    ``protect`` (bool per vertex): measured, dense ground (a terrace the wall merely crosses, an outside stair beside its
-    flank wall) moves by at most ``SITE_WALL_PROTECT_DROP_M`` up or down; only unmeasured terrain follows the wall."""
+    ``protect`` (bool per vertex): measured, dense ground (a terrace the wall merely crosses) is lowered by at most
+    ``SITE_WALL_PROTECT_DROP_M``; only unmeasured terrain follows the wall foot. ``hold`` (bool per vertex): measured DTM
+    cells are raised by at most that much (an outside stair beside its flank wall stood up to 1 m high)."""
     from shapely.geometry import LineString, Polygon
 
     v = np.asarray(vertices, dtype=float).copy()
@@ -559,7 +562,9 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
         new = np.where(np.isfinite(side), measured_z, new)
         if protect is not None:
             z, d = v[idx, 2], SITE_WALL_PROTECT_DROP_M
-            new = np.where(np.asarray(protect, dtype=bool)[idx], np.clip(new, z - d, z + d), new)
+            new = np.where(np.asarray(protect, dtype=bool)[idx], np.maximum(new, z - d), new)
+        if hold is not None:  # measured ground is never lifted off the DTM
+            new = np.where(np.asarray(hold, dtype=bool)[idx], np.minimum(new, v[idx, 2] + SITE_WALL_PROTECT_DROP_M), new)
         best[idx[ok]] = dist[ok]
         target[idx[ok]] = new[ok]
     change = np.isfinite(target) & (np.abs(target - v[:, 2]) > 1e-6)

@@ -465,7 +465,7 @@ def build_civil_elements(
         snapped = snap_curb_to_surface(pts, road_side, gutter_w, cc, surface, pavement, outline, cfg.get("terrain", {}).get("step", {})) if surface is not None else None
         if snapped is not None:
             pts = snapped["axis"]  # vertices also where the surface height changes along a straight curb
-            foot, measured_foot, road_side = [float(v) for v in snapped["foot"]], True, int(snapped["side"])
+            foot, measured_foot, road_side = [float(v) for v in snapped["axis_foot"]], True, int(snapped["side"])
             gutter_w = (gutter_w if gutter_w > 0 else float(cc.get("gutter_width_m", 0.30))) if snapped["gutter"] else 0.0
             notes_in = {**notes_in, "reveal_m": round(snapped["reveal"], 3), "foot": "measured",
                         "gutter": ("measured" if axis.gutter_measured else "assumed") if gutter_w > 0 else
@@ -767,9 +767,11 @@ def snap_curb_to_surface(
     if on_pavement and plausible and not flush and step_built:
         run = _calm_gutter_run(surface, sxy, snrm, stations, line_xy, top_d, raw_in, raw_out, inner_off, side, hw, gw, base, cc)
     gutter_axis = None if run is None else np.column_stack([sxy[run[0]:run[1] + 1], z_in[run[0]:run[1] + 1]])
+    at_vertices = lambda z: np.interp(cum, stations, z)  # noqa: E731
     table = np.column_stack([sxy, top_d, z_in])
     table = table[thin_collinear_indices(table, float(cc.get("dp_tolerance_m", 0.015)))]
-    return {"axis": table[:, :3], "foot": table[:, 3], "side": side, "flush": flush,
+    # top / foot per input vertex (callers that keep the vertex count); axis / axis_foot also where the heights bend
+    return {"top": at_vertices(top_d), "foot": at_vertices(z_in), "axis": table[:, :3], "axis_foot": table[:, 3], "side": side, "flush": flush,
             "gutter": run is not None, "on_pavement": bool(on_pavement), "step_built": step_built,
             "calm": run is not None, "reveal": float(np.median(reveal_d)),
             "gutter_axis": gutter_axis, "gutter_z_outer": None if run is None else z_out[run[0]:run[1] + 1]}

@@ -573,6 +573,7 @@ _DEFAULT_CONFIG: dict = {
             "cell_refit_tolerance_m": 0.2,
         },
         "dxf": {"coplanar_deg": 2.0},
+        "roof_choice": {"enabled": True},
         "base": {
             "mode": "terrain",
             "embed_m": 0.02,
@@ -965,6 +966,9 @@ _DEFAULT_CONFIG: dict = {
         "flush_min_run": 3,
         "default_reveal_m": 0.12,
         "max_reveal_m": 0.35,
+        "section_near_m": 0.45,
+        "top_snap_m": 0.12,
+        "require_evidence": True,
         "section_halfwidth_m": 0.6,
         "section_step_m": 0.25,
         "dxf_flat_tol_m": 0.003,

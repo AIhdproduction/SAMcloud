@@ -144,14 +144,14 @@ def test_no_pull_without_a_step_or_across_it():
         assert pull_to_curb_steps([strip], [curb])[0].polygon.equals(strip.polygon)
 
 
-def test_wall_settling_leaves_measured_ground_and_fills_unmeasured_behind_the_wall():
+def test_wall_settling_never_lifts_measured_ground_but_fills_unmeasured_behind_the_wall():
     x, y = np.meshgrid(np.arange(-2.0, 2.01, 0.25), np.arange(-1.0, 1.01, 0.25))
     v = np.column_stack((x.ravel(), y.ravel(), 1.0 + 0.3 * x.ravel()))  # a slope (stair) crossed by a tall wall at x = 0
     t = Delaunay(v[:, :2]).simplices
     wall = SimpleNamespace(evidence=None, params=SimpleNamespace(
         axis=[(0.0, -1.0), (0.0, 1.0)], footprint=[(-0.02, -1.0), (0.02, -1.0), (0.02, 1.0), (-0.02, 1.0)],
         base_z=0.8, top_z=2.0, base_z_axis=None, top_z_axis=None))
-    measured, _ = settle_terrain_at_site_walls(v, t, [wall], protect=np.ones(len(v), bool))
-    assert np.abs(measured[:, 2] - v[:, 2]).max() <= 0.05 + 1e-9
+    measured, _ = settle_terrain_at_site_walls(v, t, [wall], hold=np.ones(len(v), bool))
+    assert (measured[:, 2] - v[:, 2]).max() <= 0.05 + 1e-9
     free, report = settle_terrain_at_site_walls(v, t, [wall])
-    assert np.abs(free[:, 2] - v[:, 2]).max() > 0.2 and report["raised"] + report["lowered"] > 0
+    assert (free[:, 2] - v[:, 2]).max() > 0.2 and report["raised"] > 0
