@@ -136,14 +136,16 @@ def _sides(scores: list[float], stay: int = MIN_STAY) -> np.ndarray:
 def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "indoor", wanted: str = "auto") -> dict[str, Any]:
     """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording).
 
-    ``wanted`` "both": the user knows that both sides were captured, so even a single clear picture is a stay."""
+    ``wanted`` "both": the user knows that both sides were captured, so when the usual rule finds only one, even a single
+    clear picture is a stay."""
     scores = {key: drone_score(next(iter(views.values()))) if fallback == "outdoor" and "up" not in views else frame_score(views)
               for key, views in samples.items()}
-    stay = 1 if wanted == "both" else MIN_STAY
-    sides = _sides(list(scores.values()), stay)
+    sides = _sides(list(scores.values()))
+    enough = max(MIN_STAY, MIN_SHARE * len(sides))
+    if wanted == "both" and min((sides < 0).sum(), (sides > 0).sum()) < enough:
+        sides, enough = _sides(list(scores.values()), 1), 1
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())
-    enough = 1 if wanted == "both" else max(MIN_STAY, MIN_SHARE * len(sides))
     if not clear:
         scene, reason = fallback, "unclear"
     elif inside >= enough and outside >= enough:

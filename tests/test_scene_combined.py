@@ -64,6 +64,8 @@ def test_a_short_visit_outside_counts_when_the_user_says_both():
     assert detect.decide(samples)["scene"] == "indoor"
     result = detect.decide(samples, wanted="both")
     assert result["scene"] == "both" and result["sides"]["20"] == "outdoor" and result["outside"] == 2
+    long_visit = {f"{index:02d}": GARDEN if index >= 45 or index == 20 else ROOM for index in range(60)}
+    assert detect.decide(long_visit, wanted="both")["sides"]["20"] == "indoor"  # one wrong picture beside a clear stay outside
     assert detect.decide({key: ROOM for key in samples}, wanted="both")["scene"] == "indoor"  # nothing outside at all
 
 
