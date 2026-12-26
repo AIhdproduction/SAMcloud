@@ -21,6 +21,7 @@ import shapely
 from shapely import affinity, coverage_is_valid, line_merge, make_valid, unary_union
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon, box
 
+from samcloud.classification.custom import cloud_classes
 from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
 from samcloud.core.configuration import apply_config_overlay, load_config_overlay, load_yaml
@@ -1493,8 +1494,10 @@ def _generate_indoor_clean_plan(
     instance_points: dict[int, np.ndarray] = {}
     upper_bands: list[tuple[float, float] | None] = [None] * len(upper_polygons)
     point_uppers: list[tuple[Polygon, tuple[float, float]]] = []
+    # the storey cloud of a scan is a LAS; a photo project reads its points from the PLY alone
+    class_codes = cloud_classes(project)["las_codes"]["indoor"] if is_scan_project(project) else None
     if plan_settings.indoor_upper_points.enabled:
-        all_points, all_classes, all_instances = load_class_points(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, min_z=0.0)
+        all_points, all_classes, all_instances = load_class_points(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, min_z=0.0, las_codes=class_codes, max_z=ceiling_height)
         high_points = all_points[:, 2] >= 0.9 * units_per_metre if len(all_points) else np.zeros(0, dtype=bool)
         cloud_points, cloud_classes, _cloud_instances = all_points[high_points], all_classes[high_points], all_instances[high_points]
         row_points = all_points
@@ -1617,7 +1620,7 @@ def _generate_indoor_clean_plan(
     if double_walls_done and plan_settings.indoor_wardrobe_fronts.enabled:
         # A tall wardrobe front standing in front of a measured wall (its inside never seen) becomes a built-in unit up to the wall face.
         wardrobe_points, wardrobe_classes, _ = load_class_points(
-            point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, classes=tuple(code for code in range(256) if code not in (3, 4)), min_z=0.0,
+            point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, classes=tuple(code for code in range(256) if code not in (3, 4)), min_z=0.0, las_codes=class_codes, max_z=ceiling_height,
         )
         footprint_metrics.update(_plan_stage(plan_stage_failures, "wardrobe_fronts", lambda: add_wardrobe_fronts(
             output_layers, plan_wall_pieces, wardrobe_points, wardrobe_classes, free_space | closed_floor, grid, units_per_metre, ceiling_height,

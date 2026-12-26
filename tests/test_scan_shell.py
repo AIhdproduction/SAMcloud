@@ -582,3 +582,32 @@ def test_openings_take_no_more_from_a_wall_than_stands_there():
     both = apply_openings(short, [hole, lower])  # they overlap from 0.5 to 1 m above the base
     assert both.net_side_area == pytest.approx(0.625, abs=0.01) and both.net_volume == pytest.approx(0.625 * wall.thickness, abs=0.01)
     assert apply_openings(short, [SimpleNamespace(**{**vars(hole), "s_min": wall.s_start, "z_min": base})]).net_side_area == pytest.approx(0.0, abs=1e-6)
+
+
+def test_class_points_come_from_the_storey_cloud_of_a_scan_and_from_the_ply_of_a_photo_project(tmp_path):
+    import laspy
+
+    from samcloud.classification.custom import cloud_classes
+    from samcloud.dxf.las_source import Frame
+    from samcloud.engine.ply_io import write_classified_ply
+    from samcloud.ortho.vector.upper_points import load_class_points
+
+    codes = cloud_classes(None)["las_codes"]["indoor"]
+    header = laspy.LasHeader(point_format=7, version="1.4")
+    header.offsets, header.scales = (2_600_000.0, 1_200_000.0, 400.0), (0.001, 0.001, 0.001)
+    header.add_extra_dim(laspy.ExtraBytesParams("instance_id", "uint32"))
+    cloud = laspy.LasData(header)
+    cloud.x, cloud.y = 2_600_000.0 + np.array([1.0, 1.001, 2.0, 3.0, 4.0]), np.full(5, 1_200_002.0)
+    cloud.z = 400.0 + np.array([1.8, 1.8, 1.0, 1.0, 4.0])
+    cloud.classification = np.array([codes[18], codes[18], codes[17], 100, codes[17]], dtype=np.uint8)  # two nearly the same, one wall, one of the next storey
+    cloud.instance_id = np.array([7, 7, 8, 0, 9], dtype=np.uint32)
+    cloud.write(tmp_path / "level_1.las")
+    frame = Frame(origin=np.array([2_600_000.0, 1_200_000.0, 400.0]), scale_factor=1.0)
+    points, classes, instances = load_class_points(tmp_path / "level_1.las", frame, 0.0, las_codes=codes, max_z=2.5)
+    order = np.argsort(points[:, 0])
+    assert classes[order].tolist() == [18, 17] and instances[order].tolist() == [7, 8]
+    assert points[order] == pytest.approx(np.array([[1.0, 2.0, 1.8], [2.0, 2.0, 1.0]]), abs=0.005)
+    assert not len(load_class_points(tmp_path / "level_1.las", frame, 0.0)[0])  # a photo project keeps reading the PLY only
+
+    write_classified_ply(tmp_path / "classified.ply", np.array([[1.0, 0.0, 1.5], [2.0, 0.0, 1.5]], dtype=np.float32), np.zeros((2, 3), dtype=np.uint8), np.array([18, 3], dtype=np.uint8))
+    assert load_class_points(tmp_path / "classified.ply", Frame(origin=np.zeros(3), scale_factor=1.0), 0.0)[1].tolist() == [18]
