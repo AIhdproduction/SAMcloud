@@ -24,6 +24,19 @@ def test_only_recordings_above_the_limit_use_the_loop_matching() -> None:
         assert alignment.panorama_matching_command("colmap", database, image_count=limit + 1, **options)[1] == "sequential_matcher"
 
 
+def test_long_recordings_adjust_less_often_and_with_the_direct_solver() -> None:
+    folder = Path("x")
+    options = {"use_pose_priors": False, "rtk": False, "georeferencing": {}}
+    usual = alignment.mapper_command("colmap", folder, folder, folder, **options)
+    long = alignment.mapper_command("colmap", folder, folder, folder, **options, long_recording=True)
+    assert long[:len(usual)] == usual and "--Mapper.ba_global_frames_ratio" in long and "--Mapper.ba_global_frames_ratio" not in usual
+    limits = {"min_track_len": 2, "max_reproj_error": 2.0, "min_tri_angle": 1.5}
+    usual = alignment.tiepoint_pass_commands("colmap", folder, folder, folder, limits)
+    long = alignment.tiepoint_pass_commands("colmap", folder, folder, folder, limits, long_recording=True)
+    assert long[0] == usual[0] and long[1][-2:] == ["--BundleAdjustmentCeres.max_num_images_direct_sparse_cpu_solver", "20000"]
+    assert long[1][:-2] == usual[1]
+
+
 def test_panoramas_follow_the_recording_not_the_image_ids() -> None:
     images = [SimpleNamespace(image_id=number, frame_id=frame, name=name) for number, frame, name in (
         (1, 7, "back/panorama_000002.jpg"), (2, 5, "back/panorama_000001.jpg"),

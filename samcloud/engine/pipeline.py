@@ -1221,6 +1221,7 @@ def _run_tiepoint_filtering(
     prior_std_xy_m: float = 3.0,
     prior_std_z_m: float = 5.0,
     fixed_camera_ids: set[int] | None = None,
+    long_recording: bool = False,
 ) -> tuple[Path, list[dict[str, object]]]:
     """Run guarded filtering and bundle adjustment passes in separate model folders.
 
@@ -1240,7 +1241,7 @@ def _run_tiepoint_filtering(
         filtered_model = current_model.parent / f"{current_model.name}_filter_{index}"
         adjusted_model = current_model.parent / f"{current_model.name}_ba_{index}"
         filtering, adjustment = tiepoint_pass_commands(
-            colmap, current_model, filtered_model, adjusted_model, pass_settings
+            colmap, current_model, filtered_model, adjusted_model, pass_settings, long_recording=long_recording,
         )
         filtered_model.mkdir(parents=True, exist_ok=True)
         run(filtering, summary=summary, stage=f"Tie point filtering pass {index}")
@@ -4349,6 +4350,7 @@ def main():
     if fixed_camera_ids:
         constant_cameras = outdir / "constant_cameras.txt"
         constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
+    long_recording = panorama_strategy == "sequential" and manifest is None
     mapper = functools.partial(
         mapper_command, colmap, db_path, images_dir,
         use_pose_priors=use_pose_priors,
@@ -4364,6 +4366,7 @@ def main():
         fixed_rig_sensors=is_panorama,
         init_min_num_inliers=30 if is_panorama else None,
         constant_cameras=constant_cameras,
+        long_recording=long_recording,
     )
     run(mapper(sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
@@ -4374,7 +4377,7 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
-    if panorama_strategy == "sequential" and manifest is None:
+    if long_recording:
         summary.settings["alignment_quality"]["wrong_places"] = loops.repair(
             model0, db_path, lambda start, result: run(
                 [*mapper(result), "--input_path", str(start)], summary=summary, stage="Sparse reconstruction"))
@@ -4441,7 +4444,8 @@ def main():
         if progress:
             progress.begin("tiepoint_filtering")
         model0, tiepoint_statistics = _run_tiepoint_filtering(
-            colmap, model0, tiepoint_config, summary, **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
+            colmap, model0, tiepoint_config, summary, long_recording=long_recording,
+            **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
         )
         summary.settings["alignment_quality"]["tiepoint_filter"]["passes"].extend(tiepoint_statistics)
 
