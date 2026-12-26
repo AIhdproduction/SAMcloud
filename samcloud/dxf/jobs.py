@@ -41,8 +41,8 @@ from samcloud.dxf.state import (
     resolve_frame_origin,
     save_state,
 )
-from samcloud.dxf.text_language import dxf_file_language, export_plan_localized, normalize_dxf_language
-from samcloud.dxf.writer import export_plan, sanitize_dxf_name
+from samcloud.dxf.text_language import current_dxf_language, dxf_file_language, export_plan_localized, normalize_dxf_language
+from samcloud.dxf.writer import sanitize_dxf_name
 
 if TYPE_CHECKING:
     from samcloud.ortho.build import OrthoResult
@@ -596,7 +596,8 @@ def run_export(
     the drawing in the second language).
 
     ``language`` ("de" / "en") writes every DXF text in that language (``samcloud.dxf.text_language``; the cached
-    result stays unchanged) and records it in ``last_export.json``. ``None`` keeps today's output byte for byte.
+    result stays unchanged) and records it in ``last_export.json``. ``None`` is the language of the app: the cached labels mix
+    both languages.
 
     ``allow_stale_plan`` (only the AI assistant's export after accept / undo, CLI ``--assistant``): a cached result
     whose settings / code fingerprint no longer matches is exported anyway (outlines -> assistant edits -> language ->
@@ -606,6 +607,7 @@ def run_export(
     requested_language = normalize_dxf_language(language)
     if language is not None and requested_language is None:
         raise ValueError(f"Unsupported DXF text language: {language!r}")
+    requested_language = requested_language or current_dxf_language() or "de"
     state = load_state(project_dir)
     info = read_las_info(las_path, cancel=cancel)
     mode = _effective_mode(mode, state.mode_override, info.mode)
@@ -714,13 +716,10 @@ def run_export(
             if scan_origin is not None:  # laser scan in a local system: original coordinates = those of the scan file
                 frame = cached_result.frame
                 cached_result = replace(cached_result, frame=replace(frame, origin=frame.origin + scan_origin))
-            if requested_language is None:
-                dest = export_plan(cached_result, temp_dir, coordinates=coordinates)
-            else:
-                dest, missing = export_plan_localized(cached_result, temp_dir, requested_language, coordinates=coordinates)
-                untranslated.extend(text for text in missing if text not in untranslated)
-                if missing:
-                    logger.warning(f"{len(missing)} DXF text(s) without a '{requested_language}' translation kept as they are: {missing[:10]}")
+            dest, missing = export_plan_localized(cached_result, temp_dir, requested_language, coordinates=coordinates)
+            untranslated.extend(text for text in missing if text not in untranslated)
+            if missing:
+                logger.warning(f"{len(missing)} DXF text(s) without a '{requested_language}' translation kept as they are: {missing[:10]}")
             if variant == "ortho":
                 clean_dest = dest.with_name(f"{dest.stem}_clean{dest.suffix}")
                 os.replace(dest, clean_dest)
@@ -750,11 +749,8 @@ def run_export(
             assistant_kwargs["plan_sync"] = plan_sync_reports
         if allow_stale_plan:
             assistant_kwargs["plan_stale"] = plan_stale
-        if requested_language is None:
-            write_export_manifest(export_dir, final_files, coordinates, **assistant_kwargs)
-        else:
-            write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
-                                  variant=variant, level=level_id, **assistant_kwargs)
+        write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
+                              variant=variant, level=level_id, **assistant_kwargs)
 
         progress(1.0, f"Exported {len(exported_files)} DXF file(s)")
 
@@ -1496,7 +1492,7 @@ def main() -> None:
     parser.add_argument("--variant", required=False, default="pointcloud", choices=["pointcloud", "ortho"], help="DXF export cache variant")
     parser.add_argument("--force", action="store_true", help="Recompute workflow steps even when caches are current")
     parser.add_argument("--launched", required=False, default=None, type=float, help="Epoch seconds when the runner launched this job")
-    parser.add_argument("--lang", required=False, default=None, choices=["de", "en"], help="Language of the DXF texts (export and run_all)")
+    parser.add_argument("--lang", required=False, default=None, choices=["de", "en"], help="Language of the DXF texts (export and run_all; default: app language)")
     parser.add_argument("--assistant", action="store_true", help="Export started by the AI assistant: a stale cached plan is exported as it is")
     parser.add_argument("--ai-review", required=False, default=None, choices=["0", "1"], help="run_all: switch the automatic AI review off (0) or on (1) for this run (default: AI settings)")
     parser.add_argument("--ai-provider", required=False, default=None, help="run_all: AI provider of the review for this run only (e.g. ollama, claude_code)")

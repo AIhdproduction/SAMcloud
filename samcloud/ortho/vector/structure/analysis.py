@@ -175,7 +175,8 @@ class StructureAnalysis:
         upm = self.units_per_metre
 
         def along(rails: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [{**rail, "axis": [[x * upm, y * upm, self._z_local(z)] for x, y, z in rail["axis"]]} if rail.get("axis") else rail for rail in rails]
+            return [{**rail, "axis": [[x * upm, y * upm, self._z_local(z)] for x, y, z in rail["axis"]],
+                     **({"bridged": [[[x * upm, y * upm] for x, y in gap] for gap in rail["bridged"]]} if rail.get("bridged") else {})} if rail.get("axis") else rail for rail in rails]
 
         form: dict[str, Any] = {}
         if stair.treads:  # not straight: the keys of samcloud.assistant.edits_stairs
@@ -196,7 +197,7 @@ class StructureAnalysis:
 def analyse_structure(
     points: LevelPoints, rooms: list[Polygon], walls: list[Polygon], openings: list[Polygon], furniture: list[Polygon],
     units_per_metre: float, floor_z: float, level_ceiling_m: float, settings: StructureSettings = StructureSettings(),
-    instances: list[dict[str, Any]] | None = None,
+    instances: list[dict[str, Any]] | None = None, railings: LevelPoints | None = None,
 ) -> StructureAnalysis:
     """All detectors on metric inputs (rooms / walls / openings / furniture as metric polygons)."""
     levels = room_levels(points, rooms, settings)
@@ -215,7 +216,7 @@ def analyse_structure(
     else:
         from samcloud.scan_cad.stairs import detect_scan_stairs
 
-        stairs, _, rejected_stairs = detect_scan_stairs(points, settings, wall_union)
+        stairs, _, rejected_stairs = detect_scan_stairs(points, settings, wall_union, railings)
     return StructureAnalysis(
         units_per_metre=float(units_per_metre), floor_z=float(floor_z), level_ceiling_m=float(level_ceiling_m), rooms=rooms, levels=levels,
         columns=columns, beams=beams, stairs=stairs, rejected={"columns": rejected_columns, "beams": rejected_beams, "stairs": rejected_stairs},
@@ -281,12 +282,17 @@ def analyse_plan_structure(
         points = load_level_points(source, frame, float(level.floor_z), upm, storey_m, settings, cancel)
         if points is None:
             return None
+        railings = None
+        if settings.stair_top_m is not None:
+            from samcloud.scan_cad.stairs import with_neighbour_railings
+
+            railings = with_neighbour_railings(points, source, frame, float(level.floor_z), upm)
         metric_rooms = [to_metric(room, upm) for room in rooms]
         metric_walls = [to_metric(wall, upm) for wall in walls if wall is not None and not wall.is_empty]
         metric_openings = [polygon for polygon in (_opening_polygon(opening, upm) for opening in openings) if polygon is not None]
         return analyse_structure(
             points, metric_rooms, metric_walls, metric_openings, _furniture_polygons(layers, upm), upm, float(level.floor_z), storey_m, settings,
-            _instance_hulls(source, frame, upm),
+            _instance_hulls(source, frame, upm), railings,
         )
     except Exception as error:  # noqa: BLE001 - structure is an optional improvement of the plan
         from samcloud.dxf.cancel import Cancelled

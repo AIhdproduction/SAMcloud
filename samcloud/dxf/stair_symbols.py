@@ -79,7 +79,7 @@ def _measured(stair: dict[str, Any], upm: float, floor_z: float) -> list[dict[st
         return []
     drawn: list[dict[str, Any]] = [{"type": "polyline", "points": (ring * upm).tolist(), "closed": True, "holes": [], "layer_role": "detail"} for ring in rings]
     centres = [np.asarray(Polygon(ring).centroid.coords[0]) for ring in rings]
-    line = np.asarray([np.asarray(stair["start"][:2], dtype=float) / upm, *centres])
+    line = _walking_line(np.asarray(stair["start"][:2], dtype=float) / upm, rings)
     tip, heading = line[-1], _heading(line, len(line) - 1)
     across = np.asarray((-heading[1], heading[0]))
     drawn.append({"type": "polyline", "closed": False, "layer_role": "detail", "points": [
@@ -88,7 +88,7 @@ def _measured(stair: dict[str, Any], upm: float, floor_z: float) -> list[dict[st
     riser = float(stair["riser_height_m"])
     cut = math.ceil((CUT_M - (float(stair["from_z"]) - floor_z) / upm) / riser) - 1  # the tread the horizontal section passes through
     if 0 <= cut < len(rings) - 1:
-        slanted = _heading(line, cut + 1)
+        slanted = _heading(np.asarray([np.asarray(stair["start"][:2], dtype=float) / upm, *centres]), cut + 1)
         slanted = np.asarray((-slanted[1], slanted[0])) * math.cos(CUT_SLANT) + slanted * math.sin(CUT_SLANT)
         near = unary_union([Polygon(ring).buffer(0.005) for ring in rings[max(cut - 2, 0):cut + 3]])
         for shift in (-0.03, 0.03):
@@ -110,6 +110,36 @@ def _measured(stair: dict[str, Any], upm: float, floor_z: float) -> list[dict[st
     place = np.asarray(footprint.centroid.coords[0]) + np.asarray((-long[1], long[0])) * 1.2 * height  # beside the walking line
     drawn.append({"type": "text", "text": text, "point": (place * upm).tolist(), "height": height, "rotation": angle, "layer_role": "label"})
     return drawn
+
+
+def _walking_line(start: np.ndarray, rings: list[np.ndarray]) -> np.ndarray:
+    """From the first nosing over the middle of every nosing to the last tread, bent smoothly where the stair turns."""
+    from scipy.interpolate import CubicSpline
+
+    points, edges, shapes = [start], [np.zeros(2)], [Polygon(ring).buffer(0) for ring in rings]
+    for low, high in zip(shapes, shapes[1:]):
+        shared = low.buffer(0.01).intersection(high.exterior)
+        ends = np.asarray([point for part in getattr(shared, "geoms", [shared]) for point in part.coords]) if not shared.is_empty else np.zeros((0, 2))
+        if len(ends) >= 2:  # the two farthest points: the ends of the nosing between them
+            away = np.hypot(*(ends[:, None] - ends[None]).transpose(2, 0, 1))
+            first, last = ends[list(np.unravel_index(away.argmax(), away.shape))]
+            points.append((first + last) / 2)
+            edges.append((last - first) / max(float(away.max()), 1e-9))
+    tip, across = np.asarray(shapes[-1].centroid.coords[0]) - points[-1], edges[-1]
+    points.append(points[-1] + tip - across * float(tip @ across))  # square to the last nosing, whatever the shape of the last tread
+    middles = np.asarray(points)
+    for index in range(1, len(points) - 1):  # half way to the straight line between its neighbours, along its nosing: no waves
+        way, normal = middles[index + 1] - middles[index - 1], np.asarray((-edges[index][1], edges[index][0]))
+        if abs(float(way @ normal)) > 1e-6:
+            share = float((middles[index] - middles[index - 1]) @ normal) / float(way @ normal)
+            points[index] = (middles[index] + middles[index - 1] + np.clip(share, 0.0, 1.0) * way) / 2
+    line = np.asarray([point for index, point in enumerate(points) if index == 0 or np.hypot(*(point - points[index - 1])) > 0.01])
+    steps = np.diff(line, axis=0)
+    turn = np.abs((np.diff(np.unwrap(np.arctan2(steps[:, 1], steps[:, 0]))))) if len(steps) > 1 else np.zeros(0)
+    if not (turn > math.radians(5.0)).any():
+        return line
+    at = np.r_[0.0, np.cumsum(np.sqrt(np.hypot(*steps.T)))]
+    return CubicSpline(at, line)(np.unique(np.concatenate([np.linspace(a, b, 6) for a, b in zip(at, at[1:])])))
 
 
 def _heading(line: np.ndarray, at: int) -> np.ndarray:

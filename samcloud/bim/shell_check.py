@@ -17,6 +17,8 @@ from samcloud.bim.core.geometry.roof import TopFace
 
 STAIR_INSET_M = 0.10  # a wall beside the flight may touch it
 MIN_IN_STAIR_M2 = 0.02
+EDGE_M = 0.25  # plaster, a stringer or a pillar over the ends of the treads: the wall touches the flight ...
+PASS_M = 0.60  # ... as long as one can walk past it
 ABOVE_TREADS_M = 0.10
 MIN_HOLE_M2 = 0.05
 MIN_HOLE_WIDTH_M = 0.05
@@ -69,9 +71,20 @@ def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, list[tuple[P
             x, y, z = flight.origin
             run = max(flight.tread_count, 1) * flight.tread_length
             slope = flight.riser_height / max(flight.tread_length, 1e-6)
-            outline = Polygon([(x + dx * s + nx * t, y + dy * s + ny * t) for s, t in ((0, -half), (run, -half), (run, half), (0, half))])
-            found.append((key, stair.storey_id, outline, [(outline, (slope * dx, slope * dy, z - slope * (x * dx + y * dy)))], z))
+            def part(first: float, last: float) -> Polygon:
+                return Polygon([(x + dx * s + nx * t, y + dy * s + ny * t) for s, t in ((first, -half), (last, -half), (last, half), (first, half))])
+
+            plane, count = (slope * dx, slope * dy, z - slope * (x * dx + y * dy)), max(flight.tread_count, 1)
+            found.append((key, stair.storey_id, part(0.0, run), [(part(run * k / count, run * (k + 1) / count), plane) for k in range(count)], z))
     return found
+
+
+def _beside(outline: Polygon, steps: list[Polygon], wall: Any) -> bool:
+    """Whether ``wall`` only covers the edge of the flight, no deeper than ``EDGE_M``, and leaves a way of ``PASS_M`` over all steps."""
+    if not outline.exterior.buffer(EDGE_M).covers(wall):
+        return False
+    way = _polygons(outline.difference(wall.buffer(1e-3)).buffer(-PASS_M / 2))
+    return any(all(part.distance(step) <= PASS_M / 2 + 0.02 for step in steps) for part in way)
 
 
 def shell_report(scene: Any, geometry: Any) -> dict[str, Any]:
@@ -85,7 +98,8 @@ def shell_report(scene: Any, geometry: Any) -> dict[str, Any]:
 
 
 def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
-    """Every finding: ``{"kind", "element", "storey", "at", "size", ...}``; kinds ``wall_in_stair`` | ``ceiling_hole`` | ``open_edge``
+    """Every finding: ``{"kind", "element", "storey", "at", "size", ...}``; kinds ``wall_in_stair`` | ``wall_beside_stair``
+    (it covers the edge of the flight only: a contact, no error) | ``ceiling_hole`` | ``open_edge``
     | ``in_the_air``."""
     from samcloud.bim.core.geometry.roof import _above
 
@@ -100,14 +114,16 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         for key, _, bottom, faces in walls:
             if not any(face.intersects(core) for face, _ in faces):
                 continue
-            area = 0.0
+            parts: list[Any] = []
             for (step, treads), (face, plane) in product(steps, faces):
                 rise = (plane[0] - treads[0], plane[1] - treads[1], plane[2] - treads[2])
                 # the part of the wall that reaches above the treads and starts below the head room of the flight
                 low = (treads[0], treads[1], treads[2] + 2.0 - bottom)
-                area += sum(part.area for piece in _polygons(face.intersection(core).intersection(step)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0))
+                parts += [part for piece in _polygons(face.intersection(core).intersection(step)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0)]
+            area = sum(part.area for part in parts)
             if area > MIN_IN_STAIR_M2:
-                findings.append({"kind": "wall_in_stair", "element": name(key), "stair": name(stair), "storey": storeys.get(storey or "", ""),
+                kind = "wall_beside_stair" if _beside(outline, [step for step, _ in steps], _union(parts)) else "wall_in_stair"
+                findings.append({"kind": kind, "element": name(key), "stair": name(stair), "storey": storeys.get(storey or "", ""),
                                  "at": _place(core.intersection(_union([face for face, _ in faces]))), "size": round(area, 3)})
     for storey_id, storey_name in storeys.items():
         rooms = [Polygon(space.exterior, space.holes).buffer(0) for space in geometry.spaces.values() if space.storey_id == storey_id]

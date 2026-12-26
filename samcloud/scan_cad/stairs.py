@@ -19,7 +19,7 @@ from shapely.geometry import MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.ortho.vector.structure.common import CEILING, FLOOR, STAIRS, LevelPoints, StructureSettings
-from samcloud.ortho.vector.structure.stairs import Landing, Stair, _measure_soffit_and_railings
+from samcloud.ortho.vector.structure.stairs import RAILING_CODE, Landing, Stair, _measure_soffit_and_railings
 from samcloud.scan_cad.stair_parts import rounded_landing, stair_railings, straight_side
 from samcloud.scan_cad.winding import detect_winding_stairs
 
@@ -256,7 +256,7 @@ def runs_through_walls(stair: Stair, walls: Any) -> bool:
     return stair.evidence["steps_seen"] < 0.5 * stair.riser_count and walls.intersection(stair.footprint.buffer(-0.15)).length / 2 > CROSSED_WALL_M
 
 
-def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: Any = None) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
+def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: Any = None, railings: LevelPoints | None = None) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
     """Flights and landings of the storey: from this floor up to ``settings.stair_top_m``, the floor of the next storey.
 
     ``walls``: wall bodies in metres; a flight mostly completed, not seen, that runs through them is none (winding steps)."""
@@ -354,11 +354,40 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
         if not stair.treads:
             _measure_soffit_and_railings(stair, points)
         stair.evidence["arrives"] = bool(abs(stair.to_z_m - top_m) <= ARRIVES_M)
-        stair.railings = stair_railings(stair, points, [other for other in stairs if other is not stair])  # a scan shows every railing there is
+        stair.railings = stair_railings(stair, railings or points, [other for other in stairs if other is not stair])  # a scan shows every railing there is
         stair.evidence["shaft"] = True
         if stair.from_z_m > stair.riser_height_m or stair.to_z_m < top_m - stair.riser_height_m:
             stair.evidence["split_from_cluster"] = stair.evidence["steps_seen"]  # one flight of a stair with landings
     return stairs, landings, rejected
+
+
+def with_neighbour_railings(points: LevelPoints, source: Any, frame: Any, floor_z: float, units_per_metre: float) -> LevelPoints:
+    """``points`` plus the railing points of the storeys above and below: a storey cloud ends just above the next floor, the
+    railing of the last steps does not."""
+    import json
+    from pathlib import Path
+
+    from samcloud.dxf.las_source import iter_source_chunks
+    from samcloud.scan_cad.project import MANIFEST
+
+    folder = Path(source).parent
+    try:
+        levels = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["levels"]
+        floors = sorted((float(item["floor_z"]), folder / item["file"]) for item in levels.values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return points  # not split into storeys
+    own = next((index for index, (_, path) in enumerate(floors) if path.name == Path(source).name), None)
+    if own is None:
+        return points
+    xyz, codes = [points.xyz], [points.codes]
+    for index in (own - 1, own + 1):
+        if not 0 <= index < len(floors) or not floors[index][1].is_file():
+            continue
+        for chunk in iter_source_chunks(floors[index][1], 5_000_000):
+            local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[np.asarray(chunk.classification) == RAILING_CODE])
+            xyz.append(np.column_stack((local[:, :2], local[:, 2] - floor_z)) / units_per_metre)
+            codes.append(np.full(len(local), RAILING_CODE, dtype=points.codes.dtype))
+    return LevelPoints(np.vstack(xyz), np.concatenate(codes), points.storey_height_m)
 
 
 def _beyond(stair: Stair, top: bool) -> tuple[np.ndarray, np.ndarray]:

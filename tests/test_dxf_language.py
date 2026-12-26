@@ -243,17 +243,18 @@ def _dxf_texts(path: Path) -> list[str]:
     return texts
 
 
-def test_run_export_without_language_is_byte_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_run_export_without_language_writes_the_language_of_the_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str) -> None:
+    monkeypatch.setattr(jobs, "current_dxf_language", lambda: language)
     project = tmp_path / "LangProject"
     result = _indoor_result()
     _patch_export_inputs(monkeypatch, result, project)
     jobs.run_export(project, project / "cloud.las", "lvl_eg", lambda *_a: None, CancelToken(), LOGGER, mode="indoor")
     exported = project / "products" / "dxf" / "export" / "LangProject_EG.dxf"
-    reference = export_plan(result, tmp_path / "reference", coordinates="local")  # the unmodified code path
-    assert _stable_dxf(exported) == _stable_dxf(reference)
+    banned = GERMAN_WORDS if language == "en" else ENGLISH_WORDS  # the cached labels mix both
+    assert not [(text, word) for text in _dxf_texts(exported) for word in banned if _contains_word(text, word)]
     manifest = json.loads(jobs.export_manifest_path(project).read_text(encoding="utf-8"))
-    assert "language" not in manifest and "untranslated" not in manifest
-    assert jobs.exported_file_language(project, exported) is None
+    assert manifest["language"] == language and jobs.exported_file_language(project, exported) == language
 
 
 @pytest.mark.parametrize("language", ["en", "de"])

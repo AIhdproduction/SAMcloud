@@ -330,3 +330,136 @@ def test_an_ifc_of_a_measured_round_stair_is_closed(tmp_path) -> None:
     v, f = np.asarray(shape.verts).reshape(-1, 3), np.asarray(shape.faces).reshape(-1, 3)
     volume = np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() / 6.0
     assert volume == pytest.approx(sum(Polygon(ring).area for ring in stair["treads"]) * (2.8 / 16 + 0.18), rel=0.1)
+
+
+def test_steps_under_a_board_are_read_at_their_heights() -> None:
+    """Something laid over the winders hides them from above, part of them carries the class of a wall."""
+    rings, riser = SHAPES["quarter"], TOP / 13
+    steps = _flight(rings, riser)
+    steps[shapely.contains_xy(rings[8], steps[:, 0], steps[:, 1]), 3] = 100
+    board = _sheet(box(-0.6, 1.70, 1.0, 2.62), 11 * riser + 0.33, 102)
+    edge = _upright(LineString([(0.05, 2.0), (0.6, 2.0)]), 6 * riser, 9 * riser, 100)  # stored on edge: its top is no tread
+    stairs, _ = _detect(np.vstack((steps, board, edge, _floor(shapely.union_all(rings)))))
+    assert len(stairs) == 1 and len(stairs[0].treads) == len(rings)
+    assert _covers(stairs[0], rings) > 0.8 and stairs[0].evidence["treads_assumed"] == []
+
+
+def test_a_stair_with_a_turn_each_way_does_not_break_the_detection() -> None:
+    first = _straight(4)
+    left = _winder([0.0, 30.0, 60.0, 90.0], box(0.0, 1.08, 1.0, 2.08), (0.0, 1.08))
+    middle = [box(-0.27 * (k + 1), 1.08, -0.27 * k, 2.08) for k in range(2)]
+    right = _winder([270.0, 240.0, 210.0, 180.0], box(-1.54, 1.08, -0.54, 2.08), (-0.54, 2.08))
+    last = [box(-1.54, 2.08 + 0.27 * k, -0.54, 2.35 + 0.27 * k) for k in range(2)]
+    rings = [*first, *left, *middle, *right, *last]
+    stairs, _ = _detect(np.vstack((_flight(rings, TOP / (len(rings) + 1)), _floor(shapely.union_all(rings)))))
+    assert all(stair.riser_count >= 2 and stair.footprint.is_valid and stair.width_m < 3.0 for stair in stairs)
+    assert not any(stair.treads and _covers(stair, rings) < 0.5 for stair in stairs)  # rather a plain flight than wrong winders
+
+
+def test_a_railing_goes_on_through_a_gap_but_not_through_a_wall() -> None:
+    path = np.asarray([[0.0, 0.0, 0.0], [0.0, 4.0, 0.0]])
+
+    def rails(*rows: np.ndarray) -> list[dict]:
+        rows = np.vstack(rows)
+        return rails_along(path, LevelPoints(rows[:, :3], rows[:, 3].astype(np.uint8), TOP))
+
+    def piece(a: float, b: float, top: float = 1.0) -> np.ndarray:
+        return _upright(LineString([(0.0, a), (0.0, b)]), 0.05, top, 107)
+
+    one = rails(piece(0.0, 1.4), piece(2.0, 4.0))
+    assert len(one) == 1 and LineString(np.asarray(one[0]["axis"])[:, :2]).length == pytest.approx(4.0, abs=0.15)
+    assert [[round(y, 1) for _, y in gap] for gap in one[0]["bridged"]] == [[1.4, 2.0]]
+    assert len(rails(piece(0.0, 1.8), piece(2.4, 4.0), _upright(LineString([(0.0, 1.8), (0.0, 2.4)]), 0.0, 2.5, 100))) == 2
+    assert len(rails(piece(0.0, 1.8), piece(2.4, 4.0, 0.75))) == 2  # another height
+    assert rails(piece(1.0, 1.8)) == []  # a lone piece
+    assert "bridged" not in rails(piece(0.0, 4.0))[0]
+
+
+def _across(*surfaces: tuple[float, float, float, float], ends: tuple[float, float] = (-0.5, 1.5), along: bool = False):
+    from samcloud.scan_cad.evidence import _middle, walls_at_stair_heads
+    from samcloud.scan_cad.walls import ScanFace, ScanWall, ScanWalls
+
+    line = np.asarray([[0.0, 1.0], [1.2, 1.0]] if along else [[0.45, ends[0]], [0.45, ends[1]]])
+    face = ScanFace(line[0], line[1], np.asarray([0.0, 1.0] if along else [-1.0, 0.0]), solid=np.ones(1, dtype=bool))
+    rows = np.vstack([_upright(LineString([face.start + face.direction * a, face.start + face.direction * b]), low, high, 100) for a, b, low, high in surfaces])
+    scan = ScanWalls([face], [ScanWall(0, 0.0, face.length, 0.1, False, "one-sided")], frames=rows)
+    result = walls_at_stair_heads(scan, [Polygon([(0, 0), (0, 1), (1.2, 1), (1.2, 0)])])
+    return [[round(float((_middle(result, wall)[0])[1]), 1), round(wall.end - wall.start, 1)] for wall in result.walls]
+
+
+def test_a_wall_across_the_head_of_a_stair_stands_only_where_points_carry_it() -> None:
+    beside = (0.0, 0.5, 0.0, 2.5), (1.5, 2.0, 0.0, 2.5)
+    assert _across((0.0, 0.5, 0.65, 2.2), ends=(0.0, 0.5)) == []  # a leaf over half the width, its foot in the air
+    assert _across(*beside, (0.6, 1.0, 0.65, 2.2)) == [[-0.5, 0.5], [1.0, 0.5]]  # the walls on both sides of it stay
+    assert _across((0.0, 2.0, 0.0, 2.5)) == [[-0.5, 2.0]]  # a real wall
+    assert _across(*beside, (0.5, 1.5, 2.0, 2.5)) == [[-0.5, 2.0]]  # above the door at the head of the stair
+    assert len(_across((0.0, 1.2, 0.65, 2.2), along=True)) == 1  # beside the flight
+
+
+def test_the_head_of_a_stair_is_found_at_the_edge_of_the_floor(tmp_path) -> None:
+    import laspy
+
+    from samcloud.dxf.las_source import Frame
+    from samcloud.scan_cad.evidence import stair_heads
+
+    def heads(step: Polygon, floor: Polygon) -> list[Polygon]:
+        rows = np.vstack((_sheet(step, -0.19), _sheet(floor, 0.0, 102)))
+        las = laspy.LasData(laspy.LasHeader(point_format=6, version="1.4"))
+        las.header.scales = [0.001] * 3
+        las.x, las.y, las.z = rows[:, :3].T
+        las.classification = rows[:, 3].astype(np.uint8)
+        las.write(tmp_path / "level.las")
+        return stair_heads(tmp_path / "level.las", Frame(np.zeros(3)), 0.0, _sheet(floor, 0.0, 102, 0.03)[:, :2])
+
+    found = heads(box(0.0, 0.0, 0.25, 1.0), box(-2.0, -0.5, 0.0, 1.5))
+    assert len(found) == 1 and found[0].symmetric_difference(box(0.0, 0.0, 1.2, 1.0)).area < 0.08
+    assert heads(box(0.0, 0.0, 0.25, 1.0), box(-2.0, -0.5, 2.0, 1.5).difference(box(0.0, 0.0, 0.25, 1.0))) == []  # a groove in the floor
+    assert heads(box(0.0, 0.0, 1.5, 1.5), box(-2.0, -0.5, 0.0, 1.5)) == []  # a sunken floor
+
+
+def test_a_wall_at_the_edge_of_a_flight_is_a_contact() -> None:
+    from samcloud.bim.shell_check import _beside
+
+    steps = [box(k * 0.27, 0.0, (k + 1) * 0.27, 1.0) for k in range(10)]
+    flight = shapely.union_all(steps)
+    assert _beside(flight, steps, box(0.5, 0.8, 1.5, 1.0))  # over the ends of some treads
+    assert not _beside(flight, steps, box(0.5, 0.0, 0.7, 1.0))  # across
+    assert not _beside(flight, steps, box(0.5, 0.5, 0.7, 1.0))  # half across
+    assert not _beside(flight, steps, box(0.5, 0.4, 0.7, 0.6))  # a post in the way
+    assert not _beside(flight, steps, shapely.union_all([box(0.5, 0.0, 0.7, 0.24), box(0.5, 0.76, 0.7, 1.0)]))  # no way left
+
+
+@pytest.mark.parametrize("name", list(SHAPES))
+def test_the_walking_line_is_smooth(name: str) -> None:
+    from samcloud.dxf.stair_symbols import _walking_line
+
+    rings = SHAPES[name]
+    first = rings[0].intersection(LineString([(0.0, 0.01), (9.0, 0.01)]))  # all of them start on this line
+    line = _walking_line(np.asarray(first.centroid.coords[0]), [np.asarray(ring.exterior.coords)[:-1] for ring in rings])
+    steps = np.diff(line, axis=0)
+    turn = np.degrees(np.diff(np.unwrap(np.arctan2(steps[:, 1], steps[:, 0]))))
+    assert np.abs(turn).max() < 25.0 and turn[turn < 0].sum() > -35.0  # these stairs turn left
+    whole = shapely.union_all(rings).buffer(0.02)
+    assert whole.buffer(-0.2).contains(LineString(line[5:-5]))
+
+
+def test_the_railing_above_the_last_steps_comes_from_the_cloud_of_the_next_storey(tmp_path) -> None:
+    import laspy
+
+    from samcloud.dxf.las_source import Frame
+    from samcloud.scan_cad.stairs import with_neighbour_railings
+
+    def store(name: str, rows: np.ndarray) -> None:
+        las = laspy.LasData(laspy.LasHeader(point_format=6, version="1.4"))
+        las.header.scales = [0.001] * 3
+        las.x, las.y, las.z = rows[:, :3].T
+        las.classification = rows[:, 3].astype(np.uint8)
+        las.write(tmp_path / name)
+
+    rail = _upright(LineString([(0, 0), (1, 0)]), 3.1, 3.6, 107)
+    store("level_1.las", rail), store("level_2.las", np.vstack((rail, rail - (0, 0, 0, 7))))
+    (tmp_path / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "level_1.las", "floor_z": 5.0}, "level_2": {"file": "level_2.las", "floor_z": 7.7}}}))
+    own = LevelPoints(np.zeros((1, 3)), np.asarray([100], dtype=np.uint16), TOP)
+    both = with_neighbour_railings(own, tmp_path / "level_1.las", Frame(np.zeros(3)), 0.5, 1.0)
+    assert len(both.xyz) == 1 + len(rail) and set(both.codes.tolist()) == {100, 107} and both.xyz[1:, 2].min() == pytest.approx(2.6, abs=0.01)
+    assert with_neighbour_railings(own, tmp_path / "elsewhere" / "cloud.las", Frame(np.zeros(3)), 0.5, 1.0) is own

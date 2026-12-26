@@ -221,7 +221,8 @@ def add_structure_elements(
                                            height=HANDRAIL_M if bar else float(railing["height_m"]), thickness=0.05),
                         param_origin={"height": ParamOrigin.MEASURED if railing.get("measured") else ParamOrigin.ASSUMED, "axis": ParamOrigin.FITTED},
                         evidence={"landing_of" if str(railing["side"]).startswith("landing") else "stair_id": uid("stair", str(stair["id"])), "side": str(railing["side"]),
-                                  "height_measured": bool(railing.get("measured")), "own_axis": float(railing["height_m"])}))
+                                  "height_measured": bool(railing.get("measured")), "own_axis": float(railing["height_m"]),
+                                  **({"bridged": [[[float(x) / upm, float(y) / upm] for x, y in gap] for gap in railing["bridged"]]} if railing.get("bridged") else {})}))
                     counts["railings"] = counts.get("railings", 0) + 1
                     continue
                 scene.add(flight_railing(uid("railing", f"{stair['id']}/{railing['side']}"), params, elevation, str(railing["side"]),

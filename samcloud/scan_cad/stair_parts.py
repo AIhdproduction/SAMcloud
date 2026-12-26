@@ -30,6 +30,11 @@ FILL_M = (0.10, 0.45)  # bars, panes or a parapet under the top of a railing
 RAIL_REACH_M = 0.20
 EDGE_M, EDGE_SHARE = 0.40, 0.35  # of a side: more than stray points, less than a half round leaves
 MIN_RAIL_M = 0.60
+PIECE_M = 0.40  # of a rail that goes on beyond a gap
+LONE_M, LONE_SHARE = 1.5, 0.6  # a piece that is shorter and covers less than this share of its side is no railing
+SAME_LINE_M, SAME_HEIGHT_M = 0.08, 0.10
+BRIDGE_M = 2.0  # longest gap between two pieces of one railing
+WALL_CODE = 100
 SEAM_M = 0.15  # half the width of a gap or step that is not a void
 
 
@@ -183,7 +188,8 @@ def stair_shaft(parts: list[Polygon]) -> Polygon:
 
 def rails_along(path: np.ndarray, points: LevelPoints) -> list[dict[str, Any]]:
     """Parts of a path (x, y, height of nosing or floor) with a rail beside it: its top edge as measured, smooth.
-    ``kind``: a railing is filled down to the steps, a handrail is only its bar."""
+    ``kind``: a railing is filled down to the steps, a handrail is only its bar.  A rail seen on both sides of a gap on one line at
+    one height goes on through it, unless a wall stands there; ``bridged``: those stretches (ends in plan)."""
     line = LineString(path[:, :2])
     if line.length < MIN_RAIL_M:
         return []
@@ -205,7 +211,7 @@ def rails_along(path: np.ndarray, points: LevelPoints) -> list[dict[str, Any]]:
     filled = np.bincount(station[low_ones], minlength=count) >= 3
     pitch = float(np.ptp(path[:, 2])) / line.length  # a hand rail rises a little steeper or flatter than the nosings, most of all in a turn
     leans = pitch * np.linspace(-0.5, 0.5, 11) if pitch > 0.1 else np.zeros(1)
-    free, rails = np.ones(count, dtype=bool), []
+    free, pieces = np.ones(count, dtype=bool), []
     while free.any():
         # the straight band with the longest run of points, the upper one of equal ones: bars and panes fill the bands under it
         found: list[tuple[int, float, float, int, int]] = []
@@ -227,12 +233,20 @@ def rails_along(path: np.ndarray, points: LevelPoints) -> list[dict[str, Any]]:
         start, end = first * STATION_M, min((last + 1) * STATION_M, line.length)
         here = (at >= start) & (at <= end) & (np.abs(above - lean * (at - line.length / 2) - height) <= BAND_M)
         height += float(np.percentile((above - lean * (at - line.length / 2) - height)[here], 90))  # its top
-        where = np.asarray(substring(line, start, end).coords)
         # beside the path as measured
         foot = shapely.get_coordinates(shapely.line_interpolate_point(line, at[here]))
         ahead = shapely.get_coordinates(shapely.line_interpolate_point(line, np.minimum(at[here] + 0.05, line.length))) - shapely.get_coordinates(
             shapely.line_interpolate_point(line, np.maximum(at[here] - 0.05, 0.0)))
         off = float(np.median(((xyz[here, :2] - foot) * np.column_stack((-ahead[:, 1], ahead[:, 0]))).sum(axis=1) / np.maximum(np.hypot(*ahead.T), 1e-9)))
+        pieces.append({"first": first, "last": last, "start": start, "end": end, "height": height, "lean": lean, "off": off, "filled": int(filled[first:last + 1].sum()), "gaps": []})
+    walls = points.xyz[points.codes == WALL_CODE]
+    walls = walls[(walls[:, :2] > low[:2] - RAIL_REACH_M).all(axis=1) & (walls[:, :2] < high[:2] + RAIL_REACH_M).all(axis=1)]
+    rails = []
+    for piece in _joined(sorted(pieces, key=lambda item: item["start"]), line, corners, path, walls):
+        start, end, off = piece["start"], piece["end"], piece["off"]
+        if end - start < min(LONE_M, LONE_SHARE * line.length):
+            continue
+        where = np.asarray(substring(line, start, end).coords)
         if abs(off) > 0.02:
             moved = LineString(where).offset_curve(off)
             if moved.geom_type == "LineString" and moved.length > 0.5 * (end - start):
@@ -241,19 +255,54 @@ def rails_along(path: np.ndarray, points: LevelPoints) -> list[dict[str, Any]]:
         if LineString(where).length < 0.8 * MIN_RAIL_M:
             continue
         along = shapely.line_locate_point(line, shapely.points(where))
-        rise = height + lean * (along - line.length / 2)
-        rails.append({"kind": "railing" if filled[first:last + 1].mean() >= 0.5 else "handrail", "height_m": round(float(np.median(rise)), 3), "measured": True,
-                      "axis": np.column_stack((where, np.interp(along, corners, path[:, 2]) + rise)).tolist()})
+        rise = np.interp(along, piece["at"], piece["rise"])
+        rail = {"kind": "railing" if piece["filled"] >= 0.5 * piece["seen"] else "handrail", "height_m": round(float(np.median(rise)), 3), "measured": True,
+                "axis": np.column_stack((where, np.interp(along, corners, path[:, 2]) + rise)).tolist()}
+        if piece["gaps"]:
+            rail["bridged"] = [shapely.get_coordinates(shapely.line_interpolate_point(line, list(gap))).round(3).tolist() for gap in piece["gaps"]]
+        rails.append(rail)
     return rails
 
 
+def _joined(pieces: list[dict[str, Any]], line: LineString, corners: np.ndarray, path: np.ndarray, walls: np.ndarray) -> list[dict[str, Any]]:
+    """Pieces (in order) of one rail put together; ``at`` / ``rise``: its height above the path from place to place."""
+    def rise(piece: dict[str, Any], at: float) -> float:
+        return piece["height"] + piece["lean"] * (at - line.length / 2)
+
+    result: list[dict[str, Any]] = []
+    for piece in pieces:
+        piece = {**piece, "seen": piece["last"] - piece["first"] + 1, "at": [piece["start"], piece["end"]], "rise": [rise(piece, piece["start"]), rise(piece, piece["end"])]}
+        before = next((item for item in reversed(result) if item["end"] <= piece["start"] + STATION_M and abs(item["off"] - piece["off"]) <= SAME_LINE_M
+                       and abs(item["rise"][-1] - piece["rise"][0]) <= SAME_HEIGHT_M), None)
+        gap = None if before is None else (before["end"], piece["start"])
+        if before is None or gap[1] - gap[0] > min(BRIDGE_M, before["seen"] * STATION_M + piece["seen"] * STATION_M) or _wall_between(gap, before, line, corners, path, walls):
+            result.append(piece)
+            continue
+        share = before["seen"] / (before["seen"] + piece["seen"])
+        before.update({"end": piece["end"], "off": share * before["off"] + (1 - share) * piece["off"], "filled": before["filled"] + piece["filled"], "seen": before["seen"] + piece["seen"],
+                       "gaps": before["gaps"] + ([gap] if gap[1] - gap[0] > 2.5 * STATION_M else []), "at": before["at"] + piece["at"], "rise": before["rise"] + piece["rise"]})
+    return result
+
+
+def _wall_between(gap: tuple[float, float], before: dict[str, Any], line: LineString, corners: np.ndarray, path: np.ndarray, walls: np.ndarray) -> bool:
+    """Whether a wall higher than the rail stands on its line in the gap."""
+    if gap[1] - gap[0] <= STATION_M or not len(walls):
+        return False
+    way, spots = substring(line, *gap), shapely.points(walls[:, :2])
+    near = shapely.distance(way, spots) <= RAIL_REACH_M / 2 + abs(before["off"])
+    at = shapely.line_locate_point(line, spots[near])
+    over = walls[near, 2] - np.interp(at, corners, path[:, 2]) - before["rise"][-1]
+    high = at[(over > 0.1) & (over < 0.6)]
+    return len(np.unique((high / STATION_M).astype(int))) >= 0.5 * (gap[1] - gap[0]) / STATION_M
+
+
 def _longest(hit: np.ndarray) -> tuple[int, int] | None:
-    """First and last station of the longest run of hits, over gaps of up to two stations; at least 0.6 m and 70 % hits."""
+    """First and last station of the longest run of hits, over gaps of up to two stations; at least ``PIECE_M`` and 70 % hits."""
     joined = ndimage.binary_closing(np.pad(hit, 3), iterations=1)[3:-3] | hit
     labels, number = ndimage.label(joined)
     best = None
     for part in ndimage.find_objects(labels):
         first, last = part[0].start, part[0].stop - 1
-        if (last - first + 1) * STATION_M >= MIN_RAIL_M and hit[first:last + 1].mean() >= 0.7 and (best is None or last - first > best[1] - best[0]):
+        if (last - first + 1) * STATION_M >= PIECE_M - 1e-9 and hit[first:last + 1].mean() >= 0.7 and (best is None or last - first > best[1] - best[0]):
             best = (first, last)
     return best
