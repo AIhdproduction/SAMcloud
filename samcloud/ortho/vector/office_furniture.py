@@ -55,6 +55,7 @@ _MIN_CHAIR_SHARE = 0.10
 _ALONE, _SEAT_MIN_AREA, _SEAT_MIN_UNDER = 0.8, 0.035, 10  # thin metal legs give few points
 _SEAT_LOW, _SEAT_HIGH = 0.40, 0.86  # office seats 0.40-0.55, bar stools up to 0.85
 _SEAT_ALONE_HIGH = 0.65  # without a table near, a higher level patch is a sill or a shelf, not a seat
+_LEG_MIN_POINTS = 50
 # a wider or larger level surface is a platform, not a table (long rows are 2 m deep at most)
 _MAX_TABLE_SHORT, _MAX_TABLE_AREA = 2.6, 20.0
 _STAIRS, _RAILING = 7, 8
@@ -487,8 +488,22 @@ def find_seats(xy: np.ndarray, h: np.ndarray, names: np.ndarray) -> list[_Seat]:
     return seats
 
 
-def _proven_alone(seat: _Seat | None) -> bool:
-    return seat is not None and seat.area >= _SEAT_MIN_AREA and seat.under >= _SEAT_MIN_UNDER and seat.level <= _SEAT_ALONE_HIGH
+def _proven_alone(seat: _Seat | None, xy: np.ndarray, h: np.ndarray, names: np.ndarray, outline: Polygon) -> bool:
+    """A chair away from every table needs its label AND its form: a measured seat with something under it, or (photo clouds
+    have no surface on many seats) chair-labelled legs under a body that is wide both ways."""
+    first = np.flatnonzero((xy[:, 0] >= outline.bounds[0]) & (xy[:, 0] <= outline.bounds[2]) & (xy[:, 1] >= outline.bounds[1])
+                           & (xy[:, 1] <= outline.bounds[3]) & (h > 0.02) & (h < 1.4))
+    inside = first[shapely.contains_xy(outline, xy[first, 0], xy[first, 1])]
+    labelled = inside[np.isin(names[inside], _CHAIR_NAMES)]
+    if not len(labelled) or len(labelled) < _MIN_CHAIR_SHARE * len(inside):
+        return False
+    share = len(labelled) / len(inside)
+    if seat is not None:
+        if share >= 0.5 or (seat.area >= _SEAT_MIN_AREA and seat.under >= _SEAT_MIN_UNDER and seat.level <= _SEAT_ALONE_HIGH):
+            return True
+    if share < 0.15 or np.count_nonzero(h[labelled] < 0.36) < _LEG_MIN_POINTS:
+        return False
+    return min(cv2.minAreaRect(xy[labelled].astype(np.float32))[1]) >= 0.2
 
 
 def _table_distance(tables: list[Found], shape: Any) -> float:
@@ -638,7 +653,7 @@ def find_chairs(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
         seat = seat_of(xy[around], h[around], outline)
         if seat is not None and nearest is not None and nearest.polygon.distance(Point(seat.centre)) <= 0.3 and seat.level > nearest.top_m - 0.10:
             seat = None  # the edge of the table itself
-        if _table_distance(tables, outline) > _ALONE and not _proven_alone(seat):
+        if _table_distance(tables, outline) > _ALONE and not _proven_alone(seat, xy[around], h[around], names[around], outline):
             continue
         back = None if seat is None else _back_of(xy, h, inside[labelled[inside]], seat)
         raw.append((outline, seat, back, nearest, top, int(len(group)), own))
@@ -808,8 +823,9 @@ def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_met
     item.fit = {"measured_by": "office_furniture", "points": int(info["points"])}
 
 
-def unproven_chair(points: np.ndarray, footprint: Polygon, tables: list[Polygon], floor_z: float, units_per_metre: float) -> bool:
-    """A chair away from every table without a measured seat (plan units): too little to draw it."""
+def unproven_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, tables: list[Polygon], floor_z: float,
+                   units_per_metre: float) -> bool:
+    """A chair away from every table that its points do not prove (plan units, ``names`` = fine label of every point)."""
     upm = float(units_per_metre)
 
     def metres(shape: Polygon) -> Polygon:
@@ -818,7 +834,8 @@ def unproven_chair(points: np.ndarray, footprint: Polygon, tables: list[Polygon]
     outline = metres(footprint)
     if any(metres(table).distance(outline) <= _ALONE for table in tables):
         return False
-    return not _proven_alone(seat_of(points[:, :2] / upm, (points[:, 2] - floor_z) / upm, outline))
+    xy, h = points[:, :2] / upm, (points[:, 2] - floor_z) / upm
+    return not _proven_alone(seat_of(xy, h, outline), xy, h, names, outline)
 
 
 def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Found], chairs: list[Found], units_per_metre: float,
@@ -916,8 +933,9 @@ def add_office_furniture(
               for name, entities in layers.items() for entity in entities
               if entity.get("type") == "insert" and (shape := _insert_footprint(entity)) is not None]
     solid = (cls != _WALL) & (cls != 4)
-    sxy, sh = xy[solid], h[solid]
-    report = merge_into_layers(layers, tables, chairs, upm, blocks,
-                               lambda shape: _table_distance(tables, shape) <= _ALONE or _proven_alone(seat_of(sxy, sh, shape)))
+    sxy, sh, snames = xy[solid], h[solid], names[solid]
+    report = merge_into_layers(
+        layers, tables, chairs, upm, blocks,
+        lambda shape: _table_distance(tables, shape) <= _ALONE or _proven_alone(seat_of(sxy, sh, shape), sxy, sh, snames, shape))
     _LOGGER.info("office furniture: %s (%d table(s), %d chair(s) measured); surfaces refused: %s", report, len(tables), len(chairs), refused)
     return report

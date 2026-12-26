@@ -200,8 +200,9 @@ def discover_missing_items(
                 from samcloud.ortho.vector.office_furniture import unproven_chair
 
                 tables = [polygon for item, polygon in outlines if str(item.semantic_label or "").lower() in _TABLE_LABELS]
-                if unproven_chair(member, rectangle, tables, floor_z, upm):
-                    skip(identifier, label, "no seat surface and no table near")
+                fine = np.array(["", *cloud.fine_names])[cloud.fine[order[start:stop]]]
+                if unproven_chair(member, fine, rectangle, tables, floor_z, upm):
+                    skip(identifier, label, "no seat or legs and no table near")
                     continue
         ring = [[float(x), float(y)] for x, y in list(footprint.exterior.coords)[:-1]]
         item = item_factory(

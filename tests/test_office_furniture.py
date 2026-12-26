@@ -379,24 +379,35 @@ def test_measured_table_and_chairs_keep_height_and_clean_shape_through_the_recon
     assert (table.z_max, table.solids) == before and table.fit["measured_by"] == "office_furniture"
 
 
-def _patch(scene):
-    return np.concatenate([part[0] for part in scene.parts])
+def _points(scene):
+    points, names = (np.concatenate([part[i] for part in scene.parts]) for i in (0, 2))
+    return points, names
 
 
 def test_a_scan_instance_without_a_seat_away_from_tables_is_no_chair():
-    stand, chair = Scene(), Scene()
-    stand.face((0.0, 0.0), (0.6, 0.0), 0.02, 1.1, name="chair")
-    stand.face((0.0, 0.0), (0.0, 0.4), 0.02, 1.1, name="chair")
+    stand, chair, unlabelled = Scene(), Scene(), Scene()
+    stand.face((0.0, 0.0), (0.6, 0.0), 0.02, 1.1, name="chair")  # a flat sheet with chair labels
     chair.chair(0.3, 0.2)
-    outline = box(0.0, 0.0, 0.6, 0.45)
-    assert unproven_chair(_patch(stand), outline, [], 0.0, 1.0)
-    assert not unproven_chair(_patch(stand), outline, [box(0.7, 0.0, 2.0, 0.8)], 0.0, 1.0)  # at a table a back is enough
-    assert not unproven_chair(_patch(chair), outline, [], 0.0, 1.0)
+    unlabelled.solid(0.05, 0.02, 0.55, 0.4, 0.6)  # a box with a level top, not labelled chair
+    outline = box(0.0, -0.05, 0.6, 0.45)
+    assert unproven_chair(*_points(stand), outline, [], 0.0, 1.0)
+    assert unproven_chair(*_points(unlabelled), outline, [], 0.0, 1.0)
+    assert not unproven_chair(*_points(stand), outline, [box(0.7, 0.0, 2.0, 0.8)], 0.0, 1.0)  # at a table a back is enough
+    assert not unproven_chair(*_points(chair), outline, [], 0.0, 1.0)
     skipped = []
-    points = _patch(stand)
-    cloud = SceneCloud(points, np.zeros(len(points), dtype=np.int64), np.full(len(points), 7, dtype=np.int64), [])
+    points = _points(unlabelled)[0]  # SAM sees a chair instance, the fine labels do not
+    cloud = SceneCloud(points, np.zeros(len(points), dtype=np.int64), np.full(len(points), 7, dtype=np.int64), ["chair"])
     assert discover_missing_items([], cloud, {7: "chair"}, units_per_metre=1.0, floor_z=0.0, item_factory=PlanFurniture, skipped=skipped) == []
-    assert "no seat" in skipped[0]["reason"]
+    assert "no seat or legs" in skipped[0]["reason"]
+
+
+def test_a_photo_cloud_chair_without_a_seat_surface_is_kept_when_its_legs_show():
+    scene = Scene()
+    for x in (0.1, 0.45):
+        for y in (0.05, 0.4):
+            scene.solid(x - 0.02, y - 0.02, x + 0.02, y + 0.02, 0.45, name="chair")
+    scene.face((0.08, 0.05), (0.08, 0.4), 0.55, 0.9, name="chair")
+    assert not unproven_chair(*_points(scene), box(0.0, -0.05, 0.6, 0.5), [], 0.0, 1.0)
 
 
 def test_a_plan_chair_the_points_do_not_confirm_is_removed():
