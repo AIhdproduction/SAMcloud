@@ -108,7 +108,7 @@ from samcloud.ortho.vector.opening_bands import passage_reveals
 from samcloud.ortho.vector.door_leaf_faces import DoorLeafFaceSettings, drop_door_leaf_faces, leaf_face_mask
 from samcloud.ortho.vector.furniture_faces import FurnitureFaceSettings, drop_furniture_faces, furniture_evidence_mask
 from samcloud.ortho.vector.sanitary_facing import SanitaryFacingSettings, orient_sanitary_inserts
-from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, mask_share, place_object_labels, regularize_furniture, rooms_from_wall_cells
+from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, mask_share, place_object_labels, regularize_furniture, rooms_from_wall_cells, split_rooms_at_walls
 from samcloud.ortho.vector.office_furniture import add_office_furniture
 from samcloud.ortho.vector.lines import boundary_lines, trace_lines
 from samcloud.ortho.vector.raster_grid import RasterGrid, mask_to_polygons
@@ -1620,6 +1620,9 @@ def _generate_indoor_clean_plan(
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
+                sorted_rooms = sorted(split_rooms_at_walls(
+                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in openings if str(opening.kind).upper() in {"DOOR", "WINDOW"}], units_per_metre, polish,
+                ), key=lambda item: (-item.representative_point().y, item.representative_point().x))
             if scan is not None and eaves:
                 sorted_rooms = rooms_to_eaves(sorted_rooms, eaves, double.closed_polygons, units_per_metre)
             if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no

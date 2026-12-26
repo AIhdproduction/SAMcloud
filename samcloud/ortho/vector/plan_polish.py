@@ -211,6 +211,33 @@ def close_corner_slits(walls: Any, width: float) -> Any:
     return shapely.union_all([walls, *(piece.buffer(0.01 * width) for piece in pieces)]) if pieces else walls
 
 
+def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], doors: Iterable[Any], units_per_metre: float, settings: PlanPolishSettings) -> list[Polygon]:
+    """``rooms``; one that walls, doors (``doors``: their slabs) and slits of at most ``room_slit_m`` part into two or more large
+    pieces becomes these pieces.  What the walls close off between them (a shaft) is a piece of its own, a smaller scrap goes to the
+    piece it touches most."""
+    upm = max(float(units_per_metre), 1e-9)
+    bodies = [body for body in wall_bodies if not body.is_empty]
+    if settings.room_slit_m <= 0.0 or not bodies:
+        return rooms
+    closed = close_corner_slits(unary_union([*bodies, *doors]), settings.room_slit_m * upm)
+    output: list[Polygon] = []
+    for room in rooms:
+        pieces = [piece for piece in _parts(room.difference(closed)) if isinstance(piece, Polygon)]
+        if sum(piece.area > settings.wall_crack_cell_max_m2 * upm * upm for piece in pieces) < 2:
+            output.append(room)
+            continue
+        own = [piece for piece in pieces if piece.area >= settings.room_min_area_m2 * upm * upm]
+        for scrap in _parts(room.difference(unary_union([*own, *bodies]))):  # with the door reveals and the slits
+            if isinstance(scrap, Polygon) and scrap.area > 1e-4 * upm * upm:
+                touching = [piece.buffer(0.01 * upm).intersection(scrap).area for piece in own]
+                best = touching.index(max(touching))
+                joined = unary_union([own[best], scrap])
+                if isinstance(joined, Polygon):
+                    own[best] = joined
+        output += own
+    return output
+
+
 def rooms_from_wall_cells(
     rooms: list[Polygon],
     wall_bodies: Iterable[Polygon],
@@ -241,13 +268,6 @@ def rooms_from_wall_cells(
     output: list[Polygon] = []
     used: set[int] = set()
     cell_candidates = enclosed_cells(walls, upm, settings.room_min_area_m2)
-    if settings.room_slit_m > 0.0:
-        tight = enclosed_cells(close_corner_slits(walls, settings.room_slit_m * upm), upm, settings.room_min_area_m2)
-        for cell in list(cell_candidates):
-            parts = [part for part in tight if part.intersection(cell).area >= 0.5 * part.area]
-            if sum(part.area > settings.wall_crack_cell_max_m2 * upm * upm for part in parts) >= 2:
-                cell_candidates.remove(cell)
-                cell_candidates += parts
     if settings.wall_crack_m > 0.0 and barrier_list:
         # Door / window spans leave hairline cracks at their ends; a small space (bath, WC) that is closed only once those
         # cracks are filled is still a room.  Cells formed by the closing that are larger than ``wall_crack_cell_max_m2``

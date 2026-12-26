@@ -658,6 +658,13 @@ def test_row_of_panes_goes_on_through_frames_classed_as_wall():
     assert _fields_of(_front_classed_as_wall(hidden=(6,))) == [0, 1, 2, 3, 4, 8, 9][:5]  # nothing measured: no window, and the front beyond is not sure to be the same
 
 
+def test_pane_of_a_row_starts_at_its_rail_where_nothing_is_seen_below():
+    points = _front_classed_as_wall()
+    dark = (points[:, 0] > 7.6) & (points[:, 0] < 8.9)  # field 5: the panel below the rail gives no echo
+    assert _fields_of(points[~dark | (points[:, 2] >= 0.8)]) == list(range(10))
+    assert 5 not in _fields_of(points[~dark | (points[:, 2] >= 0.95)])  # nor does the rail: no frame, no window
+
+
 def test_wall_without_any_proven_row_gets_no_window():
     points = _front_classed_as_wall()
     points[:, 3] = 100

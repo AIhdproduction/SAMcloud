@@ -226,6 +226,9 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
         if heights is None or heights[1] - heights[0] < MIN_PANE_HEIGHT_M:
             return None
         sill, head = heights
+        if like is not None and sill < like.sill - SAME_HEIGHT_M:  # nothing seen below its lowest rail: the pane starts there like the others
+            rails = [at for at in range(int((like.sill - SAME_HEIGHT_M) / CELL_M), int((like.sill + SAME_HEIGHT_M) / CELL_M)) if field[:, at].mean() >= SOLID_ROW]
+            sill = (rails[-1] + 1) * CELL_M if rails else sill
         # objects in front of the parapet leave holes in it: the pane starts where the window frame of its posts starts
         frames = [_runs(window[part].any(axis=0), 2) for part in (slice(max(first - 3, 0), first + 1), slice(last - 1, last + 3))]
         starts = [(a + 0.05 * (b - a)) * CELL_M for a, b in (next((run for run in runs if (run[1] - run[0]) * CELL_M >= FRAME_RUN_M), (0, 0)) for runs in frames) if b > a]
