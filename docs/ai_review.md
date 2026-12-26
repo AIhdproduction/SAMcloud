@@ -231,7 +231,7 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   processing protocol then say so.
 - **Automatic changes are checked again later.** After a new computation or an undo every change that the AI applied on its own
   is measured again. One that would now take something visible away, or whose replacement you took back, is not applied and
-  is listed as no longer valid with the reason; of a larger change only that part is left out. Changes you asked for in the chat or marked as better are not affected.
+  is listed as no longer valid with the reason; of a larger change only that part is left out, unless the change also creates an element (then all of it is). Changes you asked for in the chat or marked as better are not affected.
 - **Names.** `rename_element` and `set_furniture_class` (`name_de`, `name_en`) name furniture and ceiling objects in both
   languages; the name appears in the IFC, as DXF text and in the viewer. `split_room` divides a large room; areas, stamps, IFC
   spaces and the DXF follow.

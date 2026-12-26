@@ -224,7 +224,7 @@ async def test_edit_exports_both_and_goes_on_after_the_switch(
         assert not _shown(user, "view-updating") and not _shown(user, "view-update-failed")
         await _ask(user, "Raum umbenennen", "Raum R002 heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
-        assert held.calls == [("export", LEVEL_ID)]
+        await _eventually(lambda: held.calls == [("export", LEVEL_ID)])
         await user.should_see(marker="view-updating")
         left = user._client
         await user.open(opened)
@@ -491,7 +491,7 @@ async def test_outdated_export_after_a_restart_is_shown_and_redone(
         await user.open(IFC)
         await user.should_see("older than the plan", marker="view-outdated")
         user.find(marker="view-update-now").click()
-        assert held.calls == [("export", LEVEL_ID)]
+        await _eventually(lambda: held.calls == [("export", LEVEL_ID)])
         await user.should_see(marker="view-updating")
         assert not _shown(user, "view-outdated")
         held.end()
