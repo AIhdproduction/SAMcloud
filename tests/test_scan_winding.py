@@ -352,6 +352,7 @@ def test_a_stair_with_a_turn_each_way_does_not_break_the_detection() -> None:
     last = [box(-1.54, 2.08 + 0.27 * k, -0.54, 2.35 + 0.27 * k) for k in range(2)]
     rings = [*first, *left, *middle, *right, *last]
     stairs, _ = _detect(np.vstack((_flight(rings, TOP / (len(rings) + 1)), _floor(shapely.union_all(rings)))))
+    assert len(stairs) >= 1  # nothing found would pass the rest
     assert all(stair.riser_count >= 2 and stair.footprint.is_valid and stair.width_m < 3.0 for stair in stairs)
     assert not any(stair.treads and _covers(stair, rings) < 0.5 for stair in stairs)  # rather a plain flight than wrong winders
 
@@ -426,11 +427,48 @@ def test_a_wall_at_the_edge_of_a_flight_is_a_contact() -> None:
     assert not _beside(flight, steps, box(0.5, 0.0, 0.7, 1.0))  # across
     assert not _beside(flight, steps, box(0.5, 0.5, 0.7, 1.0))  # half across
     assert not _beside(flight, steps, box(0.5, 0.4, 0.7, 0.6))  # a post in the way
-    along = box(0.5, 0.6, 1.5, 0.8)
-    assert _beside(flight, steps, along, above=True) and not _beside(flight, steps, along)  # of the next storey over the ends of the treads; on the steps
-    assert not _beside(flight, steps, box(0.5, 0.4, 1.5, 0.6), above=True)  # no way left
-    assert not _beside(flight, steps, box(0.5, 0.6, 0.7, 1.0), above=True)  # across: an error however wide the rest is
-    assert not _beside(flight, steps, shapely.union_all([box(0.5, 0.0, 0.7, 0.24), box(0.5, 0.76, 0.7, 1.0)]))  # no way left
+    one, other = box(0.5, 0.0, 0.7, 0.24), box(0.5, 0.76, 0.7, 1.0)
+    assert _beside(flight, steps, one) and _beside(flight, steps, other) and not _beside(flight, steps, shapely.union_all([one, other]))  # no way left between them
+
+
+def _hall(*walls: tuple, doors: tuple = ()):
+    """Findings about a straight flight along x (0 to 2.7 m, 1 m wide, up to 2.0 m) between ``(x0, y0, x1, y1, base, top)`` walls."""
+    from samcloud.bim.shell_check import shell_findings
+
+    flat = {f"W{k}": SimpleNamespace(length=1.0, storey_id="s", base_z=low, top_z=high, top_faces=(), footprint=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+            for k, (x0, y0, x1, y1, low, high) in enumerate(walls)}
+    flight = SimpleNamespace(origin=(0.0, 0.5, 0.0), tread_count=10, tread_length=0.27, riser_height=2.0 / 11, top_z=2.0)
+    openings = {f"O{k}": SimpleNamespace(host_wall_id=host, corners=[(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (low, high)], z_min=low, z_max=high)
+                for k, (host, x0, y0, x1, y1, low, high) in enumerate(doors)}
+    geometry = SimpleNamespace(origin=(0.0, 0.0), walls=flat, openings=openings, spaces={}, slabs={}, ceilings={},
+                               stairs={"S": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[flight])})
+    scene = SimpleNamespace(elements={}, storeys={"s": SimpleNamespace(name="EG", elevation=0.0)})
+    return {(item["kind"], item["element"]): item["size"] for item in shell_findings(scene, geometry) if "stair" in item["kind"]}
+
+
+def test_walls_that_close_a_flight_together_are_an_error() -> None:
+    one, other = (1.2, 0.0, 1.4, 0.24, 0.0, 4.0), (1.2, 0.76, 1.4, 1.0, 0.0, 4.0)
+    assert set(_hall(one)) == {("wall_beside_stair", "W0")}
+    assert set(_hall(one, other)) == {("wall_in_stair", "W0"), ("wall_in_stair", "W1")}
+
+
+def test_a_wall_of_the_storey_above_needs_head_room() -> None:
+    along = (0.5, 0.4, 1.5, 0.6)  # its highest tread below: 0.95 to 1.1 m
+    assert set(_hall((*along, 2.2, 4.0))) == {("wall_in_stair", "W0")}  # 1.1 m over the treads
+    assert _hall((*along, 3.1, 5.0)) == {}
+
+
+def test_what_stands_before_the_first_or_after_the_last_riser_is_reported() -> None:
+    shaft = [(-1.0, -0.2, 4.0, 0.0, 0.0, 4.5), (-1.0, 1.0, 4.0, 1.2, 0.0, 4.5)]
+    before, after = (-0.23, 0.0, -0.03, 1.0, 0.0, 2.5), (2.75, 0.0, 2.9, 1.0, 2.0, 4.5)
+    assert _hall(*shaft) == {}
+    assert _hall(*shaft, before) == {("stair_blocked", "W2"): 0.0}
+    assert set(_hall(*shaft, after)) == {("stair_blocked", "W2")}
+    assert _hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.0, 2.0),)) == {}  # a door in it
+    assert set(_hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.9, 2.0),))) == {("stair_blocked", "W2")}  # a window
+    assert _hall(shaft[0], before) == {}  # one gets on from the side
+    assert _hall(*shaft, (-0.23, 0.0, -0.03, 0.3, 0.0, 2.5)) == {}  # beside a stub
+    assert _hall(*shaft, (-0.23, 0.0, -0.03, 1.0, 2.1, 2.5)) == {}  # a lintel
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
@@ -477,3 +515,31 @@ def test_what_hangs_over_the_steps_is_no_wall_on_them() -> None:
         return _hangs(rows[:, 0], rows[:, 2], 1.0)
 
     assert not hangs(0.0) and hangs(0.6)
+
+
+def test_a_ceiling_at_the_height_of_a_tread_does_not_prove_it() -> None:
+    """The last step was not seen; the ceiling of the room beside, 3 cm lower, runs over the whole turn."""
+    rings = _quarter()
+    riser = TOP / (len(rings) + 1)
+    seen = np.vstack((_flight(rings[:-1], riser), _floor(shapely.union_all(rings))))
+    ceiling = _sheet(box(-2.5, 0.8, 1.0, 3.6), len(rings) * riser - 0.03, 101)
+
+    def last(*rows: np.ndarray) -> tuple[list[int], Polygon]:
+        (stair,), _ = _detect(np.vstack((seen, *rows)))
+        return stair.evidence["treads_assumed"], stair.footprint
+
+    assumed, shape = last(ceiling)
+    assert len(rings) in assumed and shape.symmetric_difference(shapely.union_all(rings)).area < 0.35
+    assert last(ceiling, _sheet(rings[-1], len(rings) * riser))[0] == []  # the tread stands out of the ceiling
+
+
+def test_hidden_steps_end_at_the_wall_beside_them() -> None:
+    """Under boards, but the wall of the well stands on their level, and behind it something is level at the same height."""
+    rings = _quarter()
+    riser = TOP / (len(rings) + 1)
+    wide = [shapely.union_all([ring, box(-1.6, 1.62, -0.54, 2.62)]) if k >= len(rings) - 2 else ring for k, ring in enumerate(rings)]
+    rows = _flight(wide, riser)
+    rows[rows[:, 2] > (len(rings) - 2.5) * riser, 3] = 1  # another class
+    wall = _upright(LineString([(-0.55, 1.62), (-0.55, 2.62)]), 0.0, 3.6, 100)
+    (stair,), _ = _detect(np.vstack((rows, wall, _floor(shapely.union_all(rings)))))
+    assert stair.footprint.bounds[0] == pytest.approx(-0.54, abs=0.08)
