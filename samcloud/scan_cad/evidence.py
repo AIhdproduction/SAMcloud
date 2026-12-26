@@ -21,7 +21,7 @@ LOW_M = 1.0
 PROVEN = 0.45  # share of the height and length of a wall seen from one side only that has to show surface
 HANGING = 0.25  # less than this share below LOW_M ...
 FLOOR_SEEN = 0.5  # ... while the floor goes on under the wall: it hangs, nothing stands there
-GOES_ON_M = 0.30  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
+GOES_ON_M = 0.80  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
 RAILING_M = 1.3  # above the treads: higher than any railing
@@ -88,7 +88,7 @@ def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], in
         if other in found:
             continue
         if abs(float(direction @ axis)) < 0.996:
-            if length <= PASSAGE_M:
+            if length <= PASSAGE_M or found[index] == "unseen":
                 line = LineString([first, first + direction * size])
                 reach = scan.walls[other].thickness / 2 + 0.10
                 crossed |= {side for side, tip in (("start", start), ("end", start + axis * length)) if line.distance(Point(tip)) <= reach}

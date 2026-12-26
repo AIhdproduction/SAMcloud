@@ -207,3 +207,12 @@ def test_space_above_a_suspended_ceiling_is_closed_to_the_outside():
     underside = min(slab.bottom_z for slab in geometry.slabs.values() if slab.top_z > lower.floor_z + 1)
     assert all(strip.rises_to[2] == pytest.approx(underside) for strip in strips)
     assert sum(Polygon(strip.outline).area for strip in strips) == pytest.approx(2 * (8.3 + 5.3) * 0.2, rel=0.1)
+
+
+def test_two_roofs_that_meet_only_beside_a_chimney_are_cut_there():
+    outline = box(0, 0, 12, 6).difference(box(5, 0, 6, 4))
+    roof = np.vstack([_plate(0, 0, 5.5, 6, lambda x, y: 4.0 - 0.6 * np.abs(y - 4.0)), _plate(5.5, 0, 12, 6, lambda x, y: np.minimum(0.4 + 0.6 * y, 6.4 - 0.6 * y))])
+    plan = _room_plan(outline)
+    apply_ceilings(plan, roof[~((roof[:, 0] > 5) & (roof[:, 0] < 6) & (roof[:, 1] < 4))], 5.0)
+    areas = sorted(round(plane[2] + plane[1] * 2.0, 1) for plane in _planes(plan) if plane and plane[1] > 0)
+    assert areas == [1.6, 2.8]  # both lower slopes keep their own height

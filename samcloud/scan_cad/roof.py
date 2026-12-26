@@ -27,6 +27,7 @@ FIRST_M2 = 4.0
 OTHER_WIDTH_M, OTHER_M2 = 1.0, 1.5  # beside a roof slope: dormers, the short side of a hip
 RISE_M = 0.4  # a slope climbs at least this much
 CREASE_M = 0.40  # two faces meet where their planes do when the border seen is this close to it
+NOTCH_M = 1.0  # a chimney, niche or shaft cut out of the room
 RUN_M = 0.75  # a straight step is at least this long
 AGREE = 0.85  # share of the cells that must keep their face in the straight-edged split
 
@@ -155,10 +156,11 @@ def split_into_faces(region: Polygon, owner: np.ndarray, known: np.ndarray, plan
     span = 2 * max(bx1 - bx0, by1 - by0) + 1
     lines: list[LineString] = []
     contacts: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
+    around = ndimage.binary_dilation(known, iterations=round(NOTCH_M / CELL_M))  # two faces may meet beside a chimney or a niche only
     for axis in (0, 1):
         first = tuple(slice(None, -1) if k == axis else slice(None) for k in (0, 1))
         second = tuple(slice(1, None) if k == axis else slice(None) for k in (0, 1))
-        border = known[first] & known[second] & (owner[first] != owner[second])
+        border = around[first] & around[second] & (owner[first] != owner[second])
         for i, j in np.argwhere(border):
             pair = tuple(sorted((int(owner[i, j]), int(owner[i + (axis == 0), j + (axis == 1)]))))
             contacts.setdefault(pair, []).append((x0 + (i + (1.0 if axis == 0 else 0.5)) * CELL_M, y0 + (j + (1.0 if axis == 1 else 0.5)) * CELL_M, axis))

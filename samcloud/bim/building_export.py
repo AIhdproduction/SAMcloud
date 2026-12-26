@@ -623,7 +623,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     from samcloud.bim.core.geometry.scene_geometry import compute_scene_geometry
     from samcloud.bim.core.ifc import write_ifc
     from samcloud.bim.scene_builder import build_scene
-    from samcloud.bim.shell_check import shell_findings, summary as shell_summary
+    from samcloud.bim.shell_check import shell_report
 
     plans = level_plan_models(project_root)
     from samcloud.scan_cad.outdoor import has_site
@@ -673,9 +673,8 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
-    shell = shell_findings(combined, compute_scene_geometry(combined))
     summary = {
-        "shell": {**shell_summary(shell), "findings": shell},
+        "shell": shell_report(combined, compute_scene_geometry(combined)),
         "written": True, "ifc": path.name, "levels": [plan.level_id for plan in plans],
         "storeys": [{"name": storey.name, "elevation_m": round(storey.elevation, 4)} for storey in sorted(combined.storeys.values(), key=lambda item: item.elevation)],
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",

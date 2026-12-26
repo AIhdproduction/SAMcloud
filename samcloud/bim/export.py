@@ -316,10 +316,10 @@ def _qa_payload(
     area_check = check_room_areas(build)
     for error in area_check["errors"]:
         warnings.append(f"room_areas: {error['room']} {error['name']}: plan {error['plan_m2']} m2 vs IFC {error['ifc_m2']} m2")
-    from samcloud.bim.shell_check import shell_findings, summary as shell_summary
+    from samcloud.bim.shell_check import shell_report
 
-    shell = shell_findings(scene, geometry)
-    for item in shell:
+    shell = shell_report(scene, geometry)
+    for item in shell["findings"]:
         warnings.append(f"shell: {item['kind']} {item['element']} at {item['at']}: {item['size']}")
     ids_n, express_n = len(report.ids_failures), len(report.express_findings)
     reimport_ok = report.reimport_checked and not report.reimport_mismatches
@@ -345,7 +345,7 @@ def _qa_payload(
         "warnings": warnings,
         "summary": summary,
         "unreferenced": bool(report.unreferenced),
-        "shell": {**shell_summary(shell), "findings": shell},
+        "shell": shell,
         "wall_overlaps": overlaps,
         "wall_overlap_count": len(overlaps),
         "ceiling_wall_overlap_max_m2": union_overlap,

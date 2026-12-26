@@ -5,10 +5,11 @@ Works on the derived geometry of a scene (one storey or the whole building), so 
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+import shapely
 from shapely.geometry import LineString, Polygon
-from shapely.ops import unary_union
 
 from samcloud.bim.core.geometry._math import Vec2
 from samcloud.bim.core.geometry.roof import TopFace
@@ -21,6 +22,10 @@ MIN_HOLE_WIDTH_M = 0.05
 MIN_GAP_M = 0.15  # length of an open edge
 REACH_M = 0.15  # a wall this close to the edge of a room closes it
 IN_AIR_M = 0.10
+
+
+def _union(parts: list[Any]) -> Any:
+    return shapely.union_all([part.buffer(0) for part in parts], grid_size=1e-5)  # cut faces of neighbours miss each other by rounding
 
 
 def _polygons(geometry: Any) -> list[Polygon]:
@@ -64,6 +69,16 @@ def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, tuple[float,
     return found
 
 
+def shell_report(scene: Any, geometry: Any) -> dict[str, Any]:
+    """Counts per kind and the findings; never raises: the check is evidence, the model stays valid without it."""
+    try:
+        findings = shell_findings(scene, geometry)
+    except Exception as error:  # noqa: BLE001
+        logging.getLogger(__name__).warning("shell check unavailable (%s: %s)", type(error).__name__, error)
+        return {"error": f"{type(error).__name__}: {error}", "findings": []}
+    return {**summary(findings), "findings": findings}
+
+
 def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
     """Every finding: ``{"kind", "element", "storey", "at", "size", ...}``; kinds ``wall_in_stair`` | ``ceiling_hole`` | ``open_edge``
     | ``in_the_air``."""
@@ -88,16 +103,16 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
                 area += sum(part.area for piece in _polygons(face.intersection(core)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0))
             if area > MIN_IN_STAIR_M2:
                 findings.append({"kind": "wall_in_stair", "element": name(key), "stair": name(stair), "storey": storeys.get(storey or "", ""),
-                                 "at": _place(core.intersection(unary_union([face for face, _ in faces]))), "size": round(area, 3)})
+                                 "at": _place(core.intersection(_union([face for face, _ in faces]))), "size": round(area, 3)})
     for storey_id, storey_name in storeys.items():
         rooms = [Polygon(space.exterior, space.holes).buffer(0) for space in geometry.spaces.values() if space.storey_id == storey_id]
         if not rooms:
             continue
         covers = [Polygon(ceiling.outline).buffer(0) for ceiling in geometry.ceilings.values() if ceiling.storey_id == storey_id]
-        shafts = unary_union([outline.buffer(0.5, join_style=2) for *_, outline, _, _ in flights])
-        floor = unary_union(rooms)
+        shafts = _union([outline.buffer(0.5, join_style=2) for *_, outline, _, _ in flights])
+        floor = _union(rooms)
         if covers:  # the void over a hall or a stair is open on purpose
-            open_above = floor.difference(unary_union(covers)).difference(shafts)
+            open_above = floor.difference(_union(covers)).difference(shafts)
             for part in _polygons(open_above):
                 core = part.buffer(-MIN_HOLE_WIDTH_M / 2, join_style=2)
                 if part.area >= MIN_HOLE_M2 and not core.is_empty:
@@ -105,9 +120,9 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         bodies = [face for _, wall_storey, _, faces in walls if wall_storey == storey_id for face, _ in faces]
         bodies += [Polygon(ceiling.outline) for ceiling in geometry.ceilings.values() if ceiling.storey_id == storey_id and ceiling.rises_to is not None]
         bodies += [Polygon(ring) for ring in _columns(scene, storey_id)]
-        closed = unary_union([body.buffer(REACH_M, join_style=2) for body in bodies] + [shafts]) if bodies else shafts
+        closed = _union([body.buffer(REACH_M, join_style=2) for body in bodies] + [shafts]) if bodies else shafts
         roofs = _roof_on_floor(geometry, storey_id)
-        whole = unary_union([room.buffer(REACH_M, join_style=2) for room in rooms]).buffer(-REACH_M, join_style=2)
+        whole = _union([room.buffer(REACH_M, join_style=2) for room in rooms]).buffer(-REACH_M, join_style=2)
         for part in _polygons(whole):
             rest = LineString(part.exterior.coords).difference(closed).difference(roofs)
             for edge in getattr(rest, "geoms", [rest]):
@@ -116,7 +131,7 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
                     findings.append({"kind": "open_edge", "element": "", "storey": storey_name, "at": [round(middle.x, 2), round(middle.y, 2)], "size": round(edge.length, 2)})
     slabs = [(Polygon(slab.outline).buffer(0), slab.top_z) for slab in geometry.slabs.values()]
     for key, storey_id, bottom, faces in walls:
-        foot = unary_union([face for face, _ in faces])
+        foot = _union([face for face, _ in faces])
         below = [top for outline, top in slabs if outline.intersects(foot)] + [scene.storeys[storey_id].elevation if storey_id in scene.storeys else bottom]
         lift = min((bottom - top for top in below if top <= bottom + 0.02), default=0.0)
         if lift > IN_AIR_M:
@@ -150,7 +165,7 @@ def _roof_on_floor(geometry: Any, storey_id: str) -> Any:
 
         whole = Polygon(ceiling.outline).buffer(0)
         low += [part.buffer(REACH_M) for piece in _polygons(whole) for part in _above(piece, (-a, -b, floor + 0.4 - c), 0.0)]
-    return unary_union(low) if low else Polygon()
+    return _union(low) if low else Polygon()
 
 
 def summary(findings: list[dict[str, Any]]) -> dict[str, int]:
