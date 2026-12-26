@@ -13,8 +13,8 @@ from samcloud.engine import scene_detect as detect
 from samcloud.engine import scene_zones as zones
 
 
-def view(sky=0.0, ceiling=0.0, window=0.0, sky_in_window=0.0, room=0.0, open=0.0, terrace=0.0):  # noqa: A002 - names of the evidence
-    return {"sky": sky, "ceiling": ceiling, "window": window, "sky_in_window": sky_in_window, "room": room, "open": open, "terrace": terrace}
+def view(sky=0.0, ceiling=0.0, window=0.0, sky_in_window=0.0, room=0.0, open=0.0, terrace=0.0, land=0.0):  # noqa: A002 - names of the evidence
+    return {"sky": sky, "ceiling": ceiling, "window": window, "sky_in_window": sky_in_window, "room": room, "open": open, "terrace": terrace, "land": land}
 
 
 ROOM = {"image": view(ceiling=0.25, room=0.4)}
@@ -61,7 +61,7 @@ def test_scene_of_a_capture(parts, expected):
 def test_reason_names_the_window_and_the_unclear_case():
     assert scene((GLASS_FRONT, 20))["reason"] == "window_view"
     assert detect.decide({"a": WALL}, fallback="indoor") | {"sides": {}} == {
-        "scene": "outdoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
+        "scene": "indoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
 
 
 def test_a_short_visit_outside_counts_when_the_user_says_both():
@@ -348,11 +348,95 @@ def test_the_open_without_sky_is_not_inside(parts, expected):
 
 
 @pytest.mark.parametrize("roofed", [COVERED_TERRACE, ARCADE, CARPORT])
-def test_a_roof_without_a_room_is_never_inside(roofed):
+def test_a_roof_beside_the_sky_is_never_inside(roofed):
     bare = {face: {**seen, "open": 0.0} for face, seen in roofed.items()}  # not even the surroundings were recognised
-    assert scene((bare, 60))["scene"] == scene((WALL, 60))["scene"] == "outdoor"
-    boards = {"image": view(room=0.5)}  # a wall of boards taken for a room
-    assert scene((boards, 60))["scene"] == "outdoor" and scene((boards, 60))["reason"] == "unclear"
+    assert scene((bare, 60))["scene"] == "outdoor"
+
+
+def around(up=None, **shares):
+    """The same on all four sides."""
+    return {"up": view(**(up or {"ceiling": 0.9})), **{face: view(**shares) for face in FACES}}
+
+
+def phone(**shares):
+    return {"image": view(**shares)}
+
+
+# mean shares around the camera as SAM3 measured them in stored captures, and where the camera stood
+MEASURED = [
+    ("office", dict(ceiling=0.06, window=0.01, room=0.18), "indoor"),
+    ("stairwell", dict(ceiling=0.01, room=0.58, terrace=0.12), "indoor"),
+    ("flat", dict(ceiling=0.23, room=0.52), "indoor"),
+    ("phone, room 1", dict(ceiling=0.06, room=0.78), "indoor"),
+    ("phone, room 2", dict(room=0.78), "indoor"),
+    ("phone, room 3", dict(room=0.12), "indoor"),
+    ("playground 1", dict(sky=0.25, window=0.02, open=0.47, terrace=0.02), "outdoor"),
+    ("playground 2", dict(sky=0.25, ceiling=0.02, window=0.02, room=0.01, open=0.31, terrace=0.01), "outdoor"),
+    ("play house in the garden", dict(sky=0.08, ceiling=0.14, room=0.13, open=0.15, terrace=0.07), "outdoor"),
+    ("balcony", dict(sky=0.28, sky_in_window=0.01, ceiling=0.06, window=0.09, open=0.24, terrace=0.08), "outdoor"),
+    ("covered terrace", dict(sky=0.07, ceiling=0.05, window=0.08, room=0.04, open=0.07, terrace=0.31), "outdoor"),
+    ("terrace", dict(sky=0.38, ceiling=0.03, window=0.03, open=0.29, terrace=0.05), "outdoor"),
+    ("garden 1", dict(sky=0.35, ceiling=0.01, window=0.01, open=0.41, terrace=0.01), "outdoor"),
+    ("garden 2", dict(sky=0.17, open=0.42), "outdoor"),
+    ("forecourt", dict(sky=0.19, ceiling=0.01, window=0.03, open=0.32, terrace=0.13), "outdoor"),
+    ("around the house 1", dict(sky=0.14, window=0.03, open=0.39), "outdoor"),
+    ("around the house 2", dict(sky=0.09, window=0.05, room=0.05, open=0.17), "outdoor"),
+    ("around the house 3", dict(sky=0.06, ceiling=0.01, window=0.02, open=0.30), "outdoor"),
+    ("around the house 4", dict(sky=0.09, window=0.07, open=0.19), "outdoor"),
+    ("arcade", dict(sky=0.06, ceiling=0.18, window=0.15, open=0.23), "outdoor"),
+    ("car park", dict(sky=0.20, window=0.12, open=0.38), "outdoor"),
+]
+
+
+@pytest.mark.parametrize("shares, expected", [case[1:] for case in MEASURED], ids=[case[0] for case in MEASURED])
+def test_measured_places(shares, expected):
+    assert scene((phone(**shares), 60))["scene"] == expected
+
+
+# what SAM3 may miss or mistake, near the measured shares: (case, pictures, expected)
+MISTAKEN = [
+    ("cellar, walls not recognised", [(around(ceiling=0.3, room=0.06), 60)], "indoor"),
+    ("garage, floor taken for a road", [(around(ceiling=0.3, room=0.05, open=0.3, land=0.3), 60)], "indoor"),
+    ("low garage, floor taken for a road", [(around(ceiling=0.1, room=0.05, open=0.3, land=0.3), 60)], "indoor"),
+    ("garage, only the ceiling", [(around(ceiling=0.4, room=0.02, open=0.02), 60)], "indoor"),
+    ("hall, beams and concrete", [(around(ceiling=0.35, room=0.08), 60)], "indoor"),
+    ("stairwell, hardly a ceiling", [(around({"ceiling": 0.02}, ceiling=0.02, room=0.6), 60)], "indoor"),
+    ("wooden ceiling not recognised", [(around({}, room=0.6), 60)], "indoor"),
+    ("winter garden", [(around({"ceiling": 0.02}, ceiling=0.02, room=0.3, window=0.5, sky_in_window=0.3), 60)], "indoor"),
+    ("winter garden, glass not recognised", [(around({"ceiling": 0.1, "sky": 0.7}, sky=0.2, ceiling=0.05, room=0.15, open=0.3), 60)], "indoor"),
+    ("flat and such a winter garden", [(LIVING, 40), (around({"ceiling": 0.1, "sky": 0.7}, sky=0.2, ceiling=0.05, room=0.15, open=0.3), 20)], "indoor"),
+    ("room with plants", [(around(ceiling=0.15, room=0.35, open=0.2), 60)], "indoor"),
+    ("room full of plants", [(around(ceiling=0.15, room=0.2, open=0.3), 60)], "indoor"),
+    ("white walls taken for sky", [(around({"ceiling": 0.5, "sky": 0.3}, sky=0.15, ceiling=0.1, room=0.3), 60)], "indoor"),
+    ("phone, no ceiling", [(phone(room=0.7), 60)], "indoor"),
+    ("phone, a ceiling in few", [(phone(room=0.7), 57), (phone(ceiling=0.2, room=0.5), 3)], "indoor"),
+    ("nothing recognised", [(WALL, 60)], "indoor"),
+    ("flat and cellar", [(LIVING, 40), (around(ceiling=0.3, room=0.05, open=0.3, land=0.3), 20)], "indoor"),
+    ("terrace, floor and sofa taken for a room", [(around(sky=0.05, ceiling=0.15, room=0.4, open=0.15, terrace=0.2), 60)], "outdoor"),
+    ("terrace, little view", [(around(sky=0.05, ceiling=0.15, room=0.3, open=0.05, terrace=0.25), 60)], "outdoor"),
+    ("phone on such a terrace", [(phone(sky=0.05, ceiling=0.15, room=0.4, open=0.15, terrace=0.2), 60)], "outdoor"),
+    ("arcade, walls taken for a room", [(around(sky=0.05, ceiling=0.2, room=0.45, open=0.1), 60)], "outdoor"),
+    ("yard, stone floor", [(around({"sky": 0.9}, sky=0.15, room=0.15, open=0.2), 60)], "outdoor"),
+    ("yard, paving taken for a floor", [(around({"sky": 0.9}, sky=0.1, room=0.35, open=0.1), 60)], "outdoor"),
+    ("yard, one ceiling", [(around({"sky": 0.9}, sky=0.1, room=0.35, open=0.1), 59), (around({}, sky=0.1, ceiling=0.03, room=0.35, open=0.1), 1)], "outdoor"),
+    ("phone in the yard, one ceiling", [(phone(sky=0.1, room=0.35, open=0.1), 59), (phone(sky=0.1, ceiling=0.03, room=0.35, open=0.1), 1)], "outdoor"),
+    ("flat and garden", [(LIVING, 30), (around({"sky": 0.9}, sky=0.3, open=0.45), 30)], "both"),
+    ("cellar and garden", [(around(ceiling=0.3, room=0.06), 30), (around({"sky": 0.9}, sky=0.3, open=0.45), 30)], "both"),
+    ("phone, no ceiling, and garden", [(phone(room=0.7), 30), (phone(sky=0.1, open=0.8), 30)], "both"),
+]
+
+
+@pytest.mark.parametrize("parts, expected", [case[1:] for case in MISTAKEN], ids=[case[0] for case in MISTAKEN])
+def test_places_with_mistaken_parts(parts, expected):
+    assert scene(*parts)["scene"] == expected
+
+
+@pytest.mark.parametrize("room", [phone(room=0.7), phone(sky=0.1, room=0.35, open=0.1), LIVING])
+def test_the_choice_both_keeps_both(room):
+    for inside, outside in ((30, 30), (57, 3), (3, 57)):
+        samples = [room] * inside + [GARDEN] * outside
+        result = detect.decide({f"{index:02d}": views for index, views in enumerate(samples)}, wanted="both")
+        assert (result["scene"], result["inside"], result["outside"]) == ("both", inside, outside)
 
 
 def test_shares_of_a_picture():
@@ -367,7 +451,7 @@ def test_shares_of_a_picture():
     found = {**dict.fromkeys(detect.SceneEvidence.PROMPTS, nothing), "sky": mask(slice(0, 30)), "window": mask(slice(None), slice(0, 30)),
              "land": mask(slice(30, 60)), "trees": mask(slice(20, 40)), "railing": mask(slice(0, 30)), "terrace": mask(slice(15, 45))}
     shares = detect.view_shares(found)
-    assert shares["sky"] == shares["sky_in_window"] == 0.25 and shares["terrace"] == 0.375 and shares["open"] == 0.25 and shares["room"] == 0
+    assert shares["sky"] == shares["sky_in_window"] == 0.25 and shares["terrace"] == 0.375 and shares["open"] == 0.25 and shares["land"] == round(20 / 120, 3) and shares["room"] == 0
     both = detect.view_shares({**dict.fromkeys(found, nothing), "wall": mask(slice(0, 30)), "facade": mask(slice(0, 40))})
     assert both["room"] == 0 and both["open"] == round(10 / 60, 3)  # taken for both: tells nothing
 
@@ -904,5 +988,5 @@ def test_the_reason_is_shown_where_the_user_can_change_it(tmp_path, monkeypatch,
     shown = scene_text(tmp_path)
     reason = Translator(language).scene_reason(collect_protocol_data(tmp_path).section("title").data["scene_decision"])
     assert reason in shown and "5" in reason and "60" in reason and all(word in reason for word in words) and CLASS_SET_OPTIONS["both"] in reason
-    for key in ("both", "indoor", "window_view", "outdoor", "only_indoor", "only_outdoor", "balcony", "drone", "unclear"):
+    for key in ("both", "indoor", "window_view", "outdoor", "only_indoor", "only_outdoor", "balcony", "drone", "unclear", "no_ceiling"):
         assert Translator(language).scene_reason({"reason": key})

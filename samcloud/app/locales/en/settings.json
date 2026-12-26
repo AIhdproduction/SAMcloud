@@ -60,7 +60,8 @@
     "only_outdoor": "The pictures show only the outside: there is nothing to combine.",
     "balcony": "Short stay on a balcony or terrace ({outside} of {samples} checked pictures): that belongs to the flat. Choose \"Indoor and outdoor\" if the facade and the surroundings should be modelled too.",
     "drone": "A drone with GPS flies outdoors. Choose \"Indoor and outdoor\" if rooms were captured too.",
-    "unclear": "Neither a room (ceiling with interior walls or furniture) nor the open is clearly visible, so it counts as outdoors. Choose the surroundings yourself if this is wrong."
+    "unclear": "Neither a room nor the open is clearly visible. In doubt it counts as indoors, for a drone as outdoors. Choose the surroundings yourself if this is wrong.",
+    "no_ceiling": "The sky is visible beside surfaces that look like a room, but hardly any ceiling, so it counts as outdoors. Choose the surroundings yourself if this is wrong."
   },
   "classification": {
     "title": "Classification",

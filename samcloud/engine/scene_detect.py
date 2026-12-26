@@ -3,8 +3,10 @@
 
 The capture setting "Automatic" asks this module once, before the camera model is built.  Every sampled picture is
 judged by where its CAMERA stands, not by what it sees: sky, trees, land and facades count only outside of windows and
-glazed doors, and against the walls, floors and furniture of a room.  A roof alone is no room: a covered terrace, an
-arcade and a carport have one.  Unclear pictures follow their neighbours in the recording.
+glazed doors, and against the walls, floors and furniture of a room.  A roof with the sky beside it is no room: a covered
+terrace, an arcade and a carport have one.  Without any sky a ceiling or the parts of a room are enough.  Unclear pictures
+follow their neighbours in the recording; when nothing is clear the capture counts as inside, because rooms classified as
+terrain and facades are the worse mistake.
 
 "Both" needs a longer stay on each side.  A visit to the balcony or terrace belongs to the flat: a stay outside counts
 when its pictures show the garden, the street or fronts without a railing or terrace floor around the camera, or when it
@@ -27,7 +29,7 @@ import numpy as np
 CHOICES = ("auto", "indoor", "outdoor", "both")  # project setting classification.scene, "auto" is the default
 REPORT = "scene_detection.json"
 CAMERAS = "camera_scenes.json"
-RULES_VERSION = 4  # raise when the same pictures can be decided differently: automatic decisions are then made again
+RULES_VERSION = 5  # raise when the same pictures can be decided differently: automatic decisions are then made again
 SAMPLES = 60  # pictures (or panoramas) looked at
 FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
@@ -35,6 +37,9 @@ MIN_SHARE = 0.04  # of the samples on the smaller side
 CLEAR = 0.25  # |score| from here on a picture speaks for itself
 OUTSIDE_SHARE = 1 / 3  # of the samples: so much outside is no visit to the balcony any more
 CEILING_SEEN = 0.03  # share of a picture; a room has a ceiling, a wall of boards or a garden sofa has none
+CEILING_CLOSED = 0.2  # of the pictures around, without sky: a room, whatever its walls and floor were taken for
+SKY_SEEN = 0.03  # mean share around; measured: rooms 0.00, a covered terrace and an arcade 0.06, open places 0.06 to 0.40
+OPEN_SIDE = 0.05  # share of trees, land or fronts, beside the sky, that makes one side of the camera open
 SEEN = 0.1  # mean share of the pictures around that shows a room, or the open
 TERRACE = 0.03  # mean share of railing and terrace floor around; measured: balcony 0.08, terraces 0.05 and 0.31, gardens and streets up to 0.01, a forecourt of stone slabs 0.14
 ROOM_SHARE = 0.2  # of a drone picture taken inside; measured: rooms 0.13 to 0.8, flights at most 0.01
@@ -108,7 +113,8 @@ def view_shares(found: dict[str, np.ndarray]) -> dict[str, float]:
     room = found["wall"] | found["floor"] | found["furniture"]
     open_ = found["trees"] | found["land"] | found["facade"]
     shares = {"sky": sky & ~window, "sky_in_window": sky & window, "ceiling": found["ceiling"] & ~sky, "window": window,
-              "room": room & ~open_ & ~sky, "open": open_ & ~room & ~window & ~sky, "terrace": (found["railing"] | found["terrace"]) & ~window}
+              "room": room & ~open_ & ~sky, "open": open_ & ~room & ~window & ~sky,
+              "land": found["land"] & ~(found["trees"] | found["facade"] | room | window | sky), "terrace": (found["railing"] | found["terrace"]) & ~window}
     return {name: round(float(mask.mean()), 3) for name, mask in shares.items()}
 
 
@@ -119,9 +125,27 @@ def _around(views: dict[str, dict[str, float]], *names: str) -> float:
 
 
 def frame_score(views: dict[str, dict[str, float]]) -> float:
-    """-1 (the camera stands inside) .. 1 (outside); 0 when the picture says nothing."""
-    room, open_ = _around(views, "room"), _around(views, "open", "sky")
-    return (open_ - room) / (open_ + room) if max(room, open_) >= SEEN else 0.0
+    """-1 (the camera stands inside) .. 1 (outside); 0 when the picture says nothing, or both."""
+    room, open_, sky, ceiling = (_around(views, name) for name in ("room", "open", "sky", "ceiling"))
+    if sky < SKY_SEEN:
+        if ceiling >= CEILING_SEEN:
+            open_ -= _around(views, "land")  # the floor of a garage is taken for a road
+        if ceiling >= CEILING_CLOSED or room >= SEEN and (ceiling >= CEILING_SEEN or room > open_):
+            return -1.0
+    else:
+        terrace = _around(views, "terrace")  # its floor and its furniture are taken for those of a room
+        room, open_ = max(0.0, room - terrace), open_ + sky + terrace
+        sides = [views[face] for face in FACES[1:] if face in views]
+        if sum(view.get("sky", 0.0) >= SKY_SEEN and view.get("open", 0.0) >= OPEN_SIDE for view in sides) >= 3:  # no room is open all around
+            glass_roof = views.get("up", {}).get("sky", 0.0) >= SEEN and ceiling >= CEILING_SEEN and room >= SEEN
+            return 0.0 if glass_roof else 1.0
+    seen = SEEN if sky < SKY_SEEN or room >= SKY_SEEN else SKY_SEEN  # the sky under a roof, and nothing of a room
+    return (open_ - room) / (open_ + room) if max(room, open_) >= seen else 0.0
+
+
+def _in_a_room(views: dict[str, dict[str, float]]) -> bool:
+    """Has this inside picture a ceiling, or at least no sky?  A courtyard paved like a floor has neither."""
+    return _around(views, "sky") < SKY_SEEN or max(view.get("ceiling", 0.0) for view in views.values()) >= CEILING_SEEN
 
 
 def _walked(samples: list[dict[str, dict[str, float]]], sides: np.ndarray) -> int:
@@ -179,10 +203,13 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
         sides, enough = _sides(scores, 1), 1
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())
-    room = any(side < 0 and max(view.get("ceiling", 0.0) for view in views.values()) >= CEILING_SEEN for side, views in zip(sides, samples.values()))
-    if not clear or fallback == "indoor" and inside and not room and inside >= outside:  # no room was seen: never call it one
-        scene, reason = "outdoor", "unclear"
-    elif inside < enough or outside < enough or fallback == "indoor" and not room:
+    rooms = sum(side < 0 and _in_a_room(views) for side, views in zip(sides, samples.values()))
+    seen_rooms = fallback == "outdoor" or wanted == "both" or rooms >= min(enough, inside / 2)  # one ceiling among many pictures is a mistake
+    if not clear:
+        scene, reason = fallback, "unclear"
+    elif not seen_rooms and inside >= outside:
+        scene, reason = "outdoor", "no_ceiling"
+    elif inside < enough or outside < enough or not seen_rooms:
         scene = "indoor" if inside > outside else "outdoor"
         windows = [view.get("sky_in_window", 0.0) for views in samples.values() for view in views.values()]
         reason = "window_view" if scene == "indoor" and max(windows, default=0.0) > 0.02 else scene
