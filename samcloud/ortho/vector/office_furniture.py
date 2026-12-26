@@ -60,7 +60,7 @@ _LEG_MIN_POINTS = 50
 _MAX_TABLE_SHORT, _MAX_TABLE_AREA = 2.6, 20.0
 _STAIRS, _RAILING = 7, 8
 # a plan item called table / desk must be one: tables from other sources are held to these
-_ITEM_HEIGHT, _ITEM_MIN_AREA, _ITEM_MIN_SHORT, _SLIVER_AREA = (0.55, 1.25), 0.15, 0.30, 0.05
+_ITEM_HEIGHT, _ITEM_MIN_AREA, _ITEM_MIN_SHORT, _SLIVER_AREA = (0.55, 1.60), 0.15, 0.30, 0.05  # monitors reach to 1.4 on a desk
 
 _TABLE_NAMES = ("table", "desk", "dining table", "coffee table")
 _OTHER_NAMES = ("kitchen counter", "kitchen cabinet", "kitchen sink", "stove", "washbasin", "bed", "mattress", "blanket", "cushion", "sofa",
@@ -920,7 +920,8 @@ def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: floa
             report.append({"id": item.id, "removed": True, "area_m2": round(area, 3)})
             continue
         short = _short_side(outline) / upm
-        plausible = _ITEM_HEIGHT[0] <= height <= _ITEM_HEIGHT[1] and area >= _ITEM_MIN_AREA and short >= _ITEM_MIN_SHORT
+        high = height > _ITEM_HEIGHT[1] and item.z_source != "instance_bbox"  # a box also holds what stands on the table
+        plausible = _ITEM_HEIGHT[0] <= height and not high and area >= _ITEM_MIN_AREA and short >= _ITEM_MIN_SHORT
         if not plausible and not (area >= 0.25 and short >= 0.35 and height >= 0.25 and points is not None and len(points)
                                   and _plate_shows(points, outline, float(item.z_max) - floor_z, upm)):
             report.append({"id": item.id, "from": item.label, "to": "Möbel", "top_m": round(height, 2), "area_m2": round(area, 2)})
