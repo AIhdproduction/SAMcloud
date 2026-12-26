@@ -74,6 +74,10 @@ def frame_score(views: dict[str, dict[str, float]]) -> float:
     if "up" in views and level:
         up = views["up"]
         around = float(np.mean([view["sky"] for view in level]))
+        if sum(view["sky"] > 0.01 for view in level) < min(2, len(level)):
+            # open sky reaches down into the pictures around it; a plain white ceiling (or one white wall) only looks like sky
+            above = up["ceiling"] + (up["sky"] if np.mean([view["ceiling"] for view in level]) > 0.05 else 0.0)
+            return -_ramp(above, 0.1, 0.5)
         open_sides = sum(view["sky"] > 0.05 for view in level) / len(level)
         outside = max(_ramp(up["sky"], 0.05, 0.4), _ramp(around, 0.03, 0.15) * _ramp(open_sides, 0.25, 0.75))
         inside = _ramp(up["ceiling"], 0.1, 0.5)
@@ -101,7 +105,9 @@ def _sides(scores: list[float]) -> np.ndarray:
 
 def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "indoor") -> dict[str, Any]:
     """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording)."""
-    scores = {key: frame_score(views) for key, views in samples.items()}
+    # shortcut: a drone with GPS (fallback outdoor) flies outside, its roofs from above look like ceilings; pictures taken
+    # inside and added to such a capture stay unseen until the capture type is known per picture
+    scores = {key: 1.0 if fallback == "outdoor" and "up" not in views else frame_score(views) for key, views in samples.items()}
     sides = _sides(list(scores.values()))
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())

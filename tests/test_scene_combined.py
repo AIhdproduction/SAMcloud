@@ -160,6 +160,24 @@ def test_pipeline_settles_the_scene_before_the_model(tmp_path, monkeypatch):
     assert (args.class_set, args.combined, len(commands)) == ("outdoor", False, 1)
 
 
+def test_plain_white_ceiling_taken_for_sky_is_inside():
+    def views(up_sky, sky, ceiling):
+        view = lambda sky, ceiling: {"sky": sky, "sky_in_window": 0.0, "ceiling": ceiling, "window": 0.0}  # noqa: E731
+        return {"up": view(up_sky, 0.0), **{face: view(value, ceiling) for face, value in zip(("front", "right", "back", "left"), sky)}}
+
+    assert detect.frame_score(views(1.0, (0, 0, 0, 0), 0.4)) == -1  # measured in a flat with white ceilings
+    assert detect.frame_score(views(0.9, (0, 0, 0, 0.97), 0.12)) == -1  # one white wall in front of the camera
+    assert detect.frame_score(views(1.0, (0, 0, 0, 0), 0.0)) == 0  # nothing around confirms either
+    assert detect.frame_score(views(0.6, (0.2, 0.0, 0.03, 0.1), 0.0)) == 1
+
+
+def test_roofs_seen_by_a_drone_are_no_ceilings():
+    roof = {"image": {"sky": 0.0, "sky_in_window": 0.0, "ceiling": 0.15, "window": 0.0}}
+    samples = {str(index): roof for index in range(20)}
+    assert detect.decide(samples, "outdoor")["scene"] == "outdoor"
+    assert detect.decide(samples, "indoor")["scene"] == "indoor"
+
+
 def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, monkeypatch):
     from samcloud.engine import pipeline
 
