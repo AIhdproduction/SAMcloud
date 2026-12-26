@@ -59,6 +59,14 @@ def test_reason_names_the_window_and_the_unclear_case():
         "scene": "indoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
 
 
+def test_a_short_visit_outside_counts_when_the_user_says_both():
+    samples = {f"{index:02d}": GARDEN if index in (20, 21) else ROOM for index in range(60)}
+    assert detect.decide(samples)["scene"] == "indoor"
+    result = detect.decide(samples, wanted="both")
+    assert result["scene"] == "both" and result["sides"]["20"] == "outdoor" and result["outside"] == 2
+    assert detect.decide({key: ROOM for key in samples}, wanted="both")["scene"] == "indoor"  # nothing outside at all
+
+
 def test_every_cube_face_gets_the_side_of_its_panorama():
     frames = detect.group_frames([f"{face}/{i}.jpg" for i in range(4) for face in ("up", "front", "right", "back", "left", "down")])
     sides = detect.camera_sides(frames, {"0.jpg": "indoor", "3.jpg": "outdoor"})

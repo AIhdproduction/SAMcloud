@@ -86,8 +86,8 @@ def frame_score(views: dict[str, dict[str, float]]) -> float:
     return _ramp(picture["sky"], 0.02, 0.12) - _ramp(picture["ceiling"], 0.03, 0.15)
 
 
-def _sides(scores: list[float]) -> np.ndarray:
-    """-1 / 1 per sample: unclear pictures follow the nearest clear one, stays shorter than ``MIN_STAY`` their surroundings."""
+def _sides(scores: list[float], stay: int = MIN_STAY) -> np.ndarray:
+    """-1 / 1 per sample: unclear pictures follow the nearest clear one, stays shorter than ``stay`` their surroundings."""
     values = np.asarray(scores, dtype=float)
     clear = np.flatnonzero(np.abs(values) >= CLEAR)
     if not len(clear):
@@ -98,20 +98,23 @@ def _sides(scores: list[float]) -> np.ndarray:
         starts = np.append(0, np.flatnonzero(np.diff(sides)) + 1)
         lengths = np.diff(np.append(starts, len(sides)))
         short = int(lengths.argmin())
-        if len(starts) == 1 or lengths[short] >= MIN_STAY:
+        if len(starts) == 1 or lengths[short] >= stay:
             return sides
         sides[starts[short]:starts[short] + lengths[short]] *= -1
 
 
-def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "indoor") -> dict[str, Any]:
-    """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording)."""
+def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "indoor", wanted: str = "auto") -> dict[str, Any]:
+    """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording).
+
+    ``wanted`` "both": the user knows that both sides were captured, so even a single clear picture is a stay."""
     # shortcut: a drone with GPS (fallback outdoor) flies outside, its roofs from above look like ceilings; pictures taken
     # inside and added to such a capture stay unseen until the capture type is known per picture
     scores = {key: 1.0 if fallback == "outdoor" and "up" not in views else frame_score(views) for key, views in samples.items()}
-    sides = _sides(list(scores.values()))
+    stay = 1 if wanted == "both" else MIN_STAY
+    sides = _sides(list(scores.values()), stay)
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())
-    enough = max(MIN_STAY, MIN_SHARE * len(sides))
+    enough = 1 if wanted == "both" else max(MIN_STAY, MIN_SHARE * len(sides))
     if not clear:
         scene, reason = fallback, "unclear"
     elif inside >= enough and outside >= enough:
@@ -140,7 +143,8 @@ def _all_faces(views: dict[str, str]) -> list[str]:
     return names if first == "image" else [*names, "/".join("down" if part == first else part for part in name.split("/"))]
 
 
-def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: str = "indoor") -> tuple[dict[str, Any], dict[str, str]]:
+def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: str = "indoor",
+           wanted: str = "auto") -> tuple[dict[str, Any], dict[str, str]]:
     """Look at the pictures of a capture: (report, side of every picture when it shows both)."""
     frames = group_frames(names)
     keys = list(frames)
@@ -151,7 +155,7 @@ def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: s
         views = {view: evidence(image) for view, name in frames[key].items() if (image := _read_image(Path(images) / name)) is not None}
         if views:
             samples[key] = views
-    result = decide(samples, fallback)
+    result = decide(samples, fallback, wanted)
     return result, camera_sides(frames, result.pop("sides"))
 
 
@@ -198,7 +202,7 @@ def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterab
         return str(stored["scene"])
     if images is None:
         return fallback
-    report, sides = detect(images, names, evidence, fallback)
+    report, sides = detect(images, names, evidence, fallback, choice)
     if choice == "both" and report["scene"] != "both":  # the pictures show only one side: there is nothing to combine
         report["reason"] = f"only_{report['scene']}" if report["reason"] != "unclear" else "unclear"
     _write_json(project / "products" / CAMERAS, sides)
