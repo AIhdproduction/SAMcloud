@@ -25,6 +25,8 @@ SAME_Z = 2e-3  # heights this close at one plan point are one height (m)
 MIN_HEIGHT = 0.02  # a body lower than this ends (m)
 MIN_PART_M2 = 1e-5
 PINCH_M = 1e-3
+MIN_HOLE_M2 = 1e-4
+HAIR_M = 1e-4  # less than the gap without_regions leaves at a corner (2 * 0.1 * PINCH_M)
 
 Plane = tuple[float, float, float]
 """z = a x + b y + c in the local frame."""
@@ -310,7 +312,45 @@ def volume_in(wall: WallGeometry, openings: Polygon) -> float:
     return removed
 
 
+def _joined(faces: Sequence[TopFace]) -> list[TopFace]:
+    """``faces`` of a wall with neighbours of one height as one face and without splinters: ceiling pieces that meet over the wall cut it into
+    parts and strips a hair wide, out of which no opening can be cut (viewers then lose the whole wall)."""
+    def level(one: TopFace, other: TopFace) -> bool:
+        return all(abs(one.z(x, y) - other.z(x, y)) <= SAME_Z for x, y in [*one.outline.exterior.coords, *other.outline.exterior.coords])
+
+    joined: list[TopFace] = []
+    for face in sorted(faces, key=lambda item: -item.outline.area):
+        near = [index for index, other in enumerate(joined) if other.outline.distance(face.outline) <= HAIR_M]
+        splinter = face.outline.buffer(-HAIR_M).is_empty
+        for index in sorted(near, key=lambda k: -joined[k].outline.buffer(PINCH_M).intersection(face.outline).area):
+            if splinter or level(joined[index], face):
+                whole = shapely.union_all([joined[index].outline, face.outline]).buffer(HAIR_M / 2, join_style=2).buffer(-HAIR_M / 2, join_style=2)
+                if isinstance(whole, Polygon):  # not where they meet at a corner only
+                    joined[index] = replace(joined[index], outline=whole)
+                    break
+        else:
+            joined.append(face)
+    corners: list[Vec2] = []
+
+    def at(point: Vec2) -> Vec2:
+        """One corner for all that are a hair apart, the same in every face, so that no crack opens between them."""
+        same = next((corner for corner in corners if abs(corner[0] - point[0]) <= HAIR_M and abs(corner[1] - point[1]) <= HAIR_M), None)
+        if same is None:
+            corners.append(point)
+        return same or point
+
+    cleaned = []
+    for face in joined:
+        outline = Polygon([at(point) for point in face.outline.exterior.coords], [[at(point) for point in ring.coords] for ring in face.outline.interiors])
+        parts = _parts(shapely.make_valid(outline, method="structure", keep_collapsed=False))  # a slit a hair wide has closed to a line
+        cleaned += [replace(face, outline=Polygon(part.exterior, [ring for ring in part.interiors if Polygon(ring).area > MIN_HOLE_M2])) for part in parts]
+    if len(cleaned) == 1:  # nobody shares the points along its sides
+        cleaned = [replace(cleaned[0], outline=cleaned[0].outline.simplify(HAIR_M))]
+    return cleaned or joined
+
+
 def _with_top(wall: WallGeometry, faces: Sequence[TopFace]) -> WallGeometry:
+    faces = _joined(faces)
     body, top = volume(faces, wall.base_z), top_z(faces)
     side = body / wall.thickness
     return replace(wall, top_faces=tuple(faces), top_z=top, height=top - wall.base_z, gross_side_area=side, net_side_area=side, gross_volume=body, net_volume=body)
