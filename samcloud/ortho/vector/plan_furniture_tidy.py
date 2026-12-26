@@ -707,7 +707,7 @@ def _stop_at_storage(shape: Polygon, shift: tuple[float, float], items: list[Any
 
     from samcloud.ortho.vector.office_furniture import _STORAGE
 
-    storage = unary_union([polygon for other in items if other is not item
+    storage = unary_union([polygon for other in items if other is not item and (other.fit or {}).get("carried_by") != item.id
                            and (other.layer == "A-EINB" or {str(other.semantic_label or "").lower(), str(other.label or "").lower()} & _STORAGE)
                            and (polygon := _polygon(other.footprint)) is not None])
     limit = shape.intersection(storage).area + 1e-4 * upm * upm
