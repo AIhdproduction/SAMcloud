@@ -926,6 +926,8 @@ def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: floa
                                   and _plate_shows(points, outline, float(item.z_max) - floor_z, upm)):
             report.append({"id": item.id, "from": item.label, "to": "Möbel", "top_m": round(height, 2), "area_m2": round(area, 2)})
             item.label, item.semantic_label = "Möbel", "furniture"
+        elif height < _ITEM_HEIGHT[0]:  # a proven top that low is a coffee table, whatever the label said
+            item.label, item.semantic_label = "Couchtisch", "coffee table"
         kept.append(item)
     return kept, report
 

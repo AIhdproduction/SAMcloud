@@ -547,5 +547,5 @@ def test_a_plan_table_that_cannot_be_one_is_not_called_a_table():
     plate = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, 0.40)))  # heights above the floor
     kept, report = check_table_items([sliver, low, small_low, coffee, desk], plate, 3.0, 1.0)
     assert [item.id for item in kept] == ["F2", "F3", "F4", "F5"]
-    assert [item.semantic_label for item in kept] == ["furniture", "furniture", "table", "table"]
+    assert [item.semantic_label for item in kept] == ["furniture", "furniture", "coffee table", "table"]
     assert [entry["id"] for entry in report] == ["F1", "F2", "F3"]
