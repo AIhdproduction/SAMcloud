@@ -1539,7 +1539,7 @@ def test_window_behind_a_drawn_curtain_is_one_window():
     assert (panes[0].sill, panes[0].head) == pytest.approx((0.75, 2.2), abs=0.10)
 
 
-@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0)])
+@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0), ("end of a front", 0), ("beside a front", 1), ("inner glazing", 1)])
 def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
     from samcloud.scan_cad.glazing import refined_windows
 
@@ -1549,6 +1549,12 @@ def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
         frame[:, 1] = 5.03
     scan.frames = frame
     scan.ceiling = _plate(0, 0 if case == "inner wall" else 5, 6, 9, 2.5, 101)[0]
+    if case in ("end of a front", "beside a front", "inner glazing"):  # a glazed front at a right angle: the frame at its end is no window
+        from samcloud.scan_cad.walls import ScanFace, ScanWall
+
+        at = 1.8 if case == "beside a front" else 2.6
+        scan.walls.append(ScanWall(len(scan.faces), 0.0, 4.0, 0.1, case != "inner glazing", "glazing"))
+        scan.faces.append(ScanFace(np.array([at, 0.6]), np.array([at, 4.6]), np.array([1.0, 0.0])))
     opening = SimpleNamespace(kind="WINDOW", center=(2.6, 4.9), axis_angle=0.0, width=1.2, wall_thickness=0.2, sill_m=1.0, head_m=2.0)
     others = [SimpleNamespace(kind="DOOR", center=(2.8, 4.9), axis_angle=0.0, width=0.9)] if case == "taken" else []
     outside = _area(0, 0, 20, 10) if case == "terrace" else _area(0, 0, 20, 4)

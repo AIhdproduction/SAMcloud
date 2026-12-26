@@ -495,14 +495,24 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
     def taken(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
         for other in others:
             relative = np.asarray(other.center, dtype=float) / upm - centre
-            if abs(float(relative @ (-axis[1], axis[0]))) <= 0.40 and abs(float(relative @ axis)) < (width + float(other.width) / upm) / 2 - 0.10:
+            if abs(float(relative @ (-axis[1], axis[0]))) <= WALL_DEPTH_M and abs(float(relative @ axis)) < (width + float(other.width) / upm) / 2 - 0.10:
                 return True
+        return False
+
+    def across_a_front(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
+        """The frame at the end of a glazed front, or one of its posts, seen from the side: the front runs through the opening."""
+        for wall in scan.walls:
+            face = scan.faces[wall.face]
+            if wall.exterior and wall.evidence.startswith("glazing") and abs(float(face.direction @ axis)) < 0.1:
+                relative = centre - face.start
+                if abs(float(relative @ face.facing)) < width / 2 and wall.start - MAX_POST_M <= float(relative @ face.direction) <= wall.end + MAX_POST_M:
+                    return True
         return False
 
     def is_window(opening: Any) -> bool:
         centre, width = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
-        if width < SMALLEST_REFINED_M[0] or opening.head_m - opening.sill_m < SMALLEST_REFINED_M[1] or taken(centre, axis, width):
+        if width < SMALLEST_REFINED_M[0] or opening.head_m - opening.sill_m < SMALLEST_REFINED_M[1] or taken(centre, axis, width) or across_a_front(centre, axis, width):
             return False
         relative = scan.frames[:, :2] - centre
         inside = ((np.abs(relative @ axis) < width / 2) & (np.abs(relative @ (-axis[1], axis[0])) < WALL_DEPTH_M)
