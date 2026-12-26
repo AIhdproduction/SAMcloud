@@ -30,11 +30,11 @@ from samcloud.buildings.regularize import regularize_footprint, regularize_roof_
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
-from samcloud.buildings.roof_plan import cuts_deep, edges_on_walls, plan_partition
+from samcloud.buildings.roof_plan import cuts_deep, edges_on_walls, plan_partition, without_slivers
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
 from samcloud.assistant.advisor import resolve as resolve_advisor
-from samcloud.drone.contracts import BUILDING, DOOR, BuildingModel, PointSet, ROOF_FLAT, ROOF_INCLINED, RoofPlane, WINDOW, load_drone_config
+from samcloud.drone.contracts import BUILDING, BuildingModel, PointSet, ROOF_FLAT, ROOF_INCLINED, RoofPlane, WINDOW, load_drone_config
 
 
 logger = logging.getLogger(__name__)
@@ -1330,7 +1330,7 @@ def _best_roof(first: BuildingModel, instance_points: PointSet, building_id, kwa
         dsm = np.asarray(dsm, float)
         source = kwargs.get("context_points")
         source = instance_points if source is None or not len(source) else source
-        reference = roof_choice.without_trees(dsm[dsm[:, 2] >= first.heights["ground"] + 1.5], source.xyz, source.classes)
+        reference, is_roof = roof_choice.measured_roof(dsm[dsm[:, 2] >= first.heights["ground"] + 1.5], source.xyz, source.classes)
         outline = roof_footprint(first.vertices, first.faces, first.face_roles)
         before = roof_choice.measure(first, reference, outline)
         if not roof_choice.difficult(before, settings):
@@ -1341,11 +1341,21 @@ def _best_roof(first: BuildingModel, instance_points: PointSet, building_id, kwa
         if second.status != "ok":
             first.heights["roof_choice"] = {"chosen": "first", "reason": f"second build {second.status}: {second.reason}", "first": before}
             return first
+        second.faces = without_slivers(second.vertices, second.faces, second.face_roles)
         region = unary_union([outline, roof_footprint(second.vertices, second.faces, second.face_roles)])
-        openings = np.asarray(source.xyz, float)[np.isin(source.classes, (WINDOW, DOOR)), :2]
-        openings = openings[shapely_contains(region.buffer(1.0), openings[:, 0], openings[:, 1])]
-        before, after = (roof_choice.measure(model, reference, region, openings) for model in (first, second))
-        chosen = second if roof_choice.second_is_better(before, after, settings) else first
+        cell = float(kwargs.get("dsm_cell_area_m2", 0.01))
+        roof = reference[is_roof]
+        before, after = (roof_choice.measure(model, reference, region, roof, cell) for model in (first, second))
+        after["gain"] = roof_choice.gain(before, after, settings) if None not in (before["p90_m"], after["p90_m"]) else None
+        chosen = first
+        if roof_choice.second_is_better(before, after, settings):
+            after["lost_patch_m2"] = roof_choice.lost_patch(first, second, roof, cell)
+            if after["lost_patch_m2"] <= settings["max_lost_patch_m2"]:
+                records, lost = _openings_of_first(first, second, instance_points, kwargs, cfg)
+                after["openings_lost"] = len(lost)
+                if not lost:
+                    chosen = second
+                    second.heights["first_openings"] = records
         if chosen is second and "footprint_choice" in first.heights:
             second.heights["footprint_choice"] = first.heights["footprint_choice"]
         chosen.heights["roof_choice"] = {"chosen": "second" if chosen is second else "first", "first": before, "second": after}
@@ -1354,6 +1364,17 @@ def _best_roof(first: BuildingModel, instance_points: PointSet, building_id, kwa
     except Exception as exc:  # noqa: BLE001 - the first model stays
         first.heights["roof_choice"] = {"chosen": "first", "reason": f"choice failed: {type(exc).__name__}: {exc}"}
         return first
+
+
+def _openings_of_first(first: BuildingModel, second: BuildingModel, instance_points: PointSet, kwargs: dict, cfg: dict) -> tuple[list[dict], list[dict]]:
+    """The windows and doors measured on the ``first`` model and those of them no wall of ``second`` can carry."""
+    from samcloud.buildings.facades import facade_surfaces
+    from samcloud.buildings.openings import carry_openings, detect_building_openings, opening_records
+
+    found, walls = zip(*((detect_building_openings(instance_points, model, [], dtm_sampler=kwargs["dtm_sampler"], config=cfg, context_points=kwargs.get("context_points"))[0],
+                          facade_surfaces(model, [])) for model in (first, second)))
+    records = [record for record in opening_records(found[0], walls[0]) if record["points"]]  # a hole without window points is no evidence
+    return records, carry_openings(records, found[1], walls[1])[1]
 
 
 def shapely_contains(polygon, x, y):

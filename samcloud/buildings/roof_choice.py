@@ -3,8 +3,8 @@
 
 A roof is difficult when its edges zigzag or it misses the measured roof. The second build draws the roof with lines
 (:mod:`samcloud.buildings.roof_plan`) instead of straightening raster regions. It replaces the first one only when it stays at least as
-close to the measured roof (deviation, coverage, no added overhang) and its edges are clearly calmer, or it is clearly
-closer with edges no rougher.
+close to the measured roof (deviation, coverage, no added overhang), leaves no patch of measured roof open, can carry every measured
+window, and is clearly better in sum (:func:`gain`): a slight advantage would change sides with the noise of the measurement.
 """
 
 from __future__ import annotations
@@ -12,25 +12,24 @@ from __future__ import annotations
 import numpy as np
 import shapely
 
-from samcloud.drone.contracts import MEDIUM_VEGETATION, TREE
+from samcloud.drone.contracts import BUILDING, MEDIUM_VEGETATION, ROOF_FLAT, ROOF_INCLINED, TREE
 
 DEFAULTS: dict = {
     "enabled": True,
-    "difficult_zigzag": 1.0,     # zigzags per 10 m of roof edge ...
-    "difficult_p90_m": 0.3,      # ... or this vertical deviation (90th percentile) make a roof difficult
+    # worth a second build: zigzags per 10 m of roof edge, or this vertical deviation (90th percentile).  Next to these
+    # limits a second roof hardly reaches min_gain, so the choice does not hang on them
+    "difficult_zigzag": 1.0,
+    "difficult_p90_m": 0.3,
     "max_p90_loss_m": 0.03,      # the second model may miss the measured roof by this much more (90th percentile) ...
     "max_median_loss_m": 0.01,   # ... and this much more (median; up to twice as much when the 90th percentile gains)
-    "max_coverage_loss": 0.025,  # ... cover this share less of it, and have this share more roof over nothing
-    "max_opening_loss": 0.05,   # ... and this much less of the window / door points on its walls (the share of one house varies by that much between runs)
-    "min_zigzag_gain": 0.2,      # it wins with this much calmer edges ...
-    "min_p90_gain_m": 0.05,      # ... or this much closer with edges no rougher (90th percentile ...
-    "min_median_gain_m": 0.005,  # ... or median)
+    "max_coverage_loss": 0.025,  # ... cover this share less of it, and have this share more roof over nothing ...
+    "max_lost_patch_m2": 1.75,   # ... and leave no larger patch of points classified as roof open
+    "max_unsupported": 0.3,      # with more of the first roof over nothing measured the two cannot be compared
+    "min_gain": 0.65,            # the second model wins from this sum on, one clear step in one measure counting 1:
+    "clear_step": {"zigzag": 1.25, "p90_m": 0.1, "median_m": 0.02, "roof_m2": 10.0},
     # the second build (buildings.roof / buildings.straighten overrides): the roof drawn with lines (samcloud/buildings/roof_plan.py)
     "variant": {"roof": {"line_plan": True, "merge_offset_m": 0.1}, "straighten": {"refine_direction": True}},
 }
-
-
-WALL_REACH_M = 0.6  # window points this far off a wall still belong to it (as in samcloud/buildings/openings.py)
 
 
 def settings_of(value) -> dict:
@@ -58,18 +57,20 @@ def _roof_faces(model) -> np.ndarray:
     return triangles[np.abs(normal[:, 2]) > 0.05 * np.maximum(np.linalg.norm(normal, axis=1), 1e-12)]
 
 
-def without_trees(dsm: np.ndarray, xyz: np.ndarray, classes: np.ndarray, reach_m: float = 0.3) -> np.ndarray:
-    """The DSM points that are not a tree crown (class of the nearest cloud point): a crown over the roof is no roof, and
-    the model that leaves it out must not count as the worse one.  Low vegetation stays (green roofs)."""
+def measured_roof(dsm: np.ndarray, xyz: np.ndarray, classes: np.ndarray, reach_m: float = 0.3) -> tuple[np.ndarray, np.ndarray]:
+    """The DSM points that are not a tree crown, and which of them are roof (class of the nearest cloud point): a crown
+    over the roof is no roof, and the model that leaves it out must not count as the worse one.  Low vegetation stays
+    (green roofs)."""
     if not len(dsm) or not len(xyz):
-        return dsm
+        return dsm, np.zeros(len(dsm), dtype=bool)
     from scipy.spatial import cKDTree
 
     distance, nearest = cKDTree(np.asarray(xyz, float)).query(dsm[:, :3], distance_upper_bound=reach_m)
     near = np.isfinite(distance)
-    tree = np.zeros(len(dsm), dtype=bool)
-    tree[near] = np.isin(np.asarray(classes)[nearest[near]], (MEDIUM_VEGETATION, TREE))
-    return dsm[~tree]
+    kind = np.zeros(len(dsm), dtype=int)
+    kind[near] = np.asarray(classes)[nearest[near]]
+    keep = ~np.isin(kind, (MEDIUM_VEGETATION, TREE))
+    return dsm[keep], np.isin(kind[keep], (BUILDING, ROOF_INCLINED, ROOF_FLAT))
 
 
 def roof_heights(triangles: np.ndarray, xy: np.ndarray) -> np.ndarray:
@@ -165,23 +166,9 @@ def zigzag(model) -> float:
     return 10.0 * float(count) / total
 
 
-def wall_share(model, xy: np.ndarray | None) -> float:
-    """Share of the plan points ``xy`` (measured windows and doors) a wall of the model can carry."""
-    if xy is None or not len(xy):
-        return 1.0
-    corners = np.asarray(model.vertices, float)[np.asarray(model.faces, int)[np.asarray(model.face_roles) == 1]][:, :, :2]
-    sides = np.stack((corners, np.roll(corners, -1, axis=1)), axis=2)  # (triangle, side, end, xy)
-    length = np.linalg.norm(sides[:, :, 1] - sides[:, :, 0], axis=2)
-    longest = sides[np.arange(len(sides)), length.argmax(axis=1)][length.max(axis=1) > 0.05]
-    if not len(longest):
-        return 0.0
-    tree = shapely.STRtree(shapely.linestrings(longest))
-    return float(len(np.unique(tree.query(shapely.points(xy), predicate="dwithin", distance=WALL_REACH_M)[0]))) / len(xy)
-
-
-def measure(model, reference: np.ndarray, region, openings_xy: np.ndarray | None = None) -> dict:
-    """``reference``: measured roof points (N, 3); ``region``: the plan area both models are judged on; ``openings_xy``:
-    measured window and door points."""
+def measure(model, reference: np.ndarray, region, roof: np.ndarray | None = None, cell_m2: float = 0.01) -> dict:
+    """``reference``: measured roof points (N, 3); ``region``: the plan area both models are judged on; ``roof``: the points
+    classified as roof (default: all), one per ``cell_m2``."""
     triangles = _roof_faces(model)
     points = reference[shapely.contains_xy(region, reference[:, 0], reference[:, 1])]
     height = roof_heights(triangles, points[:, :2])
@@ -200,23 +187,36 @@ def measure(model, reference: np.ndarray, region, openings_xy: np.ndarray | None
     return {"median_m": round(float(np.median(deviation)), 3) if len(deviation) else None,
             "p90_m": round(float(np.percentile(deviation, 90)), 3) if len(deviation) else None,
             "coverage": round(float(covered.mean()), 3) if len(points) else 0.0, "unsupported": round(empty, 3),
-            "openings": round(wall_share(model, openings_xy), 3), "zigzag": round(zigzag(model), 3)}
+            "roof_m2": round(float(np.isfinite(roof_heights(triangles, (reference if roof is None else roof)[:, :2])).sum()) * cell_m2, 2), "zigzag": round(zigzag(model), 3)}
+
+
+def lost_patch(first, second, roof: np.ndarray, cell_m2: float) -> float:
+    """Largest area (m2, at least 0.5 m wide) of measured roof points ``roof`` that ``first`` covers and ``second`` leaves open:
+    a wing or a tip cut off (a rim a few centimetres narrower is none)."""
+    covered, still = (np.isfinite(roof_heights(_roof_faces(model), roof[:, :2])) for model in (first, second))
+    lost = roof[covered & ~still]
+    if not len(lost):
+        return 0.0
+    patches = shapely.union_all(shapely.buffer(shapely.points(lost[:, :2]), 0.75 * cell_m2 ** 0.5, quad_segs=2)).buffer(-0.25).buffer(0.25)
+    return round(max((part.area for part in getattr(patches, "geoms", [patches])), default=0.0), 2)
 
 
 def difficult(metrics: dict, settings: dict) -> bool:
     return metrics["zigzag"] > settings["difficult_zigzag"] or (metrics["p90_m"] or 0.0) > settings["difficult_p90_m"]
 
 
+def gain(first: dict, second: dict, settings: dict) -> float:
+    """How much better the second model is, all measures added up (1 = one clear step in one of them)."""
+    step = settings["clear_step"]
+    return round(sum((first[key] - second[key]) / step[key] for key in ("zigzag", "p90_m", "median_m")) + (second["roof_m2"] - first["roof_m2"]) / step["roof_m2"], 2)
+
+
 def second_is_better(first: dict, second: dict, settings: dict) -> bool:
-    if first["p90_m"] is None or second["p90_m"] is None:
+    if first["p90_m"] is None or second["p90_m"] is None or first["unsupported"] > settings["max_unsupported"]:
         return False
     traded = 0.5 * max(0.0, first["p90_m"] - second["p90_m"])  # islands drawn into a wavy flat roof: closer in the middle, farther off elsewhere
     not_worse = (second["p90_m"] <= first["p90_m"] + settings["max_p90_loss_m"]
                  and second["median_m"] <= first["median_m"] + settings["max_median_loss_m"] + min(traded, settings["max_median_loss_m"])
-                 and second["openings"] >= first["openings"] - settings["max_opening_loss"]
                  and second["coverage"] >= first["coverage"] - settings["max_coverage_loss"]
                  and second["unsupported"] <= first["unsupported"] + settings["max_coverage_loss"])
-    calmer = second["zigzag"] <= (1.0 - settings["min_zigzag_gain"]) * first["zigzag"]
-    closer = second["zigzag"] <= first["zigzag"] and (second["p90_m"] <= first["p90_m"] - settings["min_p90_gain_m"]
-                                                      or second["median_m"] <= first["median_m"] - settings["min_median_gain_m"] and second["p90_m"] <= first["p90_m"])
-    return bool(not_worse and (calmer or closer))
+    return bool(not_worse and gain(first, second, settings) >= settings["min_gain"])

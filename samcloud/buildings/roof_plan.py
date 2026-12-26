@@ -788,6 +788,7 @@ WALL_CORNER_M = 0.18  # a roof corner this close to a wall corner is that corner
 WALL_EDGE_M = 0.10    # ... and a roof edge this close to a wall stands on it (one raster cell; no measurable overhang)
 
 
+CREASE_DEG = 3.0      # roof faces meeting under a larger angle show an edge
 CUT_DEPTH_M = 0.8     # an outline drawn more regular may move an edge inwards by this much ...
 CUT_AREA_M2 = 0.5     # ... beyond it only over this area
 
@@ -829,4 +830,68 @@ def edges_on_walls(cells: list[Polygon], facade: Polygon) -> list[Polygon] | Non
     return result if abs(joined.area - sum(cell.area for cell in result)) < 0.01 else None
 
 
-__all__ = ["cuts_deep", "edges_on_walls", "merge_noise_regions", "plan_partition"]
+SLIVER_M = 0.05        # a roof triangle at most this high over its longest edge ...
+SLIVER_OFF_M = 0.03    # ... whose tip is this close to the roof face beyond that edge belongs to that face
+
+
+def without_slivers(vertices: np.ndarray, faces: np.ndarray, roles: np.ndarray) -> np.ndarray:
+    """The faces with the slivers of the roof turned into their neighbour face.
+
+    Two corners a centimetre apart at equal height tilt the needle between them by 20 degrees and more: millimetres
+    off the roof, but drawn as an edge right across it.  Its longest edge is swapped for the other diagonal of the two
+    triangles where that leaves shorter drawn edges; every vertex and the closed shell stay."""
+    faces = np.array(faces, dtype=int)
+    points = np.asarray(vertices, dtype=float)
+    owners: dict[frozenset, set[int]] = {}
+
+    def edges(triangle) -> list[frozenset]:
+        a, b, c = (int(corner) for corner in triangle)
+        return [frozenset((a, b)), frozenset((b, c)), frozenset((c, a))]
+
+    def normal(triangle) -> tuple[np.ndarray, float]:
+        a, b, c = points[list(triangle)]
+        cross = np.cross(b - a, c - a)
+        size = float(np.linalg.norm(cross))
+        return cross / max(size, 1e-15), size
+
+    def drawn(pair) -> float:
+        """Squared lengths of the edges of two triangles that show (to each other and to the faces around them)."""
+        total = 0.0
+        for edge in set(edges(pair[0]) + edges(pair[1])):
+            sides = [normal(triangle)[0] for triangle in pair if edge in edges(triangle)]
+            sides += [normal(faces[number])[0] for number in owners.get(edge, ()) if number not in (index, other)]
+            if len(sides) != 2 or float(sides[0] @ sides[1]) < np.cos(np.radians(CREASE_DEG)):
+                a, b = edge
+                total += float(np.sum((points[a] - points[b]) ** 2))
+        return total
+
+    for index, triangle in enumerate(faces):
+        for edge in edges(triangle):
+            owners.setdefault(edge, set()).add(index)
+    waiting = np.flatnonzero(np.asarray(roles) == 2).tolist()
+    while waiting:
+        index = waiting.pop()
+        a, b, c = max((np.roll(faces[index], -turn).tolist() for turn in range(3)), key=lambda corner: float(np.linalg.norm(points[corner[1]] - points[corner[0]])))
+        beyond = owners[frozenset((a, b))] - {index}
+        if normal((a, b, c))[1] > SLIVER_M * float(np.linalg.norm(points[b] - points[a])) or len(beyond) != 1:
+            continue
+        other = next(iter(beyond))
+        far = (set(faces[other].tolist()) - {a, b}).pop()
+        plane, _ = normal(faces[other])
+        if roles[other] != 2 or far == c or owners.get(frozenset((c, far))) or abs(float((points[c] - points[a]) @ plane)) > SLIVER_OFF_M:
+            continue
+        old, new = (faces[index].copy(), faces[other].copy()), ((a, far, c), (far, b, c))
+        if min(float(normal(triangle)[0] @ plane) for triangle in new) <= 0.0 or drawn(new) > drawn(old) - 1e-6:
+            continue
+        for number, before, after in zip((index, other), old, new, strict=True):
+            for edge in edges(before):
+                owners[edge].discard(number)
+            faces[number] = after
+        for number, after in zip((index, other), new, strict=True):
+            for edge in edges(after):
+                owners.setdefault(edge, set()).add(number)
+        waiting += [index, other]
+    return faces
+
+
+__all__ = ["cuts_deep", "edges_on_walls", "merge_noise_regions", "plan_partition", "without_slivers"]

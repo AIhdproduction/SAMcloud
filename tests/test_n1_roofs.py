@@ -11,12 +11,12 @@ from shapely.ops import unary_union
 
 from samcloud.buildings import roof_choice
 from samcloud.buildings.facades import facade_surfaces
-from samcloud.buildings.openings import facade_grid_candidates, grid_settings
+from samcloud.buildings.openings import carry_openings, facade_grid_candidates, grid_settings, opening_records
 from samcloud.buildings.reconstruct import _partition_options
-from samcloud.buildings.roof_plan import _tidy, plan_partition
+from samcloud.buildings.roof_plan import _tidy, plan_partition, without_slivers
 from samcloud.buildings.roof_planes import detect_raster_roof_planes
 from samcloud.buildings.straighten import _plane_heights
-from samcloud.drone.contracts import BUILDING, WINDOW, load_drone_config
+from samcloud.drone.contracts import BUILDING, WINDOW, Evidence, Opening, load_drone_config
 from samcloud.outdoor_model.buildings import _wall_elements
 
 
@@ -98,6 +98,25 @@ def test_difficult_roof_takes_the_calmer_model_only_when_it_is_not_worse():
     # calm but reaching 3 m over nothing: rejected
     wide = roof_choice.measure(_roof(([(0, 0), (13, 0), (13, 6), (0, 6)], 6.0)), _dsm(), box(0, 0, 13, 6))
     assert not roof_choice.second_is_better(a, wide, settings)
+
+
+def test_the_roof_choice_needs_a_clear_gain():
+    settings = roof_choice.settings_of(None)
+    first = {"median_m": 0.037, "p90_m": 0.085, "coverage": 0.999, "unsupported": 0.01, "roof_m2": 60.0, "zigzag": 1.6}
+    better = lambda **change: roof_choice.second_is_better(first, {**first, **change}, settings)
+    assert not better(zigzag=1.0) and not better(zigzag=1.6, median_m=0.03)  # a little calmer or closer: noise turns it round
+    assert better(zigzag=0.5) and better(zigzag=1.2, median_m=0.028)
+    assert better(zigzag=1.75, median_m=0.024, roof_m2=63.5)  # clearly closer over more roof, a trifle rougher
+    # a third of the roof over nothing measured: nothing to judge the two by
+    assert not roof_choice.second_is_better({**first, "unsupported": 0.35}, {**first, "unsupported": 0.35, "zigzag": 0.2}, settings)
+
+
+def test_a_cut_off_wing_is_a_lost_patch_a_narrower_rim_is_not():
+    whole = _roof(([(0, 0), (10, 0), (10, 6), (0, 6)], 6.0))
+    points = _dsm()
+    cell = 60.0 / len(points)
+    assert roof_choice.lost_patch(whole, _roof(([(0, 0), (8, 0), (8, 6), (0, 6)], 6.0)), points, cell) == pytest.approx(12.0, abs=1.0)
+    assert roof_choice.lost_patch(whole, _roof(([(0.2, 0.2), (9.8, 0.2), (9.8, 5.8), (0.2, 5.8)], 6.0)), points, cell) == 0.0
 
 
 # ---- roofs drawn with lines: DSM of a known roof with the errors photogrammetry has
@@ -262,9 +281,10 @@ def test_tree_crown_over_the_roof_does_not_judge_the_models():
     crown, green = dsm[:, 0] > 8.0, dsm[:, 0] < 2.0
     dsm[crown, 2] = 9.0
     classes = np.where(crown, TREE, np.where(green, LOW_VEGETATION, ROOF_FLAT))
-    kept = roof_choice.without_trees(dsm, dsm, classes)
+    kept, is_roof = roof_choice.measured_roof(dsm, dsm, classes)
     assert len(kept) == np.count_nonzero(~crown) and kept[:, 2].max() == 6.0  # the green roof stays
-    assert len(roof_choice.without_trees(dsm, dsm + (0, 0, 5), classes)) == len(dsm)  # no cloud point near: kept
+    assert np.array_equal(is_roof, kept[:, 0] >= 2.0)
+    assert len(roof_choice.measured_roof(dsm, dsm + (0, 0, 5), classes)[0]) == len(dsm)  # no cloud point near: kept
 
 
 def _raised(cells, planes, spot, below):
@@ -341,3 +361,52 @@ def test_open_parts_come_from_the_first_build(monkeypatch):
     points = PointSet(xyz=np.zeros((3, 3)), classes=np.zeros(3, dtype=int))
     result = reconstruct.reconstruct_building(points, 1, config={"buildings": {}}, context_points=points, dtm_sampler=lambda x, y: 0.0)
     assert seen == ["first"] and result.reason == "second of first"
+
+
+def _drawn_edges(vertices, faces):
+    """Lengths of the edges between two faces more than 3 degrees apart."""
+    corners = vertices[faces]
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    sides = {}
+    for index, face in enumerate(faces.tolist()):
+        for a, b in zip(face, face[1:] + face[:1]):
+            sides.setdefault(frozenset((a, b)), []).append(index)
+    return [float(np.linalg.norm(np.subtract(*vertices[list(edge)]))) for edge, on in sides.items()
+            if len(on) == 2 and normal[on[0]] @ normal[on[1]] < np.cos(np.radians(3.0))]
+
+
+def test_a_double_corner_draws_no_edge_across_the_roof():
+    # pitched roof, eave corner doubled 15 mm apart at one height: the needle between the two lies level in a 27 degree roof
+    vertices = np.array([(0, 0, 0), (9.99, -0.012, 0), (10, 0, 0), (10, 5, 2.5), (5, 0.6, 0.3), (0, 5, 2.5)], float)
+    faces = np.array([(0, 1, 2), (0, 2, 4), (2, 3, 4), (3, 5, 4), (5, 0, 4)])
+    result = without_slivers(vertices, faces, np.full(len(faces), 2))
+    assert max(_drawn_edges(vertices, faces)) == pytest.approx(10.0)
+    assert max(_drawn_edges(vertices, result)) < 6.0
+    area = lambda rows: np.cross(vertices[rows][:, 1, :2] - vertices[rows][:, 0, :2], vertices[rows][:, 2, :2] - vertices[rows][:, 0, :2])
+    assert (area(result) > 0).all() and area(result).sum() == pytest.approx(area(faces).sum())
+
+
+def test_a_real_narrow_roof_strip_stays():
+    # a 4 cm wide strip falling 20 cm (a step drawn as a steep face) is no needle of the roof beside it
+    vertices = np.array([(0, 0, 0), (10, 0, 0), (10, 0.04, 0.2), (0, 0.04, 0.2), (10, 5, 0.2), (0, 5, 0.2)], float)
+    faces = np.array([(0, 1, 2), (0, 2, 3), (3, 2, 4), (3, 4, 5)])
+    assert np.array_equal(without_slivers(vertices, faces, np.full(len(faces), 2)), faces)
+
+
+def _window(facade_index, u0, u1, z0=1.0, z1=2.0):
+    return Opening(building_id=1, facade_index=facade_index, kind="window", u0=u0, u1=u1, z0=z0, z1=z1, evidence=Evidence(views=3, points=50))
+
+
+def test_windows_of_the_first_roof_move_onto_the_straightened_wall():
+    first = facade_surfaces(_walls(((0.0, 0.0), (10.0, 0.0))), [])
+    records = opening_records([_window(0, 1.0, 2.0), _window(0, 5.0, 6.0), _window(0, 9.0, 9.9)], first)
+    # the new wall stands 0.7 m further back and ends 0.4 m earlier; the detector found the first window on it again
+    second = facade_surfaces(_walls(((0.0, 0.7), (9.6, 0.7)), ((9.6, 0.7), (9.6, 8.0))), [])
+    host = next(surface for surface in second if abs(surface.direction_xy[0]) > 0.9)
+    carried, lost = carry_openings(records, [_window(host.facade_index, 1.1, 2.1)], second)
+    assert lost == [] and [(item.facade_index, round(item.u0, 2), round(item.u1, 2), item.status) for item in carried] == [
+        (host.facade_index, 5.0, 6.0, "warning"), (host.facade_index, 8.65, 9.55, "warning")]
+    # no wall of this direction within reach, or none this high: the window is lost
+    for walls in (_walls(((0.0, 1.5), (10.0, 1.5))), _walls(((5.0, 0.0), (5.0, 8.0))), _walls(((0.0, 0.0), (10.0, 0.0)), z=1.5)):
+        assert len(carry_openings(records, [], facade_surfaces(walls, []))[1]) == 3

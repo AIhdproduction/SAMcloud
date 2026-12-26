@@ -539,6 +539,66 @@ def snap_to_lines(candidates: list[dict], vertical: np.ndarray, horizontal: np.n
     return out
 
 
+def opening_records(openings: list[Opening], surfaces: list) -> list[dict]:
+    """Where the accepted openings of a model stand (local frame), to find or place them on another model of the house."""
+    by_index = {int(surface.facade_index): surface for surface in surfaces}
+    records = []
+    for item in openings:
+        surface = by_index.get(int(item.facade_index))
+        if surface is not None and item.status in ("ok", "warning"):
+            xy = np.asarray(surface.origin_xy, float) + np.asarray(surface.direction_xy, float) * (item.u0 + item.u1) / 2
+            records.append({"kind": item.kind, "middle": [float(xy[0]), float(xy[1]), float(item.z0 + item.z1) / 2], "width": float(item.u1 - item.u0),
+                            "height": float(item.z1 - item.z0), "along": [float(value) for value in surface.direction_xy],
+                            "views": int(item.evidence.views), "points": int(item.evidence.points)})
+    return records
+
+
+CARRY_SAME_M = 0.8       # an opening of the new model this close to a former one is that opening
+CARRY_REACH_M = 1.0      # a former opening moves at most this far across onto a wall ...
+CARRY_SHIFT_M = 0.6      # ... and this far along it, to stand clear of its ends
+CARRY_WIDTH_SHARE = 0.6  # ... and becomes at most this much narrower at a short wall
+
+
+def carry_openings(records: list[dict], openings: list[Opening], surfaces: list) -> tuple[list[Opening], list[dict]]:
+    """Openings measured on a former model of the house (:func:`opening_records`) that ``openings`` lacks, placed on the
+    nearest wall of the same direction, and the records no wall can carry.  A straightened wall may stand further off the
+    window points than the detector reaches, or end at a corner inside the window."""
+    from shapely.geometry import box
+
+    present = [np.array(item["middle"]) for item in opening_records(openings, surfaces)]
+    carried, lost = [], []
+    for record in records:
+        middle = np.array(record["middle"])
+        if any(np.linalg.norm(other - middle) < CARRY_SAME_M for other in present):
+            continue
+        z0, z1 = middle[2] - record["height"] / 2, middle[2] + record["height"] / 2
+        best = None
+        for surface in surfaces:
+            direction = np.asarray(surface.direction_xy, float)
+            offset = middle[:2] - np.asarray(surface.origin_xy, float)
+            across = abs(float(offset[0] * direction[1] - offset[1] * direction[0]))
+            width = min(record["width"], float(surface.length) - 0.1)
+            if abs(float(direction @ record["along"])) < 0.9 or across > CARRY_REACH_M or width < CARRY_WIDTH_SHARE * record["width"]:
+                continue
+            centre = float(np.clip(offset @ direction, width / 2 + 0.05, float(surface.length) - width / 2 - 0.05))
+            shift = abs(centre - float(offset @ direction))
+            if shift > CARRY_SHIFT_M or not surface.polygon.buffer(0.02).covers(box(centre - width / 2, z0, centre + width / 2, z1)):
+                continue
+            if best is None or across + shift < best[0]:
+                best = across + shift, surface, centre - width / 2, centre + width / 2
+        if best is None:
+            lost.append(record)
+            continue
+        _, surface, u0, u1 = best
+        if any(item.facade_index == surface.facade_index and item.u0 < u1 and u0 < item.u1 and item.z0 < z1 and z0 < item.z1 for item in [*openings, *carried]):
+            continue  # another opening stands there already
+        present.append(np.r_[np.asarray(surface.origin_xy, float) + np.asarray(surface.direction_xy, float) * (u0 + u1) / 2, middle[2]])
+        carried.append(Opening(building_id=surface.building_id, facade_index=surface.facade_index, kind=record["kind"], u0=u0, u1=u1, z0=z0, z1=z1,
+                               evidence=Evidence(views=record["views"], points=record["points"], notes={"source": "first_roof"}), status="warning",
+                               reason="measured on the first roof, placed on the nearest wall"))
+    return carried, lost
+
+
 def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, config=None, context_points: PointSet | None = None,
                              lines: np.ndarray | None = None, photo: dict | None = None) -> tuple[list[Opening], list[QAEntry]]:
     """Return plausible outdoor openings and QA entries for every rejected candidate.
@@ -664,4 +724,5 @@ def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, confi
                 u0=candidate["u0"], u1=candidate["u1"], z0=candidate["z0"], z1=candidate["z1"],
                 evidence=evidence, status=candidate["status"], reason=candidate["reason"],
             ))
+    openings += carry_openings((getattr(model, "heights", None) or {}).get("first_openings") or [], openings, surfaces)[0]
     return openings, qa
