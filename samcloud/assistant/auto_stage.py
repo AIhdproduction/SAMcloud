@@ -183,6 +183,9 @@ def run_auto_stage(project: Path | str, scope: str, kind: str, settings: Any = N
         if not available:
             report.update(status="none", reason=f"no model ({why})")
             return report
+        report["cloud_unreadable"] = domain.cloud_unreadable()
+        if report["cloud_unreadable"]:
+            _log(logger, "auto stage: WARNING: point cloud not readable, nothing is removed")
         from samcloud.assistant.history import History, HistoryError
         from samcloud.assistant.knowledge.paths import project_hash
         from samcloud.assistant.review_learning import build_snapshot, check_rows

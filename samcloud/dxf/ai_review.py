@@ -278,7 +278,7 @@ def announce(project_dir: Path | str | None, logger: Callable[[str], None] = pri
             from samcloud.assistant.credentials import load_ai_credentials
             from samcloud.assistant.providers.claude_code import login_problem
 
-            reason = login_problem(settings, load_ai_credentials(), probe=True)
+            reason = login_problem(settings, load_ai_credentials(), probe=True, warn=logger)
         if reason:
             logger(f"WARNING: AI review not available: {reason} The run goes on without the AI review.")
         return reason or ""
@@ -708,6 +708,11 @@ def format_time(report: dict[str, Any]) -> str:
     return text
 
 
+def cloud_unreadable(report: dict[str, Any]) -> bool:
+    """The review or the auto stage before it could not read the point cloud, so removals were refused."""
+    return bool(report.get("cloud_unreadable") or (report.get("auto_stage") or {}).get("cloud_unreadable"))
+
+
 def format_summary_line(
     report: dict[str, Any] | None, language: str | None = None
 ) -> str:
@@ -719,12 +724,14 @@ def format_summary_line(
     provider = provider_label(str(report.get("provider") or ""))
     model = str(report.get("model") or "") or "?"
     reason = str(report.get("reason") or "")
+    cloud = _t("ai_review.line.no_cloud", "Point cloud not readable: the AI removed nothing that it could not check"
+               ) if cloud_unreadable(report) else ""
     if status == "skipped":
         return _t(
             "ai_review.line.skipped",
             "AI review skipped: {reason}",
             reason=reason or "-",
-        )
+        ) + (f" · {cloud}" if cloud else "")
     objects = format_objects(report)  # the duration comes from format_time(report)
     count = len(suggestions(report))
     proposals = (
@@ -742,6 +749,7 @@ def format_summary_line(
                 format_cost(report),
                 format_time(report),
                 _t("ai_review.line.focus", "Focus: {focus}", focus=report["focus"]) if report.get("focus") else "",
+                cloud,
             )
             if part
         ]

@@ -288,6 +288,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "en": "Model {model} has no image understanding – photos are skipped, the AI checks with geometry and "
         'the point cloud only. For photos choose a vision model in the settings (note "images: yes").',
     },
+    "no_cloud": {
+        "de": "Punktwolke nicht lesbar: Änderungen, die etwas entfernen, werden abgelehnt.",
+        "en": "Point cloud not readable: changes that remove something are refused.",
+    },
     "photos_off": {
         "de": "Fotos für die KI-Prüfung ausgeschaltet: nur Punktwolke.",
         "en": "Photos are switched off for the AI review: point cloud only.",
@@ -385,6 +389,7 @@ class ReviewReport:
     elements_checked: int = 0
     elements_unchecked: int = 0
     open_elements: list[str] | None = None  # ids nobody checked yet (None = the review never got that far)
+    cloud_unreadable: bool = False  # the visibility check had no point cloud: removals were refused
     plan_basis: str = ""  # hash of the automatic plan the ids belong to
     continued_from: str = ""  # start time of the review this one continued
     geometry_fixed: int = 0
@@ -2458,6 +2463,11 @@ def _review(
         note = _text("points_only" if not sees_images else "photos_off", model=model)
         report.notes.append(note)
         log(note)
+    report.cloud_unreadable = domain.cloud_unreadable()
+    if report.cloud_unreadable:
+        note = _text("no_cloud")
+        report.notes.append(note)
+        log(f"WARNING: {note}")
     ledger = CostLedger(project)
     backend = domain.history_backend()
     base = domain.load_base()

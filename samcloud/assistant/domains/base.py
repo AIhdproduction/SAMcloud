@@ -119,6 +119,10 @@ class AssistantDomain(ABC):
     def _visible_cloud(self) -> Any:
         return None
 
+    def cloud_unreadable(self) -> bool:
+        """Nothing can be measured, so automatic edits that remove something are refused: said in the reports."""
+        return self._visible_cloud() is None
+
     @abstractmethod
     def new_proposal(self, base: Any) -> Any:
         """A proposal on ``base``: ``.apply(op)``, ``.changes``, ``.summary()``, ``.needs_confirmation()``, ``.plan``,

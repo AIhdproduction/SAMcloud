@@ -771,6 +771,8 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
     warnings = _list(processing.get("warnings"))
+    from samcloud.dxf.ai_review import cloud_unreadable
+
     reviews = []
     for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
         data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
@@ -779,6 +781,8 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
         scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
         if latest.get("model") and latest.get("status") != "skipped":
             reviews.append({"scope": scope, "provider": latest.get("provider"), "model": latest["model"]})
+        if cloud_unreadable(latest):
+            warnings.append(f"AI review ({scope}): point cloud not readable, removals were refused")
         if latest.get("status") == "incomplete":
             reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
             warnings.append(f"AI review incomplete ({scope}): {reason}")
