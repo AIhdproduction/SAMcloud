@@ -33,24 +33,46 @@ def test_a_new_installation_uses_the_claude_subscription() -> None:
 
 
 @pytest.mark.parametrize("stored, provider", [
-    ({**OLD, "privacy_ack_cloud": True}, "claude_code"),  # the default of earlier versions, cloud already agreed to
-    (OLD, "ollama"),  # nobody agreed to a cloud service: pictures stay on the computer
+    ({**OLD, "privacy_ack_cloud": True}, "ollama"),  # the former default: the user is asked, nothing moves silently
+    (OLD, "ollama"),
     ({**OLD, "privacy_ack_cloud": True, "model": "gemma4:26b"}, "ollama"),  # another model = a choice
     ({**OLD, "privacy_ack_cloud": True, "provider_set_by_user": True}, "ollama"),  # saved since the change = a choice
     ({**OLD, "privacy_ack_cloud": True, "provider": "openrouter", "model": "x/y"}, "openrouter"),
 ])
-def test_only_an_inherited_old_default_moves(stored: dict, provider: str) -> None:
+def test_a_stored_provider_never_moves_on_its_own(stored: dict, provider: str) -> None:
     _store(**stored)
     settings = ai_settings.load_settings()
     assert settings.provider == provider
-    assert settings.model == (ai_settings.AUTO_OPUS if provider == "claude_code" else stored["model"])
+    assert settings.model == stored["model"]
+    assert ai_settings.provider_question() is (provider == "ollama" and not stored.get("provider_set_by_user"))
 
 
-def test_saving_marks_the_provider_as_chosen() -> None:
+def test_the_question_is_asked_once_and_the_answer_is_a_choice() -> None:
+    assert not ai_settings.provider_question()  # a new installation has nothing to answer
     _store(**OLD, privacy_ack_cloud=True)
-    chosen = replace(ai_settings.load_settings(), provider="ollama", model=ai_settings.OLLAMA_DEFAULT_MODEL)
-    ai_settings.save_settings(chosen)
-    assert ai_settings.load_settings().provider == "ollama"
+    ai_settings.save_settings(replace(ai_settings.load_settings(), privacy_blur=True))
+    assert ai_settings.provider_question()  # saving something else is no answer
+    settings = ai_settings.answer_provider_question(False)
+    assert settings.provider == "ollama" and not ai_settings.provider_question()
+    _store(**OLD, privacy_ack_cloud=True)
+    settings = ai_settings.answer_provider_question(True)
+    assert (settings.provider, settings.model, settings.enabled) == ("claude_code", ai_settings.AUTO_OPUS, True)
+    assert not ai_settings.provider_question()
+
+
+def test_the_switch_needs_the_consent_to_a_cloud_service() -> None:
+    _store(**OLD)
+    with pytest.raises(ValueError):
+        ai_settings.answer_provider_question(True)
+    assert ai_settings.load_settings().provider == "ollama" and ai_settings.provider_question()
+    settings = ai_settings.answer_provider_question(True, consent=True)
+    assert settings.provider == "claude_code" and settings.privacy_ack_cloud and not settings.consent_missing
+
+
+def test_choosing_another_provider_in_the_settings_is_an_answer() -> None:
+    _store(**OLD)
+    ai_settings.save_settings(replace(ai_settings.load_settings(), provider="openrouter", model="x/y"))
+    assert not ai_settings.provider_question()
 
 
 def test_without_consent_nothing_goes_to_the_cloud(monkeypatch: pytest.MonkeyPatch) -> None:

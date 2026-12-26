@@ -14,7 +14,7 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
+from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options, provider_question_card
 from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
@@ -515,6 +515,7 @@ def render() -> None:
                 ui.label(t("projects.create.ai_title")).classes(
                     "text-base font-medium"
                 ).mark("create-ai-title")
+                ai_question = ui.column().classes("w-full")
                 create_ai_provider = (
                     ui.select(
                         provider_options(),
@@ -652,6 +653,16 @@ def render() -> None:
                 refresh_create_ai_effort()
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
+
+                def on_provider_switched(settings: Any) -> None:
+                    nonlocal ai_settings
+                    ai_settings = settings
+                    create_ai_provider.set_value(settings.provider)
+                    fill_claude_select(settings.model)
+                    on_create_ai_change()
+
+                with ai_question:
+                    provider_question_card(on_provider_switched)
 
                 focus_field = (
                     FocusField(class_set.value)

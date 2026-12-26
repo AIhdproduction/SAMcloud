@@ -753,7 +753,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 |---|---|---|
 | `enabled` | `true` | AI assistant and review on / off |
 | `provider` | `claude_code` | `claude_code` (subscription), `ollama` (local), `anthropic` (API key), `openai`, `openrouter`, `other` |
-| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A settings file of an earlier version that only holds the old default (Ollama with its default model) moves to the new default if you had agreed to a cloud provider; every other stored choice stays |
+| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A stored provider never changes on its own: whoever still has the former default (Ollama) is asked once, in the project form and in the settings, whether to switch |
 | `text_only` | `auto` | `auto` = photos for every model that sees images (chat and review), none for a text model; `true` with `text_only_set_by_user: true` = never send images (photos are always blurred) |
 | `auto_review` | `true` | automatic review during DXF / IFC generation |
 | `apply_mode` | `""` | project-level apply mode of a QA-passed chat proposal: `""` = legacy tier, `yes` = apply directly, `no` = keep pending, `auto` = only when measurably better |

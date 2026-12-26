@@ -54,10 +54,12 @@ from samcloud.assistant.settings import (
     OLLAMA_NUM_CTX_AUTO,
     PROVIDERS,
     AssistantSettings,
+    answer_provider_question,
     effective_full_control,
     newest_opus,
     is_active,
     load_settings,
+    provider_question,
     normalize_apply_mode,
     normalize_effort,
     normalize_num_ctx,
@@ -174,6 +176,45 @@ def provider_setup_hint(settings: Any, creds: dict[str, Any]) -> str | None:
     from samcloud.dxf.ai_review import setup_hint
 
     return setup_hint(settings, creds)
+
+
+def provider_question_card(on_switch: Callable[[AssistantSettings], None]) -> None:
+    """Asks a user whose Ollama setting stems from the former default once: switch to the Claude subscription or stay.
+    Nothing is drawn when there is nothing to ask.  ``on_switch`` gets the stored settings after a switch."""
+    if not provider_question():
+        return
+    with ui.card().classes("w-full gap-2 border border-warning").mark("provider-question") as card:
+        ui.label(t("assistant.settings.provider_question.title")).classes("text-base font-medium")
+        ui.label(t("assistant.settings.provider_question.body")).classes("text-sm")
+
+        def store(switch: bool, consent: bool = False) -> None:
+            try:
+                settings = answer_provider_question(switch, consent=consent)
+            except (OSError, ValueError) as error:
+                ui.notify(ai_creds.redact(error), type="negative")
+                return
+            card.set_visibility(False)
+            ui.notify(t("assistant.settings.provider_question.switched") if switch else t("assistant.settings.provider_question.stayed"), type="positive")
+            if switch:
+                on_switch(settings)
+
+        def switch() -> None:
+            if load_settings().privacy_ack_cloud:
+                store(True)
+                return
+            with ui.dialog().props("persistent") as dialog, ui.card().classes("w-[34rem] max-w-full gap-3"):
+                ui.label(t("assistant.settings.privacy.title")).classes("text-lg font-medium")
+                ui.label(t("assistant.settings.privacy.body")).classes("text-sm")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button(t("assistant.settings.privacy.cancel"), on_click=dialog.close).props("flat")
+                    ui.button(t("assistant.settings.privacy.confirm"),
+                              on_click=lambda: (dialog.close(), store(True, consent=True))).mark("provider-question-consent")
+            dialog.open()
+
+        with ui.row().classes("gap-2"):
+            ui.button(t("assistant.settings.provider_question.switch"), on_click=switch).props("no-caps").mark("provider-question-switch")
+            ui.button(t("assistant.settings.provider_question.stay"), on_click=lambda: store(False)).props(
+                "outline no-caps").mark("provider-question-stay")
 
 
 def static_choice_provider(provider_name: str) -> bool:
@@ -345,6 +386,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
     with ui.card().classes("w-full gap-2").mark("assistant-settings-card"):
         ui.label(t("assistant.settings.title")).classes("text-lg font-medium")
         ui.label(t("assistant.settings.intro")).classes("text-sm sam-muted")
+        question = ui.column().classes("w-full")
         enabled = ui.switch(t("assistant.settings.enabled"), value=saved.enabled).mark(
             "assistant-enabled"
         )
@@ -1267,3 +1309,19 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
         refresh_provider()
         fill_static_choices()
         ui.timer(0.1, refresh_setup_hint, once=True)
+
+        def switched(settings: AssistantSettings) -> None:
+            form["settings"] = settings
+            if project_dir is not None:  # the open project follows when it carries the same former default
+                from samcloud.app.components.model_picker import project_ai, save_project_ai
+
+                entry = project_ai(project_dir)
+                if entry.get("provider") == "ollama":
+                    save_project_ai(project_dir, provider=settings.provider, model=settings.model, effort=str(entry.get("effort") or ""),
+                                    chat_photos=bool(entry.get("chat_photos", True)), apply_mode=str(entry.get("apply_mode") or ""))
+            provider.set_value(settings.provider)
+            model_text.value = ""
+            model_select.set_value(settings.model)
+
+        with question:
+            provider_question_card(switched)

@@ -78,6 +78,14 @@
         "error": "Fehler"
       }
     },
+    "provider_question": {
+      "title": "Claude-Abo ist jetzt der empfohlene Standard",
+      "body": "Bei dir ist Ollama gespeichert, der frühere Standard. Ollama rechnet auf diesem Computer; beim Claude-Abo gehen Elementlisten, Messwerte und Bilder an Anthropic. Bis du antwortest, bleibt alles bei Ollama.",
+      "switch": "Wechseln",
+      "stay": "Bei Ollama bleiben",
+      "switched": "Das Claude-Abo ist jetzt der Anbieter.",
+      "stayed": "Ollama bleibt der Anbieter."
+    },
     "privacy": {
       "title": "Daten an den Cloud-Anbieter",
       "body": "Gesendet werden die Elementliste, die Auswahl und Messwerte; Bilder nur, wenn «Nur Text» aus ist. Fotos und Panoramen werden nie gesendet.",

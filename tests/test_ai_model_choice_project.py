@@ -581,3 +581,64 @@ def test_claude_defaults_in_project_forms(tmp_path, monkeypatch) -> None:
     element("create-ai-provider").value = "ollama"
     assert not element("create-claude-model").visible
     assert element("create-ai-model").value == ai_settings.OLLAMA_DEFAULT_MODEL
+
+
+def _former_default(**values: Any) -> None:
+    secretfile.write_private_yaml(ai_settings.user_settings_path(), {
+        "enabled": True, "provider": "ollama", "model": ai_settings.OLLAMA_DEFAULT_MODEL, **values})
+
+
+@pytest.mark.anyio
+async def test_the_project_form_asks_once_and_the_switch_sets_provider_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_ai_env(monkeypatch)
+    _former_default()
+    async with _page_user("/projects", projects_page.render, None, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        assert _element(user, "create-ai-provider").value == "ollama"
+        user.find(marker="provider-question-switch").click()
+        await asyncio.sleep(0.2)
+        assert ai_settings.provider_question()  # the consent comes first
+        user.find(marker="provider-question-consent").click()
+        await asyncio.sleep(0.3)
+        assert _element(user, "create-ai-provider").value == "claude_code"
+        assert _element(user, "create-claude-model").value == ai_settings.AUTO_OPUS
+        assert _markers_present(user, "provider-question") == 0
+    stored = ai_settings.load_settings()
+    assert (stored.provider, stored.model, stored.privacy_ack_cloud) == ("claude_code", ai_settings.AUTO_OPUS, True)
+
+
+@pytest.mark.anyio
+async def test_the_settings_ask_too_and_staying_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_ai_env(monkeypatch)
+    _former_default(privacy_ack_cloud=True)
+
+    def route() -> None:
+        settings_page.render()
+
+    route.__module__ = "tests.provider_question_route"
+    async with _page_user("/settings", route, None, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        user.find(marker="provider-question-stay").click()
+        await asyncio.sleep(0.2)
+        assert _markers_present(user, "provider-question") == 0
+        assert _element(user, "assistant-provider").value == "ollama"
+    assert ai_settings.load_settings().provider == "ollama" and not ai_settings.provider_question()
+
+
+@pytest.mark.anyio
+async def test_the_switch_in_the_settings_takes_the_open_project_along(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_ai_env(monkeypatch)
+    _former_default(privacy_ack_cloud=True)
+    project = _write_project(tmp_path, "ollama", ai_settings.OLLAMA_DEFAULT_MODEL)
+
+    def route() -> None:
+        settings_card.render_assistant_settings_card(project)
+
+    route.__module__ = "tests.provider_question_project_route"
+    async with _page_user("/provider-question", route, project, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        user.find(marker="provider-question-switch").click()
+        await asyncio.sleep(0.3)
+        assert _element(user, "assistant-provider").value == "claude_code"
+    entry = model_picker.project_ai(project)
+    assert (entry["provider"], entry["model"]) == ("claude_code", ai_settings.AUTO_OPUS)

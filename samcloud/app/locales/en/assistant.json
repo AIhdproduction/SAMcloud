@@ -78,6 +78,14 @@
         "error": "Error"
       }
     },
+    "provider_question": {
+      "title": "The Claude subscription is now the recommended default",
+      "body": "Ollama is stored for you, the former default. Ollama computes on this computer; with the Claude subscription element lists, measurements and pictures go to Anthropic. Until you answer, everything stays with Ollama.",
+      "switch": "Switch",
+      "stay": "Stay with Ollama",
+      "switched": "The Claude subscription is now the provider.",
+      "stayed": "Ollama stays the provider."
+    },
     "privacy": {
       "title": "Data sent to the cloud provider",
       "body": "Sent are the element list, the selection and measured values; images only when 'text only' is off. Photos and panoramas are never sent.",
