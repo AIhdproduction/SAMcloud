@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.spatial import Delaunay
 
 from shapely.geometry import LineString, Point, box
 
@@ -10,6 +11,7 @@ from samcloud.buildings import roof_choice
 from samcloud.drone import contracts as c
 from samcloud.environment.topology import pull_to_curb_steps
 from samcloud.buildings.facades import facade_surfaces
+from samcloud.outdoor_model.terrain import settle_terrain_at_site_walls
 from samcloud.environment import curbs as cb
 
 
@@ -140,3 +142,16 @@ def test_no_pull_without_a_step_or_across_it():
                         (_axis(0.1), _strip(-4.0, -1.0)),       # too far
                         (_axis(0.1), _strip(-4.0, 4.0, x0=20.3, x1=30.0))):
         assert pull_to_curb_steps([strip], [curb])[0].polygon.equals(strip.polygon)
+
+
+def test_wall_settling_leaves_measured_ground_and_fills_unmeasured_behind_the_wall():
+    x, y = np.meshgrid(np.arange(-2.0, 2.01, 0.25), np.arange(-1.0, 1.01, 0.25))
+    v = np.column_stack((x.ravel(), y.ravel(), 1.0 + 0.3 * x.ravel()))  # a slope (stair) crossed by a tall wall at x = 0
+    t = Delaunay(v[:, :2]).simplices
+    wall = SimpleNamespace(evidence=None, params=SimpleNamespace(
+        axis=[(0.0, -1.0), (0.0, 1.0)], footprint=[(-0.02, -1.0), (0.02, -1.0), (0.02, 1.0), (-0.02, 1.0)],
+        base_z=0.8, top_z=2.0, base_z_axis=None, top_z_axis=None))
+    measured, _ = settle_terrain_at_site_walls(v, t, [wall], protect=np.ones(len(v), bool))
+    assert np.abs(measured[:, 2] - v[:, 2]).max() <= 0.05 + 1e-9
+    free, report = settle_terrain_at_site_walls(v, t, [wall])
+    assert np.abs(free[:, 2] - v[:, 2]).max() > 0.2 and report["raised"] + report["lowered"] > 0

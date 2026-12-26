@@ -260,8 +260,8 @@ def build_terrain_elements(
     in the element evidence (``contour_minor_m``, ``dtm_noise_rms_m``, ``dtm_median_slope``).
     ``site_walls`` (``SiteWallElement``): the terrain is cut away under their footprints too and meets each wall
     at its foot on the low side and at the ground level on the high side (:func:`settle_terrain_at_site_walls`);
-    vertices in the ``True`` cells of ``measured_ground`` (raster like ``dtm``, extent ``bounds``: dense measured ground,
-    e.g. restored terraces) are not lowered there by more than a few cm.
+    vertices on measured DTM cells and in the ``True`` cells of ``measured_ground`` (rasters like ``dtm``, extent
+    ``bounds``; e.g. restored terraces) are not moved there by more than a few cm.
     """
     cfg = config if config is not None else c.load_drone_config()
     qa: list[c.QAEntry] = []
@@ -278,10 +278,16 @@ def build_terrain_elements(
                                                          labels=np.asarray(terrain.labels))
         if walls:
             protect = None
-            if measured_ground is not None and bounds is not None and resolution is not None:
+            if bounds is not None and resolution is not None and (measured_ground is not None or validity is not None):
                 from samcloud.terrain.clean import points_in_mask
 
-                protect = points_in_mask(cut_v, np.asarray(measured_ground, dtype=bool), bounds, float(resolution))
+                mask = None
+                if validity is not None:  # the DTM holds where it was measured (+ 0.25 m gaps between measured cells)
+                    mask = ndimage.binary_dilation(np.asarray(validity) == MEASURED,
+                                                   iterations=max(1, round(0.25 / float(resolution))))
+                if measured_ground is not None:
+                    mask = np.asarray(measured_ground, dtype=bool) if mask is None else mask | np.asarray(measured_ground, dtype=bool)
+                protect = points_in_mask(cut_v, mask, bounds, float(resolution))
             cut_v, wall_report = settle_terrain_at_site_walls(cut_v, cut_t, walls, band_m=float(
                 ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)), protect=protect)
         terrain = c.LabeledTin(vertices=cut_v, triangles=cut_t, labels=cut_l)
@@ -458,7 +464,7 @@ def building_footprints(elements: Iterable) -> list:
 
 
 SITE_WALL_BAND_M = 1.5  # terrain within this of a site wall is re-levelled to the wall foot / the ground behind the wall
-SITE_WALL_PROTECT_DROP_M = 0.05  # measured ground (``protect``) is lowered at most this much by the settling
+SITE_WALL_PROTECT_DROP_M = 0.05  # measured ground (``protect``) is lowered / raised at most this much by the settling
 
 
 def site_wall_footprints(elements: Iterable) -> list:
@@ -489,8 +495,8 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
     Where the site step measured the ground beside the wall (``evidence["ground_left_z"]`` / ``["ground_right_z"]`` per
     axis vertex, from the ground points), the terrain meets the wall at that height (clipped to foot..top) instead.
     So the terrain ends at the wall foot, the wall rises, and the ground continues on top.
-    ``protect`` (bool per vertex): measured, dense ground (a terrace the wall merely crosses) is lowered by at most
-    ``SITE_WALL_PROTECT_DROP_M``; only unmeasured terrain follows the wall foot."""
+    ``protect`` (bool per vertex): measured, dense ground (a terrace the wall merely crosses, an outside stair beside its
+    flank wall) moves by at most ``SITE_WALL_PROTECT_DROP_M`` up or down; only unmeasured terrain follows the wall."""
     from shapely.geometry import LineString, Polygon
 
     v = np.asarray(vertices, dtype=float).copy()
@@ -552,7 +558,8 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
         measured_z = anchored + (z_far - anchored) * frac
         new = np.where(np.isfinite(side), measured_z, new)
         if protect is not None:
-            new = np.where(np.asarray(protect, dtype=bool)[idx], np.maximum(new, v[idx, 2] - SITE_WALL_PROTECT_DROP_M), new)
+            z, d = v[idx, 2], SITE_WALL_PROTECT_DROP_M
+            new = np.where(np.asarray(protect, dtype=bool)[idx], np.clip(new, z - d, z + d), new)
         best[idx[ok]] = dist[ok]
         target[idx[ok]] = new[ok]
     change = np.isfinite(target) & (np.abs(target - v[:, 2]) > 1e-6)
