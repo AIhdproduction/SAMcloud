@@ -435,6 +435,10 @@ def _step_tin(project, out, cfg, cache):
     from samcloud.terrain.tin import build_labeled_tin
     _ps, _frame = _working_pointset(cache), _load(cache / "load.pkl")[1]; terrain = _load(cache / "terrain.pkl"); pave = _load(cache / "pavement.pkl")
     topo = pavement_topology(pave["polygons"], [], pave["curbs"], config=cfg)  # no lawn regions (older caches may still hold some)
+    from samcloud.environment.topology import pull_to_curb_steps
+    pull_report: dict = {}
+    topo.polygons = pull_to_curb_steps(topo.polygons, pave["curbs"], report=pull_report)  # before the fit: it then fits the moved outlines
+    pave["curb_pull"] = pull_report
     fit = None
     if bool(cfg.get("edges", {}).get("enabled", False)):
         fit = _apply_edge_fit(topo, pave, cfg)

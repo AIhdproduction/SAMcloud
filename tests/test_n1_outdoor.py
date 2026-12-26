@@ -4,11 +4,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from shapely.geometry import box
+from shapely.geometry import LineString, Point, box
 
 from samcloud.buildings import roof_choice
-from samcloud.buildings.facades import facade_surfaces
 from samcloud.drone import contracts as c
+from samcloud.environment.topology import pull_to_curb_steps
+from samcloud.buildings.facades import facade_surfaces
 from samcloud.environment import curbs as cb
 
 
@@ -112,3 +113,30 @@ def test_difficult_roof_takes_the_calmer_model_only_when_it_is_not_worse():
     # calm but reaching 3 m over nothing: rejected
     wide = roof_choice.measure(_roof(([(0, 0), (13, 0), (13, 6), (0, 6)], 6.0)), _dsm(), box(0, 0, 13, 6))
     assert not roof_choice.second_is_better(a, wide, settings)
+
+
+def _strip(y0, y1, kind="road", x0=0.0, x1=20.0):
+    return c.PavementPolygon(pavement_id=1, kind=kind, polygon=box(x0, y0, x1, y1), evidence=c.Evidence(points=1), status="ok")
+
+
+def _axis(reveal, radius=None):
+    x = np.linspace(2.0, 18.0, 17)
+    y = np.zeros_like(x) if radius is None else np.sqrt(radius ** 2 - (x - 10.0) ** 2) - radius
+    return SimpleNamespace(points=np.column_stack([x, y, np.full(17, 1.0)]), foot_z=np.full(17, 1.0 - reveal))
+
+
+def test_outline_beside_a_measured_step_moves_onto_the_curb():
+    moved = pull_to_curb_steps([_strip(-4.0, -0.35)], [_axis(0.1)])[0].polygon
+    assert moved.is_valid and abs(moved.intersection(box(5, -1, 15, 1)).bounds[3]) < 1e-6
+    assert moved.bounds[0] == 0.0 and moved.bounds[1] == -4.0  # ends and far edge stay
+    curve = _axis(0.1, radius=30.0)
+    bent = pull_to_curb_steps([_strip(-8.0, -1.0, x0=8, x1=12)], [curve], reach_m=1.2)[0].polygon
+    assert LineString(curve.points[:, :2]).distance(Point(10, bent.intersection(LineString([(10, -3), (10, 1)])).bounds[3])) < 0.01
+
+
+def test_no_pull_without_a_step_or_across_it():
+    for curb, strip in ((_axis(0.0), _strip(-4.0, -0.35)),      # flush: no step measured
+                        (_axis(0.6), _strip(-4.0, -0.35)),      # a wall, not a curb
+                        (_axis(0.1), _strip(-4.0, -1.0)),       # too far
+                        (_axis(0.1), _strip(-4.0, 4.0, x0=20.3, x1=30.0))):
+        assert pull_to_curb_steps([strip], [curb])[0].polygon.equals(strip.polygon)
