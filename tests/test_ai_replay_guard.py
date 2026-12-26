@@ -108,6 +108,46 @@ def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_pat
     assert _history(domain).base_path.read_text(encoding="utf-8") == before
 
 
+def test_the_changes_of_an_edit_name_no_deletion_that_did_not_happen(tmp_path: Path) -> None:
+    from samcloud.assistant.service import AssistantService
+
+    def told() -> set[tuple[str, str]]:
+        [row] = AssistantService(domain.project, LEVEL_ID).edits()
+        [record] = _history(domain).edits()
+        assert [(item["element_id"], item["change"]) for item in row["summary"]] == [(item["element_id"], item["change"]) for item in record["changes"]]
+        return {(item["element_id"], item["change"]) for item in record["changes"]}
+
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}), EditOp("delete_furniture", "F002", {}))
+    everything = told()
+    assert ("F002", "removed") in everything
+    cloud_file = domain.project / "products" / "classified" / "classified.ply"
+    empty_there = cloud_file.read_bytes()
+    _now_scanned(domain.project)
+    save_plan_model(plan, domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert told() == everything - {("F002", "removed")}
+    cloud_file.write_bytes(empty_there)  # the next scan shows nothing there again: the deletion happens and is named
+    save_plan_model(plan, domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert told() == everything and "all_changes" not in _history(domain).edits()[0]
+
+
+def test_an_edit_that_makes_a_new_element_without_an_add_op_is_refused_as_a_whole(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    wall = copy.deepcopy(next(item for item in plan.walls if item.id == "W005"))
+    edit_id = _store(domain, EditOp("convert_wall_to_furniture", wall.id, {"kind": "builtin_wardrobe"}), EditOp("delete_furniture", "F002", {}))
+    [record] = _history(domain).edits()
+    assert record["ops"][0]["params"]["_created_ids"]  # a later op could mean this element
+    _now_scanned(domain.project)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert [item["id"] for item in report.stale] == [edit_id] and report.applied == []
+    after = domain.load_base()
+    assert len(after.furniture) == 2 and len(after.walls) == len(plan.walls)
+    assert "refused_ops" not in _history(domain).edits()[0]
+
+
 @pytest.mark.parametrize("source", ["ai_review", None])
 def test_taking_the_replacement_back_brings_the_replaced_table_back(tmp_path: Path, source: str | None) -> None:
     domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
@@ -168,6 +208,17 @@ def test_an_unreadable_cloud_is_said_in_the_result_and_the_protocol(tmp_path: Pa
             assert "not readable" in line or "nicht lesbar" in line, status
         line = format_summary_line({"status": status, "cloud_unreadable": False}, "en")
         assert "not readable" not in line and "nicht lesbar" not in line
+
+
+def test_the_warnings_of_the_ai_review_are_in_the_language_of_the_report(tmp_path: Path) -> None:
+    from samcloud.report.collect import collect_protocol_data
+
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "ai_review_EG.json").write_text(
+        '[{"status": "incomplete", "scope": "EG", "reason": "timeout", "cloud_unreadable": true}]', encoding="utf-8")
+    said = {language: collect_protocol_data(tmp_path, language).sections["appendix"].data["warnings"] for language in ("de", "en")}
+    assert said["de"] == ["KI-Prüfung (EG): Punktwolke nicht lesbar, Löschungen wurden abgelehnt", "KI-Prüfung unvollständig (EG): timeout"]
+    assert said["en"] == ["AI review (EG): point cloud not readable, removals were refused", "AI review incomplete (EG): timeout"]
 
 
 # -------------------------------------------------------------------------------------------------- flat on the ground
@@ -253,11 +304,14 @@ def test_an_edited_stair_takes_the_place_of_a_found_one_only_with_at_least_the_s
     def half(found: dict[str, Any], edited: dict[str, Any]) -> None:  # ... or only the lower half of the flight
         edited["to_z"] = (edited["from_z"] + edited["to_z"]) / 2.0
 
-    for change, scan in ((off, cloud), (half, cloud), (lambda *_a: None, None)):
+    for change, scan, key in ((off, cloud, "better"), (half, cloud, "higher"), (lambda *_a: None, None, "no_cloud")):
         plan, ops = _found_and_edit(change)
         with pytest.raises(EditError) as error:
             _replay(plan, ops, scan)
-        assert error.value.key == "assistant.edit.stair_better"
+        assert error.value.key == f"assistant.edit.stair_{key}"  # the reason says what was compared
+        by_user = Proposal(copy.deepcopy(plan))  # the same stair from the chat: the user decides
+        by_user.apply(ops[0].to_dict(), replay=True)
+        assert [stair["evidence"] for stair in by_user.plan.stairs] == [{"assistant": True}]
 
 
 # ------------------------------------------------------------------------------------------------------------ wall guard
