@@ -524,6 +524,16 @@ def test_a_wall_below_two_ceilings_and_a_ceiling_with_a_step_are_closed_bodies(t
     assert _open_bodies(model, "IfcCovering") == [] and _open_bodies(model, "IfcWall") == []
 
 
+def test_a_ceiling_whose_outline_touches_itself_is_a_closed_body(tmp_path):
+    scene = build_scene(scene_tests.make_plan())
+    ceiling = next(element for element in scene.elements.values() if isinstance(element, CeilingElement))
+    ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0), (1.0, 1.0), (0.0, 1.0)]
+    scene.elements[ceiling.id] = ceiling.model_copy(update={"params": ceiling.params.model_copy(update={"outline": ring, "trim_to_walls": False})})
+    write_ifc(scene, tmp_path / "touching.ifc")
+    model = ifcopenshell.open(str(tmp_path / "touching.ifc"))
+    assert len(model.by_type("IfcCovering")) and _open_bodies(model, "IfcCovering") == []
+
+
 def test_strips_that_touch_in_a_point_are_one_closed_body():
     from collections import Counter
     from types import SimpleNamespace
