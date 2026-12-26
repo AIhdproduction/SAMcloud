@@ -429,10 +429,28 @@ def patch_match_arguments(patch_match: dict[str, Any]) -> list[str]:
     return arguments
 
 
+def fusion_memory_arguments(dense_dir: Path, available_bytes: int) -> list[str]:
+    """Let the dense fusion read its maps from disk when they do not fit into the free memory.
+
+    COLMAP otherwise loads every depth map, normal map and image at once (2550 cube faces of 1232 px: about 75 GB,
+    4600 of 1920 px: about 300 GB) and stops without memory. With the cache it works with one thread.
+    """
+    maps = sum(path.stat().st_size for folder in ("depth_maps", "normal_maps")
+               for path in (dense_dir / "stereo" / folder).rglob("*.geometric.bin"))
+    if maps * 19 / 16 <= 0.8 * available_bytes:  # 16 bytes per pixel in the maps, 3 in the image
+        return []
+    gigabytes = max(1, int(0.5 * available_bytes / 2**30))
+    print(f"Dense fusion: the depth maps ({maps / 2**30:.0f} GB) do not fit into the free memory; "
+          f"reading them from disk with a {gigabytes} GB cache. This takes longer.", flush=True)
+    return ["--StereoFusion.use_cache", "1", "--StereoFusion.cache_size", str(gigabytes)]
+
+
 def stereo_fusion_command(
     colmap: str, dense_dir: Path, output: Path, fusion: dict[str, Any]
 ) -> list[str]:
     """Build dense fusion with explicit quality filtering."""
+    import psutil
+
     return [
         colmap, "stereo_fusion",
         "--workspace_path", str(dense_dir),
@@ -441,6 +459,7 @@ def stereo_fusion_command(
         "--StereoFusion.max_reproj_error", str(fusion.get("max_reproj_error", 1.0)),
         "--StereoFusion.max_depth_error", str(fusion.get("max_depth_error", 0.005)),
         "--StereoFusion.max_normal_error", str(fusion.get("max_normal_error", 10)),
+        *fusion_memory_arguments(dense_dir, psutil.virtual_memory().available),
     ]
 
 

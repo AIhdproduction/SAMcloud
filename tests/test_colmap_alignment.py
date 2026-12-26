@@ -230,6 +230,19 @@ def test_sparse_model_quality_gate_accepts_usable_model(monkeypatch) -> None:
     pipeline._require_usable_sparse_model(Path("sparse/0"), 1350)
 
 
+def test_dense_fusion_reads_the_maps_from_disk_when_they_exceed_the_memory(tmp_path: Path) -> None:
+    from samcloud.colmap.alignment import fusion_memory_arguments
+
+    for folder, size in (("depth_maps", 4000), ("normal_maps", 12000)):
+        (tmp_path / "stereo" / folder / "front").mkdir(parents=True)
+        (tmp_path / "stereo" / folder / "front" / "a.jpg.geometric.bin").write_bytes(bytes(size))
+        (tmp_path / "stereo" / folder / "front" / "a.jpg.photometric.bin").write_bytes(bytes(size))
+    assert fusion_memory_arguments(tmp_path, 24000) == []  # 19000 bytes with the image, 19200 allowed
+    assert fusion_memory_arguments(tmp_path, 23000) == [
+        "--StereoFusion.use_cache", "1", "--StereoFusion.cache_size", "1"]
+    assert fusion_memory_arguments(tmp_path / "missing", 0) == []
+
+
 def test_stereo_fusion_command_contains_configured_filtering(tmp_path: Path) -> None:
     command = stereo_fusion_command(
         "colmap", tmp_path / "dense", tmp_path / "dense" / "fused.ply",
