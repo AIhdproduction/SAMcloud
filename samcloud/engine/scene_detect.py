@@ -22,12 +22,14 @@ import numpy as np
 CHOICES = ("auto", "indoor", "outdoor", "both")  # project setting classification.scene, "auto" is the default
 REPORT = "scene_detection.json"
 CAMERAS = "camera_scenes.json"
-RULES_VERSION = 2  # raise when the same pictures can be decided differently: automatic decisions are then made again
+RULES_VERSION = 3  # raise when the same pictures can be decided differently: automatic decisions are then made again
 SAMPLES = 60  # pictures (or panoramas) looked at
 FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
 MIN_SHARE = 0.04  # of the samples on the smaller side
 CLEAR = 0.25  # |score| from here on a picture speaks for itself
+ROOM_AROUND = 0.05  # mean share of ceiling in the pictures around; measured: rooms 0.07 to 0.26 (median), outside 0.01
+OPEN_SIDES = 3  # of the four pictures around show sky outside; an open balcony door and a window make two
 ROOM_SHARE = 0.2  # of a drone picture taken inside; measured: rooms 0.13 to 0.8, flights at most 0.01
 ROOM_TO_OPEN = 1.5  # a room outweighs what is seen of the open (through a window)
 _VIEW = 644  # px, the canvas of SAM3
@@ -100,11 +102,14 @@ def frame_score(views: dict[str, dict[str, float]]) -> float:
     level = [views[name] for name in FACES[1:] if name in views]
     if "up" in views and level:
         up = views["up"]
-        around = float(np.mean([view["sky"] for view in level]))
-        if sum(view["sky"] > 0.01 for view in level) < min(2, len(level)):
-            # open sky reaches down into the pictures around it; a plain white ceiling (or one white wall) only looks like sky
-            above = up["ceiling"] + (up["sky"] if np.mean([view["ceiling"] for view in level]) > 0.05 else 0.0)
-            return -_ramp(above, 0.1, 0.5)
+        around, room = (float(np.mean([view[name] for view in level])) for name in ("sky", "ceiling"))
+        sides = sum(view["sky"] > 0.01 for view in level)
+        if sides < min(2, len(level)) or room > max(ROOM_AROUND, around):
+            # open sky reaches down into the pictures around it; a plain white ceiling (or one white wall) only looks like sky.
+            # A room shows more of its ceiling around the camera than sky through open doors and windows
+            return -_ramp(up["ceiling"] + (up["sky"] if room > ROOM_AROUND else 0.0), 0.1, 0.5)
+        if sides < min(OPEN_SIDES, len(level)):  # a balcony, or a white ceiling between an open door and a window: the neighbours decide
+            return -_ramp(up["ceiling"], 0.1, 0.5)
         open_sides = sum(view["sky"] > 0.05 for view in level) / len(level)
         outside = max(_ramp(up["sky"], 0.05, 0.4), _ramp(around, 0.03, 0.15) * _ramp(open_sides, 0.25, 0.75))
         inside = _ramp(up["ceiling"], 0.1, 0.5)

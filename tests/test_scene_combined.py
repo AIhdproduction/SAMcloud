@@ -299,6 +299,26 @@ def test_plain_white_ceiling_taken_for_sky_is_inside():
     assert detect.frame_score(views(0.6, (0.2, 0.0, 0.03, 0.1), 0.0)) == 1
 
 
+def test_a_flat_with_an_open_balcony_door_and_windows_stays_inside():
+    """The view through glass and an open door is no outside, however long the camera stands before it; only a camera out in the open is."""
+    def room(up, sky, ceiling):
+        return {"up": up, **{face: view(sky=s, ceiling=c) for face, s, c in zip(("front", "right", "back", "left"), sky, ceiling)}}
+
+    ceiling, white = view(ceiling=0.9), view(sky=0.95)  # a white ceiling is taken for sky
+    around = (0.05, 0.15, 0.4, 0.4)  # little ceiling beside the open door, much behind the camera
+    door = (0.3, 0.12, 0.0, 0.0)  # the open door, and a window whose frame was not found
+    corner = (0.3, 0.12, 0.08, 0.0)  # windows on three sides
+    plain = room(ceiling, (0, 0, 0, 0), around)
+    for views in (room(ceiling, door, around), room(white, door, around), room(ceiling, corner, around), room(white, corner, around)):
+        assert detect.frame_score(views) == -1
+        assert scene((plain, 20), (views, 30), (plain, 10))["scene"] == scene((views, 60))["scene"] == "indoor"
+    bare = room(white, door, (0, 0, 0, 0))  # nothing tells whether that is a ceiling or the sky: the pictures around it decide
+    assert detect.frame_score(bare) == 0 and scene((plain, 20), (bare, 20), (plain, 20))["scene"] == "indoor"
+    assert scene((plain, 40), (SQUARE, 10), (bare, 5), (plain, 5))["scene"] == "both"  # really out in the open
+    under_trees = room(view(sky=0.34, ceiling=0.34), (0.135, 0.074, 0.125, 0.316), (0.017, 0.118, 0.059, 0.015))  # measured on a playground
+    assert detect.frame_score(under_trees) >= detect.CLEAR
+
+
 def test_roofs_seen_by_a_drone_are_no_ceilings():
     roof = {"image": {"sky": 0.0, "sky_in_window": 0.0, "ceiling": 0.15, "window": 0.0}}
     samples = {str(index): roof for index in range(20)}
