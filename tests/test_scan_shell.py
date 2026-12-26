@@ -178,12 +178,17 @@ def test_wall_under_a_flight_ends_at_its_underside_and_a_real_wall_stays():
 
 
 def test_a_stub_out_of_the_tooth_of_a_panelling_goes_and_a_pier_stays():
+    from samcloud.scan_cad.evidence import without_stubs
+
+    def left(*frames):
+        return len(without_stubs(_scan([stub], list(frames), floor)).walls)
+
     stub = ((2, 0), (2, 0.55), (1, 0), 0.2, True, "one-sided")
     floor = _plate(0, -1, 4, 2, 0.0)
     turned = lambda low, high: _surface(low, high, 2.0)[:, [1, 0, 2, 3]]  # noqa: E731
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.04), turned(0.2, 0.38)], floor)) == {0: "sparse"}
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.55)], floor)) == {}
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.2), turned(0.35, 0.55)], floor)) == {}  # something stands before a part of it
+    assert left(turned(0.0, 0.04), turned(0.2, 0.38)) == 0
+    assert left(turned(0.0, 0.55)) == 1
+    assert left(turned(0.0, 0.2), turned(0.35, 0.55)) == 1  # something stands before a part of it
 
 
 def test_shell_findings_name_what_is_open():
