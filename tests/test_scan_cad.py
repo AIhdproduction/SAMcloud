@@ -1273,6 +1273,35 @@ def test_front_of_rooms_nobody_scanned_belongs_to_the_storey_between_scanned_one
     assert not len(far("level_4")[0])  # nothing above says that the house goes on there
 
 
+def test_yard_and_light_shaft_are_no_room_nobody_scanned():
+    from samcloud.scan_cad.split import CELL_M, _interior, _unscanned_fronts, _with_walls
+
+    def cells(*boxes):
+        area = np.zeros((120, 80), dtype=bool)
+        for x0, y0, x1, y1 in boxes:
+            area[tuple(slice(int(a / CELL_M), int(b / CELL_M)) for a, b in ((x0, x1), (y0, y1)))] = True
+        return area
+
+    house = cells((2, 2, 28, 17))
+
+    def front(hole=None, open_yard=None, clutter=None):
+        """Of the middle storey: scanned below and above, itself only in its first four metres."""
+        whole = house & ~cells(*[part for part in (hole, open_yard) if part])
+        ceiling = whole & ~cells(*[clutter] if clutter else [])
+        scanned = [(whole, ceiling), (whole & cells((2, 2, 28, 6)),) * 2, (whole, ceiling)]
+        interiors = [_interior(floor, ceiling) for floor, ceiling in scanned]
+        return _unscanned_fronts(interiors, [_with_walls(area) for area in interiors], [ceiling for _, ceiling in scanned])[1]
+
+    full = front()
+    assert full[cells((3, 8, 27, 17.75))].all()
+    yard, court, shaft = (12, 11, 16.5, 17), (12, 9, 16.5, 14), (18, 9, 21, 12)  # all narrower than RECESS_M
+    assert not front(open_yard=yard)[cells((13.5, 12.5, 15, 17.75))].any()
+    assert front(open_yard=yard)[cells((11, 12, 12, 17), (16.5, 12, 17.5, 17), (12, 10, 16.5, 11))].all()  # the walls around it stay
+    assert not front(hole=court)[cells((13.5, 10.5, 15, 12.5))].any()
+    assert not front(hole=shaft)[cells((19.25, 10.25, 19.75, 10.75))].any()
+    assert (front(clutter=(20, 9, 21, 10)) == full).all()  # a lamp or a duct hides a piece of the ceiling
+
+
 def test_shifted_raster_wins_only_with_a_clearly_larger_flight():
     from shapely.geometry import Polygon
 
