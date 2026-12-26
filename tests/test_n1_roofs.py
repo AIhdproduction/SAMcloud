@@ -241,3 +241,15 @@ def test_roof_edge_without_overhang_stands_on_the_wall():
     assert left.equals_exact(Polygon([(0, 0), (5, 0), (5, 6), (0, 6)]), 1e-6)
     assert right.equals_exact(Polygon([(5, 0), (10, 0), (10.4, 6), (5, 6)]), 1e-6)  # the 40 cm overhang stays
     assert edges_on_walls([wall.buffer(0.3, join_style=2)], wall) is None
+
+
+def test_tree_crown_over_the_roof_does_not_judge_the_models():
+    from samcloud.drone.contracts import LOW_VEGETATION, ROOF_FLAT, TREE
+
+    dsm = _dsm()
+    crown, green = dsm[:, 0] > 8.0, dsm[:, 0] < 2.0
+    dsm[crown, 2] = 9.0
+    classes = np.where(crown, TREE, np.where(green, LOW_VEGETATION, ROOF_FLAT))
+    kept = roof_choice.without_trees(dsm, dsm, classes)
+    assert len(kept) == np.count_nonzero(~crown) and kept[:, 2].max() == 6.0  # the green roof stays
+    assert len(roof_choice.without_trees(dsm, dsm + (0, 0, 5), classes)) == len(dsm)  # no cloud point near: kept

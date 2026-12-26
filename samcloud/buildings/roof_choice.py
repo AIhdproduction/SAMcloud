@@ -12,6 +12,8 @@ from __future__ import annotations
 import numpy as np
 import shapely
 
+from samcloud.drone.contracts import MEDIUM_VEGETATION, TREE
+
 DEFAULTS: dict = {
     "enabled": True,
     "difficult_zigzag": 1.0,     # zigzags per 10 m of roof edge ...
@@ -54,6 +56,20 @@ def _roof_faces(model) -> np.ndarray:
         return triangles.reshape(0, 3, 3)
     normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     return triangles[np.abs(normal[:, 2]) > 0.05 * np.maximum(np.linalg.norm(normal, axis=1), 1e-12)]
+
+
+def without_trees(dsm: np.ndarray, xyz: np.ndarray, classes: np.ndarray, reach_m: float = 0.3) -> np.ndarray:
+    """The DSM points that are not a tree crown (class of the nearest cloud point): a crown over the roof is no roof, and
+    the model that leaves it out must not count as the worse one.  Low vegetation stays (green roofs)."""
+    if not len(dsm) or not len(xyz):
+        return dsm
+    from scipy.spatial import cKDTree
+
+    distance, nearest = cKDTree(np.asarray(xyz, float)).query(dsm[:, :3], distance_upper_bound=reach_m)
+    near = np.isfinite(distance)
+    tree = np.zeros(len(dsm), dtype=bool)
+    tree[near] = np.isin(np.asarray(classes)[nearest[near]], (MEDIUM_VEGETATION, TREE))
+    return dsm[~tree]
 
 
 def roof_heights(triangles: np.ndarray, xy: np.ndarray) -> np.ndarray:

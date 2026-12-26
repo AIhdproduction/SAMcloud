@@ -1322,7 +1322,9 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
         from samcloud.buildings.canopies import roof_footprint
 
         dsm = np.asarray(dsm, float)
-        reference = dsm[dsm[:, 2] >= first.heights["ground"] + 1.5]
+        source = kwargs.get("context_points")
+        source = instance_points if source is None or not len(source) else source
+        reference = roof_choice.without_trees(dsm[dsm[:, 2] >= first.heights["ground"] + 1.5], source.xyz, source.classes)
         outline = roof_footprint(first.vertices, first.faces, first.face_roles)
         before = roof_choice.measure(first, reference, outline)
         if not roof_choice.difficult(before, settings):
@@ -1334,8 +1336,6 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
             first.heights["roof_choice"] = {"chosen": "first", "reason": f"second build {second.status}: {second.reason}", "first": before}
             return first
         region = unary_union([outline, roof_footprint(second.vertices, second.faces, second.face_roles)])
-        source = kwargs.get("context_points")
-        source = instance_points if source is None or not len(source) else source
         openings = np.asarray(source.xyz, float)[np.isin(source.classes, (WINDOW, DOOR)), :2]
         openings = openings[shapely_contains(region.buffer(1.0), openings[:, 0], openings[:, 1])]
         before, after = (roof_choice.measure(model, reference, region, openings) for model in (first, second))
