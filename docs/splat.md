@@ -37,6 +37,17 @@ and finished splats can still be viewed and shared.
 It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks, photos read from disk instead of kept in
 RAM, start from given points.
 
+**Quality of the two** (one 360 project of a flat, quality `fine`; photos that were not trained on, without persons; higher is better):
+
+| Drawn with | Photos | gsplat, 4.8 million splats | PERF-GS, 8.6 million splats |
+|---|---|---|---|
+| the browser viewer of SAMcloud | 20 | 24.06 dB, SSIM 0.886 | 24.42 dB, SSIM 0.891 |
+| the same, brightness of each photo matched | 20 | 27.26 dB | 27.21 dB |
+| the trainer's own evaluation, before the export for the browser | 319 | 24.11 dB | 25.15 dB |
+
+PERF-GS is about 1 dB ahead in its own evaluation, and about 0.4 dB in the browser. Close edges show somewhat more artefacts with gsplat.
+gsplat is the default because of its licence, not because of better pictures.
+
 Choosing another trainer marks the finished splat as outdated; it is still shown and can be shared, and nothing is computed
 until you ask for it. A project from before this choice keeps its PERF-GS splat, also when it is processed again.
 
