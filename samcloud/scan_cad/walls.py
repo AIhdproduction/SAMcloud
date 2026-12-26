@@ -812,11 +812,13 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
     tree = STRtree(bands) if bands else None
 
+    def in_corner(jamb: np.ndarray, axis: np.ndarray) -> bool:
+        ahead = LineString([jamb, jamb + axis * JAMB_CELLS * ALONG_M])
+        return any(abs(float(scan.faces[scan.walls[j].face].direction @ axis)) < 0.35 and bands[j].distance(Point(jamb)) <= 0.15 for j in tree.query(ahead, predicate="intersects"))
+
     def goes_on(jamb: np.ndarray, axis: np.ndarray) -> bool:
         ahead = LineString([jamb, jamb + axis * JAMB_CELLS * ALONG_M])
         beside = tree.query(ahead, predicate="intersects")
-        if any(abs(float(scan.faces[scan.walls[j].face].direction @ axis)) < 0.35 and bands[j].distance(Point(jamb)) <= 0.15 for j in beside):
-            return True  # a door in a corner
         return ahead.difference(unary_union([bands[j].buffer(0.03) for j in beside])).length <= 0.10
 
     for wall in scan.walls:
@@ -828,10 +830,13 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
         within = hits.copy()
         within[:int(wall.start / ALONG_M)] = within[int(math.ceil(wall.end / ALONG_M)):] = 0
         for a, b in _doorways(within):
-            jambs = [(hits[side] >= 2).sum(axis=1) for side in (slice(max(a - JAMB_CELLS, 0), max(a - 1, 0)), slice(b + 1, b + JAMB_CELLS))]
-            framed = all(not len(side) or np.median(side) <= 3 for side in jambs)  # else the whole surface was moved or lets rays through
-            stands = goes_on(origin + face.direction * a * ALONG_M, -face.direction) and goes_on(origin + face.direction * b * ALONG_M, face.direction)
-            if framed and stands and (b - a) * ALONG_M <= 2.60 and face.solid[a:b].mean() >= 0.8:
+            framed = True
+            for at, axis, side in ((a, -face.direction, slice(max(a - JAMB_CELLS, 0), max(a - 1, 0))), (b, face.direction, slice(b + 1, b + JAMB_CELLS))):
+                jamb, beside = origin + face.direction * at * ALONG_M, (hits[side] >= 2).sum(axis=1)
+                if in_corner(jamb, axis):
+                    continue  # beyond the crossing wall lies the next room
+                framed &= goes_on(jamb, axis) and (not len(beside) or bool(np.median(beside) <= 3))  # else the whole surface was moved or lets rays through
+            if framed and (b - a) * ALONG_M <= 2.60 and face.solid[a:b].mean() >= 0.8:
                 found.append((origin + face.direction * ((a + b) / 2 * ALONG_M), face.direction, (b - a) * ALONG_M, wall.thickness))
     return found
 

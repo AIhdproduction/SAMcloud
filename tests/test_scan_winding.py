@@ -397,6 +397,60 @@ def test_a_wall_across_the_head_of_a_stair_stands_only_where_points_carry_it() -
     assert len(_across((0.0, 1.2, 0.65, 2.2), along=True)) == 1  # beside the flight
 
 
+def _faced(lines: list, thickness: float = 0.2, **more):
+    from samcloud.scan_cad.walls import ScanFace, ScanWall, ScanWalls
+
+    faces = [ScanFace(np.asarray(a, dtype=float), np.asarray(b, dtype=float), np.asarray(facing, dtype=float), solid=np.ones(int(round(np.hypot(*np.subtract(b, a)) / 0.05)), dtype=bool)) for a, b, facing in lines]
+    return ScanWalls(faces, [ScanWall(index, 0.0, face.length, thickness, False, "one-sided") for index, face in enumerate(faces)], **more)
+
+
+def test_a_door_in_a_corner_is_found_though_the_view_goes_on_behind_the_crossing_wall() -> None:
+    from samcloud.scan_cad.walls import _moved_leaves
+
+    y, z = (values.ravel() for values in np.meshgrid(np.r_[np.arange(0.31, 1.0, 0.02), np.arange(1.21, 1.6, 0.02)], np.arange(0.22, 2.0, 0.05)))
+    rays = np.column_stack((np.full(len(y), 1.0), y, z, np.full(len(y), -1.5), y, z))
+    leaf, before, behind = ((0.0, 0.3), (0.0, 1.0), (1.0, 0.0)), ((-1.0, 0.3), (1.5, 0.3), (0.0, 1.0)), ((-1.0, 1.0), (1.5, 1.0), (0.0, -1.0))
+
+    def doors(*lines: tuple) -> list:
+        scan = _faced(list(lines), rays=rays)
+        scan.faces[0].end = np.asarray((0.0, 1.6))  # the face goes on into the next room
+        scan.faces[0].solid = np.ones(26, dtype=bool)
+        return [round(width, 2) for _, axis, width, _ in _moved_leaves(scan) if abs(axis[1]) > 0.9]
+
+    assert doors(leaf, before, behind) == [0.7]
+    assert doors(leaf, before) == []  # nothing at its far end: a leaf or a cupboard that was moved
+
+
+def test_the_railing_of_a_flight_is_no_wall() -> None:
+    from samcloud.scan_cad.evidence import without_railings
+
+    def kept(low, top, more=()) -> list:
+        rows = [(x, 0.0, z, 100.0) for x in np.arange(0.01, 1.2, 0.02) for z in np.arange(low(x), top(x), 0.02)]
+        scan = _faced([((0.0, 0.0), (2.0, 0.0), (0.0, 1.0))], frames=np.asarray(rows + list(more)))
+        return [(round(wall.start, 1), round(wall.end, 1)) for wall in without_railings(scan).walls]
+
+    pier = [(x, 0.0, z, 100.0) for x in np.arange(1.21, 2.0, 0.02) for z in np.arange(0.0, 2.4, 0.02)]
+    assert kept(lambda x: 1.4 - 0.8 * x, lambda x: 1.7 - 0.8 * x, pier) == [(1.2, 2.0)]  # the wall it ends at stays
+    assert kept(lambda x: 0.0, lambda x: 1.7 - 0.8 * x, pier) == [(0.0, 2.0)]  # stands on the floor
+    assert kept(lambda x: 0.9, lambda x: 1.7, pier) == [(0.0, 2.0)]  # seen between a cupboard and a shelf
+    assert kept(lambda x: 1.4 - 0.8 * x, lambda x: 2.4, pier) == [(0.0, 2.0)]  # above a flight that hides its foot
+
+
+def test_no_wall_is_continued_over_floor_that_goes_through() -> None:
+    from samcloud.scan_cad.evidence import without_open_floor
+
+    span = {"center": (150.0, 0.0), "axis_angle": 0.0, "width": 150.0, "thickness": 20.0}  # drawn in centimetres
+    wall = np.asarray([(x, 0.0, z, 100.0) for x in np.arange(1.66, 2.25, 0.02) for z in np.arange(0.0, 2.4, 0.05)])
+
+    def closed(frames: np.ndarray, floor: np.ndarray) -> list:
+        return [(round(item["center"][0]), round(item["width"])) for item in without_open_floor(_faced([], frames=frames, floor=floor), [span], 100.0)]
+
+    floor = np.asarray([(x, y) for x in np.arange(0.5, 2.5, 0.02) for y in (-0.05, 0.0, 0.05)])
+    assert closed(wall, floor) == [(195, 60)]  # only where the wall was measured
+    assert closed(wall, floor[:0]) == [(150, 150)]  # hidden: the wall goes on
+    assert closed(np.vstack((wall, wall - (0.9, 0, 0, 0))), floor) == [(150, 150)]  # floor right up to a surface
+
+
 def test_the_head_of_a_stair_is_found_at_the_edge_of_the_floor(tmp_path) -> None:
     import laspy
 

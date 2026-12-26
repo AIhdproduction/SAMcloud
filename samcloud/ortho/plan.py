@@ -93,7 +93,7 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
-from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_stubs
+from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
@@ -983,7 +983,7 @@ def _generate_indoor_clean_plan(
         cloud = point_source or _find_point_source(project, ortho.stats)
         scan = scan_walls(cloud, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, project, plan_settings.indoor_scan_walls)
         if scan is not None:
-            scan = walls_at_stair_heads(without_stubs(scan), stair_heads(cloud, frame, level.floor_z, scan.floor))
+            scan = walls_at_stair_heads(without_stubs(without_railings(scan)), stair_heads(cloud, frame, level.floor_z, scan.floor))
         if scan is None:
             _LOGGER.warning("clean plan: no scanner or camera position fits this storey (products/scan_views.json): the walls come from the photo detection, their thickness is less certain")
     if scan is None:
