@@ -7,7 +7,16 @@ SAMcloud can use a language model to check and improve the DXF / IFC model of a 
 
 Both are on by default and use your Claude subscription unless you choose another provider. A cloud provider only gets
 pictures and plan data after you have saved the AI settings once and agreed. A missing or expired login is reported at the
-start of a run; the run then goes on without the AI review and never uses another provider instead. Settings:
+start of a run; the run then goes on without the AI review and never uses another provider instead. With the Claude
+subscription one very small request before a long run also shows a used-up usage limit and names its reset time (too many requests
+just now do not stop the review: it is asked again and then starts with a warning). The AI
+settings and the project form show which account the `claude` program is logged in with and until when (`claude auth login`
+changes it); the account is only shown on the screen and never written to a log, report or shared page.
+
+When a limit or an expired login stops a review in the middle, its changes stay and the report lists the open objects. Go on
+with only these: the button on the DXF page ("Continue with the open objects") or `--ai-review-fresh open`
+(`samcloud.dxf.jobs run_all`, `samcloud.engine.auto_dxf`, `samcloud.drone.run_environment`). If the plan was computed again in
+the meantime, everything is checked. Settings:
 **Settings → AI assistant**. Defaults: `config/ai_assistant.yaml`. Your own choices are stored in
 `<user config dir>/SAMcloud/ai_settings.yaml`. Keys and tokens are stored in `ai_credentials.yaml` in the same folder,
 owner-only and outside the repository. The user config dir is `%APPDATA%` on Windows and `~/.config` on Linux / macOS.
@@ -217,16 +226,25 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   points on the element. When the scan shows it and nothing else in the model explains those points, the deletion is refused
   with the hint to change its class, name, size or shape instead. Allowed: a duplicate (the remaining element explains the
   points), and a measured reflection or a person / movable thing (`because`). The chat is not affected: there you decide.
+  Curbs, pavements, manholes and markings lie flush with the ground, so the points cannot judge them: only duplicates are
+  removed automatically. Without a readable point cloud nothing but a duplicate is removed; the result line, the log and the
+  processing protocol then say so.
+- **Automatic changes are checked again later.** After a new computation or an undo every change that the AI applied on its own
+  is measured again. One that would now take something visible away, or whose replacement you took back, is not applied and
+  is listed as no longer valid with the reason; of a larger change only that part is left out, unless the change also creates an element (then all of it is). Changes you asked for in the chat or marked as better are not affected.
 - **Names.** `rename_element` and `set_furniture_class` (`name_de`, `name_en`) name furniture and ceiling objects in both
   languages; the name appears in the IFC, as DXF text and in the viewer. `split_room` divides a large room; areas, stamps, IFC
   spaces and the DXF follow.
+  Outdoors `rename_element` names any object of the site except the terrain; the DXF text, the IFC name (with `NameDE` / `NameEN`)
+  and the viewer show it, and it finds its object again after a recompute.
 - **Stairs.** `add_stair`, `set_stair` and `delete_stair` model straight, round / spiral, winding and free stairs with (round)
   landings and curved railings. A stair is refused when the scan does not show its treads or when it ends in the air. It is
-  drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run.
+  drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run. When the new run finds the stair itself, the
+  AI's one replaces it only if the points back it at least as well.
 - **Bent and leaning bodies.** `add_custom_element` also takes `arc` (curved wall, counter, railing), `loft` (leaning wall,
   slope) and rising `sweep` parts; they are written as closed bodies.
 - **Splat pictures.** With a current Gaussian splat the AI may look at an element from any position (`splat_view`). The picture
-  passes the same privacy blur and photo consent as a photo. When the graphics card is busy, the review goes on without it.
+  passes the same privacy blur and photo consent as a photo; only the blurred picture is stored in the project. When the graphics card is busy, the review goes on without it.
 - **Measured shell findings first.** Findings such as a wall through a stair, a hole in a facade or a floating part come
   first in the work order when the check exists.
 
@@ -753,7 +771,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 |---|---|---|
 | `enabled` | `true` | AI assistant and review on / off |
 | `provider` | `claude_code` | `claude_code` (subscription), `ollama` (local), `anthropic` (API key), `openai`, `openrouter`, `other` |
-| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A settings file of an earlier version that only holds the old default (Ollama with its default model) moves to the new default if you had agreed to a cloud provider; every other stored choice stays |
+| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A stored provider never changes on its own: whoever still has the former default (Ollama) is asked once, in the project form and in the settings, whether to switch |
 | `text_only` | `auto` | `auto` = photos for every model that sees images (chat and review), none for a text model; `true` with `text_only_set_by_user: true` = never send images (photos are always blurred) |
 | `auto_review` | `true` | automatic review during DXF / IFC generation |
 | `apply_mode` | `""` | project-level apply mode of a QA-passed chat proposal: `""` = legacy tier, `yes` = apply directly, `no` = keep pending, `auto` = only when measurably better |

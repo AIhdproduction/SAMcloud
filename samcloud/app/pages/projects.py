@@ -14,7 +14,13 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
+from samcloud.app.components.assistant_settings import (
+    account_line,
+    choice_options,
+    claude_controls,
+    provider_options,
+    provider_question_card,
+)
 from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
@@ -28,7 +34,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
-from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note
+from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note, trainer_options
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
@@ -55,7 +61,8 @@ from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
-from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
+from samcloud.splat.licence import licence_status
+from samcloud.splat.settings import DEFAULT_QUALITY, DEFAULT_TRAINER, write_splat_settings
 
 
 class TranslatedOptions(Mapping):
@@ -93,9 +100,9 @@ STORAGE_OPTIONS = TranslatedOptions(
 
 CREATION_DEPTH_MODELS = TranslatedOptions(
     {
-        "large": "projects.create.depth_large",
         "moge2": "projects.create.depth_moge2",
         "small": "projects.create.depth_small",
+        "large": "projects.create.depth_large",
     }
 )
 
@@ -116,8 +123,10 @@ CAPTURE_TYPE_OPTIONS = TranslatedOptions(
 )
 CLASS_SET_OPTIONS = TranslatedOptions(
     {
-        "outdoor": "projects.class_set.outdoor",
+        "auto": "projects.class_set.auto",
         "indoor": "projects.class_set.indoor",
+        "outdoor": "projects.class_set.outdoor",
+        "both": "projects.class_set.both",
     }
 )
 CONTROL_POINTS_MODE_OPTIONS = TranslatedOptions(
@@ -306,7 +315,7 @@ def create_project_with_ai(
     image_directory: str,
     *,
     ai_choice: dict[str, Any] | None = None,
-    depth_model: str = "large",
+    depth_model: str = "moge2",
     **kwargs: Any,
 ) -> Path:
     """Create the project with its depth model and optional AI preferences."""
@@ -366,8 +375,10 @@ def render() -> None:
             class_set = ui.select(
                 dict(CLASS_SET_OPTIONS),
                 label=t("projects.create.class_set"),
-                value="outdoor",
+                value="auto",
             )
+            ui.label(t("projects.create.scene_auto_hint")).classes("sam-muted text-sm").mark("scene-auto-hint").bind_visibility_from(
+                class_set, "value", lambda value: value == "auto" and capture_type.value != SCAN)
             classification_engine = (
                 ui.select(
                     dict(ENGINE_OPTIONS),
@@ -384,11 +395,6 @@ def render() -> None:
             apriltag_switch = ui.switch(
                 t("projects.create.apriltags"), value=default_apriltags(capture_type.value)
             ).mark("apriltag-switch")
-            capture_type.on_value_change(
-                lambda event: setattr(class_set, "value", "indoor")
-                if event.value == "panorama_360"
-                else None
-            )
             _bind_tag_default(capture_type, class_set, apriltag_switch)
             camera_outdoor_hint = (
                 ui.label(t("projects.create.camera_outdoor_hint"))
@@ -456,8 +462,10 @@ def render() -> None:
                 class_editor = _ClassEditor()
 
             def update_class_editor() -> None:
+                """The class lists differ inside and outside: own classes need a chosen scene ("both" uses the inside list)."""
+                class_box.set_visibility(class_set.value != "auto")
                 class_editor.update(
-                    class_set.value or "outdoor", classification_engine.value or "sam3"
+                    "outdoor" if class_set.value == "outdoor" else "indoor", classification_engine.value or "sam3"
                 )
 
             class_set.on_value_change(lambda _: update_class_editor())
@@ -488,19 +496,26 @@ def render() -> None:
             depth_model = ui.select(
                 dict(CREATION_DEPTH_MODELS),
                 label=t("settings.refinement.depth_model"),
-                value="large",
+                value="moge2",
             ).mark("create-depth-model")
 
             with ui.column().classes("w-full gap-1") as splat_box:
                 splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
-                with ui.column().classes("q-pl-md"):
-                    licence_note()
                 with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
                     splat_quality = ui.select(
                         quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
                     ).classes("w-full max-w-md").mark("create-splat-quality")
                     ui.label(t("splat.create.hint")).classes("sam-muted text-sm max-w-[52rem]")
-                    trainer_note()
+
+                    @ui.refreshable
+                    def splat_notes() -> None:
+                        licence_note(licence_status(None, splat_trainer.value))
+                        trainer_note(splat_trainer.value)
+
+                    splat_trainer = ui.select(
+                        trainer_options(), label=t("splat.trainer.label"), value=DEFAULT_TRAINER, on_change=splat_notes.refresh
+                    ).classes("w-full max-w-md").mark("create-splat-trainer")
+                    splat_notes()
 
             ai_defaults = creation_ai_defaults()
             try:
@@ -515,6 +530,7 @@ def render() -> None:
                 ui.label(t("projects.create.ai_title")).classes(
                     "text-base font-medium"
                 ).mark("create-ai-title")
+                ai_question = ui.column().classes("w-full")
                 create_ai_provider = (
                     ui.select(
                         provider_options(),
@@ -582,7 +598,10 @@ def render() -> None:
                         t("assistant.model_picker.provider_setup"), "/settings"
                     ).mark("create-ai-notice-setup")
                 create_ai_notice.set_visibility(False)
+                with ui.column().classes("w-full") as create_ai_account:
+                    refresh_account = account_line(lambda: ai_settings)
 
+                account_known: list[bool] = []  # asked once, not on every change of the model
                 update_effort = bind_effort(create_ai_effort, ai_defaults["provider"], ai_defaults["effort"])
 
                 def refresh_create_ai_effort() -> None:
@@ -603,6 +622,12 @@ def render() -> None:
 
                 def refresh_create_ai_notice() -> None:
                     provider = str(create_ai_provider.value or "")
+                    if provider != "claude_code":
+                        create_ai_account.set_visibility(False)
+                    elif not create_ai_account.visible or not account_known:
+                        account_known.append(True)
+                        create_ai_account.set_visibility(True)
+                        ui.timer(0.05, refresh_account, once=True)
                     key = provider_notice(provider, ai_settings, ai_credentials)
                     if not key:
                         create_ai_notice.set_visibility(False)
@@ -653,14 +678,24 @@ def render() -> None:
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
 
+                def on_provider_switched(settings: Any) -> None:
+                    nonlocal ai_settings
+                    ai_settings = settings
+                    create_ai_provider.set_value(settings.provider)
+                    fill_claude_select(settings.model)
+                    on_create_ai_change()
+
+                with ai_question:
+                    provider_question_card(on_provider_switched)
+
                 focus_field = (
-                    FocusField(class_set.value)
+                    FocusField({"auto": None, "both": "indoor"}.get(class_set.value, class_set.value))
                     if getattr(ai_settings, "enabled", False)
                     else None
                 )
                 if focus_field is not None:
                     class_set.on_value_change(
-                        lambda event: focus_field.set_class_set(event.value)
+                        lambda event: focus_field.set_class_set({"auto": None, "both": "indoor"}.get(event.value, event.value))
                     )
 
             with ui.card().classes("w-full") as storage_card:
@@ -824,7 +859,7 @@ def render() -> None:
                     element.set_visibility(not scan)
                 classification_engine.set_visibility(not scan and class_set.value == "outdoor")
                 # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
-                class_box.set_visibility(not scan or scan_form.scene != "auto")
+                class_box.set_visibility(scan_form.scene != "auto" if scan else class_set.value != "auto")
                 if scan and scan_form.scene != "auto":
                     class_set.value = scan_form.scene
                     classification_engine.value = "sam3"
@@ -899,7 +934,8 @@ def render() -> None:
                     )
                     scan_form.cancel()
                     if splat_switch.value and not scan:
-                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value)
+                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value,
+                                             trainer=splat_trainer.value)
                     if focus_field is not None:
                         project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)

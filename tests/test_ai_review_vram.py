@@ -400,7 +400,7 @@ def test_undo_review_edits_keeps_user_edits(tmp_path: Path) -> None:
         return History.load(project, LEVEL_ID).accept_with_report(proposal, prompt="t", provider="ollama", model="m",
                                                                  source=source).edit_id
 
-    review_move = accept(EditOp("move_wall", "W005", {"offset_m": 0.3}), "ai_review")
+    review_move = accept(EditOp("move_wall", "W005", {"offset_m": 0.04}), "ai_review")
     user_rename = accept(EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}), None)
     review_rename = accept(EditOp("rename_room", "R001", {"name": "Küche"}), "ai_review")
     script = accept(EditOp("set_wall_thickness", "W005", {"thickness_m": 0.15}), "scripts_tournament")

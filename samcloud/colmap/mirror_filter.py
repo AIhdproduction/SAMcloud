@@ -942,13 +942,24 @@ def _inside_polygons_torch(points, mirror: Mirror):
     relative = points - centre
     x, y = relative @ first, relative @ second
     inside = torch.zeros(len(points), dtype=torch.bool, device=points.device)
-    for polygon in mirror.polygons:
-        polygon = torch.as_tensor(polygon, dtype=points.dtype, device=points.device)
-        crossing = torch.zeros(len(points), dtype=torch.bool, device=points.device)
-        for index in range(len(polygon)):
-            a, b = polygon[index], polygon[(index + 1) % len(polygon)]
-            crossing ^= ((a[1] > y) != (b[1] > y)) & (x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1] + 1e-12) + a[0])
-        inside |= crossing
+    polygons = [np.asarray(polygon, dtype=np.float64) for polygon in mirror.polygons if len(polygon)]
+    if not len(points) or not polygons:
+        return inside
+    # All edges at once: one GPU call per edge took 1.7 h of a 1.8 h fusion (mirrors with 700 edges, 2026-12-26).
+    # Shorter polygons repeat their last corner; such an edge has no length and is never crossed.
+    longest = max(len(polygon) for polygon in polygons)
+    a = np.stack([np.pad(polygon, ((0, longest - len(polygon)), (0, 0)), mode="edge") for polygon in polygons])
+    b = np.roll(a, -1, axis=1)
+    a, b = (torch.as_tensor(value, dtype=points.dtype, device=points.device) for value in (a, b))
+    low, high = a.amin(dim=(0, 1)) - 1e-3, a.amax(dim=(0, 1)) + 1e-3
+    near = torch.nonzero((x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1]), as_tuple=False).squeeze(1)
+    slope = b[..., 1] - a[..., 1] + 1e-12
+    step = max(1, 40_000_000 // slope.numel())
+    for start in range(0, len(near), step):
+        part = near[start:start + step]
+        px, py = x[part, None, None], y[part, None, None]
+        crossed = ((a[..., 1] > py) != (b[..., 1] > py)) & (px < (b[..., 0] - a[..., 0]) * (py - a[..., 1]) / slope + a[..., 0])
+        inside[part] = (crossed.sum(dim=2) % 2 == 1).any(dim=1)
     return inside
 
 
@@ -1182,15 +1193,26 @@ def _prior_trust_torch(prior, prior_ok, depth, depth_ok, settings: dict[str, Any
     both = prior_ok & depth_ok
     agree = both & ((prior - depth).abs() <= float(settings["prior_tolerance"]) * depth)
     window = max(9, int(float(settings["prior_trust_window_frac"]) * min(prior.shape)) | 1)
-    valid_share = functional.avg_pool2d(both.float()[None, None], window, 1, window // 2, count_include_pad=False)[0, 0]
-    agree_share = functional.avg_pool2d(agree.float()[None, None], window, 1, window // 2, count_include_pad=False)[0, 0]
+    height, width = prior.shape
+
+    def window_sum(mask):  # from a summed-area table: the cost does not grow with the window
+        table = functional.pad(mask.to(torch.int32).cumsum(0).cumsum(1), (1, 0, 1, 0))
+        rows, cols = (torch.arange(size, device=mask.device) for size in (height, width))
+        top, bottom = (rows - window // 2).clamp(min=0), (rows + window // 2 + 1).clamp(max=height)
+        left, right = (cols - window // 2).clamp(min=0), (cols + window // 2 + 1).clamp(max=width)
+        band = table[bottom] - table[top]
+        return band[:, right] - band[:, left]
+
+    valid_count, agree_count = window_sum(both), window_sum(agree)
+    area = window_sum(torch.ones_like(both))
     # Median residual <= tolerance means at least half of the valid pixels agree.
-    trusted = prior_ok & (valid_share >= float(settings["prior_trust_min_valid"])) & (agree_share >= 0.5 * valid_share)
+    trusted = prior_ok & (valid_count >= float(settings["prior_trust_min_valid"]) * area) & (2 * agree_count >= valid_count)
     return trusted, both, agree
 
 
 def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], stereo_dir: Path,
-                 settings: dict[str, Any], chunk: int = 500_000, masks_dir: Path | str | None = None) -> np.ndarray:
+                 settings: dict[str, Any], chunk: int = 500_000, masks_dir: Path | str | None = None,
+                 progress: Callable[[int, int], None] | None = None) -> np.ndarray:
     """Return reflected points that lack sufficient direct, unoccluded observations."""
     settings = {**DEFAULTS, **(settings or {})}
     import torch
@@ -1227,9 +1249,10 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
     cell_size = max(0.10, 0.25 * float(settings.get("units_per_metre", 1.0)))
     cell_origin = points[candidate_rows].min(axis=0)
     cell_index = np.floor((points[candidate_rows] - cell_origin) / cell_size).astype(np.int32)
-    cell_keys, inverse = np.unique(cell_index, axis=0, return_inverse=True)
-    cell_order = np.argsort(inverse, kind="stable")
-    cell_starts = np.r_[0, np.flatnonzero(np.diff(inverse[cell_order])) + 1, len(cell_order)]
+    cell_dims = cell_index.max(axis=0).astype(np.int64) + 1
+    cell_flat, inverse = np.unique(np.ravel_multi_index(cell_index.T, cell_dims), return_inverse=True)
+    cell_keys = np.column_stack(np.unravel_index(cell_flat, cell_dims))
+    point_cells = torch.as_tensor(inverse, dtype=torch.int64, device=device)
     cell_centres = torch.as_tensor(cell_origin + (cell_keys.astype(np.float64) + 0.5) * cell_size,
                                    dtype=torch.float32, device=device)
     cell_radius = float(np.sqrt(3.0) * cell_size * 0.5)
@@ -1237,7 +1260,9 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
     prior_maps_read = 0
     prior_pairs = {"in": [0, 0], "out": [0, 0]}
     prior_untrusted_views = 0
-    for view in views:
+    for number, view in enumerate(views, start=1):
+        if progress is not None:
+            progress(number, len(views))
         rotation = torch.as_tensor(view.rotation, dtype=torch.float32, device=device)
         translation = torch.as_tensor(view.translation, dtype=torch.float32, device=device)
         camera = torch.as_tensor(view.center, dtype=torch.float32, device=device)
@@ -1250,10 +1275,9 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
         cell_visible = (cell_z + cell_radius > 0.1) & \
                        (cell_local[:, 0].abs() <= x_slope * (cell_z + cell_radius) + cell_radius) & \
                        (cell_local[:, 1].abs() <= y_slope * (cell_z + cell_radius) + cell_radius)
-        selected_cells = torch.nonzero(cell_visible, as_tuple=False).squeeze(1).cpu().numpy()
-        if not len(selected_cells):
+        selected_indices = torch.nonzero(cell_visible[point_cells], as_tuple=False).squeeze(1)
+        if not len(selected_indices):
             continue
-        selected_indices = np.concatenate([cell_order[cell_starts[index]:cell_starts[index + 1]] for index in selected_cells])
         depth_loaded = False
         depth = None
         depth_ok = None
@@ -1264,7 +1288,7 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
         mask_t = None
         path = Path(stereo_dir) / "depth_maps" / f"{view.name}.geometric.bin"
         for start in range(0, len(selected_indices), chunk):
-            local_indices = torch.as_tensor(selected_indices[start:start + chunk], dtype=torch.long, device=device)
+            local_indices = selected_indices[start:start + chunk]
             part = candidate_points[local_indices]
             local = part @ rotation.T + translation
             z = local[:, 2]
@@ -1318,7 +1342,8 @@ def phantom_mask(points: np.ndarray, mirrors: list[Mirror], views: list[View], s
                 crossed = (fraction > 0) & (fraction < 1)
                 # The ray passes through this mirror's wall plane, so the view looks through that wall.
                 plane_crossed.append(crossed & visible_flags[:, mirror_index])
-                crossed &= _inside_polygons_torch(camera + ray * fraction[:, None], mirror)
+                rows = torch.nonzero(crossed, as_tuple=False).squeeze(1)
+                crossed[rows] = _inside_polygons_torch(camera + ray[rows] * fraction[rows, None], mirror)
                 crossings.append(crossed)
             through_wall = torch.stack(plane_crossed).any(dim=0)
             inside_mask = mask_t[v, u] if mask_t is not None else torch.zeros(len(positions), dtype=torch.bool, device=device)

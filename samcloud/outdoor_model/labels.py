@@ -31,6 +31,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polylabel
 
 from samcloud.drone.contracts import LocalFrame
+from samcloud.dxf.text_language import names_entry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ LABEL_LAYERS: dict[str, str] = {
     "fence": "S-FENC-TEXT",
     "curb": "S-CURB-TEXT",
 }
+NAME_LAYER = "S-SITE-FURN-TEXT"  # given names of the other kinds (trees, manholes, stairs, ...)
 #: German display names (the IFC ObjectType words); the DXF export translates them.
 PAVEMENT_NAMES: dict[str, str] = {"road": "Strasse", "sidewalk": "Trottoir", "path": "Weg"}
 BUILDING_TEXT = "Gebäude {number}"
@@ -241,6 +243,24 @@ def _building_number(element) -> str:
     return found[-1] if found else name
 
 
+def own_names(element) -> tuple[str, str] | None:
+    """(German, English) name given to the element (IFC properties ``NameDE`` / ``NameEN``), None without one."""
+    names = [getattr((getattr(element, "properties", None) or {}).get(key), "value", None) for key in ("NameDE", "NameEN")]
+    return (str(names[0]), str(names[1])) if all(names) else None
+
+
+def _points_of(element) -> np.ndarray:
+    """(n, 3) points of an element in the local frame: trunk, cover, axis, outline or mesh."""
+    p = element.params
+    if getattr(p, "trunk_xy", None) is not None:
+        return np.asarray([[*p.trunk_xy[:2], p.base_z]], dtype=float)
+    points = next(value for name in ("center", "axis", "points", "footprint", "outline", "vertices")
+                  if (value := getattr(p, name, None)) is not None and len(value))
+    points = np.atleast_2d(np.asarray(points, dtype=float))
+    z = next((float(value) for name in ("z_top", "base_z", "z_bottom", "to_z") if (value := getattr(p, name, None)) is not None), 0.0)
+    return points if points.shape[1] >= 3 else np.column_stack((points[:, :2], np.full(len(points), z)))
+
+
 def _set_ifc_label(element, text: str, enabled: bool) -> None:
     if not enabled:
         return
@@ -269,7 +289,7 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
     if not cfg.get("enabled", True):
         return out
     from samcloud.bim.core.ifc.outdoor_props import building_props, curb_props, fence_props, site_wall_props
-    from samcloud.bim.core.model import BuildingElement, CurbElement, FenceElement, PavementElement, SiteWallElement
+    from samcloud.bim.core.model import BuildingElement, CurbElement, FenceElement, FurnitureElement, PavementElement, SiteWallElement
     from samcloud.outdoor_model.buildings import _ring_from_mesh
     from samcloud.outdoor_model.pavement import element_footprint
 
@@ -290,10 +310,13 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
 
     def emit(kind: str, xy, z: float, text: str, h: float, rot: float, element=None) -> None:
         entity = _text_entity(frame, xy, z, text, h, rot)
+        own = own_names(element)
+        if own and own[0] in text:  # both names, for the language of the drawing
+            entity.update(names_entry(text, text.replace(own[0], own[1])))
         if element is not None and getattr(element, "id", None):  # the label carries the element id of its IFC product
             from samcloud.outdoor_model.element_ids import tag_element
             tag_element(entity, element)
-        out.setdefault(LABEL_LAYERS[kind], []).append(entity)
+        out.setdefault(LABEL_LAYERS.get(kind, NAME_LAYER), []).append(entity)
 
     # 1) buildings first (largest, most important); always labelled, shrunk to fit when possible
     for el in items:
@@ -306,7 +329,7 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 footprint = max(getattr(footprint, "geoms", [footprint]), key=lambda g: g.area)
             (pset, _q), _roof, _wall = building_props(el, offset)
             eave, ridge = pset.get("Traufhoehe_LN02"), pset.get("Firsthoehe_LN02")
-            name = BUILDING_TEXT.format(number=_building_number(el))
+            name = (own_names(el) or [BUILDING_TEXT.format(number=_building_number(el))])[0]
             if eave is None or ridge is None:
                 heights = ""
             elif float(ridge) - float(eave) < float(cfg["flat_roof_tolerance_m"]):
@@ -381,11 +404,12 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 name = NAMES[kind]
                 axis = np.asarray(el.params.axis, dtype=float)
                 origin = getattr(el.param_origin.get("foot_z"), "value", el.param_origin.get("foot_z"))
-                if el.params.foot_z is None or origin != "measured" or bool(el.evidence.get("flush", False)):
+                measured = el.params.foot_z is not None and origin == "measured" and not bool(el.evidence.get("flush", False))
+                if not measured and not own_names(el):
                     count(kind, False)
                     continue   # the reveal was not measured (or the curb is flush): nothing to write
                 pset, _q = curb_props(el, offset)
-                value = pset.get("Anschlag_mittel_m")
+                value = pset.get("Anschlag_mittel_m") if measured else None
                 clearance = float(el.params.width or 0.12) / 2.0 + 0.05
                 z = float(axis[:, 2].min())
                 road = int(el.params.road_side or 0)
@@ -397,8 +421,10 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
                 count(kind, False)
                 continue
             xy = axis[:, :2]
+            own = own_names(el)
+            name = own[0] if own else name
             text = HEIGHT_TEXT.format(name=name, height=_fmt(value)) if value is not None else name
-            short = SHORT_HEIGHT_TEXT.format(height=_fmt(value)) if value is not None else name
+            short = SHORT_HEIGHT_TEXT.format(height=_fmt(value)) if value is not None and not own else name
             if reuse > 0.0 and kind != "curb":
                 axis_line = LineString(xy)
                 if any(t == text and axis_line.distance(p) <= reuse for t, p in placed_lines):
@@ -437,9 +463,10 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
         if not isinstance(el, PavementElement):
             continue
         try:
-            text = PAVEMENT_NAMES.get(str(el.params.kind))
+            own = own_names(el)
+            text = own[0] if own else PAVEMENT_NAMES.get(str(el.params.kind))
             footprint = element_footprint(el)
-            if text is None or footprint is None or footprint.area < min_area:
+            if text is None or footprint is None or footprint.area < min_area and not own:
                 continue
             footprint = footprint.buffer(0) if not footprint.is_valid else footprint
             v = np.asarray(el.params.vertices, dtype=float)
@@ -483,6 +510,23 @@ def label_entities(elements: Iterable, frame: LocalFrame, *, config: dict | None
             count("pavement", any_placed)
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("pavement label skipped for %s: %s", getattr(el, "id", "?"), exc)
+
+    # 4) given names of the kinds without a label of their own; furniture and custom elements draw theirs (``custom.py``)
+    for el in items:
+        own = own_names(el)
+        if own is None or isinstance(el, (BuildingElement, SiteWallElement, FenceElement, CurbElement, PavementElement, FurnitureElement)):
+            continue
+        try:
+            points = _points_of(el)
+            h = float(cfg["line_text_height_m"])
+            xy = (float(points[:, 0].mean()), float(points[:, 1].mean()) + 1.5 * h)
+            placer.add(text_box(xy, own[0], h, 0.0, cw))
+            emit("name", xy, float(points[:, 2].max()), own[0], h, 0.0, el)
+            store(el, own[0])
+            count("name", True)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("name skipped for %s: %s", getattr(el, "id", "?"), exc)
+            count("name", False)
     if report is not None:
         report.update(stats)
     return out

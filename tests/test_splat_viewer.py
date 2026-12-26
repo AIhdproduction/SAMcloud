@@ -191,6 +191,30 @@ def test_phone_takes_the_compact_file_and_errors_are_readable(site: Path, tmp_pa
         assert "No Gaussian splat was found" in page.js("document.getElementById('notice').innerText")
 
 
+# Frames of a ride across whole metres whose textures do not belong to the collection whose origin places them.
+STALE = """new Promise(done => {
+  const { stage, navigation } = splatPage, update = navigation.update, draw = stage.draw;
+  let n = 0, stale = 0;
+  navigation.setMode("free");
+  navigation.update = () => { navigation.view.position.set(2 + 4 * Math.abs(Math.sin(n * 0.03)), 3, 1.6); update(0); return true; };
+  stage.draw = () => {
+    draw();
+    const shown = stage.spark.viewpoint.display?.accumulator;
+    if (shown && stage.spark.uniforms.packedSplats.value !== shown.splats.getTexture()) stale++;
+    if (++n === 240) { navigation.update = update; stage.draw = draw; done(stale); }
+  };
+})"""
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_no_frame_of_a_ride_mixes_old_splats_with_a_new_origin(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 500, 400)
+        page.wait("document.body?.dataset.ready === 'fine'")
+        assert page.js(STALE) == 0
+        assert not page.errors
+
+
 SITES = (5, 30, 100, 300)  # m from the origin
 # What the graphics card draws: Spark's collected splats (16-bit floats around a movable point) as [x, y, z, red, green, blue].
 DRAWN = """(() => {

@@ -49,16 +49,17 @@ def test_a_cut_off_check_is_no_loss() -> None:
     assert worse["regressed"] == ["a"] and worse["delta"] < 0  # counter-example: a real loss still counts
 
 
-def test_the_end_rules_do_not_undo_a_turn_for_an_unknown_value(tmp_path) -> None:
+def test_the_end_rules_undo_a_measured_loss_the_end_cannot_disprove(tmp_path) -> None:
     lines: list[str] = []
-    guard = ScoreGuard(project=tmp_path, scope="level_0", kind="indoor", domain=None, score=lambda model: None, log=lines.append)
+    guard = ScoreGuard(project=tmp_path, scope="level_0", kind="indoor", domain=SimpleNamespace(load_base=lambda: None), score=lambda model: _card({"a": 1.0, "b": None}),
+                       log=lines.append)
     guard.start(_card({"a": 1.0, "b": 1.0}), SimpleNamespace())
     guard.turns = [TurnRecord(1, "turn 1", ["E1"], 0.0, 1, {"W1"})]
     guard.pending = [Regression("b", "b", 1.0, 0.4, 1, "turn 1", "", [])]
     guard.current = _card({"a": 1.0, "b": None})
     guard.finalize()
     text = "\n".join(lines)
-    assert guard.turns[0].active and "not evaluated at the end" in text and "score incomplete" in text
+    assert not guard.turns[0].active and "not evaluated at the end" in text and "score incomplete" in text
 
 
 def test_lean_batches_stay_a_real_check() -> None:

@@ -82,6 +82,53 @@ def test_after_alignment_stops_after_undistortion_and_text_export(tmp_path: Path
     assert "patch_match_stereo" not in actions
 
 
+def test_the_licence_record_follows_the_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new alignment removes its old record, and never speaks for an older SiftGPU cloud while it waits."""
+    from samcloud.core.licence_status import licence_status
+
+    images = tmp_path / "images"; images.mkdir(); (images / "image.jpg").write_bytes(b"image")
+    products = tmp_path / "products"
+    sparse, dense, classified = products / "sparse", products / "dense", products / "classified"
+    commands: list[list[str]] = []
+    project = {"settings": {"classification": {"class_set": "outdoor"}}}
+    monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _: "colmap")
+    arguments = ["pipeline", "--capture-type", "camera", "--images", str(images), "--outdir", str(products), "--skip-export"]
+    monkeypatch.setattr(sys, "argv", [*arguments, "--control-points-mode", "after_alignment"])
+
+    def aborted(command, **_kwargs):
+        raise SystemExit("stopped")
+
+    sparse.mkdir(parents=True)
+    (sparse / "features.json").write_text('{"commercial": true}', encoding="utf-8")
+    monkeypatch.setattr(pipeline, "run", aborted)
+    with pytest.raises(SystemExit, match="stopped"):
+        pipeline.main()
+    assert not (sparse / "features.json").exists()
+
+    classified.mkdir(); (classified / "classified.ply").write_bytes(b"older SiftGPU result")
+    monkeypatch.setattr(pipeline, "run", _fake_run(commands))
+    pipeline.main()
+    assert json.loads((sparse / "features.json").read_text(encoding="utf-8"))["commercial"] is True
+    assert licence_status(tmp_path, project) == {"commercial": False, "reasons": ["features_unrecorded"]}
+
+    summary = RunSummary(products, {})
+    pipeline._fuse_dense("colmap", dense, {}, "camera", summary, keep_depth_maps=True)
+    assert json.loads((dense / "features.json").read_text(encoding="utf-8"))["commercial"] is True
+    assert licence_status(tmp_path, project)["commercial"] is False  # the old classified cloud is still the result
+    pipeline._discard_stale_instances(classified / "classified_raw.ply")
+    pipeline.write_result_record(classified / "classified.ply", dense, None)
+    assert licence_status(tmp_path, project)["commercial"] is True
+
+    # the next alignment uses SiftGPU and waits: the finished cloud keeps its own record
+    monkeypatch.setattr(sys, "argv", [*arguments, "--control-points-mode", "after_alignment", "--feature-engine", "siftgpu"])
+    pipeline.main()
+    assert json.loads((sparse / "features.json").read_text(encoding="utf-8"))["commercial"] is False
+    assert licence_status(tmp_path, project)["commercial"] is True
+    pipeline._fuse_dense("colmap", dense, {}, "camera", summary, keep_depth_maps=True)
+    pipeline.write_result_record(classified / "classified.ply", dense, None)
+    assert licence_status(tmp_path, project)["reasons"] == ["siftgpu"]
+
+
 def _resume_args(control_points: Path) -> SimpleNamespace:
     return SimpleNamespace(control_points_dir=str(control_points), control_points_crs="EPSG:4979", colmap_bin="colmap", skip_export=True)
 

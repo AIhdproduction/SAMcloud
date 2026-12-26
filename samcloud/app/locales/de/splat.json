@@ -60,11 +60,16 @@
     "text": "Das neue Ergebnis ersetzt den vorhandenen Splat."
   },
   "trainer": {
+    "label": "Splat-Rechner",
+    "option_gsplat": "gsplat (Standard, kommerziell nutzbar)",
+    "option_perf_gs": "PERF-GS (nicht kommerziell)",
     "unavailable": "Der Splat lässt sich auf diesem Computer noch nicht berechnen. Vorhandene Splats kannst du trotzdem ansehen.",
     "missing": "Das Trainingsprogramm PERF-GS wurde nicht gefunden. Es gehört nicht zu SAMcloud und muss separat eingerichtet werden. Den Ordner trägst du in config/splat.yaml ein.",
     "no_environment": "PERF-GS ist vorhanden, aber seine Python-Umgebung fehlt. Schliesse die Installation von PERF-GS ab.",
     "wrong_version": "Die installierte Version von PERF-GS passt nicht zu SAMcloud.",
-    "no_gpu": "Es wurde keine NVIDIA-Grafikkarte gefunden."
+    "no_gpu": "Es wurde keine NVIDIA-Grafikkarte gefunden.",
+    "gsplat_missing": "Der Splat-Rechner gsplat ist noch nicht eingerichtet. Starte einmal setup_gsplat.bat im Ordner von SAMcloud, danach steht er bereit.",
+    "gsplat_version": "Die installierte Version von gsplat passt nicht zu SAMcloud. Starte setup_gsplat.bat im Ordner von SAMcloud noch einmal."
   },
   "switch": {
     "label": "Gaussian Splat",
@@ -84,6 +89,7 @@
     "masks_persons": "Personen ausblenden",
     "masks_pets": "Tiere ausblenden",
     "masks_combine": "Masken zusammenführen",
+    "depth": "Fehlende Flächen aus den Fotos schätzen",
     "points": "Punkte vorbereiten",
     "reference": "Erster Durchgang für die Helligkeit",
     "exposure": "Helligkeit der Fotos angleichen",
@@ -121,6 +127,16 @@
   "step_optional": "Optional · {status}",
   "licence": {
     "title": "Nicht kommerziell nutzbar",
-    "text": "Die Lizenz des Splat-Rechners (PERF-GS) ist für kommerzielle Nutzung noch nicht bestätigt."
-  }
+    "clean": "Die Lizenzen aller verwendeten Teile erlauben eine kommerzielle Nutzung.",
+    "open": "Der Splat-Rechner darf kommerziell genutzt werden. Ob das auch für die Ausrichtung der Kameras gilt, steht fest, sobald die Fotos verarbeitet sind.",
+    "no_trainer": "Teile des Splat-Rechners {name} sind nur für nicht kommerzielle Nutzung lizenziert.",
+    "no_cameras": "Kameras mit {name} ausgerichtet, nur nicht kommerziell. Nach einer neuen Ausrichtung der Fotos ohne SiftGPU entfällt diese Einschränkung.",
+    "no_depth": "Die Tiefen der Fotos stammen von {name}, nur nicht kommerziell.",
+    "details": "Verwendete Lizenzen",
+    "part_trainer": "Splat-Rechner",
+    "part_cameras": "Ausrichtung der Kameras",
+    "part_depth": "Tiefen",
+    "no_advice": "Technische Angabe, keine Rechtsberatung."
+  },
+  "outdated_trainer": "Veraltet: In den Einstellungen ist jetzt ein anderer Splat-Rechner gewählt. Bitte neu berechnen."
 }

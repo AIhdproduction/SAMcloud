@@ -634,15 +634,25 @@ def _apply(settings: AssistantSettings, data: dict[str, Any]) -> None:
             setattr(settings, item.name, text)
 
 
-def inherited_ollama(user: dict[str, Any]) -> bool:
-    """True for a user file whose Ollama entry is only the default of earlier versions.
+def provider_question(user: dict[str, Any] | None = None) -> bool:
+    """True while the user has to be asked once: Ollama is stored from the time when it was the default, and nobody said
+    whether that was a choice (:data:`PROVIDER_MARKER`).  Until the answer the stored setting applies: a new default never
+    moves anybody from this computer to a cloud service."""
+    user = (secretfile.read_yaml(user_settings_path()) or {}) if user is None else user
+    return str(user.get("provider") or "").strip().lower() == "ollama" and not _as_bool(user.get(PROVIDER_MARKER), False)
 
-    Every save used to write provider and model, chosen or not.  Files saved since then carry :data:`PROVIDER_MARKER`; an
-    older one counts as inherited with exactly the old default model AND the consent to a cloud provider: without that
-    consent pictures never start to leave the computer because a default changed."""
-    return (str(user.get("provider") or "").strip().lower() == "ollama" and not _as_bool(user.get(PROVIDER_MARKER), False)
-            and str(user.get("model") or OLLAMA_DEFAULT_MODEL).strip() == OLLAMA_DEFAULT_MODEL
-            and _as_bool(user.get("privacy_ack_cloud"), False))
+
+def answer_provider_question(switch: bool, *, consent: bool = False) -> AssistantSettings:
+    """Store the answer as a choice: ``switch`` = the Claude subscription with its automatic model, else Ollama stays as it is.
+    ``consent``: the user has just agreed to a cloud service (an earlier consent stays); without one the switch is refused."""
+    data = dict(secretfile.read_yaml(user_settings_path()) or {})
+    if switch:
+        if not (consent or _as_bool(data.get("privacy_ack_cloud"), False)):
+            raise ValueError("a cloud provider needs the consent of the user")
+        data.update(provider=DEFAULT_PROVIDER, model=default_model(DEFAULT_PROVIDER), privacy_ack_cloud=True)
+    data[PROVIDER_MARKER] = True
+    secretfile.write_private_yaml(user_settings_path(), data)
+    return load_settings()
 
 
 def load_settings() -> AssistantSettings:
@@ -652,9 +662,6 @@ def load_settings() -> AssistantSettings:
     if defaults:
         _apply(settings, defaults)
     user = secretfile.read_yaml(user_settings_path())
-    if user and inherited_ollama(user):
-        LOGGER.info("AI provider: the stored Ollama entry is the earlier default, the current default applies")
-        user = {key: value for key, value in user.items() if key not in ("provider", "model")}
     if user:
         _apply(settings, user)
         if "model" not in user:  # the model of the default file belongs to its provider
@@ -674,6 +681,7 @@ def save_settings(settings: AssistantSettings) -> Path:
         endpoint_url(settings.other_base_url)
     path = user_settings_path()
     data = dict(secretfile.read_yaml(path) or {})
+    asked = provider_question(data)
     values = asdict(settings)
     for name in USER_FIELDS:
         data[name] = values[name]
@@ -685,7 +693,8 @@ def save_settings(settings: AssistantSettings) -> Path:
     else:  # off = the automatic choice (images whenever the model sees them); the marker goes away
         data["text_only"] = TEXT_ONLY_AUTO
         data.pop(TEXT_ONLY_MARKER, None)
-    data[PROVIDER_MARKER] = True  # what the user saw and saved is a choice, also when it equals a default
+    if not (asked and settings.provider == "ollama"):  # saving something else does not answer the open question
+        data[PROVIDER_MARKER] = True
     return secretfile.write_private_yaml(path, data)
 
 

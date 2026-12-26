@@ -30,7 +30,7 @@ from shapely import contains_xy
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
-from samcloud.bim.core.model import CeilingElement, ParamOrigin, Scene, SlabElement, StairElement, WallElement
+from samcloud.bim.core.model import CeilingElement, ParamOrigin, Scene, SlabElement, SpaceElement, StairElement, WallElement
 from samcloud.bim.core.model.elements import FenceElement, FenceParams
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model
 
@@ -78,15 +78,22 @@ def level_plan_models(project_root: Path | str) -> list[BuildingPlan]:
 def stale_level_reasons(project_root: Path | str, level_keys: Iterable[str]) -> dict[str, str]:
     """The ``level_keys`` whose products (plan, DXF, IFC) show no stored storey of the project, each with the reason: left
     over from an earlier storey detection.  The one rule for the building IFC, the viewer overlay and the project share;
-    nothing is stale in a project that never had stored storeys, and never ``site`` or the building."""
+    no storey is stale in a project that never had stored storeys.  ``site`` is stale when it belongs to no present run
+    (:func:`samcloud.scan_cad.outdoor.site_left_over`), the building never."""
     from samcloud.dxf.jobs import LEVEL_RENUMBERED_M
     from samcloud.dxf.state import load_state
 
     state = load_state(project_root)
     stored = {str(level.get("id")): level for level in state.levels if isinstance(level, dict)}
-    if not stored and state.levels_meta is None:
-        return {}
     reasons: dict[str, str] = {}
+    level_keys = list(level_keys)
+    if "site" in level_keys:
+        from samcloud.scan_cad.outdoor import site_left_over
+
+        if site_left_over(project_root):
+            reasons["site"] = "the present calculation has no surroundings"
+    if not stored and state.levels_meta is None:
+        return reasons
     for key in level_keys:
         if key in ("site", BUILDING_DIRECTORY[-1]):
             continue
@@ -469,6 +476,45 @@ def _void_railings(scene: Scene, void: Polygon, storey: Any, xyz: np.ndarray, cl
     return railings
 
 
+UNSEEN_RISERS = 3  # the first steps of a flight are often hidden or turn: up to here a foot in the air is a wrong reading
+STEP_M, MIN_TREAD_M = 0.63, 0.15  # twice the riser and the tread together make one step of a person
+
+
+def _foot_on_the_floor(scene: Scene, stair: StairElement, floor: float, flight: tuple[float, float, int, float]) -> tuple[tuple[float, float, int, float], float, float]:
+    """``(flight, run added in front of it, tread)``: a flight whose foot hangs above the ``floor`` of its storey is led down to it unless
+    something carries it (another flight, a raised room).  The missing steps lie within its run or in front of it, where no wall
+    stands, whichever is the better stair to walk on."""
+    from samcloud.bim.structure_scene import FLIGHT_SNAP_RISERS
+
+    base, top, count, riser = flight
+    params = stair.params
+    unchanged = flight, 0.0, params.tread_length
+    added = int(round((base - floor) / riser))
+    if not FLIGHT_SNAP_RISERS * riser < base - floor or added > UNSEEN_RISERS:
+        return unchanged
+    along = np.array([math.cos(math.radians(params.direction)), math.sin(math.radians(params.direction))])
+    foot = np.asarray(params.start, dtype=float)
+    near = shapely.Point(foot).buffer(0.5)
+    for element in scene.elements.values():
+        if isinstance(element, StairElement) and element is not stair and element.storey_id in scene.storeys:
+            other = scene.storeys[element.storey_id].elevation + element.params.base_offset + element.params.step_count * element.params.riser_height
+            if abs(other - base) <= FLIGHT_SNAP_RISERS * riser:
+                return unchanged
+        elif isinstance(element, SpaceElement) and element.storey_id == stair.storey_id and "MeasuredFloorOffset" in element.properties:
+            raised = abs(floor + float(element.properties["MeasuredFloorOffset"].value) - base) <= FLIGHT_SNAP_RISERS * riser
+            if raised and element.params.outline and Polygon(element.params.outline).intersects(near):
+                return unchanged
+    steps = LineString([foot, foot - along * added * params.tread_length]).buffer(params.width / 2.0, cap_style=2)
+    walls = [LineString([wall.params.start, wall.params.end]).buffer(wall.params.thickness / 2.0, cap_style=2)
+             for wall in scene.elements.values() if isinstance(wall, WallElement) and wall.storey_id == stair.storey_id]
+    lowered = floor, top, count + added, (top - floor) / (count + added)
+    within = lowered, 0.0, params.tread_length * (count - 1) / (count + added - 1)
+    choices = [within] if within[2] >= MIN_TREAD_M else []
+    if steps.intersection(unary_union(walls)).area <= 0.1 * steps.area:
+        choices.append((lowered, added * params.tread_length, params.tread_length))
+    return min(choices, key=lambda choice: abs(2 * lowered[3] + choice[2] - STEP_M), default=unchanged)
+
+
 def connect_stairs_to_storeys(scene: Scene) -> int:
     """Stair flights of the combined building meet the floors and landings they start / arrive at
     (:func:`samcloud.bim.structure_scene.snap_flight`); their railings follow.  Returns the flights changed."""
@@ -485,6 +531,9 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
         params = stair.params
         base = own.elevation + params.base_offset
         new = snap_flight(base, base + params.step_count * params.riser_height, params.step_count, params.riser_height, levels)
+        back, tread = 0.0, params.tread_length
+        if not params.treads and not any(abs(level - new[0]) < 1e-6 for level in levels):  # drawn treads keep their place
+            new, back, tread = _foot_on_the_floor(scene, stair, own.elevation, new)
         if abs(new[0] - base) < 1e-6 and new[2] == params.step_count and abs(new[3] - params.riser_height) < 1e-9:
             continue
         for railing_key, railing in list(scene.elements.items()):  # along their own axis: they rise with the flight
@@ -497,7 +546,8 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
             scene.elements[key] = stair.model_copy(update={"params": params.model_copy(update={"base_offset": new[0] - own.elevation, "riser_height": riser})})
             changed += 1
             continue
-        params = params.model_copy(update={"base_offset": new[0] - own.elevation, "step_count": new[2], "riser_height": new[3],
+        start = (params.start[0] - back * math.cos(math.radians(params.direction)), params.start[1] - back * math.sin(math.radians(params.direction)))
+        params = params.model_copy(update={"start": start, "tread_length": tread, "base_offset": new[0] - own.elevation, "step_count": new[2], "riser_height": new[3],
                                            "flights": [StairFlight(riser_count=new[2])]})
         scene.elements[key] = stair.model_copy(update={"params": params})
         changed += 1
@@ -710,7 +760,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     plans = level_plan_models(project_root)
     from samcloud.scan_cad.outdoor import has_site
 
-    if not plans or len(plans) == 1 and not has_site(project_root):
+    if not plans or len(plans) == 1 and not has_site(project_root, plans):
         return export_single_level_building(project_root)
     out_dir = building_output_dir(project_root)
     reason = _compatible(plans)
@@ -751,10 +801,12 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
         level_flat_roofs(combined)
     site_elements: dict[str, int] = {}
     if scanned:
-        from samcloud.scan_cad.outdoor import add_site_elements
         from samcloud.scan_cad.project import set_map_reference
 
         set_map_reference(combined, project_root, plans[0].frame)
+    if has_site(project_root, plans):
+        from samcloud.scan_cad.outdoor import add_site_elements
+
         site_elements = add_site_elements(combined, project_root, plans)
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)

@@ -78,6 +78,21 @@
         "error": "Error"
       }
     },
+    "account": {
+      "signed_in": "The claude CLI on this computer is logged in as {who}. The login is valid until {until}; it renews itself when used.",
+      "none": "The claude CLI on this computer is not logged in.",
+      "unknown": "The account of the claude CLI could not be determined.",
+      "checking": "Checking the account of the claude CLI …",
+      "change": "Another account: run `claude auth login` in a terminal. The account is only shown here. A stored subscription token takes precedence over this login."
+    },
+    "provider_question": {
+      "title": "The Claude subscription is now the recommended default",
+      "body": "Ollama is stored for you, the former default. Ollama computes on this computer; with the Claude subscription element lists, measurements and pictures go to Anthropic. Until you answer, everything stays with Ollama.",
+      "switch": "Switch",
+      "stay": "Stay with Ollama",
+      "switched": "The Claude subscription is now the provider.",
+      "stayed": "Ollama stays the provider."
+    },
     "privacy": {
       "title": "Data sent to the cloud provider",
       "body": "Sent are the element list, the selection and measured values; images only when 'text only' is off. Photos and panoramas are never sent.",
@@ -122,7 +137,14 @@
     "off_marking": "The element would lie {distance} m away from marking {id} (at most {max} m).",
     "invalid_value": "{name} {value} is outside the allowed range {min} to {max}.",
     "bad_params": "Missing or invalid value: {param}.",
-    "visible": "{id} is visible in the scan ({points} points, {cover} % covered) and is not removed: change its class or name, or correct its shape.",
+    "visible": "{id} is visible in the scan ({points} points, {cover} % covered) and does not disappear: change its class or name or fit its shape to the points.",
+    "stair_found": "The new computation found the whole stair {id} here; this edit had only added a part of it.",
+    "visible_ground": "{id} lies flush with the ground, the points cannot show that it is wrong: only duplicates are removed automatically. You can ask for it in the chat.",
+    "stair_higher": "The new computation found stair {id} here itself, and it rises higher than the stair of this change.",
+    "stair_no_cloud": "The point cloud cannot be read, so the newly found stair {id} was not replaced.",
+    "stair_better": "The new computation found stair {id} here itself, and the points back it better than this change.",
+    "visible_hole": "{id} is visible in the scan as a hole in the wall ({cover} % open) and does not disappear: fit its kind or size to the scan.",
+    "visible_no_cloud": "The point cloud cannot be read, so {id} was not removed or shrunk to a small part.",
     "unknown_op": "Unknown edit operation {op}.",
     "unknown_kind": "Unknown object type {kind}.",
     "opening_outside_wall": "Opening {id} would reach {overhang_m} m beyond the ends of wall {wall}.",

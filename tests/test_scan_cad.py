@@ -115,8 +115,10 @@ def test_one_storey_with_an_outdoor_zone_gets_the_combined_building(tmp_path, mo
     scene = site_project(tmp_path) / "products" / "environment" / "cache" / "scene.pkl"
     scene.parent.mkdir(parents=True)
     scene.write_bytes(b"")
+    building_export.export_building_ifc(tmp_path)  # left over from a capture that no longer shows both sides
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}')
     building_export.export_building_ifc(tmp_path)
-    assert seen == ["single", "combined"]
+    assert seen == ["single", "single", "combined"]
 
 
 @pytest.mark.parametrize("language", ["de", "en", None])
@@ -191,6 +193,24 @@ def test_storey_clouds_hold_one_storey_and_the_outdoor_zone_apart(tmp_path):
     outside = laspy.read(tmp_path / "products" / "scan_cad" / manifest["outdoor"]["file"])
     assert ((codes == 100) & (np.abs(xyz[:, 0] + 0.4) < 0.01)).sum() == 200  # the facade is the outer face of the storey wall
     assert set(np.unique(outside.classification)) == {2, 6} and manifest["outdoor"]["points"] == len(outside)
+
+
+def test_a_wall_seen_from_inside_stays_whole_however_often_it_was_seen_from_outside(tmp_path):
+    side, up = np.meshgrid(np.linspace(0, 8, 161), np.linspace(0.05, 2.5, 50))
+    inner = np.column_stack((np.full(side.size, 0.05), side.ravel(), up.ravel()))  # the outer wall from the room
+    room = _join([_plate(0, 0, 6, 8, 0.0, 102), _plate(3, 0, 6, 8, 2.6, 101)])  # no ceiling was seen along the wall
+    outer = np.repeat(inner - [0.35, 0, 0], 4, axis=0)
+    garden = _plate(-8, -5, 0, 12, -0.1, 2)
+    xyz = np.vstack((room[0], inner, outer, garden[0]))
+    classes = np.concatenate((room[1], np.full(len(inner), 100), np.full(len(outer), 6), garden[1])).astype(np.uint8)
+    source = tmp_path / "products" / "classified" / "classified.las"
+    _write_scan(source, xyz, classes, np.r_[np.full(len(room[0]) + len(inner), 1), np.full(len(outer) + len(garden[0]), 2)].astype(np.uint8))
+    levels = [{"id": "level_1", "name": "EG", "floor_z": 0.0, "ceiling_z": 2.6}]
+    save_state(tmp_path, DxfProjectState(levels=levels))
+    split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+    storey = laspy.read(storey_cloud(tmp_path, "level_1"))
+    kept = (np.asarray(storey.classification) == 100) & (np.abs(np.asarray(storey.x) - 0.05) < 0.01)
+    assert kept.sum() == len(inner)
 
 
 def test_outdated_storey_cloud_is_refused(tmp_path):
@@ -834,6 +854,16 @@ def _seen_outside(root: Path, indoor, outdoor):
         _write_scan(folder / f"{name}.las", xyz, codes, np.full(len(xyz), zone, dtype=np.uint8))
     (folder / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "eg.las", "floor_z": 0.0}}}), encoding="utf-8")
     return seen_from_outside(root, Frame(np.zeros(3)), 0.0, _ground_grid())
+
+
+@pytest.mark.parametrize(("base", "kept"), [(0.2, True), (-1.0, True), (3.2, False)])
+def test_a_neighbour_seen_only_from_its_upper_floor_does_not_float_in_the_model(base, kept):
+    from samcloud.scan_cad.outdoor import _on_ground
+
+    grid = np.stack(np.meshgrid(np.arange(-20, 20, 2.0), np.arange(-20, 20, 2.0)), axis=-1).reshape(-1, 2)
+    terrain = np.column_stack([grid, 0.05 * grid[:, 0]])  # a slope
+    hull = [(x, y, z) for x in (-4, 4) for y in (-3, 3) for z in (base, 9.0)]
+    assert _on_ground(SimpleNamespace(params=SimpleNamespace(vertices=hull)), terrain) is kept
 
 
 def test_covered_terrace_with_its_own_station_is_outside(tmp_path):

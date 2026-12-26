@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +23,7 @@ from typing import Any
 import numpy as np
 
 LOGGER = logging.getLogger(__name__)
+TEMP_PREFIX = "samcloud_splat_view_"
 
 TOOL = "splat_view"
 MAX_VIEWS_PER_TURN = 6
@@ -221,6 +225,26 @@ def _private(project: Path, path: Path) -> np.ndarray | None:
     return None if pixels is None else privacy_image(project, path, pixels[..., ::-1].copy())
 
 
+def _drawing_folder() -> Path:
+    """A new folder outside the project for the drawing before its mask, named after this process.  What a killed run left
+    behind (its process is gone) is removed here."""
+    import psutil
+
+    for left in Path(tempfile.gettempdir()).glob(f"{TEMP_PREFIX}*"):
+        owner = left.name[len(TEMP_PREFIX):].split("_")[0]
+        if owner.isdigit() and left.is_dir() and not left.is_symlink() and not psutil.pid_exists(int(owner)):
+            shutil.rmtree(left, ignore_errors=True)
+    return Path(tempfile.mkdtemp(prefix=f"{TEMP_PREFIX}{os.getpid()}_"))
+
+
+def _store(path: Path, image: np.ndarray) -> None:
+    """Only the masked picture reaches the project."""
+    import cv2
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(cv2.imencode(".png", np.ascontiguousarray(image[..., ::-1]))[1].tobytes())
+
+
 def handler(ctx: Any, call: Any) -> Any:
     from samcloud.assistant import photos
     from samcloud.assistant.tools import ToolResult, to_json
@@ -252,16 +276,22 @@ def handler(ctx: Any, call: Any) -> Any:
     if busy:
         return answer(f"no picture now, {busy}")
     stats["splat_views"] = stats.get("splat_views", 0) + 1
-    out = project / "processing_cache" / "splat_views"
     name = f"view_{time.time_ns()}"
     pose = np.column_stack((view.rotation, view.translation)).tolist()
+    folder = None
     try:
+        folder = _drawing_folder()
         drawn = _renderer().render_views(project, [{"name": name, "camera": [view.width, view.height, view.fx, view.fy, view.cx, view.cy],
-                                                    "pose": pose}], out)
+                                                    "pose": pose}], folder)
         image = _private(project, drawn[0]) if drawn else None
+        if image is not None:
+            _store(project / "processing_cache" / "splat_views" / f"{name}.png", image)
     except Exception as error:  # noqa: BLE001 - optional evidence, the review goes on
         LOGGER.warning("assistant: splat view failed (%s: %s)", type(error).__name__, error)
         return answer(f"the splat could not be drawn ({type(error).__name__})")
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
     if not drawn:
         return answer("the splat could not be drawn")
     if image is None:

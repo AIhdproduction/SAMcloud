@@ -523,6 +523,7 @@ class _Context:
     notes: list[str] = field(default_factory=list)
     resolved: dict[str, Any] = field(default_factory=dict)  # parameters stored with the op for a deterministic re-apply
     confirm: list[str] = field(default_factory=list)  # reasons why the proposal needs an explicit confirmation
+    scan: Any = None  # () -> cloud when the edit is an automatic one (Proposal.visible_cloud)
 
     @property
     def upm(self) -> float:
@@ -1591,7 +1592,9 @@ class Proposal:
         # signature of every op target as it was before this proposal touched it (re-resolved after a recompute)
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []  # ids this proposal added
-        self.visible_cloud: Any = None  # the automatic review: () -> cloud, removals of scanned elements are refused
+        self.visible_cloud: Any = None  # automatic edits: () -> cloud, taking scanned elements away is refused (visible_guard)
+        self.visible_start: Any = None  # ... measured against the model the automatic run started from
+        self.visible_links: dict[int, set[str]] = {}  # op index -> the elements that op was only allowed for
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
 
@@ -1615,7 +1618,7 @@ class Proposal:
         if not replay:
             check_element_name_policy(op)
         work = copy.deepcopy(self.plan)
-        ctx = _Context(work, cloud)
+        ctx = _Context(work, cloud, scan=self.visible_cloud)
         signature = None
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
@@ -1626,10 +1629,11 @@ class Proposal:
             if recut:
                 _recut_rooms_after_wall_edit(ctx, self.plan, changes)
                 ctx.resolved["_recut_rooms"] = True
-        if not replay and self.visible_cloud is not None:
+        if self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
             from samcloud.assistant.visible_guard import check_indoor
 
-            check_indoor(self.plan, work, changes, op.params, self.visible_cloud())
+            self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
+                                                             self.visible_start or self.base)
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]

@@ -51,6 +51,16 @@ def _export(project: Path, language: str | None = None) -> tuple[Path, dict[str,
     return next(export_dir.glob("*_clean.dxf")), json.loads((export_dir / "last_export.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("level", [LEVEL_ID, None])
+def test_every_export_of_the_plans_renews_the_surroundings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str | None) -> None:
+    project = make_project(tmp_path)
+    _patch_job_inputs(monkeypatch, project)
+    drawn: list[Path] = []
+    monkeypatch.setattr("samcloud.scan_cad.drawing.write_site_drawings", drawn.append)
+    jobs.run_export(project, project / "cloud.ply", level, lambda *_a: None, CancelToken(), LOGGER, mode="indoor", variant="ortho")
+    assert drawn == [project]
+
+
 def _dxf_texts(path: Path) -> list[str]:
     texts: list[str] = []
     for entity in ezdxf.readfile(str(path)).modelspace():

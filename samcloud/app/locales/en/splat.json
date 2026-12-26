@@ -60,11 +60,16 @@
     "text": "The new result replaces the existing splat."
   },
   "trainer": {
+    "label": "Splat trainer",
+    "option_gsplat": "gsplat (default, commercial use allowed)",
+    "option_perf_gs": "PERF-GS (non-commercial)",
     "unavailable": "This computer cannot compute the splat yet. You can still view existing splats.",
     "missing": "The training program PERF-GS was not found. It is not part of SAMcloud and has to be set up separately. Enter its folder in config/splat.yaml.",
     "no_environment": "PERF-GS is there, but its Python environment is missing. Complete the installation of PERF-GS.",
     "wrong_version": "The installed version of PERF-GS does not match SAMcloud.",
-    "no_gpu": "No NVIDIA graphics card was found."
+    "no_gpu": "No NVIDIA graphics card was found.",
+    "gsplat_missing": "The splat trainer gsplat is not set up yet. Run setup_gsplat.bat in the SAMcloud folder once, then it is ready.",
+    "gsplat_version": "The installed version of gsplat does not match SAMcloud. Run setup_gsplat.bat in the SAMcloud folder again."
   },
   "switch": {
     "label": "Gaussian splat",
@@ -84,6 +89,7 @@
     "masks_persons": "Removing people",
     "masks_pets": "Removing animals",
     "masks_combine": "Combining masks",
+    "depth": "Estimating missing surfaces from the photos",
     "points": "Preparing points",
     "reference": "First pass for the brightness",
     "exposure": "Matching the brightness of the photos",
@@ -121,6 +127,16 @@
   "step_optional": "Optional · {status}",
   "licence": {
     "title": "Not for commercial use",
-    "text": "The licence of the splat trainer (PERF-GS) is not yet confirmed for commercial use."
-  }
+    "clean": "The licences of all parts used allow commercial use.",
+    "open": "The splat trainer may be used commercially. Whether this also holds for the alignment of the cameras is known once the photos have been processed.",
+    "no_trainer": "Parts of the splat trainer {name} are licensed for non-commercial use only.",
+    "no_cameras": "Cameras aligned with {name}, non-commercial only. Aligning the photos again without SiftGPU removes this restriction.",
+    "no_depth": "The depths of the photos come from {name}, non-commercial only.",
+    "details": "Licences used",
+    "part_trainer": "Splat trainer",
+    "part_cameras": "Camera alignment",
+    "part_depth": "Depths",
+    "no_advice": "Technical information, no legal advice."
+  },
+  "outdated_trainer": "Outdated: another splat trainer is now chosen in the settings. Please compute it again."
 }

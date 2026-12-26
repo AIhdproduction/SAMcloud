@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Runs with the Python of the external trainer, not SAMcloud's: ``trainer_worker.py PARENT_PID train|gains|score ...``.
+"""Runs with the Python of the external trainer, not SAMcloud's: ``trainer_worker.py PARENT_PID train|gains|score|render ...``.
 
 ``gains JOB`` compares renders with photos and writes one colour gain per photo; ``score JOB`` measures PSNR and SSIM
-and saves pictures (photo left, render right; views without a photo alone). JOB is a JSON file, see samcloud.splat.run.
+and saves pictures (photo left, render right; views without a photo alone); ``render JOB`` only draws. JOB is a JSON
+file, see samcloud.splat.run. SAMCLOUD_SPLAT_TRAINER tells whose Python this is.
 """
 
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 
 
 sys.path.pop(0)  # this folder: its trainer.py would hide the package "trainer"
+GSPLAT = os.environ.get("SAMCLOUD_SPLAT_TRAINER") == "gsplat"
 
 
 def end_with_parent(pid):
@@ -40,7 +42,7 @@ def end_with_parent(pid):
     threading.Thread(target=wait, daemon=True).start()
 
 
-class Renderer:
+class PerfRenderer:
     def __init__(self, ply, width, height):
         from trainer.backend.compute.device import create_device
         from trainer.backend.render.pipeline import TrainingPipeline
@@ -122,6 +124,10 @@ def compare(job, score):
     import cv2
     import numpy as np
 
+    if GSPLAT:
+        from samcloud.splat.gsplat_trainer import Renderer
+    else:
+        Renderer = PerfRenderer
     size = tuple(job["size"])
     render = Renderer(job["ply"], *size)
     results = {}
@@ -167,7 +173,16 @@ def compare(job, score):
 def main():
     end_with_parent(int(sys.argv[1]))
     kind = sys.argv[2]
-    if kind == "train":
+    if kind == "render":
+        from samcloud.splat.render_views import draw
+
+        job = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+        draw(Path(job["splat"]), job["cameras"], Path(job["out"]))
+    elif kind == "train" and GSPLAT:
+        from samcloud.splat.gsplat_trainer import train
+
+        train(sys.argv[3:])
+    elif kind == "train":
         from trainer.frontend.app import main as train
 
         sys.argv = ["trainer", *sys.argv[3:]]

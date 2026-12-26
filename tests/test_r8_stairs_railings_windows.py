@@ -154,6 +154,35 @@ def test_flights_meet_the_storey_floor_and_voids_get_railings() -> None:
     assert on_two < 8.0  # the flight arriving at floor 2 keeps its way free
 
 
+@pytest.mark.parametrize(("case", "risers"), [("free", 16), ("wall", 16), ("wide treads", 16), ("raised room", 14), ("lower flight", 14), ("drawn treads", 14)])
+def test_a_flight_whose_first_steps_were_hidden_stands_on_the_floor(case: str, risers: int) -> None:
+    from samcloud.bim.building_export import connect_stairs_to_storeys
+    from samcloud.bim.core.model import SpaceElement, WallElement
+    from samcloud.bim.core.model.elements import PropertyValue, SpaceParams, StairParams, WallParams
+    from test_structure_building import _stack_scene
+
+    scene = _stack_scene([0.0, 2.8], [2.6, 5.4], holes={})
+    flight = StairParams(start=(2.0, 1.5), direction=0.0, width=0.9, step_count=14, riser_height=0.175, tread_length=0.33 if case == "wide treads" else 0.27, base_offset=0.35)
+    scene.add(StairElement(id="st", name="flight", storey_id="s0", params=flight))
+    if case == "wall":
+        scene.add(WallElement(id="w", name="w", storey_id="s0", params=WallParams(start=(1.8, 0.5), end=(1.8, 3.0), thickness=0.2, height=2.6)))
+    elif case == "raised room":
+        scene.add(SpaceElement(id="room", name="room", storey_id="s0", params=SpaceParams(outline=[(0, 0), (4, 0), (4, 3), (0, 3)]),
+                               properties={"MeasuredFloorOffset": PropertyValue(value=0.34, value_type="number")}))
+    elif case == "lower flight":
+        scene.add(StairElement(id="low", name="low", storey_id="s0", params=flight.model_copy(update={
+            "start": (1.0, 1.0), "direction": 90.0, "step_count": 2, "base_offset": 0.0, "flights": []})))
+    elif case == "drawn treads":  # every tread has its place: no step is added below them
+        treads = [[(2 + 0.27 * i, 1), (2.27 + 0.27 * i, 1), (2.27 + 0.27 * i, 2), (2 + 0.27 * i, 2)] for i in range(13)]
+        scene.elements["st"] = scene.elements["st"].model_copy(update={"params": flight.model_copy(update={"treads": treads})})
+    connect_stairs_to_storeys(scene)
+    params = scene.elements["st"].params
+    assert params.step_count == risers and params.base_offset + params.step_count * params.riser_height == pytest.approx(2.8)
+    assert params.base_offset == pytest.approx(0.0 if risers == 16 else 0.35)
+    assert params.start[0] == pytest.approx(2.0 - 2 * 0.27 if case == "free" else 2.0)
+    assert params.start[0] + params.tread_length * (risers - 1) == pytest.approx(2.0 + flight.tread_length * 13)  # the top stays
+
+
 @pytest.mark.parametrize(("gap", "railed"), [(0.05, False), (0.18, True), (0.22, True)], ids=["along the flight", "strip of floor", "wider strip"])
 def test_void_edge_beside_a_flight_gets_a_railing_unless_it_is_the_flight_edge(gap: float, railed: bool) -> None:
     """The way onto a flight stays free at its ends; beside it a strip of floor with a drop behind needs the railing (no 1 cm switch at 0.20 m)."""

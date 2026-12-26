@@ -77,6 +77,36 @@ def parse_box(box: dict[str, Any] | None) -> tuple[float, float, float, float, f
     return x0, x1, y0, y1, z0, z1
 
 
+class _PlanGrid:
+    """Point numbers sorted by plan cell (4 bytes a point), so a box query reads only the cells it touches."""
+
+    SIDE = 250  # cells per axis: the cell number fits into uint16, which numpy sorts in linear time
+
+    def __init__(self, x: np.ndarray, y: np.ndarray) -> None:
+        self._axes = []
+        for values in (x, y):  # a few far-off points must not make the cells coarse: they fall into the border cells
+            sample = values[:: max(1, len(values) // 100_000)]
+            sample = sample[np.isfinite(sample)]
+            low, high = np.percentile(sample, [0.5, 99.5]) if len(sample) else (0.0, 0.0)
+            self._axes.append((float(low), max(float(high - low) / self.SIDE, 0.05)))
+        cells = self._cell(x, 0) * np.uint16(self.SIDE) + self._cell(y, 1)
+        self._order = np.argsort(cells, kind="stable").astype(np.uint32 if len(x) < 2**32 else np.int64)
+        self._starts = np.concatenate(([0], np.cumsum(np.bincount(cells, minlength=self.SIDE**2))))
+
+    def _cell(self, values: Any, axis: int) -> Any:
+        low, size = self._axes[axis]
+        # points that are not a number are in no box, any cell will do
+        return np.fmax(np.fmin((np.asarray(values) - low) / size, self.SIDE - 1), 0).astype(np.uint16)
+
+    def near(self, x0: float, x1: float, y0: float, y1: float) -> np.ndarray | None:
+        """The numbers of all points in the cells the box touches; None: so many that reading every point is as fast."""
+        rows = np.arange(int(self._cell(x0, 0)), int(self._cell(x1, 0)) + 1) * self.SIDE
+        first, last = self._starts[rows + int(self._cell(y0, 1))], self._starts[rows + int(self._cell(y1, 1)) + 1]
+        if int((last - first).sum()) > len(self._order) // 5:
+            return None
+        return np.concatenate([self._order[a:b] for a, b in zip(first, last)])
+
+
 class ProjectCloud:
     """The classified cloud of one project level in plan-local coordinates (class + instance arrays kept)."""
 
@@ -105,6 +135,7 @@ class ProjectCloud:
         self._xm = self.xyz[:, 0] / upm
         self._ym = self.xyz[:, 1] / upm
         self._hm = (self.xyz[:, 2] - self.floor_z) / upm
+        self._index: _PlanGrid | None = None  # built by the first box query
 
     # ----------------------------------------------------------------------------------------------------- loading
     @classmethod
@@ -204,17 +235,24 @@ class ProjectCloud:
 
     def select(self, box: dict[str, Any] | None, *, min_height_m: float | None = None, classes: tuple[int, ...] | None = None) -> np.ndarray:
         """Indices of the points inside ``box`` (None = all), optionally above ``min_height_m`` and of ``classes``."""
-        mask = np.ones(len(self.xyz), dtype=bool)
+        near: Any = slice(None)
         if box is not None:
             x0, x1, y0, y1, z0, z1 = parse_box(box)
-            mask &= (self._xm >= x0) & (self._xm <= x1) & (self._ym >= y0) & (self._ym <= y1)
+            if self._index is None:
+                self._index = _PlanGrid(self._xm, self._ym)
+            found = self._index.near(x0, x1, y0, y1)
+            near = slice(None) if found is None else found
+            x, y = self._xm[near], self._ym[near]
+            mask = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
             if z0 is not None:
-                mask &= (self._hm >= z0) & (self._hm <= z1)
+                mask &= (self._hm[near] >= z0) & (self._hm[near] <= z1)
+        else:
+            mask = np.ones(len(self.xyz), dtype=bool)
         if min_height_m is not None:
-            mask &= self._hm >= float(min_height_m)
+            mask &= self._hm[near] >= float(min_height_m)
         if classes is not None:
-            mask &= np.isin(self.cls, np.asarray(classes, dtype=self.cls.dtype))
-        return np.flatnonzero(mask)
+            mask &= np.isin(self.cls[near], np.asarray(classes, dtype=self.cls.dtype))
+        return np.flatnonzero(mask) if isinstance(near, slice) else np.sort(near[mask]).astype(np.intp)
 
     def height_m(self, indices: np.ndarray) -> np.ndarray:
         return self._hm[indices]

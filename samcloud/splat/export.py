@@ -102,3 +102,28 @@ def write_spz(source: Path, target: Path) -> dict:
                 file.write(chunk)
     os.replace(temporary, target)
     return {"bytes": target.stat().st_size, "splats": len(order), "sh_degree": SH_DEGREE if names else 0}
+
+
+def read_spz(path: Path) -> dict[str, np.ndarray]:
+    """What :func:`write_spz` wrote: position, log sizes, rotation wxyz, opacity 0..1 and colour coefficients (n, k, 3)."""
+    data = gzip.decompress(Path(path).read_bytes())
+    if len(data) < 16:
+        raise ValueError(f"{path} is not a splat file")
+    magic, version, count, degree, bits, _, _ = struct.unpack_from("<IIIBBBB", data)
+    rest = (degree + 1) ** 2 - 1
+    if magic != 0x5053474E or version != 2 or len(data) != 16 + count * (19 + 3 * rest):
+        raise ValueError(f"{path} is not a complete splat file of version 2")
+    values, start, planes = np.frombuffer(data, np.uint8, offset=16), 0, []
+    for width in (9, 1, 3, 3, 3, 3 * rest):
+        planes.append(values[start:start + count * width].reshape(count, width))
+        start += count * width
+    place = planes[0].reshape(count, 3, 3).astype(np.int32)
+    fixed = place[..., 0] | (place[..., 1] << 8) | (place[..., 2] << 16)
+    turn = planes[4] / 127.5 - 1
+    turn = np.column_stack([np.sqrt(np.maximum(0, 1 - (turn**2).sum(1))), turn])
+    colour = (planes[2] / 255.0 - 0.5) / 0.15
+    more = (planes[5].astype(np.float32) - 128) / 128
+    return {"xyz": (np.where(fixed >= 1 << 23, fixed - (1 << 24), fixed) / (1 << bits)).astype(np.float32),
+            "log_scale": (planes[3] / 16.0 - 10).astype(np.float32), "rotation": turn.astype(np.float32),
+            "opacity": (planes[1][:, 0] / 255.0).astype(np.float32),
+            "colour": np.concatenate([colour[:, None], more.reshape(count, rest, 3)], 1).astype(np.float32)}

@@ -239,7 +239,7 @@ def test_large_combined_projects_match_selected_pairs(
     found: list[list[str]] = []
 
     def run(arguments, **_kwargs):
-        if arguments[1] == "matches_importer":
+        if "matches_importer" in arguments:
             found.append([str(value) for value in arguments])
             raise SystemExit("stop")
 

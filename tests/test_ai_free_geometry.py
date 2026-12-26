@@ -241,3 +241,58 @@ def test_two_storeys_meet_at_the_round_stair() -> None:
     assert _stair_footprint(stair).area == pytest.approx(math.pi / 4 * 3.0, rel=0.05)
     rails = [element for element in scene.elements.values() if element.evidence.get("stair_id") == stair.id]
     assert all(max(z for *_xy, z in rail.params.axis) == pytest.approx(storey.elevation + 2.95 + 0.9, abs=0.01) for rail in rails)
+
+
+def _replayed(plan, ops):
+    proposal = Proposal(plan)
+    for op in ops:
+        proposal.apply(op.to_dict(), replay=True)
+    return proposal.plan.stairs
+
+
+def test_a_stair_the_new_computation_finds_itself_is_not_doubled() -> None:
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("add_stair", None, copy.deepcopy(CURVED)), cloud=_cloud(_treads(CURVED)))
+    added = proposal.plan.stairs[0]
+
+    def found(change=None):
+        plan = make_plan()
+        stair = {**copy.deepcopy(added), "id": "S001", "evidence": {}, "width_m": 0.77}
+        if change:
+            change(stair, plan.units_per_metre)
+        plan.stairs = [stair]
+        return plan
+
+    stairs = _replayed(found(), proposal.ops)
+    assert [stair["id"] for stair in stairs] == ["S001"] and stairs[0]["width_m"] == added["width_m"]  # the edited one stays
+
+    # counter-examples: a stair beside it and the flight of the storey above stay
+    def beside(stair, upm):
+        stair["footprint"] = [[x + 3 * upm, y] for x, y in stair["footprint"]]
+
+    def above(stair, upm):
+        stair["from_z"], stair["to_z"] = stair["to_z"], 2 * stair["to_z"] - stair["from_z"]
+
+    for change in (beside, above):
+        assert len(_replayed(found(change), proposal.ops)) == 2
+
+    # the computation found more than the edit added: the whole stair stays, the edit is reported
+    def larger(stair, upm):
+        x = [p[0] for p in stair["footprint"]]
+        y = [p[1] for p in stair["footprint"]]
+        stair["footprint"] = [[min(x) - 3 * upm, min(y)], [max(x), min(y)], [max(x), max(y)], [min(x) - 3 * upm, max(y)]]
+
+    with pytest.raises(EditError, match="whole stair S001"):
+        _replayed(found(larger), proposal.ops)
+
+
+def test_a_replacement_beside_the_old_stair_replays_with_its_deletion() -> None:
+    old = Proposal(make_plan())
+    old.apply(EditOp("add_stair", None, copy.deepcopy(CURVED)))
+    base = old.plan
+    base.stairs[0]["evidence"] = {}
+    proposal = Proposal(copy.deepcopy(base))
+    proposal.apply(EditOp("add_stair", None, {**copy.deepcopy(CURVED), "riser_count": CURVED["riser_count"] + 1}))
+    proposal.apply(EditOp("delete_stair", "S001", {}))
+    stairs = _replayed(copy.deepcopy(base), proposal.ops)
+    assert [stair["riser_count"] for stair in stairs] == [CURVED["riser_count"] + 1]

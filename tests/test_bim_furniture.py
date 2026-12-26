@@ -71,6 +71,7 @@ def test_expected_table_rows() -> None:
         "lamp": ("IfcLightFixture", "NOTDEFINED"),
         "radiator": ("IfcSpaceHeater", "RADIATOR"),
         "proxy": ("IfcBuildingElementProxy", "NOTDEFINED"),
+        "furniture": ("IfcFurniture", "NOTDEFINED"),
     }
     for key, (ifc_class, predefined) in expected.items():
         assert (MAPPING.classes[key].ifc_class, MAPPING.classes[key].predefined_type) == (ifc_class, predefined), key
@@ -107,7 +108,7 @@ def test_all_references_point_to_defined_classes() -> None:
         ({"label": "Lavabo", "semantic_label": "Lavabo", "catalogue_kind": "WASHBASIN", "layer": "P-SANI"}, "IfcSanitaryTerminal", "WASHHANDBASIN", "Washhandbasin"),
         ({"label": "Badewanne", "semantic_label": "Badewanne", "catalogue_kind": "BATHTUB", "layer": "P-SANI"}, "IfcSanitaryTerminal", "BATH", "Bath"),
         ({"label": "Sideboard", "semantic_label": "tv stand", "layer": "A-FURN"}, "IfcFurniture", "USERDEFINED", "Cabinet"),
-        ({"label": "Möbel", "semantic_label": "cushion", "layer": "A-FURN"}, "IfcBuildingElementProxy", "NOTDEFINED", "Möbel"),
+        ({"label": "Möbel", "semantic_label": "cushion", "layer": "A-FURN"}, "IfcFurniture", "NOTDEFINED", "Möbel"),
         ({"label": "niche", "semantic_label": "niche", "catalogue_kind": "niche", "layer": "A-EINB"}, "IfcBuildingElementProxy", "NOTDEFINED", "niche"),
     ],
 )
@@ -116,3 +117,9 @@ def test_resolution_of_real_plan_labels(kwargs: dict, ifc_class: str, predefined
 
     assert (klass.ifc_class, klass.predefined_type) == (ifc_class, predefined)
     assert resolved_object_type == object_type
+
+
+@pytest.mark.parametrize("label", ["Möbel", "furniture"])
+def test_furniture_of_unknown_kind_is_still_furniture(label):
+    mapping = load_furniture_mapping()
+    assert mapping.classes[mapping.by_label[label.lower()]].ifc_class == "IfcFurniture"

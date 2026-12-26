@@ -142,10 +142,16 @@ _CLASS_CATEGORY: dict[str, str] = {
     # lamps, TV, radiators are fixtures/equipment from the scan: shown with the appliances (no "other" leftovers)
     "IfcLightFixture": "appliances", "IfcAudioVisualAppliance": "appliances", "IfcSpaceHeater": "appliances",
     "IfcColumn": "structure", "IfcBeam": "structure", "IfcStair": "structure", "IfcStairFlight": "structure",
+    "IfcRailing": "structure", "IfcRamp": "structure", "IfcRampFlight": "structure", "IfcMember": "structure",
+    "IfcPlate": "structure", "IfcFooting": "structure", "IfcChimney": "structure",
+    "IfcCurtainWall": "walls", "IfcRoof": "ceilings", "IfcFurnishingElement": "furniture",
     # only ever written for objects on the ceiling
     "IfcSensor": "ceiling_objects", "IfcAirTerminal": "ceiling_objects", "IfcFireSuppressionTerminal": "ceiling_objects",
 }
 _CEILING_TYPES = {"ROOF", "USERDEFINED", "CEILING"}
+_COVERING_CATEGORY = {"CEILING": "ceilings", "FLOORING": "floors", "CLADDING": "walls", "SKIRTINGBOARD": "walls", "MOLDING": "walls", "ROOFING": "ceilings"}
+# DXF layer of a scanned object -> category, for IFC classes that do not say it themselves (IfcBuildingElementProxy)
+_LAYER_CATEGORY = {"A-FURN": "furniture", "A-OBEN": "furniture", "A-EINB": "builtins"}
 
 
 def category_of(ifc_class: str, predefined_type: str | None = None, layer: str | None = None) -> str:
@@ -158,26 +164,29 @@ def category_of(ifc_class: str, predefined_type: str | None = None, layer: str |
         return "ceiling_objects"
     kind = (predefined_type or "").upper()
     if ifc_class == "IfcSlab":
-        return "ceilings" if kind in _CEILING_TYPES else "floors"
+        return "structure" if kind == "LANDING" else "ceilings" if kind in _CEILING_TYPES else "floors"
     if ifc_class == "IfcCovering":
-        return "ceilings" if kind == "CEILING" else "floors" if kind == "FLOORING" else "other"
-    return _CLASS_CATEGORY.get(ifc_class, "other")
+        return _COVERING_CATEGORY.get(kind, "other")
+    return _CLASS_CATEGORY.get(ifc_class) or _LAYER_CATEGORY.get(layer or "", "other")
 
 
 OUTDOOR_CATEGORY_ORDER: tuple[str, ...] = (
     "terrain", "pavements", "paths", "sidewalks", "curbs", "gutters", "buildings", "roofs", "site_walls", "fences",
-    "trees", "shrubs", "manholes", "markings", "other",
+    "trees", "shrubs", "manholes", "markings", "site_furniture", "other",
 )
+# A model with outdoor elements may hold storeys as well: site categories first, then the indoor ones.
+SITE_CATEGORIES: frozenset[str] = frozenset(OUTDOOR_CATEGORY_ORDER) - {"other"}
+VIEWER_CATEGORY_ORDER: tuple[str, ...] = OUTDOOR_CATEGORY_ORDER[:-1] + CATEGORY_ORDER
 _OUTDOOR_COLORS_FALLBACK: dict[str, str] = {
     "paths": "#a89f91", "terrain": "#b5b57a", "pavements": "#7d8590", "sidewalks": "#c3c8cf", "curbs": "#4a4f57", "gutters": "#a0a5ac",
     "buildings": "#e3cfa8", "roofs": "#c8643c", "site_walls": "#8a6244", "fences": "#a8794a",
-    "trees": "#2f8f4e", "shrubs": "#8fcf7a", "manholes": "#3b82c4", "markings": "#ffffff", "other": "#9aa5b1",
+    "trees": "#2f8f4e", "shrubs": "#8fcf7a", "manholes": "#3b82c4", "markings": "#ffffff", "site_furniture": "#6b7fa3", "other": "#9aa5b1",
 }
 # Viewer category -> category of config/outdoor_style.yaml (single source of truth for viewer, IFC and DXF).
 _VIEWER_STYLE_CATEGORY: dict[str, str] = {
     "terrain": "terrain", "paths": "path", "pavements": "road", "sidewalks": "sidewalk", "curbs": "curb", "gutters": "gutter", "buildings": "building_wall",
     "roofs": "roof", "site_walls": "site_wall", "fences": "fence", "trees": "tree", "shrubs": "shrub",
-    "manholes": "manhole", "markings": "marking",
+    "manholes": "manhole", "markings": "marking", "site_furniture": "site_furniture",
 }
 
 
@@ -212,12 +221,36 @@ def _info_text(info: dict[str, Any]) -> str:
     return " ".join(str(info.get(key) or "") for key in ("name", "object_type")).lower()
 
 
+def _scan_layer(info: dict[str, Any]) -> str | None:
+    psets = info.get("psets")
+    scan = psets.get("SAMcloud_Scan") if isinstance(psets, dict) else None
+    return scan.get("Layer") if isinstance(scan, dict) else None
+
+
 def outdoor_category_of(info: dict[str, Any]) -> str:
-    """Outdoor viewer category of one props.json element from ifc_class, name, object_type and predefined_type."""
+    """Viewer category of one props.json element of a model with outdoor elements: a site category for the surroundings
+    and the building hull, the indoor category (``category_of``) for everything inside a storey and for the parts of a
+    hull that have one (doors, windows, stairs, columns ...).
+
+    Only elements WITHOUT a storey belong to the site: the storeys of a combined model keep their indoor categories.
+    """
+    layer = _scan_layer(info)
+    site = _site_category_of(info) if not info.get("storey") else "other"
+    if site == "other":
+        site = category_of(str(info.get("ifc_class") or ""), info.get("predefined_type"), layer)
+    if not info.get("storey") and (site in {"furniture", "sanitary", "appliances", "builtins"} or (site == "other" and layer)):
+        psets = info.get("psets")
+        custom = psets.get("SAMcloud_SiteFurniture") if isinstance(psets, dict) else None
+        return "buildings" if isinstance(custom, dict) and "'building_part'" in str(custom.get("Benutzerdefiniert") or "") else "site_furniture"
+    return site
+
+
+def _site_category_of(info: dict[str, Any]) -> str:
+    """Site category from ifc_class, name, object_type and predefined_type; ``other`` when it is none."""
     ifc_class = str(info.get("ifc_class") or "")
     kind = str(info.get("predefined_type") or "").upper()
     text = _info_text(info)
-    if ifc_class == "IfcRoof" or (ifc_class == "IfcSlab" and kind == "ROOF"):
+    if ifc_class in {"IfcRoof", "IfcChimney"} or (ifc_class == "IfcSlab" and kind == "ROOF"):
         return "roofs"
     if ifc_class in {"IfcWall", "IfcWallStandardCase"}:
         return "site_walls" if "mauer" in text or "site wall" in text else "buildings"
@@ -253,10 +286,14 @@ def outdoor_category_of(info: dict[str, Any]) -> str:
 
 
 def is_outdoor(level_key: str | None, data: dict[str, Any]) -> bool:
-    """True when props.json contains outdoor IFC classes, or for level "site" without indoor-only classes."""
+    """True when props.json contains outdoor elements, or for level "site" without indoor-only classes.
+
+    An outdoor class counts only without a storey: the railing of a staircase does not make a storey outdoor.
+    """
     elements = data.get("elements") if isinstance(data, dict) else None
-    classes = {info.get("ifc_class") for info in elements.values() if isinstance(info, dict)} if isinstance(elements, dict) else set()
-    if classes & _OUTDOOR_CLASSES:
+    infos = [info for info in elements.values() if isinstance(info, dict)] if isinstance(elements, dict) else []
+    classes = {info.get("ifc_class") for info in infos}
+    if any(info.get("ifc_class") in _OUTDOOR_CLASSES and not info.get("storey") for info in infos):
         return True
     return str(level_key or "") == "site" and not classes & _INDOOR_ONLY_CLASSES
 
@@ -268,7 +305,7 @@ def category_index(data: dict[str, Any], outdoor: bool | None = None) -> tuple[d
     """
     if outdoor is None:
         outdoor = is_outdoor(None, data)
-    order = OUTDOOR_CATEGORY_ORDER if outdoor else CATEGORY_ORDER
+    order = VIEWER_CATEGORY_ORDER if outdoor else CATEGORY_ORDER
     by_node: dict[str, str] = {}
     counts: dict[str, int] = {}
     elements = data.get("elements") if isinstance(data, dict) else None
@@ -279,11 +316,7 @@ def category_index(data: dict[str, Any], outdoor: bool | None = None) -> tuple[d
             if outdoor:
                 category = outdoor_category_of(info)
             else:
-                psets = info.get("psets")
-                scan = psets.get("SAMcloud_Scan") if isinstance(psets, dict) else None
-                category = category_of(
-                    str(info.get("ifc_class") or ""), info.get("predefined_type"), scan.get("Layer") if isinstance(scan, dict) else None,
-                )
+                category = category_of(str(info.get("ifc_class") or ""), info.get("predefined_type"), _scan_layer(info))
             by_node[str(guid)] = category
             counts[category] = counts.get(category, 0) + 1
     return by_node, {key: counts[key] for key in order if key in counts}
@@ -346,13 +379,13 @@ def viewer_config(level_key: str | None, data: dict[str, Any]) -> dict[str, Any]
     """Everything the IFC viewer card needs: outdoor flag, node->category, counts, hidden-by-default set, colours,
     node->storey and the storey list (see ``storey_index``).
 
-    Outdoor: every category visible by default and a colour per category. Indoor: unchanged (no colours,
-    spaces/openings/ceilings hidden).
+    Spaces/openings/ceilings start hidden. Outdoor: a colour per site category; the indoor categories of a combined
+    model keep the colours of the model, as in an indoor view.
     """
     outdoor = is_outdoor(level_key, data)
     by_node, counts = category_index(data, outdoor)
-    hidden = set() if outdoor else {name for name in HIDDEN_BY_DEFAULT if name in counts}
-    colors = {name: OUTDOOR_COLORS[name] for name in counts} if outdoor else {}
+    hidden = {name for name in HIDDEN_BY_DEFAULT if name in counts}
+    colors = {name: OUTDOOR_COLORS[name] for name in counts if name in OUTDOOR_COLORS} if outdoor else {}
     storey_by_node, storeys = storey_index(data)
     return {
         "outdoor": outdoor, "by_node": by_node, "counts": counts, "hidden": hidden, "colors": colors,

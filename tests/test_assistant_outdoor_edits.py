@@ -24,7 +24,9 @@ TIN_TOLERANCE_M = 0.08  # the synthetic TIN approximates terrain_z within its si
 
 @pytest.fixture(scope="module")
 def domain() -> OutdoorDomain:
-    return OutdoorDomain(shared_project(), "site", mode="outdoor")
+    domain = OutdoorDomain(shared_project(), "site", mode="outdoor")
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
+    return domain
 
 
 @pytest.fixture(scope="module")
@@ -263,7 +265,7 @@ def test_tiers_expose_the_right_ops(domain: OutdoorDomain) -> None:
     elements = {spec.name for spec in ops_for_tier("elements")}
     full = {spec.name for spec in ops_for_tier("full")}
     assert elements < full and full - elements == {"delete_pavement", "set_pavement_kind", "delete_building", "set_building",
-                                                    "adjust_terrain", BULK_OP,
+                                                    "adjust_terrain", BULK_OP, "rename_element",
                                                     # type changes of the automatic review
                                                     "convert_fence_to_site_wall", "convert_site_wall_to_fence",
                                                     # round 2 of the review: merge pieces, railing reference, shrub

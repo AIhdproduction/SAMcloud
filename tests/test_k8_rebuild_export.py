@@ -540,6 +540,7 @@ def test_an_edit_that_also_deletes_an_element_the_recompute_dropped_still_applie
     from samcloud.assistant.history import History
 
     domain = OutdoorDomain(synthetic_project, "site", mode="outdoor")
+    domain.protect_visible = False  # this test is about the replay, not the scan points
     proposal = domain.new_proposal(domain.load_base())
     proposal.apply(EditOp("delete_fence", "fence-0", {}))
     proposal.apply(EditOp("set_curb", "curb-0", {"width": 0.16}))

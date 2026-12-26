@@ -211,10 +211,10 @@ def ifc_to_cloud_matrix(project_dir: Path | str, ifc_path: Path | str | None) ->
     """IFC coordinates -> Potree cloud frame, and which frame rule was used ("local" | "lv95" | "identity")."""
     frame = read_ifc_frame(ifc_path) if ifc_path is not None else {"map_conversion": None, "samcloud_frame": None}
     if frame.get("samcloud_frame"):
-        from samcloud.pointcloud.georeference import local_scan_origin
+        from samcloud.pointcloud.georeference import scan_shift
 
-        matrix, origin = local_frame_matrix(frame["samcloud_frame"]), local_scan_origin(project_dir)
-        if origin is not None:  # the IFC leads to the coordinates of the scan file, the viewer shows the reduced cloud
+        matrix, origin = local_frame_matrix(frame["samcloud_frame"]), scan_shift(project_dir)
+        if origin is not None:  # the IFC leads to the coordinates of the scan file (also LV95), the viewer shows the reduced cloud
             matrix[:3, 3] -= origin
         return matrix, "local"
     conversion = frame.get("map_conversion")
@@ -249,7 +249,7 @@ def category_label(name: str, outdoor: bool, translate: Callable[..., str] | Non
 
         translate = translate_or
 
-    if outdoor and name != "other":
+    if outdoor and name in ui_data.SITE_CATEGORIES:
         text = translate(f"dxf.ifc_outdoor.{name}", "")
         if text:
             return text
@@ -265,8 +265,8 @@ def class_list(key: str, data: dict[str, Any], translate: Callable[..., str] | N
     config = ui_data.viewer_config(key, data)
     outdoor = bool(config["outdoor"])
     counts: dict[str, int] = dict(config["counts"])
-    order = ui_data.OUTDOOR_CATEGORY_ORDER if outdoor else ui_data.CATEGORY_ORDER
-    colors = ui_data.OUTDOOR_COLORS if outdoor else INDOOR_OVERLAY_COLORS
+    order = ui_data.VIEWER_CATEGORY_ORDER if outdoor else ui_data.CATEGORY_ORDER
+    colors = {**INDOOR_OVERLAY_COLORS, **ui_data.OUTDOOR_COLORS} if outdoor else INDOOR_OVERLAY_COLORS
     hidden = set(config["hidden"])
     categories = [
         {"key": name, "label": category_label(name, outdoor, translate), "count": int(counts[name]),

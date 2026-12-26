@@ -211,6 +211,27 @@ def test_rate_profiles_are_kept_apart_per_capture_type(tmp_path: Path) -> None:
     assert RateStore(store_file, profile="panorama_360").rate("dense_stereo") == pytest.approx(69.0)
 
 
+def test_siftgpu_times_never_predict_the_commercial_extractor(tmp_path: Path) -> None:
+    from samcloud.engine.eta import PANORAMA_RATES
+
+    store_file = tmp_path / "rates.json"
+    learned = {"feature_extraction": 0.0090, "matching": 0.00254, "mapping": 0.3}  # as SiftGPU runs left them
+    store_file.write_text(json.dumps({"profiles": {"panorama_360": learned, "camera": {"mapping": 1.0}}}), encoding="utf-8")
+    own = RateStore(store_file, alpha=0.5, profile="panorama_360")
+    assert own.rate("feature_extraction") == PANORAMA_RATES["feature_extraction"] >= 0.4
+    assert own.rate("matching") == PANORAMA_RATES["matching"] == 0.006
+    assert own.rate("mapping") == 0.3  # does not depend on the engine
+
+    own.update("feature_extraction", 60.0, 100.0)
+    own.save()
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    siftgpu = RateStore(store_file, profile="panorama_360", feature_engine="siftgpu")
+    assert (siftgpu.rate("feature_extraction"), siftgpu.rate("matching")) == (0.0090, 0.00254)
+    siftgpu.save()
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    assert json.loads(store_file.read_text(encoding="utf-8"))["profiles"]["camera"] == {"mapping": 1.0}
+
+
 def test_panorama_matching_units_skip_pairs_inside_one_panorama() -> None:
     assert stage_units("matching", images=1350, matching="exhaustive", faces_per_frame=6) == 1350 * 1349 / 2 - 225 * 15
     assert stage_units("matching", images=3000, matching="sequential", sequential_overlap=60) == 3000 * 60

@@ -288,6 +288,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "en": "Model {model} has no image understanding – photos are skipped, the AI checks with geometry and "
         'the point cloud only. For photos choose a vision model in the settings (note "images: yes").',
     },
+    "no_cloud": {
+        "de": "Punktwolke nicht lesbar: Änderungen, die etwas entfernen, werden abgelehnt.",
+        "en": "Point cloud not readable: changes that remove something are refused.",
+    },
     "photos_off": {
         "de": "Fotos für die KI-Prüfung ausgeschaltet: nur Punktwolke.",
         "en": "Photos are switched off for the AI review: point cloud only.",
@@ -384,6 +388,10 @@ class ReviewReport:
     elements_total: int = 0
     elements_checked: int = 0
     elements_unchecked: int = 0
+    open_elements: list[str] | None = None  # ids nobody checked yet (None = the review never got that far)
+    cloud_unreadable: bool = False  # the visibility check had no point cloud: removals were refused
+    plan_basis: str = ""  # hash of the automatic plan the ids belong to
+    continued_from: str = ""  # start time of the review this one continued
     geometry_fixed: int = 0
     type_changed: int = 0
     deleted: int = 0
@@ -462,6 +470,7 @@ class ReviewReport:
     todo_items: int = 0
     todo: list[dict[str, Any]] = field(default_factory=list)  # {id, issue, priority} of the visual pass
     todo_fixed: int = 0  # todo items whose element the review changed
+    score_incomplete: list[str] = field(default_factory=list)  # quality checks the time limit cut off (start or end)
     check_loop_rollbacks: int = 0  # history edits the check loop took back (an element's realism fell)
     check_loop: list[dict[str, Any]] = field(default_factory=list)  # {turn, label, element, before, after}
     provider_profile: dict[str, Any] = field(default_factory=dict)
@@ -601,6 +610,46 @@ def report_path(project_dir: Path | str, scope: str) -> Path:
         or "level"
     )
     return Path(project_dir) / "reports" / f"ai_review_{safe}.json"
+
+
+def _plan_basis(project: Path, scope: str, domain: Any) -> str:
+    """Hash of the automatic plan below the edits: the ids of an earlier review only count for the same one."""
+    from samcloud.assistant.history import History
+
+    history = History(project, scope, domain.history_backend())
+    return str(history.backend.semantic_hash(history.base_plan() or history.current_plan()))
+
+
+def _earlier_review(project: Path, scope: str, basis: str) -> dict[str, Any] | None:
+    """The last review of this level that got as far as its elements, when it belongs to this very plan."""
+    try:
+        runs = json.loads(report_path(project, scope).read_text(encoding="utf-8"))
+        last = next(run for run in reversed(runs) if isinstance(run.get("open_elements"), list))
+        return last if last.get("plan_basis") == basis else None
+    except (OSError, ValueError, StopIteration, TypeError, AttributeError):
+        return None
+
+
+def _join_earlier(report: ReviewReport, earlier: dict[str, Any]) -> None:
+    """The report of a continued review speaks for the whole level: what the earlier part checked and changed counts."""
+    report.continued_from = str(earlier.get("started_at") or "")
+    if report.open_elements is None:  # stopped before the first element: still the same ones
+        report.open_elements = list(earlier["open_elements"])
+        report.elements_total = len(report.open_elements)
+        report.plan_basis = str(earlier.get("plan_basis") or "")
+    for name in ("elements_total", "elements_checked", "geometry_fixed", "type_changed", "deleted", "added", "doubtful",
+                 "applied_edits", "rejected_edits"):
+        setattr(report, name, int(getattr(report, name) or 0) + int(earlier.get(name) or 0))
+    report.elements_total -= len(earlier["open_elements"])  # they were part of the earlier total as well
+    seen = {str(entry["id"]) for entry in report.elements}
+    report.elements = sorted([*report.elements, *(entry for entry in earlier.get("elements") or [] if str(entry.get("id")) not in seen)],
+                             key=lambda entry: str(entry["id"]))
+    report.edit_ids = list(dict.fromkeys([*(earlier.get("edit_ids") or []), *report.edit_ids]))
+    report.suggestions = list(dict.fromkeys([*(earlier.get("suggestions") or []), *report.suggestions]))
+    if report.status == "failed" and report.elements_checked > 0:
+        report.status = "incomplete"
+    elif report.status == "no_changes" and report.applied_edits > 0:
+        report.status = "ok"
 
 
 def _write_report(project_dir: Path, report: ReviewReport) -> Path | None:
@@ -1936,8 +1985,10 @@ def run_review(
     creds: dict[str, Any] | None = None,
     logger: Callable[[str], Any] = print,
     progress: Callable[[float, str], None] | None = None,
+    only_open: bool = False,
 ) -> ReviewReport:
-    """Systematic AI review of one level (indoor) or the site (outdoor); see the module doc.  Never raises."""
+    """Systematic AI review of one level (indoor) or the site (outdoor); see the module doc.  Never raises.
+    ``only_open``: continue the last review of this plan with the elements it left open (all when there is none)."""
     from datetime import datetime, timezone
 
     project = Path(project_dir)
@@ -1955,7 +2006,7 @@ def run_review(
         except Exception:  # noqa: BLE001 - logging must not break the review
             LOGGER.info("[AI review] %s", message)
 
-    holder: dict[str, Any] = {}
+    holder: dict[str, Any] = {"only_open": only_open}
     try:
         _review(
             project,
@@ -1995,6 +2046,8 @@ def run_review(
     if holder.get("photo_phase") is not None:  # The guard rows of the candidates after its end rules
         link_photo_phase(holder["photo_phase"], getattr(learning, "guard", None))
         report.photo_phase = holder["photo_phase"].report()
+    if holder.get("earlier") is not None:
+        _join_earlier(report, holder["earlier"])
     from samcloud.assistant.review_checklist import completion_rows
 
     report.checklist = completion_rows(report, getattr(learning, "after", None), holder.get("claims", {}),
@@ -2366,7 +2419,6 @@ def _review(
                 },
             }
     domain = _domain(project, scope, kind)
-    domain.protect_visible = True  # the review never removes what the scan shows (visible_guard)
     if domain is None:
         report.status, report.reason = "skipped", _text("no_domain")
         return
@@ -2411,6 +2463,11 @@ def _review(
         note = _text("points_only" if not sees_images else "photos_off", model=model)
         report.notes.append(note)
         log(note)
+    report.cloud_unreadable = domain.cloud_unreadable()
+    if report.cloud_unreadable:
+        note = _text("no_cloud")
+        report.notes.append(note)
+        log(f"WARNING: {note}")
     ledger = CostLedger(project)
     backend = domain.history_backend()
     base = domain.load_base()
@@ -2456,7 +2513,23 @@ def _review(
             if holder is not None:
                 holder["visual"] = (realism_state, domain)
     lap("realism")
-    rows = _element_rows(domain, base)
+    rows = all_rows = _element_rows(domain, base)
+    try:
+        report.plan_basis = _plan_basis(project, scope, domain)
+    except Exception as error:  # noqa: BLE001 - only a later continuation needs it
+        LOGGER.info("assistant review: plan basis unknown (%s)", type(error).__name__)
+    if holder is not None and holder.get("only_open"):
+        earlier = _earlier_review(project, scope, report.plan_basis)
+        if earlier is None:
+            log("no earlier review of this plan to continue: all elements are checked")
+        else:
+            holder["earlier"] = earlier
+            left = {str(item) for item in earlier["open_elements"]}
+            rows = [row for row in all_rows if str(row["id"]) in left]
+            log(f"continued: {len(rows)} open elements of the review of {earlier.get('started_at') or '?'}")
+            if not rows:
+                report.open_elements, report.status = [], "no_changes"
+                return
     report.elements_total = len(rows)
     batch_size = budget["batch_size"]
     report.context_tokens, report.batch_size = budget["context_tokens"], batch_size
@@ -2731,7 +2804,7 @@ def _review(
             str(row.get("type") or "")
             + (f":{row.get('label')}" if row.get("type") == "furniture" else "")
         )
-        for row in rows
+        for row in all_rows
     }
     entries: dict[str, dict[str, Any]] = {}
     cloud = None
@@ -3559,7 +3632,8 @@ def _review(
             report.edit_ids.append(report.wall_guard["edit_id"])
     log(f"context overflows: {report.context_overflows}")
 
-    report.elements_checked = len(checked & set(type_before))
+    report.elements_checked = len(checked & {str(row["id"]) for row in rows})
+    report.open_elements = [str(row["id"]) for row in rows if str(row["id"]) not in checked]
     try:  # Reviewed / lean / skipped with the reasons
         report.coverage = coverage_report(rows, checked, lean_ids, priority,
                                           "time limit" if stop_reason == "limit" else str(stop_reason or ""))
