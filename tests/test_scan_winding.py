@@ -445,7 +445,7 @@ def test_a_moved_door_is_as_wide_as_its_frame_not_as_the_rays_beside_its_open_le
 
     def upright(a: tuple, b: tuple) -> np.ndarray:
         places = np.linspace(a, b, int(np.hypot(*np.subtract(b, a)) / 0.01) + 1)
-        return np.column_stack((np.repeat(places, len(z), axis=0), np.tile(z, len(places)), np.full(len(places) * len(z), 100.0)))
+        return np.column_stack((np.repeat(places, len(z), axis=0), np.tile(z, len(places)), np.full(len(places) * len(z), 103.0)))
 
     y, h = (values.ravel() for values in np.meshgrid(np.arange(0.41, 1.2, 0.02), np.arange(0.22, 2.0, 0.05)))
     rays = np.column_stack((np.full(len(y), 1.0), y, h, np.full(len(y), -1.5), y, h))
