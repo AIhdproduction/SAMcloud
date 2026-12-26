@@ -13,7 +13,7 @@ from shapely.ops import unary_union
 
 STAIR_LAYER = "A-STAI"
 STAIR_COLOUR = 3
-HOLE_LAYER = "A-OBEN"  # dashed: what lies above the section
+HOLE_LAYER = "A-STAI-OBEN"  # dashed: above the section; not A-OBEN, whose closed outlines are read back as wall cabinets
 CUT_M, CUT_SLANT = 1.0, math.radians(20.0)
 
 
@@ -105,7 +105,7 @@ def _measured(stair: dict[str, Any], upm: float, floor_z: float) -> list[dict[st
     sides = box[1:3] - box[:2]
     long = sides[int(np.argmax(np.hypot(*sides.T)))]
     length, long = float(np.hypot(*long)), long / max(float(np.hypot(*long)), 1e-9)
-    height = min(0.12, 0.9 * length / (0.62 * len(text)))
+    height = min(0.08, 0.9 * length / (0.62 * len(text)))
     angle = (math.degrees(math.atan2(long[1], long[0])) + 90.0) % 180.0 - 90.0  # never upside down
     place = np.asarray(footprint.centroid.coords[0]) + np.asarray((-long[1], long[0])) * 1.2 * height  # beside the walking line
     drawn.append({"type": "text", "text": text, "point": (place * upm).tolist(), "height": height, "rotation": angle, "layer_role": "label"})
@@ -144,8 +144,8 @@ def redraw(result: Any, plan: Any) -> Any:
 
     entities = stair_entities(plan)
     layers = {**result.layers, STAIR_LAYER: entities}
-    if any("_stair_hole" in entity for entity in layers.get(HOLE_LAYER, [])):
-        layers[HOLE_LAYER] = [entity for entity in layers[HOLE_LAYER] if "_stair_hole" not in entity] + hole_entities(plan)
+    if HOLE_LAYER in layers:
+        layers[HOLE_LAYER] = hole_entities(plan)
     return replace(result, layers=layers, layer_colors={STAIR_LAYER: STAIR_COLOUR, **result.layer_colors},
                    layer_linetypes={STAIR_LAYER: "CONTINUOUS", **result.layer_linetypes}, layer_hatches={STAIR_LAYER: False, **result.layer_hatches},
                    statuses={**result.statuses, STAIR_LAYER: LayerStatus(STAIR_LAYER, "ok" if entities else "empty", None, len(entities))})

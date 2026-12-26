@@ -1723,7 +1723,7 @@ def _generate_indoor_clean_plan(
     if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
         drawn = SimpleNamespace(units_per_metre=units_per_metre, floor_z=structure.floor_z, stairs=replace(structure, units_per_metre=units_per_metre).stair_dicts())
         output_layers["A-STAI"] = stair_symbols.stair_entities(drawn)
-        output_layers["A-OBEN"] = [*output_layers.get("A-OBEN", []), *stair_symbols.hole_entities(drawn)]
+        output_layers[stair_symbols.HOLE_LAYER] = stair_symbols.hole_entities(drawn)
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.

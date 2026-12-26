@@ -387,7 +387,9 @@ class _Reimport:
 
     def _counts(self) -> None:
         expected: Counter[ElementKind] = Counter(
-            element.kind for element in self.scene.elements.values()
+            element.kind
+            for element in self.scene.elements.values()
+            if getattr(element, "predefined_type", None) != "LANDING"  # left out of the IFC side as well
         )
         actual = _ifc_counts(self.file)
         for kind in _ELEMENT_CLASSES:

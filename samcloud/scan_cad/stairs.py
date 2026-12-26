@@ -353,7 +353,7 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
     for stair in stairs:
         if not stair.treads:
             _measure_soffit_and_railings(stair, points)
-        stair.evidence["arrives"] = abs(stair.to_z_m - top_m) <= ARRIVES_M
+        stair.evidence["arrives"] = bool(abs(stair.to_z_m - top_m) <= ARRIVES_M)
         stair.railings = stair_railings(stair, points, [other for other in stairs if other is not stair])  # a scan shows every railing there is
         stair.evidence["shaft"] = True
         if stair.from_z_m > stair.riser_height_m or stair.to_z_m < top_m - stair.riser_height_m:

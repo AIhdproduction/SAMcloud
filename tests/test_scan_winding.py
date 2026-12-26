@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+import json
 import math
 from types import SimpleNamespace
 
@@ -140,6 +141,7 @@ def test_straight_flights_and_a_square_landing_stay_as_they_are() -> None:
     square = box(-1.1, 1.62, 1.0, 2.82)
     stairs, landings = _detect(_two_flights(square))
     assert len(stairs) == 2 and not any(stair.treads for stair in stairs)
+    json.dumps([[stair.evidence, stair.railings] for stair in stairs])  # goes into the plan file
     assert len(landings) == 1 and landings[0].outline.symmetric_difference(square).area < 0.15 and len(landings[0].outline.exterior.coords) < 8
 
 
@@ -300,12 +302,18 @@ def test_an_ifc_of_a_measured_round_stair_is_closed(tmp_path) -> None:
     from assistant_synthetic import make_plan
 
     from samcloud.bim.core.ifc import write_ifc
+    from samcloud.bim.core.qa.validate import validate_ifc
     from samcloud.bim.scene_builder import build_scene
 
     plan = make_plan()
     stair = _turning(plan)
     stair["railings"] = [{"side": "right", "kind": "handrail", "height_m": 0.9, "measured": True, "axis": [[7.0, 0.5, 1.1], [6.9, 1.0, 1.4], [6.6, 1.5, 1.7]]}]
-    assert not write_ifc(build_scene(plan), tmp_path / "level.ifc").incomplete
+    stair["landing"] = {"outline": [[5.0, 1.3], [5.0, 2.3], [4.0, 2.3], [4.0, 1.3]], "z": stair["to_z"], "area_m2": 1.0}
+    scene = build_scene(plan)
+    result = write_ifc(scene, tmp_path / "level.ifc")
+    assert not result.incomplete
+    report = validate_ifc(tmp_path / "level.ifc", scene=scene, export_result=result, reports_dir=tmp_path)
+    assert not [item for item in report.reimport_mismatches if item.check == "count"]  # the landing is a slab of its own
     model = ifcopenshell.open(str(tmp_path / "level.ifc"))
     [flight], [rail] = model.by_type("IfcStairFlight"), model.by_type("IfcRailing")
     assert rail.PredefinedType == "HANDRAIL" and model.by_type("IfcStair")[0].PredefinedType == "CURVED_RUN_STAIR"
