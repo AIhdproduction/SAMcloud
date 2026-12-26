@@ -9,6 +9,7 @@ merely touches the wall end or has no bounding wall points is unobserved and sta
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -327,7 +328,9 @@ def _same_wall(record: RefinedOpening, seed: SeedLike, units_per_metre: float, p
     across = abs(float((np.asarray(seed.center, float) - np.asarray(record.center, float)) @ np.array([-np.sin(record.axis_angle), np.cos(record.axis_angle)]))) / units_per_metre
     if proved and across > (float(record.wall_thickness_m) + float(seed.wall_thickness_m)) / 2.0 + 0.10:
         return False
-    return abs(np.cos(float(record.axis_angle) - float(seed.axis_angle))) > 0.9 and _spans_overlap(record, seed, units_per_metre)
+    # half of the narrower one: a hole that only reaches into the doorway is the gap beside it
+    least = replace(record, width_m=float(record.width_m) - min(float(record.width_m), float(seed.width_m)))
+    return abs(np.cos(float(record.axis_angle) - float(seed.axis_angle))) > 0.9 and _spans_overlap(least, seed, units_per_metre)
 
 
 def _window_confidence(item: dict[str, Any], config: Settings) -> float:

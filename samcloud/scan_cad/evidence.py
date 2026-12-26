@@ -160,7 +160,9 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
 
         if rows > 0:
             same, place = _near(others, scan.faces[wall.face].start + axis * wall.start, axis, length, SAME_PLANE_M)
-            if wall.evidence == "sheet" and np.sum(others[same, 3] == 107) > len(points):  # balusters with a few points called wall between them
+            spots = [len(np.unique((at / 0.03).astype(int) * 100 + (up / HEIGHT_M).astype(int))) for at, up in (
+                (place[others[same, 3] == 107], others[same, 2][others[same, 3] == 107]), (along, height))]
+            if wall.evidence == "sheet" and spots[0] > spots[1]:  # balusters with a few points called wall between them
                 found[index] = "railing"
                 continue
             same, place = (values[~np.isin(others[same, 3], (105, 107))] for values in (same, place))

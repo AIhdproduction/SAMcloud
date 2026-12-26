@@ -487,14 +487,16 @@ def write_ceilings(ctx: ExportContext) -> None:
             ceiling.PredefinedType = "USERDEFINED"
             ceiling.ObjectType = "CEILING"
 
-        if geometry.rises_to is not None or geometry.upstands:
+        corners = {(round(x, 5), round(y, 5)) for x, y in geometry.outline}
+        pinched = len(corners) < len(geometry.outline) - (tuple(geometry.outline[0]) == tuple(geometry.outline[-1]))  # extruded, it would be open where it touches itself
+        if geometry.rises_to is not None or geometry.upstands or pinched:
             ox, oy = geometry.origin
             if geometry.rises_to is not None:
                 a, b, c = geometry.rises_to
                 faces = [TopFace(geometry.polygon(geometry.origin), (a, b, a * ox + b * oy + c))]
             else:
                 faces = upstand_faces(geometry, geometry.origin)
-            vertices, triangles = prism_mesh(faces, ceiling_plane(geometry, geometry.origin), *((STRIP_GRID,) if geometry.upstands else ()))
+            vertices, triangles = prism_mesh(faces, ceiling_plane(geometry, geometry.origin), *((STRIP_GRID,) if geometry.rises_to is None else ()))
             low = min(z for *_, z in vertices)
             shapes.place(ctx, ceiling, (ox, oy, low))
             body = shapes.triangulated_face_set(f, [(x, y, z - low) for x, y, z in vertices], triangles)
