@@ -176,7 +176,7 @@ def cuda_available() -> bool:
         return False
 
 
-SCAN_RULES = 2  # raised when the rules between the doors of a laser scan and the holes change: refined openings of scans are then computed again
+SCAN_RULES = 3  # raised when the rules between the doors of a laser scan and the holes change: refined openings of scans are then computed again
 
 
 def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path, level_key: str, config: Settings, point_source: Path | None) -> dict[str, Any]:
