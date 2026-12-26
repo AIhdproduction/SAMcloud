@@ -23,8 +23,9 @@ ARC_M = 0.035  # edge of the landing to the circle, on small circles 6 % of the 
 ARC_SHARE = 0.55  # of the quarter circle seen
 EDGE_REACH_M = 0.12
 CUT_M = 0.60  # a storey cloud may end this far before the landing does
-STATION_M = 0.20
-RAIL_M = (0.55, 1.25)  # top of a railing above nosing or floor
+STATION_M = 0.10
+BAND_M = 0.04
+RAIL_M = (0.45, 1.25)  # top of a railing above nosing or floor
 FILL_M = (0.10, 0.45)  # bars, panes or a parapet under the top of a railing
 RAIL_REACH_M = 0.20
 EDGE_M, EDGE_SHARE = 0.40, 0.35  # of a side: more than stray points, less than a half round leaves
@@ -172,8 +173,8 @@ def stair_shaft(parts: list[Polygon]) -> Polygon:
     if whole.is_empty:
         return Polygon()
     frame = whole.minimum_rotated_rectangle
-    if frame.geom_type != "Polygon":
-        return whole
+    if frame.geom_type != "Polygon" or whole.area < 0.85 * frame.area:
+        return max(getattr(whole, "geoms", [whole]), key=lambda part: part.area)
     rest = frame.difference(whole)
     narrow = [part for part in getattr(rest, "geoms", [rest]) if part.area > 0 and part.buffer(-SEAM_M).is_empty]
     shaft = shapely.union_all([whole, *(part.buffer(0.005, join_style=2) for part in narrow)]).intersection(frame)
@@ -199,41 +200,60 @@ def rails_along(path: np.ndarray, points: LevelPoints) -> list[dict[str, Any]]:
     corners = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path[:, :2], axis=0).T))]
     above = xyz[:, 2] - np.interp(at, corners, path[:, 2])
     count = max(1, int(math.ceil(line.length / STATION_M)))
-    low_ones = (above > FILL_M[0]) & (above < FILL_M[1])
-    filled = np.bincount(np.minimum((at[low_ones] / STATION_M).astype(int), count - 1), minlength=count) >= 3
-    keep = (above > RAIL_M[0]) & (above < RAIL_M[1])
-    xyz, at, above = xyz[keep], at[keep], above[keep]
     station = np.minimum((at / STATION_M).astype(int), count - 1)
-    tops = np.full(count, np.nan)
-    for number in np.unique(station):
-        here = above[station == number]
-        if len(here) >= 3:
-            tops[number] = np.percentile(here, 95)
-    if not np.isfinite(tops).any():
-        return []
-    height = float(np.nanmedian(tops))
-    held = np.abs(tops - height) <= 0.12  # nan: False
-    held = ndimage.binary_closing(np.pad(held, 3), iterations=2)[3:-3]
-    labels, number = ndimage.label(held)
-    rails = []
-    for label in range(1, number + 1):
-        members = np.flatnonzero(labels == label)
-        if np.isfinite(tops[members]).mean() < 0.5:
-            continue
-        start, end = members[0] * STATION_M, min((members[-1] + 1) * STATION_M, line.length)
-        if end - start < MIN_RAIL_M:
-            continue
-        here = (at >= start) & (at <= end) & (np.abs(above - height) <= 0.12)
+    low_ones = (above > FILL_M[0]) & (above < FILL_M[1])
+    filled = np.bincount(station[low_ones], minlength=count) >= 3
+    pitch = float(np.ptp(path[:, 2])) / line.length  # a hand rail rises a little steeper or flatter than the nosings, most of all in a turn
+    leans = pitch * np.linspace(-0.5, 0.5, 11) if pitch > 0.1 else np.zeros(1)
+    free, rails = np.ones(count, dtype=bool), []
+    while free.any():
+        # the straight band with the longest run of points, the upper one of equal ones: bars and panes fill the bands under it
+        found: list[tuple[int, float, float, int, int]] = []
+        for lean in leans:
+            over = above - lean * (at - line.length / 2)
+            for height in np.arange(RAIL_M[0], RAIL_M[1], BAND_M / 2):
+                hit = (np.bincount(station[np.abs(over - height) <= BAND_M], minlength=count) >= 2) & free
+                run = _longest(hit)
+                if run is None:
+                    continue
+                ends = height + lean * ((np.asarray(run) + (0, 1)) * STATION_M - line.length / 2)
+                if ends.min() >= RAIL_M[0] and ends.max() <= RAIL_M[1]:
+                    found.append((int(hit[run[0]:run[1] + 1].sum()), height, lean, *run))
+        if not found:
+            break
+        most = max(item[0] for item in found)
+        _, height, lean, first, last = max((item for item in found if item[0] >= 0.9 * most), key=lambda item: (round(item[1] / BAND_M), item[0], -abs(item[2])))
+        free[max(first - 2, 0):last + 3] = False
+        start, end = first * STATION_M, min((last + 1) * STATION_M, line.length)
+        here = (at >= start) & (at <= end) & (np.abs(above - lean * (at - line.length / 2) - height) <= BAND_M)
+        height += float(np.percentile((above - lean * (at - line.length / 2) - height)[here], 90))  # its top
         where = np.asarray(substring(line, start, end).coords)
         # beside the path as measured
         foot = shapely.get_coordinates(shapely.line_interpolate_point(line, at[here]))
         ahead = shapely.get_coordinates(shapely.line_interpolate_point(line, np.minimum(at[here] + 0.05, line.length))) - shapely.get_coordinates(
             shapely.line_interpolate_point(line, np.maximum(at[here] - 0.05, 0.0)))
         off = float(np.median(((xyz[here, :2] - foot) * np.column_stack((-ahead[:, 1], ahead[:, 0]))).sum(axis=1) / np.maximum(np.hypot(*ahead.T), 1e-9)))
-        if abs(off) > 0.02 and len(where) >= 2:
+        if abs(off) > 0.02:
             moved = LineString(where).offset_curve(off)
             if moved.geom_type == "LineString" and moved.length > 0.5 * (end - start):
                 where = np.asarray(moved.coords)
-        z = np.interp(shapely.line_locate_point(line, shapely.points(where)), corners, path[:, 2]) + height
-        rails.append({"kind": "railing" if filled[members].mean() >= 0.5 else "handrail", "height_m": round(height, 3), "measured": True, "axis": np.column_stack((where, z)).tolist()})
+        where = shapely.get_coordinates(LineString(where).segmentize(0.25)) if len(leans) > 1 else where
+        if LineString(where).length < 0.8 * MIN_RAIL_M:
+            continue
+        along = shapely.line_locate_point(line, shapely.points(where))
+        rise = height + lean * (along - line.length / 2)
+        rails.append({"kind": "railing" if filled[first:last + 1].mean() >= 0.5 else "handrail", "height_m": round(float(np.median(rise)), 3), "measured": True,
+                      "axis": np.column_stack((where, np.interp(along, corners, path[:, 2]) + rise)).tolist()})
     return rails
+
+
+def _longest(hit: np.ndarray) -> tuple[int, int] | None:
+    """First and last station of the longest run of hits, over gaps of up to two stations; at least 0.6 m and 70 % hits."""
+    joined = ndimage.binary_closing(np.pad(hit, 3), iterations=1)[3:-3] | hit
+    labels, number = ndimage.label(joined)
+    best = None
+    for part in ndimage.find_objects(labels):
+        first, last = part[0].start, part[0].stop - 1
+        if (last - first + 1) * STATION_M >= MIN_RAIL_M and hit[first:last + 1].mean() >= 0.7 and (best is None or last - first > best[1] - best[0]):
+            best = (first, last)
+    return best

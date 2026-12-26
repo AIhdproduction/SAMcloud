@@ -11,6 +11,7 @@ import logging
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Literal
 
 import cv2

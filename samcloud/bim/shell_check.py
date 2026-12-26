@@ -5,6 +5,7 @@ Works on the derived geometry of a scene (one storey or the whole building), so 
 
 from __future__ import annotations
 
+from itertools import product
 import logging
 from typing import Any
 
@@ -55,20 +56,21 @@ def _walls(geometry: Any) -> list[tuple[str, str | None, float, list[tuple[Polyg
     return found
 
 
-def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, tuple[float, float, float], float]]:
-    """Key, storey, footprint, plane of the treads and base of every flight."""
+def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, list[tuple[Polygon, tuple[float, float, float]]], float]]:
+    """Key, storey, footprint, plane of the treads (region by region: a curved or winding flight step by step) and base of every flight."""
     found = []
     for key, stair in geometry.stairs.items():
         (dx, dy), (nx, ny), half = stair.direction, stair.normal, stair.width / 2
         for flight in stair.flights:
-            if getattr(flight, "treads", ()):  # curved or winding: step by step
-                found += [(key, stair.storey_id, Polygon(tread.outline).buffer(0), (0.0, 0.0, tread.top_z), flight.origin[2]) for tread in flight.treads]
+            if getattr(flight, "treads", ()):
+                steps = [(Polygon(tread.outline).buffer(0), (0.0, 0.0, tread.top_z)) for tread in flight.treads]
+                found.append((key, stair.storey_id, _union([step.buffer(0.005, join_style=2) for step, _ in steps]), steps, flight.origin[2]))
                 continue
             x, y, z = flight.origin
             run = max(flight.tread_count, 1) * flight.tread_length
             slope = flight.riser_height / max(flight.tread_length, 1e-6)
             outline = Polygon([(x + dx * s + nx * t, y + dy * s + ny * t) for s, t in ((0, -half), (run, -half), (run, half), (0, half))])
-            found.append((key, stair.storey_id, outline, (slope * dx, slope * dy, z - slope * (x * dx + y * dy)), z))
+            found.append((key, stair.storey_id, outline, [(outline, (slope * dx, slope * dy, z - slope * (x * dx + y * dy)))], z))
     return found
 
 
@@ -93,17 +95,17 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
 
     walls, flights, findings = _walls(geometry), _flights(geometry), []
     storeys = {key: str(storey.name) for key, storey in scene.storeys.items()}
-    for stair, storey, outline, treads, base in flights:
+    for stair, storey, outline, steps, base in flights:
         core = outline.buffer(-STAIR_INSET_M, join_style=2)
         for key, _, bottom, faces in walls:
             if not any(face.intersects(core) for face, _ in faces):
                 continue
             area = 0.0
-            for face, plane in faces:
+            for (step, treads), (face, plane) in product(steps, faces):
                 rise = (plane[0] - treads[0], plane[1] - treads[1], plane[2] - treads[2])
                 # the part of the wall that reaches above the treads and starts below the head room of the flight
                 low = (treads[0], treads[1], treads[2] + 2.0 - bottom)
-                area += sum(part.area for piece in _polygons(face.intersection(core)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0))
+                area += sum(part.area for piece in _polygons(face.intersection(core).intersection(step)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0))
             if area > MIN_IN_STAIR_M2:
                 findings.append({"kind": "wall_in_stair", "element": name(key), "stair": name(stair), "storey": storeys.get(storey or "", ""),
                                  "at": _place(core.intersection(_union([face for face, _ in faces]))), "size": round(area, 3)})

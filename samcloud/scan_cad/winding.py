@@ -305,9 +305,11 @@ def _run(surface: _Surface, cells: dict[int, np.ndarray], members: list[int], ed
     from_z, to_z = (phase + first * riser if below is None else below[1]), (phase + last * riser if above is None else above[1])
     # what lies on the floor before the first riser is no tread; a stair whose foot nobody saw starts from the floor
     if from_z <= 0.5 * riser or below is None and round(from_z / riser) <= UNSEEN_AT_END:
-        first, from_z = int(round(-phase / riser)), 0.0
+        first = int(round(-phase / riser))
+        from_z = phase + first * riser  # as measured, like a straight flight; it meets the floors with even steps in the building
     if to_z >= top_m - 0.5 * riser or above is None and round((top_m - to_z) / riser) <= UNSEEN_AT_END:
-        last, to_z = int(round((top_m - phase) / riser)), top_m
+        last = int(round((top_m - phase) / riser))
+        to_z = phase + last * riser
     treads = {number - first: part for number, part in treads.items() if first < number < last}
     count = last - first
     if count < 3 or len(treads) < MIN_TREADS:

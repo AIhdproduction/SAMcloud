@@ -10,6 +10,7 @@ import math
 from typing import Any
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 

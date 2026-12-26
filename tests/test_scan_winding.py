@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 import math
 from types import SimpleNamespace
@@ -221,3 +222,94 @@ def test_the_symbol_shows_steps_way_cut_and_opening_in_both_languages() -> None:
     assert Polygon(hole_entities(plan)[0]["points"]).area == pytest.approx(2.0, abs=0.1)
     stair["evidence"] = {"shaft": True, "arrives": False}
     assert hole_entities(plan) == []
+
+
+def _turning(plan) -> dict:
+    """An arc stair in the plan dict form of a scan, in the living room of the synthetic plan."""
+    from assistant_synthetic import FLOOR_Z
+
+    from samcloud.assistant.edits_stairs import sector
+
+    rings = [sector((5.0, 0.3), 1.0, 2.0, 6.0 * k, 6.0) for k in range(15)]
+    stair = {"id": "ST001", "start": [6.5, 0.3], "direction_deg": 90.0, "width_m": 1.0, "riser_count": 16, "riser_height_m": 2.8 / 16, "tread_depth_m": 0.157, "from_z": FLOOR_Z,
+             "to_z": FLOOR_Z + 2.8, "footprint": [list(point) for point in shapely.union_all([Polygon(ring).buffer(1e-4) for ring in rings]).exterior.coords[:-1]], "waist_m": 0.18,
+             "confidence": 1.0, "evidence": {"shaft": True, "arrives": True}, "railings": [], "landing": None, "treads": rings, "predefined_type": "CURVED_RUN_STAIR", "shape": "curved"}
+    plan.stairs = [stair]
+    return stair
+
+
+def test_a_wall_under_a_round_stair_ends_below_its_steps() -> None:
+    from assistant_synthetic import make_plan
+
+    from samcloud.bim.core.geometry import compute_scene_geometry
+    from samcloud.bim.scene_builder import build_scene
+    from samcloud.bim.shell_check import shell_findings, summary
+    from samcloud.scan_cad.evidence import walls_end_below_stairs
+
+    plan = make_plan()
+    _turning(plan)
+    wall = copy.deepcopy(plan.walls[0])
+    wall.id, wall.centreline, wall.thickness_m = "W9", [[5.3, 1.6], [6.6, 1.6]], 0.1  # across the arc
+    plan.walls.append(wall)
+    before = build_scene(plan)
+    assert summary(shell_findings(before, compute_scene_geometry(before)))["wall_in_stair"] == 1
+    x = np.arange(5.3, 6.6, 0.02)
+    low = np.vstack([np.column_stack((x, np.full(x.size, 1.6), np.full(x.size, z), np.full(x.size, 100.0))) for z in np.arange(0.05, 0.6, 0.05)])
+    assert walls_end_below_stairs(plan, low) == 1
+    after = build_scene(plan)
+    assert summary(shell_findings(after, compute_scene_geometry(after)))["wall_in_stair"] == 0
+
+
+def test_the_floor_opens_round_and_carries_the_measured_railing() -> None:
+    from assistant_synthetic import make_plan
+
+    from samcloud.bim.building_export import _stair_hole_railings, slab_openings_at_stairs
+    from samcloud.bim.core.model import FenceElement, SlabElement
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = make_plan()
+    stair = _turning(plan)
+    scene = build_scene(plan)
+    [storey] = scene.storeys.values()
+    upper = storey.model_copy(update={"id": "next", "elevation": storey.elevation + 2.8})
+    scene.storeys["next"] = upper
+    slab = next(element for element in scene.elements.values() if isinstance(element, SlabElement))
+    outline = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)]
+    scene.elements["floor"] = slab.model_copy(update={"id": "floor", "storey_id": "next", "params": slab.params.model_copy(update={"outline": outline, "openings": [], "top_elevation": upper.elevation})})
+    assert slab_openings_at_stairs(scene) == 1
+    floor = scene.elements["floor"].params
+    opened = 96.0 - Polygon(floor.outline, floor.openings).area
+    assert opened == pytest.approx(Polygon(stair["footprint"]).buffer(0.05).area, rel=0.08)  # not the rectangle around it
+    arc = LineString([(5.0 + 2.0 * math.cos(a), 0.3 + 2.0 * math.sin(a)) for a in np.linspace(0.1, 1.4, 60)])
+    rail = _upright(arc, upper.elevation + 0.05, upper.elevation + 1.0, 107)
+
+    def railings() -> list:
+        return [element for element in scene.elements.values() if isinstance(element, FenceElement) and element.storey_id == "next"]
+
+    _stair_hole_railings(scene, rail[:, :3], np.full(len(rail), 100))
+    assert railings() == []  # a wall, no railing
+    _stair_hole_railings(scene, rail[:, :3], rail[:, 3])
+    [found] = railings()
+    assert found.params.height == pytest.approx(1.0, abs=0.06)
+    assert max(arc.distance(shapely.Point(x, y)) for x, y, _z in found.params.axis) < 0.06
+
+
+def test_an_ifc_of_a_measured_round_stair_is_closed(tmp_path) -> None:
+    import ifcopenshell
+    import ifcopenshell.geom
+    from assistant_synthetic import make_plan
+
+    from samcloud.bim.core.ifc import write_ifc
+    from samcloud.bim.scene_builder import build_scene
+
+    plan = make_plan()
+    stair = _turning(plan)
+    stair["railings"] = [{"side": "right", "kind": "handrail", "height_m": 0.9, "measured": True, "axis": [[7.0, 0.5, 1.1], [6.9, 1.0, 1.4], [6.6, 1.5, 1.7]]}]
+    assert not write_ifc(build_scene(plan), tmp_path / "level.ifc").incomplete
+    model = ifcopenshell.open(str(tmp_path / "level.ifc"))
+    [flight], [rail] = model.by_type("IfcStairFlight"), model.by_type("IfcRailing")
+    assert rail.PredefinedType == "HANDRAIL" and model.by_type("IfcStair")[0].PredefinedType == "CURVED_RUN_STAIR"
+    shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), flight).geometry
+    v, f = np.asarray(shape.verts).reshape(-1, 3), np.asarray(shape.faces).reshape(-1, 3)
+    volume = np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() / 6.0
+    assert volume == pytest.approx(sum(Polygon(ring).area for ring in stair["treads"]) * (2.8 / 16 + 0.18), rel=0.1)
