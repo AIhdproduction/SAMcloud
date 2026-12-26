@@ -1265,18 +1265,25 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
     where columns are measured, never a closed box to the ground).  ``buildings.canopies.open_parts: false`` = off."""
     cfg = kwargs.get("config") or load_drone_config()
     mesh = _building_mesh(instance_points, cfg, kwargs.get("context_points"))
-    model = _with_roof_form_fit(_best_roof(instance_points, building_id, kwargs, mesh, cfg), mesh)
+    first = _closed_best(instance_points, building_id, kwargs, mesh)
+    model = _with_roof_form_fit(first, mesh)  # the open parts are found on the first build, whichever roof is kept in the end
+
+    def best(note: dict) -> BuildingModel:
+        result = _with_roof_form_fit(_best_roof(first, instance_points, building_id, kwargs, mesh, cfg), mesh)
+        result.heights.update(note)
+        return result
+
     canopy_cfg = (cfg.get("buildings") or {}).get("canopies") or {}
     context = kwargs.get("context_points")
     if (model.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
             or context is None or getattr(context, "classes", None) is None or kwargs.get("dtm_sampler") is None):
-        return model
+        return best({})
     try:
         from samcloud.buildings.canopies import open_parts
 
         parts = open_parts(model, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
         if not parts:
-            return model
+            return best({})
         region = unary_union([Polygon(part["outline"]) for part in parts]).buffer(0.05, join_style=2)
         xyz = np.asarray(instance_points.xyz, float)
         keep = ~np.asarray(shapely_contains(region, xyz[:, 0], xyz[:, 1]), dtype=bool)
@@ -1288,10 +1295,10 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
         existing = kwargs.get("exclude_footprints")  # a geometry (the union of the other buildings) or None
         again["exclude_footprints"] = region if existing is None or existing.is_empty else unary_union([existing, region])
         again["cut_footprint"] = region
-        rebuilt = _with_roof_form_fit(_best_roof(instance_points.subset(np.flatnonzero(keep)), building_id, again, mesh, cfg), mesh)
+        rest = instance_points.subset(np.flatnonzero(keep))
+        rebuilt = _with_roof_form_fit(_best_roof(_closed_best(rest, building_id, again, mesh), rest, building_id, again, mesh, cfg), mesh)
         if rebuilt.status != "ok":
-            model.heights["open_parts_reverted"] = f"rebuilt without the open parts: {rebuilt.status} {rebuilt.reason}"
-            return model
+            return best({"open_parts_reverted": f"rebuilt without the open parts: {rebuilt.status} {rebuilt.reason}"})
         from samcloud.buildings.canopies import roof_footprint
 
         outline = roof_footprint(rebuilt.vertices, rebuilt.faces, rebuilt.face_roles)
@@ -1304,16 +1311,14 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
         rebuilt.heights["open_parts"] = records
         return rebuilt
     except Exception as exc:  # noqa: BLE001 - the closed building stays
-        model.heights["open_parts_error"] = f"{type(exc).__name__}: {exc}"
-        return model
+        return best({"open_parts_error": f"{type(exc).__name__}: {exc}"})
 
 
-def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
-    """A difficult roof is built a second time, generalised harder; the measurably better one is kept and logged in
+def _best_roof(first: BuildingModel, instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
+    """A difficult roof (``first``: its build) is built a second time, generalised harder; the measurably better one is kept and logged in
     ``model.heights["roof_choice"]`` (:mod:`samcloud.buildings.roof_choice`)."""
     from samcloud.buildings import roof_choice
 
-    first = _closed_best(instance_points, building_id, kwargs, mesh)
     settings = roof_choice.settings_of((cfg.get("buildings") or {}).get("roof_choice"))
     dsm = kwargs.get("dsm_roof_points")
     if not settings["enabled"] or first.status != "ok" or dsm is None or not len(dsm):

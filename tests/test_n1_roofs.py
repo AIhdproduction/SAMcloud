@@ -311,3 +311,21 @@ def test_regular_outline_may_take_jags_but_no_strip():
     jagged = Polygon([(0, 0), (4, 0), (4, -0.4), (6, -0.4), (6, 0), (12, 0), (12, 8), (0, 8)])
     assert not cuts_deep(jagged, HOUSE)
     assert cuts_deep(jagged, box(0, 2, 12, 8))
+
+
+def test_open_parts_come_from_the_first_build(monkeypatch):
+    """Falling back means the building as it was: the kept roof must not decide which points are cut off."""
+    from samcloud.buildings import canopies, reconstruct
+    from samcloud.drone.contracts import BuildingModel, PointSet
+
+    def model(tag, *_args, **_kwargs):
+        return BuildingModel(1, "2.2", np.empty((0, 3)), np.empty((0, 3), dtype=int), np.empty(0, dtype=np.uint8), "ok", tag, heights={})
+
+    seen = []
+    monkeypatch.setattr(reconstruct, "_building_mesh", lambda *a, **k: None)
+    monkeypatch.setattr(reconstruct, "_closed_best", lambda *a, **k: model("first"))
+    monkeypatch.setattr(reconstruct, "_best_roof", lambda first, *a, **k: model("second of " + first.reason))
+    monkeypatch.setattr(canopies, "open_parts", lambda built, *a, **k: seen.append(built.reason) or [])
+    points = PointSet(xyz=np.zeros((3, 3)), classes=np.zeros(3, dtype=int))
+    result = reconstruct.reconstruct_building(points, 1, config={"buildings": {}}, context_points=points, dtm_sampler=lambda x, y: 0.0)
+    assert seen == ["first"] and result.reason == "second of first"
