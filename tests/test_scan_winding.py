@@ -450,7 +450,7 @@ def test_a_moved_door_is_as_wide_as_its_frame_not_as_the_rays_beside_its_open_le
     y, h = (values.ravel() for values in np.meshgrid(np.arange(0.41, 1.2, 0.02), np.arange(0.22, 2.0, 0.05)))
     rays = np.column_stack((np.full(len(y), 1.0), y, h, np.full(len(y), -1.5), y, h))
     leaf, before, behind = ((0.0, 0.2), (0.0, 1.2), (1.0, 0.0)), ((-1.0, 0.2), (1.5, 0.2), (0.0, 1.0)), ((-1.0, 1.2), (1.5, 1.2), (0.0, -1.0))
-    closed, opened = upright((0.0, 0.2), (0.0, 1.2)) + (0, 0, 0, 3.0), upright((0.0, 0.32), (0.9, 0.34))  # hung with an offset: a false jamb inside the opening
+    closed, opened = upright((0.0, 0.2), (0.0, 1.2)), upright((0.0, 0.32), (0.9, 0.34))  # hung with an offset: a false jamb inside the opening
     jambs = np.vstack((upright((-0.3, 0.2), (0.0, 0.2)), upright((-0.3, 1.2), (0.0, 1.2))))
 
     def width(*frames: np.ndarray) -> list:
