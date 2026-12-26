@@ -50,6 +50,7 @@ ROUND_M = 0.045  # spread of the outer radius of a round stair
 UNSEEN_AT_END = 3
 HIDDEN, HIDDEN_M = 3, 0.50  # steps in a row that nobody saw inside a stair, and the way over them
 SPINDLE_M = 0.30
+ALONG_SIDE = 0.35  # sine of 20 degrees: an edge almost along a side ends in the corner, not somewhere on that side
 BETTER_BY = 0.10  # share of the tread surface a turning stair must explain beyond the straight one
 
 
@@ -641,13 +642,14 @@ def _path(axes: np.ndarray, normals: list[np.ndarray], offsets: list[float]) -> 
 def _hit(path: LineString, point: np.ndarray, direction: np.ndarray) -> np.ndarray:
     """Where the line through ``point`` along ``direction`` meets the path; the nearest corner when it passes it."""
     corners = np.asarray(path.coords)[1:-1]
-    corner = corners[np.abs((corners - point) @ np.asarray((-direction[1], direction[0]))).argmin()]
+    beside = np.abs((corners - point) @ np.asarray((-direction[1], direction[0])))
+    corner = corners[beside.argmin()]
     crossing = LineString([point - direction * 0.5, point + direction * 5.0]).intersection(path)
     if crossing.is_empty:
         return corner
     hits = shapely.get_coordinates(crossing)
     hit = hits[np.abs((hits - point) @ direction).argmin()]
-    return corner if np.hypot(*(hit - point)) > np.hypot(*(corner - point)) + 0.5 else hit  # almost along the next side
+    return corner if beside.min() < ALONG_SIDE * np.hypot(*(hit - corner)) else hit
 
 
 def _part(path: LineString, start: float, end: float) -> list[np.ndarray]:
