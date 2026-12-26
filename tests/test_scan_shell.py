@@ -132,6 +132,15 @@ def test_beam_over_open_floor_is_no_wall_but_the_lintel_of_a_gate_is():
     assert unproven_walls(gate) == {}
 
 
+def test_a_stub_out_of_the_tooth_of_a_panelling_goes_and_a_pier_stays():
+    stub = ((2, 0), (2, 0.55), (1, 0), 0.2, True, "one-sided")
+    floor = _plate(0, -1, 4, 2, 0.0)
+    turned = lambda low, high: _surface(low, high, 2.0)[:, [1, 0, 2, 3]]  # noqa: E731
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.04), turned(0.2, 0.38)], floor)) == {0: "sparse"}
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.55)], floor)) == {}
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.2), turned(0.35, 0.55)], floor)) == {}  # something stands before a part of it
+
+
 def test_wall_behind_a_cupboard_stays_and_a_sparse_front_goes():
     wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
     assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.0)])) == {}  # hidden up to 1 m, no floor seen in it

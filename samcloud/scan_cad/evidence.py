@@ -31,6 +31,7 @@ PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
 RAILING_M = 1.3  # above the treads: higher than any railing
 ABOVE_STAIR = 0.35
+STUB_LONG_M = 1.0  # a short wall is proved by points over half of its length: a tooth of a panelling is none
 
 
 def _near(points: np.ndarray, start: np.ndarray, axis: np.ndarray, length: float, half: float) -> tuple[np.ndarray, np.ndarray]:
@@ -58,7 +59,7 @@ def _middle(scan: ScanWalls, wall: ScanWall) -> tuple[np.ndarray, np.ndarray, fl
 
 
 def unproven_walls(scan: ScanWalls) -> dict[int, str]:
-    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``unseen`` | ``doubled``.  Glass is judged by its panes, not here."""
+    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``unseen`` | ``doubled`` | ``sparse``.  Glass is judged by its panes, not here."""
     frames, floor, ceiling = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling))
     found: dict[int, str] = {}
     framed: set[int] = set()
@@ -85,9 +86,12 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
             leaf = np.isin(frames[rows, 3], (103, 104))
             if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, top) >= FRAMED for half in (along < length / 2, along >= length / 2)):
                 framed.add(index)  # in both halves: not a window that ends there
+        fine = max(1, int(round(length / 0.05)))
+        if wall.evidence == "one-sided" and length < STUB_LONG_M and len(np.unique(np.minimum((along * fine / length).astype(int), fine - 1))) < 0.5 * fine:
+            found[index] = "sparse"
         if index not in found and wall.evidence == "one-sided" and _stands_before_another(scan, index, lines):
             found[index] = "doubled"
-    return {index: why for index, why in found.items() if why == "doubled" or not _held(scan, lines, index, found, index in framed)}
+    return {index: why for index, why in found.items() if why in ("doubled", "sparse") or not _held(scan, lines, index, found, index in framed)}
 
 
 def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], index: int, found: dict[int, str], framed: bool) -> bool:
