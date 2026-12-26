@@ -174,7 +174,7 @@ def test_openings_do_not_change_the_fingerprint(project: Path, patched) -> None:
     assert pipeline.refine_status(project, LEVEL) == "fresh"
     from dataclasses import replace
 
-    for evidence in ("scan-leaf", "scan-ray", "scan-wall"):
+    for evidence in ("scan-wall", "scan-leaf", "scan-ray"):
         save_plan_model(make_plan(4.0, openings=[replace(seed_door("O001", 3.2, 0.9), evidence=evidence)]), project / "products" / "dxf" / LEVEL / "ortho")
         assert pipeline.refine_status(project, LEVEL) == "stale"  # a door read from the scan: a hole refined before may have to give way to it
         _refine(project, scorer=_fake_scorer)
