@@ -104,6 +104,7 @@ from samcloud.ortho.vector.door_leaf_faces import DoorLeafFaceSettings, drop_doo
 from samcloud.ortho.vector.furniture_faces import FurnitureFaceSettings, drop_furniture_faces, furniture_evidence_mask
 from samcloud.ortho.vector.sanitary_facing import SanitaryFacingSettings, orient_sanitary_inserts
 from samcloud.ortho.vector.plan_polish import PlanPolishSettings, fit_kitchen_to_walls, mask_share, place_object_labels, regularize_furniture, rooms_from_wall_cells
+from samcloud.ortho.vector.office_furniture import add_office_furniture
 from samcloud.ortho.vector.lines import boundary_lines, trace_lines
 from samcloud.ortho.vector.raster_grid import RasterGrid, mask_to_polygons
 from samcloud.ortho.vector.regularize import regularize_polygons
@@ -1679,6 +1680,8 @@ def _generate_indoor_clean_plan(
                 bar_settings=plan_settings.indoor_kitchen_bar_top,
             ), default={}, layers=output_layers))
         footprint_metrics.update(place_object_labels(output_layers, kept_rooms, units_per_metre, theta, _insert_footprint, plan_settings.plan_polish))
+    # tables, table rows and chairs measured on the classified points take the place of the height map's fragments
+    footprint_metrics["office_furniture"] = _plan_stage(plan_stage_failures, "office_furniture", lambda: add_office_furniture(output_layers, project, frame, level.floor_z, metric_units_per_metre, sorted_rooms), default={}, layers=output_layers)
     if plan_stage_failures:
         footprint_metrics["plan_stage_failures"] = dict(plan_stage_failures)
     if not double_walls_done:
