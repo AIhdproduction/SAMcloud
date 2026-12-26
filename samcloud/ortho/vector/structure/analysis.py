@@ -128,7 +128,7 @@ class StructureAnalysis:
                 })
         plan.columns = [self._column_dict(index, column) for index, column in enumerate(self.columns, start=1)]
         plan.beams = [self._beam_dict(index, beam) for index, beam in enumerate(self.beams, start=1)]
-        plan.stairs = [self._stair_dict(index, stair) for index, stair in enumerate(self.stairs, start=1)]
+        plan.stairs = self.stair_dicts()
         report = {**self.metrics(), "walls": self.wall_report, "rejected_detail": {key: value[:20] for key, value in self.rejected.items()}}
         plan.source["structure"] = report
         return report
@@ -168,14 +168,27 @@ class StructureAnalysis:
             "z_min": self._z_local(beam.z_bottom_m), "z_max": self._z_local(beam.z_top_m), "confidence": beam.confidence, "evidence": beam.evidence,
         }
 
+    def stair_dicts(self) -> list[dict[str, Any]]:
+        return [self._stair_dict(index, stair) for index, stair in enumerate(self.stairs, start=1)]
+
     def _stair_dict(self, index: int, stair: Stair) -> dict[str, Any]:
         upm = self.units_per_metre
+
+        def along(rails: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{**rail, "axis": [[x * upm, y * upm, self._z_local(z)] for x, y, z in rail["axis"]]} if rail.get("axis") else rail for rail in rails]
+
+        form: dict[str, Any] = {}
+        if stair.treads:  # not straight: the keys of samcloud.assistant.edits_stairs
+            form = {"shape": stair.shape, "predefined_type": stair.predefined_type, "treads": [[[x * upm, y * upm] for x, y in ring] for ring in stair.treads]}
+            if stair.arc:
+                form["arc"] = {**stair.arc, "center": [value * upm for value in stair.arc["center"]]}
         return {
+            **form,
             "id": f"ST{index:03d}", "start": [stair.start[0] * upm, stair.start[1] * upm], "direction_deg": round(stair.direction_deg, 4),
             "width_m": round(stair.width_m, 4), "riser_count": stair.riser_count, "riser_height_m": round(stair.riser_height_m, 4),
             "tread_depth_m": round(stair.tread_depth_m, 4), "from_z": self._z_local(stair.from_z_m), "to_z": self._z_local(stair.to_z_m),
             "footprint": ring_local(stair.footprint, upm), "confidence": stair.confidence, "evidence": stair.evidence,
-            "waist_m": round(stair.waist_m, 4), "waist_measured": stair.waist_measured, "railings": stair.railings,
+            "waist_m": round(stair.waist_m, 4), "waist_measured": stair.waist_measured, "railings": along(stair.railings),
             "landing": None if stair.landing is None else {"outline": ring_local(stair.landing.outline, upm), "z": self._z_local(stair.landing.z_m)},
         }
 

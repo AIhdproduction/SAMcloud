@@ -174,6 +174,14 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         turn = math.radians(float(stair["direction_deg"]))
         axis, foot = np.asarray((math.cos(turn), math.sin(turn))), np.asarray(stair["start"], dtype=float) / upm
         slope, base = float(stair["riser_height_m"]) / float(stair["tread_depth_m"]), (float(stair["from_z"]) - plan.floor_z) / upm
+        steps = [Polygon(np.asarray(ring, dtype=float) / upm).buffer(0) for ring in stair.get("treads") or []]  # a stair that turns: step by step
+        riser = float(stair["riser_height_m"])
+
+        def tread_at(xy: np.ndarray) -> np.ndarray:
+            if not steps:
+                return base + ((xy - foot) @ axis) * slope
+            return base + riser * (1 + np.argmin([shapely.distance(step, shapely.points(xy)) for step in steps], axis=0))
+
         ceiling = (plan.ceiling_z - plan.floor_z) / upm if plan.ceiling_z else HIGH_M
         highest = min(float(frames[:, 2].max()), max(ceiling, HIGH_M)) - 0.1 if len(frames) else 0.0
         real, crossing = [], False
@@ -189,10 +197,10 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
                 continue
             a, b = (np.asarray(point) for point in (part.coords[0], part.coords[-1]))
             rows, along = _near(frames, a, (b - a) / part.length, part.length, wall.thickness_m / 2 + BAND_M)
-            tread = base + ((frames[rows, :2] - foot) @ axis) * slope
+            tread = tread_at(frames[rows, :2])
             columns = max(1, int(part.length / ALONG_M))
             middles = a + np.outer((np.arange(columns) + 0.5) * ALONG_M, (b - a) / part.length)
-            space = np.maximum(highest - (base + ((middles - foot) @ axis) * slope + RAILING_M), 0.0)
+            space = np.maximum(highest - (tread_at(middles) + RAILING_M), 0.0)
             if (space >= 2 * HEIGHT_M).mean() < 0.3:
                 continue  # nothing to look at above the flight
             above = (frames[rows, 2] > tread + RAILING_M) & (frames[rows, 2] < highest)
@@ -202,12 +210,17 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         if not crossing:
             continue
         clear = footprint.difference(unary_union(real)) if real else footprint
-        outlines = [whole for part in getattr(clear, "geoms", [clear]) if isinstance(part, Polygon) for whole in _without_holes(part) if whole.area > 0.01]
+
+        def under(region: Any, plane: list[float]) -> dict[str, Any]:
+            whole = [piece for part in getattr(region, "geoms", [region]) if isinstance(part, Polygon) for piece in _without_holes(part) if piece.area > 0.01]
+            return {"outlines": [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]] for piece in whole], "plane": plane}
+
+        marked += 1
+        if steps:
+            waist = float(stair.get("waist_m") or 0.18)
+            stair["walls_end_below"] = [under(clear.intersection(step), [0.0, 0.0, float(plan.floor_z) + max(base, base + k * riser - waist) * upm]) for k, step in enumerate(steps)]
+            continue
         drop = float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
         a, b = float(slope * axis[0]), float(slope * axis[1])
-        stair["walls_end_below"] = {
-            "outlines": [[[float(x) * upm, float(y) * upm] for x, y in part.exterior.coords[:-1]] for part in outlines],
-            "plane": [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm],
-        }
-        marked += 1
+        stair["walls_end_below"] = under(clear, [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm])
     return marked

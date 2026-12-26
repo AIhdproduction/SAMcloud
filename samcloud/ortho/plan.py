@@ -25,6 +25,7 @@ from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
 from samcloud.core.configuration import apply_config_overlay, load_config_overlay, load_yaml
 from samcloud.core.paths import CONFIG_DIRECTORY
+from samcloud.dxf import stair_symbols
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback, check_cancel, report_progress
 from samcloud.dxf.las_source import Frame, iter_source_chunks
 from samcloud.dxf.layers import LayerConfig, LayerDefinition, load_layer_config
@@ -53,7 +54,6 @@ from samcloud.ortho.vector.indoor import (
     guess_fixture,
     opening_entities,
     snap_insert_to_wall,
-    flight_entities,
     stair_entities,
 )
 from samcloud.ortho.vector.facade_windows import facade_windows, host_walls, is_facade_window
@@ -1720,7 +1720,9 @@ def _generate_indoor_clean_plan(
         settings=None if scan is None else replace(load_structure_settings(), stair_top_m=height_to_next_floor(project, level) / units_per_metre),
     )
     if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
-        output_layers["A-STAI"] = flight_entities(structure.stairs, units_per_metre)
+        drawn = SimpleNamespace(units_per_metre=units_per_metre, floor_z=structure.floor_z, stairs=replace(structure, units_per_metre=units_per_metre).stair_dicts())
+        output_layers["A-STAI"] = stair_symbols.stair_entities(drawn)
+        output_layers["A-OBEN"] = [*output_layers.get("A-OBEN", []), *stair_symbols.hole_entities(drawn)]
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.

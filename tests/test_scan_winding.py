@@ -1,0 +1,223 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Stairs of a scan that are not straight: winding, spiral and arc stairs, round landings, railings, and what is no such stair."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import LineString, Polygon, box
+
+from samcloud.ortho.vector.structure.common import LevelPoints, StructureSettings
+from samcloud.scan_cad.stair_parts import rails_along, stair_shaft
+from samcloud.scan_cad.stairs import detect_scan_stairs
+
+TOP = 2.7
+STEP = 0.02
+
+
+def _sheet(shape: Polygon, z: float, code: int = 105, step: float = STEP) -> np.ndarray:
+    x0, y0, x1, y1 = shape.bounds
+    x, y = (axis.ravel() for axis in np.meshgrid(np.arange(x0 + step / 2, x1, step), np.arange(y0 + step / 2, y1, step)))
+    keep = shapely.contains_xy(shape, x, y)
+    return np.column_stack((x[keep], y[keep], np.full(keep.sum(), z), np.full(keep.sum(), code)))
+
+
+def _upright(line: LineString, z0: float, z1: float, code: int, step: float = STEP) -> np.ndarray:
+    at = np.arange(0.0, line.length, step)
+    xy = shapely.get_coordinates(shapely.line_interpolate_point(line, at))
+    z = np.arange(z0, z1, step)
+    return np.column_stack((np.repeat(xy, len(z), axis=0), np.tile(z, len(xy)), np.full(len(xy) * len(z), code)))
+
+
+def _flight(rings: list[Polygon], riser: float, base: float = 0.0) -> np.ndarray:
+    parts = []
+    for k, ring in enumerate(rings, start=1):
+        parts.append(_sheet(ring, base + k * riser))
+        if k > 1:
+            edge = ring.intersection(rings[k - 2].buffer(1e-4)).buffer(1e-3)
+            if not edge.is_empty:
+                long = np.asarray(edge.minimum_rotated_rectangle.exterior.coords)
+                sides = np.hypot(*np.diff(long, axis=0).T)
+                a = int(np.argmin(sides[:2]))
+                parts.append(_upright(LineString([(long[a] + long[a + 1]) / 2, (long[a + 2] + long[(a + 3) % 4]) / 2]), base + (k - 1) * riser, base + k * riser, 105))
+    return np.vstack(parts)
+
+
+def _floor(hole: Polygon) -> np.ndarray:
+    return _sheet(box(*hole.buffer(1.5).bounds).difference(hole), 0.0, 102, 0.04)
+
+
+def _detect(rows: np.ndarray, noise: float = 0.0):
+    rng = np.random.default_rng(3)
+    xyz = rows[:, :3] + rng.normal(0.0, noise, (len(rows), 3)) if noise else rows[:, :3].copy()
+    settings = replace(StructureSettings(), stair_top_m=TOP)
+    stairs, landings, _ = detect_scan_stairs(LevelPoints(xyz, rows[:, 3].astype(np.uint8), TOP), settings)
+    return stairs, landings
+
+
+def _straight(count: int, x0: float = 0.0, y0: float = 0.0, width: float = 1.0, depth: float = 0.27, up: int = 1) -> list[Polygon]:
+    return [box(x0, min(y0 + up * k * depth, y0 + up * (k + 1) * depth), x0 + width, max(y0 + up * k * depth, y0 + up * (k + 1) * depth)) for k in range(count)]
+
+
+def _sector(inner: float, outer: float, start: float, sweep: float) -> Polygon:
+    angles = np.radians(np.linspace(start, start + sweep, 13))
+    ring = np.column_stack((np.cos(angles), np.sin(angles)))
+    return Polygon(np.vstack((ring * outer, ring[::-1] * inner)))
+
+
+def _winder(turns: list[float], outside: Polygon, newel: tuple[float, float]) -> list[Polygon]:
+    """Treads between rays through the newel at the given angles, cut by the well."""
+    rings = []
+    for a, b in zip(turns, turns[1:]):
+        far = [(newel[0] + 9 * math.cos(math.radians(t)), newel[1] + 9 * math.sin(math.radians(t))) for t in np.linspace(a, b, 5)]
+        rings.append(Polygon([newel, *far]).intersection(outside))
+    return rings
+
+
+def _quarter() -> list[Polygon]:
+    """Six straight steps to the north, a quarter turn to the west in four winders, two straight steps."""
+    first = _straight(6)
+    turn = _winder([0.0, 22.5, 45.0, 67.5, 90.0], box(0.0, 1.62, 1.0, 2.62), (0.0, 1.62))
+    return [*first, *turn, box(-0.27, 1.62, 0.0, 2.62), box(-0.54, 1.62, -0.27, 2.62)]
+
+
+def _covers(stair, rings: list[Polygon]) -> float:
+    """Median offset in height of the modelled treads over the real ones."""
+    model = [Polygon(ring) for ring in stair.treads]
+    errors = []
+    for k, ring in enumerate(rings, start=1):
+        x, y = _sheet(ring.buffer(-0.04), 0.0, step=0.06)[:, :2].T
+        number = np.argmin([shapely.distance(tread, shapely.points(x, y)) for tread in model], axis=0) + 1
+        errors += list(np.abs(stair.from_z_m + number * stair.riser_height_m - k * TOP / (len(rings) + 1)))
+    return float(np.mean(np.asarray(errors) < 0.05))
+
+
+SHAPES = {
+    "quarter": _quarter(),
+    "half": _winder(list(np.linspace(0.0, 180.0, 13)), box(-1.0, 0.0, 1.0, 1.0), (0.0, 0.0)),
+    "spiral": [_sector(0.06, 0.9, 25.0 * k, 25.0) for k in range(13)],
+    "arc": [_sector(1.5, 2.6, 8.0 * k, 8.0) for k in range(14)],
+}
+
+
+@pytest.mark.parametrize(("name", "noise"), [(name, noise) for name in SHAPES for noise in (0.0, 0.006)])
+def test_a_stair_that_turns_gets_its_treads(name: str, noise: float) -> None:
+    rings = SHAPES[name]
+    stairs, _ = _detect(np.vstack((_flight(rings, TOP / (len(rings) + 1)), _floor(shapely.union_all(rings)))), noise)
+    assert len(stairs) == 1
+    stair = stairs[0]
+    assert len(stair.treads) == len(rings) and stair.riser_count == len(rings) + 1
+    assert stair.from_z_m == pytest.approx(0.0, abs=0.01) and stair.to_z_m == pytest.approx(TOP, abs=0.01)
+    assert all(Polygon(ring).is_valid and Polygon(ring).area > 0.01 for ring in stair.treads)
+    whole = shapely.union_all(rings)
+    assert stair.footprint.intersection(whole).area / stair.footprint.union(whole).area > 0.85
+    assert _covers(stair, rings) > 0.8
+    assert (stair.predefined_type in ("SPIRAL_STAIR", "CURVED_RUN_STAIR")) == (name in ("spiral", "arc"))
+
+
+def test_hidden_steps_are_completed_and_marked() -> None:
+    rings = SHAPES["half"]
+    rows = np.vstack((_flight(rings, TOP / 13), _floor(shapely.union_all(rings))))
+    hidden = shapely.contains_xy(rings[4].union(rings[5]).buffer(0.02), rows[:, 0], rows[:, 1])
+    stairs, _ = _detect(rows[~hidden])
+    assert len(stairs) == 1 and len(stairs[0].treads) == 12
+    assert stairs[0].evidence["treads_assumed"] and stairs[0].evidence["steps_seen"] < 12
+    assert _covers(stairs[0], rings) > 0.75
+
+
+def _two_flights(landing: Polygon) -> np.ndarray:
+    lower, upper = _straight(6), _straight(6, x0=-1.1, y0=1.62, up=-1)
+    return np.vstack((_flight(lower, TOP / 14), _sheet(landing, TOP / 2), _flight(upper, TOP / 14, TOP / 2), _floor(shapely.union_all([*lower, *upper]))))
+
+
+def test_straight_flights_and_a_square_landing_stay_as_they_are() -> None:
+    square = box(-1.1, 1.62, 1.0, 2.82)
+    stairs, landings = _detect(_two_flights(square))
+    assert len(stairs) == 2 and not any(stair.treads for stair in stairs)
+    assert len(landings) == 1 and landings[0].outline.symmetric_difference(square).area < 0.15 and len(landings[0].outline.exterior.coords) < 8
+
+
+@pytest.mark.parametrize("radius", [0.8, 1.05])
+def test_a_landing_with_round_corners_is_round(radius: float) -> None:
+    square = box(-1.1, 1.62, 1.0, 2.82)
+    round_one = square.buffer(-0.001).intersection(shapely.union_all([box(-1.1, 1.62, 1.0, 2.82 - radius), box(-1.1 + radius, 1.62, 1.0 - radius + 1e-6, 2.82),
+                                                    shapely.Point(-1.1 + radius, 2.82 - radius).buffer(radius, 64), shapely.Point(1.0 - radius, 2.82 - radius).buffer(radius, 64)]))
+    rows = _two_flights(round_one)
+    _, landings = _detect(rows)  # nothing stands at the edge: the scan may just end there
+    assert len(landings[0].outline.exterior.coords) < 12
+    edge = LineString(round_one.exterior.coords).intersection(box(-2.0, 2.82 - radius, 2.0, 4.0))
+    stairs, landings = _detect(np.vstack((rows, _upright(shapely.line_merge(edge), TOP / 2, TOP / 2 + 1.0, 107))))
+    assert stairs[0].railings or stairs[1].railings
+    assert len(stairs) == 2 and not any(stair.treads for stair in stairs)
+    beyond = box(-2.0, 1.75, 2.0, 4.0)  # the flights end where the straight fit puts them
+    found, real = landings[0].outline.intersection(beyond), round_one.intersection(beyond)
+    assert found.symmetric_difference(real).area < 0.06 and found.hausdorff_distance(real) < 0.05
+
+
+def test_a_bevelled_landing_corner_is_not_made_round() -> None:
+    bevelled = box(-1.1, 1.62, 1.0, 2.82).difference(Polygon([(1.0, 1.92), (1.0, 2.82), (0.1, 2.82)]))
+    _, landings = _detect(_two_flights(bevelled))
+    assert len(landings[0].outline.exterior.coords) < 12
+
+
+def _no_stair(name: str) -> np.ndarray:
+    if name == "ramp":
+        x, y = (axis.ravel() for axis in np.meshgrid(np.arange(0, 1.2, STEP), np.arange(0, 6, STEP)))
+        return np.column_stack((x, y, y * 0.15, np.full(len(x), 105)))
+    if name == "shelf":
+        return np.vstack([_sheet(box(0, 0, 1.0, 0.35), 0.35 * k, 105) for k in range(1, 7)])
+    if name == "tribune":  # rows to sit on
+        return np.vstack([_sheet(box(0, 0.85 * k, 6.0, 0.85 * (k + 1)), 0.42 * (k + 1), 105) for k in range(6)])
+    # a few wide steps in the garden
+    return np.vstack([_sheet(box(0, 0.4 * k, 3.0, 0.4 * (k + 1)), 0.14 * (k + 1), 105) for k in range(4)])
+
+
+@pytest.mark.parametrize("name", ["ramp", "shelf", "tribune", "garden"])
+def test_no_winding_stair_out_of_other_things(name: str) -> None:
+    stairs, _ = _detect(np.vstack((_no_stair(name), _floor(box(0, 0, 1, 1)))))
+    assert not any(stair.treads for stair in stairs)
+
+
+def test_railings_only_where_points_stand() -> None:
+    line = LineString([(0.0, 0.0), (0.0, 3.0)])
+    path = np.asarray([[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]])
+
+    def points(rows: np.ndarray) -> LevelPoints:
+        return LevelPoints(rows[:, :3], rows[:, 3].astype(np.uint8), TOP)
+
+    whole = rails_along(path, points(_upright(line, 0.05, 1.0, 107)))
+    assert [rail["kind"] for rail in whole] == ["railing"] and whole[0]["height_m"] == pytest.approx(1.0, abs=0.05)
+    assert LineString(np.asarray(whole[0]["axis"])[:, :2]).length == pytest.approx(3.0, abs=0.1)
+    assert [rail["kind"] for rail in rails_along(path, points(_upright(line, 0.85, 0.9, 107)))] == ["handrail"]
+    assert rails_along(path, points(_upright(line, 0.05, 1.0, 100))) == []  # a wall
+    assert rails_along(path, points(_upright(LineString([(0, 0), (0, 0.4)]), 0.05, 1.0, 107))) == []
+
+
+def test_the_opening_follows_the_stair() -> None:
+    arc = shapely.union_all(SHAPES["arc"])
+    assert stair_shaft([Polygon(ring) for ring in SHAPES["arc"]]).symmetric_difference(arc).area < 0.05 * arc.area
+    # two flights with a gap between them and ends that do not line up: a plain rectangle
+    shaft = stair_shaft([box(0, 0, 1, 3), box(1.1, 0.1, 2.1, 3)])
+    assert shaft.area == pytest.approx(2.1 * 3, abs=0.02)
+
+
+def test_the_symbol_shows_steps_way_cut_and_opening_in_both_languages() -> None:
+    from samcloud.dxf.stair_symbols import hole_entities, stair_entities
+    from samcloud.dxf.text_language import translate_text
+
+    rings = [list(ring.exterior.coords)[:-1] for ring in SHAPES["half"]]
+    stair = {"id": "ST001", "start": [0.5, 0.0], "direction_deg": 90.0, "width_m": 1.0, "riser_count": 13, "riser_height_m": TOP / 13, "tread_depth_m": 0.25, "from_z": 0.0, "to_z": TOP,
+             "footprint": list(shapely.union_all(SHAPES["half"]).exterior.coords)[:-1], "evidence": {"shaft": True, "arrives": True}, "treads": rings, "railings": [], "landing": None}
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=0.0, stairs=[stair])
+    drawn = stair_entities(plan)
+    assert sum(bool(entity.get("closed")) for entity in drawn) == 12 and sum("_cut" in entity for entity in drawn) == 2
+    text = next(entity["text"] for entity in drawn if entity["type"] == "text")
+    assert "13" in text and translate_text(text, "de").startswith("Treppe 13 Stg.") and translate_text(translate_text(text, "de"), "en") == text
+    assert Polygon(hole_entities(plan)[0]["points"]).area == pytest.approx(2.0, abs=0.1)
+    stair["evidence"] = {"shaft": True, "arrives": False}
+    assert hole_entities(plan) == []
