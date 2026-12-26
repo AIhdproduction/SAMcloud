@@ -2285,7 +2285,7 @@ def build_scene(
     if (cfg["walls"].get("full_height") or {}).get("enabled", False):
         report.closure["raised_to_ceiling"] = _raise_to_ceiling(walls, plan, height, cfg)
     joins = _build_joins(walls, cfg)
-    scanned = any(wall.evidence in ("two-sided", "one-sided") for wall in plan.walls)  # photo plans keep their marks
+    scanned = plan.from_scan  # photo plans keep their marks
     assumed = ASSUMED_THICKNESS | (BESIDE_DOORS if scanned else frozenset())
 
     wall_ids: dict[str, str] = {}
@@ -2964,10 +2964,11 @@ def build_scene(
                             report.ceiling_wall_overlap_max_m2,
                             float(piece.intersection(footprint).area),
                         )
-        report.ceiling_closures = _close_ceiling_steps(
-            scene, plan, storey, building, ceiling_pieces, ceiling_keys, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
-            roof_knees, elevation,
-        )
+        if scanned:  # a photo plan knows its ceilings room by room, not where they meet
+            report.ceiling_closures = _close_ceiling_steps(
+                scene, plan, storey, building, ceiling_pieces, ceiling_keys, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
+                roof_knees, elevation,
+            )
 
     # --- floor slabs --------------------------------------------------------------
     slab_cfg = cfg["slab"]
@@ -3043,7 +3044,8 @@ def build_scene(
         elevation,
         height,
     )
-    _furniture_ends_at_the_ceiling(scene, ceiling_pieces)
+    if scanned:
+        _furniture_ends_at_the_ceiling(scene, ceiling_pieces)
     # --- objects on the ceiling -----------------------------------------------------
     scene.derived["samcloud_ceiling_objects"] = add_ceiling_objects(
         plan,

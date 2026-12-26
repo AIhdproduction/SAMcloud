@@ -264,7 +264,7 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
     for lower, upper in zip(storeys, storeys[1:]):
         layers = [(float(element.params.elevation), float(element.params.thickness)) for element in scene.elements.values()
                   if isinstance(element, CeilingElement) and element.storey_id == lower.id and element.params.rises_to is None
-                  and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
+                  and not element.evidence.get("terrace") and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
         underside, layer = max(layers, default=(lower.elevation + (lower.height or 0.0), 0.0))
         gap = upper.elevation - underside
         thickness = gap - layer
@@ -812,7 +812,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
     summary = {
-        "shell": shell_report(combined, compute_scene_geometry(combined)),
+        "shell": shell_report(combined, compute_scene_geometry(combined)) if scanned else {},
         "written": True, "ifc": path.name, "levels": [plan.level_id for plan in plans],
         "storeys": [{"name": storey.name, "elevation_m": round(storey.elevation, 4)} for storey in sorted(combined.storeys.values(), key=lambda item: item.elevation)],
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",

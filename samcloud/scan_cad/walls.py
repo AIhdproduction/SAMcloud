@@ -783,6 +783,7 @@ RAY_DOOR = "scan-ray"  # evidence of a door laser rays passed, or whose closed l
 LEAF_DOOR = "scan-leaf"  # its closed leaf was measured from edge to edge: a wider hole beside it is something hidden
 JAMB_CELLS = 7  # looked at beside a door leaf, 0.35 m
 LEAF_M = (0.55, 1.40)  # width of a door leaf
+MOVED_LEAF = 0.05  # share of door points on a leaf seen closed in one scan and open in another
 
 
 def _ray_hits(scan: ScanWalls, start: np.ndarray, axis: np.ndarray, normal: np.ndarray, thickness: float, columns: int) -> np.ndarray:
@@ -839,7 +840,14 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
                 framed &= goes_on(jamb, axis) and (not len(beside) or bool(np.median(beside) <= 3))  # else the whole surface was moved or lets rays through
             if framed and (b - a) * ALONG_M <= 2.60 and face.solid[a:b].mean() >= 0.8:
                 found.append((origin + face.direction * ((a + b) / 2 * ALONG_M), face.direction, (b - a) * ALONG_M, wall.thickness))
-    return found
+
+    def leaf_seen(middle: np.ndarray, axis: np.ndarray, width: float, thickness: float) -> bool:
+        """Door points on the closed surface.  Rays also pass a plain wall: what a scanner saw in a pane lies behind it."""
+        relative = scan.frames[:, :2] - middle
+        on = (np.abs(relative @ axis) < width / 2) & (np.abs(relative @ np.asarray((-axis[1], axis[0]))) <= thickness / 2 + 0.05) & (scan.frames[:, 2] < FRAME_HEAD_M[0])
+        return on.sum() < 100 or float(np.mean(scan.frames[on, 3] == 103)) >= MOVED_LEAF
+
+    return [door for door in found if leaf_seen(*door)]
 
 
 def without_moved_leaves(scan: ScanWalls) -> ScanWalls:
@@ -952,20 +960,27 @@ def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
 
         every, doors = raster(front), raster(front & door)
         filled = ((every >= 2) & (doors > 0.5 * every)).mean(axis=1)
-        for a, b in _runs(filled >= 0.45, 2):
+        heads = np.zeros(columns, dtype=bool)
+        heads[column[front & door & (height > 1.95) & (height < 2.35)]] = True
+        runs = _runs(filled >= 0.45, 2)
+        # notices on the leaf or a table before it: the head of the frame over it, door on both sides or as wide as the head, the surface goes on
+        noticed = [(a, b) for (a, end), (start, b) in zip(runs, runs[1:]) if (b - a) * ALONG_M <= LEAF_M[1] and heads[a:b].mean() >= 0.8
+                   and (every[end:start] >= 2).mean() >= 0.7 and filled[a:b].mean() >= 0.45]
+        noticed += [(a, b) for a, b in _runs(heads, 1) if (b - a) * ALONG_M <= LEAF_M[1] and (every[a:b] >= 2).mean() >= 0.6 and filled[a:b].mean() >= 0.35]
+        for a, b in [*runs, *noticed]:
             low, high = a * ALONG_M, b * ALONG_M
-            if not SOLID_LEAF_M[0] <= high - low <= SOLID_LEAF_M[1] or min(high, length - SOLID_BEYOND_M) - max(low, SOLID_BEYOND_M) < 0.30 or filled[a:b].mean() < 0.65:
+            if not SOLID_LEAF_M[0] <= high - low <= SOLID_LEAF_M[1] or min(high, length - SOLID_BEYOND_M) - max(low, SOLID_BEYOND_M) < 0.30 or (a, b) not in noticed and filled[a:b].mean() < 0.65:
                 continue
             inside = (along > low + 0.05) & (along < high - 0.05) & front
             leaf = float(np.median(across[inside & door]))
-            if np.mean(np.abs(across[inside & door & (height < 1.9)] - leaf) <= 0.01) < 0.7:
+            if np.mean(np.abs(across[inside & door & (height < 1.9)] - leaf) <= (0.015 if (a, b) in noticed else 0.01)) < 0.7:
                 continue  # no plane: a leaf that stands open, or door points of several things
             steps = []
             for first, last in ((low - 0.35, low - 0.05), (high + 0.05, high + 0.35)):
                 beside = (along > first) & (along < last) & ~door & front & (height < 1.9)
                 if beside.sum() >= 40:
                     steps.append(abs(float(np.median(across[beside])) - leaf))
-            if not steps or max(steps) < STEP_M:
+            if (not steps or max(steps) < STEP_M) and not ((a, b) in noticed and framed(low, high, leaf)):
                 continue
             off = across - leaf
             handle = inside & (height > HANDLE_HEIGHT_M[0]) & (height < HANDLE_HEIGHT_M[1]) & (off > HANDLE_M[0]) & (off < HANDLE_M[1])

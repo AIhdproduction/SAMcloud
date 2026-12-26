@@ -14,7 +14,7 @@ import pytest
 from shapely.geometry import Polygon, box
 
 import test_bim_scene_builder as scene_tests
-from samcloud.bim.building_export import close_storey_edges, combine_level_scenes, stack_storey_slabs
+from samcloud.bim.building_export import close_storey_edges, combine_level_scenes, level_flat_roofs, stack_storey_slabs
 from samcloud.bim.core.geometry import compute_scene_geometry
 from samcloud.bim.core.geometry.roof import prism_mesh, top_faces, volume
 from samcloud.bim.core.ifc import write_ifc
@@ -24,6 +24,7 @@ from samcloud.bim.scene_builder import build_scene
 from samcloud.bim.shell_check import shell_findings, summary
 from samcloud.scan_cad.ceilings import apply_ceilings
 from samcloud.scan_cad.evidence import refuted_walls, walls_end_below_stairs
+from samcloud.scan_cad.terraces import covered_places
 from samcloud.scan_cad.walls import ScanFace, ScanWall, ScanWalls
 
 FLOOR = scene_tests.FLOOR_Z
@@ -192,6 +193,8 @@ def test_a_roof_seen_from_outdoors_is_no_wall_under_the_slope():
     scan = _scan([((0, 3), (3, 3), (0, 1), 0.2, True, "one-sided")], [_surface(0, 3, 3, 0.6, 1.4), FAR], _plate(0, 0, 3, 5, 0.0))
     low = replace(scan, ceiling=_plate(-1, -1, 4, 6, lambda x, y: 3.0 - 0.6 * y))
     assert refuted_walls(low) == {0: "indoors"}
+    boards = replace(low, frames=np.vstack((low.frames, np.column_stack((_surface(0, 3, 3, 0.05, 1.1)[:, :3], np.full(len(_surface(0, 3, 3, 0.05, 1.1)), 100))))))
+    assert refuted_walls(boards) == {}  # they part the room from the space below the eaves
     assert refuted_walls(replace(low, floor=low.floor[low.floor[:, 1] < 3])) == {}  # nothing of the room behind it: the outer wall
 
 
@@ -518,6 +521,61 @@ def test_a_wall_below_two_ceilings_and_a_ceiling_with_a_step_are_closed_bodies(t
     write_ifc(scene, tmp_path / "steps.ifc")
     model = ifcopenshell.open(str(tmp_path / "steps.ifc"))
     assert _open_bodies(model, "IfcCovering") == [] and _open_bodies(model, "IfcWall") == []
+
+
+def test_ceilings_of_two_heights_meet_in_a_step_and_not_in_a_ramp():
+    plan = _room_plan(box(0, 0, 12, 6), 3.4)
+    beams = np.vstack([_plate(0, 0, 12, 6, lambda x, y: np.where((x % 4) < 1.0, 2.8, 3.2))])
+    apply_ceilings(plan, beams, 5.0)
+    steps = plan.rooms[0].ceiling_steps
+    assert {round(step["z"], 1) for step in steps} == {2.8, 3.2} and not any(step.get("plane") for step in steps)
+    assert sum(Polygon(step["outline"]).area for step in steps) == pytest.approx(14 * 8, rel=0.02)  # one metre past the room, no hole
+
+
+def test_a_measured_slope_stays_one_and_is_not_continued_where_nothing_was_seen():
+    plan = _room_plan(box(0, 0, 14, 8), 3.0)
+    flat, slope = _plate(4, 0, 14, 8, 3.0), _plate(2.4, 0, 4, 8, lambda x, y: 3.0 - 0.8 * (4 - x))
+    apply_ceilings(plan, np.vstack((flat, slope)), 5.0)
+    assert min(step["z"] for step in plan.rooms[0].ceiling_steps or [{"z": 3.0}]) > 1.5  # the unseen 2.4 m would fall to -0.2
+    raked = _room_plan(box(0, 0, 14, 8), 4.0)
+    apply_ceilings(raked, _plate(0, 0, 14, 8, lambda x, y: 4.0 - 0.2 * x), 5.0)
+    assert [round(plane[0], 2) for plane in _planes(raked) if plane] == [-0.2]
+
+
+def test_a_flat_roof_keeps_one_top_over_beams_and_panels():
+    scene = build_scene(scene_tests.make_plan())
+    ceiling = next(key for key, element in scene.elements.items() if isinstance(element, CeilingElement))
+    item, low = scene.elements[ceiling], scene.elements[ceiling].params.elevation
+    scene.elements[ceiling] = item.model_copy(update={"params": item.params.model_copy(update={"outline": [(0, 0), (4, 0), (4, 4), (0, 4)]})})
+    for key, x, drop in (("beam", 4, 0.3), ("panel", 5, 0.1), ("annex", 9, 2.0)):
+        scene.add(item.model_copy(update={"id": key, "tag": key, "params": item.params.model_copy(update={"outline": [(x, 0), (x + (1 if key == "beam" else 4), 0), (x + (1 if key == "beam" else 4), 4), (x, 4)], "elevation": low - drop})}))
+    for key in [key for key, element in scene.elements.items() if isinstance(element, CeilingElement) and key not in (ceiling, "beam", "panel", "annex")]:
+        del scene.elements[key]
+    assert level_flat_roofs(scene) == 2
+    tops = {key: round(scene.elements[key].params.elevation + scene.elements[key].params.thickness - low - item.params.thickness, 3) for key in (ceiling, "beam", "panel", "annex")}
+    assert tops == {ceiling: 0.0, "beam": 0.0, "panel": 0.0, "annex": -2.0}
+    assert scene.elements["beam"].params.elevation == low - 0.3  # the underside stays as measured
+
+
+def _loggia(floor=0.0, depth=2.5, soffit=2.4):
+    """A house front along y 0 (rooms at y > 0) and a roofed place before it, open to three sides, tiles over the soffit."""
+    front = np.column_stack([values.ravel() for values in np.meshgrid(np.arange(0, 6, 0.03), [-depth - 0.05], np.arange(soffit - 0.15, soffit + 0.25, 0.02))])
+    over = np.vstack((_plate(0, -depth, 6, 0, soffit, 0.03), _plate(0, -depth, 6, 0, lambda x, y: soffit + 0.4 + 0.3 * (y + depth), 0.03), front))
+    under = _plate(0, -depth, 6, 0, floor, 0.03)
+    return covered_places(over, under[(under[:, 0] < 2) | (under[:, 0] > 4)], box(0, 0.2, 10, 6), box(-0.2, 0, 10.2, 0.2))  # a table hides a third
+
+
+def test_a_covered_terrace_has_a_floor_a_soffit_and_a_band():
+    (place,) = _loggia()
+    assert (place["floor"], place["ceiling"]) == (pytest.approx(0.0, abs=0.02), pytest.approx(2.4, abs=0.03))
+    assert Polygon(place["outline"]).symmetric_difference(box(0, -2.5, 6, 0)).area < 0.1 * 15
+    (band,) = place["bands"]
+    assert band["z"] == pytest.approx((2.25, 2.65), abs=0.08) and all(y == pytest.approx(-2.5, abs=0.25) for _, y in band["axis"])
+
+
+@pytest.mark.parametrize("case", [dict(depth=0.8), dict(floor=-2.0), dict(soffit=1.5)])
+def test_eaves_a_balcony_and_a_low_roof_are_no_terrace(case):
+    assert _loggia(**case) == []
 
 
 def test_the_underside_of_a_flight_is_no_roof():

@@ -19,10 +19,12 @@ from typing import Any, Callable
 
 
 from samcloud.bim.core.model import BeamElement, BeamParams, ColumnElement, ColumnParams, ParamOrigin, Scene, StairElement
-from samcloud.bim.core.model.elements import FenceElement, FenceParams, PropertyValue, SlabElement, SlabParams, StairParams
+from samcloud.bim.core.model.elements import CeilingElement, CeilingParams, FenceElement, FenceParams, PropertyValue, SlabElement, SlabParams, StairParams
 from samcloud.bim.core.model.scene import Storey
 from shapely.geometry import Polygon
 from samcloud.bim.plan_model import BuildingPlan, PlanRoom
+
+SOFFIT_M = 0.2  # thickness of the floor and the roof of a covered terrace where no band shows it
 
 
 
@@ -165,6 +167,29 @@ def add_structure_elements(
             properties={"MeasuredConfidence": PropertyValue(value=float(beam.get("confidence") or 0.0), value_type="number")},
         ))
         counts["beams"] += 1
+    for terrace in plan.terraces:  # roofed places outdoors: floor, soffit and band, no space and no walls
+        key = str(terrace["id"])
+        outline = [(float(x) / upm, float(y) / upm) for x, y in terrace["outline"]]
+        soffit = float(terrace["ceiling_z"]) / upm
+        top = max([soffit + SOFFIT_M, *(float(band["z_max"]) / upm for band in terrace["bands"])])
+        scene.add(SlabElement(
+            id=uid("terrace-floor", key), name=f"Terrace floor {key}", tag=f"{key}-F", storey_id=storey.id, building_id=building_id,
+            params=SlabParams(outline=outline, thickness=SOFFIT_M, top_elevation=float(terrace["floor_z"]) / upm), evidence={"terrace": True},
+            param_origin={"outline": ParamOrigin.FITTED, "top_elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.ASSUMED},
+        ))
+        scene.add(CeilingElement(
+            id=uid("terrace-ceiling", key), name=f"Terrace ceiling {key}", tag=f"{key}-C", storey_id=storey.id, building_id=building_id,
+            params=CeilingParams(outline=outline, elevation=soffit, thickness=top - soffit, trim_to_walls=False), evidence={"terrace": True},
+            param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.ASSUMED},
+        ))
+        for number, band in enumerate(terrace["bands"], 1):
+            (ax, ay), (bx, by) = band["axis"]
+            low, high = float(band["z_min"]) / upm, float(band["z_max"]) / upm
+            scene.add(BeamElement(
+                id=uid("terrace-band", f"{key}-{number}"), name=f"Terrace band {key}-{number}", tag=f"{key}-B{number}", storey_id=storey.id, building_id=building_id,
+                params=BeamParams(start=(float(ax) / upm, float(ay) / upm), end=(float(bx) / upm, float(by) / upm), width=float(band["width_m"]), depth=high - low, bottom_z=low),
+                param_origin={name: ParamOrigin.MEASURED for name in ("start", "end", "depth", "bottom_z")} | {"width": ParamOrigin.ASSUMED},
+            ))
     levels = [elevation] + [float(stair["landing"]["z"]) / upm for stair in plan.stairs if isinstance(stair.get("landing"), dict)]
     for stair in plan.stairs:
         try:

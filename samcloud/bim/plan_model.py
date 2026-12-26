@@ -236,9 +236,16 @@ class BuildingPlan:
     stairs: list[dict[str, Any]] = field(default_factory=list)
     # Objects on the ceiling (samcloud.bim.room_objects): plain dicts like the structure, geometry in local units.
     ceiling_objects: list[dict[str, Any]] = field(default_factory=list)
+    # Roofed places outdoors (samcloud.scan_cad.terraces, scans only; absent from the JSON without one).
+    terraces: list[dict[str, Any]] = field(default_factory=list)
     # Room-level plane shell (samcloud.bim.plane_shell, optional, metres): per room floor / ceiling, per wall faces and
     # thickness.  None (and absent from the JSON) when the shell is disabled.
     plane_shell: dict[str, Any] | None = None
+
+    @property
+    def from_scan(self) -> bool:
+        """The walls were read from a laser scan face by face."""
+        return any(wall.evidence in ("two-sided", "one-sided") for wall in self.walls)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -261,6 +268,8 @@ class BuildingPlan:
             "stairs": self.stairs,
             "ceiling_objects": self.ceiling_objects,
         }
+        if self.terraces:
+            data["terraces"] = self.terraces
         if self.plane_shell is not None:
             data["plane_shell"] = self.plane_shell
         return data
@@ -298,6 +307,7 @@ class BuildingPlan:
             beams=list(data.get("beams") or []),
             stairs=list(data.get("stairs") or []),
             ceiling_objects=list(data.get("ceiling_objects") or []),
+            terraces=list(data.get("terraces") or []),
             plane_shell=dict(data["plane_shell"]) if isinstance(data.get("plane_shell"), dict) else None,
         )
 

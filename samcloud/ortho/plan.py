@@ -97,6 +97,7 @@ from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
 from samcloud.scan_cad.project import is_combined, is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
+from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
@@ -1803,6 +1804,7 @@ def _generate_indoor_clean_plan(
             walls_end_below_stairs(plan_model, scan.frames)
             furniture_off_the_flights(plan_model)
             apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
+            add_terraces(plan_model, cloud, frame)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and
         # thickness; writes the plan_model `plane_shell` block.  Disabled -> nothing changes; never fatal.
         _plane_shell_plan(project, plan_model, shell_points, frame, plan_depth, shell_walls_report)

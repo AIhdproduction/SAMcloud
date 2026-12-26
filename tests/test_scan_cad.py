@@ -335,6 +335,10 @@ def test_wall_surface_another_scan_looked_through_is_a_closed_door():
         known = Opening("DOOR", centre, width, 0.0, 0.2)
         (item,) = looked_through(0.0, known=[known])
         assert (item.center, item.width, item.evidence) == ((right or known).center, (right or known).width, "scan-ray")
+    x, z = (values.ravel() for values in np.meshgrid(np.arange(0, 5, 0.02), np.arange(0.1, 2.4, 0.04)))
+    for code, doors in ((100, 0), (103, 1)):  # an image in a pane also lies behind a plain wall
+        frames = np.column_stack((x, np.zeros(x.size), z, np.where((x > 2) & (x < 3), code, 100)))
+        assert len(looked_through(0.0, replace(scan, frames=frames))) == doors
     assert looked_through(1.0) == []  # a mirror or a hatch
     assert looked_through(0.0, beside=0.5) == []  # no jamb stops the rays: a moved partition
     assert looked_through(0.0, replace(scan, walls=[replace(scan.walls[0], exterior=True)])) == []  # the glass of a front
@@ -385,10 +389,10 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     grid, empty = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80), np.zeros((80, 140), dtype=bool)
     side = np.sign(scan.faces[scan.walls[0].face].facing[1])  # into the room
 
-    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, known=()):
+    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, notice=False, known=()):
         x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.105, 2.4, 0.02)))
         leaf = (x > 2) & (x < 2 + width) & (z < 2.1)
-        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf, 103, 100)))]
+        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf & ~(notice & (x > 2.35) & (x < 2.65) & (z > 0.4)) | notice & leaf & (z > 1.9), 103, 100)))]
         if handle:
             u, v = (values.ravel() for values in np.meshgrid(np.arange(2.05, 2.17, 0.01), np.arange(1.0, 1.04, 0.01)))
             parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.05)), v, np.full(u.size, 103))))
@@ -405,12 +409,12 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
 
     (door,) = closed(known=[Opening("DOOR", (2.55, 0.1), 0.8, 0.0, 0.2, evidence="scan-wall")])
     assert door.evidence == "scan-leaf" and door.width == pytest.approx(0.9, abs=0.08)  # found before by less, measured now
-    for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True)):  # set back, proud, double, a lift
+    for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True), dict(step=0.0, handle=False, frame=True, notice=True)):  # set back, proud, double, a lift, notices on a flush leaf
         (door,) = closed(**case)
         width = case.get("width", 0.9)
         assert door.kind == "DOOR" and door.center[0] == pytest.approx(2 + width / 2, abs=0.04) and door.width == pytest.approx(width, abs=0.08)
     assert closed(step=0.0) == []  # a stretch of wall called door, with a switch
-    assert closed(handle=False) == []  # panelling
+    assert closed(handle=False) == [] == closed(step=0.0, handle=False, notice=True)  # panelling, a wall with a notice
     assert closed(width=3.0) == []  # a gate
     assert closed(step=0.02, wall_behind=True) == []  # a fitted cupboard
     assert closed(tilt=0.1) == []  # a leaf that stands ajar
