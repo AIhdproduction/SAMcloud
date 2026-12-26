@@ -387,7 +387,7 @@ def test_the_own_roof_is_measured_and_never_invented():
     storeys = [(box(0.3, 0.3, 9.7, 7.7), 0.0), (box(0.3, 0.3, 9.7, 7.7), 3.0)]
     whole = roofed_house()
     roof, reason = build_own_roof(whole, np.full(len(whole), 6), storeys, 0.0)
-    assert reason == "" and set(roof.params.face_roles) == {2} and len(roof.params.roof_slabs) == 2
+    assert reason == "" and type(roof).model_validate(roof.model_dump(mode="json")) and set(roof.params.face_roles) == {2} and len(roof.params.roof_slabs) == 2
     corners = np.asarray(roof.params.vertices)
     assert corners[:, 2].max() == pytest.approx(6.0 + 0.7 * 4.5, abs=0.15) and corners[:, 2].min() > 5.5  # no walls, no base
 
@@ -400,7 +400,7 @@ def test_the_own_roof_is_measured_and_never_invented():
 
 
 @pytest.mark.parametrize("sloped_to, wanted", [(None, True), (2.0, True), (10.0, False)])
-def test_the_house_gets_one_roof_in_the_model(tmp_path, sloped_to, wanted):
+def test_the_house_gets_one_roof_in_the_model(tmp_path, monkeypatch, sloped_to, wanted):
     """The measured roof joins the building of the storeys; sloped ceilings of the storeys already are its roof."""
     from shapely.geometry import box
 
@@ -412,7 +412,8 @@ def test_the_house_gets_one_roof_in_the_model(tmp_path, sloped_to, wanted):
     points = roofed_house()
     roof, _ = build_own_roof(points, np.full(len(points), 6), [(box(0.3, 0.3, 9.7, 7.7), 3.0)], 0.0)
     clouds_dir(tmp_path).mkdir(parents=True)
-    (clouds_dir(tmp_path) / outdoor.OWN_ROOF).write_text(json.dumps({"reason": "", "element": roof.model_dump(mode="json")}), encoding="utf-8")
+    monkeypatch.setattr("samcloud.scan_cad.own_roof.build_own_roof", lambda *_: (roof, ""))
+    outdoor._write_own_roof(tmp_path, points, np.full(len(points), 6), [plan()], 0.0)
     scene = SimpleNamespace(buildings={"house": object()}, elements={})
     scene.add = lambda element: scene.elements.update({element.id: element})
     if sloped_to:  # a dormer or the whole attic

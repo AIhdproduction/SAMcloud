@@ -104,7 +104,10 @@ def build_own_roof(xyz: np.ndarray, codes: np.ndarray, storeys: list[tuple[Any, 
     kept = np.concatenate([indices for _, indices in slabs])
     renumbered = {int(old): new for new, old in enumerate(kept)}
     used, triangles = np.unique(faces[kept], return_inverse=True)
-    return building.model_copy(update={"name": "Dach", "params": params.model_copy(update={
+    metrics = building.metrics
+    if metrics.coverage is not None:  # a share a rounding error above 1 could not be read back
+        metrics = metrics.model_copy(update={"coverage": min(metrics.coverage, 1.0)})
+    return building.model_copy(update={"name": "Dach", "metrics": metrics, "params": params.model_copy(update={
         "vertices": [tuple(row) for row in vertices[used].tolist()], "triangles": [tuple(row) for row in triangles.reshape(-1, 3).tolist()],
         "face_roles": [2] * len(kept), "roof_slabs": [{**slab, "faces": [renumbered[int(index)] for index in indices]} for slab, indices in slabs]})}), ""
 

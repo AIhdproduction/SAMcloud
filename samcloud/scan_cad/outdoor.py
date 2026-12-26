@@ -157,9 +157,12 @@ def own_roof(project: Path | str) -> Any:
 
     try:
         data = json.loads((clouds_dir(project) / OWN_ROOF).read_text(encoding="utf-8"))["element"]
-    except (OSError, ValueError, KeyError):
+        return BuildingElement.model_validate(data) if data else None
+    except FileNotFoundError:
         return None
-    return BuildingElement.model_validate(data) if data else None
+    except (OSError, ValueError, KeyError) as error:
+        print(f"WARNING: the measured roof cannot be read: {error}", flush=True)
+        return None
 
 
 def _add_own_roof(scene: Any, project: Path | str, outline: Any) -> bool:
