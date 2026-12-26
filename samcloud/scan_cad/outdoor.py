@@ -21,7 +21,7 @@ import numpy as np
 from samcloud.core.paths import CONFIG_DIRECTORY
 from samcloud.dxf.las_source import Frame, iter_source_chunks
 from samcloud.scan_cad.levels import terrain_height
-from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, SITE_STATE, clouds_dir, file_stamp, is_combined, is_scan_project, read_site_state, site_problem
+from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, SITE_STATE, clouds_dir, file_stamp, is_combined, is_scan_project, read_site_state, same_stamp, site_problem
 
 SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "curb", "marking", "manhole", "vegetation_area")
 """Site elements merged into the building.  The facade is the outer face of the storey walls, a second building shell from
@@ -57,7 +57,7 @@ def has_site(project: Path | str, plans: list[Any] | None = None) -> bool:
     state = read_site_state(project)
     if not state:
         return is_scan_project(project)  # made before the state was written
-    return bool(state.get("done")) and state.get("cloud") == _cloud_stamp(project) and (
+    return bool(state.get("done")) and same_stamp(state.get("cloud"), _cloud_stamp(project)) and (
         not plans or not is_combined(project) or _same_frame(state.get("frame"), plan_frame_of(plans[0])))
 
 
@@ -249,7 +249,7 @@ def site_wanted(project: Path | str, plans: list[Any]) -> bool:
     if not plans or not is_combined(project):
         return False
     state = read_site_state(project)
-    if state.get("cloud") != _cloud_stamp(project) or not _same_frame(state.get("frame"), plan_frame_of(plans[0])):
+    if not same_stamp(state.get("cloud"), _cloud_stamp(project)) or not _same_frame(state.get("frame"), plan_frame_of(plans[0])):
         return True
     known = from_wkt(state["house"]) if state.get("house") else None
     return known is None or _house(plans, -math.inf).difference(known).area > HOUSE_GROWN_M2
@@ -354,9 +354,10 @@ def _floats(element: Any, terrain: np.ndarray, carriers: Any) -> bool:
     return carriers.is_empty or line.intersection(carriers).length < 0.5 * line.length
 
 
-def _sorted_out(outdoor: Any, house: Any) -> tuple[set[str], set[str]]:
+def _sorted_out(outdoor: Any, house: Any, scanned: bool = False) -> tuple[set[str], set[str]]:
     """(ids of the neighbouring buildings to show, ids of what is left out of model and drawings): buildings of which only
-    a front or the upper part was seen, a second shell of the own ``house``, fences and walls in the air."""
+    a front or the upper part was seen, a second shell of the own ``house``, fences and walls in the air (not in a laser scan: it
+    measured the railing of a footbridge or a wall behind a hidden yard where it is; photos invent such pieces)."""
     from shapely.ops import unary_union
 
     from samcloud.assistant.domains.outdoor_edits import mesh_footprint
@@ -371,13 +372,14 @@ def _sorted_out(outdoor: Any, house: Any) -> tuple[set[str], set[str]]:
     left_out |= {key for key, element in outdoor.elements.items() if element.building_id in left_out}
     carriers = unary_union([house, *(outline for key in neighbours if (outline := mesh_footprint(buildings[key])) is not None)]).buffer(CARRIER_M)
     left_out |= {key for key, element in outdoor.elements.items()
-                 if ElementKind(element.kind).value in ("fence", "site_wall") and element.building_id is None and _floats(element, terrain, carriers)}
+                 if not scanned and ElementKind(element.kind).value in ("fence", "site_wall") and element.building_id is None and _floats(element, terrain, carriers)}
     return neighbours, left_out
 
 
-def _site_ground(outdoor: Any, house: Any) -> tuple[Any, np.ndarray, np.ndarray, set[str]]:
+def _site_ground(outdoor: Any, house: Any, scanned: bool = False) -> tuple[Any, np.ndarray, np.ndarray, set[str]]:
     """``(area, vertices, triangles, ids)``: the area of the connected ground without far scraps, the strip that is missing between it
-    and the ``house`` (the wall hid it; heights of the ground beside it), and the elements that stand on no ground of the area."""
+    and the ``house`` (the wall hid it; heights of the ground beside it), and the elements that stand on no ground of the area.
+    A laser scan (``scanned``) measured its scraps: they and what stands there stay."""
     import shapely
     from scipy.spatial import cKDTree
 
@@ -394,21 +396,21 @@ def _site_ground(outdoor: Any, house: Any) -> tuple[Any, np.ndarray, np.ndarray,
              if ElementKind(e.kind).value == "building" and len(getattr(e.params, "vertices", None) or [])}
     wide = shapely.get_parts(shapely.union_all([ground, *under.values()]).buffer(-THREAD_M / 2))  # the ground runs on under a building
     scraps = shapely.Polygon()
-    if len(wide) > 1:
+    if len(wide) > 1 and not scanned:
         far = (shapely.area(wide) < SCRAP_SHARE * shapely.area(wide).max()) & (shapely.distance(wide, house) > GROUND_GAP_M)
         hanging = shapely.get_parts(ground.difference(shapely.union_all(wide[~far]).buffer(THREAD_M)))
         scraps = shapely.union_all(wide[far])
         ground = ground.difference(shapely.union_all(hanging[shapely.distance(hanging, scraps) <= GROUND_GAP_M]))
     pieces = shapely.get_parts(ground)
     largest = max(piece.area for piece in pieces)
-    area = shapely.union_all([piece for piece in pieces if piece.area >= SCRAP_SHARE * largest or piece.distance(house) <= GROUND_GAP_M])
+    area = shapely.union_all([piece for piece in pieces if scanned or piece.area >= SCRAP_SHARE * largest or piece.distance(house) <= GROUND_GAP_M])
     reach = area.buffer(GROUND_GAP_M)
     shapely.prepare(reach)
     alone = set()
     for element in outdoor.elements.values():
         place = next((np.atleast_2d(np.asarray(value, dtype=float))[:, :2].mean(axis=0) for name in PLACES
                       if (value := getattr(element.params, name, None)) is not None and len(value)), None)
-        if place is not None and ElementKind(element.kind).value not in ("terrain", "pavement") and (
+        if place is not None and not scanned and ElementKind(element.kind).value not in ("terrain", "pavement") and (
                 scraps.intersects(under[element.id]) if element.id in under else not reach.contains(shapely.Point(place))):
             alone.add(element.id)
     alone |= {element.id for element in outdoor.elements.values() if element.building_id in alone}
@@ -439,8 +441,9 @@ def shown_site(project: Path | str, plans: list[Any]) -> tuple[set[str], Any, np
 
     outdoor = load_pipeline_scene(site_project(project))
     house = _house(plans, _ground_height(outdoor))
-    area, vertices, triangles, alone = _site_ground(outdoor, house)
-    return _sorted_out(outdoor, house)[1] | alone, area, vertices[triangles]
+    scanned = is_scan_project(project)
+    area, vertices, triangles, alone = _site_ground(outdoor, house, scanned)
+    return _sorted_out(outdoor, house, scanned)[1] | alone, area, vertices[triangles]
 
 
 def _ground_height(outdoor: Any) -> float:
@@ -465,8 +468,9 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     house = _house(plans, _ground_height(outdoor))
     prepare(house)
     counts: dict[str, int] = {}
-    neighbours, left_out = _sorted_out(outdoor, house)
-    area, strip, strip_triangles, alone = _site_ground(outdoor, house)
+    scanned = is_scan_project(project)
+    neighbours, left_out = _sorted_out(outdoor, house, scanned)
+    area, strip, strip_triangles, alone = _site_ground(outdoor, house, scanned)
     neighbours -= alone
     prepare(area)
     if left_out:

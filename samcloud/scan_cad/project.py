@@ -89,6 +89,11 @@ def file_stamp(path: Path | str) -> list[int]:
     return [int(stat.st_size), int(stat.st_mtime_ns)]
 
 
+def same_stamp(stored: Any, stamp: list[int] | None) -> bool:
+    """Is it the same file?  A copy on another drive or out of an archive keeps the time only to 2 s."""
+    return isinstance(stored, list) and stamp is not None and len(stored) == 2 and stored[0] == stamp[0] and abs(stored[1] - stamp[1]) <= 2_000_000_000
+
+
 def read_manifest(project: Path | str) -> dict[str, Any]:
     try:
         data = json.loads((clouds_dir(project) / MANIFEST).read_text(encoding="utf-8"))

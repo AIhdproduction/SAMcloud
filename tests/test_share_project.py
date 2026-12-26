@@ -89,6 +89,41 @@ def test_plans_under_an_old_storey_name_are_not_shared(tmp_path: Path) -> None:
     assert (export_dir / "demo_1_clean.dxf").is_file()
 
 
+@pytest.mark.parametrize("folder, storey, file, key", [
+    ("demo", "1", "demo_1", "level_1"),
+    ("demo", "Erdgeschoss", "demo_1", "level_1"),  # storey renamed after the export
+    ("copy", "1", "old_name_1", "level_1"),  # project folder renamed or copied after the export
+    ("copy", "Erdgeschoss", "old_name_1", "level_1"),  # both
+    ("copy", "Büro oben", "old_name_Büro oben", "level_1"),
+    ("demo", "Erdgeschoss", "demo_Parterre", "level_1"),  # renamed twice: the only plan of the only storey
+])
+def test_a_valid_plan_under_an_old_name_is_shared(tmp_path: Path, folder: str, storey: str, file: str, key: str) -> None:
+    from samcloud.dxf.state import load_state, save_state
+
+    directory = tmp_path / folder
+    export_dir = directory / "products" / "dxf" / "export"
+    export_dir.mkdir(parents=True)
+    state = load_state(directory)
+    state.levels = [{"id": "level_1", "name": storey, "floor_z": 0.0, "ceiling_z": 2.5}]
+    save_state(directory, state)
+    (export_dir / f"{file}_clean.dxf").write_bytes(b"dxf")
+    (export_dir / "old_name_Site_clean.dxf").write_bytes(b"dxf")
+
+    def shared() -> dict[str, str | None]:
+        return {level.key: level.dxf and level.dxf.name for level in project.find_project_outputs(directory)}
+
+    assert shared() == {key: f"{file}_clean.dxf", "site": "old_name_Site_clean.dxf"}
+    (export_dir / f"{folder}_{storey}_clean.dxf").write_bytes(b"dxf")  # exported again: the old file is left over
+    assert shared() == {key: f"{folder}_{storey}_clean.dxf", "site": "old_name_Site_clean.dxf"}
+
+
+def test_a_copied_folder_keeps_its_surroundings() -> None:
+    from samcloud.scan_cad.project import same_stamp
+
+    assert same_stamp([5, 10**18 + 123_456_789], [5, 10**18]) and not same_stamp([5, 10**18], [5, 10**18 + 60 * 10**9])
+    assert not same_stamp([5, 10**18], [6, 10**18]) and not same_stamp(None, [5, 10**18]) and not same_stamp([5, 10**18], None)
+
+
 def test_surroundings_of_an_earlier_calculation_are_not_shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.app.ifc_overlay import overlay_models
     from samcloud.scan_cad import outdoor

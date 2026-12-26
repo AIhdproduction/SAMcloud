@@ -59,14 +59,14 @@ def _project_level_names(project_dir: Path) -> dict[str, str]:
     return names
 
 
-def _storeys_stored(project_dir: Path) -> bool:
+def _stored_storeys(project_dir: Path) -> list[str]:
     from samcloud.dxf.state import load_state
 
     try:
-        return bool(load_state(project_dir).levels)
+        return [str(level["id"]) for level in load_state(project_dir).levels if isinstance(level, dict) and level.get("id") is not None]
     except Exception as error:  # noqa: BLE001 - state is optional for a share
         LOGGER.debug("project share: DXF state unavailable: %s", error)
-        return False
+        return []
 
 
 def _file_suffix(path: Path, project_name: str) -> str:
@@ -84,9 +84,10 @@ def _safe_key(value: str, fallback: str) -> str:
 
 def find_project_outputs(project_dir: Path | str) -> list[Level]:
     """Find and pair export DXFs with viewable IFC/GLB folders, without what an earlier calculation left over: storeys
-    replaced by a new detection, plans under an old storey name, surroundings the present run does not have.
+    replaced by a new detection, a second plan of a storey under an old name, surroundings the present run does not have.
 
-    A project without stored storeys shows every file, paired as well as the names allow."""
+    Only a file that is known to be left over is hidden.  A storey renamed after its export and a renamed or copied project
+    folder leave valid files under old names: they go to their storey, or are shown as well as the names allow."""
     from samcloud.bim.building_export import load_level_plan, plan_level_keys, stale_level_reasons
     from samcloud.dxf.writer import sanitize_dxf_name
 
@@ -104,30 +105,40 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
         for candidate in sorted(bim.iterdir()):
             if candidate.is_dir() and (candidate / "model.glb").is_file():
                 ifc_dirs[candidate.name] = candidate
-    stale = stale_level_reasons(directory, dict.fromkeys(["site", *ifc_dirs, *plan_level_keys(directory)]))
-    for key in stale:
-        ifc_dirs.pop(key, None)
-        plan = load_level_plan(directory, key)  # the state no longer knows the name in the file name of its DXF
+    plan_keys = plan_level_keys(directory)
+    stale = stale_level_reasons(directory, dict.fromkeys(["site", *ifc_dirs, *plan_keys]))
+    stored = _stored_storeys(directory)
+    for key in dict.fromkeys([*stored, *names, *plan_keys, *stale]):  # names from before the storey was renamed or replaced
+        if key in stale:
+            ifc_dirs.pop(key, None)
+        plan = load_level_plan(directory, key)
         for label in (key, key.removeprefix("level_"), *([plan.level_name] if plan is not None else [])):
             by_suffix.setdefault(_safe_key(label, key), key)
 
     dxfs: dict[str, Path] = {}
+    ranks: dict[str, tuple[bool, bool]] = {}
     unmatched_dxfs: list[tuple[str, Path]] = []
     export_dir = directory / "products" / "dxf" / "export"
     for path in sorted(export_dir.glob("*_clean.dxf")) if export_dir.is_dir() else []:
         suffix = _file_suffix(path, directory.name)
         normalized = _safe_key(suffix, "dxf")
-        key = "site" if normalized == "site" else by_suffix.get(normalized)
+        own_folder = path.stem.lower().startswith(f"{directory.name}_".lower())
+        if normalized not in by_suffix and not own_folder:  # the folder had another name: <old name>_<storey>
+            normalized = max((label for label in by_suffix if normalized.endswith(f"_{label}")), key=len, default=normalized)
+        key = by_suffix.get(normalized)
         if key is None:
             # A corresponding IFC key is a useful fallback when no DXF state was saved.
             key = next((item for item in ifc_dirs if _safe_key(item, item) == normalized), None)
-        if key in stale or key is None and _storeys_stored(directory):
+        if key in stale:
             continue
+        rank = own_folder, normalized == _safe_key(sanitize_dxf_name(names.get(key, "")), str(key))  # the present names win
         if key is None:
             unmatched_dxfs.append((normalized, path))
-        elif key not in dxfs or normalized == _safe_key(sanitize_dxf_name(names.get(key, "")), key):  # the present name wins
-            dxfs[key] = path
-    free_ifc_keys = [key for key in ifc_dirs if key not in dxfs]
+        elif key not in dxfs or rank > ranks[key]:
+            dxfs[key], ranks[key] = path, rank
+    if stored and all(key in dxfs or key in stale for key in stored):
+        unmatched_dxfs = []  # every storey has its own plan: the rest shows storeys of an earlier calculation
+    free_ifc_keys = [key for key in (stored or ifc_dirs) if key not in dxfs and key not in stale]
     for normalized, path in unmatched_dxfs:
         if free_ifc_keys:
             dxfs[free_ifc_keys.pop(0)] = path
