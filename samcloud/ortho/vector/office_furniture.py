@@ -38,6 +38,7 @@ _NO_TOP_CLASSES = (2, 3, 4, 5, 6, 7, 8)  # wall, ceiling, floor, door, window, s
 
 _CELL = 0.03
 _TOP_LOW, _TOP_HIGH, _TOP_STEP, _TOP_HALF = 0.60, 1.20, 0.02, 0.025
+_READ_HEIGHT = 2.2  # what stands above a top tells a shelving unit from a desk
 _MIN_TOP = 0.62  # lower surfaces are benches, seats and beds
 _DESK_HEIGHT = (0.68, 0.82)  # a top without any table label must be at desk height
 _STANDING_FROM = 0.98  # higher tops are counters / cabinets unless they are labelled table
@@ -284,7 +285,11 @@ def _join_rows(tables: list[Found]) -> list[Found]:
                 break
             if not done:
                 break
-    return tables
+    kept: list[Found] = []  # no table inside another (a raised desk within a block is seen at its own height)
+    for table in sorted(tables, key=lambda item: -item.polygon.area):
+        if all(table.polygon.intersection(other.polygon).area <= 0.5 * table.polygon.area for other in kept):
+            kept.append(table)
+    return kept
 
 
 def _outline(contour: np.ndarray, raster: _Raster, angle: float, rectangle: Polygon) -> tuple[Polygon, str]:
@@ -494,7 +499,7 @@ def load_points(ply: Path, frame: Any, floor_z: float, units_per_metre: float, b
         chunk = vertices[start:start + 5_000_000]
         local = np.asarray(frame.to_local(np.column_stack((chunk["x"], chunk["y"], chunk["z"])).astype(np.float64))) / units_per_metre
         local[:, 2] -= floor_z / units_per_metre
-        keep = np.flatnonzero((local[:, 2] > 0.02) & (local[:, 2] < 1.5) & (local[:, 0] >= bounds[0]) & (local[:, 0] <= bounds[2])
+        keep = np.flatnonzero((local[:, 2] > 0.02) & (local[:, 2] < _READ_HEIGHT) & (local[:, 0] >= bounds[0]) & (local[:, 0] <= bounds[2])
                               & (local[:, 1] >= bounds[1]) & (local[:, 1] <= bounds[3]))
         kept_xyz.append(local[keep])
         kept_index.append(keep + start)

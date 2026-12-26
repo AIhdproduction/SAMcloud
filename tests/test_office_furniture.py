@@ -87,6 +87,15 @@ def test_table_row_with_chairs_pushed_under_gives_one_row_and_single_chairs():
     assert all(a.polygon.intersection(b.polygon).area < 0.3 * a.polygon.area for i, a in enumerate(chairs) for b in chairs[i + 1:])
 
 
+def test_a_raised_desk_within_a_block_is_no_second_table():
+    scene = Scene()
+    scene.table(0.0, 0.0, 1.6, 2.4)
+    scene.top(0.1, 0.1, 0.9, 0.9, 0.90, name="desk")
+    tables, _, refused = scene.find()
+    assert len(tables) == 1, refused
+    assert _box(tables[0]) == _size(1.6, 2.4)
+
+
 def test_two_tables_apart_stay_two():
     scene = Scene()
     scene.table(0.0, 0.0, 1.6, 0.8)
@@ -184,6 +193,13 @@ def test_look_alikes_are_no_tables(build):
     assert not tables and not chairs, ([(t.polygon.bounds, t.top_m) for t in tables], refused)
 
 
+def test_surface_along_two_walls_keeps_its_l_outline():
+    scene = Scene()
+    scene.top(0.0, 0.0, 4.5, 2.2, 0.8, cls=CONSTRUCTION, keep=lambda x, y: (x < 0.55) | (y < 0.55) | (x + y < 1.8))
+    tables, _, refused = scene.find()
+    assert all(t.polygon.area < 0.7 * 4.5 * 2.2 for t in tables), refused
+
+
 def test_flat_strip_labelled_chair_without_anything_under_it_is_no_chair():
     scene = Scene()
     scene.face((0.0, 0.0), (0.4, 0.0), 0.82, 0.90, name="chair")
@@ -233,6 +249,9 @@ def test_plan_hook_reads_the_classified_cloud_and_writes_local_units(tmp_path):
     scene = Scene()
     scene.table(1.0, 1.0, 2.6, 1.8)
     scene.chair(1.5, 2.1)
+    scene.top(5.0, 5.0, 6.6, 5.8, 0.80, cls=CONSTRUCTION)  # a shelving unit: full of material up to 2 m
+    for z in (1.60, 1.90):
+        scene.top(5.0, 5.0, 6.6, 5.8, z, cls=CONSTRUCTION)
     points, cls, names = (np.concatenate([part[i] for part in scene.parts]) for i in range(3))
     scale, floor = 2.0, 3.0  # local units per metre, floor height in local units
     rows = np.zeros(len(points), dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("scalar_class", "u1"), ("fine_term", "u1")])
