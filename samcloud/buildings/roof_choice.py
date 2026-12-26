@@ -24,7 +24,7 @@ DEFAULTS: dict = {
     "min_p90_gain_m": 0.05,      # ... or this much closer with edges no rougher (90th percentile ...
     "min_median_gain_m": 0.005,  # ... or median)
     # the second build (buildings.roof / buildings.straighten overrides): the roof drawn with lines (samcloud/buildings/roof_plan.py)
-    "variant": {"roof": {"line_plan": True, "merge_offset_m": 0.1}, "straighten": {}},
+    "variant": {"roof": {"line_plan": True, "merge_offset_m": 0.1}, "straighten": {"refine_direction": True}},
 }
 
 

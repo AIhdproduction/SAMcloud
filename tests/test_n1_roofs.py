@@ -103,8 +103,8 @@ def _surface(height, plan, *, noise=0.02, wave=0.04, seed=5):
 
 def _draw(height, plan, **errors):
     xyz = _surface(height, plan, **errors)
-    settings = load_drone_config()["buildings"]
-    planes = detect_raster_roof_planes(xyz, min_plane_area_m2=2.0, inlier_tolerance_m=0.08, cell_area_m2=0.01, max_planes=40, merge_offset_m=roof_choice.DEFAULTS["variant"]["roof"]["merge_offset_m"])
+    settings = roof_choice.variant_config(load_drone_config(), roof_choice.settings_of(None), None)["buildings"]
+    planes = detect_raster_roof_planes(xyz, min_plane_area_m2=2.0, inlier_tolerance_m=0.08, cell_area_m2=0.01, max_planes=40, merge_offset_m=settings["roof"]["merge_offset_m"])
     partition, labels, planes = plan_partition(plan, xyz, planes, resolution=0.1, options=_partition_options(settings))
     cells = partition.cells
     # neighbours share their edges exactly: no gap, no overlap

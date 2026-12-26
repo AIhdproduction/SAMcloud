@@ -58,6 +58,7 @@ DEFAULT_STRAIGHTEN: dict[str, object] = {
     "ridge_part_min_m": 6.0,    # a longer chain whose straight run of this length lies on the line: that run is the ridge part
     "direction_min_edge_m": 4.0,
     "direction_min_delta_deg": 10.0,
+    "refine_direction": False,  # main direction from the edges near it only (skewed plans); on in the second build of roof_choice
     "max_rmse_increase_m": 0.05,
     "straighten_outline": True,
 }
@@ -133,7 +134,7 @@ def _angle_diff(first: float, second: float, period: float = math.pi) -> float:
     return min(value, period - value)
 
 
-def dominant_directions(footprint: Polygon, *, min_edge_m: float = 4.0, min_delta_deg: float = 10.0) -> list[float]:
+def dominant_directions(footprint: Polygon, *, min_edge_m: float = 4.0, min_delta_deg: float = 10.0, refine: bool = False) -> list[float]:
     """Return snapping directions (radians modulo pi): the main axis pair plus long edges in other directions."""
     if footprint is None or footprint.is_empty:
         return [0.0, math.pi / 2.0]
@@ -151,9 +152,9 @@ def dominant_directions(footprint: Polygon, *, min_edge_m: float = 4.0, min_delt
         cosine += length * math.cos(4.0 * angle)
         sine += length * math.sin(4.0 * angle)
     base = (0.25 * math.atan2(sine, cosine)) % (math.pi / 2.0) if abs(sine) + abs(cosine) > 1e-12 else 0.0
-    # a skewed plan pulls the mean off both of its directions: only the edges near it decide
+    # ``refine``: a skewed plan pulls the mean off both of its directions, so only the edges near it decide
     near = [(angle, length) for angle, length in edges if abs(math.remainder(angle - base, math.pi / 2.0)) <= math.radians(min_delta_deg) / 2.0]
-    if near:
+    if refine and near:
         base += math.atan2(sum(length * math.sin(4.0 * (angle - base)) for angle, length in near),
                            sum(length * math.cos(4.0 * (angle - base)) for angle, length in near)) / 4.0
         base %= math.pi / 2.0
@@ -663,7 +664,8 @@ def _straighten(cells, labels, planes, footprint, cfg, keep_outline, dsm_xyz, re
     union = unary_union(cells)
     outline_polygon = union if isinstance(union, Polygon) else (footprint or union)
     directions = dominant_directions(outline_polygon if isinstance(outline_polygon, Polygon) else footprint,
-                                     min_edge_m=float(cfg["direction_min_edge_m"]), min_delta_deg=float(cfg["direction_min_delta_deg"]))
+                                     min_edge_m=float(cfg["direction_min_edge_m"]), min_delta_deg=float(cfg["direction_min_delta_deg"]),
+                                     refine=bool(cfg["refine_direction"]))
     report["directions_deg"] = [round(math.degrees(value), 2) for value in directions]
     straighten_outline = bool(cfg["straighten_outline"]) and not keep_outline
     vertices_before = len(pos)

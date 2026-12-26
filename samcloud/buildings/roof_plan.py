@@ -485,7 +485,7 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
     outline = footprint if roof_outline is None else roof_outline
     if roof_outline is None and not keep_outline and straighten["enabled"] and _circle(np.asarray(footprint.exterior.coords)) is None:  # a round building stays round
         (outline,), _report = straighten_partition([footprint], np.ones(1, dtype=int), planes[:1], footprint, settings=straighten)
-    directions = dominant_directions(outline, min_edge_m=float(straighten["direction_min_edge_m"]), min_delta_deg=float(straighten["direction_min_delta_deg"]))
+    directions = dominant_directions(outline, min_edge_m=float(straighten["direction_min_edge_m"]), min_delta_deg=float(straighten["direction_min_delta_deg"]), refine=True)
 
     grid_y, grid_x = np.mgrid[0:image.shape[0], 0:image.shape[1]]
     grid_x, grid_y = x0 + grid_x * resolution, y_top - grid_y * resolution
