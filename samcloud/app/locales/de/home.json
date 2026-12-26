@@ -1,11 +1,12 @@
 {
+  "depth_model_missing": "Ohne Tiefenmodell gerechnet: Decken und glatte Wände können Lücken haben.",
   "licence": {
     "commercial": "Lizenz der Kette: kommerziell nutzbar",
     "not_commercial": "Lizenz der Kette: nicht kommerziell nutzbar",
     "commercial_hint": "Alle verwendeten Programme und Modelle erlauben die kommerzielle Nutzung (Pflichten siehe docs/licences.md).",
     "reason": {
       "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",
-      "features_unrecorded": "älterer Lauf: Ausrichtung mit SiftGPU (nur Ausbildung und Forschung)",
+      "features_unrecorded": "Herkunft der Ausrichtung nicht vermerkt: älterer Lauf mit SiftGPU (nur Ausbildung und Forschung) oder abgebrochener Lauf",
       "depth_large": "Tiefenmodell Depth Anything V2 Large (CC-BY-NC-4.0)",
       "splat": "Splat mit einem Programm nur für nicht kommerzielle Nutzung"
     }

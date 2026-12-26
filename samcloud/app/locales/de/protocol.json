@@ -102,7 +102,7 @@
   "licence_not_commercial": "nicht kommerziell nutzbar",
   "licence_reason": {
    "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",
-   "features_unrecorded": "älterer Lauf: Ausrichtung mit SiftGPU (nur Ausbildung und Forschung)",
+   "features_unrecorded": "Herkunft der Ausrichtung nicht vermerkt: älterer Lauf mit SiftGPU (nur Ausbildung und Forschung) oder abgebrochener Lauf",
    "depth_large": "Tiefenmodell Depth Anything V2 Large (CC-BY-NC-4.0)",
    "splat": "Splat mit einem Programm nur für nicht kommerzielle Nutzung"
   }

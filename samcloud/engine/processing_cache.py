@@ -21,6 +21,8 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from samcloud.core.licence_status import FEATURES_RECORD
+
 CACHE_DIRECTORY = "processing_cache"
 SAM_CLOUD = "classified_after_sam.ply"
 SAM_SCORES = "classified_scores_after_sam.npz"
@@ -28,7 +30,7 @@ INSTANCES_SOURCE = "instances_source.npz"
 MANIFEST = "cache.json"
 RECLASSIFIED = "reclassified.json"
 DENSE_TREES = ("stereo", "images", "sparse", "sparse_txt", "sam_labels", "sam_mirror")
-DENSE_FILES = ("fused.ply", "fused.ply.vis")
+DENSE_FILES = ("fused.ply", "fused.ply.vis", FEATURES_RECORD)
 
 
 def cache_directory(project_directory: Path) -> Path:

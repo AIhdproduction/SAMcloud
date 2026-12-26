@@ -30,7 +30,7 @@ from samcloud.app.processing import (
     settings_use_flurseg,
 )
 from samcloud.app.state import state
-from samcloud.core.licence_status import licence_status
+from samcloud.core.licence_status import depth_model_failure, licence_status
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.splat.settings import splat_settings
 from samcloud.share.ui import render_project_share_button
@@ -322,6 +322,15 @@ def render() -> None:
     render_page(title, content, current_path="/")
 
 
+def _render_depth_model_failure(project_directory: Path) -> None:
+    """Say that the finished result was computed without the depth model, and why."""
+    reason = depth_model_failure(project_directory)
+    if reason:
+        with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("depth-model-missing"):
+            ui.icon("warning").classes("text-amber-4 text-sm")
+            ui.label(f"{t('home.depth_model_missing')} ({reason})").classes("text-sm text-amber-4")
+
+
 def _render_licence_status(project_directory: Path, project: dict) -> None:
     """One line: may the results be used commercially, and what stands against it."""
     status = licence_status(project_directory, project)
@@ -366,6 +375,7 @@ def _render_project_workspace(project: dict | None) -> None:
             render_recordings_report(state.active_project_directory)
         if state.active_project_directory:
             _render_licence_status(state.active_project_directory, project)
+            _render_depth_model_failure(state.active_project_directory)
         workflow = _live_workflow(project)
         with ui.row().classes("q-mt-xl gap-3"):
             ui.button(t("home.workspace.review_settings"), icon="tune", on_click=lambda: ui.navigate.to("/settings")).classes("sam-button-primary")

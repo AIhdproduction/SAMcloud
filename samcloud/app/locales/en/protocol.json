@@ -102,7 +102,7 @@
   "licence_not_commercial": "no commercial use",
   "licence_reason": {
    "siftgpu": "SiftGPU for the alignment (education and research only)",
-   "features_unrecorded": "older run: alignment with SiftGPU (education and research only)",
+   "features_unrecorded": "origin of the alignment not recorded: older run with SiftGPU (education and research only) or an interrupted run",
    "depth_large": "depth model Depth Anything V2 Large (CC-BY-NC-4.0)",
    "splat": "splat made with a program for non-commercial use only"
   }

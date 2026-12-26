@@ -161,8 +161,8 @@ and are installed unmodified from PyPI. The MIT, BSD, and Apache-2.0 components 
 compatible with the AGPL-3.0. The default depth model is MoGe-2 (MIT);
 Depth-Anything-V2 Small (Apache-2.0) is the other commercial choice. The
 CC-BY-NC-4.0 weights of Depth-Anything-V2 Large and SiftGPU must stay out of
-commercial use. The optional MoGe-2 package and weights are supplied
-separately. SAM 3 and FlurSeg/DINOv3 allow commercial use under their own
+commercial use. The MoGe-2 package and weights are not part of
+SAMcloud; `setup.bat` fetches them from their authors. SAM 3 and FlurSeg/DINOv3 allow commercial use under their own
 licenses. The AGPL does not relicense these external components.
 
 The 3D line mapping (`samcloud/lines3d`: matching, triangulation, refinement, merging and verification) is

@@ -14,7 +14,7 @@ from samcloud.app.processing import ProcessingManager
 from samcloud.colmap import alignment, matching
 from samcloud.colmap.depth_prior import resolve_depth_model
 from samcloud.core.configuration import load_global_config
-from samcloud.core.licence_status import licence_status
+from samcloud.core.licence_status import depth_model_failure, licence_status, write_result_record
 from samcloud.engine import pipeline
 
 DB, PAIRS = Path("database.db"), Path("pairs.txt")
@@ -204,6 +204,25 @@ def test_feature_report_and_database_guard(tmp_path) -> None:
     assert not database.exists()
 
 
+def test_normal_photos_next_to_a_360_recording_get_the_photo_threshold(tmp_path) -> None:
+    commands: list[list[str]] = []
+    options = dict(siftgpu=False, camera_model="OPENCV", camera_peak_threshold=0.0055)
+    for capture_type in ("panorama_360", "drone_gps"):
+        alignment.extract_features_by_group(commands.append, "colmap", DB, tmp_path, ["a.jpg"], {"a.jpg": 0}, tmp_path,
+                                            capture_type=capture_type, **options)
+    mixed, drone = commands
+    assert _value(mixed, "--SiftExtraction.peak_threshold") == "0.0055"
+    assert "--SiftExtraction.edge_threshold" not in mixed
+    assert "--SiftExtraction.peak_threshold" not in drone
+
+
+def test_moge_is_pinned_to_the_checked_commit() -> None:
+    lines = (Path(alignment.__file__).resolve().parents[2] / "requirements-moge.txt").read_text(encoding="utf-8").splitlines()
+    packages = [line for line in lines if line and not line.startswith("#")]
+    assert [line.split(" @ ")[0] for line in packages] == ["moge", "utils3d"]
+    assert all(len(line.rsplit("@", 1)[1]) == 40 for line in packages)
+
+
 def test_every_profile_uses_the_commercial_parts() -> None:
     config = load_global_config("colmap.yml")
     assert config["features"]["engine"] == "commercial"
@@ -268,6 +287,36 @@ def test_a_cloud_without_any_record_is_not_called_commercial(tmp_path) -> None:
     _write(tmp_path / "products" / "viewer" / "metadata.json", {})
     project = {"settings": {"classification": {"class_set": "outdoor"}}}
     assert licence_status(tmp_path, project)["reasons"] == ["features_unrecorded"]
+
+
+def test_the_depth_model_of_the_result_counts_and_a_missing_one_is_named(tmp_path) -> None:
+    project = {"settings": {"classification": {"class_set": "indoor"}}}
+    products = tmp_path / "products"
+    _write(products / "dense" / "features.json", {"commercial": True})
+    _write(products / "dense" / "depth_prior.json", {"provider": "moge2", "model": "large"})  # a newer, unfinished run
+    _write(products / "classified" / "classified.ply", "")
+    result = products / "classified" / "classified.ply"
+    write_result_record(result, products / "dense", {"provider": "depth_anything_v2", "model": "large", "views": 3})
+    assert licence_status(tmp_path, project)["reasons"] == ["depth_large"]
+    assert depth_model_failure(tmp_path) is None
+    write_result_record(result, products / "dense", {"skipped": "weights missing", "provider": "moge2", "model": "large"})
+    assert licence_status(tmp_path, project)["commercial"] is True
+    assert depth_model_failure(tmp_path) == "weights missing"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language, text", [("de", "Ohne Tiefenmodell gerechnet"), ("en", "Computed without the depth model")])
+async def test_project_page_says_that_the_depth_model_was_missing(tmp_path, monkeypatch, language: str, text: str) -> None:
+    from nicegui.testing.user_simulation import user_simulation
+
+    from samcloud.app.pages import home
+
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+    _write(tmp_path / "products" / "classified" / "provenance.json", {"depth_prior": {"skipped": "MoGe-2 weights missing"}})
+    async with user_simulation(root=lambda: home._render_depth_model_failure(tmp_path)) as user:
+        await user.open("/")
+        await user.should_see(text)
+        await user.should_see("MoGe-2 weights missing")
 
 
 def test_licence_status_of_a_scan_ignores_the_photo_steps(tmp_path) -> None:

@@ -53,6 +53,7 @@ from samcloud.colmap.matching import cuda_usable
 from samcloud.colmap.gravity import align_camera_model, align_sparse_model
 from samcloud.colmap.plane_fill import fill_classified_cloud
 from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
+from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager
 from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings
 from samcloud.engine.run_summary import RunSummary
@@ -234,6 +235,12 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
             summary.settings["splat"] = "failed"
 
 
+def _siftgpu_chosen(args, features_config: dict) -> bool:
+    """SiftGPU runs only by explicit choice (project option or config/colmap.yml) and only with GPU use on."""
+    engine = getattr(args, "feature_engine", None) or features_config.get("engine", "commercial")
+    return getattr(args, "gpu", "1") == "1" and engine == "siftgpu"
+
+
 def _build_estimator(
     args, num_images: int, colmap_config: dict, *, resume: bool, dense_max_image_size: int | None = None,
     prepare_units: float | None = None,
@@ -297,7 +304,8 @@ def _build_estimator(
         if args.geometry_refinement == "1":
             plan.append(("geometry_refinement", num_images))
     return ProgressEstimator(
-        plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type),
+        plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
+                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial"),
     )
 
 
@@ -2710,9 +2718,11 @@ def _fuse_dense(
 ) -> None:
     """Fuse depth maps, then release the stereo cache unless step 6 still needs it."""
     profile = dense_profile(dense_config, capture_type)
+    (dense_dir / FEATURES_RECORD).unlink(missing_ok=True)
     if not _fuse_recordings(colmap, dense_dir, profile["fusion"], summary):
         run(stereo_fusion_command(colmap, dense_dir, dense_dir / "fused.ply", profile["fusion"]),
             summary=summary, stage="Dense fusion")
+    copy_features_record(dense_dir.parent / "sparse", dense_dir)
     try:  # remembered for reports/processing_metrics.json: fused.ply is compressed away before the run ends
         from samcloud.report.metrics import ply_vertex_count
 
@@ -3164,7 +3174,8 @@ def _instances_active(args) -> bool:
 
 
 def _discard_stale_instances(classified_raw: Path) -> None:
-    """A fresh classification invalidates any instance snapshot left by an earlier run."""
+    """A fresh classification invalidates any instance snapshot and result record left by an earlier run."""
+    Path(classified_raw).with_name(RESULT_RECORD).unlink(missing_ok=True)
     stale = Path(classified_raw).with_name(INSTANCES_SOURCE_NAME)
     try:
         stale.unlink(missing_ok=True)
@@ -3471,6 +3482,7 @@ def _refine_from_cache(
     classified_raw = classified_output.with_name("classified_raw.ply") if geometry_enabled else classified_output
     classified_scores = classified_output.parent / "classified_scores.npz"
     classified_output.parent.mkdir(parents=True, exist_ok=True)
+    classified_output.with_name(RESULT_RECORD).unlink(missing_ok=True)
     shutil.copy2(cache / SAM_CLOUD, classified_raw)
     if (cache / SAM_SCORES).is_file():
         shutil.copy2(cache / SAM_SCORES, classified_scores)
@@ -3510,7 +3522,7 @@ def _refine_from_cache(
                                  report_dir=report_dir, keep_caches=True, reuse_priors=True)
     georeferenced = _is_georeferenced(outdir)
     _finish_classification(args, outdir, report_dir, summary, progress, classified_raw, classified_scores,
-                           classified_output, georeferenced)
+                           classified_output, georeferenced, dense_dir=dense_dir)
 
 
 def _classification_engine(args) -> str:
@@ -3566,6 +3578,7 @@ def _reclassify_project(
     staged = not (dense_dir / "fused.ply").exists() and (cache_dense / "fused.ply").is_file()
     if staged:
         dense_dir = _stage_reclassify_cache(cache_dense)
+        copy_features_record(cache_dense, dense_dir)
         print(f"Reclassifying from the processing cache; staging folder: {dense_dir.parent}")
     for name in ("fused.ply", "fused.ply.vis"):
         _ensure_if_compressed(dense_dir / name)
@@ -3716,12 +3729,12 @@ def _classify_and_finish(
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
                                  report_dir=report_dir, keep_caches=keep_caches)
     _finish_classification(args, outdir, report_dir, summary, progress, classified_raw, classified_scores,
-                           classified_output, georeferenced)
+                           classified_output, georeferenced, dense_dir=dense_dir)
 
 
 def _finish_classification(
     args, outdir: Path, report_dir: Path, summary: RunSummary, progress: "ProgressTracker | None",
-    classified_raw: Path, classified_scores: Path, classified_output: Path, georeferenced: bool,
+    classified_raw: Path, classified_scores: Path, classified_output: Path, georeferenced: bool, *, dense_dir: Path,
 ) -> None:
     """Geometric refinement (end of step 6), optional LAS export, compaction and summary."""
     geometry_enabled = args.geometry_refinement == "1"
@@ -3750,6 +3763,7 @@ def _finish_classification(
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     if args.skip_export:
         if progress:
             progress.finish()
@@ -4149,7 +4163,8 @@ def main():
     if progress:
         progress.begin("feature_extraction")
         progress.update(5, "Extracting features")
-    siftgpu = args.gpu == "1" and (args.feature_engine or features_config.get("engine", "commercial")) == "siftgpu"
+    (sparse_dir / FEATURES_RECORD).unlink(missing_ok=True)  # until this alignment is complete, no licence is stated
+    siftgpu = _siftgpu_chosen(args, features_config)
     if siftgpu:
         print("WARNING: SiftGPU was chosen. Its licence allows education, research and non-profit use only.")
     features = feature_report(gpu=args.gpu == "1", siftgpu=siftgpu, cuda=cuda_usable())
@@ -4472,7 +4487,6 @@ def main():
         has_coordinates=georeferenced or tag_gate_failed or args.control_points_mode != "none",
     )
     _write_final_model(sparse_dir, model0)
-    (sparse_dir / "features.json").write_text(json.dumps(features, indent=2), encoding="utf-8")
 
     # 4) Undistort for dense stereo, this also writes a PINHOLE sparse model
     #    we can read as plain text for the camera poses.
@@ -4487,6 +4501,8 @@ def main():
          "--output_path", str(dense_dir),
          "--output_type", "COLMAP",
          "--max_image_size", str(dense_max_image_size)], summary=summary, stage="Preparing dense reconstruction")
+    # after the undistortion: the dense workspace now belongs to this alignment too
+    (sparse_dir / FEATURES_RECORD).write_text(json.dumps(features, indent=2), encoding="utf-8")
     if args.control_points_mode == "automatic":
         detections_path = control_points_dir / "detections.json"
         if detections_path.exists():
@@ -4650,6 +4666,7 @@ def main():
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     if args.skip_export:
         if progress:
             progress.finish()

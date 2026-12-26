@@ -1,11 +1,12 @@
 {
+  "depth_model_missing": "Computed without the depth model: ceilings and plain walls may have gaps.",
   "licence": {
     "commercial": "Licence of the chain: commercial use allowed",
     "not_commercial": "Licence of the chain: no commercial use",
     "commercial_hint": "All programs and models used allow commercial use (see docs/licences.md for the duties).",
     "reason": {
       "siftgpu": "SiftGPU for the alignment (education and research only)",
-      "features_unrecorded": "older run: alignment with SiftGPU (education and research only)",
+      "features_unrecorded": "origin of the alignment not recorded: older run with SiftGPU (education and research only) or an interrupted run",
       "depth_large": "depth model Depth Anything V2 Large (CC-BY-NC-4.0)",
       "splat": "splat made with a program for non-commercial use only"
     }
