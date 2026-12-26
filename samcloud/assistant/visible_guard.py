@@ -50,6 +50,7 @@ MIN_EXTENT = 0.7  # own evidence: the points reach over this share of the size
 HIDDEN_DEPTH_M = 1.0  # a body may be seen from the front only, when it is not deeper than this
 UPRIGHT = ("wall", "opening", "fence", "site_wall")
 KEY_NO_CLOUD = "assistant.edit.visible_no_cloud"
+KEY_HOLE = "assistant.edit.visible_hole"
 MIRROR_REACH_M = 6.0
 MIRROR_MATCH_M = 0.06
 MIRROR_SHARE = 0.6
@@ -369,7 +370,8 @@ def _lost(scan: _Scan, start: State, now: State, element_id: str, *, trusted: Ca
     return {"kind": kind, "points": points, "tags": tags, "cover": cover} if cover >= MIN_COVER else None
 
 
-def _refuse(kind: str, element_id: str, count: int, cover: float, because: str, *, removed: bool = True, measured: bool = True) -> None:
+def _refuse(kind: str, element_id: str, count: int, cover: float, because: str, *, removed: bool = True, measured: bool = True,
+            hole: bool = False) -> None:
     from samcloud.assistant.edits import EditError
 
     if not measured:
@@ -378,12 +380,13 @@ def _refuse(kind: str, element_id: str, count: int, cover: float, because: str, 
             "most of it) is refused; report it instead.", key=KEY_NO_CLOUD, params={"id": element_id})
     tail = f" '{because}' is not confirmed by the measurement." if because else ""
     done = "Do not remove it." if removed else "This change takes the element away from its points."
+    seen = (f"the wall around it is scanned and {cover:.0%} of the {kind} is an open hole that no other opening explains." if hole else
+            f"{count} points inside it cover {cover:.0%} of the {kind} and no other element with evidence of its own explains them.")
     raise EditError(
-        f"{element_id} is visible in the scan: {count} points inside it cover {cover:.0%} of the {kind} and no other element "
-        f"with evidence of its own explains them.{tail} {done} Correct it instead: another class or name (set_furniture_class, "
+        f"{element_id} is visible in the scan: {seen}{tail} {done} Correct it instead: another class or name (set_furniture_class, "
         "rename_element, a convert_* tool), its size, height, position or shape so that it fits the points (first move it onto them, then resize it). To replace it, add "
         "the better element (measured from the points) first and remove this one afterwards.",
-        key=KEY, params={"id": element_id, "points": count, "cover": round(100 * cover)})
+        key=KEY_HOLE if hole else KEY, params={"id": element_id, "points": count, "cover": round(100 * cover)})
 
 
 def _changed(old: State, new: State) -> list[str]:
@@ -532,7 +535,7 @@ def _check_opening(start: Any, after: Any, opening: Any, volume: tuple[Any, floa
             beside, _tags = scan.pick(part, low, high)
             seen.append(_cover((part, low, high), beside, CELL_M, axis) if len(beside) else 0.0)
     if seen and min(seen) >= 0.5 and inner < 0.2:
-        _refuse(opening.kind, opening.id, len(points), 1.0 - inner, because, removed=removed)
+        _refuse(opening.kind, opening.id, len(points), 1.0 - inner, because, removed=removed, hole=True)
     return links
 
 
@@ -610,7 +613,7 @@ def unexplained_edits(proposal: Any, records: list[dict[str, Any]]) -> list[str]
             try:
                 proposal.apply(op, replay=True)
             except EditError as error:
-                if error.key in (KEY, KEY_NO_CLOUD):
+                if error.key in (KEY, KEY_HOLE, KEY_NO_CLOUD):
                     bad.append(str(record.get("id")))
                     break
             except Exception as error:  # noqa: BLE001 - an op that needs more than the model: not judged here
@@ -632,4 +635,4 @@ def _safe(function: Callable[..., Any], *arguments: Any) -> Any:
         return None
 
 
-__all__ = ["BECAUSE", "EXCEPTIONS", "KEY", "KEY_NO_CLOUD", "bundles", "check_indoor", "check_outdoor", "unexplained_edits"]
+__all__ = ["BECAUSE", "EXCEPTIONS", "KEY", "KEY_HOLE", "KEY_NO_CLOUD", "bundles", "check_indoor", "check_outdoor", "unexplained_edits"]

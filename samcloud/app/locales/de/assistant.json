@@ -139,6 +139,7 @@
     "bad_params": "Fehlender oder ungültiger Wert: {param}.",
     "visible": "{id} ist im Scan sichtbar ({points} Punkte, {cover} % Abdeckung) und verschwindet nicht: bitte umklassieren, umbenennen oder die Form an die Punkte anpassen.",
     "stair_found": "Die neue Berechnung hat hier die ganze Treppe {id} erkannt; diese Änderung hatte nur einen Teil davon ergänzt.",
+    "visible_hole": "{id} ist im Scan als Loch in der Wand sichtbar ({cover} % offen) und verschwindet nicht: bitte Art oder Grösse an den Scan anpassen.",
     "visible_no_cloud": "Die Punktwolke lässt sich nicht lesen, darum wurde {id} nicht entfernt oder stark verkleinert.",
     "unknown_op": "Unbekannte Bearbeitung {op}.",
     "unknown_kind": "Unbekannter Objekttyp {kind}.",

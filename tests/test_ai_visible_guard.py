@@ -42,7 +42,8 @@ def _refused(plan: Any, cloud: ProjectCloud, *ops: EditOp) -> None:
         proposal.apply(op)
     with pytest.raises(EditError) as error:
         proposal.apply(ops[-1])
-    assert error.value.key == KEY and "set_furniture_class" in error.value.message
+    assert error.value.key.startswith(KEY) and "set_furniture_class" in error.value.message
+    assert error.value.params["points"] or "open hole" in error.value.message  # never "0 points cover 100 %"
     assert len(proposal.ops) == len(ops) - 1  # nothing changed
 
 
@@ -282,7 +283,7 @@ def test_outdoors_shrinking_and_moving_are_measured_too(tmp_path: Path) -> None:
                EditOp("offset_fence", fence.id, {"distance_m": 3.0})):
         with pytest.raises(EditError) as error:
             domain.new_proposal(scene).apply(op)
-        assert error.value.key == KEY, op
+        assert error.value.key.startswith(KEY), op
     low = tree.model_copy(update={"params": tree.params.model_copy(update={"height": 1.6, "crown_diameter": 2.0})})
     bush = scene.model_copy(update={"elements": {**scene.elements, tree.id: low}})
     keep = OutdoorDomain(domain.project, "site", mode="outdoor")  # a conversion keeps the place and the size
@@ -309,7 +310,7 @@ def test_outdoors_a_scanned_tree_and_fence_stay_and_a_phantom_may_go(tmp_path: P
     for name, target in (("delete_tree", TREE_1["id"]), ("delete_fence", fence)):
         with pytest.raises(EditError) as error:
             domain.new_proposal(scene).apply(EditOp(name, target, {}))
-        assert error.value.key == KEY
+        assert error.value.key.startswith(KEY)
     tree = scene.elements[TREE_1["id"]]
     ghost = tree.model_copy(update={"id": "ghost", "params": tree.params.model_copy(update={"trunk_xy": (20.0, 32.0)})})
     haunted = scene.model_copy(update={"elements": {**scene.elements, "ghost": ghost}})
