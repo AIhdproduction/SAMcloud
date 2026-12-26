@@ -379,3 +379,31 @@ def test_a_narrow_flat_strip_beside_a_slope_keeps_the_slope_from_rising_over_it(
     assert [bool(step.get("plane")) for step in steps].count(False) == 1
     flat = next(step for step in steps if not step.get("plane"))
     assert flat["z"] == pytest.approx(2.2, abs=0.05) and Polygon(flat["outline"]).intersection(room).area == pytest.approx(1.92, abs=0.5)
+
+
+def test_a_ceiling_step_running_along_inside_a_wall_leaves_the_wall_its_body(tmp_path, monkeypatch):
+    from samcloud.bim.core.geometry.roof import TopFace
+    from samcloud.bim.core.ifc import writer
+
+    scene = build_scene(scene_tests.make_plan())
+    geometry = compute_scene_geometry(scene)
+    key = next(o.host_wall_id for o in geometry.openings.values())
+    wall = geometry.walls[key]
+    start, along = np.asarray(wall.axis_start) - np.asarray(geometry.origin), np.asarray(wall.direction)
+    across = np.asarray((-along[1], along[0]))
+    at = lambda s, t: tuple(start + along * s + across * t * wall.thickness)
+    length, top = wall.length, wall.top_z
+    faces = (  # the step runs at a slight angle through the thickness, the lower side slopes a little
+        TopFace(Polygon([at(0, -0.5), at(length, -0.5), at(length, 0.2), at(0, 0.45)]), (0.03 * along[0], 0.03 * along[1], top - 0.2)),
+        TopFace(Polygon([at(0, 0.45), at(length * 0.4, 0.35), at(length * 0.4, 0.5), at(0, 0.5)]), (0.0, 0.0, top)),
+        TopFace(Polygon([at(length * 0.4, 0.35), at(length, 0.2), at(length, 0.5), at(length * 0.4, 0.5)]), (0.0, 0.0, top)),
+    )
+    geometry.walls[key] = replace(wall, top_faces=faces)
+    monkeypatch.setattr(writer, "compute_scene_geometry", lambda _scene, *args, **kwargs: geometry)
+    write_ifc(scene, tmp_path / "step.ifc")
+    model = ifcopenshell.open(str(tmp_path / "step.ifc"))
+    item = next(entity for entity in model.by_type("IfcWall") if entity.Name == scene.elements[key].name)
+    body = next(entry for entry in item.Representation.Representations if entry.RepresentationIdentifier == "Body")
+    assert len(body.Items) == len(faces) and item.HasOpenings
+    shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), item).geometry
+    assert len(shape.faces) > 0

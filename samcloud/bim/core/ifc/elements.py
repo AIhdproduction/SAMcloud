@@ -266,8 +266,13 @@ def write_walls(ctx: ExportContext) -> None:
                     shapes.extrusion(f, shapes.polygon_profile(f, *_rings(face.outline, in_wall)), face.plane[2] - geometry.base_z) for face in geometry.top_faces
                 ])
             else:
-                parts = unary_union([face.outline.buffer(1e-4) for face in geometry.top_faces])
-                meshes = [prism_mesh([face for face in geometry.top_faces if face.outline.intersects(part)], geometry.base_z) for part in getattr(parts, "geoms", [parts])]
+                if any(face.outline.buffer(-0.45 * geometry.thickness).is_empty for face in geometry.top_faces):
+                    # a step runs along inside the wall: openings cannot be cut out of one body with such slivers, viewers then lose the wall
+                    groups = [[face] for face in geometry.top_faces]
+                else:
+                    parts = unary_union([face.outline.buffer(1e-4) for face in geometry.top_faces])
+                    groups = [[face for face in geometry.top_faces if face.outline.intersects(part)] for part in getattr(parts, "geoms", [parts])]
+                meshes = [prism_mesh(group, geometry.base_z) for group in groups]
                 body = shapes.tessellation_representation(ctx, [
                     shapes.triangulated_face_set(f, [(*in_wall(x, y), z - geometry.base_z) for x, y, z in vertices], triangles) for vertices, triangles in meshes if triangles
                 ])
