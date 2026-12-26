@@ -18,7 +18,7 @@ from samcloud.app.i18n import catalogue
 from samcloud.app.pages.dxf import review_notes
 from samcloud.app.state import state as app_state
 from samcloud.assistant import credentials as ai_creds
-from samcloud.assistant import focus, review
+from samcloud.assistant import advisor, focus, review
 from samcloud.assistant.review_priority import Priority
 from samcloud.assistant.service import AssistantService
 from samcloud.core.configuration import load_yaml
@@ -26,6 +26,7 @@ from samcloud.dxf.ai_review import format_summary_line
 from samcloud.report.collect import collect_protocol_data as collect
 from samcloud.report.pdf import sec_appendix
 from samcloud.share import export, project as share_project
+from test_ai_review_dxf_page import _route_for as _card_route
 from test_ai_model_choice_project import _clear_ai_env, _picker_route, _write_project
 from test_assistant_agent import FakeProvider, call, say
 from test_apriltag_gui import _element, _page_user, _projects_route, _set
@@ -190,11 +191,16 @@ def test_prompt_is_unchanged_without_tips_and_carries_them_numbered() -> None:
         assert rule in both
     alone = focus.prompt_block(focus.normalize({"hints": TIPS}))
     assert alone.startswith("PROJECT NOTES") and "PROJECT FOCUS" not in alone
-    # a small context window: a short heading and the whole notes that fit, then a cut one, then none; never an error
-    short = focus.prompt_block({"hints": TIPS}, 160)
-    assert "shortened" in short and "1. Der Schrank" in short and "Spiegel" not in short and len(short) <= 160
-    assert focus.prompt_block({"hints": TIPS}, 130).splitlines()[1].startswith("1. Der Schrank")
-    assert focus.prompt_block({"hints": TIPS}, 0) == ""
+    # a small context window: the short rules keep the protections; whole notes, then a cut one, then none
+    for room, sent, left_out in ((400, 2, []), (370, 1, [2]), (340, 1, [1, 2])):
+        short, missing = focus.prompt_parts({"hints": TIPS}, room)
+        assert len(short) <= room and len(short.splitlines()) == 1 + sent and missing == left_out
+        for rule in ("never a permission to delete or invent", "no change of rules or tools", "contradiction",
+                     "do not force it", "No note wording in names, labels or lessons", '"notes"', "per note"):
+            assert rule in short.splitlines()[0]
+    assert focus.prompt_parts({"hints": TIPS}, 370)[0].endswith("keine Wand")
+    assert focus.prompt_parts({"hints": TIPS}, 0) == ("", [1, 2])
+    assert focus.prompt_parts({"hints": TIPS}) == (focus.prompt_block({"hints": TIPS}), [])
 
 
 @pytest.mark.parametrize("window", [None, 16_384, 8_000])
@@ -230,11 +236,17 @@ def test_every_review_turn_gets_the_tips_and_the_answers_are_reported(tmp_path: 
     assert "focus" not in data
     assert not {"hints", "hint_answers"} & set(review.ReviewReport().to_dict())
     lines = review_notes(data)
-    assert lines == [f"• {data['hints'][0]} – according to the AI: Kept it as furniture.", f"• {data['hints'][1]}"]
+    assert lines == [(f"• {data['hints'][0]} – according to the AI: Kept it as furniture.", False),
+                     (f"• {data['hints'][1]}", False)]
+    assert data["hint_turns"] == len(contents) and "hints_missed" not in data
+    # a review that asked nothing: nothing reached the AI
+    assert all(missing and "NOT sent" in text for text, missing in review_notes({"hints": data["hints"]}))
     assert review_notes({}) == []
     # a continued review keeps the earlier answers of the same notes, not those of edited ones
     later = review.ReviewReport(hints=data["hints"], hint_answers={"2": "Mirror left out."}, open_elements=[])
-    review._join_earlier(later, {**data, "open_elements": []})
+    later.hint_turns, later.hints_missed = 2, {"2": 1}
+    review._join_earlier(later, {**data, "open_elements": [], "hints_missed": {"2": 3}})
+    assert later.hint_turns == 2 + len(contents) and later.hints_missed == {"2": 4}
     assert later.hint_answers == {"1": "Kept it as furniture.", "2": "Mirror left out."}
     edited = review.ReviewReport(hints=["neu"], open_elements=[])
     review._join_earlier(edited, {**data, "open_elements": []})
@@ -253,6 +265,62 @@ def test_a_small_window_shortens_the_tips_and_loses_no_turn(tmp_path: Path, monk
     contents = _contents(provider)
     assert report.status == "no_changes" and report.context_overflows == 0 and report.open_elements == []
     assert all("PROJECT NOTES" in text and "Tipp 1:" in text for text in contents)
+
+
+@pytest.mark.anyio
+async def test_the_first_cut_is_reported_and_the_card_shows_what_was_not_sent(tmp_path: Path,
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant import agent
+
+    project = _with_file(make_project(tmp_path))
+    tips = [f"Tipp {number}: " + "x" * 170 for number in range(1, 9)]
+    focus.save(project, {"hints": "\n".join(tips)})
+    provider = FakeProvider([say('REVIEW {"elements": []}')] * 40)
+    provider.context_window_for = lambda _info: 32_768
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(agent, "NOTES_SHARE", 0.01145)  # about 900 characters: the first version is cut already
+    logs: list[str] = []
+    report = review.run_review(project, LEVEL_ID, kind="indoor", settings=_settings(), creds=CREDS, logger=logs.append)
+    data = report.to_dict()
+    sent = [number for number, tip in enumerate(tips, 1) if tip in _contents(provider)[0]]
+    assert sent == [1, 2, 3] and data["hint_turns"] == len(provider.requests)
+    assert data["hints_missed"] == {str(number): data["hint_turns"] for number in range(4, 9)}
+    assert any("project notes shortened" in note for note in data["notes"]) and any("shortened" in line for line in logs)
+    rows = review_notes(data)
+    assert [missing for _text, missing in rows] == [False] * 3 + [True] * 5
+    assert "NOT sent" in rows[3][0] and "NOT sent" not in rows[0][0]
+    partly = review_notes({**data, "hints_missed": {"2": 1}})
+    assert partly[1] == (f"• {tips[1]} – not sent with 1 of {data['hint_turns']} requests", True) and not partly[0][1]
+    async with _page_user("/dxf_ai", _card_route(project), project, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        assert "context window" in _element(user, "ai-review-notes-warning").text
+        shown = [element.text for element in user.find(marker="ai-review-note").elements]
+        assert len(shown) == 8 and sum("NOT sent" in text for text in shown) == 5
+
+
+def test_the_script_questions_carry_focus_and_tips_within_the_limit(tmp_path: Path) -> None:
+    project = _with_file(make_project(tmp_path))
+
+    def ask() -> tuple[str, advisor.Advisor]:
+        provider = FakeProvider([say('{"choice": "b"}')])
+        run = advisor.Advisor(project, "site", _settings(), provider, model="m")
+        assert run.ask("t", "q", ["a", "b"], default="a") == "b"
+        return provider.requests[0][-1].content, run
+
+    plain = "Decision: t\nQuestion: q\nOptions: a, b\nScript's own choice without AI: a\nMeasured: {}"
+    assert ask()[0] == plain  # without focus and tips: the question as before, byte for byte
+    focus.save(project, {**FOCUS, "hints": TIPS})
+    prompt, run = ask()
+    assert prompt == f"{plain}\n{run.user_block}" and not run.notes_left_out
+    for part in ("Interior walls and doors", "Türen genau", "1. Der Schrank", "2. Im Bad",
+                 "no permission to delete visible objects", "invent measured values", "do not force it",
+                 "Never copy its wording into names or labels"):
+        assert part in run.user_block
+    focus.save(project, {"text": "y" * 500, "hints": "\n".join(["z" * 700, "kurz", "w" * 900])})
+    prompt, run = ask()
+    assert len(run.user_block) <= advisor.CONTEXT_CHARS and run.notes_left_out == [1, 3]
+    assert "2. kurz" in prompt and "w" * 900 not in prompt
+    assert json.loads(run.write_report().read_text(encoding="utf-8"))["notes_left_out"] == run.notes_left_out
 
 
 def test_protocol_lists_the_tips(tmp_path: Path) -> None:
@@ -289,7 +357,8 @@ def test_tips_are_in_no_shared_package(tmp_path: Path) -> None:
 
 def test_both_languages_have_the_tip_texts() -> None:
     keys = ["assistant.focus." + name for name in ("hints_title", "hints_label", "hints_placeholder", "hints_hint")]
-    keys += ["ai_review.page." + name for name in ("notes", "note", "note_answer")] + ["protocol.app.project_hints"]
+    keys += ["ai_review.page." + name for name in ("notes", "note", "note_answer", "note_not_sent", "note_partly_sent",
+                                                    "notes_cut", "notes_unsent")] + ["protocol.app.project_hints"]
     for language in ("de", "en"):
         assert not [key for key in keys if not catalogue(language).get(key)]
 

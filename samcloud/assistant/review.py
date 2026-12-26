@@ -370,6 +370,8 @@ class ReviewReport:
     focus: str = ""  # the project focus of this run as text (samcloud.assistant.focus)
     hints: list[str] = field(default_factory=list)  # the user's notes about the place, one per line
     hint_answers: dict[str, str] = field(default_factory=dict)  # {note number: what the AI says it did}
+    hint_turns: int = 0  # answered requests of the review while there were notes
+    hints_missed: dict[str, int] = field(default_factory=dict)  # {note number: of these, without the whole note}
     turns: int = 0
     applied_edits: int = 0  # element changes written to edits.json and applied
     history_rejected_edits: int = 0
@@ -537,7 +539,7 @@ class ReviewReport:
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
-        for name in ("focus", "hints", "hint_answers"):
+        for name in ("focus", "hints", "hint_answers", "hint_turns", "hints_missed"):
             if not data[name]:
                 data.pop(name)
         data["total_tokens"] = self.total_tokens
@@ -658,6 +660,9 @@ def _join_earlier(report: ReviewReport, earlier: dict[str, Any]) -> None:
     report.edit_ids = list(dict.fromkeys([*(earlier.get("edit_ids") or []), *report.edit_ids]))
     report.suggestions = list(dict.fromkeys([*(earlier.get("suggestions") or []), *report.suggestions]))
     if earlier.get("hints") == report.hints:  # edited notes: the old answers no longer belong to their numbers
+        report.hint_turns += int(earlier.get("hint_turns") or 0)
+        for number, count in (earlier.get("hints_missed") or {}).items():
+            report.hints_missed[number] = report.hints_missed.get(number, 0) + int(count)
         later, report.hint_answers = report.hint_answers, {}
         _add_hint_answers(report, dict(earlier.get("hint_answers") or {}))
         _add_hint_answers(report, later)
@@ -2892,8 +2897,13 @@ def _review(
             if item not in report.suggestions
         )
         _add_hint_answers(report, prompts.parse_review_notes(result.reply))
+        if report.hints and result.error is None:  # which notes this request really carried
+            report.hint_turns += 1
+            for number in result.notes_missing:
+                if number <= len(report.hints):
+                    report.hints_missed[str(number)] = report.hints_missed.get(str(number), 0) + 1
         cut = "project notes shortened in some turns: the context window is too small"
-        if getattr(result, "notes_cut", False) and cut not in report.notes:
+        if result.notes_cut and cut not in report.notes:
             report.notes.append(cut)
             log(cut)
         actions: dict[str, tuple[str, str | None]] = {}

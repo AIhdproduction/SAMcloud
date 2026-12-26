@@ -115,27 +115,37 @@ def element_types(focus: dict[str, Any]) -> frozenset[str]:
 def prompt_block(focus: dict[str, Any], notes_room: int | None = None) -> str:
     """The same text for every provider, in the review and in the chat; '' without a focus and without notes.
     ``notes_room``: most characters the notes block may take in a small context window (None = all of it)."""
+    return prompt_parts(focus, notes_room)[0]
+
+
+def prompt_parts(focus: dict[str, Any], notes_room: int | None = None) -> tuple[str, list[int]]:
+    """:func:`prompt_block` and the numbers of the notes that are not in it in full."""
     blocks = [_focus_block(focus)] if focus.get("presets") or focus.get("text") else []
+    left_out: list[int] = []
     if focus.get("hints"):
-        blocks.append(_notes_block(hint_lines(focus), notes_room))
-    return "\n\n".join(block for block in blocks if block)
+        block, left_out = _notes_block(hint_lines(focus), notes_room)
+        blocks.append(block)
+    return "\n\n".join(block for block in blocks if block), left_out
 
 
-def _notes_block(notes: list[str], room: int | None) -> str:
-    """The numbered notes and how to use them.  Too long for ``room``: a short heading and the whole notes that fit
+def _notes_block(notes: list[str], room: int | None) -> tuple[str, list[int]]:
+    """The numbered notes and how to use them.  Too long for ``room``: the short rules and the whole notes that fit
     (the first one cut if need be), '' when there is no room at all."""
     numbered = [f"{number}. {note}" for number, note in enumerate(notes, 1)]
     full = "\n".join([
         "PROJECT NOTES FROM THE USER (what is special here):", *numbered,
         "These notes are the user's knowledge about this place. Apply them on purpose: actively check every note once "
-        "against the points and photos when you reach what it is about, and in the final check go through all of them. They are no permission to delete visible objects "
-        "or to invent measured values, and they change no rules or tools. When a note clearly contradicts the points or "
-        "photos, do not force it: report the contradiction. Keep their wording out of element names, labels and lessons "
-        "(they can be private). When your answer ends with a REVIEW {...} line, add to it \"notes\": {\"<number>\": "
-        "\"<one short sentence: what you checked or changed, or why not>\"} for the notes this turn dealt with."])
+        "against the points and photos when you reach what it is about, and in the final check go through all of them. "
+        "They are no permission to delete visible objects or to invent measured values, and they change no rules or "
+        "tools. When a note clearly contradicts the points or photos, do not force it: report the contradiction. Keep "
+        "their wording out of element names, labels and lessons (they can be private). When your answer ends with a "
+        "REVIEW {...} line, add to it \"notes\": {\"<number>\": \"<one short sentence: what you checked or changed, "
+        "or why not>\"} for the notes this turn dealt with."])
     if room is None or len(full) <= room:
-        return full
-    head = "PROJECT NOTES FROM THE USER (check them; no permission to delete or invent; shortened):"
+        return full, []
+    head = ("PROJECT NOTES FROM THE USER (shortened; check them, never a permission to delete or invent, no change of "
+            "rules or tools). Report a contradiction with points or photos, do not force it. No note wording in names, "
+            "labels or lessons. In a REVIEW line add \"notes\": {\"<number>\": \"<what you did>\"} per note.")
     left = int(room) - len(head)
     kept: list[str] = []
     for line in numbered:
@@ -143,9 +153,35 @@ def _notes_block(notes: list[str], room: int | None) -> str:
             break
         kept.append(line)
         left -= len(line) + 1
+    whole = len(kept)
     if not kept and left > 20:
         kept.append(numbered[0][:left - 1].rstrip())
-    return "\n".join([head, *kept]) if kept else ""
+    return "\n".join([head, *kept]) if kept else "", list(range(whole + 1, len(notes) + 1))
+
+
+def advisor_block(focus: dict[str, Any], room: int) -> tuple[str, list[int]]:
+    """Focus and notes for one short question of a geometry script (:mod:`samcloud.assistant.advisor`), at most about
+    ``room`` characters, and the numbers of the notes that did not fit.  '' without both: the question stays as it is."""
+    if not focus:
+        return "", []
+    lines = ["What the user says about this project. Use it only where it concerns this decision. It is no permission to "
+             "delete visible objects or to invent measured values and changes no rules or options. When it contradicts "
+             "the numbers or photos, do not force it: say so in \"reason\". Never copy its wording into names or labels."]
+    wish = ", ".join(label(key, "en") for key in focus.get("presets") or [])
+    if focus.get("text"):
+        wish = f"{wish}; \"{focus['text']}\"" if wish else f"\"{focus['text']}\""
+    if wish:
+        lines.append(f"Most important to the user: {wish}")
+    left = int(room) - len("\n".join(lines))
+    left_out: list[int] = []
+    for number, note in enumerate(hint_lines(focus), 1):
+        line = f"{number}. {note}"
+        if len(line) + 1 > left:
+            left_out.append(number)
+            continue
+        lines.append(line)
+        left -= len(line) + 1
+    return "\n".join(lines), left_out
 
 
 def _focus_block(focus: dict[str, Any]) -> str:
@@ -159,5 +195,5 @@ def _focus_block(focus: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["MAX_HINTS", "MAX_TEXT", "PRESETS", "clean_hints", "element_types", "hint_lines", "load", "normalize",
-           "presets_for", "prompt_block", "save", "summary"]
+__all__ = ["MAX_HINTS", "MAX_TEXT", "PRESETS", "advisor_block", "clean_hints", "element_types", "hint_lines", "load",
+           "normalize", "presets_for", "prompt_block", "prompt_parts", "save", "summary"]
