@@ -132,15 +132,6 @@ def test_beam_over_open_floor_is_no_wall_but_the_lintel_of_a_gate_is():
     assert unproven_walls(gate) == {}
 
 
-def test_a_stub_out_of_the_tooth_of_a_panelling_goes_and_a_pier_stays():
-    stub = ((2, 0), (2, 0.55), (1, 0), 0.2, True, "one-sided")
-    floor = _plate(0, -1, 4, 2, 0.0)
-    turned = lambda low, high: _surface(low, high, 2.0)[:, [1, 0, 2, 3]]  # noqa: E731
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.04), turned(0.2, 0.38)], floor)) == {0: "sparse"}
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.55)], floor)) == {}
-    assert unproven_walls(_scan([stub], [turned(0.0, 0.2), turned(0.35, 0.55)], floor)) == {}  # something stands before a part of it
-
-
 def test_wall_behind_a_cupboard_stays_and_a_sparse_front_goes():
     wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
     assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.0)])) == {}  # hidden up to 1 m, no floor seen in it
@@ -184,6 +175,15 @@ def test_wall_under_a_flight_ends_at_its_underside_and_a_real_wall_stays():
     walls_end_below_stairs(beside, _surface(1.2, 3.6, 1.3, 0.0, 2.6))
     regions = [Polygon(ring) for ring in beside.stairs[0]["walls_end_below"]["outlines"]]
     assert all(region.distance(Polygon([(1.3, 1.29), (3.5, 1.29), (3.5, 1.31), (1.3, 1.31)])) > 0 for region in regions)
+
+
+def test_a_stub_out_of_the_tooth_of_a_panelling_goes_and_a_pier_stays():
+    stub = ((2, 0), (2, 0.55), (1, 0), 0.2, True, "one-sided")
+    floor = _plate(0, -1, 4, 2, 0.0)
+    turned = lambda low, high: _surface(low, high, 2.0)[:, [1, 0, 2, 3]]  # noqa: E731
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.04), turned(0.2, 0.38)], floor)) == {0: "sparse"}
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.55)], floor)) == {}
+    assert unproven_walls(_scan([stub], [turned(0.0, 0.2), turned(0.35, 0.55)], floor)) == {}  # something stands before a part of it
 
 
 def test_shell_findings_name_what_is_open():
