@@ -100,6 +100,8 @@ class CeilingGeometry:
     """Walls of the storey the outline depends on (empty when not trimmed)."""
     piece_count: int = 1
     """Number of pieces the walls cut the envelope into (this ceiling takes one)."""
+    rises_to: tuple[float, float, float] | None = None
+    """Upper plane of a closure between two ceilings (project coordinates); it is no ceiling over a room."""
 
     @property
     def bottom_z(self) -> float:
@@ -262,4 +264,5 @@ def compute_ceiling_geometry(
         trimmed=trimmed,
         wall_ids=wall_ids,
         piece_count=piece_count,
+        rises_to=None if params.rises_to is None else (float(params.rises_to[0]), float(params.rises_to[1]), float(params.rises_to[2])),
     )

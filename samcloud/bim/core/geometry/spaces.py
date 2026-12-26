@@ -32,6 +32,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from samcloud.bim.core.geometry._math import Vec2, oriented, shifted, unshifted
+from samcloud.bim.core.geometry.roof import TopFace, ceiling_plane, top_faces, top_z, touches_slope, volume
 from samcloud.bim.core.geometry.slabs import CeilingGeometry, SlabGeometry, local_polygon
 from samcloud.bim.core.geometry.walls import WallGeometry
 from samcloud.bim.core.model import SpaceElement, Storey
@@ -44,6 +45,8 @@ MIN_ROOM_AREA = 1e-6
 TOUCH_TOLERANCE = 1e-3
 """Walls closer than this to the room boundary bound the room (m)."""
 MIN_OVERLAP_AREA = 1e-6
+ENCLOSED_ROOM_M2 = 1.0
+"""A smaller hole of a room is a pier, a larger one a room or shaft of its own."""
 
 
 @dataclass(frozen=True)
@@ -86,14 +89,18 @@ class SpaceGeometry:
     ceiling_ids: tuple[str, ...]
     matched_by: str
     issues: tuple[str, ...] = ()
+    top_faces: tuple[TopFace, ...] = ()
+    """Parts of a room under a sloped ceiling or a ceiling in steps (``ceiling_z`` is the highest point); () for a flat one."""
+    origin: Vec2 = (0.0, 0.0)
+    """Local origin of ``top_faces``."""
 
     @property
     def gross_volume(self) -> float:
-        return self.gross_area * self.height
+        return self.net_volume if self.top_faces else self.gross_area * self.height
 
     @property
     def net_volume(self) -> float:
-        return self.net_area * self.height
+        return volume(self.top_faces, self.floor_z) if self.top_faces else self.net_area * self.height
 
     @property
     def quantities(self) -> dict[str, float]:
@@ -297,7 +304,8 @@ def _explicit_space_geometry(
         storey_id=storey_id,
         exterior=exterior,
         holes=holes,
-        gross_area=float(shell.area),
+        # a room inside this one counts for itself; a pier belongs to the gross area
+        gross_area=float(polygon.area) + math.fsum(area for hole in holes if (area := float(Polygon(shifted(hole, origin)).area)) < ENCLOSED_ROOM_M2),
         net_area=float(polygon.area),
         perimeter=float(shell.exterior.length),
         representative_point=(float(point.x) + origin[0], float(point.y) + origin[1]),
@@ -316,6 +324,7 @@ def _explicit_space_geometry(
             key
             for key, ceiling in ceilings.items()
             if ceiling.storey_id == storey_id
+            and ceiling.rises_to is None
             and ceiling.polygon(origin).intersection(polygon).area > MIN_OVERLAP_AREA
         ),
     )
@@ -324,6 +333,12 @@ def _explicit_space_geometry(
     if shell_floor is not None and ceiling_z > shell_floor:
         # measured room floor of the plane shell (samcloud.bim.plane_shell): the space height is ceiling - that floor
         floor_z = shell_floor
+    faces: tuple[TopFace, ...] = ()
+    if source == "ceiling" and polygon.is_valid:
+        above = [(ceilings[key].polygon(origin), ceiling_plane(ceilings[key], origin)) for key in room.ceiling_ids]
+        if touches_slope(above, polygon):
+            faces = tuple(top_faces(polygon, above, floor_z))
+            ceiling_z = top_z(faces) if faces else ceiling_z
     if source == "none":
         issues.append("space height unknown: no ceiling, storey height or wall")
     elif source != "ceiling":
@@ -345,6 +360,8 @@ def _explicit_space_geometry(
         ceiling_ids=room.ceiling_ids,
         matched_by="outline",
         issues=tuple(issues),
+        top_faces=faces,
+        origin=origin,
     )
 
 

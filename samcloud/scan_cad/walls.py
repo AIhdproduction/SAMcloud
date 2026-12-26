@@ -22,6 +22,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 WALL_CODE = 100
+FLOOR_CODE = 102
 OFFSET_M, ALONG_M, HEIGHT_M = 0.01, 0.05, 0.20  # raster of one direction: across the wall, along it, height bins
 HALF_BAND = 2  # +-2 cm: scanner noise 1-1.5 cm plus registration
 MIN_CONTRAST = 2.0  # points on a face against the fewer of the points beside it; a surface measures 5 and more
@@ -103,6 +104,7 @@ class ScanWalls:
     ceiling: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # x, y, height above the floor
     rays: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))  # scanner and measured point, each x, y, height
     frames: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # wall, door and window points: x, y, height, class
+    floor: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # plan points where the floor was seen
 
 
 def _runs(flags: np.ndarray, gap: int) -> list[tuple[int, int]]:
@@ -441,7 +443,8 @@ def wall_band(face: ScanFace, wall: ScanWall) -> Polygon:
 def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str) -> tuple[np.ndarray, ...]:
     """Thinned wall points of a storey cloud (x, y, height), the vector to where they were seen from and whether that was outdoors;
     last the wall, door and window points (x, y, height, class) for the glazing, the ceiling points (x, y, height), the
-    plan points at the height of door frame heads and a sample of the laser rays (scanner, point) of the known stations.
+    plan points at the height of door frame heads, a sample of the laser rays (scanner, point) of the known stations and the plan
+    points of the floor.
 
     A tripod scan names the station of every point (``point_source_id``); points without one are left out, their solid side is
     unknown.  A mobile scan has no stations, only the cameras along its way, and a cloud may name no station at all: then every
@@ -454,14 +457,14 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
     mobile = [int(item["index"]) for item in items if not item.get("scanner_position") and item.get("camera_position") and item.get("index") is not None]
     views = [(item.get("scanner_position") or item.get("camera_position"), item.get("scene") == "outdoor") for item in items
              if item.get("scanner_position") or item.get("camera_position")]
-    empty = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool), np.zeros((0, 4)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 6))
+    empty = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool), np.zeros((0, 4)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 6)), np.zeros((0, 2))
     if not views:
         return empty
     position, outside = np.full((65536, 3), np.nan), np.zeros(65536, dtype=bool)
     for index, item in known.items():
         position[index] = frame.to_local(np.asarray([item["scanner_position"]], dtype=float))[0] - (0, 0, floor_z)
         outside[index] = item.get("scene") == "outdoor"
-    parts, ids, frames, low, heads, rays = [], [], [], [], [], []
+    parts, ids, frames, low, heads, rays, floors = [], [], [], [], [], [], []
     free, free_parts = np.ones(65536, dtype=bool), []  # points of no station
     free[list(known)] = False
     grid = np.asarray((0.01, 0.01, 0.10))
@@ -472,6 +475,8 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
         head = frame.to_local(head)
         head = head[(head[:, 2] - floor_z >= FRAME_HEAD_M[0]) & (head[:, 2] - floor_z <= FRAME_HEAD_M[1]), :2]
         heads.append(np.unique(np.floor(head / 0.02).astype(np.int64), axis=0) * 0.02 + 0.01)
+        floor = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[codes == FLOOR_CODE])
+        floors.append(np.unique(np.floor(floor[np.abs(floor[:, 2] - floor_z) <= 0.06, :2] / 0.03).astype(np.int64), axis=0) * 0.03 + 0.015)
         near = np.isin(codes, (WALL_CODE, 103, 104))
         framed = np.column_stack((frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[near]), codes[near]))
         framed[:, 2] -= floor_z
@@ -518,7 +523,7 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
             view = seen_from(loose[:, :3], frames, places[here, :2], outdoors[here])
             points, seen = np.vstack((points, loose[:, :3])), np.vstack((seen, places[here][view, :2] - loose[:, :2]))
             outdoor = np.concatenate((outdoor, outdoors[here][view]))
-    return points, seen, outdoor, frames, np.vstack(low), np.vstack(heads), np.vstack(rays or [empty[-1]])
+    return points, seen, outdoor, frames, np.vstack(low), np.vstack(heads), np.vstack(rays or [empty[-2]]), np.vstack(floors)
 
 
 VIEWS_TRIED = 10  # indoors and as many outdoors
@@ -563,17 +568,22 @@ def seen_from(points: np.ndarray, blocking: np.ndarray, views: np.ndarray, outdo
 def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str, settings: ScanWallSettings) -> ScanWalls | None:
     """Faces and walls of a storey cloud, None when nothing tells which side of a wall was seen."""
     settings = replace(settings, tall_m=min(settings.tall_m, top_m - 0.25))
-    points, seen, outdoor, framed, ceiling, heads, rays = load_wall_points(source, frame, floor_z, top_m, project)
+    points, seen, outdoor, framed, ceiling, heads, rays, floor = load_wall_points(source, frame, floor_z, top_m, project)
     if not len(points):
         return None
     ceilings = LowCeilings.of(ceiling)
     faces = extract_faces(points, seen, outdoor, settings, ceilings)
+    from samcloud.scan_cad.evidence import without_unproven_walls
     from samcloud.scan_cad.glazing import glaze
+    from samcloud.scan_cad.roof import sloped_wall_points
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
     rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
+    slopes = sloped_wall_points(points[~outdoor], ceiling)  # from outdoors the tiles are seen
+    ceiling = np.vstack((ceiling, slopes[slopes[:, 2] >= KNEE_M]))
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
-    scan = without_reveals(glaze(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed), framed, top_m))
+    scan = without_unproven_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
+    scan = without_reveals(glaze(scan, framed, top_m))
     return without_open_leaves(scan, points) if top_m - 0.25 > FRAME_HEAD_M[1] else scan  # in a lower storey a wall is no taller than a door
 
 

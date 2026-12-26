@@ -256,7 +256,7 @@ def _solid_wall_union(geometry: Any, above: float | None = None) -> Any:
     solids = []
     for key, wall in geometry.walls.items():
         solid = _valid_footprint(wall.footprint)
-        if solid is None or (above is not None and float(wall.top_z) <= above):
+        if solid is None or (above is not None and (wall.top_faces or float(wall.top_z) <= above)):
             continue
         for opening in geometry.openings.values():
             if opening.host_wall_id != key or opening.z_max < wall.top_z - 1e-3:
@@ -273,7 +273,7 @@ def _qa_payload(
     plan: BuildingPlan, scene: Any, export: Any, report: Any, started: float, ifc_path: Path | str | None = None
 ) -> dict[str, Any]:
     geometry = compute_scene_geometry(scene)
-    wall_solids = [(footprint, float(g.top_z)) for footprint, g in ((_valid_footprint(g.footprint), g) for g in geometry.walls.values()) if footprint is not None]
+    wall_solids = [(footprint, float(g.top_z)) for footprint, g in ((_valid_footprint(g.footprint), g) for g in geometry.walls.values() if not g.top_faces) if footprint is not None]  # a wall cut at the ceilings never reaches into one
     wall_union = [footprint for footprint, _ in wall_solids]
     # A ceiling that lies ON a wall top (its underside at or above the wall top: the closed storey ceiling) does not overlap the wall;
     # only walls reaching above a ceiling's underside count (ceilings that end at the wall faces give the same numbers as before).
@@ -316,6 +316,11 @@ def _qa_payload(
     area_check = check_room_areas(build)
     for error in area_check["errors"]:
         warnings.append(f"room_areas: {error['room']} {error['name']}: plan {error['plan_m2']} m2 vs IFC {error['ifc_m2']} m2")
+    from samcloud.bim.shell_check import shell_report
+
+    shell = shell_report(scene, geometry)
+    for item in shell["findings"]:
+        warnings.append(f"shell: {item['kind']} {item['element']} at {item['at']}: {item['size']}")
     ids_n, express_n = len(report.ids_failures), len(report.express_findings)
     reimport_ok = report.reimport_checked and not report.reimport_mismatches
     overlaps = build.get("wall_overlaps", [])
@@ -340,6 +345,7 @@ def _qa_payload(
         "warnings": warnings,
         "summary": summary,
         "unreferenced": bool(report.unreferenced),
+        "shell": shell,
         "wall_overlaps": overlaps,
         "wall_overlap_count": len(overlaps),
         "ceiling_wall_overlap_max_m2": union_overlap,

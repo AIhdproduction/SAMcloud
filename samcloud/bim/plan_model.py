@@ -92,7 +92,8 @@ class PlanRoom:
     # Two-plane ceiling (gable / valley): both [a, b, c] (local units) and how they combine: min = ridge, max = valley.
     ceiling_planes: list[list[float]] | None = None
     ceiling_envelope: str = "min"
-    # Flat ceiling plateaus of a scanned room at different heights ({"outline": ring, "z"}, local units); None = one ceiling.
+    # Ceiling pieces of a scanned room, reaching over the walls beside them: flat plateaus at different heights ({"outline": ring,
+    # "z"}, local units) and roof slopes (also "plane": [a, b, c]); None = one ceiling.
     ceiling_steps: list[dict[str, Any]] | None = None
     # English display name set with ``name`` (the German one) by a rename; None = the DXF label tables translate ``name``.
     name_en: str | None = None

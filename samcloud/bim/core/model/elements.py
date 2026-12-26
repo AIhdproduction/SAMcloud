@@ -93,6 +93,13 @@ class OpaqueParams(ParamsBase):
     model_config = ConfigDict(extra="allow")
 
 
+class StairOver(_Strict):
+    """Region under a stair flight: a wall in it ends at the underside ``z = a x + b y + c``."""
+
+    outline: list[Point2] = Field(min_length=3)
+    plane: Point3
+
+
 class WallParams(ParamsBase):
     """Parameters of a straight wall."""
 
@@ -105,6 +112,12 @@ class WallParams(ParamsBase):
     layers: list[MaterialLayer] = Field(default_factory=list)
     function: WallFunction = WallFunction.UNKNOWN
     load_bearing: Tristate = Tristate.UNKNOWN
+    follows_ceiling: bool = False
+    """The wall ends at the ceilings above it (sloped roof, ceiling in steps); ``height`` counts where there is none."""
+    stairs_over: list[StairOver] = Field(default_factory=list)
+    """Flights that lead over a part of the wall: it ends below them there."""
+    cut_out: list[list[Point2]] = Field(default_factory=list)
+    """Plan regions another wall fills already: no body there."""
 
     @model_validator(mode="after")
     def _validate(self) -> WallParams:
@@ -164,6 +177,9 @@ class CeilingParams(ParamsBase):
     region_seed: Point2 | None = None
     """Plan point inside the piece this ceiling takes when the walls split the envelope (the
     largest piece when None)."""
+    rises_to: Point3 | None = None
+    """``(a, b, c)``: the body reaches from its underside up to the plane ``z = a x + b y + c`` instead of a thickness (the
+    vertical closure between two ceilings of different height)."""
 
     @model_validator(mode="after")
     def _validate(self) -> CeilingParams:
