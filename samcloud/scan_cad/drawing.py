@@ -46,13 +46,16 @@ def _around_the_house(site: Any, house: Any) -> None:
 
     space, window = site.modelspace(), house.buffer(SURROUNDINGS_M, join_style=2).difference(house)
     for tree in [entity for entity in space.query("INSERT") if entity.dxf.layer == "S-TREE"]:
-        tree.explode()
+        for part in tree.explode():
+            part.dxf.layer = "S-TREE"
     for entity in list(space):
         if not entity.dxf.layer.startswith(SITE_PREFIX):
             continue
         if entity.dxf.layer.startswith(NOT_ON_STOREY):
             space.delete_entity(entity)
             continue
+        entity.dxf.color = 256  # as its layer
+        entity.dxf.discard("true_color")
         if house.is_empty:  # nothing the surroundings could cover
             continue
         if entity.dxftype() in ("TEXT", "MTEXT", "INSERT", "HATCH"):

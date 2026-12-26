@@ -302,9 +302,9 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     for name in ("S-FENC", "S-TREE", "S-TREE-TEXT", "S-TOPO-TIN"):
         document.layers.add(name, color=30)
     symbol = document.blocks.new("TREE")
-    symbol.add_circle((0, 0), 2, dxfattribs={"layer": "S-TREE"})
+    symbol.add_circle((0, 0), 2)
     space.add_blockref("TREE", (11, 5), dxfattribs={"layer": "S-TREE"})  # its crown reaches over the house
-    space.add_line((-5, 5), (15, 5), dxfattribs={"layer": "S-FENC"})  # through the house
+    space.add_line((-5, 5), (15, 5), dxfattribs={"layer": "S-FENC", "true_color": 0x8B4513})  # through the house
     space.add_line((-5, 12), (100, 12), dxfattribs={"layer": "S-FENC"})  # leaves the neighbourhood of the house
     space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((5, 5))
     space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((12, 12))
@@ -321,6 +321,7 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     assert max(curve.bounds[2] for curve in curves) <= 10 + drawing.SURROUNDINGS_M + 1e-6
     assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(10)  # both sides stay
     assert document.layers.get("S-FENC").color == drawing.QUIET_COLOUR
+    assert all(entity.dxf.color == 256 and not entity.dxf.hasattr("true_color") for entity in space)
 
 
 @pytest.mark.parametrize("bottom, over_house, floats", [(0.0, False, False), (6.0, False, True), (6.0, True, False)])
