@@ -120,6 +120,19 @@ def test_specks_far_from_every_camera_inside_are_not_the_house():
     assert (zone[:len(xyz)][codes == 102] == 1).mean() > 0.97
 
 
+def test_the_front_of_the_house_next_door_is_outside():
+    """A row house: its neighbour's front runs on in the same plane, a camera at the window sees it from inside the opening."""
+    xyz, codes, _ = house()
+    front = plane((6.3, 14), 0.0, (0, 5))
+    sill = plane((6.3, 14), (0, 0.3), 1.0)  # window sills, taken for floor
+    points, kinds = np.concatenate([xyz, front, sill]), np.concatenate([codes, np.full(len(front), 100), np.full(len(sill), 102)])
+    cameras = np.array([[1, 2, 1.6], [3, 2.5, 1.6], [5, 2, 1.6], [3, 0.1, 1.6], [6.5, 1.0, 1.6], [0, -40, 1.6]], dtype=float)
+    zone = zones.split_zones(points, kinds, cameras, np.array([1, 1, 1, 1, 1, 2]))
+    added = np.arange(len(points)) >= len(xyz)
+    assert (zone[added & (points[:, 0] > 7.3)] == 2).all()
+    assert (zone[:len(xyz)][np.isin(codes, (100, 101, 102))] == 1).mean() > 0.97
+
+
 def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
     from plyfile import PlyData
 

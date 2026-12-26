@@ -26,6 +26,9 @@ OCCLUDERS = (100, 101, 102, 103, 6)  # LAS codes of walls, ceilings, floors, doo
 CEILING = 101
 FACADE_CODES = {6: 100, 100: 100}  # the outer face of an exterior wall, seen from outside
 WALL_REACH_M = 0.7  # farthest outer face from the inner one
+ROOM_CODES = (101, 102)  # ceiling, floor
+ROOM_CELL_M = 0.2  # a floor or ceiling is at least five cells wide
+ROOM_REACH_M = 1.0  # from its edge to the outer face of the wall, a bay or an unseen strip
 ISLAND_CELL_M = 1.0  # plan cells that connect the inside to its cameras ...
 ISLAND_DENSITY = 0.1  # ... when they hold this share of the points usual around a camera
 
@@ -109,6 +112,7 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
         outside |= both & ~covered
         zone[begin:begin + chunk] = np.where(outside, OUTDOOR, INDOOR)
     zone[(zone == INDOOR) & ~_reached_inside(places, zone == INDOOR, sides[INDOOR])] = OUTDOOR
+    zone[(zone == INDOOR) & ~_at_a_room(places, (zone == INDOOR) & np.isin(codes[first], ROOM_CODES))] = OUTDOOR
     return zone[inverse.ravel()]
 
 
@@ -124,6 +128,22 @@ def _reached_inside(places: np.ndarray, inside: np.ndarray, cameras: np.ndarray)
     typical = np.median(counts[near & (counts > 0)]) if (near & (counts > 0)).any() else 0.0
     regions, _ = label((counts >= ISLAND_DENSITY * typical) & (counts > 0) | near)
     return np.isin(regions, np.unique(regions[near]))[tuple(cells.T)]
+
+
+def _at_a_room(places: np.ndarray, level: np.ndarray) -> np.ndarray:
+    """Places over, under or right beside a floor or ceiling (``level``): the front of the house next door, seen along the
+    own one, has none.  Sills and lintels are too narrow to count; without any floor or ceiling every place passes."""
+    from scipy.ndimage import binary_closing, binary_dilation, binary_opening
+
+    reach = int(round(ROOM_REACH_M / ROOM_CELL_M))
+    cells = np.floor((places[:, :2] - places[:, :2].min(axis=0)) / ROOM_CELL_M).astype(int) + reach + 1
+    rooms = np.zeros(cells.max(axis=0) + reach + 2, dtype=bool)
+    rooms[tuple(cells[level].T)] = True
+    rooms = binary_opening(binary_closing(rooms, np.ones((3, 3))), np.ones((5, 5)))
+    if not rooms.any():
+        return np.ones(len(places), dtype=bool)
+    grid = np.hypot(*np.mgrid[-reach:reach + 1, -reach:reach + 1]) <= reach
+    return binary_dilation(rooms, grid)[tuple(cells.T)]
 
 
 def _mark(shape: tuple[int, ...], cells: np.ndarray) -> np.ndarray:
