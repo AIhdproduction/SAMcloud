@@ -25,6 +25,8 @@ SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "cur
 """Site elements merged into the building.  The facade is the outer face of the storey walls, a second building shell from
 the outdoor zone would duplicate it; a roof the scanner never saw is left out."""
 OUTSIDE_KINDS = ("furniture", "stair")  # merged when they stand outside the house
+FLOATING_M = 1.0  # a neighbouring building whose base is higher above the ground around it was not seen completely
+GROUND_REACH_M = 3.0
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
 FACADE_GREEN_M = 0.5  # climbing plants and scan noise on the outer face
@@ -134,6 +136,17 @@ def _outside(element: Any, house: Any) -> bool:
     return place is not None and not house.contains(Point(float(place[0]), float(place[1])))
 
 
+def _on_ground(building: Any, terrain: np.ndarray) -> bool:
+    """Was the building seen down to the ground?  From the street often only a roof behind a hedge is: that would float."""
+    vertices = np.asarray(building.params.vertices, dtype=float)
+    if not len(vertices) or not len(terrain):
+        return False
+    centre = vertices[:, :2].mean(axis=0)
+    reach = np.hypot(*(vertices[:, :2] - centre).T).max() + GROUND_REACH_M
+    around = terrain[np.hypot(*(terrain[:, :2] - centre).T) <= reach, 2]
+    return bool(len(around) and vertices[:, 2].min() <= np.median(around) + FLOATING_M)
+
+
 def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict[str, int]:
     """Add the site elements of the outdoor zone to the combined building ``scene``; {} without an outdoor result."""
     from shapely import contains_xy, prepare
@@ -151,7 +164,12 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     house = _house(plans, ground)
     prepare(house)
     counts: dict[str, int] = {}
-    neighbours = {key for key, element in outdoor.elements.items() if isinstance(element, BuildingElement) and _outside(element, house)}
+    others = {key for key, element in outdoor.elements.items() if isinstance(element, BuildingElement) and _outside(element, house)}
+    points = np.concatenate([np.asarray(e.params.vertices, dtype=float) for e in outdoor.elements.values()
+                             if isinstance(e, TerrainElement) and e.params.vertices] or [np.empty((0, 3))])
+    neighbours = {key for key in others if _on_ground(outdoor.elements[key], points)}
+    if others - neighbours:
+        print(f"{len(others - neighbours)} neighbouring building(s) left out: only their upper part was seen", flush=True)
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
         if element.id in neighbours or element.building_id in neighbours:  # another building of the capture, complete

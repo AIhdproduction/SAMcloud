@@ -737,6 +737,16 @@ def _seen_outside(root: Path, indoor, outdoor):
     return seen_from_outside(root, Frame(np.zeros(3)), 0.0, _ground_grid())
 
 
+@pytest.mark.parametrize(("base", "kept"), [(0.2, True), (-1.0, True), (3.2, False)])
+def test_a_neighbour_seen_only_from_its_upper_floor_does_not_float_in_the_model(base, kept):
+    from samcloud.scan_cad.outdoor import _on_ground
+
+    grid = np.stack(np.meshgrid(np.arange(-20, 20, 2.0), np.arange(-20, 20, 2.0)), axis=-1).reshape(-1, 2)
+    terrain = np.column_stack([grid, 0.05 * grid[:, 0]])  # a slope
+    hull = [(x, y, z) for x in (-4, 4) for y in (-3, 3) for z in (base, 9.0)]
+    assert _on_ground(SimpleNamespace(params=SimpleNamespace(vertices=hull)), terrain) is kept
+
+
 def test_covered_terrace_with_its_own_station_is_outside(tmp_path):
     from shapely.geometry import box
 
