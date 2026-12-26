@@ -1937,10 +1937,10 @@ def _reconstruct_building(
         baseline = _robust_candidate(roof_source, footprint, planes, settings, ground=ground, ground_fn=ground_fn, max_edge_m=max_edge_m, started=started, raster_resolution=raster_res, low_xyz=low_xyz, check_xyz=check_xyz, outline_options=outline_options)
         timings["labeling"] = time.perf_counter() - stage
         reg_settings = regularize_settings(settings.get("regularize"))
-        if outline_options is not None:
+        if outline_options is not None or (settings.get("roof") or {}).get("line_plan"):  # the line plan straightens the outline itself
             # the facade footprint is already regular; snapping it again would move walls off the facade
             vertex_count = len(footprint.exterior.coords) - 1
-            regular_footprint, footprint_report = footprint, {"vertices_before": vertex_count, "vertices_after": vertex_count, "iou": 1.0, "reason": "facade footprint kept"}
+            regular_footprint, footprint_report = footprint, {"vertices_before": vertex_count, "vertices_after": vertex_count, "iou": 1.0, "reason": "facade footprint kept" if outline_options is not None else "line plan"}
         else:
             regular_footprint, footprint_report = regularize_footprint(footprint, reg_settings)
         on_raster = raster_res is not None
