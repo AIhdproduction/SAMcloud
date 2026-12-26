@@ -24,6 +24,8 @@ NEAR_CAMERAS = 4  # nearest cameras asked per side
 COLUMN_M, COVER_BELOW_M = 0.3, 0.3  # a ceiling covers the columns beside it and what ends just above it (wall tops)
 OCCLUDERS = (100, 101, 102, 103, 6)  # LAS codes of walls, ceilings, floors, doors, facades (never windows)
 CEILING = 101
+HULL = (100, 103, 104, 6)  # walls, doors, windows, facades: they close a room ...
+HULL_HEIGHT_M = 1.2  # ... where a column holds them over this height
 FACADE_CODES = {6: 100, 100: 100}  # the outer face of an exterior wall, seen from outside
 WALL_REACH_M = 0.7  # farthest outer face from the inner one
 ROOM_CODES = (101, 102)  # ceiling, floor
@@ -64,8 +66,9 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
                 chunk: int = 200_000) -> np.ndarray:
     """Zone (1 inside, 2 outside) of every point.
 
-    ``codes``: LAS codes, ``cameras``: centres (N, 3), ``scenes``: their zones.  The nearest camera with a free line of
-    sight decides.  A point seen from both sides (through a window) lies outside when nothing covers it."""
+    ``codes``: LAS codes, ``cameras``: centres (N, 3), ``scenes``: their zones.  A point belongs to the side that sees it
+    without looking through a wall, a window or a door.  Else the nearest camera with a free line of sight decides, and a
+    point seen from both sides lies outside when nothing covers it."""
     from scipy.spatial import cKDTree
 
     if not {INDOOR, OUTDOOR} <= set(np.unique(scenes).tolist()):
@@ -75,6 +78,7 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
     keys, first, inverse = np.unique(_keys(xyz, low, VOXEL_M), return_index=True, return_inverse=True)
     places = xyz[first]
     solid = np.unique(_keys(xyz[np.isin(codes, OCCLUDERS)], low, VOXEL_M))
+    hull = _filled_columns(xyz[np.isin(codes, HULL)], low)
     # highest ceiling over each column and its neighbours
     ceiling = xyz[codes == CEILING]
     covers = np.concatenate([ceiling + (dx * COLUMN_M, dy * COLUMN_M, 0.0) for dx in (-1, 0, 1) for dy in (-1, 0, 1)])
@@ -85,21 +89,22 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
 
     sides = {side: cameras[scenes == side] for side in (INDOOR, OUTDOOR)}
     trees = {side: cKDTree(centres) for side, centres in sides.items()}
-    zone = np.empty(len(places), dtype=np.uint8)
+    zone, inner = np.empty(len(places), dtype=np.uint8), np.zeros(len(places), dtype=bool)
     for begin in range(0, len(places), chunk):
         part = places[begin:begin + chunk]
-        seen, near = {}, {}
+        seen, near, same_room = {}, {}, {}
         for side, tree in trees.items():
             count = min(NEAR_CAMERAS, len(sides[side]))
             distance, index = tree.query(part, k=count)
             distance, index = distance.reshape(len(part), count), index.reshape(len(part), count)
-            near[side], best = distance[:, 0], np.full(len(part), np.inf)
+            near[side], best, direct = distance[:, 0], np.full(len(part), np.inf), np.zeros(len(part), dtype=bool)
             for column in range(count):
-                open_ = np.flatnonzero(np.isinf(best))
+                open_ = np.flatnonzero(~direct)
                 if len(open_):
                     free = open_[~_blocked(part[open_], sides[side][index[open_, column]], solid, low, VOXEL_M, CLOSE_M)]
-                    best[free] = distance[free, column]
-            seen[side] = best
+                    best[free] = np.minimum(best[free], distance[free, column])
+                    direct[free] = ~_blocked(part[free], sides[side][index[free, column]], hull, low, VOXEL_M, CLOSE_M)
+            seen[side], same_room[side] = best, direct
         both = np.isfinite(seen[INDOOR]) & np.isfinite(seen[OUTDOOR])
         neither = np.isinf(seen[INDOOR]) & np.isinf(seen[OUTDOOR])
         outside = np.where(neither, near[OUTDOOR] < near[INDOOR], seen[OUTDOOR] < seen[INDOOR])
@@ -109,12 +114,31 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
             covered = (column_keys[found] == column) & (column_top[found] > part[:, 2] - COVER_BELOW_M)
         else:
             covered = np.zeros(len(part), dtype=bool)
-        outside |= both & ~covered
+        peeped = np.isinf(seen[INDOOR]) & np.isfinite(seen[OUTDOOR]) & ~same_room[OUTDOOR]  # only through a window
+        outside = np.where(peeped, near[OUTDOOR] < near[INDOOR], outside | both & ~covered)
+        inner[begin:begin + chunk] = same_room[INDOOR] & ~same_room[OUTDOOR]
+        outside &= ~inner[begin:begin + chunk]
         zone[begin:begin + chunk] = np.where(outside, OUTDOOR, INDOOR)
-    zone[(zone == INDOOR) & ~_at_a_room(places, (zone == INDOOR) & np.isin(codes[first], ROOM_CODES))] = OUTDOOR
+    zone[(zone == INDOOR) & ~_at_a_room(places, inner | (zone == INDOOR) & np.isin(codes[first], ROOM_CODES))] = OUTDOOR
     # second: a strip without any floor must not hold a far island to the rooms
     zone[(zone == INDOOR) & ~_reached_inside(places, zone == INDOOR, sides[INDOOR])] = OUTDOOR
     return zone[inverse.ravel()]
+
+
+def _filled_columns(points: np.ndarray, low: np.ndarray) -> np.ndarray:
+    """Sorted voxel keys of the hull: every column with walls, windows or doors, closed from its lowest to its highest point."""
+    if not len(points):
+        return np.empty(0, dtype=np.int64)
+    cells = np.unique(np.floor((points - low) / VOXEL_M).astype(np.int64), axis=0)  # sorted by column, then height
+    first = np.flatnonzero(np.append(True, (np.diff(cells[:, :2], axis=0) != 0).any(axis=1)))
+    bottom, top = cells[first, 2], cells[np.append(first[1:], len(cells)) - 1, 2]
+    high = (top - bottom) * VOXEL_M >= HULL_HEIGHT_M
+    columns, bottom, count = cells[first][high], bottom[high], (top - bottom + 1)[high]
+    if not len(columns):
+        return np.empty(0, dtype=np.int64)
+    filled = np.repeat(columns, count, axis=0)
+    filled[:, 2] = np.repeat(bottom, count) + np.arange(len(filled)) - np.repeat(np.cumsum(count) - count, count)
+    return np.sort((filled[:, 0] << 42) + (filled[:, 1] << 21) + filled[:, 2])
 
 
 def _reached_inside(places: np.ndarray, inside: np.ndarray, cameras: np.ndarray) -> np.ndarray:
@@ -132,8 +156,8 @@ def _reached_inside(places: np.ndarray, inside: np.ndarray, cameras: np.ndarray)
 
 
 def _at_a_room(places: np.ndarray, level: np.ndarray) -> np.ndarray:
-    """Places over, under or right beside a floor or ceiling (``level``): the front of the house next door, seen along the
-    own one, has none.  Sills and lintels are too narrow to count; without any floor or ceiling every place passes."""
+    """Places over, under or right beside a floor, a ceiling or what fills a room (``level``): the front of the house next
+    door, seen along the own one, has none.  Fronts, sills and lintels are too narrow to count; without any every place passes."""
     from scipy.ndimage import binary_closing, binary_dilation, binary_opening
 
     reach = int(round(ROOM_REACH_M / ROOM_CELL_M))
