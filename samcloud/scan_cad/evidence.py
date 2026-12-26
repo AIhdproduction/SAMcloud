@@ -23,6 +23,8 @@ HANGING = 0.25  # less than this share below LOW_M ...
 FLOOR_SEEN = 0.5  # ... while the floor goes on under the wall: it hangs, nothing stands there
 GOES_ON_M = 0.80  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
 DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
+SOLID_M = 1.0  # a closed surface this high below the ceiling is a wall, whatever stands before its lower part; fascias and beams are lower
+CLOSED = 0.9
 FRAMED = 0.08  # share of door and window surface: three posts and a rail
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
@@ -76,8 +78,9 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
             seen = len(np.unique((at / ALONG_M).astype(int))) / max(1, int(length / ALONG_M))
             if top > LOW_M + HEIGHT_M and seen >= FLOOR_SEEN and _share(along, height, length, 0.2, LOW_M) < HANGING:
                 found[index] = "hanging"
-            elif wall.evidence in ("one-sided", "sheet") and max(_share(along, height, length, 0.2, upto) for upto in (top, whole)) < PROVEN:
-                found[index] = "unseen"  # nor above lockers, shelves and boards that stand before it
+            elif wall.evidence in ("one-sided", "sheet") and max(_share(along, height, length, 0.2, upto) for upto in (top, whole)) < PROVEN \
+                    and (whole < 2 * SOLID_M or _share(along, height, length, whole - SOLID_M, whole) < CLOSED):
+                found[index] = "unseen"  # nor above lockers, boards or the landing of a stair that stand before it
             leaf = np.isin(frames[rows, 3], (103, 104))
             if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, top) >= FRAMED for half in (along < length / 2, along >= length / 2)):
                 framed.add(index)  # in both halves: not a window that ends there

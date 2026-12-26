@@ -321,3 +321,9 @@ def test_a_room_inside_a_room_counts_once_and_a_pier_belongs_to_the_gross_area()
         room.polygon = {**room.polygon, "holes": [ring(size)]}
         space = next(iter(compute_scene_geometry(build_scene(plan)).spaces.values()))
         assert space.gross_area == pytest.approx(before - missing, abs=0.01)
+
+
+def test_wall_above_the_landing_of_a_stair_is_a_wall_and_a_deep_fascia_is_not():
+    wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
+    assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.45, 2.6)])) == {}
+    assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.9, 2.6)])) == {0: "unseen"}
