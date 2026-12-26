@@ -275,3 +275,75 @@ def test_outdoor_custom_element_is_added_as_a_scene_element_with_its_ifc_class_a
     with pytest.raises(EditError, match="LV95"):
         domain.new_proposal(domain.load_base()).apply(EditOp("add_custom_element", None, {
             "name": "Kamin", "placement": {"x": 1.0, "y": 2.0}, "parts": [{"type": "box", "size": [1, 1, 1]}]}))
+
+
+def _bench(**placement) -> EditOp:
+    from assistant_outdoor_synthetic import lv95
+
+    e, n = lv95(12.0, 14.0)
+    return EditOp("add_custom_element", None, {
+        "name_de": "Sitzbank", "name_en": "Bench", "category": "furniture", "placement": {"e": e, "n": n, **placement},
+        "parts": [{"type": "box", "size": [1.8, 0.5, 0.45], "at": [0.0, 0.0, 0.0]}]})
+
+
+def _bottom(proposal, changes) -> float:
+    return float(proposal.plan.elements[changes[0].element_id].params.model_extra["z_bottom"])
+
+
+def test_a_standing_outdoor_object_never_hangs_in_the_air() -> None:
+    from assistant_outdoor_synthetic import shared_project
+
+    from samcloud.assistant.domains.outdoor import OutdoorDomain
+
+    domain = OutdoorDomain(shared_project(), "site", mode="outdoor")
+    proposal = domain.new_proposal(domain.load_base())
+    ground = _bottom(proposal, proposal.apply(_bench()))
+    proposal = domain.new_proposal(domain.load_base())
+    assert _bottom(proposal, proposal.apply(_bench(z=6.0))) == pytest.approx(ground)
+
+
+@pytest.mark.parametrize("lift, base", [(0.0, 5.9), (2.0, 5.9), (3.1, 8.9), (8.0, 8.9), (5.92, 5.9)])
+def test_standing_base_is_the_highest_surface_below_the_requested_height(monkeypatch, lift, base) -> None:
+    """Terrain at 5.9 m, a flat roof 3 m above it; 5.92 is the height of the ground itself, given by mistake."""
+    from samcloud.assistant import edits_custom
+
+    monkeypatch.setattr(edits_custom, "_supports", lambda *_args: [8.9])
+    assert edits_custom.standing_base(None, 0.0, 0.0, 5.9, lift) == pytest.approx(base)
+
+
+def test_supports_are_the_roof_of_a_building_and_the_top_of_an_object_at_the_position() -> None:
+    from types import SimpleNamespace as Fake
+
+    from samcloud.assistant import edits_custom
+
+    roof = Fake(id="b", kind="building", params=Fake(vertices=[(0, 0, 3), (4, 0, 3), (4, 4, 5), (0, 4, 5), (0, 0, 0), (4, 0, 0)],
+                                                     triangles=[(0, 1, 2), (0, 2, 3), (0, 1, 5), (0, 5, 4)]))
+    deck = Fake(id="d", kind="furniture", params=Fake(model_extra={"parts": [
+        {"footprint": [(1, 1), (3, 1), (3, 3), (1, 3)], "z_bottom": 0.0, "z_top": 0.4}]}))
+    ctx = Fake(scene=Fake(elements={"b": roof, "d": deck}))
+    assert sorted(edits_custom._supports(ctx, 2.5, 2.0)) == pytest.approx([0.4, 4.0])
+    assert edits_custom._supports(ctx, 9.0, 2.0) == []
+    assert edits_custom._supports(ctx, 2.5, 2.0, ignore="d") == pytest.approx([4.0])
+
+
+def test_a_stored_edit_with_the_ground_height_added_twice_settles_on_the_ground(monkeypatch) -> None:
+    from types import SimpleNamespace as Fake
+
+    from samcloud.assistant import edits_custom
+    from samcloud.bim.core.model import FurnitureElement, OpaqueParams
+
+    def element(bottom: float, mounting: str = "standing", category: str = "furniture") -> FurnitureElement:
+        return FurnitureElement(name="Sitzbank", params=OpaqueParams(
+            footprint=[(0, 0), (2, 0), (2, 1), (0, 1)], z_bottom=bottom, z_top=bottom + 0.4, mounting="grounded",
+            parts=[{"footprint": [(0, 0), (2, 0), (2, 1), (0, 1)], "z_bottom": bottom, "z_top": bottom + 0.4}],
+            custom={"mounting": mounting, "category": category, "local": [{"z_min": 0.0, "z_max": 0.4}]}))
+
+    monkeypatch.setattr(edits_custom, "outdoor_base", lambda *_args, **_kwargs: (5.918, "terrain"))
+    monkeypatch.setattr(edits_custom, "_supports", lambda *_args: [])
+    bench = element(11.838)
+    assert edits_custom._settle(Fake(), bench) == pytest.approx(-5.92)
+    extra = bench.params.model_extra
+    assert extra["z_bottom"] == pytest.approx(5.918) and extra["parts"][0]["z_top"] == pytest.approx(6.318)
+    assert edits_custom._settle(Fake(), element(5.80)) == 0.0  # a terrain that moved by centimetres is no reason
+    assert edits_custom._settle(Fake(), element(11.838, mounting="wall")) == 0.0
+    assert edits_custom._settle(Fake(), element(11.838, category="building_part")) == 0.0

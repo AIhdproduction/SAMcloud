@@ -80,7 +80,7 @@ PROPERTIES: dict[str, Any] = {
     "category": {"type": "string", "enum": list(CATEGORIES)},
     "ifc_class": {"type": "string", "enum": list(IFC_CLASSES)},
     "placement": {"type": "object", "description": "indoor {x, y, z, rotation_deg} plan m; outdoor {e, n, z, "
-                  "rotation_deg} LV95"},
+                  "rotation_deg} LV95, z = height above the ground there, normally left out"},
     "parts": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_PARTS,
               "description": "box {size [w,d,h], at [x,y,z], rotation_deg} | cylinder {radius, height, at} | extrusion "
                              "{outline [[x,y]..], height, z} | sweep {path [[x,y,z]..], section [w,h]}; metres"},
@@ -430,12 +430,79 @@ def outdoor_base(ctx: Any, x: float, y: float, spec: dict[str, Any], *, explicit
     raise EditError("There is no terrain at this position.", key=oe.NO_TERRAIN_KEY)
 
 
+SUPPORT_REACH_M = 0.3  # a surface this far above the requested height still carries the element
+
+
+def _supports(ctx: Any, x: float, y: float, ignore: str | None = None) -> list[float]:
+    """Heights (local z) of the modelled surfaces that can carry an object at (x, y): buildings and custom elements."""
+    from shapely.geometry import Point, Polygon
+
+    from samcloud.assistant.domains import outdoor_edits as oe
+
+    heights: list[float] = []
+    for building in oe.elements_of(ctx.scene, "building"):
+        corners = np.asarray(building.params.vertices, dtype=float)[np.asarray(building.params.triangles, dtype=int).reshape(-1, 3)]
+        a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+        area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+        flat = np.abs(area) > 1e-9  # a wall face has no plan area
+        a, b, c, area = a[flat], b[flat], c[flat], area[flat]
+        u = ((x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (y - a[:, 1])) / area
+        v = ((b[:, 0] - a[:, 0]) * (y - a[:, 1]) - (x - a[:, 0]) * (b[:, 1] - a[:, 1])) / area
+        inside = (u >= 0) & (v >= 0) & (u + v <= 1)
+        heights += (a[:, 2] + u * (b[:, 2] - a[:, 2]) + v * (c[:, 2] - a[:, 2]))[inside].tolist()
+    for other in oe.elements_of(ctx.scene, "furniture"):
+        if str(other.id) == ignore:
+            continue
+        for part in (getattr(other.params, "model_extra", None) or {}).get("parts") or []:
+            if len(part["footprint"]) >= 3 and Polygon(part["footprint"]).buffer(0).contains(Point(x, y)):
+                heights.append(float(part["z_top"]))
+    return heights
+
+
+def standing_base(ctx: Any, x: float, y: float, ground: float, lift: float, ignore: str | None = None) -> float:
+    """Base height of an object that stands: the highest surface at or below the requested height, never the air.
+
+    ``placement.z`` counts from the ground.  A ``z`` equal to the height of the ground itself is an absolute height given
+    by mistake (it would put the object twice as high): the object stands on the ground."""
+    if abs(lift - ground) <= SUPPORT_REACH_M and abs(ground) > SUPPORT_REACH_M:
+        return ground
+    wanted = ground + lift + SUPPORT_REACH_M
+    return max([ground, *(height for height in _supports(ctx, x, y, ignore) if height <= wanted)])
+
+
+def _settle(ctx: Any, element: Any) -> float:
+    """Put the stored custom ``element`` of an earlier edit on what carries it; returns how far it moved (m)."""
+    extra = element.params.model_extra or {}
+    spec = extra.get(CUSTOM_KEY) or {}
+    if spec.get("mounting") != "standing" or spec.get("category") == "building_part" or not extra.get("parts") or not spec.get("local"):
+        return 0.0
+    x, y = np.asarray(extra["footprint"], dtype=float).mean(axis=0)
+    try:
+        ground, _reference = outdoor_base(ctx, x, y, spec, explicit_z=True)
+    except EditError:
+        return 0.0
+    base = float(extra["z_bottom"]) - min(float(part["z_min"]) for part in spec["local"])
+    move = standing_base(ctx, x, y, ground, base - ground, str(element.id)) - base
+    if abs(base - 2.0 * ground) <= 2.0 * SUPPORT_REACH_M and abs(ground) > SUPPORT_REACH_M:
+        move = ground - base  # the ground height was added twice
+    if move > -SUPPORT_REACH_M:  # only what hangs in the air: the terrain may have changed by centimetres since the edit
+        return 0.0
+    for part in extra["parts"]:
+        part["z_bottom"], part["z_top"] = float(part["z_bottom"]) + move, float(part["z_top"]) + move
+    element.params.z_bottom, element.params.z_top = float(extra["z_bottom"]) + move, float(extra["z_top"]) + move
+    return move
+
+
 def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
     from samcloud.assistant.domains import outdoor_edits as oe
     from samcloud.bim.core.model import FurnitureElement, OpaqueParams, PropertyValue
 
     replayed = oe._replay_added(ctx, op, FurnitureElement, "furniture", 0.0) if ctx.replay else None
     if replayed is not None:
+        element = ctx.scene.elements[replayed[0].element_id]
+        if move := _settle(ctx, element):
+            ctx.notes.append(f"custom element '{element.name}': stood {-move:.2f} m in the air, now on the surface below")
+            replayed = [Change(element.id, "furniture", "added", None, oe.snapshot(ctx.scene, element))]
         return replayed
     spec = custom_spec(op.params, domain="outdoor")
     placement = op.params.get("placement") if isinstance(op.params.get("placement"), dict) else {}
@@ -448,7 +515,12 @@ def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
     if reference != "terrain":
         ctx.notes.append(f"custom element '{spec['name']}': no terrain at its position, height from {reference}")
     local = compose(op.params, domain="outdoor")
-    solids = placed(local, (x, y), rotation, ground + lift, 1.0)
+    base = ground + lift
+    if spec["mounting"] == "standing" and spec["category"] != "building_part":
+        base = standing_base(ctx, x, y, ground, lift)
+        if abs(base - ground - lift) > 0.05:
+            ctx.notes.append(f"custom element '{spec['name']}': stands on the surface {base - ground:.2f} m above the ground, not at {lift:.2f} m")
+    solids = placed(local, (x, y), rotation, base, 1.0)
     if spec["category"] == "building_part":  # A roof is never a proxy body
         redirected = _roof_redirect(ctx, op, solids, spec)
         if redirected is not None:
