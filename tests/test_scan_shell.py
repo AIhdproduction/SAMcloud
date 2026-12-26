@@ -610,6 +610,7 @@ def test_a_covered_terrace_has_a_floor_a_soffit_and_a_band():
     (place,) = _loggia()
     assert (place["floor"], place["ceiling"]) == (pytest.approx(0.0, abs=0.02), pytest.approx(2.4, abs=0.03))
     assert Polygon(place["outline"]).symmetric_difference(box(0, -2.5, 6, 0)).area < 0.1 * 15
+    assert Polygon(place["outline"]).bounds[3] == pytest.approx(0.0, abs=0.011)  # flush with the wall, no slit
     (band,) = place["bands"]
     assert band["z"] == pytest.approx((2.25, 2.65), abs=0.08) and all(y == pytest.approx(-2.5, abs=0.25) for _, y in band["axis"])
 

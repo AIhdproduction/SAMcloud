@@ -153,7 +153,9 @@ def covered_places(points: np.ndarray, floors: np.ndarray, rooms: Any, walls: An
         filled = max((part for part in getattr(filled, "geoms", [filled]) if part.geom_type == "Polygon"), key=lambda part: part.area, default=None)
         if filled is None or filled.area < LEAST_M2:
             continue
-        shape_of = Polygon(filled.exterior).simplify(0.02)
+        filled = unary_union([filled, filled.buffer(0.07, join_style=2).intersection(house)]).buffer(0.005, join_style=2).buffer(-0.005, join_style=2).difference(unary_union([rooms, walls])).buffer(-0.06, join_style=2).buffer(0.06, join_style=2)  # flush with the wall
+        filled = max((part for part in getattr(filled, "geoms", [filled]) if part.geom_type == "Polygon"), key=lambda part: part.area)
+        shape_of = Polygon(filled.exterior).simplify(0.01)
         pieces = []
         for band in bands:
             width = max(0.10, min(0.40, band["at"] + 0.04))
