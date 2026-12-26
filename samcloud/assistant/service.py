@@ -317,6 +317,8 @@ class AssistantService:
             return False, "assistant.agent.not_configured"
         if not settings.enabled:
             return False, "assistant.agent.disabled"
+        if getattr(settings, "consent_missing", False):
+            return False, "assistant.model_picker.consent_missing"
         if not is_configured(settings, creds):
             return False, "assistant.agent.not_configured"
         if not settings.model.strip():

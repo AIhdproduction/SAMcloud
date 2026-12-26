@@ -41,6 +41,7 @@ from samcloud.assistant.providers import ModelInfo, get_provider
 from samcloud.assistant.providers.base import ProviderError
 from samcloud.assistant.settings import (
     CLOUD_PROVIDERS,
+    DEFAULT_PROVIDER,
     PROVIDERS,
     configured_default_model,
     default_model,
@@ -110,6 +111,8 @@ def provider_notice(
         name = str(provider or "").strip()
         base = settings if settings is not None else load_settings()
         candidate = replace(base, provider=name)
+        if candidate.consent_missing:
+            return "assistant.model_picker.consent_missing"
         from samcloud.assistant.settings import is_configured
 
         if creds is None:
@@ -329,10 +332,10 @@ def _build_dialog(
     provider = (
         project_provider
         if project_provider in PROVIDERS
-        else str(saved.provider or "ollama")
+        else str(saved.provider or DEFAULT_PROVIDER)
     )
     if provider not in PROVIDERS:
-        provider = "ollama"
+        provider = DEFAULT_PROVIDER
     # A project may set only a model (with the global provider) or only a provider; mirror resolve_settings.
     model = str(project.get("model") or "") if project_provider or "model" in project else str(saved.model or "")
     if provider == "other" and "model" not in project:
@@ -364,7 +367,7 @@ def _build_dialog(
     }
 
     def current_provider() -> str:
-        return str(provider_select.value or "ollama")
+        return str(provider_select.value or DEFAULT_PROVIDER)
 
     def current_model() -> str:
         return (

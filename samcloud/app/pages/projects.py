@@ -38,6 +38,7 @@ from samcloud.assistant.settings import (
     AUTO_OPUS,
     CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
+    DEFAULT_PROVIDER,
     AssistantSettings,
     effective_model,
     load_settings,
@@ -291,12 +292,12 @@ def creation_ai_defaults() -> dict[str, Any]:
     try:
         saved = load_settings()
         return {
-            "provider": str(saved.provider or "ollama"),
+            "provider": str(saved.provider or DEFAULT_PROVIDER),
             "model": (saved.model or AUTO_OPUS) if saved.provider in CLAUDE_PROVIDERS else effective_model(saved),
             "effort": normalize_effort(getattr(saved, "effort", "")),
         }
     except Exception:  # noqa: BLE001 - a broken settings file must not block the page
-        return {"provider": "ollama", "model": "", "effort": ""}
+        return {"provider": DEFAULT_PROVIDER, "model": AUTO_OPUS, "effort": ""}
 
 
 def create_project_with_ai(

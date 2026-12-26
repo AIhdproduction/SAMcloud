@@ -33,6 +33,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -111,6 +112,12 @@ _TEXTS = {
         "de": "Claude (Abo): nicht angemeldet. 'claude' einmal starten und anmelden oder ein Token aus "
         "'claude setup-token' eintragen.",
         "en": "Claude (subscription): not logged in. Start 'claude' once and log in, or enter a token "
+        "from 'claude setup-token'.",
+    },
+    "login_expired": {
+        "de": "Claude (Abo): Anmeldung abgelaufen. 'claude' einmal starten und neu anmelden oder ein neues Token aus "
+        "'claude setup-token' eintragen.",
+        "en": "Claude (subscription): the login has expired. Start 'claude' once and log in again, or enter a new token "
         "from 'claude setup-token'.",
     },
     "tools_unsupported": {
@@ -246,6 +253,50 @@ def claude_code_ready(
     if cli:
         return True, AUTH_CLI
     return False, ""
+
+
+_LOGIN_CHECKS: dict[tuple[str, bool], tuple[float, str]] = {}
+LOGIN_CHECK_KEEP_S = 300.0
+
+
+def login_problem(settings: Any = None, creds: dict[str, Any] | None = None, *, probe: bool = False) -> str:
+    """Why the subscription cannot be used now ("" = usable or unknown): asks the CLI for its login state, which needs no
+    request to the model.  An expired date and, with ``probe`` (once before a run), a stored token are confirmed by one
+    very short request, because the CLI renews a login on its own.  Never raises; kept for five minutes."""
+    token = str((creds or {}).get("claude_oauth_token") or "").strip()
+    cli = find_cli(str(getattr(settings, "claude_cli_path", "") or "").strip() or None)
+    if cli is None:
+        return ""  # another hint covers it
+    key = (f"{cli}|{hash(token)}", probe)
+    known = _LOGIN_CHECKS.get(key)
+    if known and time.monotonic() - known[0] < LOGIN_CHECK_KEEP_S:
+        return known[1]
+    problem, ask = "", probe and bool(token)
+    if not token:
+        try:
+            done = subprocess.run([cli, "auth", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=20, stdin=subprocess.DEVNULL, env={**os.environ, **subprocess_env("")},
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            state = json.loads(done.stdout)
+            if state.get("loggedIn") is False:
+                problem = _text("not_logged_in")
+            elif state.get("loginExpiresAt"):
+                ends = datetime.fromisoformat(str(state["loginExpiresAt"]).replace("Z", "+00:00"))
+                ask = ends <= datetime.now(timezone.utc)
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as error:  # an older CLI: the run itself tells
+            LOGGER.info("claude login state unknown (%s)", type(error).__name__)
+    if ask:
+        try:
+            from samcloud.assistant.providers.base import get_provider
+
+            adapter = get_provider("claude_code", settings, dict(creds or {}))
+            adapter.timeout = 60.0
+            if adapter.test_connection(None).kind == AuthError.kind:
+                problem = _text("login_expired")
+        except Exception as error:  # noqa: BLE001 - no network or a limit is no missing login
+            LOGGER.info("claude login not confirmed (%s)", type(error).__name__)
+    _LOGIN_CHECKS[key] = (time.monotonic(), problem)
+    return problem
 
 
 def subprocess_env(token: str) -> dict[str, str]:
@@ -1085,6 +1136,7 @@ __all__ = [
     "ClaudeCodeProvider",
     "claude_code_ready",
     "find_cli",
+    "login_problem",
     "sdk_available",
     "sdk_effort_levels",
     "sdk_supports_resume",

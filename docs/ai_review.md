@@ -5,7 +5,9 @@ SAMcloud can use a language model to check and improve the DXF / IFC model of a 
 - the **chat** beside the DXF page, where you ask for a change (for example "make this door 80 cm wide");
 - the **automatic AI review**, which runs by itself while DXF and IFC are generated.
 
-Both are on by default and use a local Ollama model unless you choose another provider. Settings:
+Both are on by default and use your Claude subscription unless you choose another provider. A cloud provider only gets
+pictures and plan data after you have saved the AI settings once and agreed. A missing or expired login is reported at the
+start of a run; the run then goes on without the AI review and never uses another provider instead. Settings:
 **Settings → AI assistant**. Defaults: `config/ai_assistant.yaml`. Your own choices are stored in
 `<user config dir>/SAMcloud/ai_settings.yaml`. Keys and tokens are stored in `ai_credentials.yaml` in the same folder,
 owner-only and outside the repository. The user config dir is `%APPDATA%` on Windows and `~/.config` on Linux / macOS.
@@ -203,7 +205,7 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   scorecards) and keeps an undo only when it raises the score. Only when no trial helps it falls back to the old
   order, so the score still never ends below the start.
 - **Rescue of taken-back edits.** After a take-back, the taken-back ops are tried again one element group at a time on
-  top of the kept state (at most `review_rescue_trials` = 8 scorecards per turn). A group stays when it adds no
+  top of the kept state (at most `review_rescue_trials` = 24 scorecards per turn). A group stays when it adds no
   regression. A group blamed by a DXF = IFC or hard photo / depth veto is never retried.
 - **Known export notes.** The notes "export older than / made from another plan_model.json" of the score before the
   review are marked "known before the review": DXF + IFC are exported again after the review and the export checks are
@@ -638,9 +640,9 @@ keys, tokens or images in `products/assistant/<level>/review_session.json` (fiel
 
 | Provider | What you need | Notes |
 |---|---|---|
-| **Ollama** (default) | [Ollama](https://ollama.com/download) installed and running, then `ollama pull smtek/Qwen3.8-27B:Q3_K_XL` (about 13.4 GB) | Local, free, no data leaves the machine. `smtek/Qwen3.8-27B:Q3_K_XL` sees images and calls tools; on a 24 GB GPU it gets up to 98304 tokens of context next to the desktop. Also listed: `qwen3.5:27b` (vision). The list shows "images: yes / no"; a model without image understanding reviews with geometry and points only (the job log says so). With little GPU memory the same model gets a smaller context and smaller batches; the review never switches to another model, and stops with a clear message when not even the smallest context fits. |
+| **Claude (subscription)** (default) | [Claude Code](https://docs.claude.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code`), then either `claude setup-token` and paste the token into the settings, or start `claude` once and log in | Uses your subscription, not the API. The Python package `claude-agent-sdk` (in `requirements.txt`) includes the CLI. The run never reads your own Claude Code settings, `CLAUDE.md`, skills or plugins: every installation gets the same SAMcloud context. |
+| **Ollama** | [Ollama](https://ollama.com/download) installed and running, then `ollama pull smtek/Qwen3.8-27B:Q3_K_XL` (about 13.4 GB) | Local, free, no data leaves the machine. `smtek/Qwen3.8-27B:Q3_K_XL` sees images and calls tools; on a 24 GB GPU it gets up to 98304 tokens of context next to the desktop. Also listed: `qwen3.5:27b` (vision). The list shows "images: yes / no"; a model without image understanding reviews with geometry and points only (the job log says so). With little GPU memory the same model gets a smaller context and smaller batches; the review never switches to another model, and stops with a clear message when not even the smallest context fits. |
 | **Other** (German UI: **Andere**) | Enter the base URL, the API kind (`openai` or `anthropic`) and the model ID of a running compatible endpoint (for example a local server). **Test connection** requests the model list. | SAMcloud only connects to the running server. A key is optional for a loopback / local address and required for a remote host. A local endpoint shares the GPU preparation used for Ollama. The context window is detected from the endpoint (or set with `other_context_window`); the review adapts only to this window, with the same shared profile as every provider (`review_provider_profiles.default`). |
-| **Claude (subscription)** | [Claude Code](https://docs.claude.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code`), then either `claude setup-token` and paste the token into the settings, or start `claude` once and log in | Uses your subscription, not the API. The Python package `claude-agent-sdk` (in `requirements.txt`) includes the CLI. The run never reads your own Claude Code settings, `CLAUDE.md`, skills or plugins: every installation gets the same SAMcloud context. |
 | **Claude (API key)** | An Anthropic API key in the settings | Billed per token: list prices are in `config/ai_assistant.yaml`. |
 | OpenAI / OpenRouter | An API key in the settings | |
 
@@ -677,10 +679,10 @@ The review may take a while. Its time limit grows with the project:
 
 The per-object budget defaults to 180 s for every provider; the final turn gets 1800 s. Both are
 generous on purpose. While `review_seconds_per_object` is 0 (automatic), up to 20 failing checks add one per-object
-budget each, and the automatic limit never exceeds 8 hours. The limit is logged before the start, for example `AI review: 126 objects × 180 s + 1800 s = max. 6 h 48 min`.
+budget each, and the automatic limit never exceeds 8 hours (from 500 objects on proportionally more, at most 24 hours). When the time gets short, the rest is checked in batches of at most 40 objects; what still does not fit is reported as not checked. The limit is logged before the start, for example `AI review: 126 objects × 180 s + 1800 s = max. 6 h 48 min`.
 
 If the limit is reached, the changes made so far stay and the remaining objects are reported as unchecked.
-`review_timeout_s` sets a fixed limit instead (no 8 h cap). A batch with no answer and no tool call for `review_stall_s` (600 s) is
+`review_timeout_s` sets a fixed limit instead (no cap). A batch with no answer and no tool call for `review_stall_s` (600 s) is
 skipped. `review_token_budget` (0 = off) stops at a token total. The token count is calibrated on the total input tokens of every
 provider, and the prompt shrinks after a "prompt is too long" error.
 
@@ -731,8 +733,8 @@ Marked places, photos and focus are data for the model: they never extend what i
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | AI assistant and review on / off |
-| `provider` | `ollama` | `ollama`, `claude_code` (subscription), `anthropic` (API key), `openai`, `openrouter`, `other` |
-| `model` | `smtek/Qwen3.8-27B:Q3_K_XL` | model of the provider; empty = the recommended one |
+| `provider` | `claude_code` | `claude_code` (subscription), `ollama` (local), `anthropic` (API key), `openai`, `openrouter`, `other` |
+| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A settings file of an earlier version that only holds the old default (Ollama with its default model) moves to the new default if you had agreed to a cloud provider; every other stored choice stays |
 | `text_only` | `auto` | `auto` = photos for every model that sees images (chat and review), none for a text model; `true` with `text_only_set_by_user: true` = never send images (photos are always blurred) |
 | `auto_review` | `true` | automatic review during DXF / IFC generation |
 | `apply_mode` | `""` | project-level apply mode of a QA-passed chat proposal: `""` = legacy tier, `yes` = apply directly, `no` = keep pending, `auto` = only when measurably better |
@@ -740,7 +742,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 | `review_batch_size_max` | `10` | batch size with a large context window (more context = bigger batches, more photos) |
 | `review_seconds_per_object` | `0` | time budget per object (0 = 180 s for every provider) |
 | `review_final_turn_s` | `1800` | time budget of the open final turn |
-| `review_timeout_s` | `0` | fixed total limit instead of the computed one (0 = computed, at most 8 h) |
+| `review_timeout_s` | `0` | fixed total limit instead of the computed one (0 = computed, at most 8 h, for very large projects 24 h) |
 | `review_stall_s` | `600` | hang protection per batch |
 | `review_token_budget` | `0` | token limit of one review (0 = none) |
 | `review_shape_probes` | `6` | indoor: TRELLIS shape probes of the worst unclean furniture with a structure before the review (0 = off) |
@@ -768,7 +770,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 | `review_photo_phase_max_outdoor` | `6` | outdoor photo-offset candidates per review |
 | `review_photo_phase_wall_realism` | `0.6` | a wall whose photo realism is below this is a candidate too (besides a thin cloud) |
 | `review_photo_autoverify` | `true` | measure the target of a `photo` / `mixed` edit the model did not measure itself (system call, outside the budget) |
-| `review_rescue_trials` | `8` | scorecards per turn for re-applying taken-back ops one element group at a time (code default, not in the yaml) |
+| `review_rescue_trials` | `24` | scorecards per turn for re-applying taken-back ops one element group at a time (code default, not in the yaml) |
 | `review_gate_trials` | `8` | scorecards the end gate may spend on trial undos when no turn lowered the score on its own |
 | `review_gate_repair` | `true` | before the end gate takes turns back, the model gets the findings in a repair turn (fix / undo / keep) |
 | `review_gate_repair_rounds` | `2` | repair turns at most, then the end gate decides as before |

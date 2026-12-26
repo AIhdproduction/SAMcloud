@@ -48,6 +48,7 @@ from samcloud.assistant.settings import (
     AUTO_OPUS,
     CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
+    DEFAULT_PROVIDER,
     NO_IMAGES_SUFFIX,
     OLLAMA_DEFAULT_MODEL,
     OLLAMA_NUM_CTX_AUTO,
@@ -661,7 +662,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
         # ------------------------------------------------------------------ helpers
 
         def current_provider() -> str:
-            return str(provider.value or "ollama")
+            return str(provider.value or DEFAULT_PROVIDER)
 
         def effective_model() -> str:
             return (

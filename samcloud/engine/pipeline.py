@@ -3878,6 +3878,12 @@ def main():
     if args.recording and args.capture_type == "drone_gps":
         ap.error("--recording cannot be used with --capture-type drone_gps")
     _request_auto_dxf(args)
+    if _AUTO_DXF_REQUEST["enabled"]:  # hours before the review: say now when it cannot run
+        from samcloud.dxf.ai_review import announce
+
+        choice = getattr(args, "ai_review", None)
+        announce(_AUTO_DXF_REQUEST["project_dir"], lambda text: print(text, flush=True), provider=getattr(args, "ai_provider", None),
+                 model=getattr(args, "ai_model", None), ai_review=None if choice is None else choice == "1")
 
     if args.control_points_mode == "after_alignment":
         args.stop_after_alignment = True
