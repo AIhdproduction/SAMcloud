@@ -127,6 +127,15 @@ def test_a_long_video_is_scanned_in_parts_with_the_same_result(tmp_path: Path, m
     assert video.scan_video(clip, 1.0) == whole
 
 
+def test_parts_of_a_scan_follow_the_free_memory_and_the_resolution() -> None:
+    from samcloud.acquisition.video import scan_parts
+
+    gigabyte, full = 10 ** 9, 7680 * 3840
+    assert [scan_parts(full, 23106, free * gigabyte) for free in (64, 9, 7, 3, 1, 0)] == [3, 3, 2, 1, 1, 1]
+    assert scan_parts(full / 4, 23106, 3 * gigabyte) == 3
+    assert scan_parts(full, 500, 64 * gigabyte) == 1
+
+
 def test_only_the_kept_frames_are_converted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     converted: list[int] = []
 

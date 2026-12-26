@@ -211,7 +211,7 @@ def _contents(folder: Path) -> list[bytes]:
     return [(folder / "database.db").read_bytes(), *(path.read_bytes() for path in sorted((folder / "0").iterdir()))]
 
 
-@pytest.mark.parametrize("outcome", ["placed", "still wrong", "lost", "worse", "failed", "interrupted"])
+@pytest.mark.parametrize("outcome", ["placed", "in place", "elsewhere", "lost", "worse", "failed", "interrupted"])
 def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_project, outcome) -> None:
     import pycolmap
 
@@ -227,6 +227,10 @@ def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_p
                              for pair in reduced.read_two_view_geometry_num_inliers()[0]}
         if outcome == "interrupted":
             raise KeyboardInterrupt
+        if outcome == "elsewhere":  # not where it was, and still a jump
+            for frame_id in sorted(moved.frames)[12:15]:
+                place = moved.frame(frame_id).rig_from_world
+                moved.frame(frame_id).rig_from_world = pycolmap.Rigid3d(place.rotation, place.translation + (0, 0, 3.2))
         if outcome == "lost":
             pycolmap.Reconstruction(start).write(result)
         elif outcome == "worse":
@@ -254,8 +258,30 @@ def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_p
         assert model == folder / "0_repaired" and record == {"moved": 3, "placed_again": 3, "unclear": 0}
         positions = loops._positions(pycolmap.Reconstruction(model))
         assert len(positions) == 30 and loops.folded(positions) == set()
+    elif outcome == "in place":  # a false alarm: nothing changes and nobody is warned
+        assert model == folder / "0" and record == {"moved": 0, "placed_again": 0, "unclear": 0, "in_place": 3}
     else:
         assert model == folder / "0" and record == {"moved": 3, "placed_again": 0, "unclear": 0}
+
+
+def test_no_panorama_that_was_right_gets_lost(folded_project, monkeypatch) -> None:
+    import pycolmap
+
+    folder, good, _ = folded_project
+    monkeypatch.setattr(loops, "folded", lambda positions: {12, 13, 14, *range(20, 26)} if positions[13][1] > 1 else set())
+    monkeypatch.setattr(loops, "MAX_MOVED_SHARE", 0.5)
+
+    def continue_mapper(lost: int):
+        def run(_database, _start, result) -> None:
+            model = pycolmap.Reconstruction(good)
+            for frame_id in sorted(model.frames)[20:20 + lost]:
+                model.deregister_frame(frame_id)
+            model.write(result)
+        return run
+
+    for lost, name in ((1, "0"), (0, "0_repaired")):
+        model, _record = loops.repair(folder / "0", folder / "database.db", [list(range(30))], continue_mapper(lost))
+        assert model.name == name
 
 
 def test_a_model_without_jumps_stays_untouched(folded_project) -> None:

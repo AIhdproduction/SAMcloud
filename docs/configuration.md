@@ -124,12 +124,14 @@ recordings only match neighbouring panoramas.
 
 Equal doors or stairs on another storey can move a part of a recording. After the camera alignment of every 360 degree video,
 long or short, such a part is found because the path jumps there (more than 4 times the usual step while walking). It is
-placed again without its distant pairs. The new model `sparse/0_repaired` is only used when the jumps are gone, no images are
-lost and the reprojection error has not grown; `sparse/0` and `database.db` stay as they are
+placed again without its distant pairs. The new model `sparse/0_repaired` is only used when the jumps are gone, at least 80 percent
+of the images of the moved part have a place again and the reprojection error has grown by 10 percent at most. If panoramas
+come back to the same place, they were right: the old model stays and nothing is reported. `sparse/0` and `database.db` stay as they are
 until the run has finished; the cleanup at its end then only keeps the final model. If more than 30 percent of a
 video stands out, nothing is changed. The project page warns when something could not be corrected, and
 `alignment_quality.wrong_places` in the run summary has the numbers. Photos and the step from one video to the next are not
-checked: those jumps are real.
+checked: those jumps are real. In a short video (up to about 40 panoramas) with several separate moved parts the usual step
+cannot be told reliably, so such parts can stay undetected.
 
 The `features` section controls COLMAP SIFT extraction. `max_num_features` remains
 the limit for every capture type. For `panorama_360` only,

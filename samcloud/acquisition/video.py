@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import cv2
 import numpy as np
+import psutil
 from PIL import ExifTags, Image
 from PIL.TiffImagePlugin import IFDRational
 
@@ -42,9 +43,10 @@ PICK_TOLERANCE_SECONDS = 0.5
 MOTION_MAX_SHIFT = 0.02
 MOTION_MIN_GAP_DIVISOR = 4
 MOTION_THUMB_WIDTH = 640
-# A long video is analysed in parts at the same time. shortcut: fixed number, every part needs about 2 GB at 8K and 16 decoder
-# threads; more parts were slower on 32 threads. Raise it with the number of cores.
+# A long video is analysed in up to this many parts at the same time, as far as the free memory allows. shortcut: every part
+# has 16 decoder threads and more parts were slower on 32 threads. Raise it with the number of cores.
 SCAN_PARTS = 3
+SCAN_PART_BYTES_PER_PIXEL = 78  # 2.3 GB at 7680 x 3840, measured
 MIN_SCAN_PART_FRAMES = 300
 _STALE_FRAME_PATTERN = re.compile(r"^frame_\d{6}\.jpg$")
 
@@ -382,6 +384,12 @@ def _scan_part(
     return steps, scores
 
 
+def scan_parts(pixels: float, frames: int, available_bytes: int) -> int:
+    """Parts of a video read at the same time: a fifth of the free memory stays free."""
+    fitting = int(0.8 * available_bytes / (SCAN_PART_BYTES_PER_PIXEL * max(pixels, 1)))
+    return max(1, min(SCAN_PARTS, fitting)) if frames >= SCAN_PARTS * MIN_SCAN_PART_FRAMES else 1
+
+
 def scan_video(
     video: Path, interval_seconds: float, label: str = "Video", on_frame: Callable[[int], None] | None = None,
 ) -> tuple[int, int, list[tuple[int, float]], list[float]]:
@@ -389,10 +397,11 @@ def scan_video(
     of every frame). Candidates are every min_gap-th and every window-th frame. Motion is :func:`motion_shift` as a share of
     the width, capped at 1.0 (lost tracking); 0 after a frame without texture. ``on_frame(count)`` is called for every frame.
 
-    A long video is read in SCAN_PARTS parts at the same time. Every part also reads the first two frames of the next one: if
+    A long video is read in :func:`scan_parts` parts at the same time. Every part also reads the first two frames of the next one: if
     their sharpness differs (or is the same twice, which proves nothing), the video is read again in one go.
     """
     capture, fps = _open_video(video, label)
+    pixels = capture.get(cv2.CAP_PROP_FRAME_WIDTH) * capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
     capture.release()
     window = max(1, round(fps * interval_seconds))
     min_gap = max(1, window // MOTION_MIN_GAP_DIVISOR)
@@ -407,10 +416,11 @@ def scan_video(
             if on_frame is not None:
                 on_frame(done)
 
-    if frames >= SCAN_PARTS * MIN_SCAN_PART_FRAMES:
-        starts = [round(frames * part / SCAN_PARTS / window) * window for part in range(SCAN_PARTS)]
+    count_parts = scan_parts(pixels, frames, psutil.virtual_memory().available)
+    if count_parts > 1:
+        starts = [round(frames * part / count_parts / window) * window for part in range(count_parts)]
         ends = [start + 2 for start in starts[1:]] + [None]
-        with ThreadPoolExecutor(SCAN_PARTS) as pool:
+        with ThreadPoolExecutor(count_parts) as pool:
             parts = list(pool.map(lambda limits: _scan_part(video, label, *limits, window, min_gap, seen), zip(starts, ends)))
         steps, scores = parts[0]
         for start, (more_steps, more_scores) in zip(starts[1:], parts[1:]):

@@ -126,6 +126,13 @@ def _usual_step(path: np.ndarray, steps: np.ndarray) -> float:
     return usual
 
 
+def _jump_limit(positions: dict[int, np.ndarray]) -> float:
+    """Longest step per panorama that still belongs to a continuous recording."""
+    numbers = sorted(positions)
+    path = np.array([positions[number] for number in numbers])
+    return MAX_STEP * _usual_step(path, np.linalg.norm(np.diff(path, axis=0), axis=1) / np.diff(numbers))
+
+
 def folded(positions: dict[int, np.ndarray]) -> set[int]:
     """Panoramas of one video (number: camera position) that lie apart from the rest although the recording is continuous.
 
@@ -136,7 +143,7 @@ def folded(positions: dict[int, np.ndarray]) -> set[int]:
     if len(numbers) < 3:
         return set()
     steps = {(a, b): float(np.linalg.norm(positions[b] - positions[a])) / (b - a) for a, b in zip(numbers, numbers[1:])}
-    limit = MAX_STEP * _usual_step(np.array([positions[number] for number in numbers]), np.array(list(steps.values())))
+    limit = _jump_limit(positions)
     parts = [[numbers[0]]]
     for pair, step in steps.items():
         parts.append([pair[1]]) if step > limit else parts[-1].append(pair[1])
@@ -168,6 +175,21 @@ def unsolved_places(project_directory: Path) -> int:
         return record["moved"] - record["placed_again"] + record["unclear"]
     except (OSError, ValueError, KeyError, TypeError):
         return 0
+
+
+def _shifted(before: dict[int, np.ndarray], after: dict[int, np.ndarray], moved: set[int], tracks: list[list[int]]) -> set[int]:
+    """The ``moved`` panoramas that stand clearly elsewhere in the new model: by more than half a jump."""
+    from samcloud.drone.quality import umeyama
+
+    kept = sorted((before.keys() & after.keys()) - moved)
+    scale, rotation, offset = umeyama(np.array([after[number] for number in kept]), np.array([before[number] for number in kept]))
+    shifted = set()
+    for track in tracks:
+        if own := {number for number in track if number in moved and number in after}:
+            limit = _jump_limit({number: before[number] for number in track if number in before}) / 2
+            shifted |= {number for number in own
+                        if np.linalg.norm(scale * rotation @ after[number] + offset - before[number]) > limit}
+    return shifted
 
 
 def _positions(model) -> dict[int, np.ndarray]:
@@ -223,14 +245,16 @@ def repair(model_dir: Path, database_path: Path, tracks: list[list[int]], contin
 
     ``continue_mapper(database, input, output)`` registers the missing panoramas of a model. Neither the model nor the
     database is changed: the repaired model lies beside the old one and is only returned when it is better. Otherwise the
-    old model is returned: a real jump (a lift, a cut in the video) must not cost a part of the building.
+    old model is returned: a real jump (a lift, a cut in the video) must not cost a part of the building. Panoramas that come
+    back to the same place without their loops were right (``in_place``): no reason to warn.
     """
     if not tracks:  # photos only: every station may lie anywhere
         return model_dir, {"moved": 0, "placed_again": 0, "unclear": 0}
     import pycolmap
 
     model = pycolmap.Reconstruction(model_dir)
-    moved, unclear = moved_parts(_positions(model), tracks)
+    before = _positions(model)
+    moved, unclear = moved_parts(before, tracks)
     record = {"moved": len(moved), "placed_again": 0, "unclear": len(unclear)}
     if unclear:
         print(f"WARNING: {len(unclear)} panoramas seem to lie apart from the rest of their video. That is too many for wrong "
@@ -259,9 +283,18 @@ def repair(model_dir: Path, database_path: Path, tracks: list[list[int]], contin
         return model_dir, record
     finally:
         reduced.unlink(missing_ok=True)
-    still, still_unclear = moved_parts(_positions(model), tracks)
+    after = _positions(model)
+    shifted = _shifted(before, after, moved, tracks)
+    stayed = (moved & after.keys()) - shifted
+    if not shifted and len(stayed) >= len(moved) / 2:
+        print(f"The {len(moved)} panoramas stand at the same place without their loops: they were right, the old model stays.", flush=True)
+        return model_dir, {**record, "moved": 0, "in_place": len(moved)}
+    still, still_unclear = moved_parts(after, tracks)
+    still -= stayed
     now, new_error = _right_images(model, still | still_unclear), _error(model)
-    better = not still and len(still_unclear) <= len(unclear) and now >= right + 0.8 * wrong_images and new_error <= 1.1 * error
+    needed = 1.0 if stayed else 0.8  # a wrong place may get lost, but no panorama that was right
+    better = (not still and len(still_unclear) <= len(unclear) and now >= right + needed * wrong_images
+              and new_error <= 1.1 * error)
     print(f"{'Placed again' if better else 'WARNING: Repair rejected, the old model stays'}: jumping panoramas {len(moved)} -> "
           f"{len(still)}, images that fit {right} -> {now}, error {error:.3f} -> {new_error:.3f} px.", flush=True)
     if not better:

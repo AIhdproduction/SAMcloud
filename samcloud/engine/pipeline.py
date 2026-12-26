@@ -591,7 +591,7 @@ def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
             or "_ba_" in path.name
         )
         if path.name == "0" and repaired:
-            continue  # the camera positions before the repair stay available
+            continue  # the camera positions before the repair stay until the cleanup at the end of the run
         if path.is_dir() and is_intermediate and path != model0 and path.name not in {"pre_gcp", "gcp_adjusted"}:
             remove_generated(path, products)
 
