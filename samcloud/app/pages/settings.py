@@ -74,8 +74,14 @@ TILE_SIZE_OPTIONS = TranslatedOptions(
 )
 DEPTH_USAGE_OPTIONS = TranslatedOptions(
     {
-        "non_commercial": "settings.refinement.non_commercial",
         "commercial": "settings.refinement.commercial",
+        "non_commercial": "settings.refinement.non_commercial",
+    }
+)
+FEATURE_ENGINE_OPTIONS = TranslatedOptions(
+    {
+        "commercial": "settings.processing.feature_commercial",
+        "siftgpu": "settings.processing.feature_siftgpu",
     }
 )
 DEPTH_MODEL_OPTIONS = TranslatedOptions(
@@ -419,6 +425,15 @@ def render() -> None:
             use_gpu = ui.switch(
                 t("settings.processing.use_gpu"), value=workflow["use_gpu"]
             )
+            feature_engine = (
+                ui.select(
+                    dict(FEATURE_ENGINE_OPTIONS),
+                    label=t("settings.processing.feature_engine"),
+                    value="siftgpu" if workflow.get("feature_engine") == "siftgpu" else "commercial",
+                )
+                .classes("w-full")
+                .mark("feature-engine")
+            )
             auto_dxf = ui.switch(
                 t("settings.processing.auto_dxf"),
                 value=bool(workflow.get("auto_dxf", True)),
@@ -564,6 +579,7 @@ def render() -> None:
                 "working_crs": working_crs,
                 "export_crs": export_crs,
                 "use_gpu": use_gpu,
+                "feature_engine": feature_engine,
                 "auto_dxf": auto_dxf,
                 "control_points": control_points,
                 "class_set": class_set,
@@ -651,6 +667,9 @@ def render() -> None:
                 coordinates["working_crs"] = working_crs.value
                 coordinates["export_crs"] = export_crs.value
                 workflow["use_gpu"] = use_gpu.value
+                if feature_engine.value not in FEATURE_ENGINE_OPTIONS:
+                    raise ValueError(t("settings.errors.unsupported_feature_engine"))
+                workflow["feature_engine"] = feature_engine.value
                 workflow["auto_dxf"] = creation_engine_and_auto_dxf(
                     class_set.value, engine.value, bool(auto_dxf.value)
                 )[1]

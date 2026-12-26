@@ -295,10 +295,14 @@ class _Ctx:
 def sec_summary(ctx: _Ctx, sec: Any) -> list[Any]:
     data = _d(sec.data)
     tr = ctx.tr
+    licence = _d(data.get("licence"))
+    reasons = "; ".join(tr(f"summary.licence_reason.{reason}") for reason in _l(licence.get("reasons")))
+    licence_rows = [(tr("summary.licence"), tr("summary.licence_commercial") if licence["commercial"]
+                     else f"{tr('summary.licence_not_commercial')}: {reasons}", None)] if licence else []
     if scan := _d(data.get("scan")):
         return [ctx.kv([(tr(f"scan.{key}"), ctx.i(_num(scan.get(key))), None) for key in ("stations", "images", "points")] + [
             (tr("summary.filtered"), ctx.value(data, "filtered_points", ctx.i), None),
-            (tr("summary.total_time"), ctx.value(data, "total_seconds", ctx.duration), None)])]
+            (tr("summary.total_time"), ctx.value(data, "total_seconds", ctx.duration), None), *licence_rows])]
     control = ctx.sections.get("control_points")
     without = (getattr(control, "status", None) == "not_run"
                and _d(getattr(control, "data", None)).get("reason") == "without_control_points")
@@ -329,6 +333,7 @@ def sec_summary(ctx: _Ctx, sec: Any) -> list[Any]:
     rows.append((tr("summary.dense"), ctx.value(data, "dense_points", ctx.i), None))
     rows.append((tr("summary.filtered"), ctx.value(data, "filtered_points", ctx.i), None))
     rows.append((tr("summary.total_time"), ctx.value(data, "total_seconds", ctx.duration), None))
+    rows += licence_rows
     return [ctx.kv(rows, with_rating=True), Spacer(1, 3), ctx.small(tr("light.legend"))]
 
 

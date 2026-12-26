@@ -35,6 +35,9 @@
   "processing": {
     "title": "Verarbeitung",
     "use_gpu": "GPU verwenden",
+    "feature_engine": "Bildmerkmale für die Ausrichtung",
+    "feature_commercial": "CPU-SIFT und eigener GPU-Vergleich (Standard, kommerziell nutzbar)",
+    "feature_siftgpu": "SiftGPU (schneller, nicht kommerziell: nur Ausbildung und Forschung)",
     "control_points": "Passpunkte",
     "auto_dxf": "DXF/IFC nach der Berechnung automatisch erstellen"
   },
@@ -89,6 +92,7 @@
     "surface_fusion": "Oberflächen zusammenführen: alle Tiefenkarten zu einer Punktlage (Wand, Decke, Boden je eine Ebene)"
   },
   "errors": {
+    "unsupported_feature_engine": "Wählen Sie ein unterstütztes Verfahren für die Bildmerkmale",
     "unsupported_engine": "Wählen Sie ein unterstütztes Klassifizierungsmodell",
     "unsupported_depth_usage": "Wählen Sie eine unterstützte Nutzungsart",
     "unsupported_depth_model": "Wählen Sie ein unterstütztes Tiefenmodell",

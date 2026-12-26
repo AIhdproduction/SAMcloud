@@ -475,6 +475,8 @@ class ProcessingManager:
             "--auto-dxf",
             "1" if auto_dxf_requested(settings) else "0",
         ]
+        if workflow_settings.get("feature_engine"):
+            command.extend(["--feature-engine", workflow_settings["feature_engine"]])
         refinement = settings.get("refinement", {})
         model = project_depth_model(refinement.get("depth_model"))
         if model != "auto":
