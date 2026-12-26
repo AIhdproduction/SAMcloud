@@ -74,7 +74,7 @@ def _write_cache(dense: Path, provider: str, model: str, normals: bool) -> None:
         (dense / "depth_normals").mkdir(parents=True, exist_ok=True)
         np.save(dense / "depth_normals" / "a.png.npy", np.zeros((2, 2, 3), np.float16))
     (dense / "depth_prior.json").write_text(
-        json.dumps({"provider": provider, "model": model, "normals": normals}),
+        json.dumps({"provider": provider, "model": model, "tokens": list(dp.MOGE2_TOKENS), "normals": normals}),
         encoding="utf-8",
     )
 

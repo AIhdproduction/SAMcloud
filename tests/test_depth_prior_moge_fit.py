@@ -267,6 +267,69 @@ def test_stale_priors_of_this_run_are_removed(tmp_path: Path) -> None:
     assert (dense / "depth_prior" / "other.png.npy").is_file()  # not part of this run: untouched
 
 
+# ------------------------------------------------------------------ several candidates per view
+
+
+def test_best_candidate_wins_and_areas_the_others_contradict_are_dropped() -> None:
+    prediction, colmap = _scene(20)
+    measured = colmap.copy()
+    measured[:, SIZE // 2:SIZE * 3 // 4] = 0.0  # a plain wall: COLMAP measured nothing, only the candidates tell
+    collapsed = prediction.copy()
+    collapsed[:, SIZE // 3:] *= np.random.default_rng(1).uniform(0.2, 3.0, (SIZE, 1)).astype(np.float32)
+    wrong_wall = prediction.copy()
+    wrong_wall[:, SIZE // 2:SIZE * 3 // 4] *= 1.4
+    noisy = prediction * np.random.default_rng(2).normal(1.0, 0.01, prediction.shape).astype(np.float32)
+    settings = _settings()
+    assert dp.align_to_colmap(collapsed, measured, settings, masked=True)[0] is None
+
+    aligned, info = dp.align_best_candidate([collapsed, noisy, prediction], measured, settings, masked=True)
+    single, best = dp.align_to_colmap(prediction, measured, settings, masked=True)
+    assert info["median_error"] == best["median_error"]
+    known = colmap > 0
+    assert np.mean(aligned[known] > 0) > 0.98
+    np.testing.assert_allclose(aligned[aligned > 0], single[aligned > 0])
+
+    aligned, _ = dp.align_best_candidate([wrong_wall, noisy, prediction], measured, settings, masked=True)
+    others = aligned.copy()
+    others[:, SIZE // 2:SIZE * 3 // 4] = 0.0
+    assert np.count_nonzero(others) > 0
+    wall = aligned[:, SIZE // 2 + 1:SIZE * 3 // 4 - 1]
+    truth = single[:, SIZE // 2 + 1:SIZE * 3 // 4 - 1]
+    assert np.all((wall == 0) | (np.abs(wall - truth) <= 0.05 * truth))  # never the wrong wall
+
+    assert dp.align_best_candidate([collapsed], measured, settings, masked=True)[0] is None  # the limit is unchanged
+
+
+def test_moge2_candidates_are_mirrored_back_and_use_fewer_tokens() -> None:
+    torch = pytest.importorskip("torch")
+    calls: list[dict] = []
+
+    class _Network:
+        def infer(self, tensor, **kwargs):
+            calls.append(kwargs)
+            return {"depth": tensor[0] + 1.0}  # depth follows the red channel, so mirroring is visible
+
+    provider = object.__new__(dp.MoGe2Provider)
+    provider.device, provider.network = "cpu", _Network()
+    image = np.zeros((4, 6, 3), np.uint8)
+    image[..., 2] = np.arange(6) * 40
+    found = provider.predict_candidates(image, fov_x=90.0)
+    assert [call["num_tokens"] for call in calls] == [1200, 1200, 400, 400] and all(call["fov_x"] == 90.0 for call in calls)
+    assert len(found) == 4 and all(np.array_equal(depth, found[0]) for depth in found)
+    assert found[0][0, 5] > found[0][0, 0]
+
+
+def test_priors_of_the_old_token_count_are_not_reused(tmp_path: Path) -> None:
+    prediction, colmap = _scene(21)
+    dense = _dense(tmp_path, colmap=colmap)
+    settings = _settings(provider="moge2", model="large")
+    report = dp.compute_depth_priors(dense, [_view()], settings, estimator=_MoGeFake(prediction), image_reader=_image)
+    assert dp.prior_cache_matches(dense, settings)
+    del report["tokens"]
+    (dense / "depth_prior.json").write_text(json.dumps(report), encoding="utf-8")
+    assert not dp.prior_cache_matches(dense, settings)
+
+
 # ------------------------------------------------------------------ MoGe-2 provider output
 
 
@@ -291,11 +354,11 @@ def test_moge2_provider_applies_mask_and_passes_fov() -> None:
     provider._last_key = None
     provider._last_output = None
     depth = provider.predict(np.zeros((4, 5, 3), np.uint8), fov_x=90.0)
-    assert provider.network.kwargs == {"fov_x": 90.0}
+    assert provider.network.kwargs == {"num_tokens": 1200, "fov_x": 90.0}
     assert depth[0, 0] == 0.0 and np.all(depth[1] == 0.0)
     assert np.all(depth[2:] == 2.0)
     provider.predict(np.zeros((4, 5, 3), np.uint8))
-    assert provider.network.kwargs == {}
+    assert provider.network.kwargs == {"num_tokens": 1200}
 
 
 def test_view_fov_of_a_cubemap_face_is_90_degrees() -> None:

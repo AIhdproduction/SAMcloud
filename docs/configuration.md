@@ -170,7 +170,7 @@ Inline comments in `config/colmap.yml` record why individual values were chosen.
 
 ### Depth/normal prior
 
-Step 6 uses `depth_prior.usage` to select the indoor depth model. MoGe-2 only: `moge2_known_fov` (default `true`) passes the camera field of view instead of letting MoGe-2 guess the focal length, and `moge2_global_check_min_pixels` (500) is the number of COLMAP pixels a view needs for the median-fit fallback.
+Step 6 uses `depth_prior.usage` to select the indoor depth model. MoGe-2 only: `moge2_known_fov` (default `true`) passes the camera field of view instead of letting MoGe-2 guess the focal length, and `moge2_global_check_min_pixels` (500) is the number of COLMAP pixels a view needs for the median-fit fallback. MoGe-2 predicts every view four times (1200 and 400 image tokens, as taken and mirrored); step 6 keeps the prediction that fits the COLMAP depth best and leaves out pixels where the other good predictions differ by more than `candidate_agreement` (default 0.1 = 10 %).
 The default, `usage: commercial` with `commercial_model: moge2`, selects MoGe-2 ViT-L Normal (MIT). Set
 `commercial_model: v2_small` for V2 Small (Apache-2.0). `usage: non_commercial` selects Depth Anything V2 Large, which is
 licensed CC-BY-NC-4.0 (non-commercial use only); SAMcloud never falls back to it.
