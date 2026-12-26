@@ -1637,7 +1637,8 @@ class ScoreGuard:
         if not self.reverted_edits or self.start_model is None or not getattr(self.domain, "protect_visible", False):
             return
         for _round in range(len(self.turns) + 1):
-            records = [row for row in self._history().active_edits() if str(row.get("id")) not in self._start_ids]
+            records = [row for row in self._history().edits()  # the history has set such an edit aside (stale) already
+                       if row.get("status") in ("active", "stale") and str(row.get("id")) not in self._start_ids]
             bad = unexplained_edits(self.domain.new_proposal(self.start_model), records)
             if not bad:
                 return

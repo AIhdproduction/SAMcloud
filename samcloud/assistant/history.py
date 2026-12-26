@@ -47,6 +47,7 @@ from typing import Any, Iterator
 from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import Change, EditError, EditOp, Proposal, diff_plans, resolve_signature
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
+from samcloud.assistant.visible_guard import KEY as VISIBLE_KEY
 from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
@@ -451,6 +452,27 @@ class History:
         keep_review_stamp(self.project, self.level_id, before)
         return True
 
+    def _reapply_measured(self, plan: BuildingPlan, record: dict[str, Any], start: BuildingPlan, cloud: Any | None) -> BuildingPlan:
+        """An automatic edit measured again: only the ops that would take away what the scan shows are left out (stored as
+        ``refused_ops``).  An edit that also adds something is refused as a whole, a replacement and its deletion belong together."""
+        refused: list[dict[str, Any]] = []
+        ops = record.get("ops") or []
+        while True:
+            try:
+                edited = reapply_edit(plan, {**record, "refused_ops": refused}, cloud=cloud, backend=self.backend,
+                                      visible=(self._visible_cloud, start))
+            except EditError as error:
+                index = getattr(error, "op_index", None)
+                if (not str(error.key or "").startswith(VISIBLE_KEY) or index is None or len(refused) + 1 >= len(ops)
+                        or any(str(op.get("op")).startswith("add_") for op in ops)):
+                    raise
+                refused.append({"index": index, "op": str(ops[index].get("op")), "target": ops[index].get("target"),
+                                "reason": error.message, "code": error.key})
+                continue
+            if refused:
+                record["refused_ops"] = refused
+            return edited
+
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
         """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale.
 
@@ -463,10 +485,11 @@ class History:
             if record.get("status") not in ("active", "stale"):
                 continue
             try:
-                own = user_owned(record)
-                plan = reapply_edit(plan, record, cloud=cloud, backend=self.backend, visible=None if own else (self._visible_cloud, start))
-                if own:
-                    start = plan
+                record.pop("refused_ops", None)
+                if user_owned(record):
+                    plan = start = reapply_edit(plan, record, cloud=cloud, backend=self.backend)
+                else:
+                    plan = self._reapply_measured(plan, record, start, cloud)
             except EditError as error:
                 record["status"] = "stale"
                 record["stale_reason"] = error.message
@@ -723,15 +746,20 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
     proposal = backend.new_proposal(plan)
     if visible is not None:
         proposal.visible_cloud, proposal.visible_start = visible
-    for data in record.get("ops") or []:
-        if isinstance(data, dict) and data.get("target") in already_gone:
+    left_out = {item.get("index") for item in record.get("refused_ops") or []}
+    for index, data in enumerate(record.get("ops") or []):
+        if index in left_out or isinstance(data, dict) and data.get("target") in already_gone:
             continue
         op = backend.op_from_dict(copy.deepcopy(data))
         if op.target is not None:
             op.target = mapping.get(op.target, op.target)
         op.params = map_ids(op.params, mapping)
         created = list(op.params.pop("_created_ids", []) or [])
-        changes = proposal.apply(op, cloud=cloud, replay=True)
+        try:
+            changes = proposal.apply(op, cloud=cloud, replay=True)
+        except EditError as error:
+            error.op_index = index
+            raise
         for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
             mapping[old_id] = change.element_id
     return proposal, mapping

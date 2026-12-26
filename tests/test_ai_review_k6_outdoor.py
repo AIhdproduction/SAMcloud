@@ -325,7 +325,7 @@ def test_claimed_photo_edits_outdoors_are_measured_and_judged_instead_of_not_che
     monkeypatch.setattr(review_depth, "judge_for", lambda *args, **kwargs: judge)
     project = copy_project(tmp_path)
     domain = OutdoorDomain(project, "site", mode="outdoor")
-    domain.protect_visible = False  # this test is about the photo evidence, not the scan points
+    monkeypatch.setattr("samcloud.assistant.visible_guard.check_outdoor", lambda *_a: set())  # this test is about the photo evidence, not the scan points
     base = domain.load_base()
     ctx = ToolContext(plan=base, proposal=domain.new_proposal(base), tier=TIER_FULL, require_reason=True, domain=domain,
                       settings=_settings(), project=project, level_id="site")

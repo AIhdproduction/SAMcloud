@@ -88,6 +88,26 @@ def test_an_automatic_deletion_of_a_phantom_still_applies_after_a_new_computatio
     assert len(domain.load_base().furniture) == 1
 
 
+def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_path: Path) -> None:
+    from samcloud.dxf.assistant_hooks import stale_edits
+
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}), EditOp("delete_furniture", "F002", {}))
+    _now_scanned(domain.project)
+    fresh = renumbered_recompute(plan)
+    save_plan_model(fresh, domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    after = domain.load_base()
+    assert len(after.furniture) == 2 and any(wall.thickness_m == pytest.approx(0.25) for wall in after.walls)
+    [left_out] = stale_edits(domain.project, LEVEL_ID)
+    assert left_out["id"] == edit_id and left_out["op"] == "delete_furniture" and "visible in the scan" in left_out["reason"]
+    # a lost state file: the edited plan is recognised, it does not become the new automatic plan
+    _history(domain).state_path.write_text("", encoding="utf-8")
+    before = _history(domain).base_path.read_text(encoding="utf-8")
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert _history(domain).base_path.read_text(encoding="utf-8") == before
+
+
 @pytest.mark.parametrize("source", ["ai_review", None])
 def test_taking_the_replacement_back_brings_the_replaced_table_back(tmp_path: Path, source: str | None) -> None:
     domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)

@@ -2278,8 +2278,9 @@ class AssistantPanel:
                     f"assistant-edit-auto-{edit_id}"
                 )
             self._feedback_row(edit, prefix=f"assistant-edit-{edit_id}")
-            if status == "stale":
-                reason = str(edit.get("stale_reason") or "")
+            left_out = edit.get("refused_ops") if status == "active" else None
+            if status == "stale" or left_out:
+                reason = " ".join(str(item.get("reason") or "") for item in left_out) if left_out else str(edit.get("stale_reason") or "")
                 ui.label(t("assistant.panel.stale_reason", reason=reason)).classes(
                     "text-xs"
                 ).style("color:#ffb74d").mark(f"assistant-stale-{edit_id}")
