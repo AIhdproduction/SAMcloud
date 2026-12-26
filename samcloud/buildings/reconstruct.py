@@ -30,7 +30,7 @@ from samcloud.buildings.regularize import regularize_footprint, regularize_roof_
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
-from samcloud.buildings.roof_plan import plan_partition
+from samcloud.buildings.roof_plan import edges_on_walls, plan_partition
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
 from samcloud.assistant.advisor import resolve as resolve_advisor
@@ -879,16 +879,23 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
         if report.get("facade_rectangle"):  # the rectangle first, the measured facade as the fallback
             attempts = [(facade, strips), unsquared] + [item for item in attempts if item[0] is not facade and item[0] is not unsquared[0]]
         failure = ""
-        for attempt, (facade_try, strips_try) in enumerate(attempts):
-            vertices, faces, roles = extrude_overhang(cells, top, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]),
+        tries = [(cells, top, footprint, *item) for item in attempts]
+        aligned = edges_on_walls(cells, attempts[0][0]) if (partition.straighten or {}).get("method") == "line_plan" else None
+        if aligned is not None:  # first: roof edges without a measurable overhang exactly on the wall
+            outline = unary_union(aligned)
+            band = outline.difference(attempts[0][0])
+            tries.insert(0, (aligned, roof_top_function(Partition(aligned, partition.adjacency), labels, planes, ground_z, ridge_weld_m), outline,
+                             attempts[0][0], [part for part in getattr(band, "geoms", [band]) if isinstance(part, Polygon) and part.area > 1e-4]))
+        for attempt, (cells_try, top_try, outline_try, facade_try, strips_try) in enumerate(tries):
+            vertices, faces, roles = extrude_overhang(cells_try, top_try, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]),
                                                       max_edge_m=max_edge_m, raised=raised)
             if raised:
-                check = validate_model(vertices, faces, check_xyz, footprint, vertical=True)
+                check = validate_model(vertices, faces, check_xyz, outline_try, vertical=True)
                 if check["status"] != "ok":  # the raised edges broke the shell: plane heights everywhere
                     report.setdefault("eaves", {})["reason"] = f"raised mesh invalid: {check['reason']}"
                     report["eaves"]["raised_edges"] = 0
-                    vertices, faces, roles = extrude_overhang(cells, top, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]), max_edge_m=max_edge_m)
-            check = validate_model(vertices, faces, check_xyz, footprint, vertical=True)
+                    vertices, faces, roles = extrude_overhang(cells_try, top_try, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]), max_edge_m=max_edge_m)
+            check = validate_model(vertices, faces, check_xyz, outline_try, vertical=True)
             if check["status"] == "ok":
                 facade = facade_try
                 if facade_try is raw_facade and attempt:

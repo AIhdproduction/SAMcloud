@@ -230,3 +230,14 @@ def test_window_at_a_wall_corner_survives_a_few_centimetres_of_wall():
         (surface,) = facade_surfaces(_walls(((70 + start, 5.0), (76.0, 5.0)), z=5.0), [])
         items = [item for item in facade_grid_candidates(points, labels, None, surface, grid_settings({})) if item["points"] > 100]
         assert items and all(item["inside"] == found for item in items)
+
+
+def test_roof_edge_without_overhang_stands_on_the_wall():
+    from samcloud.buildings.roof_plan import edges_on_walls
+
+    cells = [Polygon([(0, 0), (5, 0.08), (5, 6), (-0.06, 6.05)]), Polygon([(5, 0.08), (10.05, 0.1), (10.4, 6), (5, 6)])]
+    wall = Polygon([(0, 0), (10, 0), (10, 6), (0, 6)])
+    left, right = edges_on_walls(cells, wall)
+    assert left.equals_exact(Polygon([(0, 0), (5, 0), (5, 6), (0, 6)]), 1e-6)
+    assert right.equals_exact(Polygon([(5, 0), (10, 0), (10.4, 6), (5, 6)]), 1e-6)  # the 40 cm overhang stays
+    assert edges_on_walls([wall.buffer(0.3, join_style=2)], wall) is None

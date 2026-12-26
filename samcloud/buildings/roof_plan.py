@@ -691,3 +691,38 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
 
 
 __all__ = ["merge_noise_regions", "plan_partition"]
+
+
+WALL_CORNER_M = 0.18  # a roof corner this close to a wall corner is that corner ...
+WALL_EDGE_M = 0.10    # ... and a roof edge this close to a wall stands on it (one raster cell; no measurable overhang)
+
+
+def edges_on_walls(cells: list[Polygon], facade: Polygon) -> list[Polygon] | None:
+    """The roof cells with their outline corners moved onto the ``facade`` corner or wall they practically stand on.
+
+    Roof edge and wall are fitted independently, so without an overhang they cross at a tiny angle and leave
+    centimetre strips and jogs.  Real overhangs (wider than the tolerances) stay.  None when nothing moves or a cell
+    would become invalid."""
+    outline = shapely.union_all(cells)
+    ring, corners = facade.exterior, np.asarray(facade.exterior.coords)[:-1, :2]
+    moved: dict[tuple[float, float], np.ndarray] = {}
+    for x, y in np.unique(np.concatenate([shapely.get_coordinates(cell) for cell in cells]).round(6), axis=0):
+        point = shapely.Point(x, y)
+        if outline.boundary.distance(point) > 1e-4:
+            continue
+        away = np.hypot(*(corners - (x, y)).T)
+        if away.min() <= WALL_CORNER_M:
+            moved[(x, y)] = corners[int(away.argmin())]
+        elif ring.distance(point) <= WALL_EDGE_M:
+            moved[(x, y)] = np.asarray(ring.interpolate(ring.project(point)).coords[0])[:2]
+    if not any(np.hypot(*(np.array(key) - target)) > 1e-4 for key, target in moved.items()):
+        return None
+
+    def onto(xy: np.ndarray) -> np.ndarray:
+        return np.array([moved.get(tuple(key), point) for key, point in zip(xy.round(6), xy)])
+
+    result = [shapely.remove_repeated_points(shapely.transform(cell, onto), 1e-6) for cell in cells]
+    if not all(isinstance(cell, Polygon) and cell.is_valid and cell.area > 1e-3 for cell in result):
+        return None
+    joined = shapely.union_all(result)
+    return result if abs(joined.area - sum(cell.area for cell in result)) < 0.01 else None
