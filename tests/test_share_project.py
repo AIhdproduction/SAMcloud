@@ -61,6 +61,58 @@ def test_find_project_outputs_keeps_unpaired_views(tmp_path: Path) -> None:
     assert sum(level.ifc_dir is not None for level in levels) == 2
 
 
+def test_plans_under_an_old_storey_name_are_not_shared(tmp_path: Path) -> None:
+    from test_structure_building import _store_levels
+
+    directory = _layout(tmp_path, indoor=True)
+    export_dir = directory / "products" / "dxf" / "export"
+    (export_dir / "demo_1_clean.dxf").write_bytes(b"dxf")
+    lonely = directory / "products" / "bim" / "level_2"
+    lonely.mkdir(); (lonely / "model.glb").write_bytes(b"glTF")
+
+    def shared() -> dict[str, tuple[str | None, bool]]:
+        return {level.key: (level.dxf and level.dxf.name, level.ifc_dir is not None) for level in project.find_project_outputs(directory)}
+
+    assert {name for name, _ in shared().values()} == {"demo_1_clean.dxf", "demo_EG_clean.dxf"}  # no stored storeys: everything, as before
+    _store_levels(directory, {"level_1": 0.0, "level_2": 3.0})
+    from samcloud.dxf.state import load_state, save_state
+
+    state = load_state(directory)
+    state.levels[0]["name"], state.levels[1]["name"] = "EG", "Büro oben"
+    save_state(directory, state)
+    assert shared() == {"level_1": ("demo_EG_clean.dxf", True), "level_2": (None, True)}  # "1" goes to no other model
+    from samcloud.dxf.writer import sanitize_dxf_name
+
+    written = export_dir / f"demo_{sanitize_dxf_name('Büro oben')}_clean.dxf"
+    written.write_bytes(b"dxf")
+    assert shared()["level_2"] == (written.name, True)
+    assert (export_dir / "demo_1_clean.dxf").is_file()
+
+
+def test_surroundings_of_an_earlier_calculation_are_not_shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.app.ifc_overlay import overlay_models
+    from samcloud.scan_cad import outdoor
+
+    directory = _layout(tmp_path)
+
+    def keys() -> tuple[list[str], list[str]]:
+        return [level.key for level in project.find_project_outputs(directory)], overlay_models(directory)
+
+    assert keys() == (["site"], ["site"])  # a drone project
+    manifest = directory / "products" / "scan_cad" / "clouds.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({"interior": "interior.ply"}), encoding="utf-8")
+    assert keys() == ([], [])  # combined, without surroundings of its own
+    with monkeypatch.context() as patch:
+        patch.setattr(outdoor, "has_site", lambda *_: True)
+        assert keys() == (["site"], ["site"])
+    manifest.write_text("{}", encoding="utf-8")
+    assert keys() == ([], [])  # classified again as inside only
+    (directory / "products" / "environment").mkdir()
+    assert keys() == (["site"], ["site"])  # ... or as outside only
+    assert (directory / "products" / "dxf" / "export" / "demo_Site_clean.dxf").is_file()
+
+
 def test_dxf_to_json_flattens_curves_text_and_blocks(tmp_path: Path) -> None:
     path = tmp_path / "source.dxf"
     doc = ezdxf.new(); doc.layers.add("red", color=1); doc.layers.add("frozen", color=3); doc.layers.get("frozen").freeze()
