@@ -83,8 +83,8 @@ if %errorlevel% equ 3 echo DINOv3 access is missing: see the message above.
 
 echo.
 echo Optional component: splat trainer gsplat (photo-like 3D view). Needs an NVIDIA GPU and Python 3.10, about 3 GB.
-choice /c YN /n /m "Install the splat trainer now? [Y/N] "
-if errorlevel 2 goto after_gsplat
+choice /c YN /n /t 15 /d N /m "Install the splat trainer now? [Y/N] "
+if not "%errorlevel%"=="1" goto after_gsplat
 call setup_gsplat.bat
 :after_gsplat
 

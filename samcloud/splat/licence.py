@@ -37,17 +37,21 @@ def _cameras(project_dir: Path) -> dict[str, Any]:
     return _part("cameras", " + ".join(names) or "?", "BSD-3-Clause" if clean else "", clean)
 
 
-def licence_status(project_dir: Path | str | None, trainer: str) -> dict[str, Any]:
+def licence_status(project_dir: Path | str | None, trainer: str, own_points: bool | None = None) -> dict[str, Any]:
     """``{"commercial", "parts": [{"part", "name", "licence", "commercial"}]}`` of a splat made now with ``trainer``.
 
-    ``commercial`` is None while that is open: without a project, or before its photos are aligned."""
+    ``commercial`` is None while that is open: without a project, or before its photos are aligned. ``own_points``: whether the
+    run made points with MoGe-2 (None: whether it could now); without them it starts from the stereo points of COLMAP."""
     parts = [trainer_part(trainer)]
     if project_dir is None:
         parts.append(_part("cameras", "COLMAP", "", None))
     else:
         depth = depth_model(project_dir)
         if own_depth(project_dir, trainer):
-            depth = "moge2"  # the run makes its own points instead, see run.make_splat
+            from samcloud.splat import depth_points
+
+            made = depth_points.available() is None if own_points is None else own_points
+            depth = "moge2" if made else ""
         parts += [_cameras(Path(project_dir)), _part("depth", *DEPTHS[depth])]
     found = {part["commercial"] for part in parts}
     return {"commercial": False if False in found else None if None in found else True, "parts": parts}

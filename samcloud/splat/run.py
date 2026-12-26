@@ -513,13 +513,14 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     if kind == "perf_gs":
         notes.append("Trained with PERF-GS; parts of it are for non-commercial use only.")
     if own:
-        notes.append("Start points from COLMAP and MoGe-2; the depth points of the project were not used (their model forbids commercial use).")
+        notes.append(f"Start points from COLMAP{' and MoGe-2' if own_path else ' alone, MoGe-2 is not installed'}; "
+                     "the depth points of the project were not used (their model forbids commercial use).")
     if made["photos_with_persons"]:
         notes.append(f"Persons and pets were left out in {made['photos_with_persons']} photos.")
     data = {"schema": meta.SCHEMA, "quality": quality, "created_at": meta.now(), "environment": "indoor" if indoor else "outdoor",
             "files": files, "default_file": quality, "up": [0, 0, 1], "coordinates": "same local frame as the point cloud viewer",
             **describe(), "timings_s": run.timings, "total_s": round(sum(run.timings.values()), 1), "metrics": metrics,
-            "trainer": dict(zip(("name", "version"), trainer.VERSIONS[kind])), "licence": licence_status(project_dir, kind), "notes": notes, "source": facts["source"], "photos": identity,
+            "trainer": dict(zip(("name", "version"), trainer.VERSIONS[kind])), "licence": licence_status(project_dir, kind, own_path is not None), "notes": notes, "source": facts["source"], "photos": identity,
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:
         data["background_radius"] = round(radius, 3)

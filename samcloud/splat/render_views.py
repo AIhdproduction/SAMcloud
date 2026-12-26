@@ -4,7 +4,7 @@
 From SAMcloud: :func:`render_views`. As a command, with the Python of the trainer:
 ``python samcloud/splat/render_views.py --project DIR --cameras cameras.json --out DIR``.
 A camera is ``{"name": "a", "camera": [width, height, fx, fy, cx, cy], "pose": 3 x 4 camera-from-world}``.
-A project without a current splat gives no pictures and no error.
+A project without a current splat gives no pictures and no error; unusable cameras end with a message and exit code 1.
 """
 
 from __future__ import annotations
@@ -12,12 +12,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 import re
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 if __name__ == "__main__":  # this folder: its modules would hide others of the same name
     sys.path[0] = str(Path(__file__).resolve().parents[2])
@@ -44,9 +47,14 @@ def finished_splat(project_dir: Path | str, quality: str | None = None) -> Path 
 
 def checked(cameras: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The cameras with safe, different file names; raises ValueError for one that cannot be drawn."""
+    if not isinstance(cameras, list):
+        raise ValueError("The cameras must be a list")
     result, names = [], set()
     for number, camera in enumerate(cameras, 1):
-        lens, pose = [float(v) for v in camera["camera"]], [[float(v) for v in row] for row in camera["pose"]]
+        try:
+            lens, pose = [float(v) for v in camera["camera"]], [[float(v) for v in row] for row in camera["pose"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f'Camera {number}: "camera" (six lens values) and "pose" (3 x 4) are needed') from error
         if len(lens) != 6 or len(pose) != 3 or any(len(row) != 4 for row in pose) or not all(map(math.isfinite, [*lens, *sum(pose, [])])):
             raise ValueError(f"Camera {number}: six lens values and a 3 x 4 pose are needed")
         if not (16 <= lens[0] <= 8192 and 16 <= lens[1] <= 8192 and lens[2] > 0 and lens[3] > 0):
@@ -82,13 +90,18 @@ def draw(splat: Path, cameras: list[dict[str, Any]], out_dir: Path) -> list[Path
 def render_views(project_dir: Path | str, cameras: list[dict[str, Any]], out_dir: Path | str, *, quality: str | None = None) -> list[Path]:
     """Draw the finished splat of a project from ``cameras``; returns the PNG files in their order.
 
-    Empty without a current splat, without cameras and without gsplat on this computer. A failed drawing raises SplatError."""
+    Empty without a current splat, without cameras and without gsplat on this computer; the log says why. Unusable cameras
+    raise ValueError, a failed drawing raises SplatError."""
     from samcloud.splat import trainer
 
     splat = finished_splat(project_dir, quality)
-    if splat is None or not cameras or not trainer.availability("gsplat")["ok"]:
+    if splat is None or not cameras:
+        LOGGER.info("No splat pictures of %s: %s", project_dir, "no cameras given" if splat else "no current splat")
         return []
-    out_dir, cameras = Path(out_dir).resolve(), checked(cameras)
+    out_dir, cameras, available = Path(out_dir).resolve(), checked(cameras), trainer.availability("gsplat")
+    if not available["ok"]:
+        LOGGER.warning("No splat pictures of %s: gsplat cannot be used (%s, %s)", project_dir, available["reason_key"], available["path"])
+        return []
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="splat_views_") as folder:  # the job file only
         job = Path(folder) / "job.json"
@@ -104,13 +117,20 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--quality")
     args = parser.parse_args()
-    cameras = checked(json.loads(args.cameras.read_text(encoding="utf-8")))
-    splat = finished_splat(args.project, args.quality)
-    if splat is None:
-        print("This project has no current splat, nothing was drawn.")
-        return 0
-    for path in draw(splat, cameras, args.out) if cameras else []:
-        print(path)
+    try:
+        cameras = checked(json.loads(args.cameras.read_text(encoding="utf-8")))
+        splat = finished_splat(args.project, args.quality)
+        if splat is None:
+            print("This project has no current splat, nothing was drawn.")
+            return 0
+        for path in draw(splat, cameras, args.out) if cameras else []:
+            print(path)
+    except ImportError as error:
+        print(f"This Python cannot draw splats, use the one of the trainer (tools/gsplat/.venv): {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as error:
+        print(f"Nothing was drawn: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

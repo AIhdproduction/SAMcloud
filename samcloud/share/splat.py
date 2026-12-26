@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.share import export
+from samcloud.splat.licence import licence_of
 from samcloud.splat.meta import load_splat_meta, splat_directory
 from samcloud.splat.settings import read_splat_settings
 
@@ -99,7 +100,8 @@ def add_splat(project_dir: Path | str, target: Path, wanted: str, *, limit: int 
     check()
     splats = int(reduced["files"][key].get("splats") or 0)
     name = re.sub(r"[\x00-\x1f]", " ", str(export._load_project(directory).get("project", {}).get("name") or directory.name))[:120]
-    page_data = {"project_name": name, "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "splats": splats, "generator": "SAMcloud"}
+    page_data = {"project_name": name, "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "splats": splats, "generator": "SAMcloud",
+                 "non_commercial": licence_of(directory, meta)["commercial"] is False}
     for file_name, data in (("splat_meta.json", reduced), ("share.json", page_data)):
         (target / "data" / file_name).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     return {"file": key, "size_mb": round(sizes[key] / 1e6, 1), "splats": splats, "fallback": key != wanted}

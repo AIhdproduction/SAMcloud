@@ -84,6 +84,18 @@ def test_splat_alone_contains_only_viewer_file_and_reduced_meta(tmp_path: Path) 
     assert not root.exists() and job.get_share(directory, kind=job.SPLAT) is None
 
 
+def test_recipients_are_told_when_the_splat_is_not_for_commercial_use(tmp_path: Path) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    folder = add_splat(directory, {"compact": 300})
+    meta = json.loads((folder / "splat_meta.json").read_text(encoding="utf-8"))
+    for commercial in (False, True):
+        licence = {"commercial": commercial, "parts": [{"part": "trainer", "name": "a", "licence": "b", "commercial": commercial}]}
+        (folder / "splat_meta.json").write_text(json.dumps({**meta, "licence": licence}), encoding="utf-8")
+        target = tmp_path / str(commercial)
+        splat_share.add_splat(directory, target, "compact")
+        assert json.loads((target / "data" / "share.json").read_text(encoding="utf-8"))["non_commercial"] is not commercial
+
+
 def test_size_limit_falls_back_to_compact_or_stops_with_a_reason(tmp_path: Path) -> None:
     directory = make_project(tmp_path, with_cloud=False)
     add_splat(directory, {"fine": 900, "compact": 300})
@@ -186,6 +198,15 @@ def test_header_in_the_browser_and_language_reaches_the_viewer(tmp_path: Path) -
         assert page.js("document.querySelector('.sam-brand img').complete && document.querySelector('.sam-brand img').naturalWidth") == 96
         page.tap(".language-switch button[lang=de]")
         page.wait(f"{inner}.documentElement.lang === 'de' && document.documentElement.lang === 'de'")
+        note = "(() => { const n = document.querySelector('#licence-note'); return n.offsetHeight > 0 ? n.textContent : ''; })()"
+        assert page.js(note).startswith("Nicht kommerziell nutzbar")
+        page.tap(".language-switch button[lang=en]")
+        assert page.js(note).startswith("Not for commercial use")
+        share = package / "data" / "share.json"  # a splat whose parts all allow it: no warning
+        share.write_text(share.read_text(encoding="utf-8").replace('"non_commercial":true', '"non_commercial":false'), encoding="utf-8")
+        page.open("index.html", 375, 740, phone=True)
+        page.wait("document.querySelector('#project-name').textContent === 'Testprojekt Muster'")
+        assert page.js(note) == ""
         assert not [url for url in page.requests if not url.startswith((page.origin, "data:", "blob:"))]
 
 

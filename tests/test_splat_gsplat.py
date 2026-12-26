@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
+from samcloud.core.paths import PROJECT_ROOT
 from samcloud.engine import pipeline
 from samcloud.splat import depth_points, export, licence, meta, plan, render_views, run, settings, source, trainer
 from test_splat_staging import _project, fake_run  # noqa: F401 - fixture
@@ -82,6 +83,20 @@ def test_run_makes_its_own_depth_points_once_and_never_reads_the_forbidden_ones(
     assert len(calls) == 1 and "depth" in data["timings_s"] and data["trainer"] == {"name": "gsplat", "version": "1.5.3"}
     assert data["licence"]["parts"][2]["name"] == "MoGe-2" and any("MoGe-2" in note for note in data["notes"])
     assert run.run_splat(project, "fine") == 0 and len(calls) == 1 and len(state["trained"]) == trained  # its files are gone, the result is not
+
+
+def test_without_moge2_the_result_does_not_name_it(fake_run, monkeypatch):  # noqa: F811
+    project, _ = fake_run
+    _depth(project, model="large")
+    monkeypatch.setattr(depth_points, "available", lambda: None)
+    assert licence.licence_status(project, "gsplat")["parts"][2]["name"] == "MoGe-2"
+    monkeypatch.setattr(depth_points, "available", lambda: "no weights")
+    assert licence.licence_status(project, "gsplat")["parts"][2]["name"] == "COLMAP"
+    assert run.run_splat(project, "compact") == 0
+    data = meta.load_splat_meta(project)
+    assert data["licence"]["parts"][2]["name"] == "COLMAP" and any("COLMAP alone" in note for note in data["notes"])
+    monkeypatch.setattr(depth_points, "available", lambda: None)  # installed later: the finished splat stays what it is
+    assert licence.licence_of(project, data)["parts"][2]["name"] == "COLMAP"
 
 
 def test_changing_the_trainer_makes_a_new_result_and_does_not_mix_files(fake_run, monkeypatch, capsys):  # noqa: F811
@@ -176,7 +191,7 @@ def test_browser_file_can_be_read_again(tmp_path):
 CAMERA = {"name": "a", "camera": [64, 48, 40, 40, 32, 24], "pose": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 2]]}
 
 
-def test_pictures_need_a_current_splat(fake_run, tmp_path, monkeypatch):  # noqa: F811
+def test_pictures_need_a_current_splat(fake_run, tmp_path, monkeypatch, caplog):  # noqa: F811
     project, _ = fake_run
     out = tmp_path / "pictures"
     assert render_views.render_views(project, [CAMERA], out) == [] and not out.exists()
@@ -190,15 +205,20 @@ def test_pictures_need_a_current_splat(fake_run, tmp_path, monkeypatch):  # noqa
     found = render_views.render_views(project, [CAMERA, {**CAMERA, "name": "A"}, {**CAMERA, "name": "../b c"}], out)
     assert [path.name for path in found] == ["a.png", "A_2.png", "b_c.png"] and jobs[0]["splat"].endswith("compact.spz")
     assert render_views.render_views(project, [], out) == []
-    for wrong in ({"camera": [64, 48, 0, 40, 32, 24]}, {"camera": [1]}, {"pose": [[1, 0, 0, float("nan")]] * 3}, {"camera": [1e6, 48, 40, 40, 32, 24]}):
-        with pytest.raises(ValueError):
+    for wrong in ({"camera": [64, 48, 0, 40, 32, 24]}, {"camera": [1]}, {"pose": [[1, 0, 0, float("nan")]] * 3}, {"camera": [1e6, 48, 40, 40, 32, 24]},
+                  {"camera": None}, {"pose": None}, {"pose": [1, 2, 3]}, {"camera": "abc"}):
+        with pytest.raises(ValueError, match="Camera 1"):
             render_views.render_views(project, [{**CAMERA, **wrong}], out)
+    for wrong in ([{"name": "a"}], ["a"], [None], {"a": CAMERA}):
+        with pytest.raises(ValueError):
+            render_views.render_views(project, wrong, out)
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "availability", lambda kind="gsplat": {"ok": False, "reason_key": "splat.trainer.gsplat_missing", "path": "X"})
+        assert render_views.render_views(project, [CAMERA], out) == [] and "splat.trainer.gsplat_missing" in caplog.text
     settings.write_splat_settings(project, trainer="perf_gs")
     assert render_views.finished_splat(project)  # another trainer chosen: the splat still fits
     with (project / "products/dense/sparse/images.bin").open("ab") as file:
         file.write(b"new")
-    assert render_views.render_views(project, [CAMERA], out) == []
-    monkeypatch.setattr(trainer, "availability", lambda kind="gsplat": {"ok": False, "reason_key": "", "path": ""})
     assert render_views.render_views(project, [CAMERA], out) == []
 
 
@@ -207,6 +227,21 @@ def test_command_without_a_splat_draws_nothing(tmp_path, monkeypatch, capsys):
     cameras.write_text(json.dumps([CAMERA]), encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["render_views.py", "--project", str(tmp_path), "--cameras", str(cameras), "--out", str(tmp_path / "out")])
     assert render_views.main() == 0 and "nothing was drawn" in capsys.readouterr().out and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("content", [None, "no json", '{"a": 1}', '[{"name": "a"}]'])
+def test_command_with_unusable_cameras_says_so(tmp_path, monkeypatch, capsys, content):
+    cameras = tmp_path / "cameras.json"
+    if content is not None:
+        cameras.write_text(content, encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["render_views.py", "--project", str(tmp_path), "--cameras", str(cameras), "--out", str(tmp_path / "out")])
+    assert render_views.main() == 1 and "Nothing was drawn" in capsys.readouterr().err
+
+
+def test_setup_does_not_wait_for_an_answer():
+    lines = (PROJECT_ROOT / "setup.bat").read_text(encoding="utf-8").splitlines()
+    [question] = [line for line in lines if "splat trainer now?" in line]
+    assert question.startswith("choice ") and " /t " in question and " /d N " in question
 
 
 def test_time_and_memory_of_each_trainer():

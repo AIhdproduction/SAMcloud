@@ -52,12 +52,15 @@ A splat may be used commercially only when all three parts allow it. SAMcloud ch
 | Depths | COLMAP stereo, MoGe-2 (MIT), Depth Anything V2 Small (Apache-2.0) | Depth Anything V2 Large (CC-BY-NC-4.0) |
 
 If the depth step of the project used Depth Anything V2 Large, or nobody knows which model, gsplat does not touch those points:
-the run computes its own with MoGe-2 (step `depth`). Without MoGe-2 it starts from the COLMAP stereo points (`fused.ply`) alone.
+the run computes its own with MoGe-2 (step `depth`). Without MoGe-2 it starts from the COLMAP stereo points (`fused.ply`) alone; `licence` and `notes` in
+`splat_meta.json` name what was used. Whoever opens a shared splat that is not for commercial use sees a line that says so.
 
 What we read about the other software of this chain (technical check of 2026-12-26, no legal advice):
 
 - Packages in the gsplat environment: gsplat Apache-2.0; NumPy, PyTorch, Jinja2, networkx, sympy, psutil and others BSD; rich,
-  jaxtyping and others MIT; OpenCV, ninja, packaging Apache-2.0 or BSD. gsplat's wrappers for the Inria rasterizer need a
+  jaxtyping and others MIT; OpenCV, ninja, packaging Apache-2.0 or BSD; typing_extensions PSF-2.0 (Python licence, commercial use allowed). Source: the
+  `METADATA` files of the installed packages. The binary of gsplat contains GLM (MIT or "Happy Bunny", a modified MIT licence; the user
+  may choose): `gsplat/cuda/csrc/third_party/glm/copying.txt` in the installed package. gsplat's wrappers for the Inria rasterizer need a
   package that is not installed, and SAMcloud does not call them. gsplat's densification strategies are not used either.
 - PyTorch for Windows contains NVIDIA's CUDA and cuDNN libraries. The PyTorch package brings no text of their licences.
   NVIDIA's [CUDA EULA](https://docs.nvidia.com/cuda/eula/index.html) and
@@ -66,6 +69,9 @@ What we read about the other software of this chain (technical check of 2026-12-
   inside an application with functions of its own and under matching terms. SAMcloud does not contain or pass on these
   files: `pip` loads them from PyTorch to your computer. Whoever ships a ready-made package with them has to meet those terms.
 - PyTorch also contains Intel's OpenMP library (`libiomp5md.dll`); we did not check its terms. The same holds: not passed on by SAMcloud.
+- MoGe-2 ViT-L Normal: the weights are MIT by their model card (`license: mit` in `models/moge2/vitl-normal/README.md`, the card of
+  [Ruicheng/moge-2-vitl-normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal)); the `moge` package 3.0.0 is MIT
+  (`licenses/LICENSE` in the installed package). What the weights were trained on was not checked.
 - Persons and pets are masked with SAM 3 (SAM License: commercial use allowed, some purposes excluded, such as military).
 - Patents were not checked.
 
@@ -89,7 +95,8 @@ With gsplat a card with 8 GB should do for smaller projects (calculated, not tes
 
 `samcloud.splat.render_views.render_views(project_dir, cameras, out_dir)` draws the finished splat with gsplat and returns the
 PNG files. A camera is `{"name": "a", "camera": [width, height, fx, fy, cx, cy], "pose": <3 x 4 camera-from-world>}` in the
-coordinates of the dense model. Without a current splat, or without gsplat, the list is empty. The same as a command, in the
+coordinates of the dense model. Without a current splat, or without gsplat, the list is empty and the log
+says why; an unusable camera raises `ValueError`. The same as a command, in the
 Python of the trainer:
 
 ```

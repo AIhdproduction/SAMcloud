@@ -163,8 +163,9 @@ SuperGlue, LineTR, L2D2, SOLD2, HAWP or the DeepLSD wireframe weights; with Dept
 non-commercial component. LIMAP's BSD-3-Clause sources were only read for ideas; no code was copied.
 
 The optional splat step (`samcloud/splat`) trains with SAMcloud's own code on gsplat 1.5.3 (`rasterization` only; Apache-2.0,
-<https://github.com/nerfstudio-project/gsplat>; its binary contains GLM, MIT). The user installs gsplat, PyTorch 2.4.1
-(BSD-3-Clause) and their dependencies (MIT, BSD, Apache-2.0) into a separate environment with `setup_gsplat.bat`; none of it
+<https://github.com/nerfstudio-project/gsplat>; its binary contains GLM, MIT by
+`third_party/glm/copying.txt` in the package). The user installs gsplat, PyTorch 2.4.1
+(BSD-3-Clause) and their dependencies (MIT, BSD, Apache-2.0, PSF-2.0) into a separate environment with `setup_gsplat.bat`; none of it
 is part of SAMcloud. The PyTorch package for Windows brings NVIDIA's CUDA and cuDNN libraries (NVIDIA CUDA Toolkit EULA, cuDNN
 licence) and Intel's OpenMP runtime; SAMcloud does not redistribute them. As an alternative the user can install PERF-GS as
 an external program. No code of it is included in SAMcloud. Its own NOTICE names parts under the Inria licence for research
