@@ -101,7 +101,9 @@ class CeilingGeometry:
     piece_count: int = 1
     """Number of pieces the walls cut the envelope into (this ceiling takes one)."""
     rises_to: tuple[float, float, float] | None = None
-    """Upper plane of a closure between two ceilings (project coordinates); it is no ceiling over a room."""
+    """Upper plane of a closure at the foot of a roof (project coordinates); it is no ceiling over a room."""
+    upstands: tuple[tuple[tuple[Vec2, ...], tuple[float, float, float]], ...] = ()
+    """``(outline, upper plane)`` of the strips along the edge that reach higher than the thickness (project coordinates)."""
 
     @property
     def bottom_z(self) -> float:
@@ -264,5 +266,6 @@ def compute_ceiling_geometry(
         trimmed=trimmed,
         wall_ids=wall_ids,
         piece_count=piece_count,
+        upstands=tuple((tuple((float(x), float(y)) for x, y in item.outline), (float(item.plane[0]), float(item.plane[1]), float(item.plane[2]))) for item in params.upstands),
         rises_to=None if params.rises_to is None else (float(params.rises_to[0]), float(params.rises_to[1]), float(params.rises_to[2])),
     )

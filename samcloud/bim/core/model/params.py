@@ -122,7 +122,8 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
             value_type="boolean",
         ),
         _typed("region_seed", "point2", "m", "Point inside the piece taken when walls split it."),
-        _typed("rises_to", "vector3", "", "Upper plane (a, b, c) of a vertical closure between two ceilings."),
+        _typed("rises_to", "vector3", "", "Upper plane (a, b, c) of the closure at the foot of a roof."),
+        _typed("upstands", "plane_regions", "m", "Strips where the ceiling reaches up to a higher ceiling or the slab above."),
     ),
     ElementKind.OPENING: (
         _typed("host_wall_id", "id", "", "Id of the host wall."),

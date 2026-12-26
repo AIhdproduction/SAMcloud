@@ -120,10 +120,13 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
                     findings.append({"kind": "ceiling_hole", "element": "", "storey": storey_name, "at": _place(part), "size": round(part.area, 2)})
         bodies = [face for _, wall_storey, _, faces in walls if wall_storey == storey_id for face, _ in faces]
         bodies += [Polygon(ceiling.outline) for ceiling in geometry.ceilings.values() if ceiling.storey_id == storey_id and ceiling.rises_to is not None]
+        bodies += [Polygon(outline).buffer(0) for ceiling in geometry.ceilings.values() if ceiling.storey_id == storey_id for outline, _plane in ceiling.upstands]
         bodies += [Polygon(ring) for ring in _columns(scene, storey_id)]
-        closed = _union([body.buffer(REACH_M, join_style=2) for body in bodies] + [shafts]) if bodies else shafts
+        closed = _union([body.buffer(REACH_M, join_style=2) for body in bodies]) if bodies else Polygon()
         roofs = _roof_on_floor(geometry, storey_id)
-        whole = _union([room.buffer(REACH_M, join_style=2) for room in rooms]).buffer(-REACH_M, join_style=2)
+        # the shell goes around the stairwell as well: a flight beside the rooms belongs to the storey
+        wells = [outline for _, stair_storey, outline, _, _ in flights if stair_storey == storey_id and outline.distance(floor) <= 2 * REACH_M]
+        whole = _union([part.buffer(REACH_M, join_style=2) for part in [*rooms, *wells]]).buffer(-REACH_M, join_style=2)
         for part in _polygons(whole):
             rest = LineString(part.exterior.coords).difference(closed).difference(roofs)
             for edge in getattr(rest, "geoms", [rest]):

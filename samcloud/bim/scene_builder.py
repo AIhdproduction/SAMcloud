@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import math
 import uuid
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import yaml
-from shapely import STRtree, make_valid, union_all
+from shapely import STRtree, intersects_xy, make_valid, union_all
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
@@ -2690,6 +2691,7 @@ def build_scene(
     )
     cover_walls = bool(cfg["ceiling"].get("cover_walls", False))
     pending_ceilings: list[tuple[Any, str, str, Polygon]] = []
+    ceiling_pieces: list[tuple[Polygon, tuple[float, float, float]]] = []
     guard_cfg = cfg.get("guard") or {}
     guard_on = bool(guard_cfg.get("enabled", True))
     bounds_m = plan_bounds(plan, metres=True) if guard_on else None
@@ -2907,7 +2909,7 @@ def build_scene(
             upm, elevation, height, float(cfg["ceiling"]["thickness_m"]), report, wall_caps
         )
         wall_tops = [(footprints[key], tops[key]) for key in footprints if key in tops]
-        ceiling_pieces: list[tuple[Polygon, tuple[float, float, float]]] = []
+        ceiling_keys: list[str] = []  # the element of every piece
         for (room, piece_key, space_id, shell), cover in zip(
             pending_ceilings, grown, strict=True
         ):
@@ -2933,6 +2935,7 @@ def build_scene(
             ]
             if not shells:
                 continue
+            known = set(scene.elements)
             elevations = _add_room_ceilings(
                 scene,
                 plan,
@@ -2947,6 +2950,7 @@ def build_scene(
                 cfg,
             )
             report.ceilings += 1
+            ceiling_keys += [key for key in scene.elements if key not in known]
             ceiling_pieces += [
                 (outline, (0.0, 0.0, z) if normal is None else (-normal[0], -normal[1], offset))
                 for part in shells
@@ -2961,8 +2965,8 @@ def build_scene(
                             float(piece.intersection(footprint).area),
                         )
         report.ceiling_closures = _close_ceiling_steps(
-            scene, plan, storey, building, ceiling_pieces, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
-            [(outline, (0.0, 0.0, elevation), plane) for outline, plane in roof_knees],
+            scene, plan, storey, building, ceiling_pieces, ceiling_keys, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
+            roof_knees, elevation,
         )
 
     # --- floor slabs --------------------------------------------------------------
@@ -3039,6 +3043,7 @@ def build_scene(
         elevation,
         height,
     )
+    _furniture_ends_at_the_ceiling(scene, ceiling_pieces)
     # --- objects on the ceiling -----------------------------------------------------
     scene.derived["samcloud_ceiling_objects"] = add_ceiling_objects(
         plan,
@@ -3279,6 +3284,7 @@ def _cap_walls_in_the_ceiling_layer(
 ROOF_FOOT_M = 0.35  # a slope this low at the edge of the room goes on to the floor
 ROOF_KNEE_M = 1.5  # up to here the edge of the room is a knee (foil, boards, the back of a built-in); higher is an unseen wall
 CLOSURE_M = 0.10  # thickness of the vertical closure between two ceilings and of a knee
+MIN_CLOSURE_M = 0.15  # a shorter one is a post in the picture and closes nothing
 
 
 def _roof_feet(pending: list[tuple[Any, ...]], footprints: dict[str, BaseGeometry], upm: float, elevation: float) -> tuple[list[Polygon], list[tuple[Polygon, tuple[float, float, float]]]]:
@@ -3323,19 +3329,23 @@ def _roof_feet(pending: list[tuple[Any, ...]], footprints: dict[str, BaseGeometr
 
 
 def _close_ceiling_steps(
-    scene: Scene, plan: BuildingPlan, storey: Storey, building: Building, pieces: list[tuple[Polygon, tuple[float, float, float]]],
+    scene: Scene, plan: BuildingPlan, storey: Storey, building: Building, pieces: list[tuple[Polygon, tuple[float, float, float]]], keys: list[str],
     wall_tops: list[tuple[BaseGeometry, float]], under_roof: list[BaseGeometry], thickness: float,
-    knees: list[tuple[Polygon, tuple[float, float, float], tuple[float, float, float]]],
+    knees: list[tuple[Polygon, tuple[float, float, float]]], floor_z: float,
 ) -> int:
-    """Close the storey between ceilings of different height (a lowered part, the end of a higher roof): a vertical strip from the
-    lower ceiling up to the higher one, except where a wall already stands between them; and the ``knees`` of the roof."""
+    """Close the storey between ceilings of different height (a lowered part, the end of a higher roof): the edge of the lower ceiling
+    (``keys``: the elements of ``pieces``) reaches up to the higher one, except where a wall already stands between them; and the ``knees``
+    of the roof (outline, plane of the roof above) down to the floor."""
     from samcloud.bim.core.geometry.roof import closures
+    from samcloud.bim.core.model.elements import StairOver
 
     if not pieces:
         return 0
     x0, y0 = min(p.bounds[0] for p, _ in pieces), min(p.bounds[1] for p, _ in pieces)
-    count = 0
-    for outline, low, high in [*closures(pieces, CLOSURE_M), *knees]:
+    count, upstands = 0, defaultdict(list)
+    flat = (0.0, 0.0, floor_z)
+    for outline, index, high in [*closures(pieces, CLOSURE_M), *((outline, -1, plane) for outline, plane in knees)]:
+        low = flat if index < 0 else pieces[index][1]
         middle = outline.representative_point()
         top = high[0] * middle.x + high[1] * middle.y + high[2]
         closed = [footprint for footprint, wall_top in wall_tops if wall_top >= top - 0.02 and footprint.intersects(outline)]
@@ -3350,7 +3360,12 @@ def _close_ceiling_steps(
             for whole in parts:
                 ring = _ring(whole)
                 lift = max((high[0] - low[0]) * x + (high[1] - low[1]) * y + high[2] - low[2] for x, y in ring)
-                if lift < 0.02:
+                x_side, y_side = whole.bounds[2] - whole.bounds[0], whole.bounds[3] - whole.bounds[1]
+                if lift < 0.02 or index >= 0 and max(x_side, y_side) < MIN_CLOSURE_M:
+                    continue
+                if index >= 0:
+                    if whole.buffer(2e-3).intersection(pieces[index][0].exterior).length > 0.05:  # beside a wall it hangs on nothing
+                        upstands[keys[index]].append(StairOver(outline=ring, plane=high))
                     continue
                 count += 1
                 centre = whole.centroid
@@ -3359,12 +3374,14 @@ def _close_ceiling_steps(
                     storey_id=storey.id, building_id=building.id, evidence={"steps": True, "closure": True},
                     params=CeilingParams(
                         outline=ring, elevation=low[0] * centre.x + low[1] * centre.y + low[2],
-                        plane_normal=(-low[0], -low[1], 1.0) if abs(low[0]) + abs(low[1]) > 1e-9 else None, plane_offset=low[2] if abs(low[0]) + abs(low[1]) > 1e-9 else None,
                         thickness=max(lift, thickness), trim_to_walls=False, rises_to=high,
                     ),
                     param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.MEASURED},
                 ))
-    return count
+    for key, strips in upstands.items():
+        ceiling = scene.elements[key]
+        scene.elements[key] = ceiling.model_copy(update={"params": ceiling.params.model_copy(update={"upstands": strips})})
+    return count + len(upstands)
 
 
 FACADE_SLIT_M = 0.40  # narrower than any door, too narrow for a window without a frame in the points
@@ -3491,7 +3508,8 @@ def _end_walls_at_the_roof(
     scene: Scene, pending: list[tuple[Any, ...]], grown: list[BaseGeometry], footprints: dict[str, BaseGeometry], upm: float, elevation: float, height: float,
 ) -> list[dict[str, Any]]:
     """Let every wall under a roof slope end at the ceiling pieces above it (``WallParams.follows_ceiling``); a wall that stands where
-    the roof lies on the floor is removed.  Only storeys with a ceiling measured slope by slope (``PlanRoom.ceiling_steps`` planes)."""
+    the roof lies on the floor is removed.  Only storeys with a ceiling measured slope by slope (``PlanRoom.ceiling_steps`` planes):
+    in other storeys a wall may reach above a suspended ceiling."""
     from samcloud.bim.core.geometry.roof import top_faces, top_z, volume
     from samcloud.bim.structure_scene import room_ceiling_pieces
 
@@ -3503,9 +3521,11 @@ def _end_walls_at_the_roof(
     changed = []
     for key, footprint in footprints.items():
         wall = scene.elements.get(key)
-        if wall is None or not any(abs(plane[0]) + abs(plane[1]) > 1e-6 and outline.intersection(footprint).area > 1e-4 for outline, plane in pieces):
-            continue
-        base = elevation + float(wall.params.base_offset)
+        over = [plane for outline, plane in pieces if outline.intersection(footprint).area > 1e-4]
+        base = elevation + float(wall.params.base_offset) if wall is not None else 0.0
+        sloped = any(abs(plane[0]) + abs(plane[1]) > 1e-6 for plane in over)
+        if wall is None or not over or not sloped and max(plane[2] for plane in over) > base + float(wall.params.height) - 0.005:
+            continue  # below flat ceilings only a wall that would stand out of the roof
         faces = [face for part in _polygons(footprint) for face in top_faces(part, pieces, base)]
         area = sum(face.outline.area for face in faces)
         if not faces or area < 0.1 * footprint.area:
@@ -3905,6 +3925,65 @@ def _furniture_shape(item: PlanFurniture, upm: float, z_limit: float) -> dict[st
             solid["radius"] = float(raw["radius"]) / upm
         solids.append(solid)
     return {"solids": solids} if solids else {}
+
+
+def _furniture_ends_at_the_ceiling(scene: Scene, ceilings: list[tuple[Polygon, tuple[float, float, float]]]) -> int:
+    """Cut every furniture body at the ceiling (outline, plane) above it: a cupboard measured up to the storey top would stand out of a
+    roof slope.  Returns how many were cut."""
+    from samcloud.bim.core.geometry.roof import TopFace, _above, _parts, prism_mesh, top_faces
+
+    def cut(outline: Polygon, bottom: float, top: float) -> list[TopFace] | None:
+        """Top faces of the body below the ceiling; None where it does not reach it."""
+        faces = top_faces(outline, ceilings, bottom)
+        if not faces and all(piece.distance(outline) > 0.5 for piece, _ in ceilings):
+            return None
+        if faces and all(min(face.z(x, y) for x, y in face.outline.exterior.coords) >= top - 0.01 for face in faces) and sum(face.outline.area for face in faces) > 0.99 * outline.area:
+            return None
+        found = []
+        for face in faces:
+            free = _above(face.outline, face.plane, top)  # the ceiling is higher than the body here
+            found += [TopFace(part, (0.0, 0.0, top)) for part in free]
+            found += [TopFace(part, face.plane) for part in _parts(face.outline.difference(unary_union(free)) if free else face.outline)]
+        return found
+
+    count = 0
+    for key, element in list(scene.elements.items()):
+        if not ceilings or not isinstance(element, FurnitureElement):
+            continue
+        params = element.params
+        if getattr(params, "mesh", None):
+            vertices = np.asarray(params.mesh["vertices"], dtype=float)
+            top = vertices[:, 2].copy()
+            for piece, (a, b, c) in ceilings:
+                over = intersects_xy(piece.buffer(0.05), vertices[:, 0], vertices[:, 1])
+                top[over] = np.minimum(top[over], a * vertices[over, 0] + b * vertices[over, 1] + c)
+            if (vertices[:, 2] - top).max() <= 0.01:
+                continue
+            vertices[:, 2] = np.maximum(top, float(params.z_bottom) if top.max() > float(params.z_bottom) else top.min())
+            mesh = {"vertices": vertices.tolist(), "faces": params.mesh["faces"]}
+        else:
+            bodies = [(solid["outline"], solid["z_bottom"], solid["z_top"]) for solid in getattr(params, "solids", None) or []]
+            bodies = bodies or [(part["footprint"], part["z_bottom"], part["z_top"]) for part in params.parts or [{"footprint": params.footprint, "z_bottom": params.z_bottom, "z_top": params.z_top}]]
+            outlines = [Polygon(ring).buffer(0) for ring, _, _ in bodies]
+            cuts = [cut(outline, float(low), float(high)) if isinstance(outline, Polygon) and outline.area > 0 else None for outline, (_, low, high) in zip(outlines, bodies)]
+            if all(faces is None for faces in cuts):
+                continue
+            if not any(cuts) and not any(plane[0] or plane[1] for piece, plane in ceilings if any(piece.intersects(outline) for outline in outlines)):
+                continue  # not a roof: something stored above a suspended ceiling
+            mesh = {"vertices": [], "faces": []}
+            for outline, (_, low, high), faces in zip(outlines, bodies, cuts):
+                faces = [TopFace(part, (0.0, 0.0, float(high))) for part in _polygons(outline)] if faces is None else faces
+                corners, triangles = prism_mesh(faces, float(low)) if faces else ([], [])
+                start = len(mesh["vertices"])
+                mesh["vertices"] += [list(corner) for corner in corners]
+                mesh["faces"] += [[start + index for index in triangle] for triangle in triangles]
+        count += 1
+        z = [vertex[2] for vertex in mesh["vertices"]] or [0.0]
+        if max(z) - min(z) < 0.02:
+            del scene.elements[key]  # it would lie above the roof
+            continue
+        scene.elements[key] = element.model_copy(update={"params": params.model_copy(update={"mesh": mesh, "solids": None, "z_bottom": min(z), "z_top": max(z)})})
+    return count
 
 
 def _furniture_parts(
