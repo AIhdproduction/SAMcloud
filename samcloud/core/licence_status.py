@@ -14,7 +14,7 @@ from typing import Any
 from samcloud.colmap.depth_prior import DEFAULTS, resolve_depth_model
 from samcloud.core.configuration import load_global_config
 
-# Reasons (keys of the translations ``licence.reason.*``).
+# Reasons (keys of the translations ``home.licence.reason.*``).
 SIFTGPU = "siftgpu"
 FEATURES_UNRECORDED = "features_unrecorded"
 DEPTH_LARGE = "depth_large"
@@ -40,7 +40,7 @@ def licence_status(project_directory: Path, project: dict[str, Any]) -> dict[str
         if features is not None:
             if features.get("commercial") is not True:
                 reasons.append(SIFTGPU)
-        elif (products / "sparse" / "final_model.txt").is_file():
+        elif any(any((products / name).glob("*")) for name in ("sparse", "dense", "classified", "viewer")):
             reasons.append(FEATURES_UNRECORDED)  # aligned before 2026-12-26: SiftGPU was the only GPU extractor then
         else:
             workflow = settings.get("workflow") or {}

@@ -257,6 +257,41 @@ def test_licence_status_of_a_computed_project_follows_its_records(tmp_path) -> N
     assert licence_status(tmp_path, project)["commercial"] is True
 
 
+def test_a_cloud_without_any_record_is_not_called_commercial(tmp_path) -> None:
+    _write(tmp_path / "products" / "viewer" / "metadata.json", {})
+    project = {"settings": {"classification": {"class_set": "outdoor"}}}
+    assert licence_status(tmp_path, project)["reasons"] == ["features_unrecorded"]
+
+
 def test_licence_status_of_a_scan_ignores_the_photo_steps(tmp_path) -> None:
     project = {"acquisition": {"type": "scan"}, "settings": {"workflow": {"feature_engine": "siftgpu"}}}
     assert licence_status(tmp_path, project) == {"commercial": True, "reasons": []}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language, text", [
+    ("de", "Lizenz der Kette: nicht kommerziell nutzbar – SiftGPU"), ("en", "Licence of the chain: no commercial use – SiftGPU")])
+async def test_project_page_names_the_reason(tmp_path, monkeypatch, language: str, text: str) -> None:
+    from nicegui import ui
+    from nicegui.testing.user_simulation import user_simulation
+
+    from samcloud.app.pages import home
+
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+
+    def page() -> None:
+        home._render_licence_status(tmp_path, {"settings": {"workflow": {"feature_engine": "siftgpu"},
+                                                            "classification": {"class_set": "outdoor"}}})
+
+    async with user_simulation(root=page) as user:
+        await user.open("/")
+        await user.should_see(text)
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_licence_texts_exist_for_every_reason(language: str) -> None:
+    folder = Path(alignment.__file__).resolve().parents[1] / "app" / "locales" / language
+    home = json.loads((folder / "home.json").read_text(encoding="utf-8"))["licence"]["reason"]
+    report = json.loads((folder / "protocol.json").read_text(encoding="utf-8"))["summary"]["licence_reason"]
+    assert set(home) == set(report) == {"siftgpu", "features_unrecorded", "depth_large", "splat"}
+    assert home == report
