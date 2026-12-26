@@ -242,6 +242,8 @@ buildings:
     axis_snap_deg: 5.0       # roof parts this close to the building axis are snapped parallel to it (each part: faces exactly opposite / square)
     symmetry_deg: 5.0        # opposite faces this close in pitch share one pitch
     fit_tolerance_m: 0.02    # the form roof is kept only when roof RMSE and p90 against the points are at most this much worse
+  roof_choice:               # difficult roofs (zigzag edges, far off the DSM) are built twice, the measurably better one is kept
+    enabled: true            # off = one build; thresholds and the second build's settings: samcloud/buildings/roof_choice.py
   dxf:
     coplanar_deg: 2.0        # roof edges between faces closer than this are not drawn in the DXF
   base:                      # wall bottoms follow the terrain

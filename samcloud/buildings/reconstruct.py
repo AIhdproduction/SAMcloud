@@ -1250,7 +1250,7 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
     where columns are measured, never a closed box to the ground).  ``buildings.canopies.open_parts: false`` = off."""
     cfg = kwargs.get("config") or load_drone_config()
     mesh = _building_mesh(instance_points, cfg, kwargs.get("context_points"))
-    model = _with_roof_form_fit(_closed_best(instance_points, building_id, kwargs, mesh), mesh)
+    model = _with_roof_form_fit(_best_roof(instance_points, building_id, kwargs, mesh, cfg), mesh)
     canopy_cfg = (cfg.get("buildings") or {}).get("canopies") or {}
     context = kwargs.get("context_points")
     if (model.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
@@ -1273,7 +1273,7 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
         existing = kwargs.get("exclude_footprints")  # a geometry (the union of the other buildings) or None
         again["exclude_footprints"] = region if existing is None or existing.is_empty else unary_union([existing, region])
         again["cut_footprint"] = region
-        rebuilt = _with_roof_form_fit(_closed_best(instance_points.subset(np.flatnonzero(keep)), building_id, again, mesh), mesh)
+        rebuilt = _with_roof_form_fit(_best_roof(instance_points.subset(np.flatnonzero(keep)), building_id, again, mesh, cfg), mesh)
         if rebuilt.status != "ok":
             model.heights["open_parts_reverted"] = f"rebuilt without the open parts: {rebuilt.status} {rebuilt.reason}"
             return model
@@ -1291,6 +1291,44 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
     except Exception as exc:  # noqa: BLE001 - the closed building stays
         model.heights["open_parts_error"] = f"{type(exc).__name__}: {exc}"
         return model
+
+
+def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
+    """A difficult roof is built a second time, generalised harder; the measurably better one is kept and logged in
+    ``model.heights["roof_choice"]`` (:mod:`samcloud.buildings.roof_choice`)."""
+    from samcloud.buildings import roof_choice
+
+    first = _closed_best(instance_points, building_id, kwargs, mesh)
+    settings = roof_choice.settings_of((cfg.get("buildings") or {}).get("roof_choice"))
+    dsm = kwargs.get("dsm_roof_points")
+    if not settings["enabled"] or first.status != "ok" or dsm is None or not len(dsm):
+        return first
+    try:
+        from samcloud.buildings.canopies import roof_footprint
+
+        dsm = np.asarray(dsm, float)
+        reference = dsm[dsm[:, 2] >= first.heights["ground"] + 1.5]
+        outline = roof_footprint(first.vertices, first.faces, first.face_roles)
+        before = roof_choice.measure(first, reference, outline)
+        if not roof_choice.difficult(before, settings):
+            return first
+        method = (first.heights.get("footprint_choice") or {}).get("chosen") or (first.heights.get("footprint") or {}).get("method")
+        second = _reconstruct_closed(instance_points, building_id, **{**kwargs, "config": roof_choice.variant_config(cfg, settings, method)},
+                                     roof_mesh=mesh)
+        if second.status != "ok":
+            first.heights["roof_choice"] = {"chosen": "first", "reason": f"second build {second.status}: {second.reason}", "first": before}
+            return first
+        region = unary_union([outline, roof_footprint(second.vertices, second.faces, second.face_roles)])
+        before, after = roof_choice.measure(first, reference, region), roof_choice.measure(second, reference, region)
+        chosen = second if roof_choice.second_is_better(before, after, settings) else first
+        if chosen is second and "footprint_choice" in first.heights:
+            second.heights["footprint_choice"] = first.heights["footprint_choice"]
+        chosen.heights["roof_choice"] = {"chosen": "second" if chosen is second else "first", "first": before, "second": after}
+        logger.info("building %s roof built twice: %s", building_id, chosen.heights["roof_choice"])
+        return chosen
+    except Exception as exc:  # noqa: BLE001 - the first model stays
+        first.heights["roof_choice"] = {"chosen": "first", "reason": f"choice failed: {type(exc).__name__}: {exc}"}
+        return first
 
 
 def shapely_contains(polygon, x, y):
