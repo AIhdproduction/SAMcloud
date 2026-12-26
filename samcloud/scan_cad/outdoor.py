@@ -334,40 +334,66 @@ def _floats(element: Any, terrain: np.ndarray, carriers: Any) -> bool:
     return carriers.is_empty or line.intersection(carriers).length < 0.5 * line.length
 
 
+def _sorted_out(outdoor: Any, house: Any) -> tuple[set[str], set[str]]:
+    """(ids of the neighbouring buildings to show, ids of what is left out of model and drawings): buildings of which only
+    a front or the upper part was seen, a second shell of the own ``house``, fences and walls in the air."""
+    from shapely.ops import unary_union
+
+    from samcloud.assistant.domains.outdoor_edits import mesh_footprint
+    from samcloud.bim.core.model import BuildingElement, ElementKind, TerrainElement
+
+    terrain = np.concatenate([np.asarray(e.params.vertices, dtype=float) for e in outdoor.elements.values()
+                              if isinstance(e, TerrainElement) and e.params.vertices] or [np.empty((0, 3))])
+    buildings = {key: element for key, element in outdoor.elements.items() if isinstance(element, BuildingElement)}
+    neighbours = {key for key, element in buildings.items()
+                  if _outside(element, house) and _on_ground(element, terrain) and not _only_a_front(element, house)}
+    left_out = set(buildings) - neighbours
+    left_out |= {key for key, element in outdoor.elements.items() if element.building_id in left_out}
+    carriers = unary_union([house, *(outline for key in neighbours if (outline := mesh_footprint(buildings[key])) is not None)]).buffer(CARRIER_M)
+    left_out |= {key for key, element in outdoor.elements.items()
+                 if ElementKind(element.kind).value in ("fence", "site_wall") and element.building_id is None and _floats(element, terrain, carriers)}
+    return neighbours, left_out
+
+
+def left_out_of_site(project: Path | str, plans: list[Any]) -> set[str]:
+    """Ids of the site elements the combined model does not show; the drawings of the site leave them out too."""
+    from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
+
+    outdoor = load_pipeline_scene(site_project(project))
+    return _sorted_out(outdoor, _house(plans, _ground_height(outdoor)))[1]
+
+
+def _ground_height(outdoor: Any) -> float:
+    from samcloud.bim.core.model import TerrainElement
+
+    heights = [np.asarray(e.params.vertices)[:, 2] for e in outdoor.elements.values() if isinstance(e, TerrainElement) and e.params.vertices]
+    return float(np.median(np.concatenate(heights))) if heights else -math.inf
+
+
 def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict[str, int]:
     """Add the site elements of the outdoor zone to the combined building ``scene``; {} without an outdoor result."""
     from shapely import contains_xy, prepare
-    from shapely.ops import unary_union
 
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
-    from samcloud.bim.core.model import BuildingElement, ElementKind, TerrainElement
+    from samcloud.bim.core.model import ElementKind
 
     if not has_site(project, plans):
         return {}
     outdoor = load_pipeline_scene(site_project(project))
     site = next(iter(scene.sites.values()))
-    terrain_z = [np.asarray(e.params.vertices)[:, 2] for e in outdoor.elements.values() if isinstance(e, TerrainElement) and e.params.vertices]
-    ground = float(np.median(np.concatenate(terrain_z))) if terrain_z else -math.inf
     # the ground ends at the house, but passes over basements that reach further
-    house = _house(plans, ground)
+    house = _house(plans, _ground_height(outdoor))
     prepare(house)
     counts: dict[str, int] = {}
-    others = {key for key, element in outdoor.elements.items() if isinstance(element, BuildingElement) and _outside(element, house)}
-    points = np.concatenate([np.asarray(e.params.vertices, dtype=float) for e in outdoor.elements.values()
-                             if isinstance(e, TerrainElement) and e.params.vertices] or [np.empty((0, 3))])
-    neighbours = {key for key in others if _on_ground(outdoor.elements[key], points) and not _only_a_front(outdoor.elements[key], house)}
-    if others - neighbours:
-        print(f"{len(others - neighbours)} neighbouring building(s) left out: only their front or upper part was seen", flush=True)
-    from samcloud.assistant.domains.outdoor_edits import mesh_footprint
-
-    carriers = unary_union([house, *(outline for key in neighbours if (outline := mesh_footprint(outdoor.elements[key])) is not None)]).buffer(CARRIER_M)
+    neighbours, left_out = _sorted_out(outdoor, house)
+    if left_out:
+        kinds = [ElementKind(outdoor.elements[key].kind).value for key in left_out]
+        print("Left out (only a front or upper part seen, or nothing below): " + ", ".join(f"{kinds.count(kind)} {kind}" for kind in sorted(set(kinds))), flush=True)
     if _add_own_roof(scene, project, house):
         counts["roof"] = 1
-    floating = 0
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
-        if kind in ("fence", "site_wall") and _floats(element, points, carriers):
-            floating += 1
+        if element.id in left_out and kind in ("fence", "site_wall"):
             continue
         if element.id in neighbours or element.building_id in neighbours:  # another building of the capture, complete
             if element.building_id in outdoor.buildings and element.building_id not in scene.buildings:
@@ -388,6 +414,4 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
                 "vertices": [tuple(row) for row in vertices[used].tolist()], "triangles": [tuple(row) for row in inverse.reshape(-1, 3).tolist()]})})
         scene.add(element.model_copy(update={"site_id": site.id, "building_id": None, "storey_id": None}))
         counts[kind] = counts.get(kind, 0) + 1
-    if floating:
-        print(f"{floating} fence(s) or wall(s) left out: nothing below carries them", flush=True)
     return counts

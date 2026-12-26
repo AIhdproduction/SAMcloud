@@ -85,6 +85,12 @@ def _quiet(document: Any) -> None:
             layer.dxf.discard("true_color")
 
 
+def _element_id(entity: Any) -> str:
+    """Id of the scene element an entity of the outdoor chain shows ("" without one); a roof belongs to its building."""
+    data = entity.get_xdata("SAMCLOUD") if entity.has_xdata("SAMCLOUD") else []
+    return next((str(tag.value).removesuffix("-roof") for tag in data if tag.code == 1000), "")
+
+
 def _draw_roof(site: Any, roof: Any) -> None:
     """Roof of the building seen from above: edge, ridges, hips and valleys (metres)."""
     from samcloud.outdoor_model.buildings import LAYER_ROOF, LAYER_ROOF_EDGE, roof_line_sets
@@ -118,7 +124,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
     from samcloud.dxf.state import load_state
     from samcloud.dxf.writer import sanitize_dxf_name
     from samcloud.pointcloud.georeference import local_scan_origin
-    from samcloud.scan_cad.outdoor import _house, has_site, own_roof, plan_frame_of, site_project
+    from samcloud.scan_cad.outdoor import _house, has_site, left_out_of_site, own_roof, plan_frame_of, site_project
 
     project = Path(project)
     sources = sorted((site_project(project) / "products" / "dxf" / "export").glob("*_clean.dxf"))
@@ -126,6 +132,10 @@ def write_site_drawings(project: Path | str) -> Path | None:
     if not has_site(project, plans) or not sources or not plans:
         return None
     site, around = ezdxf.readfile(sources[0]), ezdxf.readfile(sources[0])
+    hidden = left_out_of_site(project, plans)
+    for document in (site, around):
+        for entity in [entity for entity in document.modelspace() if _element_id(entity) in hidden]:
+            document.modelspace().delete_entity(entity)
     ground = ground_storey(plans, _terrain(project))
     roof = own_roof(project)
     if roof is not None:

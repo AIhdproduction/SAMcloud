@@ -300,12 +300,19 @@ def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, u
             document.modelspace().add_line((0, 0), (4, 0), dxfattribs={"layer": layer})
         document.saveas(folder / name)
     monkeypatch.setattr(building_export, "level_plan_models", lambda _: [plan(units=units)])
+    site_file = folders[1] / "outdoor_Site_clean.dxf"
+    document = ezdxf.readfile(site_file)
+    document.appids.add("SAMCLOUD")
+    for key in ("front-roof", "neighbour"):  # the model leaves out "front"
+        document.modelspace().add_line((8, 0), (9, 0), dxfattribs={"layer": "S-BLDG-ROOF"}).set_xdata("SAMCLOUD", [(1000, key), (1000, "IfcRoof")])
+    document.saveas(site_file)
+    monkeypatch.setattr(outdoor, "left_out_of_site", lambda *_: {"front"})
     monkeypatch.setattr(outdoor, "has_site", lambda *_: True)
     monkeypatch.setattr(drawing, "_terrain", lambda _: 0.0)
     for _ in range(2):  # drawing again must not add the surroundings twice
         site = ezdxf.readfile(drawing.write_site_drawings(project)).modelspace()
         storey = ezdxf.readfile(folders[0] / "mixed_EG_clean.dxf").modelspace()
-        assert sorted(line.dxf.layer for line in site) == ["A-WALL", "S-FENC", "S-TOPO-TIN"]
+        assert sorted(line.dxf.layer for line in site) == ["A-WALL", "S-BLDG-ROOF", "S-FENC", "S-TOPO-TIN"]
         assert sorted(line.dxf.layer for line in storey) == ["A-FURN", "A-WALL", "S-FENC"]
         assert next(line for line in storey if line.dxf.layer == "S-FENC").dxf.end.x == pytest.approx(4 * units)
 
