@@ -142,6 +142,23 @@ def test_the_front_of_rooms_nobody_scanned_keeps_its_height():
     assert any(params.follows_ceiling for params in walls.values())
 
 
+def test_a_low_ceiling_beside_the_end_of_a_wall_does_not_cut_it():
+    from copy import deepcopy
+
+    def height(first, last):
+        plan = _attic()
+        room = plan.rooms[0]
+        room.ceiling_steps = [{"outline": [[-20, -20], [20, -20], [20, 20], [-20, 20]], "z": FLOOR + 1.9}]  # a landing
+        x0, y0, x1, _ = Polygon(room.polygon["exterior"]).bounds
+        front = deepcopy(next(wall for wall in plan.walls if abs(wall.centreline[0][1] - wall.centreline[1][1]) < 0.01 and wall.thickness_m > 0.25))
+        front.id, front.body_id, front.height_m, front.centreline = "W_FRONT", None, 2.9, [[x0 + first, y0 - 0.45], [x0 + last, y0 - 0.45]]
+        plan.walls.append(front)
+        return next(element.params for element in build_scene(plan).elements.values() if element.tag == "W_FRONT").height
+
+    assert height(-3.0, 0.4) == pytest.approx(2.9)
+    assert height(0.2, 2.0) < 2.0
+
+
 def _scan(walls, frames=(), floor=None, rays=None):
     """``walls``: (start, end, facing, thickness, exterior, evidence)."""
     faces = [ScanFace(np.asarray(a, dtype=float), np.asarray(b, dtype=float), np.asarray(f, dtype=float), solid=np.ones(1, dtype=bool)) for a, b, f, *_ in walls]

@@ -3514,6 +3514,7 @@ def _end_walls_below_stairs(scene: Scene, plan: BuildingPlan, footprints: dict[s
 
 
 LOW_UNDER_ROOF = 0.6  # a wall lower than this share of the roof over it stays a low wall
+WALL_BESIDE_ROOM_M = 0.5  # reaches over the thickness of a front
 NO_ROOM_M = 2.0  # a wall this far from every room has no known ceiling: the front of rooms nobody scanned
 
 
@@ -3523,7 +3524,8 @@ def _end_walls_at_the_roof(
     """Let every wall under a roof slope end at the ceiling pieces above it (``WallParams.follows_ceiling``); a wall that stands where
     the roof lies on the floor is removed.  Only storeys with a ceiling measured slope by slope (``PlanRoom.ceiling_steps`` planes):
     in other storeys a wall may reach above a suspended ceiling.  A wall without a room beside it keeps its height: the ceiling
-    spread over it belongs to a room elsewhere."""
+    spread over it belongs to a room elsewhere.  A flat ceiling, the landing in a stairwell for one, ends no wall that stands beside
+    its rooms with less than half of itself."""
     from samcloud.bim.core.geometry.roof import top_faces, top_z, volume
     from samcloud.bim.structure_scene import room_ceiling_pieces
 
@@ -3533,6 +3535,7 @@ def _end_walls_at_the_roof(
               for (room, *_), cover in zip(pending, grown) for part in _polygons(make_valid(cover))
               for outline, z, normal, offset, _measured in room_ceiling_pieces(room, upm, elevation + height, part)]
     rooms, changed = unary_union([shell for *_, shell in pending]), []
+    beside = rooms.buffer(WALL_BESIDE_ROOM_M)
     for key, footprint in footprints.items():
         if footprint.distance(rooms) > NO_ROOM_M:
             continue
@@ -3542,6 +3545,8 @@ def _end_walls_at_the_roof(
         sloped = any(abs(plane[0]) + abs(plane[1]) > 1e-6 for plane in over)
         if wall is None or not over or not sloped and max(plane[2] for plane in over) > base + float(wall.params.height) - 0.005:
             continue  # below flat ceilings only a wall that would stand out of the roof
+        if not sloped and footprint.intersection(beside).area < 0.5 * footprint.area:
+            continue
         faces = [face for part in _polygons(footprint) for face in top_faces(part, pieces, base)]
         area = sum(face.outline.area for face in faces)
         if not faces or area < 0.1 * footprint.area:
