@@ -405,3 +405,23 @@ def test_a_storey_does_not_take_the_ceiling_of_the_storey_above():
     xyz = np.vstack([np.column_stack((rng.uniform(0, 6, (20000, 2)), rng.normal(z, 0.01, 20000))) for z, _ in layers])
     levels = detect_levels(xyz, np.repeat([code for _, code in layers], 20000))
     assert [(round(level.floor_z, 1), round(level.ceiling_z, 1)) for level in levels] == [(0.0, 2.6), (2.6, 4.9)]
+
+
+@pytest.mark.parametrize("floor, plate, ceiling", [
+    ((0, 0, 10, 8), (0, 0, 10, 2), 5.2),  # gallery in a high hall
+    ((0, 0, 10, 8), (0, 0, 2.5, 2.5), 5.2),  # landing of a stair
+    ((0, 0, 10, 8), (0, 0, 7, 8), 2.6),  # storey with a void
+    ((0, 0, 20, 8), (0, 0, 8, 8), 2.6),  # small upper storey: the high ceiling is only its own
+])
+def test_only_a_storey_floor_ends_the_room_below(floor, plate, ceiling):
+    rng = np.random.default_rng(5)
+
+    def layer(box, z):
+        x0, y0, x1, y1 = box
+        count = int(400 * (x1 - x0) * (y1 - y0))
+        return np.column_stack((rng.uniform(x0, x1, count), rng.uniform(y0, y1, count), rng.normal(z, 0.01, count)))
+
+    top = plate if floor[2] == 20 else floor
+    layers = [(layer(floor, 0.0), 102), (layer(plate, 2.6), 102), (layer(top, 5.2), 101)]
+    levels = detect_levels(np.vstack([points for points, _ in layers]), np.concatenate([np.full(len(points), code) for points, code in layers]))
+    assert levels[0].ceiling_z == pytest.approx(ceiling, abs=0.05)

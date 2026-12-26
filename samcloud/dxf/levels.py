@@ -18,6 +18,8 @@ from samcloud.dxf.config import DxfExportConfig, LevelsConfig, load_dxf_config
 # Raise when detect_levels can find other storeys in the same cloud: automatically detected storeys of an older version are
 # detected again at the next export (samcloud.dxf.jobs.levels_redetect_reason). 2: storeys on slabs without floor-class points.
 LEVELS_DETECTOR_VERSION = 2
+HIGH_ROOM_CELL_M = 0.25
+HIGH_ROOM_SHARE = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,9 +81,9 @@ def detect_levels(
     for index, (floor, _peak_count, prominence) in enumerate(floor_peaks):
         check_cancel(cancel)
         ceiling = ceilings[floor]
-        above = next((z for z, _, _ in floor_peaks if z - floor >= settings.min_floor_to_ceiling), None)
-        if ceiling is not None and above is not None and ceiling > above:  # own ceiling not seen: this is the one of the storey above
-            ceiling = above
+        if ceiling is not None:  # own ceiling not seen: this is the one of the storey above
+            ceiling = min((z for z, _, _ in floor_peaks if settings.min_floor_to_ceiling <= z - floor and z < ceiling
+                           and not _high_room(points, classes, floor, z, ceiling, settings)), default=ceiling)
         confidence = min(1.0, prominence / max(settings.min_prominence * 4.0, 1.0))
         if ceiling is not None:
             confidence = min(1.0, confidence + 0.2)
@@ -98,6 +100,19 @@ def detect_levels(
     result = _name_levels(levels)
     report_progress(progress, 1.0, "Level detection complete")
     return result
+
+
+def _high_room(points: np.ndarray, classes: np.ndarray, floor: float, above: float, ceiling: float, settings: LevelsConfig) -> bool:
+    """Is the floor at ``above`` only a gallery or a landing under ``ceiling``?  Then the ceiling spans most of the floor
+    where nothing lies between; over a storey floor, also one with a void, it does not."""
+    def cells(height: float, code: int) -> set[tuple[int, int]]:
+        near = np.abs(points[:, 2] - height) <= settings.floor_point_tolerance
+        own = near & (classes == code)
+        chosen = own if own.any() else near & ~np.isin(classes, NO_GEOMETRIC_FLOOR_CLASSES)
+        return set(map(tuple, np.unique(np.floor(points[chosen, :2] / HIGH_ROOM_CELL_M).astype(np.int64), axis=0).tolist()))
+
+    below = cells(floor, 102)
+    return len((below & cells(ceiling, 101)) - cells(above, 102)) >= HIGH_ROOM_SHARE * max(len(below), 1)
 
 
 def _slab_floor_peaks(
