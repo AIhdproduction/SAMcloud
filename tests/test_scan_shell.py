@@ -367,3 +367,14 @@ def test_a_stairwell_with_its_landing_is_no_hole_in_the_ceiling(landing, holes):
         ceilings={"c": SimpleNamespace(outline=list(square.difference(well).exterior.coords), storey_id="1", plane_normal=None, rises_to=None, elevation=2.5)},
     )
     assert holes == sum(item["kind"] == "ceiling_hole" for item in shell_findings(scene, geometry))
+
+
+def test_a_narrow_flat_strip_beside_a_slope_keeps_the_slope_from_rising_over_it():
+    room = box(0, 0, 3.4, 2.4)
+    points = _plate(0, 0, 3.4, 2.4, lambda x, y: np.minimum(2.2, 3.0 - 0.8 * x))  # flat for 1 m, then down
+    plan = _room_plan(room)
+    apply_ceilings(plan, points, 3.0)
+    steps = plan.rooms[0].ceiling_steps
+    assert [bool(step.get("plane")) for step in steps].count(False) == 1
+    flat = next(step for step in steps if not step.get("plane"))
+    assert flat["z"] == pytest.approx(2.2, abs=0.05) and Polygon(flat["outline"]).intersection(room).area == pytest.approx(2.4, abs=0.5)

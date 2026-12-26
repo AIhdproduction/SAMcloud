@@ -25,6 +25,7 @@ OVER_WALLS_M = 1.0  # the ceiling pieces reach this far past the room: the ceili
 SLOPED_SHARE = 0.25  # of the ceiling seen in a room: it lies under the roof
 ON_ROOF_M = 0.20
 MIN_FACE_M2 = 1.0  # of a roof slope in one room
+MIN_STRIP_M2 = 0.75
 MIN_LEVEL_M2 = 1.0  # a flat part under a roof: collar beams boarded up, the flat roof of a dormer
 
 
@@ -73,7 +74,11 @@ def roof_pieces(room: Polygon, points: np.ndarray, planes: list[Plane], reach: f
              if (own & on_slope).sum() * CELL_M**2 >= MIN_FACE_M2]
     if not faces:
         return []
-    faces += [(0.0, 0.0, level) for level in _plateaus(np.where(on_slope, np.nan, height), MIN_LEVEL_M2)]
+    levels = _plateaus(np.where(on_slope, np.nan, height), MIN_LEVEL_M2)
+    if not levels:  # a strip so narrow that the slope passes close to a part of it: without it the slope would rise over the strip
+        near = np.where(known, off, np.inf).min(axis=0) <= SAME_M
+        levels = _plateaus(np.where(near, np.nan, height), MIN_STRIP_M2)
+    faces += [(0.0, 0.0, level) for level in levels]
     off = np.where(known, np.stack([np.abs(a * x + b * y + c - height) for a, b, c in faces]), np.inf)
     owner = np.where(off.min(axis=0) <= ON_ROOF_M, off.argmin(axis=0), -1)
     for index in range(len(faces)):  # a plane also passes a few cells of another face
