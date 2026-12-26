@@ -440,7 +440,7 @@ def test_the_walking_line_is_smooth(name: str) -> None:
     turn = np.degrees(np.diff(np.unwrap(np.arctan2(steps[:, 1], steps[:, 0]))))
     assert np.abs(turn).max() < 25.0 and turn[turn < 0].sum() > -35.0  # these stairs turn left
     whole = shapely.union_all(rings).buffer(0.02)
-    assert whole.buffer(-0.2).contains(LineString(line[5:-5]))
+    assert whole.contains(LineString(line))
 
 
 def test_the_railing_above_the_last_steps_comes_from_the_cloud_of_the_next_storey(tmp_path) -> None:
