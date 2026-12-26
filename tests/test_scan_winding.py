@@ -431,17 +431,19 @@ def test_a_wall_at_the_edge_of_a_flight_is_a_contact() -> None:
     assert _beside(flight, steps, one) and _beside(flight, steps, other) and not _beside(flight, steps, shapely.union_all([one, other]))  # no way left between them
 
 
-def _hall(*walls: tuple, doors: tuple = ()):
+def _hall(*walls: tuple, doors: tuple = (), next_flight: bool = False):
     """Findings about a straight flight along x (0 to 2.7 m, 1 m wide, up to 2.0 m) between ``(x0, y0, x1, y1, base, top)`` walls."""
     from samcloud.bim.shell_check import shell_findings
 
     flat = {f"W{k}": SimpleNamespace(length=1.0, storey_id="s", base_z=low, top_z=high, top_faces=(), footprint=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
             for k, (x0, y0, x1, y1, low, high) in enumerate(walls)}
     flight = SimpleNamespace(origin=(0.0, 0.5, 0.0), tread_count=10, tread_length=0.27, riser_height=2.0 / 11, top_z=2.0)
+    down = SimpleNamespace(origin=(-0.1, 1.5, -2.0), tread_count=10, tread_length=0.27, riser_height=2.0 / 11, top_z=0.0)  # arrives beside the foot
     openings = {f"O{k}": SimpleNamespace(host_wall_id=host, corners=[(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (low, high)], z_min=low, z_max=high)
                 for k, (host, x0, y0, x1, y1, low, high) in enumerate(doors)}
     geometry = SimpleNamespace(origin=(0.0, 0.0), walls=flat, openings=openings, spaces={}, slabs={}, ceilings={},
-                               stairs={"S": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[flight])})
+                               stairs={"S": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[flight])}
+                               | ({"T": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[down])} if next_flight else {}))
     scene = SimpleNamespace(elements={}, storeys={"s": SimpleNamespace(name="EG", elevation=0.0)})
     return {(item["kind"], item["element"]): item["size"] for item in shell_findings(scene, geometry) if "stair" in item["kind"]}
 
@@ -467,6 +469,7 @@ def test_what_stands_before_the_first_or_after_the_last_riser_is_reported() -> N
     assert _hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.0, 2.0),)) == {}  # a door in it
     assert set(_hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.9, 2.0),))) == {("stair_blocked", "W2")}  # a window
     assert _hall(shaft[0], before) == {}  # one gets on from the side
+    assert ("stair_blocked", "W1") in _hall(shaft[0], before, next_flight=True)  # not over the side of another flight
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 0.3, 0.0, 2.5)) == {}  # beside a stub
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 1.0, 2.1, 2.5)) == {}  # a lintel
 
@@ -543,3 +546,22 @@ def test_hidden_steps_end_at_the_wall_beside_them() -> None:
     wall = _upright(LineString([(-0.55, 1.62), (-0.55, 2.62)]), 0.0, 3.6, 100)
     (stair,), _ = _detect(np.vstack((rows, wall, _floor(shapely.union_all(rings)))))
     assert stair.footprint.bounds[0] == pytest.approx(-0.54, abs=0.08)
+
+
+def test_a_wall_below_a_landing_ends_there() -> None:
+    from samcloud.scan_cad.evidence import walls_end_below_stairs
+
+    def below(*heights: float) -> list:
+        """Walls across a landing at 1.5 m (x 0 to 2, y 0 to 1.2), seen up to ``heights``."""
+        lines = [[(0.2, 0.3 + 0.5 * k), (1.8, 0.3 + 0.5 * k)] for k in range(len(heights))]
+        frames = np.vstack([*(_upright(LineString(line), 0.02, top, 100)[:, :3] for line, top in zip(lines, heights)), _upright(LineString([(5, 5), (6, 5)]), 0.0, 2.4, 100)[:, :3]])
+        stair = {"footprint": [[3, 0], [4, 0], [4, 1], [3, 1]], "start": [3, 0.5], "direction_deg": 0.0, "tread_depth_m": 0.27, "riser_height_m": 0.17, "from_z": 11.5, "waist_m": 0.2,
+                 "landing": {"outline": [[0, 0], [2, 0], [2, 1.2], [0, 1.2]], "z": 11.5}}
+        plan = SimpleNamespace(units_per_metre=1.0, floor_z=10.0, ceiling_z=12.5, stairs=[stair], walls=[SimpleNamespace(centreline=line, thickness_m=0.1) for line in lines])
+        walls_end_below_stairs(plan, frames)
+        return stair.get("walls_end_below", [])
+
+    (found,) = below(1.3)
+    assert found["plane"] == pytest.approx([0.0, 0.0, 11.3]) and Polygon(found["outlines"][0]).bounds == pytest.approx((0.2, 0.25, 1.8, 0.35))
+    assert below(2.4) == []  # it stands on the landing as well
+    assert [len(item["outlines"]) for item in below(1.3, 2.4)] == [1]

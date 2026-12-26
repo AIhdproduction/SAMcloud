@@ -107,13 +107,13 @@ def _standing(geometry: Any, walls: list[Any], level: float, near: Polygon) -> d
     return result
 
 
-def _clear_width(outline: Polygon, treads: list[Polygon], walls: list[Any], wanted: float) -> float | None:
+def _clear_width(outline: Polygon, treads: list[Polygon], walls: list[Any], wanted: float, flights: list[Polygon]) -> float | None:
     """Width of the way between ``treads`` (from the end of the flight inwards) and the floor around it, None when it is ``wanted``."""
     # shortcut: only walls close the way, railings and missing floor do not, when stairs ending in the void have to be found as well
     if not walls:
         return None
     on = _union([step.buffer(0.005, join_style=2) for step in treads])
-    around, away, closed = _union([on, treads[0].buffer(APPROACH_M).difference(outline)]), outline.buffer(AWAY_M), _union(walls)
+    around, away, closed = _union([on, treads[0].buffer(APPROACH_M).difference(_union([outline, *flights]))]), outline.buffer(AWAY_M), _union(walls)
     clear = 0.0
     for width in (*(0.05 * k for k in range(1, int(wanted / 0.05) + 1)), wanted):
         middles = _polygons(around.difference(closed.buffer(width / 2)))  # where a person of this width can stand
@@ -145,7 +145,7 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
 
     walls, flights, findings = _walls(geometry), _flights(geometry), []
     storeys = {key: str(storey.name) for key, storey in scene.storeys.items()}
-    for stair, storey, outline, steps, levels in flights:
+    for index, (stair, storey, outline, steps, levels) in enumerate(flights):
         core = outline.buffer(-STAIR_INSET_M, join_style=2)
         inside = []
         for key, _, bottom, faces in walls:
@@ -168,7 +168,9 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         for end, level in (("foot", levels[0]), ("head", levels[1])):
             treads = treads_only[:END_STEPS] if end == "foot" else treads_only[-END_STEPS:][::-1]
             standing = _standing(geometry, walls, level, treads[0].buffer(APPROACH_M + PASS_M))
-            clear = _clear_width(outline, treads, list(standing.values()), min(PASS_M, 0.8 * width))
+            # nobody steps on or off over the side of the next flight
+            others = [other for number, (_, _, other, _, (low, high)) in enumerate(flights) if number != index and low < level + HEAD_ROOM_M and high > level - ABOVE_TREADS_M]
+            clear = _clear_width(outline, treads, list(standing.values()), min(PASS_M, 0.8 * width), others)
             if clear is not None:  # named after the wall straight ahead, else the nearest one
                 (x0, y0), (x1, y1) = ((step.centroid.x, step.centroid.y) for step in (treads[min(1, len(treads) - 1)], treads[0]))
                 ahead = _union([translate(treads[0], (x1 - x0) * k, (y1 - y0) * k) for k in (0.5, 1.0, 1.5)]).difference(outline)

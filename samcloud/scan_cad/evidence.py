@@ -296,7 +296,8 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
     """Mark on every flight of ``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) where walls end at its underside
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.
 
-    Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair."""
+    Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair.
+    The walls below its landing end there too."""
     from samcloud.bim.scene_builder import _without_holes
 
     upm = float(plan.units_per_metre)
@@ -362,7 +363,44 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         drop = float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
         a, b = float(slope * axis[0]), float(slope * axis[1])
         stair["walls_end_below"] = under(clear, [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm])
+    for stair in plan.stairs or []:
+        if (below := _under_landing(plan, stair, frames)) is not None:
+            known = stair.get("walls_end_below") or []
+            marked += not known
+            stair["walls_end_below"] = [*(known if isinstance(known, list) else [known]), below]
     return marked
+
+
+def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict[str, Any] | None:
+    """The walls that carry the landing of ``stair``: seen below it, but not above it although the points reach higher; ``frames`` sorted by x."""
+    landing = stair.get("landing") or {}
+    if len(landing.get("outline") or ()) < 3 or not len(frames):
+        return None
+    upm = float(plan.units_per_metre)
+    outline, top = Polygon(np.asarray(landing["outline"], dtype=float) / upm).buffer(0), (float(landing["z"]) - plan.floor_z) / upm
+    highest = min(top + RAILING_M, float(frames[:, 2].max()))
+    if highest < top + 2 * HEIGHT_M:
+        return None  # nothing to look at above the landing
+    under = []
+    for wall in plan.walls:
+        line = LineString(np.asarray(wall.centreline, dtype=float) / upm)
+        band = line.buffer(wall.thickness_m / 2, cap_style=2)
+        part = line.intersection(outline)
+        if part.geom_type != "LineString" or part.length < 0.15:
+            continue
+        a, b = (np.asarray(point) for point in (part.coords[0], part.coords[-1]))
+        rows, along = _near(frames, a, (b - a) / part.length, part.length, wall.thickness_m / 2 + BAND_M)
+        height, columns = frames[rows, 2], max(1, int(part.length / ALONG_M))
+        cell = np.minimum(along / ALONG_M, columns - 1).astype(int)
+
+        def shown(low: float, high: float) -> float:
+            return len(np.unique(cell[(height > low) & (height < high)])) / columns
+
+        if shown(0.0, top) >= 0.5 and shown(top + 0.05, highest) < 0.3:
+            under.append(band.intersection(outline))
+    outlines = [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]]
+                for piece in getattr(unary_union(under), "geoms", [unary_union(under)]) if isinstance(piece, Polygon) and piece.area > 1e-3]
+    return {"outlines": outlines, "plane": [0.0, 0.0, float(landing["z"]) - float(stair.get("waist_m") or 0.18) * upm]} if outlines else None
 
 
 FIRST_STEP_M = (-0.30, -0.10)  # height of the tread below the storey floor where a stair arrives
