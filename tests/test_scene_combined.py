@@ -231,6 +231,25 @@ def test_roofs_seen_by_a_drone_are_no_ceilings():
     assert detect.decide(samples, "indoor")["scene"] == "indoor"
 
 
+def test_a_drone_capture_with_pictures_taken_inside_is_both(tmp_path, monkeypatch):
+    names = [f"{index:03d}.jpg" for index in range(60)]
+    monkeypatch.setattr(detect, "_read_image", lambda path: int(path.stem))
+    flight, room = {"room": 0.0, "open": 0.8}, {"room": 0.45, "open": 0.0}
+    facade = {"room": 0.35, "open": 0.4}  # close to a wall: parts of it look like a room
+    monkeypatch.setattr(detect, "DroneEvidence", lambda: lambda number: views[number])
+
+    def found(*parts):
+        views[:] = [picture for picture, count in parts for _ in range(count)]
+        return detect.detect(tmp_path, names, fallback="outdoor")
+
+    views = []
+    report, sides = found((flight, 45), (room, 15))
+    assert report["scene"] == "both" and sides["010.jpg"] == "outdoor" and sides["050.jpg"] == "indoor"
+    assert found((flight, 60))[0]["scene"] == "outdoor"
+    assert found((flight, 30), (facade, 30))[0]["scene"] == "outdoor"
+    assert found((flight, 30), (room, 3), (flight, 27))[0]["scene"] == "outdoor"  # single wrong pictures
+
+
 def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, monkeypatch):
     from samcloud.engine import pipeline
 
@@ -434,22 +453,26 @@ def mixed(tmp_path, monkeypatch):
     steps = {"scene": {"status": "done"}, "export": {"status": "done"}}
     site = outdoor.site_project(project) / "products" / "environment"
 
-    def chain(*_, **__):
+    def chain(command, **__):
+        commands.append(command)
+        if steps["scene"]["status"] == "crashed":
+            return SimpleNamespace(returncode=3)
         (site / "cache").mkdir(parents=True, exist_ok=True)
         (site / "cache" / "scene.pkl").write_bytes(b"scene")
         (site / "state.json").write_text(json.dumps({"steps": steps}))
         runs.append(1)
+        return SimpleNamespace(returncode=0)
 
     room = SimpleNamespace(polygon={"exterior": [(0, 0), (4, 0), (4, 4), (0, 4)]})
     plans = [SimpleNamespace(**{**vars(plan()), "rooms": [room]})]
-    written, runs = [], []
+    written, runs, commands = [], [], []
     monkeypatch.setattr(subprocess, "run", chain)
     monkeypatch.setattr(building_export, "level_plan_models", lambda _: plans)
     monkeypatch.setattr(building_export, "export_building_ifc", lambda _: written.append("ifc") or {"written": True})
     monkeypatch.setattr("samcloud.scan_cad.drawing.write_site_drawings", lambda _: written.append("dxf"))
     monkeypatch.setattr("samcloud.dxf.ai_review.run_override", lambda *_: False)
     garden(20)
-    return SimpleNamespace(project=project, garden=garden, steps=steps, plans=plans, written=written, runs=runs, room=room)
+    return SimpleNamespace(project=project, garden=garden, steps=steps, plans=plans, written=written, runs=runs, room=room, commands=commands)
 
 
 def test_an_outside_of_an_earlier_run_is_not_used(mixed):
@@ -495,6 +518,18 @@ def test_a_failed_step_of_the_outside_is_a_warning_although_the_files_are_writte
     assert "WARNING [auto DXF/IFC] The surroundings are incomplete" in (reports / "run_summary.txt").read_text()
 
 
+def test_an_outside_that_ends_early_is_named_without_the_command_line(mixed, monkeypatch):
+    from samcloud.dxf import jobs
+    from samcloud.engine import auto_dxf
+
+    mixed.steps["scene"]["status"] = "crashed"
+    result = auto_dxf._outside(mixed.project, {})
+    assert result["status"] == "failed" and "exit code 3" in result["reason"] and "run_environment" not in result["reason"]
+    assert "exit code 3" in jobs._assistant_problems(mixed.project, "")
+    monkeypatch.setenv(auto_dxf.SITE_LATER_ENV, "1")  # a storey of a run that makes the outside again at its end
+    assert jobs._assistant_problems(mixed.project, "") == ""
+
+
 def test_storeys_computed_by_hand_get_their_surroundings_once(mixed, monkeypatch):
     import logging
 
@@ -508,6 +543,7 @@ def test_storeys_computed_by_hand_get_their_surroundings_once(mixed, monkeypatch
     assert not step() and not mixed.runs
     monkeypatch.delenv(SITE_LATER_ENV)
     assert step() and mixed.written == ["ifc", "dxf"]
+    assert mixed.commands[0][-3:-1] == ["--ai-review", "0"]  # an export never starts a review
     assert not step() and len(mixed.runs) == 1
     mixed.room.polygon["exterior"] = [(0, 0), (9, 0), (9, 4), (0, 4)]  # another storey reaches further
     assert step() and len(mixed.runs) == 2

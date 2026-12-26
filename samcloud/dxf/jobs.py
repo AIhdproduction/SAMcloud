@@ -834,7 +834,7 @@ def _site_built(project_dir: Path, progress: ProgressCallback, logger: logging.L
         if os.environ.get(SITE_LATER_ENV) or not site_wanted(project_dir, level_plan_models(project_dir)):
             return False
         progress(0.9, "Surroundings of the building")
-        result = build_site(project_dir)
+        result = build_site(project_dir, {"ai_review": False})  # an export never starts a review of its own
     except Exception:  # noqa: BLE001 - the per-level IFC is complete without the surroundings
         logger.warning("the surroundings could not be made", exc_info=True)
         return False
@@ -1504,9 +1504,10 @@ def _assistant_problems(project_dir: Path, since: str) -> str:
     """What the user must know although the job is done: missing surroundings, AI edits that a step of this job could not
     carry over ("" = none)."""
     from samcloud.dxf.ai_review import _t
+    from samcloud.engine.auto_dxf import SITE_LATER_ENV
     from samcloud.scan_cad.project import site_problem
 
-    problem = site_problem(project_dir)
+    problem = "" if os.environ.get(SITE_LATER_ENV) else site_problem(project_dir)  # the running calculation renews it afterwards
     lines = [_t("dxf.job.site_problem", "The surroundings of the building are missing or incomplete: {error}", error=problem)] if problem else []
     errors = reported_errors(project_dir, since)
     names = {str(level.get("id")): str(level.get("name")) for level in load_state(project_dir).levels}

@@ -204,8 +204,10 @@ def run_site(project: Path, *, resume: bool = False, review: dict[str, Any] | No
         options = [part for key in ("ai_review", "ai_provider", "ai_model") if (value := review.get(key)) not in (None, "")
                    for part in (f"--{key.replace('_', '-')}", str(int(value)) if isinstance(value, bool) else str(value))]
     _note_state(project, done=False, problem="not finished")  # stays when the chain ends early
-    subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), *options, *(() if resume else ("--no-resume",))],
-                   check=True, env=environment)
+    code = subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), *options,
+                           *(() if resume else ("--no-resume",))], env=environment).returncode
+    if code:
+        raise RuntimeError(f"the calculation of the outside ended early (exit code {code})")
     steps = json.loads((target / "products" / "environment" / "state.json").read_text(encoding="utf-8"))["steps"]
     failed = {name: step.get("error") for name, step in steps.items() if step.get("status") == "failed"}
     if "scene" in failed or "export" in failed:

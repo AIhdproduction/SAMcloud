@@ -26,6 +26,7 @@ FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
 MIN_SHARE = 0.04  # of the samples on the smaller side
 CLEAR = 0.25  # |score| from here on a picture speaks for itself
+ROOM_SHARE, OPEN_SHARE = 0.3, 0.05  # of a drone picture that shows a room
 _VIEW = 644  # px, the canvas of SAM3
 
 
@@ -44,6 +45,34 @@ def group_frames(names: Iterable[str]) -> dict[str, dict[str, str]]:
     return {key: frames[key] for key in sorted(frames)}
 
 
+ROOM_PROMPTS = {"ceiling": "ceiling", "wall": "interior wall", "floor": ["indoor floor", "parquet floor"], "door": "interior door"}
+OPEN_PROMPTS = {"sky": "sky", "roof": ["roof", "rooftop"], "ground": ["grass", "road", "ground"], "facade": ["building facade", "exterior wall"]}
+
+
+class DroneEvidence:
+    """Shares of rooms and of the open in a drone picture.  Seen from above a roof looks like a ceiling and the sky is out of
+    the picture: only the parts of a room against the ground, roofs and facades tell a picture taken inside."""
+
+    def __init__(self) -> None:
+        from samcloud.engine.sam_labeler import HeadFusionLabeler
+
+        prompts = {**ROOM_PROMPTS, **OPEN_PROMPTS}
+        self.labeler = HeadFusionLabeler(list(prompts), prompts=list(prompts.values()))
+
+    def __call__(self, image: np.ndarray) -> dict[str, float]:
+        masks = self.labeler._score_tile(_small(image)).float().cpu().numpy() >= 0.5
+        room, open_ = masks[:len(ROOM_PROMPTS)].any(axis=0), masks[len(ROOM_PROMPTS):].any(axis=0)
+        return {"room": round(float((room & ~open_).mean()), 3), "open": round(float(open_.mean()), 3)}
+
+
+def _small(image: np.ndarray) -> np.ndarray:
+    import cv2
+
+    height, width = image.shape[:2]
+    scale = _VIEW / max(height, width)
+    return cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
+
+
 class SceneEvidence:
     """Shares of open sky and ceiling in a picture, found by SAM3 (no extra model)."""
 
@@ -54,12 +83,7 @@ class SceneEvidence:
             "sky", ["ceiling", "roof underside"], ["window", "glass door", "window frame"]])
 
     def __call__(self, image: np.ndarray) -> dict[str, float]:
-        import cv2
-
-        height, width = image.shape[:2]
-        scale = _VIEW / max(height, width)
-        small = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
-        sky, ceiling, window = self.labeler._score_tile(small).float().cpu().numpy() >= 0.5
+        sky, ceiling, window = self.labeler._score_tile(_small(image)).float().cpu().numpy() >= 0.5
         return {"sky": round(float((sky & ~window).mean()), 3), "sky_in_window": round(float((sky & window).mean()), 3),
                 "ceiling": round(float((ceiling & ~sky).mean()), 3), "window": round(float(window.mean()), 3)}
 
@@ -86,6 +110,11 @@ def frame_score(views: dict[str, dict[str, float]]) -> float:
     return _ramp(picture["sky"], 0.02, 0.12) - _ramp(picture["ceiling"], 0.03, 0.15)
 
 
+def drone_score(view: dict[str, float]) -> float:
+    """As :func:`frame_score` for a picture of a GPS drone: outside unless the picture clearly shows a room."""
+    return -1.0 if view.get("room", 0.0) >= ROOM_SHARE and view.get("open", 1.0) <= OPEN_SHARE else 1.0
+
+
 def _sides(scores: list[float], stay: int = MIN_STAY) -> np.ndarray:
     """-1 / 1 per sample: unclear pictures follow the nearest clear one, stays shorter than ``stay`` their surroundings."""
     values = np.asarray(scores, dtype=float)
@@ -107,9 +136,8 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
     """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording).
 
     ``wanted`` "both": the user knows that both sides were captured, so even a single clear picture is a stay."""
-    # shortcut: a drone with GPS (fallback outdoor) flies outside, its roofs from above look like ceilings; pictures taken
-    # inside and added to such a capture stay unseen until the capture type is known per picture
-    scores = {key: 1.0 if fallback == "outdoor" and "up" not in views else frame_score(views) for key, views in samples.items()}
+    scores = {key: drone_score(next(iter(views.values()))) if fallback == "outdoor" and "up" not in views else frame_score(views)
+              for key, views in samples.items()}
     stay = 1 if wanted == "both" else MIN_STAY
     sides = _sides(list(scores.values()), stay)
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
@@ -149,7 +177,8 @@ def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: s
     frames = group_frames(names)
     keys = list(frames)
     chosen = [keys[index] for index in sorted(set(np.linspace(0, len(keys) - 1, min(SAMPLES, len(keys))).round().astype(int).tolist()))] if keys else []
-    evidence = evidence or SceneEvidence()
+    panoramas = any("up" in frames[key] for key in chosen)
+    evidence = evidence or (DroneEvidence() if fallback == "outdoor" and not panoramas else SceneEvidence())
     samples: dict[str, dict[str, dict[str, float]]] = {}
     for key in chosen:
         views = {view: evidence(image) for view, name in frames[key].items() if (image := _read_image(Path(images) / name)) is not None}
