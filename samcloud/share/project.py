@@ -335,7 +335,7 @@ def ifc_view_json(level_key: str, ifc_dir: Path | str, lang: str) -> dict[str, A
     cfg = ui_data.viewer_config(level_key, data)
     counts = dict(cfg.get("counts", {}))
     outdoor = bool(cfg.get("outdoor"))
-    order = [name for name in ui_data.OUTDOOR_CATEGORY_ORDER if name in counts] if outdoor else sorted(counts, key=lambda name: (-int(counts[name]), name))
+    order = [name for name in ui_data.VIEWER_CATEGORY_ORDER if name in counts] if outdoor else sorted(counts, key=lambda name: (-int(counts[name]), name))
     translations = {language: _category_labels(language) for language in (lang, *LANGUAGES)}
     labels = {language: {name: table.get(name, name) for name in order} for language, table in translations.items()}
     names = _project_level_names(directory.parents[2]) if len(directory.parents) >= 3 else {}
