@@ -14,7 +14,7 @@ from typing import Callable
 # (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
 DEFAULT_RATES: dict[str, float] = {
     "prepare_images": 0.002,       # per image (listing/loading; 360: see PANORAMA_RATES)
-    "feature_extraction": 0.4,     # per image
+    "feature_extraction": 2.5,     # per image (CPU SIFT, 12 MP; SiftGPU took 0.2)
     "matching": 0.0077,            # per image pair
     "mapping": 1.9,                # per image
     "tiepoint_filtering": 0.64,    # per image
@@ -40,7 +40,7 @@ DEFAULT_RATES: dict[str, float] = {
 PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
     "prepare_images": 1.0,         # per panorama source frame (video decode + 6 cubemap faces), first guess
-    "feature_extraction": 0.018,
+    "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
     "matching": 0.0019,            # per verified pair (exhaustive minus same-panorama pairs)
     "mapping": 0.2,
     "tiepoint_filtering": 0.135,
