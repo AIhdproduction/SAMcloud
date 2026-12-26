@@ -441,7 +441,8 @@ def build_civil_elements(
             qa.append(c.QAEntry("curb", eid, f"axis length {length:.2f} m below {min_len} m", {"length_m": length}))
             continue
         # the element carries the thinned axis (qa_cad rule 5), so IFC body and DXF line use identical vertices
-        keep = thin_collinear_indices(pts, float(cc.get("dp_tolerance_m", 0.015)))
+        full_foot = None if axis.foot_z is None or len(axis.foot_z) != len(pts) else np.asarray(axis.foot_z, dtype=np.float64)
+        keep = thin_collinear_indices(pts if full_foot is None else np.column_stack([pts, full_foot]), float(cc.get("dp_tolerance_m", 0.015)))
         pts = pts[keep]
         if surface is not None and outline is not None:  # curb axis within terrain.step.curb_snap_m of a pavement outline lies ON it (TIN step line)
             snap_m = float(cfg.get("terrain", {}).get("step", {}).get("curb_snap_m", 0.15))
@@ -449,7 +450,7 @@ def build_civil_elements(
             if on_line.any():
                 pts = pts.copy()
                 pts[on_line, :2] = shapely.get_coordinates(shapely.shortest_line(shapely.points(pts[on_line, :2]), outline))[1::2]
-        axis_foot = None if axis.foot_z is None or len(axis.foot_z) != len(axis.points) else np.asarray(axis.foot_z, dtype=np.float64)[keep]
+        axis_foot = None if full_foot is None else full_foot[keep]
         parts = split_straight_and_arcs(
             pts, arc_max_residual=float(cc.get("arc_fit_max_residual_m", 0.01)),
             arc_max_radius=float(cc.get("arc_max_radius_m", 50.0)), arc_min_points=int(cc.get("arc_min_points", 4)))
@@ -463,7 +464,7 @@ def build_civil_elements(
         road_side = int(axis.road_side) if foot is not None else 0
         snapped = snap_curb_to_surface(pts, road_side, gutter_w, cc, surface, pavement, outline, cfg.get("terrain", {}).get("step", {})) if surface is not None else None
         if snapped is not None:
-            pts = np.column_stack([pts[:, :2], snapped["top"]])
+            pts = snapped["axis"]  # vertices also where the surface height changes along a straight curb
             foot, measured_foot, road_side = [float(v) for v in snapped["foot"]], True, int(snapped["side"])
             gutter_w = (gutter_w if gutter_w > 0 else float(cc.get("gutter_width_m", 0.30))) if snapped["gutter"] else 0.0
             notes_in = {**notes_in, "reveal_m": round(snapped["reveal"], 3), "foot": "measured",
@@ -579,18 +580,26 @@ def category_counts(elements: Iterable) -> dict[str, int]:
 # ---------------------------------------------------------------------------------- DXF
 
 
-def thin_collinear_indices(points: np.ndarray, tolerance: float) -> np.ndarray:
-    """Indices of the vertices kept by :func:`thin_collinear_xy` (ascending, end points always kept)."""
+def thin_collinear_indices(points: np.ndarray, tolerance: float, z_tolerance: float = 0.02) -> np.ndarray:
+    """Indices of the vertices kept by :func:`thin_collinear_xy` (ascending, end points always kept).
+
+    Columns from the third on are heights (top, foot): a vertex whose height differs by more than ``z_tolerance``
+    from the chord of its neighbours is kept even when it is collinear in plan (lowered curb, sloped transition).
+    """
     pts = np.asarray(points, dtype=np.float64)
     idx = np.arange(len(pts))
     limit = tolerance * 1.001 + 1e-9
     while len(pts) > 2:
-        a, b, cc = pts[:-2, :2], pts[1:-1, :2], pts[2:, :2]
-        chord = cc - a
+        a, b, cc = pts[:-2], pts[1:-1], pts[2:]
+        chord = cc[:, :2] - a[:, :2]
         norm = np.hypot(chord[:, 0], chord[:, 1])
-        rel = b - a
+        rel = b[:, :2] - a[:, :2]
         cross = np.abs(chord[:, 0] * rel[:, 1] - chord[:, 1] * rel[:, 0])
         dist = np.where(norm < 1e-12, np.hypot(rel[:, 0], rel[:, 1]), cross / np.maximum(norm, 1e-12))
+        if pts.shape[1] > 2:
+            t = np.clip(np.einsum("ij,ij->i", rel, chord) / np.maximum(norm ** 2, 1e-24), 0.0, 1.0)[:, None]
+            rise = np.abs(b[:, 2:] - a[:, 2:] - t * (cc[:, 2:] - a[:, 2:])).max(axis=1)
+            dist = np.maximum(dist, rise * tolerance / z_tolerance)
         k = int(np.argmin(dist))
         if dist[k] > limit:
             break
@@ -752,14 +761,15 @@ def snap_curb_to_surface(
             hit |= shapely.distance(shapely.points(sxy + side * snrm * (hw + offset)), pavement) <= 0.02
         on_pavement = float(np.mean(hit)) >= 0.5
     plausible = float(np.median(reveal_d)) <= float(cc.get("max_reveal_m", 0.35))
-    at_vertices = lambda z: np.interp(cum, stations, z)  # noqa: E731
     # a gutter stone is only built on a calm road surface: where the TIN across / along the strip is not (nearly) planar
     # (ramps, stair-like steps, manhole rings) no flat-topped draped slab can lie on it, so those stretches get none
     run = None
     if on_pavement and plausible and not flush and step_built:
         run = _calm_gutter_run(surface, sxy, snrm, stations, line_xy, top_d, raw_in, raw_out, inner_off, side, hw, gw, base, cc)
     gutter_axis = None if run is None else np.column_stack([sxy[run[0]:run[1] + 1], z_in[run[0]:run[1] + 1]])
-    return {"top": at_vertices(top_d), "foot": at_vertices(z_in), "side": side, "flush": flush,
+    table = np.column_stack([sxy, top_d, z_in])
+    table = table[thin_collinear_indices(table, float(cc.get("dp_tolerance_m", 0.015)))]
+    return {"axis": table[:, :3], "foot": table[:, 3], "side": side, "flush": flush,
             "gutter": run is not None, "on_pavement": bool(on_pavement), "step_built": step_built,
             "calm": run is not None, "reveal": float(np.median(reveal_d)),
             "gutter_axis": gutter_axis, "gutter_z_outer": None if run is None else z_out[run[0]:run[1] + 1]}

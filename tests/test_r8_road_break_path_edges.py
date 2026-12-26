@@ -129,7 +129,7 @@ def test_curb_prune_keeps_tolerance_but_still_drops_collinear_vertices():
 
 
 def test_curb_axis_piece_between_ok_uk_runs_has_no_vertex_collinear_in_plan():
-    """qa_cad rule 5: a 3D-thinned axis keeps z knees on a straight plan course; the S-CURB piece drops them."""
+    """qa_cad rule 5: a straight S-CURB piece keeps only the vertices that carry a height change."""
     from samcloud.bim.core.model import CurbElement, CurbParams
     from samcloud.drone.qa_cad import _collinear_triples
     from samcloud.environment.curb_edges import replace_curb_axes
@@ -144,8 +144,8 @@ def test_curb_axis_piece_between_ok_uk_runs_has_no_vertex_collinear_in_plan():
     segments = [s for x in (0, 1, 2, 3, 7, 8, 9) for s in (edge(x, x + 1, 0.0, 0.15) + edge(x, x + 1, 0.08, 0.0))]
     replace_curb_axes(layers, [element], frame, np.asarray(segments), None, cfg)
     (gap,) = layers["S-CURB"]
-    xy = np.asarray(gap["points"])[:, :2]
-    assert len(xy) >= 2 and not _collinear_triples(xy, float(cfg["curb"]["dp_tolerance_m"]))
+    xyz = np.asarray(gap["points"])
+    assert len(xyz) >= 2 and not _collinear_triples(xyz, float(cfg["curb"]["dp_tolerance_m"]))
 
 
 def test_outline_next_to_a_neighbour_keeps_its_exact_vertices():

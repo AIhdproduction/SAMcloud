@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""N1 outdoor: facade window hosts, measured curb heights."""
+from types import SimpleNamespace
+
+import numpy as np
+
+from samcloud.buildings.facades import facade_surfaces
+from samcloud.drone import contracts as c
+from samcloud.environment import curbs as cb
+
+
+def _walls(*segments, z=6.0):
+    vertices, faces = [], []
+    for a, b in segments:
+        n = len(vertices)
+        vertices += [(*a, 0.0), (*b, 0.0), (*b, z), (*a, z)]
+        faces += [(n, n + 1, n + 2), (n, n + 2, n + 3)]
+    return SimpleNamespace(building_id=1, vertices=np.array(vertices), faces=np.array(faces), face_roles=np.ones(len(faces), int))
+
+
+def test_walls_far_from_the_origin_are_hosts_only_on_their_own_plane():
+    # 2 degrees apart, plane offsets equal at the frame origin, 2.4 m apart 70 m away
+    a = np.array([70.0, 0.0])
+    t = np.radians(2.0)
+    far = np.array([70.0 * np.cos(t), 70.0 * np.sin(t)])
+    step = np.array([np.cos(t), np.sin(t)]) * 10
+    model = _walls((tuple(a), tuple(a + [10, 0])), (tuple(far), tuple(far + step)))
+    surfaces = facade_surfaces(model, [])
+    assert len(surfaces) == 2
+    for s in surfaces:
+        normal = np.array([-s.direction_xy[1], s.direction_xy[0]])
+        assert np.abs((model.vertices[model.faces[list(s.face_indices)].ravel(), :2] - s.origin_xy) @ normal).max() < 0.1
+
+
+def test_coplanar_wall_pieces_stay_one_host():
+    model = _walls(((70.0, 5.0), (76.0, 5.0)), ((76.0, 5.02), (82.0, 5.02)))
+    assert len(facade_surfaces(model, [])) == 1
+
+
+def _street(rise_at, verge=True, noise=0.004, length=12.0, seed=3):
+    """Road at z=0 (y<0), kerb stone class points at y 0..0.12, sidewalk behind at z=rise_at(x)."""
+    rng = np.random.default_rng(seed)
+
+    def block(n, y0, y1, level, cls):
+        x, y = rng.uniform(0, length, n), rng.uniform(y0, y1, n)
+        return np.column_stack([x, y, level(x) + rng.normal(0, noise, n)]), np.full(n, cls, np.uint16)
+
+    parts = [block(6000, -1.5, 0.0, lambda x: 0 * x, c.ROAD), block(1500, 0.0, 0.12, rise_at, c.CURB)]
+    if verge:
+        parts.append(block(6000, 0.12, 1.5, rise_at, c.SIDEWALK))
+    xyz = np.vstack([p[0] for p in parts])
+    return c.PointSet(xyz=xyz, classes=np.concatenate([p[1] for p in parts]))
+
+
+def _reveal(axis, x):
+    order = np.argsort(axis.points[:, 0])
+    return np.interp(x, axis.points[order, 0], (axis.points[:, 2] - axis.foot_z)[order])
+
+
+def test_lowered_crossing_keeps_its_height_profile():
+    ramp = lambda x: np.interp(x, [0, 4, 5, 7, 8, 12], [0.14, 0.14, 0.02, 0.02, 0.14, 0.14])  # noqa: E731
+    (axis,) = cb.curb_axes(_street(ramp))
+    assert np.abs(_reveal(axis, [2.0, 10.0]) - 0.14).max() < 0.02
+    assert _reveal(axis, 6.0) < 0.04
+    assert abs(_reveal(axis, 4.5) - 0.08) < 0.035  # sloped transition
+
+
+def test_sidewalk_level_beats_outliers_on_the_stone():
+    ps = _street(lambda x: 0 * x + 0.10)
+    stone = np.flatnonzero(ps.classes == c.CURB)
+    ps.xyz[stone[::5], 2] += 0.06  # moss / noise on top of the stone
+    (axis,) = cb.curb_axes(ps)
+    assert np.abs(_reveal(axis, [3.0, 6.0, 9.0]) - 0.10).max() < 0.02
+
+
+def test_no_curb_without_evidence():
+    flat = _street(lambda x: 0 * x, verge=False)
+    keep = flat.classes == c.CURB  # class points alone, flat, nothing beside them
+    assert cb.curb_axes(c.PointSet(xyz=flat.xyz[keep], classes=flat.classes[keep])) == []

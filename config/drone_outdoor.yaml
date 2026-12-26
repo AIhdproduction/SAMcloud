@@ -554,6 +554,9 @@ curb:
   flush_min_run: 3           # a flush run needs this many consecutive stations
   default_reveal_m: 0.12     # reveal when no surface points exist beside the curb (ASSUMED)
   max_reveal_m: 0.35         # a higher step beside the curb (stairs, retaining wall) is not trusted as the road surface
+  section_near_m: 0.45         # road (gutter) and sidewalk level are read within this distance beside the curb
+  top_snap_m: 0.12             # the measured sidewalk level replaces the curb-class top when it agrees this well
+  require_evidence: true       # a curb axis without any measured surface beside it is dropped
   section_halfwidth_m: 0.6   # cross-section analysis reaches this far to each side of the curb
   section_step_m: 0.25       # station spacing of the cross-section analysis
   gutter_station_m: 0.25     # the gutter strip follows the surface at this station spacing

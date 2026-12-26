@@ -585,14 +585,18 @@ def analyse_curb_sections(
 ) -> list[c.CurbAxis]:
     """Cross-section analysis of every curb axis: road-side foot height, gutter width, flush stretches.
 
-    Per station (``curb.section_step_m``) the ground/pavement/curb points within ``section_halfwidth_m``
-    on both sides are taken; the lower side is the road side, its median height the foot level (reveal =
-    top - foot). Curb-class points lying flat at foot level on the road side form the gutter band
+    Per station (``curb.section_step_m``) the ground/pavement/curb points beside the stone (``section_near_m``,
+    else ``section_halfwidth_m``) are taken; the lower side is the road side, its median height the foot level
+    (gutter), the median of the other side the top (sidewalk) where it agrees with the axis within
+    ``top_snap_m``; reveal = top - foot. Axes without any measured side are dropped (no curb without evidence).
+    Vertices stay where the top or the foot changes (lowered and sloped stretches). Curb-class points lying flat at foot level on the road side form the gutter band
     (measured when at least ``gutter_min_band_m`` wide, else ``gutter_width_m`` is assumed). Station runs
     with a reveal below ``flush_max_m`` are flush: the top is lowered to the surface so nothing sticks out.
     """
     step = float(cfg.get("section_step_m", 0.25))
     half = float(cfg.get("section_halfwidth_m", 0.6))
+    near = float(cfg.get("section_near_m", 0.45))
+    top_snap = float(cfg.get("top_snap_m", 0.12))
     hw = float(cfg.get("section_width_m", 0.12)) / 2.0
     excl = hw + 0.02
     flush_max = float(cfg.get("flush_max_m", 0.03))
@@ -609,7 +613,7 @@ def analyse_curb_sections(
     win = step / 2.0 + 0.05
     radius = float(np.hypot(half, win))
     out: list[c.CurbAxis] = []
-    stats = {"stations": 0, "flush_stations": 0, "gutters_measured": 0, "gutters_assumed": 0, "foot_assumed": 0}
+    stats = {"stations": 0, "flush_stations": 0, "gutters_measured": 0, "gutters_assumed": 0, "foot_assumed": 0, "without_evidence": 0}
     for axis in axes:
         ap = np.asarray(axis.points, dtype=np.float64)
         if len(ap) < 2 or _xy_length(ap) < 1e-6:
@@ -624,6 +628,8 @@ def analyse_curb_sections(
         k = len(s_st)
         zl = np.full(k, np.nan)
         zr = np.full(k, np.nan)
+        ul = np.full(k, np.nan)  # upper level per side, the curb stone's own points included
+        ur = np.full(k, np.nan)
         local: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         for i, nb in enumerate(tree.query_ball_point(sp, radius)):
             if not nb:
@@ -636,8 +642,12 @@ def analyse_curb_sections(
             off, z, cl = off[sel], pts[nb[sel], 2], pcl[nb[sel]]
             local.append((off, z, cl))
             surf = cl != c.CURB
-            for sign, target in ((1.0, zl), (-1.0, zr)):
+            for sign, target, level in ((1.0, zl, ul), (-1.0, zr, ur)):
                 side_mask = sign * off > excl
+                close = side_mask & (sign * off <= near)  # right beside the stone: camber and crossfall stay out
+                if close.sum() >= 3:
+                    side_mask = close
+                    level[i] = float(np.median(z[close]))
                 good = side_mask & surf
                 if good.sum() >= 3:
                     target[i] = float(np.median(z[good]))
@@ -654,11 +664,22 @@ def analyse_curb_sections(
                 z_side = float(np.nanmedian(zl if one_l.any() else zr))
                 if z_side < float(np.median(top)) - 0.03:
                     side = 1 if one_l.any() else -1
+        if side != 0:  # top = the measured upper side (sidewalk / verge); the class axis (90th percentile) sits high
+            upper = ur if side > 0 else ul
+            top = np.where(np.abs(upper - top) <= top_snap, upper, top)
+            top = ndimage.median_filter(top, size=5, mode="nearest") if k >= 5 else top
         foot = np.fmin(zl, zr)  # lower side = road side (fmin ignores a missing side)
         foot[(top - foot) > max_reveal] = np.nan  # a step that high is no curb reveal (stairs, retaining wall): not trusted
         valid = np.isfinite(foot)
         assumed = not valid.any()
-        if assumed:
+        if assumed and cfg.get("require_evidence", True):  # no surface beside it: the stone's own face must show a step
+            faces = [np.percentile(z[cl == c.CURB], 5) for _off, z, cl in local if np.count_nonzero(cl == c.CURB) >= 5]
+            face = float(np.median(top) - np.median(faces)) if faces else 0.0
+            if face < flush_max:
+                stats["without_evidence"] += 1
+                continue
+            foot = top - min(face, max_reveal)
+        elif assumed:
             foot = top - default_reveal
         else:
             foot = np.interp(s_st, s_st[valid], foot[valid])
@@ -685,13 +706,9 @@ def analyse_curb_sections(
                     width, measured = min(measured_w, half - hw), True
             if not measured:
                 width = float(cfg.get("gutter_width_m", 0.30))
-        if n_flush:
-            new_axis = douglas_peucker_3d(np.column_stack([sp, new_top]), dp_tolerance)
-            new_cum = np.r_[0.0, np.cumsum(np.hypot(*np.diff(new_axis[:, :2], axis=0).T))]
-            foot_v = np.interp(new_cum, s_st, foot)
-        else:
-            new_axis = ap
-            foot_v = np.interp(cum, s_st, foot)
+        # thinned together with the foot: a vertex stays where the line, the top or the foot bends
+        thin = douglas_peucker_3d(np.column_stack([sp, new_top, foot]), dp_tolerance)
+        new_axis, foot_v = thin[:, :3], np.minimum(thin[:, 3], thin[:, 2])
         notes = dict(axis.evidence.notes)
         notes.update(reveal_m=round(float(np.median(reveal)), 3), flush_stations=n_flush, stations=int(k),
                      gutter="measured" if measured else ("assumed" if width > 0 else "none"),
