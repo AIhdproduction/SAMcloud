@@ -96,7 +96,7 @@ def detect_winding_stairs(points: LevelPoints, settings: StructureSettings, stra
     for surface in _surfaces(points.xyz[used], points.codes[used] == STAIRS, points.xyz, settings):
         for run in _runs(surface, settings, top_m):
             stair, cells, z = _shape(run)
-            whole = _completed(run, points.xyz)
+            whole = _completed(run, points.xyz, surface.solid)
             if whole is not None:  # with what lies under a board or carries another class
                 other, more, high = _shape(whole)
                 if other is not None and (stair is None or explained(other, more, high) >= explained(stair, more, high) + BETTER_BY):
@@ -249,8 +249,8 @@ class _Solid:
         first = np.ceil((z + 0.05 - self.base) / 0.10).astype(np.int64)
         count = np.zeros(first.shape, dtype=np.int64)
         for level in (first + step for step in range(WALL_BINS)):
-            known = (level >= 0) & (level < self.filled.shape[2])
-            count += known & self.filled[i, j, np.where(known, level, 0)]
+            known = (level >= 0) & (level < self.filled.shape[2]) & (i >= 0) & (i < self.filled.shape[0]) & (j >= 0) & (j < self.filled.shape[1])
+            count += known & self.filled[np.where(known, i, 0), np.where(known, j, 0), np.where(known, level, 0)]
         return count >= WALL_BINS - 1
 
     def between(self, a: np.ndarray, b: np.ndarray, z: float) -> np.ndarray:
@@ -376,7 +376,7 @@ def _run(surface: _Surface, cells: dict[int, np.ndarray], members: list[int], ed
                 _before_walls(surface.solid, treads, from_z, riser))
 
 
-def _completed(run: _Run, xyz: np.ndarray) -> _Run | None:
+def _completed(run: _Run, xyz: np.ndarray, solid: _Solid) -> _Run | None:
     """The run with its poorly seen treads taken from all points at their heights: a board over the steps, stored things or
     another class hide them from the search from above."""
     usual = float(np.median([len(part) for part in run.treads.values()]))
@@ -399,9 +399,18 @@ def _completed(run: _Run, xyz: np.ndarray) -> _Run | None:
         return mask
 
     level: dict[int, np.ndarray] = {}
+    wide: dict[int, np.ndarray] = {}
     for number in range(run.count, 0, -1):
         height = run.from_z + number * run.riser
         band, upright = filled(height - LEVEL_BAND_M, height + LEVEL_BAND_M), filled(height + 0.06, height + 0.10) & filled(height + 0.10, height + 0.14)
+        plane = np.abs(z - height) <= 2 * LEVEL_BAND_M
+        wide[number] = _wide(filled(height - 2 * LEVEL_BAND_M, height + 2 * LEVEL_BAND_M) & ~upright)
+        if (on := plane & wide[number][ij[:, 0], ij[:, 1]]).any():  # only what stands out of that surface shows the tread
+            plane = on & (np.abs(z - np.median(z[on])) <= FLAT_M / 3)
+            clear = np.zeros(shape, dtype=bool)
+            rest = (np.abs(z - height) <= LEVEL_BAND_M) & ~plane
+            clear[ij[rest, 0], ij[rest, 1]] = True
+            band &= clear
         level[number] = band & ndimage.binary_opening(ndimage.binary_closing(band & ~upright, np.ones((3, 3))), np.ones((4, 4)))  # no edges of boards
     treads = {number: run.treads[number] for number in good}
     for number in sorted(poor, key=lambda number: min(abs(number - other) for other in good)):  # from the seen steps outwards
@@ -418,7 +427,9 @@ def _completed(run: _Run, xyz: np.ndarray) -> _Run | None:
         if found:
             treads[number] = np.vstack(found)
         elif number in run.treads:
-            treads[number] = run.treads[number]
+            i, j = np.floor((run.treads[number] - low) / CELL_M).astype(np.int64).T
+            if (own := run.treads[number][~wide[number][i, j]]).size:
+                treads[number] = own
     nosings = dict(run.nosings)
     for number in {step for tread in poor for step in (tread, tread + 1)}:
         if number - 1 in treads and number in treads:
@@ -426,7 +437,14 @@ def _completed(run: _Run, xyz: np.ndarray) -> _Run | None:
             nosings.pop(number, None)
             if nosing is not None:
                 nosings[number] = nosing
-    return replace(run, treads=treads, nosings=nosings, open=treads)
+    return replace(run, treads=treads, nosings=nosings, open=_before_walls(solid, treads, run.from_z, run.riser))
+
+
+def _wide(mask: np.ndarray) -> np.ndarray:
+    """The level surfaces in ``mask`` that a disc of ``LANDING_RADIUS_M`` fits on: a ceiling or a floor, no tread."""
+    parts, _ = ndimage.label(ndimage.binary_opening(ndimage.binary_closing(mask, np.ones((3, 3))), np.ones((4, 4))))
+    inside = ndimage.distance_transform_edt(np.pad(parts > 0, 1))[1:-1, 1:-1] * CELL_M >= LANDING_RADIUS_M
+    return ndimage.binary_dilation(np.isin(parts, np.unique(parts[inside])), iterations=2)
 
 
 def _before_walls(solid: _Solid, treads: dict[int, np.ndarray], from_z: float, riser: float) -> dict[int, np.ndarray]:
