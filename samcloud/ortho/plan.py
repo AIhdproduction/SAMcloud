@@ -21,7 +21,7 @@ import shapely
 from shapely import affinity, coverage_is_valid, line_merge, make_valid, unary_union
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon, box
 
-from samcloud.classification.custom import cloud_classes
+from samcloud.classification.custom import cloud_classes as classes_of_the_cloud
 from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
 from samcloud.core.configuration import apply_config_overlay, load_config_overlay, load_yaml
@@ -1495,7 +1495,7 @@ def _generate_indoor_clean_plan(
     upper_bands: list[tuple[float, float] | None] = [None] * len(upper_polygons)
     point_uppers: list[tuple[Polygon, tuple[float, float]]] = []
     # the storey cloud of a scan is a LAS; a photo project reads its points from the PLY alone
-    class_codes = cloud_classes(project)["las_codes"]["indoor"] if is_scan_project(project) else None
+    class_codes = classes_of_the_cloud(project)["las_codes"]["indoor"] if is_scan_project(project) else None
     if plan_settings.indoor_upper_points.enabled:
         all_points, all_classes, all_instances = load_class_points(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, min_z=0.0, las_codes=class_codes, max_z=ceiling_height)
         high_points = all_points[:, 2] >= 0.9 * units_per_metre if len(all_points) else np.zeros(0, dtype=bool)
