@@ -454,24 +454,18 @@ class History:
 
     def _reapply_measured(self, plan: BuildingPlan, record: dict[str, Any], start: BuildingPlan, cloud: Any | None) -> BuildingPlan:
         """An automatic edit measured again: only the ops that would take away what the scan shows are left out (stored as
-        ``refused_ops``).  An edit that also adds something is refused as a whole, a replacement and its deletion belong together."""
-        refused: list[dict[str, Any]] = []
+        ``refused_ops``; ``changes`` then tells what is left, the full list waits in ``all_changes``).  An edit that also makes
+        a new element is refused as a whole: a replacement and its deletion belong together, and a later op may mean its id."""
         ops = record.get("ops") or []
-        while True:
-            try:
-                edited = reapply_edit(plan, {**record, "refused_ops": refused}, cloud=cloud, backend=self.backend,
-                                      visible=(self._visible_cloud, start))
-            except EditError as error:
-                index = getattr(error, "op_index", None)
-                if (not str(error.key or "").startswith(VISIBLE_KEY) or index is None or len(refused) + 1 >= len(ops)
-                        or any(str(op.get("op")).startswith("add_") for op in ops)):
-                    raise
-                refused.append({"index": index, "op": str(ops[index].get("op")), "target": ops[index].get("target"),
-                                "reason": error.message, "code": error.key})
-                continue
-            if refused:
-                record["refused_ops"] = refused
-            return edited
+        whole = any(str(op.get("op")).startswith("add_") or (op.get("params") or {}).get("_created_ids") for op in ops)
+        refused: list[dict[str, Any]] = []
+        proposal, _mapping = _replay_with_mapping(plan, record, cloud=cloud, backend=self.backend,
+                                                  visible=(self._visible_cloud, start), refused=None if whole else refused)
+        if refused:
+            record["refused_ops"] = refused
+            record["all_changes"] = record.get("changes") or []
+            record["changes"] = [change.to_dict() for change in proposal.changes]  # with the ids of the current plan
+        return proposal.plan
 
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
         """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale.
@@ -486,6 +480,8 @@ class History:
                 continue
             try:
                 record.pop("refused_ops", None)
+                if "all_changes" in record:
+                    record["changes"] = record.pop("all_changes")
                 if user_owned(record):
                     plan = start = reapply_edit(plan, record, cloud=cloud, backend=self.backend)
                 else:
@@ -712,11 +708,13 @@ def _replay(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = N
 
 def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
                          backend: HistoryBackend | None = None,
-                         visible: tuple[Any, Any] | None = None) -> tuple[Proposal, dict[str, str]]:
+                         visible: tuple[Any, Any] | None = None,
+                         refused: list[dict[str, Any]] | None = None) -> tuple[Proposal, dict[str, str]]:
     """(proposal, {old id: new id}) of one stored edit replayed on ``plan``; targets re-resolved strictly by signature.
 
     ``visible`` = (function that returns the cloud, model the losses are measured against): the edit is refused when it
-    takes away what the scan shows (:mod:`samcloud.assistant.visible_guard`).
+    takes away what the scan shows (:mod:`samcloud.assistant.visible_guard`).  With a list ``refused`` only the op concerned
+    is left out and noted there, as long as another op remains.
 
     Raises :class:`HistoryError` ``assistant.history.ambiguous`` when a target matches two elements about equally well,
     ``EditError`` ``assistant.history.element_gone`` when it matches none.
@@ -758,8 +756,10 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
         try:
             changes = proposal.apply(op, cloud=cloud, replay=True)
         except EditError as error:
-            error.op_index = index
-            raise
+            if refused is None or not str(error.key or "").startswith(VISIBLE_KEY) or len(refused) + 1 >= len(record["ops"]):
+                raise
+            refused.append({"index": index, "op": op.op, "target": data.get("target"), "reason": error.message, "code": error.key})
+            continue
         for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
             mapping[old_id] = change.element_id
     return proposal, mapping
