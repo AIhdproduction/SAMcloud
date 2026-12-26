@@ -465,7 +465,20 @@ class OutdoorDomain(AssistantDomain):
     def new_proposal(self, base: Any) -> Any:
         from samcloud.assistant.domains.outdoor_edits import OutdoorProposal
 
-        return OutdoorProposal(base, support=self.support(), project=self.project)
+        proposal = OutdoorProposal(base, support=self.support(), project=self.project)
+        if getattr(self, "protect_visible", False):
+            proposal.visible_cloud = self._visible_cloud
+        return proposal
+
+    def _visible_cloud(self) -> Any:
+        """The cloud for the check that nothing scanned is removed (None: no cloud, nothing to check against)."""
+        from samcloud.assistant.domains.outdoor_cloud import OutdoorCloud
+        from samcloud.assistant.pointcloud import CloudUnavailable
+
+        try:
+            return OutdoorCloud.load(self.project)
+        except (CloudUnavailable, OSError, ValueError):
+            return None
 
     def view_frame(self) -> dict[str, Any]:
         scene = self.current_model()

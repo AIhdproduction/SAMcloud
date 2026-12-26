@@ -36,6 +36,7 @@ from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+from samcloud.assistant.visible_guard import BECAUSE as VISIBLE_BECAUSE
 from samcloud.bim.outline_guard import NEAR_PARALLEL_DEG, safe_line_intersection
 from samcloud.assistant.evidence import FURNITURE_KINDS, MANUAL_LAYER, FurnitureKind, check_evidence, resolve_kind
 from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall
@@ -73,7 +74,7 @@ CHAIN_CONFIRM_PIECES = 3  # a chain of this many pieces always needs an explicit
 # a proposal needs explicit confirmation with any removal or more changed elements than this
 CONFIRM_ELEMENT_COUNT = 5
 
-ELEMENT_KINDS = ("wall", "opening", "furniture", "room", "ceiling_object")
+ELEMENT_KINDS = ("wall", "opening", "furniture", "room", "ceiling_object", "stair")
 
 
 class EditError(Exception):
@@ -194,7 +195,7 @@ def _r(value: float, digits: int = 3) -> float:
 
 def _collection(plan: BuildingPlan, kind: str) -> list[Any]:
     return {"wall": plan.walls, "opening": plan.openings, "furniture": plan.furniture, "room": plan.rooms,
-            "ceiling_object": plan.ceiling_objects}[kind]
+            "ceiling_object": plan.ceiling_objects, "stair": plan.stairs}[kind]
 
 
 def _element_id(element: Any) -> str:
@@ -293,10 +294,14 @@ def snapshot(plan: BuildingPlan, kind: str, element: Any) -> dict[str, Any]:
                 **({"name_en": element.name_en} if getattr(element, "name_en", None) else {}),
                 "area_m2": _r(element.area_m2, 2),
                 "label_point": [_r(element.label_point[0] / upm), _r(element.label_point[1] / upm)]}
+    if kind == "stair":
+        from samcloud.assistant.edits_stairs import stair_snapshot
+
+        return stair_snapshot(plan, element)
     polygon = _polygon_of(element.get("footprint"))
     centre = polygon.centroid if polygon is not None else Point(0, 0)
     return {"id": element.get("id"), "type": "ceiling_object", "label": element.get("label"),
-            "semantic_label": element.get("semantic_label"), "center": [_r(centre.x / upm), _r(centre.y / upm)]}
+            **({"label_en": element["label_en"]} if element.get("label_en") else {}), "semantic_label": element.get("semantic_label"), "center": [_r(centre.x / upm), _r(centre.y / upm)]}
 
 
 # --------------------------------------------------------------------------------------------------------- signatures
@@ -1262,6 +1267,8 @@ def _op_set_furniture_class(ctx: _Context, op: EditOp) -> list[Change]:
     before = snapshot(ctx.plan, "furniture", item)
     item.label, item.semantic_label, item.catalogue_kind = spec.label, spec.semantic_label, spec.catalogue_kind
     item.label_en = None  # the label tables translate the kinds
+    if op.params.get("name_de"):  # an own, more precise name for the kind (both languages, see check_element_name_policy)
+        item.label, item.label_en = str(op.params["name_de"]), str(op.params.get("name_en") or "") or None
     if item.layer != MANUAL_LAYER and (spec.layer == "P-SANI" or item.layer == "P-SANI"):
         item.layer = spec.layer
     return [Change(item.id, "furniture", "modified", before, snapshot(ctx.plan, "furniture", item), f"class {spec.key}")]
@@ -1402,7 +1409,8 @@ def check_room_name_policy(op: EditOp) -> None:
 
 # ---------------------------------------------------------------------------------------------- element name policy
 
-FREE_NAME_OPS = ("add_custom_element",)  # every other element op takes a kind, whose label the tables translate
+FREE_NAME_OPS = ("add_custom_element", "rename_element")  # every other element op takes a kind, whose label the tables translate
+OWN_NAME_OPS = ("set_furniture_class",)  # a kind, optionally with an own name in both languages
 
 
 def element_name_pair(german: Any, english: Any, name: Any = None) -> dict[str, str]:
@@ -1434,16 +1442,17 @@ def element_name_pair(german: Any, english: Any, name: Any = None) -> dict[str, 
 def check_element_name_policy(op: EditOp) -> None:
     """A new op with a free name stores a short German AND English name (``name_de`` / ``name_en``), so the DXF, the IFC
     and the app show the chosen language.  Applied to new ops only, like :func:`check_room_name_policy`."""
-    if op.op not in FREE_NAME_OPS:
-        return
     params = op.params
+    own = op.op in OWN_NAME_OPS and any(params.get(key) for key in ("name_de", "name_en"))
+    if op.op not in FREE_NAME_OPS and not own:
+        return
     try:
         names = element_name_pair(params.get("name_de"), params.get("name_en"), params.get("name"))
     except ValueError as problem:
         raise EditError(f"{op.op} refused: {problem}. Send the edit again with a short name in both languages (at most "
                         f"{MAX_ELEMENT_NAME_LENGTH} characters, no numbers), e.g. name_de 'Metallregal', name_en 'Metal shelf'.",
                         key="assistant.edit.bad_params", params={"param": "name_en"}) from None
-    params.update(name=names["de"], name_de=names["de"], name_en=names["en"])
+    params.update(name_de=names["de"], name_en=names["en"], **({"name": names["de"]} if op.op == "add_custom_element" else {}))
 
 
 # ---------------------------------------------------------------------------------------------------------------- OPS
@@ -1483,7 +1492,7 @@ OPS: dict[str, OpSpec] = {
         "anchor": {"type": "string", "enum": ["centre", "face_a", "face_b"], "description": "What stays in place (default centre)."},
         "chain": {"type": "boolean", "description": "Also change the collinear pieces of the same straight wall (default true)."},
     }, ["target", "thickness_m"]), "Change a wall's thickness.", "wall"),
-    "delete_wall": OpSpec(_op_delete_wall, _schema({"target": _TARGET}, ["target"]), "Delete a wall and its hosted openings.", "wall"),
+    "delete_wall": OpSpec(_op_delete_wall, _schema({"target": _TARGET, "because": VISIBLE_BECAUSE}, ["target"]), "Delete a wall and its hosted openings.", "wall"),
     "set_opening": OpSpec(_op_set_opening, _schema({
         "target": _TARGET,
         "width_m": {"type": "number", "minimum": OPENING_WIDTH_RANGE_M[0], "maximum": OPENING_WIDTH_RANGE_M[1]},
@@ -1491,7 +1500,7 @@ OPS: dict[str, OpSpec] = {
         "head_m": {"type": "number", "description": "Head height above the floor (metres), above the sill and at most the storey height."},
         "shift_m": {"type": "number", "description": "Shift along the host wall (metres)."},
     }, ["target"]), "Change a door / window / passage: width, sill, head or position along its wall.", "opening"),
-    "delete_opening": OpSpec(_op_delete_opening, _schema({"target": _TARGET}, ["target"]), "Delete a door, window or passage.", "opening"),
+    "delete_opening": OpSpec(_op_delete_opening, _schema({"target": _TARGET, "because": VISIBLE_BECAUSE}, ["target"]), "Delete a door, window or passage.", "opening"),
     "add_furniture": OpSpec(_op_add_furniture, _schema({
         "box": _BOX, "kind": _KIND,
         "manual": {"type": "boolean", "description": "Only after the user explicitly confirmed: add without point-cloud evidence."},
@@ -1503,9 +1512,13 @@ OPS: dict[str, OpSpec] = {
     "rotate_furniture": OpSpec(_op_rotate_furniture, _schema({
         "target": _TARGET, "angle_deg": {"type": "number", "description": "Counter-clockwise about the footprint centroid."},
     }, ["target", "angle_deg"]), "Rotate a furniture item about its footprint centroid.", "furniture"),
-    "delete_furniture": OpSpec(_op_delete_furniture, _schema({"target": _TARGET}, ["target"]), "Delete a furniture item.", "furniture"),
-    "set_furniture_class": OpSpec(_op_set_furniture_class, _schema({"target": _TARGET, "kind": _KIND}, ["target", "kind"]),
-                                  "Change what a furniture item is (label, IFC class and type follow).", "furniture"),
+    "delete_furniture": OpSpec(_op_delete_furniture, _schema({"target": _TARGET, "because": VISIBLE_BECAUSE}, ["target"]), "Delete a furniture item.", "furniture"),
+    "set_furniture_class": OpSpec(_op_set_furniture_class, _schema({
+        "target": _TARGET, "kind": _KIND,
+        "name_de": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Optional more precise German name (with name_en)."},
+        "name_en": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Optional more precise English name (with name_de)."},
+    }, ["target", "kind"]), "Change what a furniture item is (label, IFC class and type follow; optional own name in both languages).",
+                                  "furniture"),
     "rename_room": OpSpec(_op_rename_room, _schema({
         "target": _TARGET,
         "name": {"type": "string", "maxLength": MAX_ROOM_NAME_LENGTH, "description": "German name (same as name_de)."},
@@ -1578,6 +1591,7 @@ class Proposal:
         # signature of every op target as it was before this proposal touched it (re-resolved after a recompute)
         self.signatures: dict[str, dict[str, Any]] = {}
         self.created: list[str] = []  # ids this proposal added
+        self.visible_cloud: Any = None  # the automatic review: () -> cloud, removals of scanned elements are refused
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
 
@@ -1612,6 +1626,10 @@ class Proposal:
             if recut:
                 _recut_rooms_after_wall_edit(ctx, self.plan, changes)
                 ctx.resolved["_recut_rooms"] = True
+        if not replay and self.visible_cloud is not None:
+            from samcloud.assistant.visible_guard import check_indoor
+
+            check_indoor(self.plan, work, changes, op.params, self.visible_cloud())
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]

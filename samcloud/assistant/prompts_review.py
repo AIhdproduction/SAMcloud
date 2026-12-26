@@ -125,7 +125,8 @@ THE GOAL is realism up (point cloud AND photos) without losing hygiene (the form
   move it by that amount now (move / align / resize tool with the numbers as reason). A deviation the point cloud
   confirms too needs no further look.
 - Be careful with doors, windows and openings (a wrong host wall breaks the IFC) and with deletions: delete only what the
-  points AND the photos show as empty (seen_empty in several photos) or a duplicate.
+  points AND the photos show as empty (seen_empty in several photos) or a duplicate. SAMcloud measures every removal
+  and refuses it when the scan shows the element: then change its class, name, size or shape instead.
 - A single photo, low confidence or a mirror / glass / curtain area is not a consensus: measure the points first.
 Tools: photo_overlay {element_id} = the model drawn into its best full photos (hidden edges dashed, the element boxed;
 drawn from your current edits); mismatch_hotspots {element_id | region} = the worst findings + contact sheets (4

@@ -78,8 +78,8 @@ class Priority:
 
     @classmethod
     def build(cls, domain: Any, base: Any, rows: list[dict[str, Any]], kind: str,
-              failing: list[dict[str, Any]], *, project: Any = None, candidates: list[dict[str, Any]] | None = None
-              ) -> "Priority":
+              failing: list[dict[str, Any]], *, project: Any = None, candidates: list[dict[str, Any]] | None = None,
+              shell: dict[str, list[str]] | None = None) -> "Priority":
         from samcloud.assistant.score_guard import GATE_HARD
 
         out = cls()
@@ -96,6 +96,9 @@ class Priority:
             element_id = str(row.get("id"))
             if element_id in known:
                 out._set(element_id, 0, f"{row.get('op') or 'rebuild'} candidate: {row.get('finding') or ''}"[:120])
+        for element_id, texts in (shell or {}).items():  # wall in a stair, hole in the shell, part in the air
+            if element_id in known:
+                out._set(element_id, 0, f"shell: {texts[0]}"[:120])
         for row in failing or []:
             check = str(row.get("id") or "")
             loss = float(row.get("weight") or 0.0) * (1.0 - float(row.get("score") or 0.0))
@@ -153,7 +156,10 @@ class Priority:
         kind = kind or ("outdoor" if any(_type(row) in ("building", "site_wall", "fence") for row in rows) else "indoor")
         valid = [row for row in rows if row.get("id") is not None]
         if kind != "outdoor":  # indoor keeps its type order (walls, openings, furniture, rooms: later ones depend on it)
-            return make_batches(valid, size, kind)
+            batches = make_batches(valid, size, kind)
+            types = list(dict.fromkeys(_type(batch[0]) for batch in batches if batch))
+            return sorted(batches, key=lambda batch: (types.index(_type(batch[0])), 0 if any(
+                self.reasons.get(str(row["id"]), "").startswith("shell: ") for row in batch) else 1) if batch else (len(types), 1))
         small = [row for row in valid if self.tier_of(str(row["id"])) == 3]
         rest = [row for row in valid if self.tier_of(str(row["id"])) != 3]
         batches = (make_batches(rest, size, kind) if rest else []) + (make_batches(small, size, kind) if small else [])

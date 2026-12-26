@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from samcloud.assistant.visible_guard import BECAUSE as VISIBLE_BECAUSE
 from samcloud.assistant.edits import CONFIRM_ELEMENT_COUNT, Change, EditError, EditOp
 from samcloud.assistant.domains.outdoor_scene import EnvSupport, mesh_sampler, origin_offset
 
@@ -1472,7 +1473,7 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
            "trunk_diameter": _n("Manual only: trunk diameter in metres."),
            "crown_shape": {"type": "string", "enum": list(CROWN_SHAPES), "description": "Manual only."}}),
     _spec("move_tree", "tree", TIER_ELEMENTS, _op_move_tree, "Move a tree (its base follows the terrain).", _move_props()),
-    _spec("delete_tree", "tree", TIER_ELEMENTS, _op_delete("tree"), "Delete a tree. Needs the user's confirmation."),
+    _spec("delete_tree", "tree", TIER_ELEMENTS, _op_delete("tree"), "Delete a tree. Needs the user's confirmation.", {"because": VISIBLE_BECAUSE}),
     _spec("set_tree", "tree", TIER_ELEMENTS, _op_set_tree,
           "Change tree dimensions in metres: height 1-40, crown_diameter 0.5-25, trunk_diameter 0.05-3 (or *_delta), crown_shape.",
           _with_delta({"height": _n("Tree height in metres."), "crown_diameter": _n("Crown diameter in metres."),
@@ -1485,13 +1486,13 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
           {"point": _POINT, "box": _BOX, "radius_m": _n("Search radius around point (0.2-15 m)."), "manual": _MANUAL,
            "diameter": _n("Manual only: cover diameter in metres."), "type": {"type": "string", "description": "Cover type label."}}),
     _spec("move_manhole", "manhole", TIER_ELEMENTS, _op_move_manhole, "Move a manhole (cover height follows the terrain).", _move_props()),
-    _spec("delete_manhole", "manhole", TIER_ELEMENTS, _op_delete("manhole"), "Delete a manhole. Needs the user's confirmation."),
+    _spec("delete_manhole", "manhole", TIER_ELEMENTS, _op_delete("manhole"), "Delete a manhole. Needs the user's confirmation.", {"because": VISIBLE_BECAUSE}),
     _spec("set_manhole", "manhole", TIER_ELEMENTS, _op_set_manhole,
           "Change a manhole: diameter 0.3-1.5 m (or diameter_delta), cover_z = absolute LN02 cover height (or cover_z_delta), type.",
           {"diameter": _n("Cover diameter in metres."), "diameter_delta": _n("Change of the diameter in metres."),
            "cover_z": _n("Absolute cover height LN02 in metres."), "cover_z_delta": _n("Change of the cover height in metres."),
            "type": {"type": "string"}}),
-    _spec("delete_fence", "fence", TIER_ELEMENTS, _op_delete("fence"), "Delete a fence. Needs the user's confirmation."),
+    _spec("delete_fence", "fence", TIER_ELEMENTS, _op_delete("fence"), "Delete a fence. Needs the user's confirmation.", {"because": VISIBLE_BECAUSE}),
     _spec("set_fence", "fence", TIER_ELEMENTS, _op_set_fence,
           "Change a fence: height 0.3-3 m above the terrain, thickness 0.01-0.5 m (or *_delta).",
           _with_delta({"height": _n("Height above the terrain in metres."), "thickness": _n("Thickness in metres.")})),
@@ -1501,7 +1502,7 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
     _spec("move_fence_vertex", "fence", TIER_ELEMENTS, _op_move_vertex("fence"),
           "Move one fence vertex (index from element_details, 0 = first, -1 = last) by dx_m east / dy_m north.",
           {"index": {"type": "integer"}, "dx_m": _n("Shift east in metres."), "dy_m": _n("Shift north in metres.")}, ("index",)),
-    _spec("delete_site_wall", "site_wall", TIER_ELEMENTS, _op_delete("site_wall"), "Delete a garden / site wall. Needs the user's confirmation."),
+    _spec("delete_site_wall", "site_wall", TIER_ELEMENTS, _op_delete("site_wall"), "Delete a garden / site wall. Needs the user's confirmation.", {"because": VISIBLE_BECAUSE}),
     _spec("set_site_wall", "site_wall", TIER_ELEMENTS, _op_set_site_wall,
           "Change a site wall. height_delta applies to the median height in element_details. "
           "Final height 0.2-4 m above base, thickness 0.05-1.5 m (or *_delta).",
@@ -1512,7 +1513,7 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
     _spec("move_site_wall_vertex", "site_wall", TIER_ELEMENTS, _op_move_vertex("site_wall"),
           "Move one site-wall axis vertex (index from element_details) by dx_m east / dy_m north.",
           {"index": {"type": "integer"}, "dx_m": _n("Shift east in metres."), "dy_m": _n("Shift north in metres.")}, ("index",)),
-    _spec("delete_curb", "curb", TIER_ELEMENTS, _op_delete("curb"), "Delete a curb. Needs the user's confirmation."),
+    _spec("delete_curb", "curb", TIER_ELEMENTS, _op_delete("curb"), "Delete a curb. Needs the user's confirmation.", {"because": VISIBLE_BECAUSE}),
     _spec("set_curb", "curb", TIER_ELEMENTS, _op_set_curb,
           "Change a curb: height = reveal above the road side 0.01-0.3 m, width 0.05-0.5 m, gutter_width 0-1 m (0 = no gutter), or *_delta.",
           _with_delta({"height": _n("Reveal in metres."), "width": _n("Curb width in metres."), "gutter_width": _n("Gutter width in metres.")})),
@@ -1520,10 +1521,10 @@ OPS: dict[str, OutdoorOpSpec] = {spec.name: spec for spec in [
           "Move a curb parallel by distance_m (positive = to the left of its direction; max 5 m); it is snapped to the terrain again.",
           {"distance_m": _n("Parallel offset in metres.")}, ("distance_m",)),
     # ------------------------------------------------------------------------------------------- full control only
-    _spec("delete_pavement", "pavement", TIER_FULL, _op_delete("pavement"), "Delete a pavement surface (road / sidewalk / path)."),
+    _spec("delete_pavement", "pavement", TIER_FULL, _op_delete("pavement"), "Delete a pavement surface (road / sidewalk / path).", {"because": VISIBLE_BECAUSE}),
     _spec("set_pavement_kind", "pavement", TIER_FULL, _op_set_pavement_kind, "Change the kind of a pavement surface.",
           {"kind": {"type": "string", "enum": ["road", "sidewalk", "path"]}}, ("kind",)),
-    _spec("delete_building", "building", TIER_FULL, _op_delete_building, "Delete a building with its facade elements."),
+    _spec("delete_building", "building", TIER_FULL, _op_delete_building, "Delete a building with its facade elements.", {"because": VISIBLE_BECAUSE}),
     _spec("convert_fence_to_site_wall", "fence", TIER_FULL, _op_convert_line("fence", "site_wall"),
           "Replace a 'fence' that is really a solid garden / site wall (thicker than 0.1 m, opaque) by a site wall on the same "
           "axis and heights; thickness in metres (default 0.25).", {"thickness": _n("Wall thickness in metres.")}),
@@ -1688,6 +1689,7 @@ class OutdoorProposal:
         self.created: list[str] = []
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []
+        self.visible_cloud: Any = None  # the automatic review: () -> cloud, removals of scanned elements are refused
         self._support = support
         self._project = project
 
@@ -1740,6 +1742,10 @@ class OutdoorProposal:
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(self.plan, op.target)
         changes = spec.handler(ctx, op)
+        if not replay and self.visible_cloud is not None:
+            from samcloud.assistant.visible_guard import check_outdoor
+
+            check_outdoor(self.plan, work, changes, op.params, self.visible_cloud())
         _seat_changed_doors(work, changes)
         _label_changes(changes, labels_before, display_labels(work))
         created = [change.element_id for change in changes if change.change == "added"]

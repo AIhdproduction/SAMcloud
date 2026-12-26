@@ -122,6 +122,7 @@
     "off_marking": "Das Element läge {distance} m neben der Markierung {id} (erlaubt sind {max} m).",
     "invalid_value": "{name} {value} liegt ausserhalb des erlaubten Bereichs {min} bis {max}.",
     "bad_params": "Fehlender oder ungültiger Wert: {param}.",
+    "visible": "{id} ist im Scan sichtbar ({points} Punkte, {cover} % Abdeckung) und wird nicht entfernt: bitte umklassieren, umbenennen oder die Form korrigieren.",
     "unknown_op": "Unbekannte Bearbeitung {op}.",
     "unknown_kind": "Unbekannter Objekttyp {kind}.",
     "opening_outside_wall": "Öffnung {id} würde {overhang_m} m über die Enden der Wand {wall} hinausragen.",
@@ -160,6 +161,7 @@
     "furniture": "{label} {id}",
     "ceiling_object": "{label} {id}",
     "room": "Raum {label}",
+    "stair": "Treppe {id}",
     "point": "Punkt x {x} / y {y}"
   },
   "agent": {
@@ -258,7 +260,8 @@
       "passage": "Durchgang",
       "furniture": "Möbel",
       "room": "Raum",
-      "ceiling_object": "Deckenobjekt"
+      "ceiling_object": "Deckenobjekt",
+      "stair": "Treppe"
     },
     "field": {
       "height": "Höhe",

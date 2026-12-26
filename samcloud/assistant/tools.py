@@ -58,6 +58,8 @@ CLOUD_EDIT_OPS = (
     "set_room_heights",
     "convert_wall_to_furniture",
     "add_opening",
+    "add_stair",
+    "set_stair",
     "fit_furniture_from_photos",
     "refit_wall_from_photos",
 )  # ops that measure
@@ -76,6 +78,9 @@ EVIDENCE_PARAMETER = {
 # tools left out of a review turn when the model's context window is small (rare, bulk or replaceable operations)
 REVIEW_LEAN_DROP = frozenset(
     {
+        "add_stair",  # Long schemas of free shapes: large windows only
+        "set_stair",
+        "delete_stair",
         "add_custom_element",  # A small window uses place_object_type (library types) instead of the long schema
         "furniture_shape_probe",  # Slow optional TRELLIS probe and its structure op: large windows only
         "set_furniture_structure",
@@ -261,7 +266,8 @@ _EDIT_NOTES: dict[str, str] = {
     "move_furniture": "dx_m / dy_m in plan metres.",
     "rotate_furniture": "angle_deg counter-clockwise (positive) about the footprint centroid.",
     "delete_furniture": "Needs the user's confirmation before it is accepted.",
-    "set_furniture_class": "kind from the enum; label, IFC class and layer follow automatically.",
+    "set_furniture_class": "kind from the enum; label, IFC class and layer follow automatically. name_de + name_en: a more "
+    "precise name for the kind (cabinet: Schuhschrank / Shoe cabinet).",
     "rename_room": "name_de = German name, name_en = English name (1-60 characters each); both are stored and the DXF "
     "label / IFC space follow the export language. Standard names: Küche/Kitchen, Bad/Bathroom, "
     "Gäste-WC/Guest WC, Schlafen/Bedroom, Wohnen/Living, Wohnen / Küche = Living / Kitchen, Küche / Essen "

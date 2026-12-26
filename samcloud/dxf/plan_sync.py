@@ -1429,7 +1429,9 @@ def sync_result_with_plan(
         "spaces": len(report["rooms"]),
         "furniture": len(report["furniture"]),
     }
-    return sync.finish(), report
+    from samcloud.dxf.stair_symbols import redraw
+
+    return redraw(sync.finish(), plan), report
 
 
 _SCENE_CACHE: dict[str, tuple[tuple[Any, ...], Any, Any]] = {}

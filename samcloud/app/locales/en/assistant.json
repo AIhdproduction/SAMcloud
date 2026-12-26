@@ -122,6 +122,7 @@
     "off_marking": "The element would lie {distance} m away from marking {id} (at most {max} m).",
     "invalid_value": "{name} {value} is outside the allowed range {min} to {max}.",
     "bad_params": "Missing or invalid value: {param}.",
+    "visible": "{id} is visible in the scan ({points} points, {cover} % covered) and is not removed: change its class or name, or correct its shape.",
     "unknown_op": "Unknown edit operation {op}.",
     "unknown_kind": "Unknown object type {kind}.",
     "opening_outside_wall": "Opening {id} would reach {overhang_m} m beyond the ends of wall {wall}.",
@@ -160,6 +161,7 @@
     "furniture": "{label} {id}",
     "ceiling_object": "{label} {id}",
     "room": "Room {label}",
+    "stair": "Stair {id}",
     "point": "Point x {x} / y {y}"
   },
   "agent": {
@@ -258,7 +260,8 @@
       "passage": "Passage",
       "furniture": "Furniture",
       "room": "Room",
-      "ceiling_object": "Ceiling object"
+      "ceiling_object": "Ceiling object",
+      "stair": "Stair"
     },
     "field": {
       "height": "Height",

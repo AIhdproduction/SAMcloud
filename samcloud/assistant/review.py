@@ -1475,7 +1475,8 @@ def _entry_type(entry: dict[str, Any]) -> str:
 
 
 def tool_call_limit(objects: int, *, defects: int = 0) -> int:
-    """Tool calls one batch of ``objects`` may make (measure, several photos and the edits of every object)."""
+    """Tool calls one batch of ``objects`` may make (measure, several photos and the edits of every object); every
+    difficult one (``defects``: failing check, measured shell finding, stair) gets four more."""
     return int(
         min(
             MAX_TOOL_CALLS,
@@ -1673,6 +1674,11 @@ def _final_context(
             context["room_check"] = compact(
                 room_check(ctx), digits=2, max_list=limits["list"]
             )
+            from samcloud.assistant import shell_findings
+
+            shell = shell_findings.measure(current)
+            if shell:
+                context["shell"] = shell[: limits["list"]]
         else:
             counts: dict[str, int] = {}
             for row in _element_rows(domain, current):
@@ -2360,6 +2366,7 @@ def _review(
                 },
             }
     domain = _domain(project, scope, kind)
+    domain.protect_visible = True  # the review never removes what the scan shows (visible_guard)
     if domain is None:
         report.status, report.reason = "skipped", _text("no_domain")
         return
@@ -2487,6 +2494,11 @@ def _review(
         learning.goal, extra_tools = "", []
     if not lean:  # Keep the photo and measurement budget in small windows. The tournament itself still runs.
         extra_tools = attach_to_review(tournament, learning, extra_tools)
+        from samcloud.assistant import splat_view
+
+        if vision and not splat_view.unavailable(project):
+            extra_tools = [*extra_tools, splat_view.tool()]
+            log("splat pictures: on")
     try:  # The comparison sheets of this run (products/assistant/<scope>/sheets/, at most review_sheets_max)
         from samcloud.assistant.review_sheets import start_run
 
@@ -2632,13 +2644,21 @@ def _review(
         return
     rooms = _room_index(base, kind)
     # Buildings, rebuild candidates and elements with hard / large defects first, small items last
+    shell_texts: dict[str, list[str]] = {}
+    if kind == "indoor":
+        from samcloud.assistant import shell_findings
+
+        found = shell_findings.measure(base)
+        shell_texts = shell_findings.by_element(found)
+        if found:
+            log(f"shell check: {len(found)} finding(s), their elements come first")
     priority = None
     if bool(getattr(settings, "review_priority", True)):
         try:
             from samcloud.assistant.review_priority import Priority
 
             priority = Priority.build(domain, base, rows, kind, getattr(learning, "failing", None) or [],
-                                      project=project)
+                                      project=project, shell=shell_texts)
             priority.focus_types = project_focus.element_types(project_focus.load(project))
             batches = priority.order(rows, batch_size, make_batches, kind)
             log(priority.describe())
@@ -2733,7 +2753,7 @@ def _review(
         photo_calls = sum(
             1
             for item in result.tool_log
-            if item.get("tool") in ("element_photos", "photos_at") and item.get("ok")
+            if base_name(item.get("tool")) in ("element_photos", "photos_at", "splat_view") and item.get("ok")
         )
         stats = dict(getattr(result, "tool_stats", None) or {})
         report.photo_calls += photo_calls
@@ -2974,7 +2994,7 @@ def _review(
 
     def batch_calls(live: list[dict[str, Any]]) -> int:
         count = min(len(live), batch_size) if lean_plan.lean else len(live)
-        defects = sum(priority.tier_of(str(row["id"])) <= 1 for row in live) if priority else 0
+        defects = sum(bool(priority and priority.tier_of(str(row["id"])) <= 1) or str(row.get("type")).split(":", 1)[0] == "stair" for row in live)
         calls = tool_call_limit(count, defects=defects)
         return min(calls, batch_tool_cap) if batch_tool_cap else calls
 
@@ -2985,6 +3005,8 @@ def _review(
             text = dossier_texts.get(str(item.get("id")))
             if text:
                 item["dossier"] = text
+            if shell_texts.get(str(item.get("id"))):
+                item["shell"] = shell_texts[str(item["id"])][:3]
             if realism_state is not None:  # P1e: photo realism + signed corrections with consensus
                 row = review_visual.realism_row(
                     realism_state, str(item.get("id")), compact=compact_visual

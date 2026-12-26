@@ -23,7 +23,7 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
         "project_type": "Innenprojekt",
         "model_phrase": "das Planmodell (DXF/IFC)",
         "element_types": {"wall": "Wand", "opening": "Öffnung", "door": "Tür", "window": "Fenster", "passage": "Durchgang",
-                          "furniture": "Möbel", "room": "Raum", "ceiling_object": "Deckenobjekt"},
+                          "furniture": "Möbel", "room": "Raum", "ceiling_object": "Deckenobjekt", "stair": "Treppe"},
         "rules": [
             "Keine Evidenz = nichts. Bevor du etwas hinzufügst, schau mit den Mess-Werkzeugen (points_in_box, section, "
             "fit_surface) in der\n   Punktwolke nach. Findest du dort keine Punkte, sag es und frag nach, z. B.: \"Dort ist in "
@@ -52,7 +52,7 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
         "project_type": "indoor project",
         "model_phrase": "the plan model (DXF/IFC)",
         "element_types": {"wall": "wall", "opening": "opening", "door": "door", "window": "window", "passage": "passage",
-                          "furniture": "furniture", "room": "room", "ceiling_object": "ceiling object"},
+                          "furniture": "furniture", "room": "room", "ceiling_object": "ceiling object", "stair": "stair"},
         "rules": [
             "No evidence = nothing. Before you add anything, look in the point cloud with the measuring tools "
             "(points_in_box, section,\n   fit_surface). If there are no points, say so and ask, e.g.: \"There is no chair in "
@@ -141,6 +141,8 @@ def height_range(plan: Any, kind: str, element_id: str) -> tuple[float, float] |
             if element.z_min is not None and element.z_max is not None and float(element.z_max) > float(element.z_min):
                 return _r(float(element.z_min) / upm), _r(float(element.z_max) / upm)
             return _r(floor), _r(floor + max(furniture_height_m(plan, element), 0.05))
+        if kind == "stair":
+            return _r(float(element["from_z"]) / upm), _r(float(element["to_z"]) / upm)
         if kind == "ceiling_object":
             return _r(ceiling - 0.10), _r(ceiling)
     except (TypeError, ValueError):
@@ -217,7 +219,19 @@ class IndoorDomain(AssistantDomain):
     def new_proposal(self, base: Any) -> Any:
         from samcloud.assistant.edits import Proposal
 
-        return Proposal(base)
+        proposal = Proposal(base)
+        if getattr(self, "protect_visible", False):
+            proposal.visible_cloud = self._visible_cloud
+        return proposal
+
+    def _visible_cloud(self) -> Any:
+        """The cloud for the check that nothing scanned is removed (None: no cloud, nothing to check against)."""
+        from samcloud.assistant.pointcloud import CloudUnavailable, ProjectCloud
+
+        try:
+            return ProjectCloud.load(self.project, self.level_id, self.current_model())
+        except (CloudUnavailable, OSError, ValueError):
+            return None
 
     def view_frame(self) -> dict[str, Any]:
         plan = self.current_model()

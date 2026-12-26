@@ -538,4 +538,11 @@ REVIEW_OPS.update(STRUCTURE_OPS)
 REVIEW_NOTES.update(STRUCTURE_NOTES)
 REVIEW_OP_NAMES = (*REVIEW_OP_NAMES, *STRUCTURE_OP_NAMES)
 
+# Stairs of any shape with landings and railings
+from samcloud.assistant.edits_stairs import STAIR_NOTES, STAIR_OPS  # noqa: E402
+
+REVIEW_OPS.update(STAIR_OPS)
+REVIEW_NOTES.update(STAIR_NOTES)
+REVIEW_OP_NAMES = (*REVIEW_OP_NAMES, *STAIR_OPS)
+
 __all__ = ["REVIEW_NOTES", "REVIEW_OPS", "REVIEW_OP_NAMES"]

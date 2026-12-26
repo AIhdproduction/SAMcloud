@@ -211,6 +211,25 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   review are marked "known before the review": DXF + IFC are exported again after the review and the export checks are
   judged after that export.
 
+### Visible things stay, free shapes, splat pictures
+
+- **Nothing visible is deleted.** Before every removal (also inside a merge or a conversion) the review counts the scan
+  points on the element. When the scan shows it and nothing else in the model explains those points, the deletion is refused
+  with the hint to change its class, name, size or shape instead. Allowed: a duplicate (the remaining element explains the
+  points), and a measured reflection or a person / movable thing (`because`). The chat is not affected: there you decide.
+- **Names.** `rename_element` and `set_furniture_class` (`name_de`, `name_en`) name furniture and ceiling objects in both
+  languages; the name appears in the IFC, as DXF text and in the viewer. `split_room` divides a large room; areas, stamps, IFC
+  spaces and the DXF follow.
+- **Stairs.** `add_stair`, `set_stair` and `delete_stair` model straight, round / spiral, winding and free stairs with (round)
+  landings and curved railings. A stair is refused when the scan does not show its treads or when it ends in the air. It is
+  drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run.
+- **Bent and leaning bodies.** `add_custom_element` also takes `arc` (curved wall, counter, railing), `loft` (leaning wall,
+  slope) and rising `sweep` parts; they are written as closed bodies.
+- **Splat pictures.** With a current Gaussian splat the AI may look at an element from any position (`splat_view`). The picture
+  passes the same privacy blur and photo consent as a photo. When the graphics card is busy, the review goes on without it.
+- **Measured shell findings first.** Findings such as a wall through a stair, a hole in a facade or a floating part come
+  first in the work order when the check exists.
+
 ### Safety
 
 Every edit needs a **reason** (the measurement or what the photo shows); an edit without one is refused. Every change
@@ -448,7 +467,7 @@ goes to a model for this).
   (`depth 0.56 -> 0.82 (4 views)`), a photo furniture box is moved / raised to fit the depth maps (at most 30 cm), an
   edit whose depth evidence gets worse is taken back, a better one counts as image check. Without depth maps the
   report says `depth: unavailable (<reason>)` and everything works as before.
-- **Own elements.** `add_custom_element` builds what no family fits (fireplace, stair block, counter, dormer, canopy)
+- **Own elements.** `add_custom_element` builds what no family fits (fireplace, counter, dormer, canopy)
   from up to 24 primitives (box, cylinder, extrusion, sweep). It is drawn in the DXF (outline) and written as real
   bodies in the IFC (`IfcBuildingElementProxy` or `IfcFurniture`). It is checked like every edit and can be undone.
   It needs a short German and English name (`name_de`, `name_en`); one is enough when the label tables know it. DXF and

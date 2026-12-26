@@ -182,6 +182,9 @@ def _compatible(plans: list[BuildingPlan]) -> str | None:
 def _stair_footprint(stair: StairElement, ends: float = 0.0, sides: float = 0.0) -> Polygon:
     """Plan rectangle of the stair, optionally grown by ``ends`` before / after the run and by ``sides`` beside it (metres)."""
     params = stair.params
+    if params.treads:  # curved: the treads themselves
+        whole = unary_union([Polygon(ring).buffer(0.01, join_style=2) for ring in params.treads]).buffer(max(ends, sides), join_style=2)
+        return whole if whole.geom_type == "Polygon" else whole.convex_hull
     angle = math.radians(params.direction)
     d = np.asarray((math.cos(angle), math.sin(angle)))
     n = np.asarray((-d[1], d[0]))
@@ -410,6 +413,16 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
         base = own.elevation + params.base_offset
         new = snap_flight(base, base + params.step_count * params.riser_height, params.step_count, params.riser_height, levels)
         if abs(new[0] - base) < 1e-6 and new[2] == params.step_count and abs(new[3] - params.riser_height) < 1e-9:
+            continue
+        if params.treads:  # as many risers as treads were drawn: only their height adapts
+            riser = (new[1] - new[0]) / params.step_count
+            for railing_key, railing in list(scene.elements.items()):
+                if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key:
+                    height = float(railing.params.height)
+                    axis = [(x, y, new[0] + (z - height - base) * riser / params.riser_height + height) for x, y, z in railing.params.axis]
+                    scene.elements[railing_key] = railing.model_copy(update={"params": railing.params.model_copy(update={"axis": axis})})
+            scene.elements[key] = stair.model_copy(update={"params": params.model_copy(update={"base_offset": new[0] - own.elevation, "riser_height": riser})})
+            changed += 1
             continue
         params = params.model_copy(update={"base_offset": new[0] - own.elevation, "step_count": new[2], "riser_height": new[3],
                                            "flights": [StairFlight(riser_count=new[2])]})
