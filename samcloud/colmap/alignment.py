@@ -161,6 +161,8 @@ def panorama_matching_command(
 ) -> list[str]:
     """Build rig-aware matching for cubemap images across neighbouring panoramas."""
     strategy = select_panorama_matching_strategy(image_count)
+    if strategy == "sequential" and gpu and not siftgpu:  # neighbours, plus the places the recording comes back to
+        return [sys.executable, "-m", "samcloud.colmap.loops", colmap, str(database)]
     if strategy == "exhaustive":
         command = [colmap, "exhaustive_matcher", "--database_path", str(database)]
     else:
@@ -289,6 +291,7 @@ def mapper_command(
     fixed_rig_sensors: bool = False,
     init_min_num_inliers: int | None = None,
     constant_cameras: Path | None = None,
+    long_recording: bool = False,
 ) -> list[str]:
     """Build an incremental mapper command, optionally constrained by GPS priors."""
     command = [
@@ -308,6 +311,9 @@ def mapper_command(
         command.extend(["--Mapper.ba_refine_sensor_from_rig", "0"])
     if init_min_num_inliers is not None:
         command.extend(["--Mapper.init_min_num_inliers", str(init_min_num_inliers)])
+    if long_recording:  # every place links many panoramas: adjust the whole model less often and stop once it has settled
+        command.extend(["--Mapper.ba_global_frames_ratio", "1.3", "--Mapper.ba_global_points_ratio", "1.3",
+                        "--Mapper.ba_global_function_tolerance", "1e-6"])
     if constant_cameras is not None:  # file with the ids of the cameras whose intrinsics stay fixed
         command.extend(["--Mapper.constant_camera_list_path", str(constant_cameras)])
     if use_pose_priors:
@@ -328,6 +334,8 @@ def tiepoint_pass_commands(
     filtered_model: Path,
     adjusted_model: Path,
     settings: dict[str, Any],
+    *,
+    long_recording: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Build filtering and full-intrinsics bundle-adjustment commands."""
     filtering = [
@@ -346,6 +354,8 @@ def tiepoint_pass_commands(
         "--BundleAdjustment.refine_principal_point", "1",
         "--BundleAdjustment.refine_extra_params", "1",
     ]
+    if long_recording:  # COLMAP counts the six faces of a panorama; the direct solver is about 6 x faster (426 panoramas)
+        adjustment.extend(["--BundleAdjustmentCeres.max_num_images_direct_sparse_cpu_solver", "20000"])
     return filtering, adjustment
 
 
@@ -429,6 +439,11 @@ def patch_match_arguments(patch_match: dict[str, Any]) -> list[str]:
     return arguments
 
 
+def fusion_fits_memory(pixels: float, available_bytes: int) -> bool:
+    """Whether the dense fusion can hold depth (4), normal (12) and image (3 bytes per pixel) of all views at once."""
+    return pixels * 19 <= 0.8 * available_bytes
+
+
 def fusion_memory_arguments(dense_dir: Path, available_bytes: int) -> list[str]:
     """Let the dense fusion read its maps from disk when they do not fit into the free memory.
 
@@ -437,7 +452,7 @@ def fusion_memory_arguments(dense_dir: Path, available_bytes: int) -> list[str]:
     """
     maps = sum(path.stat().st_size for folder in ("depth_maps", "normal_maps")
                for path in (dense_dir / "stereo" / folder).rglob("*.geometric.bin"))
-    if maps * 19 / 16 <= 0.8 * available_bytes:  # 16 bytes per pixel in the maps, 3 in the image
+    if fusion_fits_memory(maps / 16, available_bytes):
         return []
     gigabytes = max(1, int(0.5 * available_bytes / 2**30))
     print(f"Dense fusion: the depth maps ({maps / 2**30:.0f} GB) do not fit into the free memory; "

@@ -20,8 +20,20 @@ def _depth(project, **made):
     meta.write_json(project / "products/dense/depth_prior.json", made)
 
 
-def _features(project, commercial):
-    meta.write_json(project / "products/sparse/features.json", {"extractor": "a", "matcher": "b", "commercial": commercial})
+def _features(project, commercial, stage="dense"):
+    meta.write_json(project / f"products/{stage}/features.json", {"extractor": "a", "matcher": "b", "commercial": commercial})
+
+
+def test_the_alignment_record_counts_for_the_cloud_it_made(tmp_path):
+    cameras = lambda: next(part["commercial"] for part in licence.licence_status(tmp_path, "gsplat")["parts"] if part["part"] == "cameras")  # noqa: E731
+    (tmp_path / "products/dense/sparse").mkdir(parents=True)
+    _features(tmp_path, True, "sparse")
+    assert cameras() is True  # aligned, no dense cloud yet
+    (tmp_path / "products/dense/fused.ply.gz").write_bytes(b"")
+    assert cameras() is False  # the cloud is older than the new alignment and has no record
+    _features(tmp_path, True)
+    _features(tmp_path, False, "sparse")
+    assert cameras() is True
 
 
 def test_a_splat_is_commercial_only_when_every_part_is(tmp_path):

@@ -234,6 +234,16 @@ def test_release_sparse_intermediates_preserves_continuing_model(tmp_path: Path)
     assert not (sparse / "0_geo_filter_1").exists()
 
 
+def test_release_sparse_intermediates_keeps_the_model_before_a_repair(tmp_path: Path) -> None:
+    products = _project(tmp_path)
+    sparse = products / "sparse"
+    for name in ("0", "0_repaired", "0_without_moved", "0_placed_again", "0_gravity"):
+        _model(sparse / name)
+        _file(sparse / name / "images.bin")
+    pipeline._release_sparse_intermediates(sparse, sparse / "0_gravity")
+    assert {path.name for path in sparse.iterdir()} == {"0", "0_gravity"}
+
+
 def test_potree_uses_brotli_encoding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = tmp_path / "project"
     source = _file(project / "products" / "classified" / "classified.ply", b"ply\nformat binary_little_endian 1.0\nelement vertex 0\nend_header\n")

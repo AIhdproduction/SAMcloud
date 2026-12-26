@@ -59,7 +59,7 @@ A splat may be used commercially only when all three parts allow it. SAMcloud ch
 | Part | allows it | does not |
 |---|---|---|
 | Trainer | gsplat | PERF-GS |
-| Camera alignment | `products/sparse/features.json` says `"commercial": true` | SiftGPU; also every project without that file, because older versions always used SiftGPU |
+| Camera alignment | `products/dense/features.json` (before the dense cloud: `products/sparse/features.json`) says `"commercial": true` | SiftGPU; also every project without that file, because older versions always used SiftGPU |
 | Depths | COLMAP stereo, MoGe-2 (MIT), Depth Anything V2 Small (Apache-2.0) | Depth Anything V2 Large (CC-BY-NC-4.0) |
 
 If the depth step of the project used Depth Anything V2 Large, or nobody knows which model, gsplat does not touch those points:

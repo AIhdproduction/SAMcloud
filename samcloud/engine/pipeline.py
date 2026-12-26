@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -22,7 +23,7 @@ from samcloud.acquisition import CaptureValidationError, prepare_panorama_inputs
 from samcloud.acquisition.recordings import (
     EQUIRECTANGULAR, MANIFEST_NAME, load_manifest, parse_recording_argument, prepare_recordings,
 )
-from samcloud.colmap import capture_sources
+from samcloud.colmap import capture_sources, loops
 from samcloud.colmap.alignment import (
     FEATURE_ENGINES,
     adaptive_dense_size,
@@ -246,6 +247,19 @@ def _siftgpu_chosen(args, features_config: dict) -> bool:
     return getattr(args, "gpu", "1") == "1" and engine == "siftgpu"
 
 
+def _dense_fusion_units(images: int, size: int, capture_type: str) -> float:
+    """Images, more for large cube faces and when the maps must be read from disk (one thread, measured 1.8 x)."""
+    import psutil
+
+    from samcloud.acquisition.preflight import PANORAMA_FACE_MAP_FRACTION
+    from samcloud.colmap.alignment import fusion_fits_memory
+
+    panorama = capture_type == "panorama_360"
+    units = images * (size / 1232) ** 2 if panorama else float(images)  # 360 times were learned with 1232 px faces
+    pixels = images * size**2 * (PANORAMA_FACE_MAP_FRACTION if panorama else 0.75)  # photos are 4:3
+    return units if fusion_fits_memory(pixels, psutil.virtual_memory().available) else units * 1.8
+
+
 def _build_estimator(
     args, num_images: int, colmap_config: dict, *, resume: bool, dense_max_image_size: int | None = None,
     prepare_units: float | None = None,
@@ -268,6 +282,9 @@ def _build_estimator(
 
         faces = PANORAMA_FACES_PER_FRAME
         matching = select_panorama_matching_strategy(max(num_images, 1))
+        if (matching == "sequential" and getattr(args, "gpu", "1") == "1" and not getattr(args, "recording", None)
+                and not _siftgpu_chosen(args, colmap_config.get("features", {}))):
+            matching = "loops"
         overlap = PANORAMA_FACES_PER_FRAME * PANORAMA_NEIGHBORING_FRAMES
     else:
         matching = "exhaustive" if strategy == "exhaustive" or (strategy == "auto" and num_images <= 300) else "spatial"
@@ -290,7 +307,7 @@ def _build_estimator(
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
-                 ("dense_fusion", num_images)]
+                 ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
         plan.append(("classification", num_images))
@@ -310,7 +327,8 @@ def _build_estimator(
             plan.append(("geometry_refinement", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
-                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial"),
+                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
+                        depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
     )
 
 
@@ -565,12 +583,15 @@ def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
     products = sparse_dir.parent
     if not (products.parent / "project.samcloud.yml").is_file():
         return
+    repaired = (sparse_dir / "0_repaired" / "images.bin").is_file()
     for path in sparse_dir.iterdir() if sparse_dir.is_dir() else ():
         is_intermediate = (
-            path.name in {"0", "0_geo", "0_accepted"}
+            path.name in {"0", "0_geo", "0_accepted", "0_repaired", "0_without_moved", "0_placed_again"}
             or "_filter_" in path.name
             or "_ba_" in path.name
         )
+        if path.name == "0" and repaired:
+            continue  # the camera positions before the repair stay until the cleanup at the end of the run
         if path.is_dir() and is_intermediate and path != model0 and path.name not in {"pre_gcp", "gcp_adjusted"}:
             remove_generated(path, products)
 
@@ -1203,6 +1224,7 @@ def _run_tiepoint_filtering(
     prior_std_xy_m: float = 3.0,
     prior_std_z_m: float = 5.0,
     fixed_camera_ids: set[int] | None = None,
+    long_recording: bool = False,
 ) -> tuple[Path, list[dict[str, object]]]:
     """Run guarded filtering and bundle adjustment passes in separate model folders.
 
@@ -1222,7 +1244,7 @@ def _run_tiepoint_filtering(
         filtered_model = current_model.parent / f"{current_model.name}_filter_{index}"
         adjusted_model = current_model.parent / f"{current_model.name}_ba_{index}"
         filtering, adjustment = tiepoint_pass_commands(
-            colmap, current_model, filtered_model, adjusted_model, pass_settings
+            colmap, current_model, filtered_model, adjusted_model, pass_settings, long_recording=long_recording,
         )
         filtered_model.mkdir(parents=True, exist_ok=True)
         run(filtering, summary=summary, stage=f"Tie point filtering pass {index}")
@@ -1312,8 +1334,9 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
 
     Returns the model to continue with and the image count of the adopted recordings.
     """
+    own = {model0.name, model0.name.removesuffix("_repaired")}  # the model before a repair is no other part
     others = [path for path in sparse_dir.iterdir()
-              if path.is_dir() and path.name.isdigit() and path != model0 and (path / "images.bin").is_file()]
+              if path.is_dir() and path.name.isdigit() and path.name not in own and (path / "images.bin").is_file()]
     report = capture_sources.registration_report(manifest, model0, others)
     capture_sources.save_report(report_dir, report)
     capture_sources.print_report(report)
@@ -1328,8 +1351,12 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
     return model0, len(names)
 
 
-def _estimate_prepare_work(args) -> tuple[int, int]:
-    """Expected (prepare-stage units, COLMAP image count) before the images are prepared."""
+def _estimate_prepare_work(args, panorama_count: int | None = None) -> tuple[float, int]:
+    """Expected (prepare-stage units, COLMAP image count) before the images are prepared.
+
+    360 degree media count in expected seconds (length and resolution of the videos), ``panorama_count`` is their real number
+    once it is known. Other images count one by one.
+    """
     sources = 0
     if getattr(args, "recording", None):
         from samcloud.acquisition.recordings import check_recordings
@@ -1338,12 +1365,22 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
             checked = check_recordings(args.capture_type, args.recording, args.frame_interval)
         except CaptureValidationError:  # reported with its reason when the inputs are prepared
             return 1, 1
-        panoramas = sum(item["count"] or 0 for item in checked if item["projection"] == EQUIRECTANGULAR)
-        sources = max(sum(item["count"] or 0 for item in checked), 1)
-        return sources, max(sources + 5 * panoramas, 1)
-    if args.capture_type == "panorama_360":
-        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images
+        from samcloud.acquisition.panorama import panorama_prepare_seconds
+        from samcloud.acquisition.recordings import VIDEO, recording_files
+        from samcloud.acquisition.video import video_frame_total
 
+        spherical = [item for item in checked if item["projection"] == EQUIRECTANGULAR]
+        panoramas = sum(item["count"] or 0 for item in spherical)
+        sources = max(sum(item["count"] or 0 for item in checked), 1)
+        units = sources - panoramas + sum(
+            panorama_prepare_seconds(item["width"], video_frame_total(recording_files(item)) if item["type"] == VIDEO else 0,
+                                     item["count"] or 0) for item in spherical)
+        return max(units, 1), max(sources + 5 * panoramas, 1)
+    if args.capture_type == "panorama_360":
+        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images, panorama_prepare_seconds
+        from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos, video_frame_total
+
+        video_frames = 0
         if args.panorama_images:
             try:
                 sources += len(find_panorama_images(Path(args.panorama_images)))
@@ -1352,16 +1389,17 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
         if args.panorama_video:
             try:
                 if Path(args.panorama_video).is_dir():
-                    from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos
-
-                    for video in find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS):
+                    videos = find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS)
+                    for video in videos:
                         sources += expected_video_frame_count(video, args.frame_interval) or 0
                 else:
-                    sources += expected_video_frame_count(Path(args.panorama_video), args.frame_interval) or 0
+                    videos = [Path(args.panorama_video)]
+                    sources += expected_video_frame_count(videos[0], args.frame_interval) or 0
+                video_frames = video_frame_total(videos)
             except (OSError, ValueError, TypeError):
                 pass
-        sources = max(sources, 1)
-        return sources, 6 * sources
+        sources = max(sources if panorama_count is None else panorama_count, 1)
+        return max(panorama_prepare_seconds(_panorama_source_width(args), video_frames, sources), 1), 6 * sources
     if getattr(args, "video", None):
         try:
             from samcloud.acquisition.video import expected_frame_count, find_videos, video_extensions
@@ -3516,7 +3554,8 @@ def _refine_from_cache(
             plan.append(("geometry_refinement", views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
-                            profile=getattr(args, "capture_type", None)),
+                            profile=getattr(args, "capture_type", None),
+                            depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
         )
         global _ACTIVE_PROGRESS
         _ACTIVE_PROGRESS = progress
@@ -4227,8 +4266,9 @@ def main():
     if progress:
         if progress.estimator is not None and progress.estimator.current is not None:
             # Learn the preparation rate from the real source count, then plan the rest with real image counts.
-            progress.estimator.set_units("prepare_images", sum(source["count"] for source in manifest["sources"])
-                                         if manifest is not None else num_images / 6 if is_panorama else num_images)
+            progress.estimator.set_units("prepare_images", _estimate_prepare_work(args, num_images // 6)[0]
+                                         if is_panorama else sum(source["count"] for source in manifest["sources"])
+                                         if manifest is not None else num_images)
             progress.finish()
             progress.estimator.replan(_build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
@@ -4362,6 +4402,7 @@ def main():
     # 2) Cubemap faces need matching across multiple neighbouring panoramas.
     if progress:
         progress.begin("matching")
+    panorama_strategy = None
     if manifest is not None and num_images > capture_sources.EXHAUSTIVE_MAX_IMAGES:
         if progress:
             progress.update(18, "Matching images")
@@ -4423,8 +4464,9 @@ def main():
     if fixed_camera_ids:
         constant_cameras = outdir / "constant_cameras.txt"
         constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
-    run(mapper_command(
-        colmap, db_path, images_dir, sparse_dir,
+    long_recording = panorama_strategy == "sequential" and manifest is None
+    mapper = functools.partial(
+        mapper_command, colmap, images=images_dir,
         use_pose_priors=use_pose_priors,
         rtk=effective_rtk,
         georeferencing={
@@ -4438,7 +4480,9 @@ def main():
         fixed_rig_sensors=is_panorama,
         init_min_num_inliers=30 if is_panorama else None,
         constant_cameras=constant_cameras,
-    ), summary=summary, stage="Sparse reconstruction")
+        long_recording=long_recording,
+    )
+    run(mapper(database=db_path, output=sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
 
@@ -4447,6 +4491,14 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
+    if is_panorama:
+        model0, wrong_places = loops.repair(
+            model0, db_path, loops.video_tracks(images_dir.parent / "panorama_manifest.json"),
+            lambda database, start, result: run(
+                [*mapper(database=database, output=result), "--input_path", str(start)],
+                summary=summary, stage="Sparse reconstruction", allow_failure=True))
+        summary.settings["alignment_quality"]["wrong_places"] = wrong_places
+        (sparse_dir / loops.WRONG_PLACES_RECORD).write_text(json.dumps(wrong_places), encoding="utf-8")
     usable_images = num_images
     if manifest is not None:
         model0, usable_images = _check_recordings_aligned(sparse_dir, model0, manifest, report_dir)
@@ -4510,7 +4562,8 @@ def main():
         if progress:
             progress.begin("tiepoint_filtering")
         model0, tiepoint_statistics = _run_tiepoint_filtering(
-            colmap, model0, tiepoint_config, summary, **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
+            colmap, model0, tiepoint_config, summary, long_recording=long_recording,
+            **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
         )
         summary.settings["alignment_quality"]["tiepoint_filter"]["passes"].extend(tiepoint_statistics)
 

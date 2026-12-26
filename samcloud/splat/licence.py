@@ -25,9 +25,12 @@ def trainer_part(trainer: str) -> dict[str, Any]:
 
 
 def _cameras(project_dir: Path) -> dict[str, Any]:
-    """``features.json`` is written by the alignment; projects without it were aligned with SiftGPU."""
+    """``features.json`` lies beside the dense cloud the splat trains on, before that beside the alignment; projects
+    without it were aligned with SiftGPU."""
     products = project_dir / "products"
-    made = read_json(products / "sparse" / "features.json")
+    made = read_json(products / "dense" / "features.json")
+    if made is None and not any((products / "dense").glob("fused.ply*")):  # a cloud without the file is an older one
+        made = read_json(products / "sparse" / "features.json")
     if made is None:
         if not (products / "dense" / "sparse").is_dir():
             return _part("cameras", "COLMAP", "", None)  # not aligned yet
