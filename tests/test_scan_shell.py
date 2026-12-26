@@ -247,7 +247,7 @@ def test_a_stub_out_of_the_tooth_of_a_panelling_goes_and_a_pier_stays():
 def test_shell_findings_name_what_is_open():
     plan = scene_tests.make_plan()
     scene = build_scene(plan)
-    assert summary(shell_findings(scene, compute_scene_geometry(scene))) == {"wall_in_stair": 0, "ceiling_hole": 0, "open_edge": 0, "in_the_air": 0}
+    assert summary(shell_findings(scene, compute_scene_geometry(scene))) == {"wall_in_stair": 0, "stair_blocked": 0, "ceiling_hole": 0, "open_edge": 0, "in_the_air": 0}
     broken = scene.model_copy(deep=True)
     ceiling = next(key for key, element in broken.elements.items() if isinstance(element, CeilingElement))
     outer = max((key for key, element in broken.elements.items() if isinstance(element, WallElement)), key=lambda key: compute_scene_geometry(broken).walls[key].length)
@@ -452,7 +452,7 @@ def test_a_stairwell_with_its_landing_is_no_hole_in_the_ceiling(landing, holes):
     square = box(0, 0, 6, 12)
     well = box(0, 0, 2, 3 + landing + 1)  # flight 1 m wide and 3 m long along y, open beside it and over the landing
     scene = SimpleNamespace(elements={}, storeys={"1": SimpleNamespace(name="EG", elevation=0.0)})
-    flight = SimpleNamespace(origin=(1.0, 0.5, 0.0), tread_count=12, tread_length=0.25, riser_height=0.18)
+    flight = SimpleNamespace(origin=(1.0, 0.5, 0.0), tread_count=12, tread_length=0.25, riser_height=0.18, top_z=2.34)
     geometry = SimpleNamespace(
         walls={}, slabs={}, columns={}, openings={}, windows={}, doors={},
         stairs={"s": SimpleNamespace(direction=(0.0, 1.0), normal=(-1.0, 0.0), width=1.0, storey_id="1", flights=[flight])},

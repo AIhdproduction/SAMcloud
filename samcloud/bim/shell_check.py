@@ -168,10 +168,10 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         for end, level in (("foot", levels[0]), ("head", levels[1])):
             treads = treads_only[:END_STEPS] if end == "foot" else treads_only[-END_STEPS:][::-1]
             standing = _standing(geometry, walls, level, treads[0].buffer(APPROACH_M + PASS_M))
-            # nobody steps on or off over the side of the next flight; its upper treads may lie over the head,
+            # nobody steps on or off over the side of the next flight; its treads over the head or as far below the floor do not matter,
             # and flights in one well do not end on one line
             others = _union([step.buffer(0.005, join_style=2) for number, (_, _, _, other, (low, high)) in enumerate(flights) if number != index and low < level + HEAD_ROOM_M and high > level - ABOVE_TREADS_M
-                             for step, (a, b, c) in other if a * step.centroid.x + b * step.centroid.y + c < level + HEAD_ROOM_M]).buffer(-AWAY_M / 2, join_style=2)
+                             for step, (a, b, c) in other if abs(a * step.centroid.x + b * step.centroid.y + c - level) < HEAD_ROOM_M]).buffer(-AWAY_M / 2, join_style=2)
             clear = _clear_width(outline, treads, list(standing.values()), min(PASS_M, 0.8 * width), others)
             if clear is not None:  # named after the wall straight ahead, else the nearest one
                 (x0, y0), (x1, y1) = ((step.centroid.x, step.centroid.y) for step in (treads[min(1, len(treads) - 1)], treads[0]))

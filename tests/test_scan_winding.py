@@ -542,10 +542,11 @@ def test_what_stands_before_the_first_or_after_the_last_riser_is_reported() -> N
     assert _hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.0, 2.0),)) == {}  # a door in it
     assert set(_hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.9, 2.0),))) == {("stair_blocked", "W2")}  # a window
     assert _hall(shaft[0], before) == {}  # one gets on from the side
-    assert ("stair_blocked", "W1") in _hall(shaft[0], before, next_flight=((-0.1, 1.5, -2.0), 10, 1.0))  # not over the side of another flight
+    assert ("stair_blocked", "W1") in _hall(shaft[0], before, next_flight=((-0.1, 1.5, -1.6), 9, 1.0))  # not over the side of another flight
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 0.3, 0.0, 2.5)) == {}  # beside a stub
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 1.0, 2.1, 2.5)) == {}  # a lintel
     assert _hall(*shaft, next_flight=((-0.25, 0.5, 2.0), 14, 1.0)) == {}  # the next flight in the well passes over the head
+    assert _hall(*shaft, next_flight=((-1.0, 0.5, -2.7), 14, 1.0)) == {}  # the one below starts under the floor before the first riser
     assert _hall(*shaft, next_flight=((2.65, 0.5, -2.0), 10, -1.0)) == {}  # the one below ends 5 cm before the first riser
 
 
