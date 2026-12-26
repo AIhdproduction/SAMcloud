@@ -358,6 +358,56 @@ def test_entrance_closed_in_every_scan_is_a_door():
     assert sorted(item.kind for item in both) == ["DOOR", "passage"]
 
 
+def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
+    from dataclasses import replace
+
+    scan = _walls_of(_wall_surface(0, 0, 5, 0, (2, -3)))  # surface at y 0, wall behind it to y 0.2, seen from y -3
+    grid, empty = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80), np.zeros((80, 140), dtype=bool)
+    side = np.sign(scan.faces[scan.walls[0].face].facing[1])  # into the room
+
+    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0):
+        x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.105, 2.4, 0.02)))
+        leaf = (x > 2) & (x < 2 + width) & (z < 2.1)
+        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf, 103, 100)))]
+        if handle:
+            u, v = (values.ravel() for values in np.meshgrid(np.arange(2.05, 2.17, 0.01), np.arange(1.0, 1.04, 0.01)))
+            parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.05)), v, np.full(u.size, 103))))
+        if frame:
+            v = np.arange(0.105, 2.1, 0.02)
+            parts += [np.column_stack((np.full(v.size, at), np.full(v.size, side * (step + 0.06)), v, np.full(v.size, 100))) for at in (1.99, 2.01 + width)]
+            u = np.arange(2.0, 2 + width, 0.01)
+            parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.06)), np.full(u.size, 2.1), np.full(u.size, 100))))
+        if wall_behind:
+            parts.append(np.column_stack((x[leaf], np.full(leaf.sum(), side * (step - 0.3)), z[leaf], np.full(leaf.sum(), 100))))
+        return scan_openings(replace(scan, frames=np.vstack(parts)), [], empty, empty, empty, grid, 1.0)
+
+    for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True)):  # set back, proud, double, a lift
+        (door,) = closed(**case)
+        width = case.get("width", 0.9)
+        assert door.kind == "DOOR" and door.center[0] == pytest.approx(2 + width / 2, abs=0.04) and door.width == pytest.approx(width, abs=0.08)
+    assert closed(step=0.0) == []  # a stretch of wall called door, with a switch
+    assert closed(handle=False) == []  # panelling
+    assert closed(width=3.0) == []  # a gate
+    assert closed(step=0.02, wall_behind=True) == []  # a fitted cupboard
+    assert closed(tilt=0.1) == []  # a leaf that stands ajar
+
+
+def test_facing_and_structure_of_a_front_are_one_wall():
+    from samcloud.scan_cad.walls import ScanFace, ScanWall, leaves_as_one_wall
+
+    def merged(*layers, exterior=True):
+        """Layers (x of the front face, thickness, y0, y1), solid towards -x."""
+        faces = [ScanFace(np.array((x, y0)), np.array((x, y1)), np.array((1.0, 0.0))) for x, _, y0, y1 in layers]
+        scan = leaves_as_one_wall(ScanWalls(faces, [ScanWall(i, 0.0, y1 - y0, t, exterior, "two-sided") for i, (_, t, y0, y1) in enumerate(layers)]))
+        return sorted(tuple(round(value, 3) for value in wall_band(scan.faces[wall.face], wall).bounds) for wall in scan.walls)
+
+    assert merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0.1, 3)) == [(-0.3, 0.0, 0.0, 3.0)]  # the shorter layer behind
+    assert merged((-0.15, 0.15, 0, 3), (0.0, 0.10, 0.1, 3)) == [(-0.3, 0.0, 0.0, 3.0)]  # and before it
+    assert len(merged((0.0, 0.10, 0, 3), (-0.4, 0.15, 0, 3))) == 2  # a corridor or a balcony between them
+    assert len(merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0, 1))) == 2  # a pier on a longer wall
+    assert len(merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0, 3), exterior=False)) == 2
+
+
 def test_leaf_that_stands_open_in_the_room_is_no_door_and_no_wall():
     from dataclasses import replace
 
@@ -1075,7 +1125,7 @@ def test_station_under_the_open_sky_goes_to_the_outdoor_zone(tmp_path):
     chunk = laspy.ScaleAwarePointRecord.zeros(4, point_format=laspy.PointFormat(7), scales=[1] * 3, offsets=[0] * 3)
     chunk.classification, chunk.point_source_id = [102, 102, 107, 100], [1, 2, 2, 2]
     zone, codes = _open_air(chunk, [2])
-    assert zone.tolist() == [0, 2, 2, 2] and codes.tolist() == [102, 73, 81, 100]
+    assert zone.tolist() == [0, 2, 2, 2] and codes.tolist() == [102, 73, 77, 100]
 
 
 def test_storey_area_ends_at_the_side_walls_of_a_terraced_house():
@@ -1497,3 +1547,32 @@ def test_board_outside_a_gable_is_no_wall():
     assert [item.evidence for item in without_verge_boards(scan, [eave]).walls] == ["two-sided"]
     scan.ceiling = np.vstack((scan.ceiling, scan.ceiling - (10, 0, 0)))
     assert len(without_verge_boards(scan, [eave]).walls) == 2  # a room follows: a partition
+
+
+def test_what_stands_at_the_edge_of_the_floor_up_to_the_ceiling_bounds_the_room():
+    from dataclasses import replace
+
+    from samcloud.scan_cad.screens import with_screens
+
+    xy = lambda x0, x1, y0, y1, step=0.05: np.stack(np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step)), axis=-1).reshape(-1, 2)
+    room = _walls_of(_wall_surface(0, 0, 8, 0, (2, 3)), _wall_surface(0, 0, 0, 4, (2, 3)), _wall_surface(8, 0, 8, 4, (2, 3)))  # open towards y 4
+
+    def added(y=4.0, top=2.6, code=117, ceiling=2.6, floor_to=4.0, x=(0.1, 7.9), scan=room):
+        """Posts every metre and rails every 0.4 m: a glass front."""
+        posts = [np.column_stack((np.full(130, at), np.full(130, y), np.linspace(0.05, top, 130))) for at in np.arange(*x, 1.0)]
+        rails = [np.column_stack((np.arange(*x, 0.02), np.full(len(np.arange(*x, 0.02)), y), np.full(len(np.arange(*x, 0.02)), at))) for at in np.arange(0.15, top + 0.01, 0.4)]
+        points = np.vstack(posts + rails)
+        floor, over = xy(0, 8, 0, floor_to), xy(0, 8, 0, 4)
+        scan = replace(scan, floor=floor, ceiling=np.column_stack((over, np.full(len(over), ceiling))), frames=np.array([(4.0, 0.0, ceiling, 100.0)]))
+        return with_screens(scan, np.column_stack((points, np.full(len(points), code)))).walls[len(scan.walls):]
+
+    (front,) = added()
+    assert front.exterior and front.end - front.start == pytest.approx(7.8, abs=0.3)
+    assert added(top=1.8) == []  # a row of cupboards
+    assert added(floor_to=6.0) == [] and added(y=2.0) == []  # the room goes on behind it: a shelf in the middle, an open gate
+    assert added(code=105) == []  # the side of a stair
+    assert added(ceiling=1.5, top=1.5) == []  # boxes under a slope
+    assert added(x=(3.0, 4.2)) == []  # a pillar, one cupboard
+    behind = _walls_of(_wall_surface(0, 0, 8, 0, (2, 3)), _wall_surface(0, 4.6, 8, 4.6, (2, 3)))
+    assert added(scan=behind) == []  # fitted cupboards before a wall
+    assert with_screens(room, np.zeros((0, 4))) is room

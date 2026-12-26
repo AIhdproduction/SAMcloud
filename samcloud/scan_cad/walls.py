@@ -23,6 +23,7 @@ from shapely.ops import unary_union
 
 WALL_CODE = 100
 FLOOR_CODE = 102
+NO_SCREEN_CODES = (2, 3, 4, 5, 11, 73, WALL_CODE, 101, FLOOR_CODE, 103, 104)  # ground, plants and what is looked at on its own
 OFFSET_M, ALONG_M, HEIGHT_M = 0.01, 0.05, 0.20  # raster of one direction: across the wall, along it, height bins
 HALF_BAND = 2  # +-2 cm: scanner noise 1-1.5 cm plus registration
 MIN_CONTRAST = 2.0  # points on a face against the fewer of the points beside it; a surface measures 5 and more
@@ -444,7 +445,7 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
     """Thinned wall points of a storey cloud (x, y, height), the vector to where they were seen from and whether that was outdoors;
     last the wall, door and window points (x, y, height, class) for the glazing, the ceiling points (x, y, height), the
     plan points at the height of door frame heads, a sample of the laser rays (scanner, point) of the known stations and the plan
-    points of the floor.
+    points of the floor, and what the classes know as neither wall, floor nor ceiling (x, y, height, class; not plants and ground).
 
     A tripod scan names the station of every point (``point_source_id``); points without one are left out, their solid side is
     unknown.  A mobile scan has no stations, only the cameras along its way, and a cloud may name no station at all: then every
@@ -457,14 +458,14 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
     mobile = [int(item["index"]) for item in items if not item.get("scanner_position") and item.get("camera_position") and item.get("index") is not None]
     views = [(item.get("scanner_position") or item.get("camera_position"), item.get("scene") == "outdoor") for item in items
              if item.get("scanner_position") or item.get("camera_position")]
-    empty = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool), np.zeros((0, 4)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 6)), np.zeros((0, 2))
+    empty = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0, dtype=bool), np.zeros((0, 4)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 6)), np.zeros((0, 2)), np.zeros((0, 4))
     if not views:
         return empty
     position, outside = np.full((65536, 3), np.nan), np.zeros(65536, dtype=bool)
     for index, item in known.items():
         position[index] = frame.to_local(np.asarray([item["scanner_position"]], dtype=float))[0] - (0, 0, floor_z)
         outside[index] = item.get("scene") == "outdoor"
-    parts, ids, frames, low, heads, rays, floors = [], [], [], [], [], [], []
+    parts, ids, frames, low, heads, rays, floors, others = [], [], [], [], [], [], [], []
     free, free_parts = np.ones(65536, dtype=bool), []  # points of no station
     free[list(known)] = False
     grid = np.asarray((0.01, 0.01, 0.10))
@@ -477,6 +478,10 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
         heads.append(np.unique(np.floor(head / 0.02).astype(np.int64), axis=0) * 0.02 + 0.01)
         floor = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[codes == FLOOR_CODE])
         floors.append(np.unique(np.floor(floor[np.abs(floor[:, 2] - floor_z) <= 0.06, :2] / 0.03).astype(np.int64), axis=0) * 0.03 + 0.015)
+        rest = ~np.isin(codes, NO_SCREEN_CODES)
+        other = np.column_stack((frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[rest]) - (0, 0, floor_z), codes[rest]))
+        other = other[(other[:, 2] >= 0.0) & (other[:, 2] <= top_m)]
+        others.append(other[np.unique(np.floor(other / (0.03, 0.03, 0.10, 1.0)).astype(np.int64), axis=0, return_index=True)[1]])
         near = np.isin(codes, (WALL_CODE, 103, 104))
         framed = np.column_stack((frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[near]), codes[near]))
         framed[:, 2] -= floor_z
@@ -523,7 +528,7 @@ def load_wall_points(source: Path, frame: Any, floor_z: float, top_m: float, pro
             view = seen_from(loose[:, :3], frames, places[here, :2], outdoors[here])
             points, seen = np.vstack((points, loose[:, :3])), np.vstack((seen, places[here][view, :2] - loose[:, :2]))
             outdoor = np.concatenate((outdoor, outdoors[here][view]))
-    return points, seen, outdoor, frames, np.vstack(low), np.vstack(heads), np.vstack(rays or [empty[-2]]), np.vstack(floors)
+    return points, seen, outdoor, frames, np.vstack(low), np.vstack(heads), np.vstack(rays or [empty[6]]), np.vstack(floors), np.vstack(others)
 
 
 VIEWS_TRIED = 10  # indoors and as many outdoors
@@ -568,22 +573,23 @@ def seen_from(points: np.ndarray, blocking: np.ndarray, views: np.ndarray, outdo
 def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: Path | str, settings: ScanWallSettings) -> ScanWalls | None:
     """Faces and walls of a storey cloud, None when nothing tells which side of a wall was seen."""
     settings = replace(settings, tall_m=min(settings.tall_m, top_m - 0.25))
-    points, seen, outdoor, framed, ceiling, heads, rays, floor = load_wall_points(source, frame, floor_z, top_m, project)
+    points, seen, outdoor, framed, ceiling, heads, rays, floor, others = load_wall_points(source, frame, floor_z, top_m, project)
     if not len(points):
         return None
     ceilings = LowCeilings.of(ceiling)
     faces = extract_faces(points, seen, outdoor, settings, ceilings)
-    from samcloud.scan_cad.evidence import without_unproven_walls
+    from samcloud.scan_cad.evidence import without_refuted_walls
     from samcloud.scan_cad.glazing import glaze
     from samcloud.scan_cad.roof import sloped_wall_points
+    from samcloud.scan_cad.screens import with_screens
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
     rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
     slopes = sloped_wall_points(points[~outdoor], ceiling)  # from outdoors the tiles are seen
     ceiling = np.vstack((ceiling, slopes[slopes[:, 2] >= KNEE_M]))
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
-    scan = without_unproven_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
-    scan = without_reveals(glaze(scan, framed, top_m))
+    scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
+    scan = without_reveals(with_screens(leaves_as_one_wall(glaze(scan, framed, top_m)), others))
     return without_open_leaves(scan, points) if top_m - 0.25 > FRAME_HEAD_M[1] else scan  # in a lower storey a wall is no taller than a door
 
 
@@ -619,6 +625,40 @@ def _fronts_in_storey(faces: list[ScanFace], walls: list[ScanWall], ceiling: cKD
         if wall.end - wall.start >= ALONG_M:  # the ceiling reaches only the end of the piece: nothing of it stands in the storey
             result.append(wall)
     return result
+
+
+LEAF_GAP_M = 0.15
+LEAVES_M = 0.60
+
+
+def leaves_as_one_wall(scan: ScanWalls) -> ScanWalls:
+    """Two layers of an outer wall (facing and structure) with at most a cavity between them are one wall over both."""
+    walls, faces = list(scan.walls), list(scan.faces)
+    order = sorted((index for index, wall in enumerate(walls) if wall.exterior and wall.evidence == "two-sided"), key=lambda index: walls[index].start - walls[index].end)
+    gone: set[int] = set()
+    for index in order:
+        for other in order:
+            wall, layer = walls[index], walls[other]
+            if index in gone or other in gone or index == other or layer.end - layer.start > wall.end - wall.start + 1e-9:
+                continue
+            face, second = faces[wall.face], faces[layer.face]
+            if abs(float(face.direction @ second.direction)) < 0.9995:
+                continue
+            ends = [second.start + second.direction * at for at in (layer.start, layer.end)]
+            low, high = sorted(float((end - face.start) @ face.direction) for end in ends)
+            front = float(((ends[0] + ends[1]) / 2 - face.start) @ face.facing)
+            back = front - layer.thickness * float(np.sign(second.facing @ face.facing))
+            front, back = max(front, back), min(front, back)
+            top, bottom = max(front, 0.0), min(back, -wall.thickness)
+            if (min(high, wall.end) - max(low, wall.start) < 0.7 * (high - low) or max(back, -wall.thickness - front) > LEAF_GAP_M
+                    or max(low - wall.start, 0.0) + max(wall.end - high, 0.0) > 0.3 * (wall.end - wall.start) or top - bottom > LEAVES_M):
+                continue
+            if top > 0.0:
+                faces.append(replace(face, start=face.start + face.facing * top, end=face.end + face.facing * top))
+                wall = replace(wall, face=len(faces) - 1)
+            walls[index] = replace(wall, thickness=top - bottom)
+            gone.add(other)
+    return replace(scan, faces=faces, walls=[wall for index, wall in enumerate(walls) if index not in gone]) if gone else scan
 
 
 def without_reveals(scan: ScanWalls) -> ScanWalls:
@@ -795,6 +835,7 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
 
 
 CLOSED_LEAF_M = (0.75, 1.40)  # an entrance leaf; wider stretches are gates and claddings
+SOLID_BEYOND_M = 1.0  # a wall read from its surface may end inside the leaf
 LEAF_BEYOND_M = 0.60  # the leaf may reach past the wall read from its surface
 LEAF_RAIL = 0.45  # share of its width that is door above the glass; measured 0.68 at an entrance, at most 0.11 at a window
 LEAF_GLASS = 0.25  # share that is glass between 1.1 and 1.8 m; measured 0.38
@@ -836,6 +877,76 @@ def _closed_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float,
             if (min(high, length - LEAF_BEYOND_M) - max(low, LEAF_BEYOND_M) >= 0.60 and CLOSED_LEAF_M[0] <= high - low <= CLOSED_LEAF_M[1]
                     and glass[leaf, 9:16].mean() >= LEAF_GLASS and door[leaf, 16:].mean(axis=0).max() >= LEAF_RAIL):
                 found.append((origin + face.direction * (low + high) / 2, face.direction, high - low, wall.thickness))
+    return found
+
+
+SOLID_LEAF_M = (0.70, 2.40)  # one leaf or two
+STEP_M = 0.005  # a leaf lies this far before or behind the wall beside it; a stretch of wall called door is flush with it
+HANDLE_M = (0.025, 0.09)  # reach of a handle from the leaf
+HANDLE_HEIGHT_M = (0.85, 1.20)
+WALL_BEHIND_M = (0.05, 0.50)
+
+
+def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
+    """Stretches (as :func:`_gaps`) of a wall that are a closed door leaf without glass (a front door, a lift): one plane of door points
+    from the floor to the height of a door, set back from or before the wall beside it, with a handle.  Not where the wall goes on
+    behind it: that is the front of a built-in."""
+    from samcloud.scan_cad.glazing import DOOR_CODE
+
+    points, found = scan.frames[scan.frames[:, 2] > 0.1], []
+    for wall in scan.walls:
+        if wall.evidence == "arc" or wall.end - wall.start < 0.30:
+            continue
+        face = scan.faces[wall.face]
+        length = wall.end - wall.start + 2 * SOLID_BEYOND_M
+        origin = face.start + face.direction * (wall.start - SOLID_BEYOND_M)
+        relative = points[:, :2] - origin
+        along, across = relative @ face.direction, relative @ face.facing
+        near = (along >= 0) & (along < length) & (across < 0.12) & (across > -WALL_BEHIND_M[1])
+        along, across, height, code = along[near], across[near], points[near, 2], points[near, 3]
+        door, front = code == DOOR_CODE, across > -0.12
+        columns = int(math.ceil(length / ALONG_M)) + 1
+        column = (along / ALONG_M).astype(int)
+
+        def raster(chosen: np.ndarray) -> np.ndarray:
+            counts = np.zeros((columns, 18))
+            low = chosen & (height < 1.9)
+            np.add.at(counts, (column[low], ((height[low] - 0.1) / 0.1).astype(int)), 1)
+            return counts
+
+        def framed(low: float, high: float, leaf: float) -> bool:
+            """Edges out of the plane of the leaf on both sides and over it: the frame of a lift, which has no handle."""
+            edge = (np.abs(across - leaf) > HANDLE_M[0]) & (np.abs(across - leaf) < 0.12)
+            sides = [edge & (np.abs(along - place) <= 0.08) & (height < 1.9) for place in (low, high)]
+            head = edge & (height > 1.95) & (height < 2.35) & (along > low) & (along < high)
+            return (all(len(np.unique((height[side] / 0.1).astype(int))) >= 0.7 * 18 for side in sides)
+                    and len(np.unique(column[head])) >= 0.7 * (high - low) / ALONG_M)
+
+        every, doors = raster(front), raster(front & door)
+        filled = ((every >= 2) & (doors > 0.5 * every)).mean(axis=1)
+        for a, b in _runs(filled >= 0.45, 2):
+            low, high = a * ALONG_M, b * ALONG_M
+            if not SOLID_LEAF_M[0] <= high - low <= SOLID_LEAF_M[1] or min(high, length - SOLID_BEYOND_M) - max(low, SOLID_BEYOND_M) < 0.30 or filled[a:b].mean() < 0.65:
+                continue
+            inside = (along > low + 0.05) & (along < high - 0.05) & front
+            leaf = float(np.median(across[inside & door]))
+            if np.mean(np.abs(across[inside & door & (height < 1.9)] - leaf) <= 0.01) < 0.7:
+                continue  # no plane: a leaf that stands open, or door points of several things
+            steps = []
+            for first, last in ((low - 0.35, low - 0.05), (high + 0.05, high + 0.35)):
+                beside = (along > first) & (along < last) & ~door & front & (height < 1.9)
+                if beside.sum() >= 40:
+                    steps.append(abs(float(np.median(across[beside])) - leaf))
+            if not steps or max(steps) < STEP_M:
+                continue
+            off = across - leaf
+            handle = inside & (height > HANDLE_HEIGHT_M[0]) & (height < HANDLE_HEIGHT_M[1]) & (off > HANDLE_M[0]) & (off < HANDLE_M[1])
+            if (handle.sum() < 10 or np.ptp(np.percentile(along[handle], [10, 90])) > 0.25) and not framed(low, high, leaf):
+                continue
+            behind = raster((off < -WALL_BEHIND_M[0]) & ~door)[a:b]
+            if (behind >= 2).mean() >= 0.5:
+                continue
+            found.append((origin + face.direction * (low + high) / 2 - face.facing * wall.thickness / 2, face.direction, high - low, wall.thickness))
     return found
 
 
@@ -900,7 +1011,7 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
     corners = len(candidates)
     candidates += [(pane.center, pane.axis, pane.width, pane.thickness) for pane in scan.fanlights]
     closed = len(candidates)
-    candidates += _closed_leaves(scan)
+    candidates += _closed_leaves(scan) + _solid_leaves(scan)
     leaves = len(candidates)
     candidates += _moved_leaves(scan)
 
