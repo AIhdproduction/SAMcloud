@@ -101,11 +101,11 @@ def _surface(height, plan, *, noise=0.02, wave=0.04, seed=5):
     return np.column_stack((x, y, z))
 
 
-def _draw(height, plan, **errors):
+def _draw(height, plan, *, own_bodies=(), **errors):
     xyz = _surface(height, plan, **errors)
     settings = roof_choice.variant_config(load_drone_config(), roof_choice.settings_of(None), None)["buildings"]
     planes = detect_raster_roof_planes(xyz, min_plane_area_m2=2.0, inlier_tolerance_m=0.08, cell_area_m2=0.01, max_planes=40, merge_offset_m=settings["roof"]["merge_offset_m"])
-    partition, labels, planes = plan_partition(plan, xyz, planes, resolution=0.1, options=_partition_options(settings))
+    partition, labels, planes = plan_partition(plan, xyz, planes, resolution=0.1, own_bodies=own_bodies, options=_partition_options(settings))
     cells = partition.cells
     # neighbours share their edges exactly: no gap, no overlap
     whole = unary_union(cells)
@@ -253,3 +253,46 @@ def test_tree_crown_over_the_roof_does_not_judge_the_models():
     kept = roof_choice.without_trees(dsm, dsm, classes)
     assert len(kept) == np.count_nonzero(~crown) and kept[:, 2].max() == 6.0  # the green roof stays
     assert len(roof_choice.without_trees(dsm, dsm + (0, 0, 5), classes)) == len(dsm)  # no cloud point near: kept
+
+
+def _raised(cells, planes, spot, below):
+    """The cell over ``spot`` when its plane lies more than 30 cm above ``below``."""
+    for cell, plane in zip(cells, planes, strict=True):
+        if cell.contains(Point(spot)) and _plane_heights(plane, np.array([spot]))[0] > below + 0.3:
+            return cell
+    return None
+
+
+@pytest.mark.parametrize("roof", [lambda x, y: np.full_like(x, 6.0), _pitched], ids=["flat", "gable"])
+def test_small_box_on_the_roof_stays(roof):
+    # a lift head / ventilation unit of 1.4 x 1.3 m: too small for a roof plane of its own
+    body = box(3.0, 1.2, 4.4, 2.5)
+    top = float(roof(np.array([3.7]), np.array([1.85]))[0]) + 1.0
+    height = lambda x, y: np.where(shapely.contains_xy(body, x, y), top, roof(x, y))
+    cells, planes = _draw(height, HOUSE)
+    cell = _raised(cells, planes, (3.7, 1.85), float(roof(np.array([3.7]), np.array([1.85]))[0]))
+    assert cell is not None and cell.symmetric_difference(body).area < 0.6
+
+
+def test_chimney_element_bush_and_low_bump_are_no_roof_box():
+    body = box(3.0, 1.2, 4.4, 2.5)
+    flat = lambda x, y: np.where(shapely.contains_xy(body, x, y), 7.0, 6.0)
+    cells, _planes = _draw(flat, HOUSE, own_bodies=[(3.7, 1.85, 7.0)])
+    assert len(cells) == 1  # modelled as a chimney already
+    bush = lambda x, y: np.where(shapely.contains_xy(body, x, y), 6.8 + 0.6 * np.sin(9 * x) * np.cos(8 * y), 6.0)
+    assert len(_draw(bush, HOUSE)[0]) == 1
+    low = lambda x, y: np.where(shapely.contains_xy(body, x, y), 6.25, 6.0)
+    assert len(_draw(low, HOUSE)[0]) == 1
+
+
+def test_body_at_the_ridge_and_a_bay_of_a_higher_roof():
+    # the body on one roof side has the height of the other side's plane: a face of its own all the same
+    body = box(5.0, 4.2, 6.4, 5.6)
+    height = lambda x, y: np.where(shapely.contains_xy(body, x, y), 5.0 + 0.6 * y, _pitched(x, y))
+    cells, planes = _draw(height, HOUSE)
+    cell = _raised(cells, planes, (5.7, 5.3), float(_pitched(np.array([5.7]), np.array([5.3]))[0]))
+    assert cell is not None and cell.symmetric_difference(body).area < 0.8
+    # a 1.5 m bay of the higher roof belongs to that roof
+    bay = Polygon([(0, 0), (5, 0), (5, 3), (6.5, 3), (6.5, 5), (5, 5), (5, 8), (0, 8)])
+    cells, _planes = _draw(lambda x, y: np.where(shapely.contains_xy(bay, x, y), 8.5, 6.0), HOUSE)
+    assert len(cells) == 2

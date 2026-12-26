@@ -264,7 +264,7 @@ def _lod2_candidate_planes(
             try:
                 partition, cell_labels, label_planes = plan_partition(footprint, roof_xyz, label_planes, resolution=raster_resolution, low_xyz=low_xyz,
                                                                       keep_outline=bool((outline_options or {}).get("keep_outline")), roof_outline=partition.footprint,
-                                                                      options=_partition_options(settings))
+                                                                      own_bodies=settings["roof"].get("own_bodies") or (), options=_partition_options(settings))
             except ValueError as exc:
                 logger.info("roof line plan not used: %s", exc)
         footprint = partition.footprint or footprint
@@ -1862,6 +1862,8 @@ def _reconstruct_building(
                                                      chimney_settings(settings.get("chimneys")))
             chimneys = chimneys + pipes
             chimney_report["facade_pipes"] = pipe_report
+            if (settings.get("roof") or {}).get("line_plan"):  # modelled as chimneys, no roof boxes as well
+                settings = {**settings, "roof": {**settings["roof"], "own_bodies": [item["center"] for item in chimneys]}}
             timings["chimneys"] = time.perf_counter() - stage
         # Roof windows: window-class points facing up in the roof, own IfcWindow SKYLIGHT elements
         window_source = context_points if context_points is not None else instance_points

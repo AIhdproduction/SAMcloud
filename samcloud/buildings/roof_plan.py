@@ -61,6 +61,11 @@ FOLD_PRICE = 0.004         # ... a price per strip (m2 squared error x m) ...
 FOLD_GAIN = 0.75           # ... and at most this share of the error left
 CIRCLE_RMS_M = 0.12        # a border this close to a circle over at least CIRCLE_MIN_DEG is drawn as an arc (5 % of the radius: no square)
 CIRCLE_MIN_DEG = 120.0
+BOX_MIN_RISE_M = 0.35      # a small body (lift head, dormer, unit) at least this high above its roof face ...
+BOX_MIN_M2 = 0.8           # ... and this large ...
+BOX_FLAT_M = 0.2           # ... whose cells lie this close to one top plane (a domed skylight does, a bush does not) ...
+BOX_FLAT_SHARE = 0.7       # ... with this share ...
+BOX_FILL = 0.65            # ... and filling this share of its rectangle is drawn as a box
 
 
 def _fit(points: np.ndarray, like: RoofPlane) -> RoofPlane | None:
@@ -219,6 +224,64 @@ def fold_plane(points: np.ndarray, plane: RoofPlane, directions: list[float]) ->
         unit = np.array((-a, -b, 1.0)) / math.sqrt(a * a + b * b + 1.0)
         planes.append(replace(plane, normal=unit, d=float(-(base[2] + offset) * unit[2]), slope_deg=math.degrees(math.atan(math.hypot(a, b)))))
     return across, folds, planes
+
+
+def _boxes(zimg: np.ndarray, labels: np.ndarray, planes: list[RoofPlane], grid: tuple[np.ndarray, np.ndarray], across: np.ndarray, *, resolution: float,
+           max_area_m2: float, own_bodies) -> tuple[list[tuple[Polygon, RoofPlane]], np.ndarray]:
+    """Small raised bodies as rectangles in the building direction ``across`` with their top plane, and ``labels`` with
+    the roof face below them (raster regions that small lose a side or two in the graph cut).  ``own_bodies``: centres of
+    elements modelled apart (chimneys), left out here."""
+    from scipy import ndimage
+
+    below, widest = labels.copy(), int(math.ceil(math.sqrt(max_area_m2) / resolution))
+    for index, plane in enumerate(planes):
+        mine = labels == index
+        others = (labels >= 0) & ~mine
+        if not mine.any() or not others.any():
+            continue
+        # how far the plane lies above the nearest other face; a body near a ridge took the plane of the other roof side
+        nearest = ndimage.distance_transform_edt(~others, return_distances=False, return_indices=True)
+        hosts = labels[nearest[0], nearest[1]]
+        above = np.full(labels.shape, -np.inf)
+        for host in np.unique(hosts[mine]):
+            at = mine & (hosts == host)
+            xy = np.column_stack((grid[0][at], grid[1][at]))
+            above[at] = _plane_heights(plane, xy) - _plane_heights(planes[host], xy)
+        face = ndimage.binary_opening(mine, structure=np.ones((widest, widest), dtype=bool))
+        raised = ~face & (above > BOX_MIN_RISE_M)
+        parts, _count = ndimage.label(ndimage.binary_opening(raised, structure=np.ones((3, 3), dtype=bool)))
+        for number, window in enumerate(ndimage.find_objects(parts), start=1):
+            window = tuple(slice(max(item.start - 1, 0), item.stop + 1) for item in window)
+            part = parts[window] == number
+            joint = above[window][ndimage.binary_dilation(part) & mine[window] & ~raised[window]]
+            # a bay of a higher roof is no body of its own: at its joint the plane lies above the other face as well
+            if part.sum() * resolution ** 2 < max_area_m2 and not (len(joint) and np.median(joint) > BOX_MIN_RISE_M):
+                below[window][part] = np.bincount(hosts[window][part]).argmax()
+    rise = np.full(zimg.shape, np.nan)
+    for index, plane in enumerate(planes):
+        mine = (below == index) & np.isfinite(zimg)
+        rise[mine] = zimg[mine] - _plane_heights(plane, np.column_stack((grid[0][mine], grid[1][mine])))
+    raised = ndimage.binary_opening(np.nan_to_num(rise, nan=0.0) > BOX_MIN_RISE_M, structure=np.ones((3, 3), dtype=bool))
+    blobs, _count = ndimage.label(raised)
+    axes, result = np.array((across, (-across[1], across[0]))), []
+    for number, window in enumerate(ndimage.find_objects(blobs), start=1):
+        cells = blobs[window] == number
+        area = float(cells.sum()) * resolution ** 2
+        xy, heights = np.column_stack((grid[0][window][cells], grid[1][window][cells])), zimg[window][cells]
+        low, high = np.percentile(xy @ axes.T, 2, axis=0) - resolution / 2, np.percentile(xy @ axes.T, 98, axis=0) + resolution / 2
+        rectangle = Polygon([np.array(corner) @ axes for corner in ((low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1]))])
+        if not BOX_MIN_M2 <= rectangle.area < max_area_m2 or min(high - low) < SHORT_EDGE_M or area < BOX_FILL * rectangle.area or any(rectangle.buffer(0.2).contains(shapely.Point(body[:2])) for body in own_bodies):
+            continue
+        round_body = fit_circle(xy[~ndimage.binary_erosion(np.pad(cells, 1))[1:-1, 1:-1][cells]])
+        if round_body is not None and round_body[2] <= 0.05 * round_body[1]:
+            continue  # its border is drawn as an arc
+        host = planes[int(np.bincount(below[window][cells]).argmax())]
+        tops = [_fit(np.column_stack((xy, heights)), host), replace(host, normal=np.array((0.0, 0.0, 1.0)), d=-float(np.median(heights)), slope_deg=0.0)]
+        errors = [np.abs(heights - _plane_heights(top, xy)) if top is not None else np.full(len(xy), np.inf) for top in tops]
+        best = 0 if np.median(errors[0]) < 0.7 * np.median(errors[1]) else 1  # flat unless the slope is measured
+        if float(np.mean(errors[best] <= BOX_FLAT_M)) >= BOX_FLAT_SHARE:
+            result.append((rectangle, tops[best]))
+    return result, below
 
 
 def _region_chains(labels: np.ndarray, transform) -> tuple[list, dict, list[int]]:
@@ -455,9 +518,10 @@ def _tidy(shapes: list[Polygon]) -> list[Polygon]:
 
 
 def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[RoofPlane], *, resolution: float, low_xyz: np.ndarray | None = None,
-                   keep_outline: bool = False, roof_outline: Polygon | None = None, options: dict) -> tuple[Partition, np.ndarray, list[RoofPlane]]:
+                   keep_outline: bool = False, roof_outline: Polygon | None = None, own_bodies=(), options: dict) -> tuple[Partition, np.ndarray, list[RoofPlane]]:
     """Partition of ``footprint`` by straight lines; ``(partition, 1-based plane labels, planes)``.  ``options``: the
-    keyword options of :func:`partition_from_raster`; ``roof_outline``: the roof outline when it is known.  Raises ``ValueError`` when no sound partition comes out."""
+    keyword options of :func:`partition_from_raster`; ``roof_outline``: the roof outline when it is known;
+    ``own_bodies``: see :func:`_boxes`.  Raises ``ValueError`` when no sound partition comes out."""
     from rasterio import features
     from rasterio.transform import Affine
 
@@ -473,6 +537,7 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
     cols = np.clip(np.rint((xyz[:, 0] - x0) / resolution).astype(int), 0, image.shape[1] - 1)
     zimg = np.full(image.shape, np.nan)
     zimg[rows, cols] = xyz[:, 2]
+    measured_z = zimg.copy()
     zimg[feature_mask] = np.nan  # generalised details are no evidence for roof planes
 
     def points_of(mask: np.ndarray) -> np.ndarray:
@@ -505,10 +570,25 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
     planes = [planes[index] for index in used]
     labels = np.where(labels < 0, -1, np.searchsorted(used, labels))
 
+    boxes, rectangles, box_label = [], [], len(planes)  # planes from here on belong to boxes
+    found, below = _boxes(measured_z, labels, planes, (grid_x, grid_y), np.array((math.cos(directions[0]), math.sin(directions[0]))),
+                          resolution=resolution, max_area_m2=float(options["min_feature_area_m2"]), own_bodies=own_bodies)
+    for rectangle, top in found:
+        if not outline.contains(rectangle):
+            continue
+        near = shapely.contains_xy(rectangle.buffer(2 * resolution), grid_x, grid_y)
+        labels[near] = below[near]
+        members = shapely.contains_xy(rectangle, grid_x, grid_y)
+        labels[members], feature_mask[members] = len(planes), False
+        planes = planes + [top]
+        rectangles.append(rectangle)
+        corners = np.asarray(rectangle.exterior.coords)
+        boxes += list(zip(corners[:-1], corners[1:], strict=True))
+
     # ---- candidate lines
     chains, pos, owner_label = _region_chains(np.where(labels < 0, len(planes), labels), transform)
     ring_of = np.full(len(xyz), -1)
-    lines, circles, creases, pieces, steps = _Lines(), [], [], [], []
+    lines, circles, creases, pieces, steps = _Lines(), [], [], [], list(boxes)
     coordinates = np.asarray(outline.exterior.coords)
     for first, second in sorted(zip(coordinates[:-1], coordinates[1:], strict=True), key=lambda edge: -float(np.linalg.norm(edge[1] - edge[0]))):
         if float(np.linalg.norm(second - first)) >= 1.0:
@@ -586,6 +666,8 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
         folds = crease_lines(planes, crease_pairs)
         for first, second in folds:
             candidates.add(first, second, exact=True)
+        for first, second in boxes:
+            candidates.add(first, second, exact=True)
         for _length, first, second in sorted(pieces, key=lambda item: -item[0]):
             candidates.add(first, second)
         drawn = [item.intersection(outline) for item in candidates.geometries()] + [circle.exterior.intersection(outline) for circle in circles]
@@ -603,6 +685,10 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
         roofless = (labels < 0) & (ids >= 0)
         cost[:, :-1] += (np.bincount(ids[roofless], minlength=len(cells)) * MAX_ERROR_M * pixel)[:, None]
         cost[:, -1] = np.bincount(ids[(labels >= 0) & (ids >= 0)], minlength=len(cells)) * MAX_ERROR_M * pixel + 1e3 * (roof_outline is not None)
+        middles = [cell.representative_point() for cell in cells] if rectangles else []
+        for index, rectangle in enumerate(rectangles, start=box_label):  # a measured body is no matter of price
+            mine = np.flatnonzero(shapely.contains(rectangle, middles))
+            cost[np.ix_(mine, np.arange(len(planes) + 1) != index)] += 1e3
         pairs, price = _neighbours(cells, folds, steps)
         chosen = _graph_cut(cost, pairs, price, cost.argmin(axis=1)) if len(pairs) else cost.argmin(axis=1)
         if len(pairs) and median_error(chosen) > median_error(None) + MAX_CUT_LOSS_M:  # too calm: edges cost less
@@ -637,7 +723,7 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
         for _round in range(200):
             faces, face_labels, members = faces_of(chosen)
             # a cut into the outline (roofless cells) has to be twice as large as a roof face: no nibbled eaves
-            small = [index for index, face in enumerate(faces) if face.area < MIN_FACE_M2 * (1 + (face_labels[index] == len(planes)))
+            small = [index for index, face in enumerate(faces) if face.area < (0.9 * BOX_MIN_M2 if box_label <= face_labels[index] < len(planes) else MIN_FACE_M2) * (1 + (face_labels[index] == len(planes)))
                      or 2.0 * face.area / face.length < MIN_FACE_WIDTH_M * (1 + (face_labels[index] == len(planes)))]
             moved = False
             for index in sorted(small, key=lambda item: faces[item].area):
