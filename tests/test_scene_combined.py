@@ -265,3 +265,24 @@ def test_failed_outside_keeps_the_storeys_and_is_reported(tmp_path, monkeypatch)
     monkeypatch.setattr(outdoor, "run_site", broken)
     result = auto_dxf._outside(tmp_path, {})
     assert result["status"] == "failed" and "no terrain" in result["reason"]
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_a_yard_beside_the_house_is_no_storey_of_a_combined_capture(tmp_path, monkeypatch, combined):
+    import logging
+
+    from samcloud.dxf import jobs
+    from samcloud.scan_cad import project as scan_project
+
+    parts = [(plane((0, 8), (0, 6), 0.0), 102), (plane((0, 8), (0, 6), 2.5), 101), (plane((10, 16), (0, 6), 1.1), 102)]
+    xyz, codes = np.concatenate([p for p, _ in parts]), np.concatenate([np.full(len(p), code) for p, code in parts])
+    folder = tmp_path / "products" / "dxf"
+    folder.mkdir(parents=True)
+    np.savez(folder / "preview.npz", xyz=xyz, cls=codes, voxel_size=0.1, origin=np.zeros(3), scale_factor=1.0)
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_: (xyz, codes))
+    monkeypatch.setattr(jobs, "mark_levels_detected", lambda *_: None)
+    monkeypatch.setattr("samcloud.assistant.storeys.save_storeys", lambda _project, state, _before: found.extend(state.levels))
+    monkeypatch.setattr(scan_project, "is_combined", lambda _: combined)
+    found = []
+    jobs.run_levels(tmp_path, tmp_path / "classified.ply", lambda *_: None, None, logging.getLogger())
+    assert len(found) == (1 if combined else 2)

@@ -336,9 +336,9 @@ def run_levels(
     before = state.levels
 
     logger.info("Detecting levels...")
-    from samcloud.scan_cad.project import is_scan_project
+    from samcloud.scan_cad.project import is_combined, is_scan_project
 
-    if is_scan_project(project_dir):
+    if is_scan_project(project_dir) or is_combined(project_dir):  # stairs and yards around a house are no storeys
         from samcloud.scan_cad.levels import detect_scan_levels
 
         state.levels = detect_scan_levels(project_dir, state, xyz, cls, progress=progress, cancel=cancel)
