@@ -259,3 +259,22 @@ def test_a_steep_roof_the_classes_call_a_wall_is_a_ceiling_and_a_dormer_stays_le
     steps = plan.rooms[0].ceiling_steps
     tilted = [Polygon(step["outline"]).intersection(outline).area for step in steps if step.get("plane")]
     assert sum(tilted) == pytest.approx(1.53 * 3.4 + 1.88 * 5, rel=0.1)
+
+
+def test_front_with_door_frames_between_two_walls_is_real_and_a_canopy_beam_is_not():
+    front = ((0, 0), (3, 0), (0, 1), 0.2, True, "one-sided")
+    walls = [front, ((0, -2), (0, 5), (1, 0), 0.2, True, "two-sided"), ((3, -2), (3, 5), (1, 0), 0.2, True, "two-sided")]
+    beam = _surface(0, 3, 0, 2.2)
+    sides = [np.column_stack((np.full(5000, x), np.tile(np.linspace(-2, 5, 100), 50), np.repeat(np.linspace(0, 2.5, 50), 100), np.full(5000, 100.0))) for x in (0.0, 3.0)]
+    posts = [_surface(x, x + 0.08, 0) + (0, 0, 0, 3) for x in (0.4, 1.4, 1.5, 2.5)]
+    assert 0 in unproven_walls(_scan(walls, [beam, *sides]))
+    assert 0 not in unproven_walls(_scan(walls, [beam, *sides, *posts]))
+    assert 0 in unproven_walls(_scan(walls, [beam, *sides, *posts[2:]]))  # a window at one end only
+
+
+def test_a_gable_cuts_no_room_that_goes_on_under_the_next_roof():
+    from samcloud.scan_cad.eaves import Eave, rooms_to_eaves
+
+    high, low = Eave(0.0, 6.0, 3.5, 5.0, 0.0, 4.0, (True, True)), Eave(0.0, 5.0, 2.5, 4.0, 4.0, 9.0, (True, True))
+    (room,) = rooms_to_eaves([Polygon([(0, 0), (5, 0), (5, 4), (4, 4), (4, 9), (0, 9)])], [high, low], [], 1.0)
+    assert room.intersection(box(3.0, 3.0, 4.0, 4.0)).area == pytest.approx(1.0, abs=0.02)

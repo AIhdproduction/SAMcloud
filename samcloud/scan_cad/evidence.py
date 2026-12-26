@@ -23,6 +23,7 @@ HANGING = 0.25  # less than this share below LOW_M ...
 FLOOR_SEEN = 0.5  # ... while the floor goes on under the wall: it hangs, nothing stands there
 GOES_ON_M = 0.80  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
 DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
+FRAMED = 0.08  # share of door and window surface: three posts and a rail
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
 RAILING_M = 1.3  # above the treads: higher than any railing
@@ -57,6 +58,7 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
     """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``unseen`` | ``doubled``.  Glass is judged by its panes, not here."""
     frames, floor, ceiling = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling))
     found: dict[int, str] = {}
+    framed: set[int] = set()
     if not len(frames):
         return found
     lines = [_middle(scan, wall) for wall in scan.walls]
@@ -75,14 +77,18 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
                 found[index] = "hanging"
             elif wall.evidence in ("one-sided", "sheet") and _share(along, height, length, 0.2, top) < PROVEN:
                 found[index] = "unseen"
+            leaf = np.isin(frames[rows, 3], (103, 104))
+            if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, top) >= FRAMED for half in (along < length / 2, along >= length / 2)):
+                framed.add(index)  # in both halves: not a window that ends there
         if index not in found and wall.evidence == "one-sided" and _stands_before_another(scan, index, lines):
             found[index] = "doubled"
-    return {index: why for index, why in found.items() if why == "doubled" or not _held(scan, lines, index, found)}
+    return {index: why for index, why in found.items() if why == "doubled" or not _held(scan, lines, index, found, index in framed)}
 
 
-def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], index: int, found: dict[int, str]) -> bool:
+def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], index: int, found: dict[int, str], framed: bool) -> bool:
     """A proven wall holds it at both ends: the wall over a gate or a passage, or a part hidden behind furniture.  It goes on in line
-    or crosses; an outer wall goes on in line at one end at least (the front beam of a canopy hangs between two crossing walls)."""
+    or crosses; an outer wall goes on in line at one end at least (the front beam of a canopy hangs between two crossing walls) or
+    is ``framed``: posts and leaves of doors stand in it."""
     start, axis, length = lines[index]
     normal, sides, crossed = np.asarray((-axis[1], axis[0])), set(), set()
     for other, (first, direction, size) in enumerate(lines):
@@ -98,7 +104,7 @@ def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], in
         if np.abs(ends @ normal).max() <= 0.15:
             low, high = sorted((ends @ axis).tolist())
             sides |= {side for side, gap in (("start", -high), ("end", low - length)) if -GOES_ON_M <= gap <= GOES_ON_M and high - low >= GOES_ON_M}
-    return len(sides | crossed) == 2 and (bool(sides) or not scan.walls[index].exterior)
+    return len(sides | crossed) == 2 and (bool(sides) or framed or not scan.walls[index].exterior)
 
 
 def _stands_before_another(scan: ScanWalls, index: int, lines: list[tuple[np.ndarray, np.ndarray, float]]) -> bool:
