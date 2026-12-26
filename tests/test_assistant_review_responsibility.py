@@ -72,7 +72,7 @@ def test_budgets_grow_with_size_and_findings_and_respect_overrides():
     assert review.time_limit(AssistantSettings(review_seconds_per_object=5), 10, defects=5)[0] == 1850
     assert review.time_limit(settings, 10, defects=3)[0] == 4140
     assert review.time_limit(settings, 10, defects=500)[0] == 7200
-    assert review.time_limit(settings, 1879, defects=100)[0] == 28800
+    assert review.time_limit(settings, 1879, defects=100)[0] == 86400  # above 500 objects the cap grows with the project, at most three times
     assert review.time_limit(AssistantSettings(review_timeout_s=23400), 1879, defects=100)[0] == 23400
 
 

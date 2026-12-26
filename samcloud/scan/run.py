@@ -212,6 +212,9 @@ class ScanRun:
         self.estimator.replan([("scan_import", points), ("classification", self.tiles), ("scan_cloud", points),
                                ("scan_images", images), ("scan_full", points)])
 
+        from samcloud.dxf.ai_review import announce
+
+        announce(self.project, lambda text: print(f"[scan] {text}", flush=True))
         self._begin("scan_import")
         self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
                                     self.scan["stations"]],

@@ -1151,7 +1151,7 @@ def run_all(
     ai_review: bool | None = None,
     ai_provider: str | None = None,
     ai_model: str | None = None,
-    ai_review_fresh: bool = False,
+    ai_review_fresh: bool | str = False,
     refresh_levels: bool = False,
     ai_second_pass: str | None = None,
 ) -> None:
@@ -1273,7 +1273,7 @@ def _run_all_steps(
     ai_provider: str | None = None,
     ai_model: str | None = None,
     review: dict[str, Any] | None = None,
-    ai_review_fresh: bool = False,
+    ai_review_fresh: bool | str = False,
     refresh_levels: bool = False,
 ) -> None:
     state = load_state(project_dir)
@@ -1337,7 +1337,7 @@ def _run_all_steps(
         assert level is not None
         result = run_review_step(project_dir, level.id, "indoor", ai_review=ai_review, provider=ai_provider, model=ai_model,
                                  logger=logger.info, progress=report, cancel_check=cancel.is_cancelled,
-                                 fresh=bool(ai_review_fresh), language=language)
+                                 fresh=ai_review_fresh, language=language)
         review_box.clear()
         review_box.update(result)
         if result.get("status") in ("ok", "no_changes"):
@@ -1414,8 +1414,8 @@ def _cli_review_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         values["ai_provider"] = str(args.ai_provider)
     if getattr(args, "ai_model", None) is not None:
         values["ai_model"] = str(args.ai_model)
-    if getattr(args, "ai_review_fresh", None) == "1":
-        values["ai_review_fresh"] = True
+    if getattr(args, "ai_review_fresh", None) in ("1", "open"):
+        values["ai_review_fresh"] = True if args.ai_review_fresh == "1" else "open"
     if getattr(args, "ai_second_pass", None):
         values["ai_second_pass"] = args.ai_second_pass
     return values
@@ -1532,7 +1532,7 @@ def main() -> None:
     parser.add_argument("--ai-review", required=False, default=None, choices=["0", "1"], help="run_all: switch the automatic AI review off (0) or on (1) for this run (default: AI settings)")
     parser.add_argument("--ai-provider", required=False, default=None, help="run_all: AI provider of the review for this run only (e.g. ollama, claude_code)")
     parser.add_argument("--ai-model", required=False, default=None, help="run_all: AI model of the review for this run only (empty = recommended)")
-    parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp")
+    parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1", "open"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp; open = continue the last review with the elements it left open")
     parser.add_argument("--ai-second-pass", required=False, default=None, choices=["reviewed", "open"], help="run_all: extra pass of a level in the same run: reuse the AI co-decision answers; reviewed = the AI review is done")
     parser.add_argument("--refresh-levels", action="store_true", help="run_all: detect stale storeys again first (improved detection, changed point cloud)")
     args = parser.parse_args()

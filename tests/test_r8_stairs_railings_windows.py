@@ -151,7 +151,7 @@ def test_flights_meet_the_storey_floor_and_voids_get_railings() -> None:
     assert on_two < 8.0  # the flight arriving at floor 2 keeps its way free
 
 
-@pytest.mark.parametrize(("case", "risers"), [("free", 16), ("wall", 16), ("wide treads", 16), ("raised room", 14), ("lower flight", 14)])
+@pytest.mark.parametrize(("case", "risers"), [("free", 16), ("wall", 16), ("wide treads", 16), ("raised room", 14), ("lower flight", 14), ("drawn treads", 14)])
 def test_a_flight_whose_first_steps_were_hidden_stands_on_the_floor(case: str, risers: int) -> None:
     from samcloud.bim.building_export import connect_stairs_to_storeys
     from samcloud.bim.core.model import SpaceElement, WallElement
@@ -169,6 +169,9 @@ def test_a_flight_whose_first_steps_were_hidden_stands_on_the_floor(case: str, r
     elif case == "lower flight":
         scene.add(StairElement(id="low", name="low", storey_id="s0", params=flight.model_copy(update={
             "start": (1.0, 1.0), "direction": 90.0, "step_count": 2, "base_offset": 0.0, "flights": []})))
+    elif case == "drawn treads":  # every tread has its place: no step is added below them
+        treads = [[(2 + 0.27 * i, 1), (2.27 + 0.27 * i, 1), (2.27 + 0.27 * i, 2), (2 + 0.27 * i, 2)] for i in range(13)]
+        scene.elements["st"] = scene.elements["st"].model_copy(update={"params": flight.model_copy(update={"treads": treads})})
     connect_stairs_to_storeys(scene)
     params = scene.elements["st"].params
     assert params.step_count == risers and params.base_offset + params.step_count * params.riser_height == pytest.approx(2.8)

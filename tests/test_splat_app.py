@@ -75,7 +75,7 @@ def _result(project: Path) -> None:
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(app_state.projects, "projects_directory", tmp_path)
-    monkeypatch.setattr(trainer, "availability", lambda: {"ok": True, "reason_key": "", "path": ""})
+    monkeypatch.setattr(trainer, "availability", lambda kind="gsplat": {"ok": True, "reason_key": "", "path": ""})
     monkeypatch.setattr(plan, "estimate", lambda project, quality: {**ESTIMATE})
     monkeypatch.setattr(app_state.processing, "any_running", lambda: False)
     monkeypatch.setattr(export_queue, "any_running", lambda: False)
@@ -186,7 +186,7 @@ async def test_missing_trainer_and_unfinished_cloud_disable_the_button(tmp_path,
     async with _page("/splat", _splat_route, _project(tmp_path, dense="running"), monkeypatch) as user:
         await user.should_see(marker="splat-not-ready")
         assert not _element(user, "splat-start").enabled
-    monkeypatch.setattr(trainer, "availability", lambda: {"ok": False, "reason_key": "splat.trainer.missing", "path": ""})
+    monkeypatch.setattr(trainer, "availability", lambda kind="gsplat": {"ok": False, "reason_key": "splat.trainer.gsplat_missing", "path": ""})
     async with _page("/splat", _splat_route, _project(tmp_path, "Other"), monkeypatch) as user:
         await user.should_see(marker="splat-no-trainer")
         assert not _element(user, "splat-start").enabled
@@ -318,10 +318,41 @@ async def test_creation_option_is_off_and_hidden_for_scans(tmp_path, monkeypatch
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("path", ["/projects", "/dense", "/splat"])
-async def test_every_splat_option_says_that_commercial_use_is_not_allowed(tmp_path, monkeypatch, path) -> None:
-    async with _page(path, _projects_route, _project(tmp_path, enabled=path == "/splat"), monkeypatch) as user:
-        await user.should_see("Not for commercial use")
-        await user.should_see("The licence of the splat trainer (PERF-GS) is not yet confirmed for commercial use.")
+async def test_every_splat_option_says_what_the_licences_allow(tmp_path, monkeypatch, path) -> None:
+    project = _project(tmp_path, enabled=path == "/splat")
+    (project / "products/dense/sparse").mkdir(parents=True, exist_ok=True)
+    async with _page(path, _projects_route, project, monkeypatch) as user:
+        if path == "/projects":  # the default is clean as far as anybody can know before the photos are aligned
+            with user:
+                _element(user, "create-splat").value = True
+            await user.should_see(marker="splat-licence")
+            await user.should_not_see(marker="splat-licence-warning")
+            with user:
+                _element(user, "create-splat-trainer").value = "perf_gs"
+            await user.should_see(marker="splat-licence-warning")
+        else:  # aligned before the alignment noted its parts
+            await user.should_see("Cameras aligned with COLMAP + SiftGPU, non-commercial only.")
+    write_json(project / "products/sparse/features.json", {"extractor": "SIFT", "matcher": "own", "commercial": True})
+    if path != "/projects":
+        async with _page(path, _projects_route, project, monkeypatch) as user:
+            await user.should_see("The licences of all parts used allow commercial use.")
+            await user.should_not_see(marker="splat-licence-warning")
+
+
+@pytest.mark.anyio
+async def test_another_trainer_marks_the_result_as_outdated_but_computes_nothing(tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path)
+    _result(project)
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_not_see(marker="splat-outdated")
+        with user:
+            _element(user, "splat-trainer").value = "gsplat"
+            _element(user, "splat-trainer").value = "perf_gs"
+            _element(user, "splat-trainer").value = "gsplat"
+    assert read_splat_settings(project)["trainer"] == "gsplat" and splat_jobs.status(project)["state"] not in ("waiting", "running")
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_see("another splat trainer is now chosen")
+        await user.should_see(marker="splat-frame")
 
 
 # --------------------------------------------------------------------------- runs

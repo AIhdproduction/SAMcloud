@@ -9,7 +9,8 @@
 <link rel="icon" href="img/samcloud-logo.png">
 <link rel="stylesheet" href="css/samcloud.css">
 <link rel="stylesheet" href="css/language.css">
-<style>#splat-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }</style>
+<style>#splat-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #licence-note { flex: none; margin: 0; padding: 4px 14px; border-bottom: 1px solid var(--sam-line-soft); background: var(--sam-bg); color: #ffca28; font-size: 12px; }</style>
 </head>
 <body>
 <div class="share-app">
@@ -17,6 +18,7 @@
     <div class="sam-title"><strong id="project-name"></strong><span id="project-meta" class="sam-meta"></span></div>
     <div data-language-switch></div>
   </header>
+  <p id="licence-note" data-de="Nicht kommerziell nutzbar: Diese Foto-3D-Ansicht (Splat) darf wegen ihrer Lizenzen nicht kommerziell verwendet werden." data-en="Not for commercial use: the licences behind this photo 3D view (splat) do not allow commercial use." hidden></p>
   <main class="share-stage"><iframe id="splat-frame" allow="fullscreen; gyroscope; accelerometer" data-title-de="Foto-3D-Ansicht (Splat)" data-title-en="Photo 3D view (splat)"></iframe></main>
   <footer class="sam-foot" data-share-footer></footer>
 </div>

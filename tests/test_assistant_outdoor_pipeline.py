@@ -32,6 +32,11 @@ from samcloud.drone import run_environment as env
 from samcloud.drone.contracts import load_drone_config
 
 
+@pytest.fixture(autouse=True)
+def _free_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(OutdoorDomain, "protect_visible", False)  # these tests edit freely, like the user in the chat
+
+
 def _cache(project: Path) -> Path:
     return project / "products" / "environment" / "cache"
 

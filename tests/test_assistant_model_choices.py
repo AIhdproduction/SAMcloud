@@ -119,13 +119,13 @@ def test_effective_model_defaults() -> None:
 def test_defaults_and_provider_names() -> None:
     settings = ai_settings.load_settings()  # config/ai_assistant.yaml, no user file
     assert settings.enabled is True and settings.auto_review is True
-    assert settings.provider == "ollama" and settings.model == "smtek/Qwen3.8-27B:Q3_K_XL"
+    assert settings.provider == "claude_code" and settings.model == "auto-opus"
     assert settings.review_timeout_s == 0 and settings.review_stall_s == 600  # limit computed from the objects + stall guard
     assert settings.review_seconds_per_object == 0 and settings.review_final_turn_s == 1800
     assert settings.review_batch_size == 6 and settings.review_token_budget == 0
     assert settings.review_photos is True and settings.ollama_num_ctx_max == 98304
     assert "claude-opus-5-5" in settings.prices_usd_per_mtok
-    assert ai_settings.PROVIDERS[:3] == ("ollama", "claude_code", "anthropic")
+    assert ai_settings.PROVIDERS[:3] == ("claude_code", "ollama", "anthropic")
     assert ai_settings.provider_label("claude_code") == "Claude (Abo)"
     assert ai_settings.provider_label("anthropic") == "Claude (API-Key)"
     for name in ("auto_review", "review_timeout_s", "review_batch_size", "review_token_budget", "review_photos",
