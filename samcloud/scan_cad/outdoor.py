@@ -117,6 +117,7 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
 
     from samcloud.bim.building_export import level_plan_models
     from samcloud.engine.ply_io import write_classified_ply
+    from samcloud.scan.open_air import HOUSE_M, plants_and_fences
 
     plans = level_plan_models(project)
     _note_state(project, done=False, problem="", cloud=_cloud_stamp(project), frame=_frame_values(frame), house=_house(plans, -math.inf).wkt)
@@ -138,6 +139,12 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
     ground = terrain_height(xyz, classes)
     _write_own_roof(project, xyz, classes, plans, float(xyz[:, 2].min()) if ground is None else ground)
     house = _house(plans, -math.inf if ground is None else ground)
+    if not is_combined(project):  # what a station in the yard, taken for an indoor one, called furniture or a door
+        around = house.buffer(HOUSE_M)
+        prepare(around)
+        classes = classes.copy()
+        for code, rows in plants_and_fences(xyz[keep], classes[keep], ~contains_xy(around, xyz[keep, 0], xyz[keep, 1])).items():
+            classes[keep[rows]] = code
     if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
         near = house.buffer(FACADE_GREEN_M)
         prepare([house, near])

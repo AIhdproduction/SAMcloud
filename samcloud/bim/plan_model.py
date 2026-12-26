@@ -27,7 +27,7 @@ import yaml
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
-from samcloud.scan_cad.project import reduced_frame
+from samcloud.scan_cad.project import is_scan_project, reduced_frame
 
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -92,7 +92,8 @@ class PlanRoom:
     # Two-plane ceiling (gable / valley): both [a, b, c] (local units) and how they combine: min = ridge, max = valley.
     ceiling_planes: list[list[float]] | None = None
     ceiling_envelope: str = "min"
-    # Flat ceiling plateaus of a scanned room at different heights ({"outline": ring, "z"}, local units); None = one ceiling.
+    # Ceiling pieces of a scanned room, reaching over the walls beside them: flat plateaus at different heights ({"outline": ring,
+    # "z"}, local units) and roof slopes (also "plane": [a, b, c]); None = one ceiling.
     ceiling_steps: list[dict[str, Any]] | None = None
     # English display name set with ``name`` (the German one) by a rename; None = the DXF label tables translate ``name``.
     name_en: str | None = None
@@ -235,9 +236,16 @@ class BuildingPlan:
     stairs: list[dict[str, Any]] = field(default_factory=list)
     # Objects on the ceiling (samcloud.bim.room_objects): plain dicts like the structure, geometry in local units.
     ceiling_objects: list[dict[str, Any]] = field(default_factory=list)
+    # Roofed places outdoors (samcloud.scan_cad.terraces, scans only; absent from the JSON without one).
+    terraces: list[dict[str, Any]] = field(default_factory=list)
     # Room-level plane shell (samcloud.bim.plane_shell, optional, metres): per room floor / ceiling, per wall faces and
     # thickness.  None (and absent from the JSON) when the shell is disabled.
     plane_shell: dict[str, Any] | None = None
+
+    @property
+    def from_scan(self) -> bool:
+        """The walls were read from a laser scan face by face."""
+        return any(wall.evidence in ("two-sided", "one-sided") for wall in self.walls)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -260,6 +268,8 @@ class BuildingPlan:
             "stairs": self.stairs,
             "ceiling_objects": self.ceiling_objects,
         }
+        if self.terraces:
+            data["terraces"] = self.terraces
         if self.plane_shell is not None:
             data["plane_shell"] = self.plane_shell
         return data
@@ -297,6 +307,7 @@ class BuildingPlan:
             beams=list(data.get("beams") or []),
             stairs=list(data.get("stairs") or []),
             ceiling_objects=list(data.get("ceiling_objects") or []),
+            terraces=list(data.get("terraces") or []),
             plane_shell=dict(data["plane_shell"]) if isinstance(data.get("plane_shell"), dict) else None,
         )
 
@@ -962,6 +973,7 @@ def _furniture(
     row_settings: Any = None,
     measure_extents: Callable[[list[PlanFurniture]], None] | None = None,
     scene_cloud: Any = None,
+    near_by_box: bool = False,  # a tall unit is beside the kitchen when its bounding box is (scans: the unit across a doorway)
 ) -> list[PlanFurniture]:
     result: list[PlanFurniture] = []
     instances = instances or []
@@ -1248,7 +1260,7 @@ def _furniture(
             if (
                 bottom > 0.80
                 or top < float(kitchen_cfg.get("kitchen_tall_min_top_m", 1.80))
-                or hull.distance(kitchen_area) > 1e-9
+                or (item["hull"] if near_by_box else hull).distance(kitchen_area) > 1e-9
             ):
                 continue
             # A tall unit is one narrow cabinet column: a merged instance (hood + oven + counter) is wider than that.
@@ -2378,6 +2390,7 @@ def build_plan_model(
             depth=depth,
             depth_report=depth_report,
             row_points=class_points,
+            near_by_box=instances_path is not None and is_scan_project(Path(instances_path).parent.parent.parent),
             wall_union=wall_union,
             wall_lines=wall_lines,
             row_settings=row_settings,

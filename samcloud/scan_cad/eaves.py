@@ -28,7 +28,8 @@ OFF_SLOPE_M, ON_SLOPE_SHARE = 0.12, 0.7
 BIN_M = 0.10  # along a column: the roof is its highest surface, foil and boxes hang or stand below
 SAME_EDGE_M, MAX_HOLE_M = 0.30, 3.0  # of the outermost roof points; between the columns may be a chimney, foil or stored boxes
 GABLE_REACH_M = 1.0  # from the last column to the gable
-MIN_EAVE_M = 2.5  # the underside of a stair is narrower
+MIN_EAVE_M = 2.5  # the underside of a stair is narrower ...
+MIN_CLOSED_EAVE_M, ROOF_STOREY_M = 1.2, 1.4  # ... but beside a dormer a strip between two walls is roof, where a quarter of the ceiling is this low
 KNEE_REACH_M = 0.75  # a room reaches this close to where the slope is SLOPE_HEIGHT_M high
 OVERHANG_M = 0.80  # a verge board stands no further outside the gable
 
@@ -58,6 +59,7 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
         return eaves
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
     tree = STRtree(bands) if bands else None
+    roof_storey = float(np.percentile(ceiling[:, 2], 25)) < ROOF_STOREY_M
     for angle in (theta + quarter * math.pi / 2 for quarter in range(4)):
         along = np.array([math.cos(angle), math.sin(angle)])
         normal = np.array([-along[1], along[0]])
@@ -96,7 +98,7 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
             else:
                 groups.append([item])
         for group in groups:
-            if len(group) * COLUMN_M < MIN_EAVE_M:
+            if len(group) * COLUMN_M < (MIN_CLOSED_EAVE_M if roof_storey else MIN_EAVE_M):
                 continue
             _, at, knee, seen = (float(value) for value in np.median(np.asarray(group), axis=0))
             ends, gables = [group[0][0] - COLUMN_M / 2, group[-1][0] + COLUMN_M / 2], [False, False]
@@ -110,6 +112,8 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
                             gaps.append(gap)
                 if gaps:
                     ends[side], gables[side] = ends[side] + outward * min(gaps), True
+            if len(group) * COLUMN_M < MIN_EAVE_M and not all(gables):
+                continue
             eaves.append(Eave(angle, at, knee, seen, ends[0], ends[1], (gables[0], gables[1])))
     return eaves
 
@@ -148,6 +152,55 @@ def without_verge_boards(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
     return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if not is_board(index)]) if eaves else scan
 
 
+def gables_to_eaves(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
+    """The gables reach as far down as the roof that lies on them: where it is low they were measured no further (stored things,
+    too little height).  Only the outermost end of a wall that already carries the slope is moved, never past the line where the
+    roof meets the floor."""
+    walls, faces = list(scan.walls), list(scan.faces)
+    for eave in eaves:
+        along = np.array([math.cos(eave.angle), math.sin(eave.angle)])
+        normal = np.array([-along[1], along[0]])
+        # no further than the room: to the last floor or roof seen (rooms_to_eaves)
+        floor = _turned(scan.floor, eave.angle) if len(scan.floor) else np.zeros((0, 2))
+        under = floor[(floor[:, 1] > eave.low) & (floor[:, 1] < eave.high) & (floor[:, 0] > eave.knee) & (floor[:, 0] < eave.at), 0]
+        last = min(eave.at, max(eave.seen, float(np.percentile(under, 99)) if len(under) else eave.seen))
+        for closed, edge, outward in zip(eave.gables, (eave.low, eave.high), (-1.0, 1.0)):
+            ends = []  # how far down the slope, wall, which end
+            for index, wall in enumerate(walls if closed else ()):
+                face = faces[wall.face]
+                if abs(float(face.direction @ along)) < 0.95:
+                    continue
+                corners = _turned(np.asarray(wall_band(face, wall).exterior.coords), eave.angle)
+                if abs(float(((corners[:, 1] - edge) * outward).min())) > 0.05:
+                    continue
+                reach = [float((face.start + face.direction * at) @ along) for at in (wall.start, wall.end)]
+                ends.append((max(reach), index, int(np.argmax(reach))))
+            if not ends:
+                continue
+            down, index, end = max(ends)
+            if not eave.knee - RUN_M / 2 < down < last - 0.02:
+                continue
+            wall, face = walls[index], faces[walls[index].face]
+            tip = face.start + face.direction * (wall.end if end else wall.start)
+            band = LineString([tip + along * 0.05, tip + along * (last - down)]).buffer(0.02)
+            if any(wall_band(faces[other.face], other).intersects(band) for at, other in enumerate(walls) if at != index):
+                continue  # another wall stands there
+            more = last - down
+            reached, ahead = (wall.end, face.length) if end else (wall.start, 0.0)
+            if abs(ahead - reached) < 0.05:  # the wall ends with its face: the face grows with it
+                step = face.direction * more
+                faces[walls[index].face] = replace(face, end=face.end + step) if end else replace(face, start=face.start - step)
+                if not end:  # everything on this face is measured from its start
+                    walls = [replace(other, start=other.start + more, end=other.end + more) if other.face == wall.face else other for other in walls]
+                    wall = walls[index]
+                solid = faces[wall.face].solid
+                if len(solid):
+                    extra = np.ones(int(round(more / max(face.length / len(solid), 1e-9))), dtype=bool)
+                    faces[wall.face] = replace(faces[wall.face], solid=np.concatenate((solid, extra) if end else (extra, solid)))
+            walls[index] = replace(wall, end=wall.end + more) if end else replace(wall, start=wall.start - more)
+    return replace(scan, walls=walls, faces=faces) if eaves else scan
+
+
 def rooms_to_eaves(rooms: list[Polygon], eaves: list[Eave], walls: list[Polygon], upm: float) -> list[Polygon]:
     """``rooms`` (plan units) with a straight edge at every eave they reach."""
     result, solid = list(rooms), unary_union(walls)
@@ -163,7 +216,8 @@ def rooms_to_eaves(rooms: list[Polygon], eaves: list[Eave], walls: list[Polygon]
             turned = turned.union(box((eave.knee - KNEE_REACH_M) * upm, low, line, high)).difference(box(line, low, max(last, line) + upm, high))
             for closed, edge, outward in zip(eave.gables, (low, high), (-1.0, 1.0)):
                 if closed:  # the room ends at the gable where stored things hide it
-                    turned = turned.difference(box(eave.knee * upm, min(edge, edge + outward * GABLE_REACH_M * upm), max(last, line) + upm, max(edge, edge + outward * GABLE_REACH_M * upm)))
+                    beyond = box(eave.knee * upm, min(edge, edge + outward * GABLE_REACH_M * upm), max(last, line) + upm, max(edge, edge + outward * GABLE_REACH_M * upm))
+                    turned = turned.difference(beyond.difference(unary_union([box(beyond.bounds[0], other.low * upm, beyond.bounds[2], other.high * upm) for other in eaves if other is not eave and other.angle == eave.angle])))
             others = [other for at, other in enumerate(result) if at != index]
             changed = rotate(turned, eave.angle, origin=(0, 0), use_radians=True).difference(unary_union([solid, *others]))
             result[index] = max(getattr(changed, "geoms", [changed]), key=lambda part: part.area, default=room)

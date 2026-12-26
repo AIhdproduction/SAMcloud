@@ -22,7 +22,7 @@ from samcloud.bim import jobs as bim_jobs
 from samcloud.dxf import jobs
 from samcloud.dxf.cancel import CancelToken
 from samcloud.dxf.pipeline import load_cached_result
-from samcloud.dxf.writer import export_plan
+from samcloud.dxf.text_language import export_plan_localized
 
 LOGGER = logging.getLogger("samcloud.tests.dxf_language_assistant")
 CACHE = ("products", "dxf", LEVEL_ID, "ortho")
@@ -116,10 +116,10 @@ def test_without_edits_dxf_and_ifc_are_unchanged(tmp_path: Path, monkeypatch: py
     _patch_job_inputs(monkeypatch, hooked)
     # Importing the assistant would fail now: the hooks must not even try without edits.json.
     monkeypatch.setitem(sys.modules, "samcloud.assistant.history", None)
-    exported, manifest = _export(hooked)
+    exported, manifest = _export(hooked, "de")
     assert "assistant" not in manifest
     cached = replace(load_cached_result(_cache(hooked)), project_name=hooked.name)  # run_export names the plan after the project
-    expected = export_plan(apply_reconstructed_outlines(cached, _cache(hooked)), tmp_path / "expected_dxf")
+    expected, _ = export_plan_localized(apply_reconstructed_outlines(cached, _cache(hooked)), tmp_path / "expected_dxf", "de")
     assert _stable(exported.read_text(encoding="utf-8", errors="replace")) == _stable(expected.read_text(encoding="utf-8", errors="replace"))
     ifc_manifest = bim_jobs.run_ifc_export(hooked, LEVEL_ID)
     assert "assistant" not in ifc_manifest
@@ -329,7 +329,7 @@ def test_a_stored_wall_without_length_does_not_cost_the_other_edits(tmp_path: Pa
     edits = [_accept(project, EditOp("set_opening", "O002", {"width_m": 1.5})),
              _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))]
     _with_collapsed_wall(project)  # and an already edited plan with it
-    exported, manifest = _export(project)
+    exported, manifest = _export(project, "de")
     ifc_manifest = bim_jobs.run_ifc_export(project, LEVEL_ID)
     assert manifest["assistant"][0]["error"] is None and manifest["assistant"][0]["applied"] == edits
     assert (ifc_manifest.get("assistant") or {}).get("error") is None

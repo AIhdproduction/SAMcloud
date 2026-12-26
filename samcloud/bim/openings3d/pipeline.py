@@ -176,8 +176,12 @@ def cuda_available() -> bool:
         return False
 
 
+SCAN_RULES = 4  # raised when the rules between the doors of a laser scan and the holes change: refined openings of scans are then computed again
+
+
 def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path, level_key: str, config: Settings, point_source: Path | None) -> dict[str, Any]:
-    """Fingerprint of every input that can change the refinement. Walls only, never the openings."""
+    """Fingerprint of every input that can change the refinement. Walls, not the openings: the next plan has the refined ones.
+    Only the doors read from the walls of a laser scan count too; they are in the first plan alone, and holes and windows give way to them."""
     sparse = resolve_sparse_model(project_root, level_key)
     inputs = {
         "walls": walls_fingerprint(lines),
@@ -191,13 +195,16 @@ def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path
         inputs["line_edges"] = _stamp(Path(project_root) / "lines3d" / "lines3d.npz")
     if evidence_enabled(config):
         inputs["photo_evidence"] = [_stamp(path) for path in _photo_evidence_paths(project_root)]
+    proved = sorted([opening.evidence, *(round(float(value), 2) for value in (*opening.center, opening.width_m))] for opening in plan.openings if opening.evidence in ("scan-ray", "scan-leaf", "scan-wall"))
+    if proved or getattr(config.dedupe, "plan_doors_yield_on_their_wall", False):
+        inputs["scan_doors"] = [SCAN_RULES, *proved]
     return inputs
 
 
 def inputs_match(stored: dict[str, Any], current: dict[str, Any], tolerance_units: float) -> bool:
     if not stored:
         return False
-    for key in ("config_hash", "sparse_model", "point_source", "photo_path", "line_edges", "photo_evidence"):
+    for key in ("config_hash", "sparse_model", "point_source", "photo_path", "line_edges", "photo_evidence", "scan_doors"):
         if stored.get(key) != current.get(key):
             return False
     return walls_match(list(stored.get("walls", [])), list(current["walls"]), tolerance_units)

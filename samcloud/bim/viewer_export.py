@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -399,6 +400,10 @@ def export_viewer_assets(
         nodes.append((guid, extras, primitives))
         elements[guid] = _element_properties(element)
         counts[ifc_class] += 1
+
+    bare = [element.Name for element in products if element.is_a("IfcWall") and str(element.GlobalId) not in seen]
+    if bare:
+        logging.getLogger(__name__).warning("%s: wall(s) without a body, missing in every viewer: %s", ifc_path.name, ", ".join(map(str, bare)))
 
     # float32 vertices lose centimetres at survey-grid magnitudes: shift such models to a local origin.
     offset: np.ndarray | None = None

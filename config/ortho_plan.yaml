@@ -73,6 +73,11 @@ layers:
     lineweight: 18
     linetype: DASHED
     description: "Indoor overhead elements (upper cabinets 1.80-2.20 m), dashed"
+  A-STAI-OBEN:
+    color: 8
+    lineweight: 18
+    linetype: DASHED
+    description: "Edge of the stair opening in the ceiling above (scans), dashed"
   A-WALL-PATT:
     color: 253
     true_color: [200, 200, 200]

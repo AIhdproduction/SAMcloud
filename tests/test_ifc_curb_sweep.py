@@ -12,6 +12,7 @@ import numpy as np
 
 from samcloud.bim.core.ifc import write_ifc
 from samcloud.bim.core.model import CurbElement, CurbParams, Scene
+from samcloud.bim.core.qa.validate import _express_findings
 
 
 def test_swept_curb_vertices_follow_axis(tmp_path: Path) -> None:
@@ -23,6 +24,7 @@ def test_swept_curb_vertices_follow_axis(tmp_path: Path) -> None:
     write_ifc(scene, path)
     file = ifcopenshell.open(str(path))
     assert len(file.by_type("IfcFixedReferenceSweptAreaSolid")) == 1
+    assert _express_findings(file) == []  # a SweptSolid must not hold a body along a line
     (curb,) = [c for c in file.by_type("IfcCivilElement") if c.ObjectType == "Randstein"]
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)

@@ -147,7 +147,7 @@ def heavy_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         (jobs, "estimate_alignment"),
         (jobs, "detect_levels"),
         (jobs, "generate_plan"),
-        (jobs, "export_plan"),
+        (jobs, "export_plan_localized"),
         (jobs, "build_orthophoto"),
         (preview, "create_preview"),
         (pipeline, "generate_plan"),
@@ -278,7 +278,7 @@ async def test_page_open_and_every_setting_start_nothing(
         (jobs, "estimate_alignment"),
         (jobs, "detect_levels"),
         (jobs, "generate_plan"),
-        (jobs, "export_plan"),
+        (jobs, "export_plan_localized"),
         (pipeline, "generate_plan"),
         (writer, "export_plan"),
     ):

@@ -15,6 +15,7 @@ REACH_M = 0.6  # elements this close to the place of a finding belong to it
 MAX_FINDINGS = 40
 TEXTS = {
     "wall_in_stair": "the wall stands in the stair flight ({size} m2 above the treads): shorten, move or turn it so that it ends at the stair",
+    "stair_blocked": "walls close the {end} of the stair ({size} m left): what stands there is a door, a door leaf or a wrong piece of wall if the scan shows a way",
     "ceiling_hole": "hole of {size} m2 in the ceiling here: close it (room outline, room heights) unless the scan shows a void",
     "open_edge": "the outer shell is open for {size} m here: a wall is missing or too short (wall_continuation, extend_wall, add_wall "
                  "where the scan shows it), or the room outline is wrong",
@@ -44,7 +45,7 @@ def measure(plan: Any) -> list[dict[str, Any]]:
         if kind not in TEXTS:
             continue
         rows.append({"kind": kind, "ids": _elements(plan, item), "at": item.get("at"), "size": item.get("size"),
-                     "text": TEXTS[kind].format(size=item.get("size"))})
+                     "text": TEXTS[kind].format(size=item.get("size"), end=item.get("end"))})
     order = {kind: index for index, kind in enumerate(TEXTS)}
     return sorted(rows, key=lambda row: order[row["kind"]])[:MAX_FINDINGS]
 

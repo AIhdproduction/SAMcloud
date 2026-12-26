@@ -654,7 +654,7 @@ def _run_export(project: Path, **kwargs: Any) -> dict[str, Any]:
         LOGGER,
         mode="indoor",
         variant="ortho",
-        **kwargs,
+        **{"language": "de", **kwargs},
     )
     return json.loads(
         (project / "products" / "dxf" / "export" / "last_export.json").read_text(

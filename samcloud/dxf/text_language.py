@@ -57,7 +57,7 @@ TEXT_ATTRIBUTE_TAGS = frozenset({"LABEL", "label", "TYP", "KRONE", "STAMM", "HOE
 # Most specific patterns first; ``height_label`` ("{name} h={height}") is the catch-all and comes last.
 PATTERN_ORDER: tuple[str, ...] = (
     "room_area", "room_generic", "door_head", "door", "passage_head", "passage", "window", "tree_label",
-    "tree_crown_text", "tree_trunk_text", "shrub_text", "roof_flat", "roof_ridge", "tree_crown_attr",
+    "stair_label", "tree_crown_text", "tree_trunk_text", "shrub_text", "roof_flat", "roof_ridge", "tree_crown_attr",
     "tree_trunk_attr", "tree_height_attr", "building_number", "height_label",
 )
 
