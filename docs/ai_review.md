@@ -7,7 +7,15 @@ SAMcloud can use a language model to check and improve the DXF / IFC model of a 
 
 Both are on by default and use your Claude subscription unless you choose another provider. A cloud provider only gets
 pictures and plan data after you have saved the AI settings once and agreed. A missing or expired login is reported at the
-start of a run; the run then goes on without the AI review and never uses another provider instead. Settings:
+start of a run; the run then goes on without the AI review and never uses another provider instead. With the Claude
+subscription one very small request before a long run also shows a used-up usage limit and names its reset time. The AI
+settings and the project form show which account the `claude` program is logged in with and until when (`claude auth login`
+changes it); the account is only shown on the screen and never written to a log, report or shared page.
+
+When a limit or an expired login stops a review in the middle, its changes stay and the report lists the open objects. Go on
+with only these: the button on the DXF page ("Continue with the open objects") or `--ai-review-fresh open`
+(`samcloud.dxf.jobs run_all`, `samcloud.engine.auto_dxf`, `samcloud.drone.run_environment`). If the plan was computed again in
+the meantime, everything is checked. Settings:
 **Settings → AI assistant**. Defaults: `config/ai_assistant.yaml`. Your own choices are stored in
 `<user config dir>/SAMcloud/ai_settings.yaml`. Keys and tokens are stored in `ai_credentials.yaml` in the same folder,
 owner-only and outside the repository. The user config dir is `%APPDATA%` on Windows and `~/.config` on Linux / macOS.

@@ -14,7 +14,13 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options, provider_question_card
+from samcloud.app.components.assistant_settings import (
+    account_line,
+    choice_options,
+    claude_controls,
+    provider_options,
+    provider_question_card,
+)
 from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
@@ -583,7 +589,10 @@ def render() -> None:
                         t("assistant.model_picker.provider_setup"), "/settings"
                     ).mark("create-ai-notice-setup")
                 create_ai_notice.set_visibility(False)
+                with ui.column().classes("w-full") as create_ai_account:
+                    refresh_account = account_line(lambda: ai_settings)
 
+                account_known: list[bool] = []  # asked once, not on every change of the model
                 update_effort = bind_effort(create_ai_effort, ai_defaults["provider"], ai_defaults["effort"])
 
                 def refresh_create_ai_effort() -> None:
@@ -604,6 +613,12 @@ def render() -> None:
 
                 def refresh_create_ai_notice() -> None:
                     provider = str(create_ai_provider.value or "")
+                    if provider != "claude_code":
+                        create_ai_account.set_visibility(False)
+                    elif not create_ai_account.visible or not account_known:
+                        account_known.append(True)
+                        create_ai_account.set_visibility(True)
+                        ui.timer(0.05, refresh_account, once=True)
                     key = provider_notice(provider, ai_settings, ai_credentials)
                     if not key:
                         create_ai_notice.set_visibility(False)

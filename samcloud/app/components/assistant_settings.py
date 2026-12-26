@@ -217,6 +217,32 @@ def provider_question_card(on_switch: Callable[[AssistantSettings], None]) -> No
                 "outline no-caps").mark("provider-question-stay")
 
 
+def account_line(settings: Callable[[], Any]) -> Callable[[], Any]:
+    """A line with the account the claude program is logged in with, how long that login is valid and how to change it.
+    Only on the screen: the account goes into no log, report or shared page.  Returns the coroutine that fills it."""
+    with ui.column().classes("w-full gap-0"):
+        shown = ui.label("").classes("text-sm").mark("claude-account")
+        ui.label(t("assistant.settings.account.change")).classes("text-sm sam-muted").mark("claude-account-change")
+
+    async def refresh() -> None:
+        from samcloud.assistant.providers import claude_code
+
+        shown.set_text(t("assistant.settings.account.checking"))
+        account = await run.io_bound(claude_code.cli_account, settings())
+        if shown.is_deleted:
+            return
+        if not account:
+            shown.set_text(t("assistant.settings.account.unknown"))
+        elif not account["logged_in"]:
+            shown.set_text(t("assistant.settings.account.none"))
+        else:
+            who = " · ".join(part for part in (account["email"], account["organisation"], account["plan"]) if part)
+            until = account["until"].strftime("%d.%m.%Y %H:%M") if account["until"] else "?"
+            shown.set_text(t("assistant.settings.account.signed_in", who=who or "?", until=until))
+
+    return refresh
+
+
 def static_choice_provider(provider_name: str) -> bool:
     """Providers that can display a full selection before discovery finishes."""
     return provider_name in CLAUDE_PROVIDERS
@@ -512,6 +538,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             ui.label(t("ai_review.settings.claude_code_hint")).classes(
                 "text-sm sam-muted"
             ).mark("assistant-claude-code-hint")
+            refresh_account = account_line(lambda: form["settings"])
             with (
                 ui.column()
                 .classes("w-full gap-1")
@@ -963,6 +990,8 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
             cloud_box.set_visibility(name in CLOUD_PROVIDERS)
             key_box.set_visibility(uses_api_key(name))
             claude_code_box.set_visibility(name == CLAUDE_CODE)
+            if name == CLAUDE_CODE:
+                ui.timer(0.05, refresh_account, once=True)
             refresh_key_status()
             refresh_oauth_status()
             refresh_model_capabilities()

@@ -391,6 +391,13 @@ def _read_runs(path: Path) -> list[dict[str, Any]]:
     )
 
 
+def can_continue(report: dict[str, Any] | None) -> bool:
+    """True when a review left elements open: a used-up limit, an expired login, the time limit."""
+    report = report or {}
+    return bool(report.get("open_elements")) or (
+        report.get("status") in ("failed", "incomplete") and report.get("stop_error_kind") in ("auth", "rate_limited"))
+
+
 def latest_review(project_dir: Path | str, scope: str) -> dict[str, Any] | None:
     """Newest entry of ``reports/ai_review_<scope>.json``; None without one."""
     runs = _read_runs(review_report_path(project_dir, scope))
@@ -1350,7 +1357,7 @@ def run_review_step(
     progress: Progress | None = None,
     cancel_check: Callable[[], bool] | None = None,
     poll_seconds: float = 0.25,
-    fresh: bool = False,
+    fresh: bool | str = False,
     reexport: bool | None = None,
     exporter: Exporter | None = None,
     language: str | None = None,
@@ -1359,7 +1366,8 @@ def run_review_step(
     ``samcloud.dxf.cancel.Cancelled`` when ``cancel_check`` says the job was cancelled).
 
     ``fresh`` (CLI ``--ai-review-fresh 1``) first undoes the earlier automatic-review edits of the scope
-    (:func:`undo_review_edits`; user edits stay) and implies ``ai_review`` unless it is explicitly False. With Ollama the
+    (:func:`undo_review_edits`; user edits stay) and implies ``ai_review`` unless it is explicitly False. ``"open"``
+    (CLI ``--ai-review-fresh open``) undoes nothing and checks only what the last review left open. With Ollama the
     step releases this process's unused GPU memory before the review (:func:`prepare_gpu`) and unloads the model after
     it (:func:`unload_ollama`), also after a failure or the hang guard.
 
@@ -1386,7 +1394,7 @@ def run_review_step(
         if automatic_opus(settings.provider, settings.model):
             settings = _with(settings, model=effective_model(settings, network=True))
     extras: dict[str, Any] = {}
-    if active and fresh:  # before the auto stage: a fresh review also runs the auto tools again
+    if active and fresh and fresh != "open":  # before the auto stage: a fresh review also runs the auto tools again
         undone = undo_review_edits(project_dir, scope, kind, logger=log)
         extras["undone_edits"] = int(undone.get("undone") or 0)
         log(
@@ -1458,6 +1466,7 @@ def run_review_step(
                 settings=settings,
                 logger=review_log,
                 progress=guarded_progress,
+                **({"only_open": True} if fresh == "open" else {}),
             )
         except BaseException as error:  # noqa: BLE001 - reported below, never propagated into the export
             box["error"] = error

@@ -105,7 +105,8 @@ def _cli(monkeypatch: pytest.MonkeyPatch, state: dict, kind: str = "ok") -> list
 
 def test_login_states(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _cli(monkeypatch, {"loggedIn": True, "loginExpiresAt": "2099-01-01T00:00:00.000Z"})
-    assert claude_code.login_problem(None, {}, probe=True) == "" and not calls
+    assert claude_code.login_problem(None, {}) == "" and not calls
+    assert claude_code.login_problem(None, {}, probe=True) == "" and calls == ["request"]  # one tiny request before a long run
     _cli(monkeypatch, {"loggedIn": False})
     assert claude_code.login_problem(None, {})
     calls = _cli(monkeypatch, {"loggedIn": True, "loginExpiresAt": "2020-01-01T00:00:00.000Z"}, "auth")
