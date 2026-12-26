@@ -600,8 +600,8 @@ def carry_openings(records: list[dict], openings: list[Opening], surfaces: list)
 
 
 def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, config=None, context_points: PointSet | None = None,
-                             lines: np.ndarray | None = None, photo: dict | None = None) -> tuple[list[Opening], list[QAEntry]]:
-    """Return plausible outdoor openings and QA entries for every rejected candidate.
+                             lines: np.ndarray | None = None, photo: dict | None = None, surfaces=None) -> tuple[list[Opening], list[QAEntry]]:
+    """Return plausible outdoor openings and QA entries for every rejected candidate (``surfaces``: walls to search, default those of the model).
 
     `context_points` (the whole working cloud) adds the window/door-class points near the building; with
     `openings.method: grid` (default) the facade grid detector (window points + facade holes + piers) is used,
@@ -619,7 +619,7 @@ def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, confi
 
         photo_cfg = photo_settings(cfg.get("photo"))
     ps = _with_context(ps, model, context_points, float(grid["context_radius_m"]))
-    surfaces = facade_surfaces(model, facades)
+    surfaces = facade_surfaces(model, facades) if surfaces is None else surfaces
     points = np.asarray(ps.xyz, dtype=float)
     labels = np.asarray(ps.classes)
     view_count = None if ps.view_count is None else np.asarray(ps.view_count)

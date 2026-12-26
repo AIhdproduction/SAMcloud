@@ -155,7 +155,7 @@ def numbering_surfaces(model: BuildingModel) -> list[SimpleNamespace]:
     """Wall faces (``face_indices``, ``length``) grouped as the wall ids were first given out: in mesh order, by the plane
     offsets at the frame origin.  Only for the numbers of the walls (stored edits name them), not for their geometry."""
     vertices, faces = np.asarray(model.vertices, dtype=float), np.asarray(model.faces, dtype=int)
-    planes: list[tuple[np.ndarray, float, list[int]]] = []
+    planes: list[tuple[np.ndarray, float, list[int]]] = []  # (normal, offset, faces)
     for index in np.flatnonzero(np.asarray(model.face_roles) == 1):
         try:
             normal, offset = _canonical_plane(vertices[faces[index]])
@@ -168,16 +168,27 @@ def numbering_surfaces(model: BuildingModel) -> list[SimpleNamespace]:
                 break
         else:
             planes.append((normal, offset, [int(index)]))
-    return [SimpleNamespace(face_indices=tuple(members), length=float(np.ptp(vertices[faces[members]].reshape(-1, 3)[:, :2] @ (-normal[1], normal[0]))))
-            for normal, _, members in planes]
+    return [SimpleNamespace(face_indices=tuple(members), length=float(np.ptp(vertices[faces[members]].reshape(-1, 3)[:, :2] @ (-normal[1], normal[0]))),
+                            normal=normal, offset=offset)
+            for normal, offset, members in planes]
 
 
-def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report: dict | None = None) -> list[FacadeSurface]:
-    """Return one mesh-exact surface for each coplanar LoD2 wall face group."""
+def _numbering_groups(model: BuildingModel) -> list[dict]:
+    vertices, faces = np.asarray(model.vertices, dtype=float), np.asarray(model.faces, dtype=int)
+    groups = []
+    for surface in numbering_surfaces(model):
+        corners = [vertices[faces[index]] for index in surface.face_indices]
+        groups.append({"normal": surface.normal, "offset": surface.offset, "faces": list(surface.face_indices), "vertices": corners,
+                       "outward": [_unit(np.cross(corner[1] - corner[0], corner[2] - corner[0])[:2]) for corner in corners]})
+    return groups
+
+
+def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report: dict | None = None, as_numbered: bool = False) -> list[FacadeSurface]:
+    """Return one mesh-exact surface for each coplanar LoD2 wall face group (``as_numbered``: of :func:`numbering_surfaces`)."""
     surfaces: list[FacadeSurface] = []
     if report is not None:
         report.setdefault("degenerate_wall_triangles", 0)
-    for group in _detached_parts(_group_wall_faces(model, report)):
+    for group in _detached_parts(_numbering_groups(model) if as_numbered else _group_wall_faces(model, report)):
         vertices = np.concatenate(group["vertices"], axis=0)
         plane = _match_plane(group["normal"], vertices[:, :2].mean(axis=0), facades)
         direction = _direction(group["normal"], plane)

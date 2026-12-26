@@ -10,7 +10,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from samcloud.buildings import roof_choice
-from samcloud.buildings.facades import facade_surfaces
+from samcloud.buildings.facades import facade_surfaces, numbering_surfaces
 from samcloud.buildings.openings import carry_openings, facade_grid_candidates, grid_settings, opening_records
 from samcloud.buildings.reconstruct import _partition_options
 from samcloud.buildings.roof_plan import _tidy, plan_partition, without_slivers
@@ -407,6 +407,14 @@ def test_windows_of_the_first_roof_move_onto_the_straightened_wall():
     carried, lost = carry_openings(records, [_window(host.facade_index, 1.1, 2.1)], second)
     assert lost == [] and [(item.facade_index, round(item.u0, 2), round(item.u1, 2), item.status) for item in carried] == [
         (host.facade_index, 5.0, 6.0, "warning"), (host.facade_index, 8.65, 9.55, "warning")]
+    assert len(carry_openings(records + records, [], second)[0]) == 3  # measured twice on the first roof, placed once
     # no wall of this direction within reach, or none this high: the window is lost
     for walls in (_walls(((0.0, 1.5), (10.0, 1.5))), _walls(((5.0, 0.0), (5.0, 8.0))), _walls(((0.0, 0.0), (10.0, 0.0)), z=1.5)):
         assert len(carry_openings(records, [], facade_surfaces(walls, []))[1]) == 3
+
+
+def test_the_first_roof_is_searched_for_windows_on_the_walls_as_numbered_too():
+    model = _walls(((0.0, 0.0), (6.0, 0.0)), ((6.0, 0.0), (6.0, 8.0)))
+    walls = facade_surfaces(model, [], as_numbered=True)
+    assert [wall.face_indices for wall in walls] == [group.face_indices for group in numbering_surfaces(model)]
+    assert [round(wall.length, 3) for wall in walls] == [6.0, 8.0]

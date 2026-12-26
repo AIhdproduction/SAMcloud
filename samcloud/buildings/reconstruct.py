@@ -1371,10 +1371,16 @@ def _openings_of_first(first: BuildingModel, second: BuildingModel, instance_poi
     from samcloud.buildings.facades import facade_surfaces
     from samcloud.buildings.openings import carry_openings, detect_building_openings, opening_records
 
-    found, walls = zip(*((detect_building_openings(instance_points, model, [], dtm_sampler=kwargs["dtm_sampler"], config=cfg, context_points=kwargs.get("context_points"))[0],
-                          facade_surfaces(model, [])) for model in (first, second)))
-    records = [record for record in opening_records(found[0], walls[0]) if record["points"]]  # a hole without window points is no evidence
-    return records, carry_openings(records, found[1], walls[1])[1]
+    def found(model: BuildingModel, walls: list) -> list:
+        return detect_building_openings(instance_points, model, [], dtm_sampler=kwargs["dtm_sampler"], config=cfg,
+                                        context_points=kwargs.get("context_points"), surfaces=walls)[0]
+
+    records = []
+    for as_numbered in (False, True):  # two walls 10 cm apart joined into one surface can stand too far off the points of one of them
+        walls = facade_surfaces(first, [], as_numbered=as_numbered)
+        records += [record for record in opening_records(found(first, walls), walls) if record["points"]]  # a hole without window points is no evidence
+    walls = facade_surfaces(second, [])
+    return records, carry_openings(records, found(second, walls), walls)[1]
 
 
 def shapely_contains(polygon, x, y):
