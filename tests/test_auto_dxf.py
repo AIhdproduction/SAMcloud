@@ -729,6 +729,20 @@ def test_storeys_of_an_older_detector_are_detected_again_once(tmp_path: Path, mo
     assert [call["action"] for call in jobs.calls] == ["run_all"] * 3
 
 
+def test_storeys_renamed_or_moved_by_hand_survive_a_newer_detector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.app.dxf_controller import DxfPageController
+    from samcloud.dxf.jobs import levels_redetect_reason
+
+    for number, change in enumerate((lambda c: c.rename_level("level_1", "Keller"), lambda c: c.move_level("level_1", floor_z=0.3))):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        project, cloud = _detector_project(folder, monkeypatch, MOVED, detector=LEVELS_DETECTOR_VERSION - 1)
+        assert "improved" in levels_redetect_reason(project, cloud)
+        change(DxfPageController(project))
+        stored = load_state(project).levels
+        assert levels_redetect_reason(project, cloud) is None and load_state(project).levels == stored
+
+
 @pytest.mark.parametrize(("options", "found"), [
     ({"detector": LEVELS_DETECTOR_VERSION}, MOVED),
     ({"detector": LEVELS_DETECTOR_VERSION + 1}, MOVED),

@@ -17,7 +17,8 @@ from samcloud.dxf.config import DxfExportConfig, LevelsConfig, load_dxf_config
 
 # Raise when detect_levels can find other storeys in the same cloud: automatically detected storeys of an older version are
 # detected again at the next export (samcloud.dxf.jobs.levels_redetect_reason). 2: storeys on slabs without floor-class points.
-LEVELS_DETECTOR_VERSION = 2
+# 3: a gallery or a landing does not end a high room; stairs, landings and yards of a combined capture are no storeys.
+LEVELS_DETECTOR_VERSION = 3
 HIGH_ROOM_CELL_M = 0.25
 HIGH_ROOM_SHARE = 0.5
 
