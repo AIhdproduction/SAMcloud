@@ -75,7 +75,7 @@ def default_judge(project: Path, scope: str, kind: str, settings: Any, scorer: C
                   ) -> Callable[[Any, Any, list[str], Any], dict[str, Any]]:
     """The score-guard rule of the auto stage: ``judge(base, proposal_model, touched_ids, before_card)`` ->
     ``{"ok", "reason", "score_before", "score_after", "hard_veto"}``."""
-    from samcloud.assistant.score_guard import HARD_CHECKS, guard_score, paired_scores, regressions
+    from samcloud.assistant.score_guard import HARD_CHECKS, _cut_hard, guard_score, paired_scores, regressions
 
     depth = None
     if bool(getattr(settings, "review_depth", True)):
@@ -88,7 +88,9 @@ def default_judge(project: Path, scope: str, kind: str, settings: Any, scorer: C
 
     def judge(base: Any, model: Any, touched: list[str], before_card: Any) -> dict[str, Any]:
         after_card = scorer(model)
-        out: dict[str, Any] = {"ok": True, "reason": "", "hard_veto": False, "score_before": None, "score_after": None}
+        out: dict[str, Any] = {"ok": True, "reason": "", "hard_veto": False, "score_before": None, "score_after": None,
+                               "incomplete": sorted({str(item) for card in (before_card, after_card)
+                                                     for item in getattr(card, "incomplete", None) or []})}
         if before_card is not None and after_card is not None:
             before, after = guard_score(before_card), guard_score(after_card)
             if getattr(before_card, "incomplete", None) or getattr(after_card, "incomplete", None):
@@ -102,6 +104,11 @@ def default_judge(project: Path, scope: str, kind: str, settings: Any, scorer: C
             if before is not None and after is not None and float(after) < float(before) - SCORE_TOLERANCE:
                 out.update(ok=False, reason=f"quality score {float(before):.2f} -> {float(after):.2f}")
                 return out
+        cut = sorted(_cut_hard(before_card) | _cut_hard(after_card))
+        if cut or (before_card is not None and after_card is None):
+            out.update(ok=False, unfinished=True, reason="hard checks not evaluated (time limit): " + ", ".join(cut) if cut
+                       else "no quality score of the result")
+            return out
         if depth is not None and getattr(depth, "available", False):
             for element_id in touched[:24]:
                 row = depth.compare(base, model, element_id)
@@ -221,6 +228,13 @@ def run_auto_stage(project: Path | str, scope: str, kind: str, settings: Any = N
                 _record(library, dry_run, entry.id, {"project": digest, "accepted": 0, "rejected": int(row["refused"]),
                                                    "score_delta": 0.0, "hard_veto": False})
                 continue
+            if proposal.needs_confirmation():  # removals and large changes: nobody is here to confirm them
+                row.update(status="needs_confirmation", changes=len(proposal.summary()),
+                           reason="removals or many changes need a confirmation; nothing was applied")
+                _record(library, dry_run, entry.id, {"project": digest, "accepted": 0, "rejected": int(row["refused"]),
+                                                   "score_delta": None, "hard_veto": False})
+                _log(logger, f"auto stage: {name} needs a confirmation, not applied")
+                continue
             check = _qa(domain, proposal, base, project, str(scope)) if (qa or not dry_run) else None
             if check is None:
                 row["qa"] = "skipped (dry run)"
@@ -235,6 +249,8 @@ def run_auto_stage(project: Path | str, scope: str, kind: str, settings: Any = N
             touched = _touched(proposal)
             verdict = judge(base, proposal.plan, touched, before_card)
             row.update(score_before=verdict.get("score_before"), score_after=verdict.get("score_after"))
+            if verdict.get("incomplete"):
+                row["incomplete"] = list(verdict["incomplete"])
             delta = None
             if verdict.get("score_before") is not None and verdict.get("score_after") is not None:
                 delta = round(float(verdict["score_after"]) - float(verdict["score_before"]), 3)
@@ -242,6 +258,12 @@ def run_auto_stage(project: Path | str, scope: str, kind: str, settings: Any = N
             if dry_run:
                 row.update(status="would_apply" if verdict.get("ok") else "would_take_back",
                            reason=str(verdict.get("reason") or why)[:240])
+                continue
+            if not verdict.get("ok") and verdict.get("unfinished"):  # nobody's fault: the tool stays, nothing is applied
+                row.update(status="not_judged", reason=str(verdict.get("reason") or "")[:240])
+                _record(library, dry_run, entry.id, {"project": digest, "accepted": 0, "rejected": int(row["refused"]),
+                                                   "score_delta": None, "hard_veto": False})
+                _log(logger, f"auto stage: {name} not applied ({row['reason']})")
                 continue
             if not verdict.get("ok"):
                 row.update(status="taken_back", reason=str(verdict.get("reason") or "worse")[:240])
@@ -297,7 +319,7 @@ def _run_one(entry: Any, project: Path, scope: str, kind: str, settings: Any, do
     edits, warnings = validate_edits(outcome.get("edits") or [], kind,
                                      max_edits=int(getattr(load_script_settings(), "scripts_max_edits", 50) or 50),
                                      default_reason=f"auto tool {name}")
-    refused = len(warnings)
+    refused, warnings = len(warnings), list(warnings)
     for index, edit in enumerate(edits):
         params = dict(edit.get("params") or {})
         if edit.get("target") not in (None, ""):
@@ -307,6 +329,7 @@ def _run_one(entry: Any, project: Path, scope: str, kind: str, settings: Any, do
         result = dispatch(ctx, ToolCall(f"auto-{entry.id}-{index}", str(edit["op"]), params))
         if result.error:
             refused += 1
+            warnings.append(str(result.content)[:160])
     return {"proposal": ctx.proposal, "edits": len(edits), "refused": refused,
             "why": "; ".join(warnings[:2]) if warnings else ""}
 

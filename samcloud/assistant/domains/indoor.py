@@ -220,12 +220,10 @@ class IndoorDomain(AssistantDomain):
         from samcloud.assistant.edits import Proposal
 
         proposal = Proposal(base)
-        if getattr(self, "protect_visible", False):
-            proposal.visible_cloud = self._visible_cloud
-        return proposal
+        return self.protected(proposal)
 
     def _visible_cloud(self) -> Any:
-        """The cloud for the check that nothing scanned is removed (None: no cloud, nothing to check against)."""
+        """The cloud for the check that nothing scanned is taken away; None: not readable, removals are refused."""
         from samcloud.assistant.pointcloud import CloudUnavailable, ProjectCloud
 
         try:

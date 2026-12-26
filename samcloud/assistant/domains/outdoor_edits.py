@@ -1689,7 +1689,9 @@ class OutdoorProposal:
         self.created: list[str] = []
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []
-        self.visible_cloud: Any = None  # the automatic review: () -> cloud, removals of scanned elements are refused
+        self.visible_cloud: Any = None  # automatic edits: () -> cloud, taking scanned elements away is refused (visible_guard)
+        self.visible_start: Any = None  # ... measured against the model the automatic run started from
+        self.visible_links: dict[int, set[str]] = {}  # op index -> the elements that op was only allowed for
         self._support = support
         self._project = project
 
@@ -1742,10 +1744,11 @@ class OutdoorProposal:
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(self.plan, op.target)
         changes = spec.handler(ctx, op)
-        if not replay and self.visible_cloud is not None:
+        if self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
             from samcloud.assistant.visible_guard import check_outdoor
 
-            check_outdoor(self.plan, work, changes, op.params, self.visible_cloud())
+            self.visible_links[len(self.ops)] = check_outdoor(self.plan, work, changes, op.params, self.visible_cloud(),
+                                                             self.visible_start or self.base)
         _seat_changed_doors(work, changes)
         _label_changes(changes, labels_before, display_labels(work))
         created = [change.element_id for change in changes if change.change == "added"]

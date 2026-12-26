@@ -105,6 +105,20 @@ class AssistantDomain(ABC):
         """The model on disk (default: :meth:`load_base`)."""
         return self.load_base()
 
+    protect_visible = True  # every automatic way; only the chat, where the user decides, switches it off
+    _visible_start: Any = None
+
+    def protected(self, proposal: Any) -> Any:
+        """``proposal`` with the check that nothing the scan shows is taken away (:mod:`samcloud.assistant.visible_guard`)."""
+        if self.protect_visible:
+            if self._visible_start is None:
+                self._visible_start = proposal.base
+            proposal.visible_cloud, proposal.visible_start = self._visible_cloud, self._visible_start
+        return proposal
+
+    def _visible_cloud(self) -> Any:
+        return None
+
     @abstractmethod
     def new_proposal(self, base: Any) -> Any:
         """A proposal on ``base``: ``.apply(op)``, ``.changes``, ``.summary()``, ``.needs_confirmation()``, ``.plan``,

@@ -241,6 +241,7 @@ def outdoor(tmp_path: Path) -> Any:
     from samcloud.assistant.domains.outdoor import OutdoorDomain
 
     domain = OutdoorDomain(copy_project(tmp_path), "site", mode="outdoor")
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
     return domain, domain.load_base()
 
 

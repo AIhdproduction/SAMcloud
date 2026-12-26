@@ -206,6 +206,8 @@ class AssistantService:
 
         try:
             self._domain = domain_for(self.project, self.level_id, mode=self.mode)
+            if self._domain is not None:
+                self._domain.protect_visible = False  # the chat: the user decides and confirms every removal
         except Exception as error:  # noqa: BLE001 - a broken registry means "no domain"
             LOGGER.warning(
                 "assistant: project type not recognised (%s)", type(error).__name__
@@ -250,7 +252,9 @@ class AssistantService:
             )
         from samcloud.assistant.domains.indoor import IndoorDomain
 
-        return IndoorDomain(self.project, self.level_id, mode=self.mode)
+        fallback = IndoorDomain(self.project, self.level_id, mode=self.mode)
+        fallback.protect_visible = False
+        return fallback
 
     @property
     def domain_kind(self) -> str | None:

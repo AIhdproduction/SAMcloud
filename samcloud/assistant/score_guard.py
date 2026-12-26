@@ -205,6 +205,11 @@ def _unfinished(card: Any, check_id: str | None = None) -> bool:
     return bool(cut) if check_id is None else check_id in cut
 
 
+def _cut_hard(card: Any) -> set[str]:
+    """The hard checks the time limit cut off."""
+    return {str(item) for item in getattr(card, "incomplete", None) or []} & HARD_CHECKS
+
+
 def _score_of(check: Any) -> float:
     try:
         return min(1.0, max(0.0, float(getattr(check, "score", 0.0) or 0.0)))
@@ -465,6 +470,7 @@ class ScoreGuard:
         # The model before the review (keep answers are measured against it), the per-element photo realism at the
         # start, the turns a supported "keep" answer protects, every end-gate take-back and the gate repair rounds
         self.start_model: Any = None
+        self._start_ids: set[str] = set()  # the history edits before the review
         self._start_realism: dict[str, float] = {}
         self._cloud: Any = None
         self._last_depth_views: dict[str, int] = {}
@@ -901,6 +907,7 @@ class ScoreGuard:
         self._model = model
         self.start_model = model
         self._known = self._all_ids()
+        self._start_ids = set(self._known)
         if not self.enabled:
             return
         if card is None:
@@ -1053,6 +1060,8 @@ class ScoreGuard:
 
     def _op_touches(self, ops: list[dict[str, Any]], base: Any, cloud: Any) -> list[set[str]] | None:
         """The elements each op of a stored edit touches, by replaying the ops one by one on ``base``."""
+        from samcloud.assistant.visible_guard import bundles
+
         if base is None:
             return None
         try:
@@ -1065,6 +1074,11 @@ class ScoreGuard:
                 if target not in (None, ""):
                     ids.add(str(target))
                 touches.append(ids)
+            # An edit that was only allowed for another one shares its fate (a deletion and its replacement)
+            for bundle in bundles(ops, getattr(proposal, "visible_links", None)):
+                together = set().union(*(touches[index] for index in bundle))
+                for index in bundle:
+                    touches[index] = together
             return touches
         except Exception as error:  # noqa: BLE001 - not replayable op by op: the whole turn is the unit
             LOGGER.info("score guard: ops not replayable one by one (%s)", type(error).__name__)
@@ -1144,6 +1158,7 @@ class ScoreGuard:
             if touches is None or keep_failed or ids & culprits:
                 target = op.get("target") if isinstance(op, dict) else None
                 key = str(target) if target not in (None, "") else ",".join(sorted(ids)) or f"op {len(groups) + 1}"
+                key = next((name for name, group in groups.items() if any(ids and ids is other for _op, other in group)), key)
                 groups.setdefault(key, []).append((op, ids))
         rescued_keys: set[str] = set()
         tried = 0
@@ -1457,12 +1472,11 @@ class ScoreGuard:
     # ------------------------------------------------------------------------------------------------ finish
     def finalize(self) -> None:
         """End rules: open regressions are taken back, and the score may not end below the start."""
-        if not self.active:
-            return
-        try:
-            self._finalize()
-        except Exception as error:  # noqa: BLE001 - the guard never breaks the review
-            LOGGER.warning("score guard: end rules not applied (%s)", type(error).__name__, exc_info=True)
+        for step in ((self._finalize,) if self.active else ()) + (self._recheck_visible,):
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - the guard never breaks the review
+                LOGGER.warning("score guard: end rules not applied (%s)", type(error).__name__, exc_info=True)
 
     def _undo_turn(self, record: TurnRecord, why: str, reason: str = "", *, blamed: set[str] | None = None,
                    sort_out: bool = True) -> None:
@@ -1491,8 +1505,10 @@ class ScoreGuard:
         record.sorted_out = True
         all_changes = max(len(ops), record.changes)
         groups: dict[str, list[dict[str, Any]]] = {}
-        for op in ops:
-            groups.setdefault(",".join(sorted(_op_target(op))) or f"op {len(groups) + 1}", []).append(op)
+        names = [",".join(sorted(_op_target(op))) or f"op {index + 1}" for index, op in enumerate(ops)]
+        for bundle in self._bundles(ops, names):
+            key = next((names[index] for index in bundle if names[index] in blamed), names[bundle[0]])
+            groups[key] = [ops[index] for index in bundle]
         clean = self._rescore()
         photo_part = record.active  # the photo-accepted ops are already applied again: these are the others
         if clean is None or len(groups) < (1 if photo_part else 2):  # a single group is the cause itself
@@ -1514,13 +1530,15 @@ class ScoreGuard:
                 trial = self._rescore()
                 lost = [] if trial is None else regressions(clean, trial)
                 lower = [] if trial is None else gate_failures(clean, trial, tolerance=GATE_EPS)
-                if trial is not None and not lost and not lower:
+                cut = _cut_hard(trial) - _cut_hard(clean)
+                if trial is not None and not lost and not lower and not cut:
                     good.extend(keys)
                     edits.append(edit_id)
                     card = trial
                     return
                 why = ("; ".join(item.text() for item in lost[:2])
-                       or "; ".join(f"{name} {before:.1f} -> {after:.1f}" for name, after, before in lower) or "no score")
+                       or "; ".join(f"{name} {before:.1f} -> {after:.1f}" for name, after, before in lower)
+                       or (f"not evaluated (time limit): {', '.join(sorted(cut))}" if cut else "no score"))
                 self._undo([edit_id], None)
                 if edit_id in self.reverted_edits:  # never reported: it only lived inside the guard
                     self.added_edits.remove(edit_id)
@@ -1597,6 +1615,42 @@ class ScoreGuard:
         self.added_edits.append(accepted.edit_id)
         return accepted.edit_id
 
+    def _bundles(self, ops: list[dict[str, Any]], names: list[str] | None = None) -> list[list[int]]:
+        """The ops that only stand together (a deletion and the element that replaces it); the same ``names`` join too."""
+        from samcloud.assistant.visible_guard import bundles
+
+        links = None
+        if getattr(self.domain, "protect_visible", False):
+            proposal = self.domain.new_proposal(self._load())
+            try:
+                for op in ops:
+                    proposal.apply(copy.deepcopy(op), cloud=self._cloud, replay=True)
+            except Exception as error:  # noqa: BLE001 - the later ops are refused on their own when they do not apply
+                LOGGER.info("score guard: ops not replayable for their links (%s)", type(error).__name__)
+            links = getattr(proposal, "visible_links", None)
+        return bundles(ops, links, names)
+
+    def _recheck_visible(self) -> None:
+        """A deletion that was allowed for its replacement goes back when the replacement was taken back."""
+        from samcloud.assistant.visible_guard import unexplained_edits
+
+        if not self.reverted_edits or self.start_model is None or not getattr(self.domain, "protect_visible", False):
+            return
+        for _round in range(len(self.turns) + 1):
+            records = [row for row in self._history().active_edits() if str(row.get("id")) not in self._start_ids]
+            bad = unexplained_edits(self.domain.new_proposal(self.start_model), records)
+            if not bad:
+                return
+            for edit_id in reversed(bad):
+                why = "it takes away what the scan shows, and its replacement was taken back"
+                record = next((turn for turn in self.turns if turn.active and edit_id in turn.edit_ids), None)
+                if record is not None:
+                    self._undo_turn(record, why, f"visible in the scan: {why}")
+                else:
+                    self._undo([edit_id], None)
+                    self._say(f"edit {edit_id} taken back at the end ({why})")
+            self.current = self._rescore()
+
     def _undo_turn_keep_photos(self, record: TurnRecord, item: Regression) -> bool:
         """End rule for an open regression of a turn with photo-accepted elements: the turn is undone and only
         the ops of the photo-accepted elements are applied again (a point check never takes them back, see the module
@@ -1604,7 +1658,8 @@ class ScoreGuard:
         ops, prompt = self._record_ops(record)
         from samcloud.assistant.edit_evidence import op_elements
 
-        keep = [op for op in ops if op_elements(op) and op_elements(op) <= set(record.photo_accepted)]
+        good = [bool(op_elements(op)) and op_elements(op) <= set(record.photo_accepted) for op in ops]
+        keep = [ops[index] for bundle in self._bundles(ops) if all(good[index] for index in bundle) for index in bundle]
         self._undo_turn(record, f"open regression: {item.text()}", _regression_reason(item), sort_out=False)
         edit_id = self._reapply(keep, prompt, "the photo-accepted part of the turn")
         if edit_id is None:
@@ -1678,9 +1733,9 @@ class ScoreGuard:
             if item not in self.pending:
                 continue  # fixed by taking back an earlier regression's turn
             record = next((turn for turn in self.turns if turn.turn == item.turn and turn.active), None)
-            if _unfinished(self.current, item.check_id):
-                self._say(f"{item.check_id}: not evaluated at the end (time limit), so {item.label} is not taken back for it")
-                continue
+            unknown = _unfinished(self.current, item.check_id)
+            if unknown:
+                self._say(f"{item.check_id}: not evaluated at the end (time limit), so nothing disproves the regression of {item.label}")
             if record is None:
                 self._say(f"{item.check_id}: the regression of {item.label} stays open (that turn is no longer applied)")
                 continue
@@ -1688,6 +1743,7 @@ class ScoreGuard:
                 self._say(f"{item.check_id}: {item.label} stays (kept in the gate repair: "
                           f"{self.kept_turns[record.turn][:160]})")
                 continue
+            record.sorted_out = record.sorted_out or unknown  # the check could not tell the good groups from the bad one
             if record.photo_accepted and item.check_id not in HARD_CHECKS:
                 self._undo_turn_keep_photos(record, item)
             else:
@@ -1773,6 +1829,9 @@ class ScoreGuard:
         if hasattr(report, "check_loop_rollbacks"):
             report.check_loop_rollbacks = len(self.check_loop_edits)
             report.check_loop = list(self.check_loop)
+        if hasattr(report, "score_incomplete"):
+            report.score_incomplete = sorted({str(item) for card in (self.start_card, self.current)
+                                              for item in getattr(card, "incomplete", None) or []})
         if hasattr(report, "photo_accepted"):
             rows = [dict(row) for row in self.photo_rows]
             report.photo_accepted = [row for row in rows if row["result"] == "accepted"]

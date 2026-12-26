@@ -24,7 +24,9 @@ TIN_TOLERANCE_M = 0.08  # the synthetic TIN approximates terrain_z within its si
 
 @pytest.fixture(scope="module")
 def domain() -> OutdoorDomain:
-    return OutdoorDomain(shared_project(), "site", mode="outdoor")
+    domain = OutdoorDomain(shared_project(), "site", mode="outdoor")
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
+    return domain
 
 
 @pytest.fixture(scope="module")

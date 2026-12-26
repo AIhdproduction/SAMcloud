@@ -31,6 +31,7 @@ def _indoor_ctx(tmp_path: Path, **kwargs: Any) -> Any:
     from samcloud.assistant.domains.indoor import IndoorDomain
 
     domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
     return domain.tool_context(domain.load_base(), tier="full", **kwargs)
 
 
@@ -136,6 +137,7 @@ def test_review_tool_specs_have_reason_and_no_confirmation_notes(tmp_path: Path)
     from samcloud.assistant.domains.indoor import IndoorDomain
 
     domain = IndoorDomain(make_project(tmp_path, with_cloud=False), LEVEL_ID)
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
     chat = {spec.name: spec for spec in tool_specs(domain, "full")}
     specs = {spec.name: spec for spec in tool_specs(domain, "full", review=True)}
     assert "reason" not in chat["delete_opening"].parameters["properties"]
@@ -455,6 +457,7 @@ def outdoor() -> Any:
     from samcloud.assistant.domains.outdoor import OutdoorDomain
 
     domain = OutdoorDomain(shared_project(), "site", mode="outdoor")
+    domain.protect_visible = False  # these tests edit freely, like the user in the chat
     return domain, domain.load_base()
 
 
@@ -576,6 +579,7 @@ def test_building_and_tree_fits_suggest_the_height_fix() -> None:
 
 def test_one_bad_edit_no_longer_drops_the_whole_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.assistant import agent as agent_module
+    from samcloud.assistant.domains.indoor import IndoorDomain
     from samcloud.assistant.paths import assistant_dir
     from samcloud.assistant.qa import QaResult
     from samcloud.assistant.settings import AssistantSettings
@@ -591,6 +595,7 @@ def test_one_bad_edit_no_longer_drops_the_whole_batch(tmp_path: Path, monkeypatc
         return QaResult(not bad, finding if bad else [], finding if bad else [], None, 0, "x")
 
     monkeypatch.setattr(agent_module, "run_qa", fake_qa)
+    monkeypatch.setattr(IndoorDomain, "protect_visible", False)  # this test is about the QA, not the scan points
 
     def verdict(*ids: str) -> Any:
         return say("REVIEW " + json.dumps({"elements": [{"id": i, "verdict": "fixed", "reason": ""} for i in ids], "suggestions": []}))
@@ -655,7 +660,7 @@ def test_outdoor_review_run_uses_the_outdoor_context_and_deletes_a_phantom(tmp_p
 
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(OutdoorDomain, "_visible_cloud", lambda _self: None)  # the synthetic scan shows this fence (test_ai_visible_guard)
+    monkeypatch.setattr(OutdoorDomain, "protect_visible", False)  # the synthetic scan shows this fence (test_ai_visible_guard)
     project = copy_project(tmp_path / "site")
     domain = OutdoorDomain(project, "site", mode="outdoor")
     base = domain.load_base()

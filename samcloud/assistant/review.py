@@ -462,6 +462,7 @@ class ReviewReport:
     todo_items: int = 0
     todo: list[dict[str, Any]] = field(default_factory=list)  # {id, issue, priority} of the visual pass
     todo_fixed: int = 0  # todo items whose element the review changed
+    score_incomplete: list[str] = field(default_factory=list)  # quality checks the time limit cut off (start or end)
     check_loop_rollbacks: int = 0  # history edits the check loop took back (an element's realism fell)
     check_loop: list[dict[str, Any]] = field(default_factory=list)  # {turn, label, element, before, after}
     provider_profile: dict[str, Any] = field(default_factory=dict)
@@ -2366,7 +2367,6 @@ def _review(
                 },
             }
     domain = _domain(project, scope, kind)
-    domain.protect_visible = True  # the review never removes what the scan shows (visible_guard)
     if domain is None:
         report.status, report.reason = "skipped", _text("no_domain")
         return

@@ -466,12 +466,10 @@ class OutdoorDomain(AssistantDomain):
         from samcloud.assistant.domains.outdoor_edits import OutdoorProposal
 
         proposal = OutdoorProposal(base, support=self.support(), project=self.project)
-        if getattr(self, "protect_visible", False):
-            proposal.visible_cloud = self._visible_cloud
-        return proposal
+        return self.protected(proposal)
 
     def _visible_cloud(self) -> Any:
-        """The cloud for the check that nothing scanned is removed (None: no cloud, nothing to check against)."""
+        """The cloud for the check that nothing scanned is taken away; None: not readable, removals are refused."""
         from samcloud.assistant.domains.outdoor_cloud import OutdoorCloud
         from samcloud.assistant.pointcloud import CloudUnavailable
 
