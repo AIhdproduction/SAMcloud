@@ -6,6 +6,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,6 +174,7 @@ def test_only_the_masked_picture_stays_on_the_disk(ready: tuple[Any, Renderer], 
 
     def render(*arguments: Any) -> list[Path]:
         paths = original(*arguments)
+        assert Path(ctx.project) not in paths[0].parents  # the drawing itself never reaches the project
         drawn.append(cv2.imread(str(paths[0])))
         return paths
 
@@ -192,8 +195,29 @@ def test_only_the_masked_picture_stays_on_the_disk(ready: tuple[Any, Renderer], 
         known = set(folder.iterdir())
         monkeypatch.setattr(privacy_masks, "privacy_image", mask)
         assert not _call(ctx, element_id="W005")[1]
-        [path] = set(folder.iterdir()) - known
-        assert not cv2.imread(str(path)).any()
+        assert set(folder.iterdir()) == known
+
+
+def test_a_hard_abort_leaves_no_drawing_in_the_project_and_the_next_call_cleans_up(ready: tuple[Any, Renderer],
+                                                                                   monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ctx, renderer = ready
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    ctx.project = tmp_path / "project"
+    ctx.project.mkdir()
+    code = (f"import sys, os, tempfile; sys.path.insert(0, {str(Path(splat_view.__file__).parents[2])!r}); tempfile.tempdir = {str(temp)!r}\n"
+            "from samcloud.assistant import splat_view\n"
+            "(splat_view._drawing_folder() / 'view_1.png').write_bytes(b'drawing')\nos._exit(9)")
+    assert subprocess.run([sys.executable, "-c", code], timeout=120).returncode == 9  # killed after the drawing, before the mask
+    [left] = temp.iterdir()
+    assert (left / "view_1.png").exists()
+    own, other = temp / f"{splat_view.TEMP_PREFIX}{os.getpid()}_running", temp / "somebody_else"
+    for folder in (own, other):
+        folder.mkdir()
+    monkeypatch.setattr(splat_view.tempfile, "tempdir", str(temp))
+    assert _call(ctx, element_id="W005")[1]
+    assert sorted(temp.iterdir()) == sorted((own, other))  # only what the killed run left is gone
+    assert len(list(ctx.project.rglob("*.png"))) == 1
 
 
 _OPENED: list[str] | None = None
