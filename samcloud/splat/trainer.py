@@ -241,7 +241,7 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
     watcher.start()
     tail: list[str] = []
     try:
-        with log.open("w", encoding="utf-8") as output:
+        with log.open("w", encoding="utf-8", buffering=1) as output:
             for line in process.stdout:
                 output.write(line)
                 tail = [*tail[-14:], line.rstrip()]
