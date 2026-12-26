@@ -69,6 +69,13 @@ def test_a_short_visit_outside_counts_when_the_user_says_both():
     assert detect.decide({key: ROOM for key in samples}, wanted="both")["scene"] == "indoor"  # nothing outside at all
 
 
+def test_unclear_pictures_follow_their_own_recording():
+    phone = {f"IMG_{index:03d}.jpg": ROOM if index < 20 else WALL for index in range(40)}  # ends in front of a bare wall
+    flight = {f"drone/DJI_{index:03d}.jpg": GARDEN for index in range(20)}
+    sides = detect.decide({**phone, **flight})["sides"]
+    assert {sides[key] for key in phone} == {"indoor"} and {sides[key] for key in flight} == {"outdoor"}
+
+
 def test_every_cube_face_gets_the_side_of_its_panorama():
     frames = detect.group_frames([f"{face}/{i}.jpg" for i in range(4) for face in ("up", "front", "right", "back", "left", "down")])
     sides = detect.camera_sides(frames, {"0.jpg": "indoor", "3.jpg": "outdoor"})

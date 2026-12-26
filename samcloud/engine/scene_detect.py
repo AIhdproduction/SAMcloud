@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -116,13 +117,16 @@ def drone_score(view: dict[str, float]) -> float:
     return -1.0 if view.get("room", 0.0) >= max(ROOM_SHARE, ROOM_TO_OPEN * view.get("open", 1.0)) else 1.0
 
 
-def _sides(scores: list[float], stay: int = MIN_STAY) -> np.ndarray:
-    """-1 / 1 per sample: unclear pictures follow the nearest clear one, stays shorter than ``stay`` their surroundings."""
-    values = np.asarray(scores, dtype=float)
+def _sides(scores: dict[str, float], stay: int = MIN_STAY) -> np.ndarray:
+    """-1 / 1 per sample: unclear pictures follow the nearest clear one, first of their own recording (same name but for the
+    numbers), stays shorter than ``stay`` their surroundings."""
+    values = np.asarray(list(scores.values()), dtype=float)
+    recording = np.asarray([re.sub(r"\d+", "#", key) for key in scores])
     clear = np.flatnonzero(np.abs(values) >= CLEAR)
     if not len(clear):
         return np.zeros(len(values), dtype=int)
-    nearest = clear[np.abs(np.arange(len(values))[:, None] - clear[None, :]).argmin(axis=1)]
+    away = np.abs(np.arange(len(values))[:, None] - clear[None, :]) + len(values) * (recording[:, None] != recording[clear][None, :])
+    nearest = clear[away.argmin(axis=1)]
     sides = np.sign(values[nearest]).astype(int)
     while True:
         starts = np.append(0, np.flatnonzero(np.diff(sides)) + 1)
@@ -140,10 +144,10 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
     clear picture is a stay."""
     scores = {key: drone_score(next(iter(views.values()))) if fallback == "outdoor" and "up" not in views else frame_score(views)
               for key, views in samples.items()}
-    sides = _sides(list(scores.values()))
+    sides = _sides(scores)
     enough = max(MIN_STAY, MIN_SHARE * len(sides))
     if wanted == "both" and min((sides < 0).sum(), (sides > 0).sum()) < enough:
-        sides, enough = _sides(list(scores.values()), 1), 1
+        sides, enough = _sides(scores, 1), 1
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())
     if not clear:
