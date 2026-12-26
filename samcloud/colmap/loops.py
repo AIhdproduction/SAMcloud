@@ -15,6 +15,7 @@ alignment, because a recording never jumps, and places them again without their 
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import math
 import re
@@ -34,6 +35,7 @@ COARSE_FEATURES = 3000  # largest features of a panorama, all six faces together
 MIN_COARSE_MATCHES = 15
 CANDIDATES = 10  # most similar distant panoramas of each panorama
 MAX_STEP = 4.0  # times the usual step; correct recordings (home, office, playground) reach 2.0, one storey is 7.7
+REAL_JUMP = 3.0  # times the 99.5th percentile of the other steps; false alarms reach 1.9, moved parts start at 3.9
 WRONG_PLACES_RECORD = "wrong_places.json"  # beside the sparse models, for the project page
 MAX_MOVED_SHARE = 0.3  # of a video; above that the check is more likely wrong than the model
 
@@ -192,6 +194,21 @@ def _shifted(before: dict[int, np.ndarray], after: dict[int, np.ndarray], moved:
     return shifted
 
 
+def _real_jumps(positions: dict[int, np.ndarray], tracks: list[list[int]], suspects: set[int]) -> set[int]:
+    """The ``suspects`` whose part is reached by a jump that no trembling or fast walking explains."""
+    real = set()
+    for track in tracks:
+        numbers = [number for number in sorted(track) if number in positions]
+        steps = [(a, b, float(np.linalg.norm(positions[b] - positions[a])) / (b - a)) for a, b in zip(numbers, numbers[1:])]
+        rest = [step for a, b, step in steps if (a in suspects) == (b in suspects)]
+        for a, b, step in steps:
+            if rest and (a in suspects) != (b in suspects) and step > REAL_JUMP * np.percentile(rest, 99.5):
+                part = numbers.index(a if a in suspects else b)
+                for side in (numbers[part:], numbers[part::-1]):
+                    real.update(itertools.takewhile(suspects.__contains__, side))
+    return real
+
+
 def _positions(model) -> dict[int, np.ndarray]:
     """Mean camera position per panorama."""
     faces: dict[int, list] = {}
@@ -246,7 +263,8 @@ def repair(model_dir: Path, database_path: Path, tracks: list[list[int]], contin
     ``continue_mapper(database, input, output)`` registers the missing panoramas of a model. Neither the model nor the
     database is changed: the repaired model lies beside the old one and is only returned when it is better. Otherwise the
     old model is returned: a real jump (a lift, a cut in the video) must not cost a part of the building. Panoramas that come
-    back to the same place without their loops were right (``in_place``): no reason to warn.
+    back to the same place without their loops are taken to be right (``in_place``), unless a large jump leads there: then
+    they still count as not corrected.
     """
     if not tracks:  # photos only: every station may lie anywhere
         return model_dir, {"moved": 0, "placed_again": 0, "unclear": 0}
@@ -286,21 +304,23 @@ def repair(model_dir: Path, database_path: Path, tracks: list[list[int]], contin
     after = _positions(model)
     shifted = _shifted(before, after, moved, tracks)
     stayed = (moved & after.keys()) - shifted
-    if not shifted and len(stayed) >= len(moved) / 2:
-        print(f"The {len(moved)} panoramas stand at the same place without their loops: they were right, the old model stays.", flush=True)
-        return model_dir, {**record, "moved": 0, "in_place": len(moved)}
     still, still_unclear = moved_parts(after, tracks)
+    jumping = _real_jumps(after, tracks, (still | still_unclear) & stayed)  # back at the old place, but still a jump
+    if not shifted and len(stayed) >= len(moved) / 2:
+        print(f"{'WARNING: ' if jumping else ''}The {len(moved)} panoramas stand at the same place without their loops, "
+              f"{len(jumping)} of them after a large jump. The old model stays.", flush=True)
+        return model_dir, {**record, "moved": len(jumping), "in_place": len(moved) - len(jumping)}
     still -= stayed
     now, new_error = _right_images(model, still | still_unclear), _error(model)
-    needed = 1.0 if stayed else 0.8  # a wrong place may get lost, but no panorama that was right
+    needed = 1.0 if stayed else 0.8  # if some came back to their old place, they may be right: then no image may get lost
     better = (not still and len(still_unclear) <= len(unclear) and now >= right + needed * wrong_images
               and new_error <= 1.1 * error)
     print(f"{'Placed again' if better else 'WARNING: Repair rejected, the old model stays'}: jumping panoramas {len(moved)} -> "
-          f"{len(still)}, images that fit {right} -> {now}, error {error:.3f} -> {new_error:.3f} px.", flush=True)
+          f"{len(still | jumping)}, images that fit {right} -> {now}, error {error:.3f} -> {new_error:.3f} px.", flush=True)
     if not better:
         return model_dir, record
     model.write(repaired)
-    return repaired, {**record, "placed_again": len(moved)}
+    return repaired, {**record, "placed_again": len(moved) - len(jumping)}
 
 
 def run(colmap: str, database_path: str) -> int:

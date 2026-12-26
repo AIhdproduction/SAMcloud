@@ -211,11 +211,15 @@ def _contents(folder: Path) -> list[bytes]:
     return [(folder / "database.db").read_bytes(), *(path.read_bytes() for path in sorted((folder / "0").iterdir()))]
 
 
-@pytest.mark.parametrize("outcome", ["placed", "in place", "elsewhere", "lost", "worse", "failed", "interrupted"])
-def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_project, outcome) -> None:
+@pytest.mark.parametrize("outcome", ["placed", "in place", "in place after a large jump", "partly", "elsewhere", "lost", "worse", "failed", "interrupted"])
+def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_project, monkeypatch, outcome) -> None:
     import pycolmap
 
     folder, good, moved = folded_project
+    if outcome == "in place":  # fast steps elsewhere: the jump is not out of the ordinary
+        monkeypatch.setattr(loops, "REAL_JUMP", 1000.0)
+    if outcome == "partly":
+        monkeypatch.setattr(loops, "_error", lambda _model: 1.0)  # the poses are moved by hand
     before = _contents(folder)
     seen = {}
 
@@ -227,6 +231,9 @@ def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_p
                              for pair in reduced.read_two_view_geometry_num_inliers()[0]}
         if outcome == "interrupted":
             raise KeyboardInterrupt
+        if outcome == "partly":  # 12 is corrected, 13 and 14 come back to the wrong storey
+            good.frame(sorted(good.frames)[13]).rig_from_world = moved.frame(sorted(moved.frames)[13]).rig_from_world
+            good.frame(sorted(good.frames)[14]).rig_from_world = moved.frame(sorted(moved.frames)[14]).rig_from_world
         if outcome == "elsewhere":  # not where it was, and still a jump
             for frame_id in sorted(moved.frames)[12:15]:
                 place = moved.frame(frame_id).rig_from_world
@@ -239,7 +246,7 @@ def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_p
                 point.xyz = point.xyz + 0.5
             model.write(result)
         elif outcome != "failed":
-            (good if outcome == "placed" else moved).write(result)
+            (good if outcome in ("placed", "partly") else moved).write(result)
 
     def repair():
         return loops.repair(folder / "0", folder / "database.db", [list(range(30))], continue_mapper)
@@ -258,10 +265,21 @@ def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_p
         assert model == folder / "0_repaired" and record == {"moved": 3, "placed_again": 3, "unclear": 0}
         positions = loops._positions(pycolmap.Reconstruction(model))
         assert len(positions) == 30 and loops.folded(positions) == set()
+    elif outcome == "partly":  # the part that still jumps is reported
+        assert model == folder / "0_repaired" and record == {"moved": 3, "placed_again": 1, "unclear": 0}
+    elif outcome == "in place after a large jump":  # maybe a lift, maybe wrong: nothing changes, but somebody should look
+        assert model == folder / "0" and record == {"moved": 3, "placed_again": 0, "unclear": 0, "in_place": 0}
     elif outcome == "in place":  # a false alarm: nothing changes and nobody is warned
         assert model == folder / "0" and record == {"moved": 0, "placed_again": 0, "unclear": 0, "in_place": 3}
     else:
         assert model == folder / "0" and record == {"moved": 3, "placed_again": 0, "unclear": 0}
+
+
+def test_large_jumps_are_told_from_trembling() -> None:
+    walk = {number: np.array([sum(0.2 + 0.2 * (i % 3) for i in range(number)), 0.0, 0.0]) for number in range(200)}  # 0.2 to 0.6 m
+    part = {number: position + np.array([0, 3.2 * (150 <= number < 160), 0]) for number, position in walk.items()}
+    assert loops._real_jumps(part, [list(range(200))], {20, 21, *range(150, 160)}) == set(range(150, 160))
+    assert loops._real_jumps(walk, [list(range(200))], set(range(150, 160))) == set()
 
 
 def test_no_panorama_that_was_right_gets_lost(folded_project, monkeypatch) -> None:
