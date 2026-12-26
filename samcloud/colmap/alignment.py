@@ -579,6 +579,8 @@ def extract_features_by_group(
         "domain_size_pooling": False,
     }
     merged_kwargs = {**defaults, **feature_kwargs}
+    if merged_kwargs.get("capture_type") == "panorama_360":
+        merged_kwargs["capture_type"] = "camera"  # normal images next to a 360 recording; cube faces never come here
     for group in sorted(set(groups.values())):
         names = [name for name in image_names if groups.get(name) == group]
         list_path = target_dir / f"image_list_group_{group + 1:02d}.txt"
