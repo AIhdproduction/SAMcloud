@@ -150,6 +150,19 @@ def test_the_front_of_the_house_next_door_is_outside():
     assert (zone[:len(xyz)][np.isin(codes, (100, 101, 102))] == 1).mean() > 0.97
 
 
+def test_a_strip_of_points_makes_no_room_of_an_island():
+    """Unseen by every camera outside: a wall runs on from the house to a piece of ground taken for floor."""
+    xyz, codes, _ = house()
+    strip, island = plane((6.3, 14), 2.5, (0, 2.5)), plane((14, 16), (1.5, 3.5), 0.5)
+    hedge = plane((6.3, 17), 1.0, (-3, 6))  # hides both from the camera outside
+    points = np.concatenate([xyz, hedge, strip, island])
+    kinds = np.concatenate([codes, np.full(len(hedge), 100), np.full(len(strip), 100), np.full(len(island), 102)])
+    cameras = np.array([[1, 2, 1.6], [3, 2.5, 1.6], [5, 2, 1.6], [0, -40, 1.6]], dtype=float)
+    zone = zones.split_zones(points, kinds, cameras, np.array([1, 1, 1, 2]))
+    assert (zone[-len(island):] == 2).all()
+    assert (zone[:len(xyz)][codes == 102] == 1).mean() > 0.97
+
+
 def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
     from plyfile import PlyData
 

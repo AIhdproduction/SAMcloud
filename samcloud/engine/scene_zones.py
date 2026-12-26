@@ -111,8 +111,9 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
             covered = np.zeros(len(part), dtype=bool)
         outside |= both & ~covered
         zone[begin:begin + chunk] = np.where(outside, OUTDOOR, INDOOR)
-    zone[(zone == INDOOR) & ~_reached_inside(places, zone == INDOOR, sides[INDOOR])] = OUTDOOR
     zone[(zone == INDOOR) & ~_at_a_room(places, (zone == INDOOR) & np.isin(codes[first], ROOM_CODES))] = OUTDOOR
+    # second: a strip without any floor must not hold a far island to the rooms
+    zone[(zone == INDOOR) & ~_reached_inside(places, zone == INDOOR, sides[INDOOR])] = OUTDOOR
     return zone[inverse.ravel()]
 
 
