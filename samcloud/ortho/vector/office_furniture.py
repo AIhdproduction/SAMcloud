@@ -893,7 +893,7 @@ def free_top(table: Found, xy: np.ndarray, h: np.ndarray, cls: np.ndarray, chair
 
 
 def _plate_shows(points: np.ndarray, outline: Polygon, top: float, units_per_metre: float) -> bool:
-    """Half of the outline (5 cm cells) has points at its top height."""
+    """Half of the outline (5 cm cells) has points at its top height (plan units, height above the floor)."""
     x0, y0, x1, y1 = outline.bounds
     level = points[(np.abs(points[:, 2] - top) <= 0.03 * units_per_metre) & (points[:, 0] >= x0) & (points[:, 0] <= x1)
                    & (points[:, 1] >= y0) & (points[:, 1] <= y1)]
@@ -904,7 +904,8 @@ def _plate_shows(points: np.ndarray, outline: Polygon, top: float, units_per_met
 
 def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: float, units_per_metre: float) -> tuple[list[Any], list[dict[str, Any]]]:
     """Plan "tables" that cannot be one (not measured by this module, not set by a person or the assistant): a sliver is removed; one
-    too low, high or small becomes plain furniture unless the points (plan units) show a low coffee / high table top there."""
+    too low, high or small becomes plain furniture unless the points (plan units, z above the floor, as ``load_class_points`` gives
+    them) show a low coffee / high table top there."""
     upm = float(units_per_metre)
     kept: list[Any] = []
     report: list[dict[str, Any]] = []
@@ -921,7 +922,7 @@ def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: floa
         short = _short_side(outline) / upm
         plausible = _ITEM_HEIGHT[0] <= height <= _ITEM_HEIGHT[1] and area >= _ITEM_MIN_AREA and short >= _ITEM_MIN_SHORT
         if not plausible and not (area >= 0.25 and short >= 0.35 and height >= 0.25 and points is not None and len(points)
-                                  and _plate_shows(points, outline, float(item.z_max), upm)):
+                                  and _plate_shows(points, outline, float(item.z_max) - floor_z, upm)):
             report.append({"id": item.id, "from": item.label, "to": "Möbel", "top_m": round(height, 2), "area_m2": round(area, 2)})
             item.label, item.semantic_label = "Möbel", "furniture"
         kept.append(item)

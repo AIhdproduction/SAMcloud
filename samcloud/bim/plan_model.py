@@ -2441,7 +2441,12 @@ def build_plan_model(
     _KITCHEN_POINTS.clear()
     from samcloud.ortho.vector.office_furniture import check_table_items
 
-    furniture, implausible_tables = check_table_items(furniture, class_points, float(level.floor_z), upm)
+    table_points = class_points
+    if (table_points is None or not len(table_points)) and instances_path is not None:  # scans: the plan frame is not the cloud's
+        from samcloud.ortho.vector.upper_points import load_class_points
+
+        table_points = load_class_points(Path(instances_path).parent / "classified.ply", sidecar_frame, float(level.floor_z))[0]
+    furniture, implausible_tables = check_table_items(furniture, table_points, float(level.floor_z), upm)
     extra = {
         **(source_extra or {}),
         **({"furniture_recon": recon_report} if recon_report else {}),

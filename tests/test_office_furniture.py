@@ -534,9 +534,9 @@ def test_a_body_without_room_under_its_plate_is_no_table(build):
     assert not tables, ([(t.polygon.bounds, t.top_m) for t in tables], refused)
 
 
-def _table_item(identifier, x1, y1, top):
+def _table_item(identifier, x1, y1, top, floor=3.0):
     item = _item(identifier, "table", box(0.0, 0.0, x1, y1))
-    item.z_min, item.z_max, item.z_source = 0.0, top, "points"
+    item.z_min, item.z_max, item.z_source = floor, floor + top, "points"
     return item
 
 
@@ -544,8 +544,8 @@ def test_a_plan_table_that_cannot_be_one_is_not_called_a_table():
     sliver, low, small_low, coffee, desk = (_table_item("F1", 0.01, 0.23, 0.37), _table_item("F2", 0.35, 0.29, 0.2),
                                             _table_item("F3", 0.54, 0.54, 0.48), _table_item("F4", 1.1, 0.6, 0.4), _table_item("F5", 1.6, 0.8, 0.75))
     x, y = np.meshgrid(np.arange(0.0, 1.1, 0.02), np.arange(0.0, 0.6, 0.02))  # a level top at 0.40 only for F4
-    plate = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, 0.40)))
-    kept, report = check_table_items([sliver, low, small_low, coffee, desk], plate, 0.0, 1.0)
+    plate = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, 0.40)))  # heights above the floor
+    kept, report = check_table_items([sliver, low, small_low, coffee, desk], plate, 3.0, 1.0)
     assert [item.id for item in kept] == ["F2", "F3", "F4", "F5"]
     assert [item.semantic_label for item in kept] == ["furniture", "furniture", "table", "table"]
     assert [entry["id"] for entry in report] == ["F1", "F2", "F3"]
