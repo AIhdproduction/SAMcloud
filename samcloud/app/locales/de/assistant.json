@@ -576,6 +576,10 @@
     "title": "Was ist in diesem Projekt am wichtigsten? (freiwillig)",
     "text_label": "In eigenen Worten",
     "hint": "Die KI prüft diese Bereiche zuerst und besonders genau. Gilt ab dem nächsten KI-Lauf, höchstens 500 Zeichen.",
+    "hints_title": "Was ist an diesem Projekt speziell? (Tipps für die KI)",
+    "hints_label": "Ein Tipp pro Zeile",
+    "hints_placeholder": "z. B. Der Schrank im Schlafzimmer ist gebogen, keine Wand\nIm Bad hängt ein grosser Spiegel\nDie Treppe im EG ist gewendelt",
+    "hints_hint": "Die Tipps lesen nur die KI-Prüfung und der KI-Assistent (über den gewählten KI-Anbieter), nicht die Berechnung. Sie stehen im Protokoll-PDF, aber nicht in geteilten Paketen. Gilt ab dem nächsten KI-Lauf, höchstens 2000 Zeichen.",
     "preset": {
       "trees": "Bäume und Stämme",
       "facade": "Fassade und Gebäude mit Gelände",

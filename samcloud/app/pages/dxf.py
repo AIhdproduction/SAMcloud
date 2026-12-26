@@ -503,6 +503,16 @@ def review_line(report: dict[str, Any]) -> str:
     return format_summary_line(report)
 
 
+def review_notes(report: dict[str, Any]) -> list[str]:
+    """One line per project note of the user, with what the AI says it did about it (when it answered)."""
+    answers = report.get("hint_answers") or {}
+    return [
+        t("ai_review.page.note_answer", note=note, answer=answers[str(number)]) if answers.get(str(number))
+        else t("ai_review.page.note", note=note)
+        for number, note in enumerate(report.get("hints") or [], 1)
+    ]
+
+
 REVIEW_FAILING_SHOWN = 5
 
 
@@ -1614,6 +1624,11 @@ class DxfPage:
                         ui.label(t("ai_review.page.summary", summary=summary)).classes(
                             "text-sm sam-muted"
                         ).mark("ai-review-summary")
+                    notes = review_notes(review)
+                    if notes:
+                        ui.label(t("ai_review.page.notes")).classes("text-sm font-medium")
+                        for text in notes:
+                            ui.label(text).classes("text-sm").mark("ai-review-note")
                     score = review_score(review)
                     if score[
                         "line"

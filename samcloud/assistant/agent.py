@@ -110,6 +110,8 @@ HALF_ELEMENT_CAP = (
 FRESH_ELEMENT_CAP = (
     10  # element list of the fresh-context retry (selection and nearest elements)
 )
+NOTES_SHARE = 0.10  # the user's project notes use at most this share of the prompt budget (only a small window cuts them)
+NOTES_STEPS: tuple[int, ...] = (900, 450, 220, 0)  # characters left for them when the request still does not fit
 KEEP_RECENT_TOOL_RESULTS = 2  # newest tool results compressed last
 TOOL_RESULT_CHARS: tuple[int, ...] = (
     1500,
@@ -201,6 +203,7 @@ class TurnResult:
     tool_names: list[str] = field(default_factory=list)
     output_retried: bool = False  # an answer that was cut off was asked for again with a larger output limit
     images_seen: bool = False  # the user's own photos went to the model with the question
+    notes_cut: bool = False  # the user's project notes were shortened or left out to fit a small context window
     # guided question without a selection: {"question", "candidates": [element ids]} when the assistant asks back
     asked: dict[str, Any] = field(default_factory=dict)
 
@@ -363,6 +366,8 @@ class _Conversation:
         self.history = list(history)
         self.prompt = ChatMessage("user", prompt)
         self.loop: list[ChatMessage] = []
+        self.shorter = 0  # shorter versions of the project notes still unused (see shorten_notes)
+        self.notes_cut = False
         self.dropped = 0  # tool calls removed from the loop to fit the budget (their edits stay in the proposal)
         self.drop_note: ChatMessage | None = None
         self.full_tools: list[ToolSpec] | None = (
@@ -373,6 +378,15 @@ class _Conversation:
     def messages(self) -> list[ChatMessage]:
         context = [self.context] if self.context.content else []
         return [self.system, *context, *self.history, self.prompt, *self.loop]
+
+    def shorten_notes(self) -> bool:
+        """The next shorter version of the user's project notes (the last reduction before giving up)."""
+        if not self.shorter:
+            return False
+        self.shorter -= 1
+        self.notes_cut = True
+        self.context.content = self._context_for(self.element_cap)
+        return True
 
     def shrink_elements(self, floor: int = 0) -> bool:
         smaller = [cap for cap in ELEMENT_CAPS if floor <= cap < self.element_cap]
@@ -527,6 +541,8 @@ def _shrink_steps(
     while tool_list is not None and _compact_tools(conv, tool_list):
         yield
     while conv.shrink_elements():
+        yield
+    while conv.shorten_notes():
         yield
 
 
@@ -855,7 +871,8 @@ def run_turn(
             session=session,
             images=list(images or []),
             markings=list(markings or []),
-            context_extra="\n\n".join(part for part in (prompt_block(load_focus(project)), str(context_extra or "")) if part),
+            focus=load_focus(project),
+            context_extra=str(context_extra or ""),
             requests=requests,
         )
     except ProviderError as error:
@@ -902,6 +919,7 @@ def _run(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    focus: dict[str, Any] | None = None,
     requests: Any = None,
 ) -> TurnResult:
     model = result.model
@@ -975,6 +993,12 @@ def _run(
         int(getattr(settings, "max_output_tokens", 4096) or 4096),
     )
     result.context_window = budget.window
+    notes_room = int(budget.prompt_tokens * NOTES_SHARE * budget.chars_per_token)
+    # the context text with the project notes, then (only with notes) ever shorter versions of it for a full window
+    rooms = [notes_room, *(step for step in NOTES_STEPS if step < notes_room)]
+    extras = list(dict.fromkeys(
+        "\n\n".join(part for part in (prompt_block(focus or {}, room), context_extra) if part) for room in rooms
+    ))
     try:
         turns = max(0, int(getattr(settings, "context_history_turns", HISTORY_TURNS)))
     except (TypeError, ValueError):
@@ -1002,7 +1026,8 @@ def _run(
         extra_tools=extra_tools,
         images=images,
         markings=markings,
-        context_extra=context_extra,
+        context_extra=extras[0],
+        shorter_extras=extras[1:],
         requests=requests,
     )
     try:
@@ -1073,6 +1098,7 @@ def _attempt(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    shorter_extras: list[str] | None = None,
     requests: Any = None,
 ) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
@@ -1134,7 +1160,9 @@ def _attempt(
         result.images_seen = True
     if context_extra:
         inner = conv._context_for
-        conv._context_for = lambda cap: f"{inner(cap)}\n\n{context_extra}"
+        versions = [context_extra, *(shorter_extras or [])]
+        conv.shorter = len(versions) - 1
+        conv._context_for = lambda cap: f"{inner(cap)}\n\n{versions[len(versions) - 1 - conv.shorter]}"
         conv.context.content = conv._context_for(conv.element_cap)
     if system_extra:
         # the automatic review brings its complete, self-contained system prompt (no chat rules about asking the user)
@@ -1187,6 +1215,7 @@ def _attempt(
         if not images_allowed:
             _strip_images(conv.messages())
         tokens = _fit(conv, tools, budget)
+        result.notes_cut = conv.notes_cut
         result.prompt_tokens = max(result.prompt_tokens, tokens)
         messages = conv.messages()
         chars = _prompt_chars(messages, tools)
@@ -1624,6 +1653,7 @@ def _attempt_agentic(
             return [conv.system, ChatMessage("user", _agentic_prompt(conv, resumed=bool(resume_id)), images=conv.prompt.images)]
 
         tokens = _fit(conv, tools, budget, messages)
+        result.notes_cut = conv.notes_cut
         result.prompt_tokens = max(result.prompt_tokens, tokens)
         system, prompt = messages()
         chars = _prompt_chars([system, prompt], tools)

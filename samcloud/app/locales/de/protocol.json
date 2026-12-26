@@ -350,6 +350,7 @@
   "rms": "Fehler (px)",
   "warnings": "Warnungen aus dem Lauf",
   "project_focus": "Schwerpunkt des Projekts",
+  "project_hints": "Tipps des Benutzers für die KI",
   "user_specified": "Vom Benutzer angegeben (nicht durch den Scan belegt)",
   "ai_cloud_unreadable": "KI-Prüfung ({scope}): Punktwolke nicht lesbar, Löschungen wurden abgelehnt",
   "ai_incomplete": "KI-Prüfung unvollständig ({scope}): {reason}",
