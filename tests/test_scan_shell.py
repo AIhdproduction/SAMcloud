@@ -308,3 +308,16 @@ def test_a_slit_in_the_facade_is_closed_and_a_door_gap_or_a_slit_indoors_is_not(
     added, scene = run(0.2)
     assert len(added) == 1 and compute_scene_geometry(scene).walls[added[0]].net_volume > 0
     assert run(0.8)[0] == [] and run(0.2, room_beyond=True)[0] == []
+
+
+def test_a_room_inside_a_room_counts_once_and_a_pier_belongs_to_the_gross_area():
+    plan = scene_tests.make_plan()
+    room = plan.rooms[0]
+    x0, y0, _, _ = Polygon(room.polygon["exterior"]).bounds
+    before = next(iter(compute_scene_geometry(build_scene(plan)).spaces.values())).gross_area
+    upm = plan.units_per_metre
+    ring = lambda size: [[x0 + 0.5 * upm, y0 + 0.5 * upm], [x0 + (0.5 + size) * upm, y0 + 0.5 * upm], [x0 + (0.5 + size) * upm, y0 + (0.5 + size) * upm], [x0 + 0.5 * upm, y0 + (0.5 + size) * upm]]
+    for size, missing in ((0.4, 0.0), (1.5, 2.25)):
+        room.polygon = {**room.polygon, "holes": [ring(size)]}
+        space = next(iter(compute_scene_geometry(build_scene(plan)).spaces.values()))
+        assert space.gross_area == pytest.approx(before - missing, abs=0.01)
