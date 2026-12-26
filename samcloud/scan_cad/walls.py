@@ -42,6 +42,7 @@ CORNER_M = 0.30  # a door front may miss the end of the crossing wall by this mu
 RAY_STEP = 4  # every fourth ray of a cloud thinned to 1 cm is enough
 MAX_GAP_M = 4.0  # double door with glazed side panels
 LINING = 6  # rows of OFFSET_M
+FRONT_GAP_M = 1.6  # a front goes on behind a gap in the scan this long
 CLEAR = 2 * HALF_BAND + 2  # rows a face takes with it: its own noise tail must not make a second face
 
 
@@ -106,6 +107,7 @@ class ScanWalls:
     rays: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))  # scanner and measured point, each x, y, height
     frames: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # wall, door and window points: x, y, height, class
     floor: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # plan points where the floor was seen
+    unscanned: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # plan points in rooms nobody scanned: :func:`behind_closed_corners`
     others: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))  # points of no wall, floor, ceiling or plant class: x, y, height, class
 
 
@@ -585,11 +587,12 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     from samcloud.scan_cad.screens import with_hidden_walls, with_screens
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
-    rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
+    unscanned = behind_closed_corners(faces, ceiling[:, :2])
+    rooms = cKDTree(np.vstack((ceiling[:, :2], unscanned))) if len(ceiling) else None
     slopes = sloped_wall_points(points[~outdoor], ceiling)  # from outdoors the tiles are seen
     ceiling = np.vstack((ceiling, slopes[slopes[:, 2] >= KNEE_M]))
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
-    scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor, others=others))
+    scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor, others=others, unscanned=unscanned))
     scan = glaze(leaves_as_one_wall(scan, MAX_POST_M), framed, top_m)  # the panes stand in the whole wall, but in no wider one
     scan = without_reveals(with_screens(with_hidden_walls(leaves_as_one_wall(scan), others), others))
     scan = without_moved_leaves(scan)
@@ -611,6 +614,46 @@ def part_in_storey(start: np.ndarray, end: np.ndarray, ceiling: cKDTree | None) 
     if not near.any():
         return (0.0, 0.0) if length <= 1.5 else (0.0, length)  # the end of a front; a long one belongs to rooms without ceiling points
     return float(at[near][0]), min(float(at[near][-1]), length)  # the reach of the query covers the side wall
+
+
+def behind_closed_corners(faces: list[ScanFace], ceiling: np.ndarray) -> np.ndarray:
+    """Plan points (0.25 m apart) behind the end of a front without any ceiling seen beside it, when the front ends at the corner
+    with another front that has rooms of the storey behind it: a room nobody scanned, inside the house.  The front of a terraced
+    house runs on along the neighbours and turns at no corner of its own."""
+    points = [np.zeros((0, 2))]
+    if not len(ceiling):
+        return points[0]
+    rooms = cKDTree(ceiling)
+    outer = [face for face in faces if face.outdoor]
+
+    def seen(face: ScanFace, along: np.ndarray) -> np.ndarray:
+        behind = face.start + along[:, None] * face.direction
+        return np.any([np.isfinite(rooms.query(behind - off * face.facing, distance_upper_bound=0.25)[0]) for off in (1.0, 1.5)], axis=0)
+
+    sides = [face for face in outer if face.length >= 1.5 and seen(face, np.arange(0.0, face.length, 0.25)).any()]
+    for front in sides:
+        for sign in (-1, 1):
+            axis = front.direction * sign
+            tip, joined = (front.end if sign > 0 else front.start), True
+            while joined:  # the same front behind a gap of the scan
+                joined = False
+                for other in outer:
+                    ends = np.asarray((other.start, other.end)) - tip
+                    along = ends @ axis
+                    if (float(other.facing @ front.facing) > 0.99 and np.abs(ends @ front.facing).max() <= 2 * SHEET_M
+                            and along.min() <= FRONT_GAP_M and along.max() > ALONG_M):
+                        tip, joined = tip + axis * float(along.max()), True
+            for side in sides:
+                if abs(float(side.direction @ axis)) > 0.1 or float(side.facing @ axis) < 0.9:
+                    continue
+                ends = np.asarray((side.start, side.end)) - tip
+                if np.abs(ends @ axis).max() <= FRONT_DEPTH_M and (ends @ front.facing).max() >= -FRONT_DEPTH_M and (ends @ front.facing).min() <= -1.5:
+                    along = np.arange(0.0, abs(float((tip - (front.start if sign > 0 else front.end)) @ axis)), 0.25)
+                    line = replace(front, start=tip, end=tip - axis * max(float(along[-1]), 0.25))
+                    dark = ~seen(replace(line, facing=front.facing), along)
+                    dark[int(np.argmin(dark)) if not dark.all() else len(dark):] = False  # from the corner to the first ceiling
+                    points.append(tip - along[dark][:, None] * axis - 1.0 * front.facing)
+    return np.vstack(points)
 
 
 def _fronts_in_storey(faces: list[ScanFace], walls: list[ScanWall], ceiling: cKDTree | None) -> list[ScanWall]:

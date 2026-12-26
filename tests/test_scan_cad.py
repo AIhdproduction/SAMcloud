@@ -630,6 +630,70 @@ def _windows(points):
     return glaze(_walls_of(_wall_surface(0, 0, 6, 0, (2, -3))), points, 2.4).windows
 
 
+def _front_classed_as_wall(closed=(), hidden=(), half_post=False):
+    """Parapet, posts every 1.5 m and rails over 15 m; only the first three fields have their frame in the window class.  A field of
+    ``closed`` is a metal sheet, one of ``hidden`` was never seen (a tree in front of it)."""
+    parts = [_panel(0, 0.0, 0, 15, 0.0, 0.8, 100)]
+    for x in np.arange(0, 15.1, 1.5):
+        code, low = 104 if x < 4.6 else 100, 1.6 if half_post and x == 3.0 else 0.8
+        parts.append(_panel(0, 0.0, x - 0.08, x + 0.08, low, low + 0.9 if half_post and x == 3.0 else 3.0, code))
+    for z in (0.8, 1.9, 2.94):
+        parts += [_panel(0, 0.0, 0, 4.5, z, z + 0.06, 104), _panel(0, 0.0, 4.5, 15, z, z + 0.06, 100)]
+    parts += [_panel(0, 0.0, 1.5 * field, 1.5 * field + 1.5, 0.8, 3.0, 100) for field in closed]
+    points = np.vstack(parts)
+    for field in hidden:
+        points = points[(points[:, 0] < 1.5 * field - 0.3) | (points[:, 0] > 1.5 * field + 1.8)]
+    return points
+
+
+def _fields_of(points):
+    from samcloud.scan_cad.glazing import find_panes
+
+    return sorted(int(pane.center[0] // 1.5) for _, panes in find_panes(points, 3.2, [0.0, np.pi / 2]) for pane in panes)
+
+
+def test_row_of_panes_goes_on_through_frames_classed_as_wall():
+    assert _fields_of(_front_classed_as_wall()) == list(range(10))
+    assert _fields_of(_front_classed_as_wall(closed=(5, 6, 9))) == [0, 1, 2, 3, 4, 7, 8]  # the same rhythm, but filled
+    assert _fields_of(_front_classed_as_wall(hidden=(6,))) == [0, 1, 2, 3, 4, 8, 9][:5]  # nothing measured: no window, and the front beyond is not sure to be the same
+
+
+def test_wall_without_any_proven_row_gets_no_window():
+    points = _front_classed_as_wall()
+    points[:, 3] = 100
+    assert _fields_of(points) == []
+    one = _front_classed_as_wall()
+    one[one[:, 0] > 1.6, 3] = 100
+    assert _fields_of(one) in ([], [0])  # a single window tells no row
+
+
+def test_half_hidden_post_divides_two_panes_of_a_row():
+    points = np.vstack((_front_classed_as_wall(half_post=True),))
+    points[:, 3] = np.where(points[:, 2] >= 0.8, 104, 100)
+    assert _fields_of(points) == list(range(10))
+    points = points[(np.abs(points[:, 0] - 3.0) > 0.09) | (points[:, 2] < 0.87) | (np.abs(points[:, 2] - 1.93) < 0.05) | (points[:, 2] > 2.9)]
+    assert len(_fields_of(points)) == 9  # no trace of a post: one wide pane
+
+
+def _outer(x0, y0, x1, y1, facing):
+    from samcloud.scan_cad.walls import ScanFace
+
+    return ScanFace(np.array([x0, y0], dtype=float), np.array([x1, y1], dtype=float), np.array(facing, dtype=float), True, np.ones(1, dtype=bool))
+
+
+def test_front_of_an_unscanned_corner_room_belongs_to_the_storey():
+    from samcloud.scan_cad.walls import behind_closed_corners
+
+    ceiling = np.array([[x, y] for x in np.arange(5, 12, 0.2) for y in np.arange(0.2, 8, 0.2)] + [[x, y] for x in np.arange(0.2, 5, 0.2) for y in np.arange(4, 8, 0.2)])
+    front, side = [_outer(2.6, 0, 12, 0, (0, -1)), _outer(0.1, 0, 2.1, 0, (0, -1))], _outer(0, 0.1, 0, 8, (-1, 0))
+    points = behind_closed_corners([*front, side], ceiling)
+    assert len(points) and points[:, 0].min() < 0.3 and 4.3 < points[:, 0].max() < 5.2 and np.allclose(points[:, 1], 1.0)
+    assert not len(behind_closed_corners(front, ceiling))  # it runs on along the neighbours
+    gable = _outer(0, 0.1, 0, 3, (-1, 0))
+    assert not len(behind_closed_corners([*front, gable], ceiling))  # the gable of a neighbour: no room of this storey behind it
+    assert not len(behind_closed_corners([*front, _outer(0, -8, 0, -0.1, (-1, 0))], ceiling))  # a wall that comes towards the street
+
+
 def test_two_sashes_are_one_window():
     window, = _windows(_window((2.0, 2.1), (2.5, 2.65), (3.05, 3.15)))
     assert (window.center[0], window.width) == (pytest.approx(2.58, abs=0.06), pytest.approx(0.95, abs=0.12))
@@ -1573,7 +1637,8 @@ def test_window_behind_a_drawn_curtain_is_one_window():
     assert (panes[0].sill, panes[0].head) == pytest.approx((0.75, 2.2), abs=0.10)
 
 
-@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0), ("end of a front", 0), ("beside a front", 1), ("inner glazing", 1)])
+@pytest.mark.parametrize("case,count", [("recessed", 1), ("poster", 0), ("inner wall", 0), ("terrace", 0), ("taken", 0), ("end of a front", 0), ("beside a front", 1), ("inner glazing", 1), ("corner", 1), ("outside a corner", 0),
+                                        ("in front of the wall", 0), ("no wall", 0)])
 def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
     from samcloud.scan_cad.glazing import refined_windows
 
@@ -1583,16 +1648,33 @@ def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
         frame[:, 1] = 5.03
     scan.frames = frame
     scan.ceiling = _plate(0, 0 if case == "inner wall" else 5, 6, 9, 2.5, 101)[0]
+    if case in ("corner", "outside a corner"):  # the glazed side front stands at the end of the window; the room lies on one side of it
+        from samcloud.scan_cad.walls import ScanFace, ScanWall
+
+        scan.ceiling = _plate(*((0, 5, 3.0, 9) if case == "corner" else (3.4, 5, 6, 9)), 2.5, 101)[0]
+        scan.walls.append(ScanWall(len(scan.faces), 0.0, 4.0, 0.2, True, "glazing"))
+        scan.faces.append(ScanFace(np.array([3.25, 5.0]), np.array([3.25, 9.0]), np.array([1.0, 0.0])))
+    if case == "no wall":
+        scan.walls.clear()
     if case in ("end of a front", "beside a front", "inner glazing"):  # a glazed front at a right angle: the frame at its end is no window
         from samcloud.scan_cad.walls import ScanFace, ScanWall
 
         at = 1.8 if case == "beside a front" else 2.6
         scan.walls.append(ScanWall(len(scan.faces), 0.0, 4.0, 0.1, case != "inner glazing", "glazing"))
         scan.faces.append(ScanFace(np.array([at, 0.6]), np.array([at, 4.6]), np.array([1.0, 0.0])))
-    opening = SimpleNamespace(kind="WINDOW", center=(2.6, 4.9), axis_angle=0.0, width=1.2, wall_thickness=0.2, sill_m=1.0, head_m=2.0)
+    opening = SimpleNamespace(kind="WINDOW", center=(2.6, 4.9 if case != "in front of the wall" else 4.55), axis_angle=0.0, width=1.2, wall_thickness=0.2, sill_m=1.0, head_m=2.0)
     others = [SimpleNamespace(kind="DOOR", center=(2.8, 4.9), axis_angle=0.0, width=0.9)] if case == "taken" else []
     outside = _area(0, 0, 20, 10) if case == "terrace" else _area(0, 0, 20, 4)
     assert len(refined_windows(scan, [opening], others, outside, _ground_grid(), 1.0)) == count
+
+
+def test_refined_window_and_its_echo_in_front_of_the_wall_are_one():
+    from samcloud.scan_cad.glazing import refined_windows
+
+    scan = _walls_of(_wall_surface(0, 5, 2, 5, (2, 8)), _wall_surface(3.2, 5, 6, 5, (2, 8), seed=1))
+    scan.frames, scan.ceiling = _panel(0, 4.9, 2.0, 3.2, 1.0, 2.0, 104), _plate(0, 5, 6, 9, 2.5, 101)[0]
+    echo, real, far = (SimpleNamespace(kind="WINDOW", center=centre, axis_angle=0.0, width=1.0, wall_thickness=0.2, sill_m=1.0, head_m=2.0) for centre in ((2.55, 4.78), (2.6, 4.9), (2.6, 14.9)))
+    assert refined_windows(scan, [echo, real, far], [], _area(0, 0, 20, 4), _ground_grid(), 1.0) == [real]
 
 
 def test_door_comes_back_when_the_window_read_in_its_place_is_none():

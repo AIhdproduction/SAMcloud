@@ -51,6 +51,8 @@ SOLID_ROW = 0.60  # a row of the raster with points over this share of a field i
 SMALLEST_REFINED_M = (0.60, 0.40)  # width and height; narrower ones are the edges of doors and of other windows
 REFINED_SHARE = 0.30  # window points among the wall, door and window points in a refined window
 MIN_SETBACK_M = 0.05  # the frame stands back from the wall face of the room; a poster or a showcase is in front of it
+WHOLE_FRAME = 0.75  # of the frame around a pane that goes on a row, seen in whatever class: posts, parapet and no lintel
+HOST_M = 0.15  # a refined window may miss the measured wall by this much
 RAIL_M = 0.30  # solid rows no thicker than this between empty ones are a rail of the frame
 
 
@@ -64,6 +66,7 @@ class Pane:
     window_frame: float = 1.0  # share of the frame seen as window points
     thickness: float = 0.0  # of the wall the pane stands in
     leaf: bool = True  # door points above its sill: it may be the glass of a door
+    frame: float = 1.0  # share of the frame seen at all
     open_from: float = math.inf  # nothing fills it from here on, although the frame of its posts may start higher
 
 
@@ -150,8 +153,9 @@ def _narrow(mask: np.ndarray) -> np.ndarray:
     return np.isin(labels, [index for index in range(1, count + 1) if (labels == index).sum() * CELL_M <= MAX_POST_M])
 
 
-def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None) -> list[Pane]:
-    """Panes between the posts of ``band``; ``points``: x, y, height, class of everything near the plane."""
+def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None, like: Pane | None = None) -> list[Pane]:
+    """Panes between the posts of ``band``; ``points``: x, y, height, class of everything near the plane.  ``like``: the median pane of
+    the row ``band`` goes on; then a pane is one like it with a whole frame, whatever class the frame was given."""
     relative = points[:, :2] - band.start
     along = relative @ band.direction
     near = (np.abs(relative @ band.facing) <= DEPTH_M) & (along >= -0.3) & (along <= band.length + 0.3) & (points[:, 2] >= 0) & (points[:, 2] < top_m)
@@ -168,7 +172,7 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     window[column[glass], row[glass]] = True
     whole = _field_heights(seen)
     # the height every post must fill: above the parapet, below the lintel of the band
-    low, high = (whole if whole is not None and whole[1] - whole[0] >= MIN_PANE_HEIGHT_M else (0.9, min(2.1, top_m)))
+    low, high = (like.sill, like.head) if like is not None else (whole if whole is not None and whole[1] - whole[0] >= MIN_PANE_HEIGHT_M else (0.9, min(2.1, top_m)))
     middle = seen[:, int(low / CELL_M):int(high / CELL_M)]
     fill = middle.mean(axis=1)
     posts = ndimage.binary_closing(fill >= POST_SHARE)
@@ -225,7 +229,7 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
         # objects in front of the parapet leave holes in it: the pane starts where the window frame of its posts starts
         frames = [_runs(window[part].any(axis=0), 2) for part in (slice(max(first - 3, 0), first + 1), slice(last - 1, last + 3))]
         starts = [(a + 0.05 * (b - a)) * CELL_M for a, b in (next((run for run in runs if (run[1] - run[0]) * CELL_M >= FRAME_RUN_M), (0, 0)) for runs in frames) if b > a]
-        if starts and head - min(starts) >= MIN_PANE_HEIGHT_M:
+        if like is None and starts and head - min(starts) >= MIN_PANE_HEIGHT_M:
             sill = max(sill, min(starts))
         covered = np.flatnonzero(blind.mean(axis=0) >= SOLID_ROW)
         if sill >= 0.5 and head >= rows * CELL_M and len(covered) * CELL_M >= MIN_PANE_HEIGHT_M:
@@ -239,11 +243,11 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
                      cells[first:last, max(a - 2, 0):a + 2].any(axis=1), cells[first:last, b - 2:b + 2].any(axis=1))
             return float(np.concatenate(sides).mean())
 
-        window_frame = frame(window)
-        if frame(seen) < MIN_FRAME or window_frame < CLEAR_WINDOW_FRAME and (width < MIN_PANE_M or (field & ~blind)[:, a:b].mean() > MAX_FILLED):
+        window_frame, any_frame = frame(window), frame(seen)
+        if any_frame < MIN_FRAME or window_frame < CLEAR_WINDOW_FRAME and (width < MIN_PANE_M or (field & ~blind)[:, a:b].mean() > MAX_FILLED):
             return None
         leaf = door[max(first - 3, 0):last + 3, a + 2:b].any(axis=0).mean() >= 0.2
-        return Pane(band.start + band.direction * (((first + last) / 2) * CELL_M - 0.3), band.direction, width, sill, head, window_frame, leaf=bool(leaf), open_from=heights[0])
+        return Pane(band.start + band.direction * (((first + last) / 2) * CELL_M - 0.3), band.direction, width, sill, head, window_frame, leaf=bool(leaf), frame=any_frame, open_from=heights[0])
 
     whole_fields = fields(np.zeros_like(piers))
 
@@ -259,11 +263,36 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     panes = _sashes(panes, band, depth)
     panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
         other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
+    if like is not None:
+        return [replace(pane, sill=like.sill, head=like.head) for pane in panes if pane.frame >= WHOLE_FRAME and abs(pane.width - like.width) <= 0.25 * like.width
+                and abs(pane.sill - like.sill) <= SAME_HEIGHT_M and abs(pane.head - like.head) <= SAME_HEIGHT_M]
     if len(panes) < ROW_OF_PANES:
         return [pane for pane in panes if pane.window_frame >= MIN_WINDOW_FRAME]
+    panes = _at_hidden_posts(panes, band, middle)
     sill, head = (float(np.median([getattr(pane, name) for pane in panes])) for name in ("sill", "head"))
     return [replace(pane, sill=sill if abs(pane.sill - sill) <= SAME_HEIGHT_M or pane.open_from <= sill < pane.sill else pane.sill, head=head if abs(pane.head - head) <= SAME_HEIGHT_M else pane.head)
             for pane in panes]
+
+
+def _at_hidden_posts(panes: list[Pane], band: ScanFace, seen: np.ndarray) -> list[Pane]:
+    """A pane as wide as two of its row and their post is two when a part of that post, FRAME_RUN_M long, shows in its
+    middle and nothing like it beside; ``seen``: raster (columns, rows) of the glazed height."""
+    at = [float((pane.center - band.start) @ band.direction) for pane in panes]
+    width = float(np.median([pane.width for pane in panes]))
+    gaps = [b - a - (first.width + second.width) / 2 for a, b, first, second in zip(at, at[1:], panes, panes[1:])]
+    post = float(np.median(gaps))
+    upright = np.asarray([max((b - a for a, b in _runs(column, 0)), default=0) * CELL_M >= FRAME_RUN_M for column in seen])
+    beside, reach = int(round(MAX_POST_M / CELL_M)), int(round(STILE_M / CELL_M)) + 1
+    result: list[Pane] = []
+    for middle, pane in zip(at, panes):
+        centre = int(round((middle + 0.3) / CELL_M))
+        if (post <= MAX_POST_M and abs(pane.width - 2 * width - post) <= 0.25 * width
+                and upright[centre - reach:centre + reach + 1].any() and not upright[[centre - beside, centre + beside]].any()):
+            half = (pane.width - post) / 2
+            result += [replace(pane, center=pane.center + pane.axis * side * float(pane.axis @ band.direction) * (half + post) / 2, width=half) for side in (-1, 1)]
+        else:
+            result.append(pane)
+    return result
 
 
 def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
@@ -319,7 +348,66 @@ def find_panes(points: np.ndarray, top_m: float, directions: list[float], rooms:
             for _, others in found:
                 others[:] = [other for other in others if not any(other is strip for strip in strips)]
             found.append((band, [replace(pane, center=pane.center + pane.axis * (min(ends) + max(ends)) / 2, width=max(ends) - min(ends))]))
+    found = _rows_going_on([(band, panes) for band, panes in found if panes], points, top_m, rooms)
+    # what is left of a row beside other glazing must stand for itself
+    return [(band, panes) for band, panes in found if len(panes) >= ROW_OF_PANES or any(pane.window_frame >= MIN_WINDOW_FRAME for pane in panes)]
+
+
+def _rows_going_on(found: list[tuple[ScanFace, list[Pane]]], points: np.ndarray, top_m: float, rooms: cKDTree | None) -> list[tuple[ScanFace, list[Pane]]]:
+    """A row of panes goes on in its line where the same posts and rails stand around the same empty fields, although their points were
+    classed as wall.  A closed panel between such posts is filled with points; a hole in the scan has no frame."""
+    solid = points[np.isin(points[:, 3], (WALL_CODE, DOOR_CODE, WINDOW_CODE))]
+    found = [(band, list(panes)) for band, panes in found]
+    for index, (band, panes) in enumerate(found):
+        if len(panes) < ROW_OF_PANES:
+            continue
+        row = replace(panes[0], **{name: float(np.median([getattr(pane, name) for pane in panes])) for name in ("width", "sill", "head")})
+        for side in (-1, 1):
+            line, axis = band, band.direction * side
+            while line is not None:
+                line = _next_panes(found, index, line, axis, row, solid, points, top_m, rooms)
+        panes.sort(key=lambda pane: float((pane.center - band.start) @ band.direction))
     return [(band, panes) for band, panes in found if panes]
+
+
+def _next_panes(found: list[tuple[ScanFace, list[Pane]]], index: int, line: ScanFace, axis: np.ndarray, row: Pane, solid: np.ndarray, points: np.ndarray,
+                top_m: float, rooms: cKDTree | None) -> ScanFace | None:
+    """Add the panes that follow row ``index`` of ``found`` along ``axis`` in the line of ``line``.  When they reach the next glazing
+    of the front, its panes join the row and its band is returned: the front goes on in that line."""
+    panes = found[index][1]
+    forward = line.direction * float(np.sign(line.direction @ axis))
+
+    def far(pane: Pane, side: int = 1) -> float:
+        return float((pane.center - line.start) @ forward) + side * pane.width / 2
+
+    edge = max(far(pane) for pane in panes)
+    relative = solid[:, :2] - line.start
+    near = (np.abs(relative @ line.facing) <= SAME_LINE_M) & (solid[:, 2] > row.sill) & (solid[:, 2] < row.head)
+    beyond = np.unique(np.floor(relative[near] @ forward / CELL_M)) * CELL_M
+    beyond = np.concatenate(([edge], beyond[beyond > edge]))
+    gaps = np.flatnonzero(np.diff(beyond) > MAX_GAP_M)
+    reach, joined = float(beyond[gaps[0] if len(gaps) else -1]), None
+    for other, (band, others) in enumerate(found):
+        if other != index and others and _in_line(band, line):
+            start = min(far(pane, -1) for pane in others)
+            if edge < start < reach:
+                reach, joined = start, other
+    if reach - edge < row.width:
+        return None
+    piece = replace(line, start=line.start + forward * edge, end=line.start + forward * reach)
+    first, last = part_in_storey(piece.start, piece.end, rooms)
+    piece = replace(piece, start=piece.start + forward * first, end=piece.start + forward * last)
+    if piece.length < row.width:
+        return None
+    added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row)
+             if not any(_crosses(pane, band) or _same_window(pane, others) for band, others in found if others)]
+    panes += added
+    if joined is None or not added or reach - max(far(pane) for pane in added) > MAX_POST_M:
+        return None
+    band, others = found[joined]
+    panes += others
+    others.clear()
+    return band
 
 
 def _same_window(pane: Pane, others: list[Pane]) -> bool:
@@ -342,7 +430,7 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
 
     The wall takes line and thickness from the parapet and pier walls found in the same line; a curtain wall without them
     stands on the plane of its frames.  ``points``: x, y, height, class."""
-    rooms = cKDTree(scan.ceiling[:, :2]) if len(scan.ceiling) else None
+    rooms = cKDTree(np.vstack((scan.ceiling[:, :2], scan.unscanned))) if len(scan.ceiling) else None
     directions = sorted({round(math.atan2(face.direction[1], face.direction[0]) % math.pi, 2) % round(math.pi, 2) for face in scan.faces if face.length >= 1.0} | {0.0, math.pi / 2})
     faces, walls, windows, fanlights = list(scan.faces), list(scan.walls), [], []
     for band, panes in find_panes(points, top_m, directions, rooms):
@@ -357,6 +445,9 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
             ends = [face.start + face.direction * at - face.facing * wall.thickness / 2 - band.start for at in (wall.start, wall.end)]
             along = sorted(float(end @ band.direction) for end in ends)
             offset = float((ends[0] + ends[1]) @ band.facing) / 2
+            beginning = float(min(ends, key=lambda end: abs(float(end @ band.direction) - (first + last) / 2)) @ band.facing)
+            if (along[1] < first or along[0] > last) and abs(offset - beginning) > SAME_LINE_M:
+                offset = beginning  # a long wall beside a slanting band: its middle is far off the line
             if abs(offset) <= 0.30 and along[1] > first - 1.0 and along[0] < last + 1.0:
                 beside.append((index, along[0], along[1], offset))
         if panes[0].sill >= FANLIGHT_SILL_M and len(panes) < ROW_OF_PANES and all(_open_below(points, pane) for pane in panes):
@@ -505,7 +596,7 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
     def in_room(place: np.ndarray) -> bool:
         return bool(rooms.query(place)[0] <= 0.40) and not on_mask(outside, grid, place, upm)
 
-    def taken(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
+    def taken(centre: np.ndarray, axis: np.ndarray, width: float, others: list[Any]) -> bool:
         for other in others:
             relative = np.asarray(other.center, dtype=float) / upm - centre
             if abs(float(relative @ (-axis[1], axis[0]))) <= WALL_DEPTH_M and abs(float(relative @ axis)) < (width + float(other.width) / upm) / 2 - 0.10:
@@ -513,19 +604,39 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
         return False
 
     def across_a_front(centre: np.ndarray, axis: np.ndarray, width: float) -> bool:
-        """The frame at the end of a glazed front, or one of its posts, seen from the side: the front runs through the opening."""
+        """The frame at the end of a glazed front, or one of its posts, seen from the side: the front runs through the opening.  A
+        window of the room that only reaches into the front at its end is a corner window."""
+        normal = np.asarray((-axis[1], axis[0]))
+        corner = min(rooms.query(centre + side * 0.80 * normal)[0] for side in (-1, 1)) <= 0.25
         for wall in scan.walls:
             face = scan.faces[wall.face]
             if wall.exterior and wall.evidence.startswith("glazing") and abs(float(face.direction @ axis)) < 0.1:
                 relative = centre - face.start
-                if abs(float(relative @ face.facing)) < width / 2 and wall.start - MAX_POST_M <= float(relative @ face.direction) <= wall.end + MAX_POST_M:
+                inside = width / 2 - abs(float(relative @ face.facing) + wall.thickness / 2)
+                if inside > (wall.thickness / 2 + HOST_M if corner else 0.0) and wall.start - MAX_POST_M <= float(relative @ face.direction) <= wall.end + MAX_POST_M:
                     return True
         return False
+
+    def off_wall(opening: Any) -> float:
+        """Distance of the window from the middle of the measured wall it stands in, inf without one: the points of a free-standing
+        frame, a shelf or the far side of a shaft belong to no wall."""
+        centre, width = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        found = math.inf
+        for wall in scan.walls:
+            face = scan.faces[wall.face]
+            if abs(float(face.direction @ axis)) < 0.995:
+                continue
+            relative = centre - face.start + face.facing * wall.thickness / 2
+            along, across = float(relative @ face.direction), abs(float(relative @ face.facing))
+            if wall.start - FRAME_RUN_M <= along + width / 2 and along - width / 2 <= wall.end + FRAME_RUN_M and across <= wall.thickness / 2 + HOST_M:
+                found = min(found, across)
+        return found
 
     def is_window(opening: Any) -> bool:
         centre, width = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
-        if width < SMALLEST_REFINED_M[0] or opening.head_m - opening.sill_m < SMALLEST_REFINED_M[1] or taken(centre, axis, width) or across_a_front(centre, axis, width):
+        if width < SMALLEST_REFINED_M[0] or opening.head_m - opening.sill_m < SMALLEST_REFINED_M[1] or taken(centre, axis, width, others) or across_a_front(centre, axis, width):
             return False
         relative = scan.frames[:, :2] - centre
         inside = ((np.abs(relative @ axis) < width / 2) & (np.abs(relative @ (-axis[1], axis[0])) < WALL_DEPTH_M)
@@ -547,4 +658,10 @@ def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outs
                 return True
         return False
 
-    return [opening for opening in refined if opening.kind == "WINDOW" and opening.sill_m is not None and opening.head_m is not None and is_window(opening)]
+    accepted: list[Any] = []
+    for opening in sorted((item for item in refined if item.kind == "WINDOW" and item.sill_m is not None and item.head_m is not None), key=off_wall):
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        if (math.isfinite(off_wall(opening)) and is_window(opening)
+                and not taken(np.asarray(opening.center, dtype=float) / upm, axis, float(opening.width) / upm, accepted)):
+            accepted.append(opening)  # the one in the wall counts, not its echo in front of it
+    return [opening for opening in refined if any(opening is item for item in accepted)]
