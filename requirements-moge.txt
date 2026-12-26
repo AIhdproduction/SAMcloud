@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+# MoGe-2, the default indoor depth model. Install with: pip install --no-deps -r requirements-moge.txt
+# --no-deps: the packages also ask for gradio, FlexGEMM and opencv-python-headless. Those serve the demo page and MoGe-3
+# only, FlexGEMM compiles CUDA code, and the headless OpenCV overwrites the one SAMcloud uses.
+# Source and licence (MIT): https://github.com/microsoft/MoGe (package version 3.0.0, contains the MoGe-2 model code)
+moge @ git+https://github.com/microsoft/MoGe.git@74fbce054ebed49800de42d0ad0e83495065719a
+# helper of MoGe, MIT: https://github.com/EasternJournalist/utils3d (version 1.7)
+utils3d @ git+https://github.com/EasternJournalist/utils3d.git@f790a93df118c5efdcd89f0e59dac0d086588b0f
+# Weights: models/moge2/vitl-normal/model.pt from https://huggingface.co/Ruicheng/moge-2-vitl-normal (setup.bat fetches them)

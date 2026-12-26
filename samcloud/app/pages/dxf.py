@@ -533,6 +533,8 @@ def review_score(report: dict[str, Any]) -> dict[str, Any]:
                 "ai_review.page.score_only",
                 score=f"{float(after if after is not None else before):.1f}",
             )
+        if result["line"] and report.get("score_incomplete"):
+            result["line"] += " " + t("ai_review.page.score_incomplete", count=len(report["score_incomplete"]))
         rows = (
             report.get("failing_after")
             if isinstance(after, (int, float))
@@ -583,7 +585,7 @@ def _banner(text: str, kind: str = "warning") -> ui.label:
 
 def ifc_category_label(name: str, outdoor: bool) -> str:
     """Checkbox label of an IFC viewer category: outdoor names live in ``dxf.ifc_outdoor``, 'other' is shared."""
-    if outdoor and name != "other":
+    if outdoor and name in bim_ui_data.SITE_CATEGORIES:
         return t(f"dxf.ifc_outdoor.{name}")
     return t(f"ifc.category.{name}")
 
@@ -1055,12 +1057,13 @@ class DxfPage:
             self.cancel_button.set_visibility(running or waiting)
 
     def start(
-        self, action: str, level_id: str | None = None, *, force: bool = False
+        self, action: str, level_id: str | None = None, *, force: bool = False, review_open: bool = False
     ) -> None:
-        if self.queue_after_splat((action, level_id), force, self.follow_up_exports(action, level_id)):
+        # a continued review does not queue behind a splat: the queue would start it as a full one
+        if not review_open and self.queue_after_splat((action, level_id), force, self.follow_up_exports(action, level_id)):
             return
         try:
-            self.controller.start_job(action, level_id, force=force)
+            self.controller.start_job(action, level_id, force=force, **({"review_open": True} if review_open else {}))
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return
@@ -1570,8 +1573,17 @@ class DxfPage:
 
         ui.timer(0.2, fill_hint, once=True)
 
+    def continue_review(self, scope: str) -> None:
+        """Check only what the last AI review of a level / the site left open; its changes stay."""
+        if scope == "site":
+            self.start_environment(False, review_open=True)
+        else:
+            self.start("run_all", scope, review_open=True)
+
     def build_ai_review_card(self) -> None:
         """Last automatic AI review per level / site (provider, model, edits, tokens, cost, time) + the undo hint."""
+        from samcloud.dxf import ai_review
+
         reviews = ai_review_rows(self.controller)
         if not reviews and not ai_choice_text(self.controller.project_dir)[1]:
             return
@@ -1588,6 +1600,15 @@ class DxfPage:
                     ui.label(review_line(review)).classes("text-sm").mark(
                         "ai-review-line"
                     )
+                    if ai_review.can_continue(review):
+                        left = len(review.get("open_elements") or [])
+                        button = ui.button(
+                            t("ai_review.page.continue_open", count=left) if left else t("ai_review.page.continue"),
+                            icon="play_arrow",
+                            on_click=lambda scope=str(review.get("scope") or ""): self.continue_review(scope),
+                        ).props("outline no-caps").classes("self-start").mark("ai-review-continue")
+                        button.set_enabled(not self.controller.is_running() and not self.controller.environment_running())
+                        self.job_buttons.append((button, True))
                     summary = str(review.get("summary") or "").strip()
                     if summary:
                         ui.label(t("ai_review.page.summary", summary=summary)).classes(
@@ -1858,11 +1879,11 @@ class DxfPage:
                         t("dxf.compute.env_qa_failed", rules=", ".join(qa["failed"]))
                     ).classes("sam-muted text-sm")
 
-    def start_environment(self, rerun_all: bool) -> None:
-        if self.queue_after_splat((export_queue.ENV_ACTION_PREFIX, None), rerun_all, []):
+    def start_environment(self, rerun_all: bool, *, review_open: bool = False) -> None:
+        if not review_open and self.queue_after_splat((export_queue.ENV_ACTION_PREFIX, None), rerun_all, []):
             return
         try:
-            self.controller.start_environment_job(rerun_all)
+            self.controller.start_environment_job(rerun_all, **({"review_open": True} if review_open else {}))
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return
@@ -3006,6 +3027,8 @@ class DxfPage:
             self.ifc_storey_checks: dict[str, ui.checkbox] = {}
             if assets.stale:
                 _banner(t("ifc.card.stale"), "warning").mark("ifc-stale")
+            if assets.site_problem:
+                _banner(t("dxf.job.site_problem", error=assets.site_problem), "warning").mark("ifc-site-problem")
             if isinstance(assets.failures, int):
                 ui.label(t("ifc.card.qa_failures", count=assets.failures)).classes(
                     "sam-muted text-sm"
@@ -3077,7 +3100,7 @@ class DxfPage:
                     ui.label(t("ifc.panel.types")).classes("text-sm")
                     for name, count in counts.items():
                         with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                            if outdoor:
+                            if name in config["colors"]:
                                 ui.element("div").classes("sam-dxf-swatch").style(
                                     f"background:{config['colors'][name]}"
                                 )

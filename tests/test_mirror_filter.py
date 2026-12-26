@@ -1053,3 +1053,55 @@ def test_wall_band_points_only_with_plane_gate() -> None:
     assert float(np.min(gated.wall_points[:, 0])) >= -0.05
     spill = mirror_candidate(view, depth, mask, {"mask_spill_guard": True}, labels)
     assert spill is not None and len(spill.mask_depths) == int(mask.sum())
+
+
+def test_prior_trust_window_equals_the_average_filter() -> None:
+    import torch
+    import torch.nn.functional as functional
+
+    from samcloud.colmap.mirror_filter import _prior_trust_torch
+
+    generator = torch.Generator().manual_seed(3)
+    depth = torch.rand(60, 83, generator=generator) + 2.0
+    prior = depth * (1 + 0.06 * torch.rand(60, 83, generator=generator) * torch.linspace(0, 2, 83))
+    prior_ok = torch.rand(60, 83, generator=generator) > 0.2
+    depth_ok = torch.rand(60, 83, generator=generator) > torch.linspace(0.2, 1.1, 60)[:, None]
+    settings = {"prior_tolerance": 0.03, "prior_trust_window_frac": 0.2, "prior_trust_min_valid": 0.05}
+    trusted, both, agree = _prior_trust_torch(prior, prior_ok, depth, depth_ok, settings)
+
+    def share(mask):
+        return functional.avg_pool2d(mask.double()[None, None], 13, 1, 6, count_include_pad=False)[0, 0]
+
+    expected = prior_ok & (share(both) >= 0.05) & (share(agree) >= 0.5 * share(both) - 1e-12)
+    assert 0.1 < expected.float().mean() < 0.9
+    assert torch.equal(trusted, expected)
+
+
+def test_polygon_test_handles_all_edges_in_a_few_calls() -> None:
+    """One torch call per polygon edge stalled the surface fusion for 1.7 h (merged mirrors have hundreds of edges)."""
+    import torch
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from samcloud.colmap.mirror_filter import _inside_polygons, _inside_polygons_torch
+
+    class Count(TorchDispatchMode):
+        calls = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            Count.calls += 1
+            return func(*args, **(kwargs or {}))
+
+    rng = np.random.default_rng(7)
+    polygons = []
+    for corners in [*rng.integers(3, 50, 18), 3]:  # star shapes, some concave, all of different length
+        angle = np.sort(rng.uniform(0, 2 * np.pi, corners))
+        polygons.append(rng.uniform(-1, 1, 2) + np.column_stack((np.cos(angle), np.sin(angle))) * rng.uniform(0.2, 0.8, (corners, 1)))
+    mirror = Mirror(normal=np.array([0.6, 0.8, 0.0]), offset=0.0, center=np.array([0.1, 0.2, 1.5]), polygons=polygons, views=[])
+    points = mirror.center + rng.uniform(-2.5, 2.5, (20_000, 3))
+    expected = _inside_polygons(points, mirror)
+    with Count():
+        result = _inside_polygons_torch(torch.as_tensor(points, dtype=torch.float64), mirror).numpy()
+
+    assert 0.05 < expected.mean() < 0.95
+    assert np.array_equal(result, expected)
+    assert Count.calls < 100

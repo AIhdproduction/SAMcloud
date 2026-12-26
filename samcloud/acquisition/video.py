@@ -9,10 +9,13 @@ frame within +/-PICK_TOLERANCE_SECONDS of every target. Frames of several videos
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
+import threading
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime as DateTime
 from io import BytesIO
@@ -23,6 +26,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import cv2
 import numpy as np
+import psutil
 from PIL import ExifTags, Image
 from PIL.TiffImagePlugin import IFDRational
 
@@ -39,6 +43,11 @@ PICK_TOLERANCE_SECONDS = 0.5
 MOTION_MAX_SHIFT = 0.02
 MOTION_MIN_GAP_DIVISOR = 4
 MOTION_THUMB_WIDTH = 640
+# A long video is analysed in up to this many parts at the same time, as far as the free memory allows. shortcut: every part
+# has 16 decoder threads and more parts were slower on 32 threads. Raise it with the number of cores.
+SCAN_PARTS = 3
+SCAN_PART_BYTES_PER_PIXEL = 78  # 2.3 GB at 7680 x 3840, measured
+MIN_SCAN_PART_FRAMES = 300
 _STALE_FRAME_PATTERN = re.compile(r"^frame_\d{6}\.jpg$")
 
 
@@ -283,6 +292,11 @@ def expected_frame_count(videos: Iterable[Path], interval_seconds: float) -> int
     return total if known else None
 
 
+def video_frame_total(videos: Iterable[Path]) -> int:
+    """All frames of the videos as their headers report them (0 for a video without a frame count)."""
+    return sum(int((_video_header(Path(video)) or (0, 0))[0]) for video in videos)
+
+
 # ---------------------------------------------------------------------------------------- extraction
 
 # Upper bound of the "discarded" entries kept in the manifest (long videos would otherwise bloat it).
@@ -343,33 +357,86 @@ def _open_video(video: Path, label: str) -> tuple[Any, float]:
     return capture, fps
 
 
-def motion_steps(video: Path, interval_seconds: float, label: str = "Video") -> tuple[int, int, list[tuple[int, float]]]:
-    """First pass of ``pick="motion"``: (window, min_gap, [(frame index, motion since the previous candidate)]) for the
-    candidate frames (every min_gap-th and every window-th frame). Motion is :func:`motion_shift` as a share of the width,
-    capped at 1.0 (lost tracking); 0 after a frame without texture."""
-    capture, fps = _open_video(video, label)
-    window = max(1, round(fps * interval_seconds))
-    min_gap = max(1, window // MOTION_MIN_GAP_DIVISOR)
+def _scan_part(
+    video: Path, label: str, first: int, last: int | None, window: int, min_gap: int, seen: Callable[[], None],
+) -> tuple[list[tuple[int, float]], list[float]]:
+    """Motion steps of the candidates and sharpness of all frames from ``first`` to before ``last`` (None: to the end)."""
+    capture, _ = _open_video(video, label)
     steps: list[tuple[int, float]] = []
+    scores: list[float] = []
     reference: tuple[Any, Any] | None = None
-    index = 0
+    frame: Any = None
     try:
-        while True:
-            success, frame = capture.read()
+        if first and not capture.set(cv2.CAP_PROP_POS_FRAMES, first):
+            return steps, scores
+        for index in count(first) if last is None else range(first, last):
+            success, frame = capture.read(frame)  # the same memory again: a new 8K image costs more than its decoding
             if not success:
                 break
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            scores.append(frame_sharpness(gray))
             if index % min_gap == 0 or index % window == 0:
-                step = 0.0 if reference is None else min(motion_shift(reference, frame), 1.0)
-                steps.append((index, step))
-                reference = motion_reference(frame)
-            index += 1
+                steps.append((index, 0.0 if reference is None else min(motion_shift(reference, gray), 1.0)))
+                reference = motion_reference(gray)
+            seen()
     finally:
         capture.release()
-    return window, min_gap, steps
+    return steps, scores
+
+
+def scan_parts(pixels: float, frames: int, available_bytes: int) -> int:
+    """Parts of a video read at the same time: a fifth of the free memory stays free."""
+    fitting = int(0.8 * available_bytes / (SCAN_PART_BYTES_PER_PIXEL * max(pixels, 1)))
+    return max(1, min(SCAN_PARTS, fitting)) if frames >= SCAN_PARTS * MIN_SCAN_PART_FRAMES else 1
+
+
+def scan_video(
+    video: Path, interval_seconds: float, label: str = "Video", on_frame: Callable[[int], None] | None = None,
+) -> tuple[int, int, list[tuple[int, float]], list[float]]:
+    """First pass of ``pick="motion"``: (window, min_gap, [(frame index, motion since the previous candidate)], sharpness
+    of every frame). Candidates are every min_gap-th and every window-th frame. Motion is :func:`motion_shift` as a share of
+    the width, capped at 1.0 (lost tracking); 0 after a frame without texture. ``on_frame(count)`` is called for every frame.
+
+    A long video is read in :func:`scan_parts` parts at the same time. Every part also reads the first two frames of the next one: if
+    their sharpness differs (or is the same twice, which proves nothing), the video is read again in one go.
+    """
+    capture, fps = _open_video(video, label)
+    pixels = capture.get(cv2.CAP_PROP_FRAME_WIDTH) * capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
+    capture.release()
+    window = max(1, round(fps * interval_seconds))
+    min_gap = max(1, window // MOTION_MIN_GAP_DIVISOR)
+    frames = int((_video_header(video) or (0, 0))[0])
+    lock = threading.Lock()
+    done = 0
+
+    def seen() -> None:
+        nonlocal done
+        with lock:
+            done += 1
+            if on_frame is not None:
+                on_frame(done)
+
+    count_parts = scan_parts(pixels, frames, psutil.virtual_memory().available)
+    if count_parts > 1:
+        starts = [round(frames * part / count_parts / window) * window for part in range(count_parts)]
+        ends = [start + 2 for start in starts[1:]] + [None]
+        with ThreadPoolExecutor(count_parts) as pool:
+            parts = list(pool.map(lambda limits: _scan_part(video, label, *limits, window, min_gap, seen), zip(starts, ends)))
+        steps, scores = parts[0]
+        for start, (more_steps, more_scores) in zip(starts[1:], parts[1:]):
+            if len(scores) != start + 2 or scores[-2:] != more_scores[:2] or scores[-2] == scores[-1]:
+                break
+            steps = [step for step in steps if step[0] <= start] + [step for step in more_steps if step[0] > start]
+            scores = scores[:-2] + more_scores
+        else:
+            return window, min_gap, steps, scores
+        print(f"{video.name}: reading in parts was not exact, reading it again in one go.", flush=True)
+        done = 0
+    return window, min_gap, *_scan_part(video, label, 0, None, window, min_gap, seen)
 
 
 def motion_selection(steps: list[tuple[int, float]], window: int, min_gap: int, threshold: float) -> list[int]:
-    """Frame indices kept from :func:`motion_steps` candidates: the first frame, then a frame once ``window`` frames
+    """Frame indices kept from :func:`scan_video` candidates: the first frame, then a frame once ``window`` frames
     passed or, at least ``min_gap`` frames after the last kept one, the motion summed since then reaches ``threshold``."""
     kept: list[int] = []
     moved = 0.0
@@ -438,6 +505,7 @@ def extract_frames(
     frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
     max_frames: int | None = None,
     name_prefix: str = "frame_",
+    analysis_callback: ProgressCallback | None = None,
 ) -> list[ExtractedFrame]:
     """Write the sharpest frame near every target time of every video, numbered continuously.
 
@@ -445,7 +513,7 @@ def extract_frames(
     past the end of the video keeps nothing. ``pick="sharpest"`` has one target per interval (0, interval, ...).
     ``pick="motion"`` has a target every interval and in between whenever the view moved MOTION_MAX_SHIFT of
     the width since the last target (fast walking / turning gives more frames, at most one per interval /
-    MOTION_MIN_GAP_DIVISOR). It reads every video twice (motion first, then the frames) and keeps at most
+    MOTION_MIN_GAP_DIVISOR). It reads every video twice (motion and sharpness first, then only the kept frames) and keeps at most
     ``max_frames`` over all videos, the extras where the motion is largest (:func:`capped_motion_selection`). ``frame_check(frame)`` may raise ``CaptureValidationError`` for an unsuitable frame.
     ``progress_callback(kept, expected, detail)`` counts over all videos; ``expected`` is 0 when no video
     reports its frame count (with ``pick="motion"`` it is the exact number selected in the first pass). Callback errors are ignored. With a ``discarded`` list,
@@ -453,6 +521,7 @@ def extract_frames(
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
     A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
     ``name_prefix`` replaces ``frame_`` in the file names.
+    ``analysis_callback(read, total, detail)`` counts the frames of the first pass of ``pick="motion"``. A video without a frame count in its header is not reported.
     """
     if pick not in ("sharpest", "motion"):
         raise ValueError("pick must be 'sharpest' or 'motion'")
@@ -465,8 +534,18 @@ def extract_frames(
     expected_frames = 0
     selected: list[list[int]] = []
     if pick == "motion":
-        runs = [motion_steps(video, interval_seconds, label) for video in video_list]
-        selected = capped_motion_selection(runs, max_frames)
+        lengths = [int((_video_header(video) or (0, 0))[0]) for video in video_list] if analysis_callback else []
+
+        def analysed(position: int, seen: int) -> None:
+            if lengths[position] and seen % 10 == 1:
+                read, total = sum(lengths[:position]) + min(seen, lengths[position]), sum(lengths)
+                notify_progress(analysis_callback, read, total, f"Video analysis {read}/{total}")
+
+        scans = [scan_video(video, interval_seconds, label, functools.partial(analysed, position) if analysis_callback else None)
+                for position, video in enumerate(video_list)]
+        if sum(lengths):  # the end, whatever the header says
+            notify_progress(analysis_callback, sum(lengths), sum(lengths), f"Video analysis {sum(lengths)}/{sum(lengths)}")
+        selected = capped_motion_selection([scan[:3] for scan in scans], max_frames)
         expected_frames = sum(len(kept) for kept in selected)
     elif progress_callback is not None:
         expected_frames = expected_frame_count(video_list, interval_seconds) or 0
@@ -500,6 +579,7 @@ def extract_frames(
         try:
             window = max(1, round(fps * interval_seconds))
             targets = selected[position] if pick == "motion" else count(0, window)
+            scores = scans[position][3] if pick == "motion" else None
             ranges = pick_ranges(targets, int(fps * PICK_TOLERANCE_SECONDS))
             current = next(ranges, None)
             frame_index = 0
@@ -522,16 +602,24 @@ def extract_frames(
                 range_scores.clear()
 
             while current is not None:
-                success, frame = capture.read()
-                if not success:
+                if not capture.grab():
                     break
                 target, first, last = current
                 if frame_index >= first:
-                    score = frame_sharpness(frame)
+                    frame = None
+                    if scores is None:
+                        frame = capture.retrieve()[1]
+                        score = frame_sharpness(frame)
+                    elif frame_index < len(scores):
+                        score = scores[frame_index]
+                        if best is None and score == max(scores[first:last + 1]):  # only the kept frame is needed as an image
+                            frame = capture.retrieve()[1]
+                    else:
+                        break
                     if discarded is not None:
                         range_scores.append((frame_index, score))
-                    if best is None or score > best_score:
-                        best, best_score, best_index = frame.copy(), score, frame_index
+                    if frame is not None and (best is None or score > best_score):
+                        best, best_score, best_index = frame, score, frame_index
                     if frame_index == last:
                         note_discarded()
                         write(best, video, best_index, fps)

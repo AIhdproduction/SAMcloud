@@ -73,6 +73,7 @@ from typing import Any, Callable
 
 from samcloud.acquisition.recordings import load_manifest
 from samcloud.colmap.capture_sources import load_report
+from samcloud.core.licence_status import licence_status
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
 from samcloud.splat.meta import load_splat_meta
@@ -223,6 +224,9 @@ def _title(b: _Builder, config: dict[str, Any], config_error: str | None) -> Sec
     software = _dict(_dict(processing).get("software"))
     if processing and software:
         b.run = True
+    from samcloud.engine.scene_detect import read_report
+    from samcloud.scan_cad.project import is_combined
+
     crs = settings.get("export_crs")
     if not crs:
         terrain = _dict(b.json("products/environment/terrain_report.json"))
@@ -236,7 +240,8 @@ def _title(b: _Builder, config: dict[str, Any], config_error: str | None) -> Sec
         "date": str(finished)[:10] if finished else None,
         "samcloud_version": software.get("version"), "git_hash": software.get("git_hash"),
         "capture_type": settings.get("capture_type") or acquisition.get("type"),
-        "class_set": settings.get("class_set"), "crs": crs or None,
+        "class_set": "both" if is_combined(b.project_dir) else settings.get("class_set"), "crs": crs or None,
+        "scene_decision": found if (found := read_report(b.project_dir)).get("choice") in ("auto", "both") else None,
         "overview_image": overview, "control_points_mode": mode,
     }
     b.derived = True
@@ -766,11 +771,16 @@ def _runtimes(b: _Builder) -> Section:
     return b.finish()
 
 
-def _appendix(b: _Builder, alignment: Section) -> Section:
+def _appendix(b: _Builder, alignment: Section, language: str | None = None) -> Section:
     processing = _dict(b.processing())
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
     warnings = _list(processing.get("warnings"))
+    from samcloud.dxf.ai_review import cloud_unreadable
+    from samcloud.report.i18n_text import Translator
+
+    tr = Translator(language)
+
     reviews = []
     for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
         data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
@@ -779,9 +789,11 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
         scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
         if latest.get("model") and latest.get("status") != "skipped":
             reviews.append({"scope": scope, "provider": latest.get("provider"), "model": latest["model"]})
+        if cloud_unreadable(latest):
+            warnings.append(tr("app.ai_cloud_unreadable", scope=scope))
         if latest.get("status") == "incomplete":
             reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
-            warnings.append(f"AI review incomplete ({scope}): {reason}")
+            warnings.append(tr("app.ai_incomplete", scope=scope, reason=reason))
     for path in sorted((b.project_dir / "reports").glob("ai_advisor_*.json")):
         advisor = _dict(b.json(str(path.relative_to(b.project_dir))))
         if advisor.get("model"):
@@ -833,7 +845,7 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
     return b.finish("ok" if b.has else "no_data")
 
 
-def _summary(b: _Builder, sections: dict[str, Section]) -> Section:
+def _summary(b: _Builder, sections: dict[str, Section], config: dict[str, Any]) -> Section:
     run_metrics = _dict(b.run_metrics())
     alignment = sections["alignment"].data
     control = sections["control_points"].data
@@ -868,8 +880,9 @@ def _summary(b: _Builder, sections: dict[str, Section]) -> Section:
                 b.na[f"{prefix}_{axis}_m"] = control_na[block]
     if "apriltag" in control_na:
         b.na["apriltag_scale_factor"] = b.na["apriltag_max_deviation_pct"] = control_na["apriltag"]
-    b.data = data
     b.has = any(value is not None for value in data.values())
+    data["licence"] = licence_status(b.project_dir, config)
+    b.data = data
     return b.finish()
 
 
@@ -916,8 +929,8 @@ def collect_protocol_data(project_dir: Any, language: str | None = None) -> Prot
     sections["refinement"] = photo("refinement", _refinement)
     sections["products"] = _guard("products", project_dir, cache, _products)
     sections["runtimes"] = _guard("runtimes", project_dir, cache, _runtimes)
-    sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"]))
-    sections["summary"] = _guard("summary", project_dir, cache, lambda b: _summary(b, sections))
+    sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"], language))
+    sections["summary"] = _guard("summary", project_dir, cache, lambda b: _summary(b, sections, config))
     ordered = {key: sections[key] for key in SECTION_KEYS}
     return ProtocolData(
         project={"name": project_block.get("name") or project_dir.name, "path": str(project_dir),

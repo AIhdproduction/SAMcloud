@@ -290,9 +290,14 @@ class StairParams(ParamsBase):
     flights: list[StairFlight] = Field(default_factory=list)
     nosing: NonNegative = 0.0
     landing_thickness: Positive = 0.15
+    treads: list[list[Point2]] = Field(default_factory=list)
+    """Curved, winding or free stair: the plan outline of every tread from the bottom up (``step_count - 1``, one riser apart).
+    ``start``, ``direction``, ``width`` and ``tread_length`` then describe the walking line. Empty for a straight stair."""
 
     @model_validator(mode="after")
     def _validate(self) -> StairParams:
+        if self.treads and (len(self.treads) != self.step_count - 1 or len(self.flights) > 1 or any(len(ring) < 3 for ring in self.treads)):
+            raise ValueError(f"a stair with {self.step_count} risers has one flight of {self.step_count - 1} tread outlines")
         if not self.flights:
             self.flights = [StairFlight(riser_count=self.step_count)]
         total = sum(flight.riser_count for flight in self.flights)

@@ -46,7 +46,7 @@ from samcloud.bim.core.geometry import (
     SlabGeometry,
     WallGeometry,
 )
-from samcloud.bim.core.geometry.roof import TopFace, ceiling_plane, connected, prism_mesh, upstand_faces
+from samcloud.bim.core.geometry.roof import STRIP_GRID, TopFace, ceiling_plane, connected, prism_mesh, upstand_faces
 from samcloud.bim.core.ifc import identity, shapes
 from samcloud.bim.core.ifc.context import ExportContext, is_a
 from samcloud.bim.core.ifc.ids import set_guid
@@ -494,7 +494,7 @@ def write_ceilings(ctx: ExportContext) -> None:
                 faces = [TopFace(geometry.polygon(geometry.origin), (a, b, a * ox + b * oy + c))]
             else:
                 faces = upstand_faces(geometry, geometry.origin)
-            vertices, triangles = prism_mesh(faces, ceiling_plane(geometry, geometry.origin))
+            vertices, triangles = prism_mesh(faces, ceiling_plane(geometry, geometry.origin), *((STRIP_GRID,) if geometry.upstands else ()))
             low = min(z for *_, z in vertices)
             shapes.place(ctx, ceiling, (ox, oy, low))
             body = shapes.triangulated_face_set(f, [(x, y, z - low) for x, y, z in vertices], triangles)

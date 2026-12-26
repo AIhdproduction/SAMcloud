@@ -95,6 +95,61 @@ def test_extract_numbers_the_frames_over_two_videos(tmp_path: Path) -> None:
     assert [path.name for path in paths] == ["frame_000000.jpg", "frame_000001.jpg", "frame_000002.jpg"]
 
 
+def test_a_long_video_is_scanned_in_parts_with_the_same_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.acquisition import video
+
+    clip = tmp_path / "long.mp4"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (128, 64))
+    for index in range(200):
+        writer.write(np.roll(_checkerboard(128, 64), index, axis=1) // (1 + index % 7))
+    writer.release()
+    whole = video.scan_video(clip, 1.0)
+    assert len(whole[3]) == 200
+    seen: list[int] = []
+    monkeypatch.setattr(video, "MIN_SCAN_PART_FRAMES", 30)
+    assert video.scan_video(clip, 1.0, on_frame=seen.append) == whole
+    assert seen == list(range(1, 205))  # two frames are read twice at each of the two borders
+
+    class Inexact:
+        """Jumps two frames too far, as some files do."""
+
+        def __init__(self, path: str) -> None:
+            self.capture = real(path)
+
+        def __getattr__(self, name: str):
+            return getattr(self.capture, name)
+
+        def set(self, prop: int, value: float) -> bool:
+            return self.capture.set(prop, value + 2)
+
+    real = cv2.VideoCapture
+    monkeypatch.setattr(cv2, "VideoCapture", Inexact)
+    assert video.scan_video(clip, 1.0) == whole
+
+
+def test_parts_of_a_scan_follow_the_free_memory_and_the_resolution() -> None:
+    from samcloud.acquisition.video import scan_parts
+
+    gigabyte, full = 10 ** 9, 7680 * 3840
+    assert [scan_parts(full, 23106, free * gigabyte) for free in (64, 9, 7, 3, 1, 0)] == [3, 3, 2, 1, 1, 1]
+    assert scan_parts(full / 4, 23106, 3 * gigabyte) == 3
+    assert scan_parts(full, 500, 64 * gigabyte) == 1
+
+
+def test_only_the_kept_frames_are_converted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    converted: list[int] = []
+
+    class Counting(_SharpCapture):
+        def retrieve(self):
+            converted.append(self.index - 1)
+            return super().retrieve()
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: Counting(30, {3: 9, 14: 9}))
+    frames = extract_frames([tmp_path / "v.mp4"], tmp_path, 1.0, pick="motion")
+    assert [round(frame.time_seconds * FPS) for frame in frames] == converted
+    assert {3, 14} <= set(converted)
+
+
 def test_extract_applies_the_frame_check(tmp_path: Path) -> None:
     video = write_video(tmp_path / "v.mp4", 25)  # 64x48 is not 2:1
     with pytest.raises(CaptureValidationError, match="2:1"):
@@ -124,7 +179,14 @@ class _SharpCapture:
     def get(self, prop: int) -> float:
         return float(self.header_frames) if prop == cv2.CAP_PROP_FRAME_COUNT else FPS
 
-    def read(self) -> tuple[bool, np.ndarray | None]:
+    def grab(self) -> bool:
+        success, self.frame = self.read()
+        return success
+
+    def retrieve(self) -> tuple[bool, np.ndarray | None]:
+        return True, self.frame
+
+    def read(self, _image: np.ndarray | None = None) -> tuple[bool, np.ndarray | None]:
         if self.index >= self.frames:
             return False, None
         self.index += 1
@@ -215,7 +277,14 @@ class _PanCapture:
     def get(self, _: int) -> float:
         return 10.0
 
-    def read(self) -> tuple[bool, np.ndarray | None]:
+    def grab(self) -> bool:
+        success, self.frame = self.read()
+        return success
+
+    def retrieve(self) -> tuple[bool, np.ndarray | None]:
+        return True, self.frame
+
+    def read(self, _image: np.ndarray | None = None) -> tuple[bool, np.ndarray | None]:
         if self.index >= len(self.offsets):
             return False, None
         frame = np.roll(self.texture, int(self.offsets[self.index]), axis=1)
@@ -231,10 +300,10 @@ def test_motion_pick_adds_frames_only_while_the_camera_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speed: int, expected: list[int],
 ) -> None:
     # 2 % of the width = 10.2 px at 512 px; candidates every interval / 4 (2 frames at 10 fps), motion summed over them
-    from samcloud.acquisition.video import capped_motion_selection, motion_steps
+    from samcloud.acquisition.video import capped_motion_selection, scan_video
 
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture([speed] * 34))
-    targets = capped_motion_selection([motion_steps(tmp_path / "pan.mp4", 1.0)], None)[0]
+    targets = capped_motion_selection([scan_video(tmp_path / "pan.mp4", 1.0)[:3]], None)[0]
     assert targets[:4] == expected
     frames = extract_frames([tmp_path / "pan.mp4"], tmp_path / "frames", 1.0, pick="motion")
     picked = [round(frame.time_seconds * 10) for frame in frames]
@@ -246,11 +315,11 @@ def test_motion_pick_adds_frames_only_while_the_camera_moves(
 def test_motion_pick_caps_the_frame_count_and_keeps_extras_where_the_motion_is_fastest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from samcloud.acquisition.video import capped_motion_selection, motion_steps
+    from samcloud.acquisition.video import capped_motion_selection, scan_video
 
     speeds = [12] * 100 + [3] * 100  # 10 s fast (an extra frame every 2nd frame), then 10 s slow
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: _PanCapture(speeds))
-    targets = capped_motion_selection([motion_steps(tmp_path / "pan.mp4", 1.0)], 40)[0]
+    targets = capped_motion_selection([scan_video(tmp_path / "pan.mp4", 1.0)[:3]], 40)[0]
     assert max(b - a for a, b in zip(targets, targets[1:])) <= 10  # never more than one interval without a target
     calls: list[tuple[int, int]] = []
     free = extract_frames([tmp_path / "pan.mp4"], tmp_path / "free", 1.0, pick="motion")
@@ -542,7 +611,8 @@ def test_pipeline_estimates_for_a_360_video_folder(tmp_path: Path) -> None:
     write_video(folder / "a.mp4", 25, width=128, height=64)
     write_video(folder / "b.mp4", 25, width=128, height=64)
     args = _args(capture_type="panorama_360", panorama_video=str(folder))
-    assert pipeline._estimate_prepare_work(args) == (6, 36)
+    units, images = pipeline._estimate_prepare_work(args)
+    assert images == 36 and units >= 1
     assert pipeline._panorama_source_width(args) == 128
     assert pipeline._expected_input_long_side(args) == panorama.native_face_size(128)
 

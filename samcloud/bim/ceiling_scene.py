@@ -70,6 +70,7 @@ def add_ceiling_objects(
                     object_type=object_type,
                     colour=list(klass.colour),
                     label=label,
+                    **({"label_en": str(entry["label_en"])} if entry.get("label_en") else {}),
                     semantic_label=semantic,
                     instance_id=entry.get("instance_id"),
                     confidence=entry.get("confidence"),

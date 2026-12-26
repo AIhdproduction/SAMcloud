@@ -28,6 +28,7 @@
     "refine_openings": "Refine openings"
   },
   "job": {
+    "site_problem": "The surroundings of the building are missing or incomplete: {error}",
     "assistant_error": "AI changes of {level} were not fully carried over (step {step}): {error}",
     "fallback": "Job",
     "running": "{action}: {stage} ({percent} %)",
@@ -308,6 +309,7 @@
     "trees": "Trees",
     "shrubs": "Shrubs",
     "manholes": "Manholes",
-    "markings": "Markings"
+    "markings": "Markings",
+    "site_furniture": "Site furniture"
   }
 }

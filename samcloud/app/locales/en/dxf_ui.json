@@ -2,6 +2,7 @@
   "unavailable": {
     "no_project": "Open a project first",
     "not_classified": "Classify the point cloud first",
+    "zones_outdated": "The point cloud changed without being split into inside and outside again. Please start the classification again.",
     "flurseg": "DXF/IFC only with SAM3"
   },
   "source": {

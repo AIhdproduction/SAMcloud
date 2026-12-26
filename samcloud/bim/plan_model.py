@@ -236,9 +236,16 @@ class BuildingPlan:
     stairs: list[dict[str, Any]] = field(default_factory=list)
     # Objects on the ceiling (samcloud.bim.room_objects): plain dicts like the structure, geometry in local units.
     ceiling_objects: list[dict[str, Any]] = field(default_factory=list)
+    # Roofed places outdoors (samcloud.scan_cad.terraces, scans only; absent from the JSON without one).
+    terraces: list[dict[str, Any]] = field(default_factory=list)
     # Room-level plane shell (samcloud.bim.plane_shell, optional, metres): per room floor / ceiling, per wall faces and
     # thickness.  None (and absent from the JSON) when the shell is disabled.
     plane_shell: dict[str, Any] | None = None
+
+    @property
+    def from_scan(self) -> bool:
+        """The walls were read from a laser scan face by face."""
+        return any(wall.evidence in ("two-sided", "one-sided") for wall in self.walls)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -261,6 +268,8 @@ class BuildingPlan:
             "stairs": self.stairs,
             "ceiling_objects": self.ceiling_objects,
         }
+        if self.terraces:
+            data["terraces"] = self.terraces
         if self.plane_shell is not None:
             data["plane_shell"] = self.plane_shell
         return data
@@ -298,6 +307,7 @@ class BuildingPlan:
             beams=list(data.get("beams") or []),
             stairs=list(data.get("stairs") or []),
             ceiling_objects=list(data.get("ceiling_objects") or []),
+            terraces=list(data.get("terraces") or []),
             plane_shell=dict(data["plane_shell"]) if isinstance(data.get("plane_shell"), dict) else None,
         )
 
@@ -1215,6 +1225,10 @@ def _furniture(
                     else float(entity["_facing_deg"]),
                 )
             )
+            if entity.get("_office"):  # a table / chair measured on the classified points: its height, a clean shape
+                from samcloud.ortho.vector.office_furniture import measured_item
+
+                measured_item(result[-1], entity["_office"], floor_z, upm)
     # A tall kitchen appliance may be visible only as an instance front, while
     # the 2D kitchen run has no matching catalogue block.  Add it only when
     # measured tall evidence is immediately next to a measured kitchen leg and
@@ -2015,7 +2029,8 @@ def _apply_depth_rules(
         )
         if report is not None:
             report.setdefault("free_share", {})[item.id] = round(share, 3)
-        if share >= float(depth.settings["plan_empty_share"]):
+        # a chair is mostly air: what was measured on the classified points is not rejected for empty space inside it
+        if share >= float(depth.settings["plan_empty_share"]) and (item.fit or {}).get("measured_by") != "office_furniture":
             evidence, cover = _instance_evidence(item, polygon, cloud, upm)
             if (
                 share < _INSTANCE_EVIDENCE_MAX_FREE_SHARE
@@ -2437,10 +2452,19 @@ def build_plan_model(
         kitchen_points=_KITCHEN_POINTS[0] if _KITCHEN_POINTS else None,
     )
     _KITCHEN_POINTS.clear()
+    from samcloud.ortho.vector.office_furniture import check_table_items
+
+    table_points = class_points
+    if (table_points is None or not len(table_points)) and instances_path is not None:  # scans: the plan frame is not the cloud's
+        from samcloud.ortho.vector.upper_points import load_class_points
+
+        table_points = load_class_points(Path(instances_path).parent / "classified.ply", sidecar_frame, float(level.floor_z))[0]
+    furniture, implausible_tables = check_table_items(furniture, table_points, float(level.floor_z), upm)
     extra = {
         **(source_extra or {}),
         **({"furniture_recon": recon_report} if recon_report else {}),
         **({"furniture_tidy": tidy_report} if tidy_report else {}),
+        **({"implausible_tables": implausible_tables} if implausible_tables else {}),
     }
     if depth_report:
         extra["depth_furniture"] = depth_report

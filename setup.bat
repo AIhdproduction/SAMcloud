@@ -59,6 +59,14 @@ set "PIP_RETRIES=10"
 venv\Scripts\python.exe -m pip install --upgrade pip
 venv\Scripts\python.exe -m pip install -r requirements.txt
 
+echo Installing the indoor depth model MoGe-2 (MIT licence; needs git, weights 1.3 GB)...
+venv\Scripts\python.exe -m pip install --no-deps -r requirements-moge.txt
+if %errorlevel% neq 0 echo WARNING: The MoGe-2 package could not be installed. Indoor runs continue without a depth model.
+if not exist "models\moge2\vitl-normal\model.pt" (
+    venv\Scripts\python.exe -c "from huggingface_hub import hf_hub_download; hf_hub_download('Ruicheng/moge-2-vitl-normal', 'model.pt', revision='cb0e8bbd6b1e243589717c78e750b1ba4c093acf', local_dir='models/moge2/vitl-normal')"
+    if errorlevel 1 echo WARNING: The MoGe-2 weights could not be downloaded. Indoor runs continue without a depth model.
+)
+
 echo Ensuring the Swiss LN02 height grid is available...
 venv\Scripts\python.exe -m pyproj sync --system-directory --file ch_swisstopo_chgeo2004_ETRS89_LN02.tif
 if %errorlevel% neq 0 (
@@ -80,6 +88,13 @@ venv\Scripts\python.exe tools\trellis\setup_trellis.py
 if %errorlevel% equ 2 echo WSL2 is missing: see the message above, restart and run setup.bat again.
 if %errorlevel% equ 3 echo DINOv3 access is missing: see the message above.
 :after_trellis
+
+echo.
+echo Optional component: splat trainer gsplat (photo-like 3D view). Needs an NVIDIA GPU and Python 3.10, about 3 GB.
+choice /c YN /n /t 15 /d N /m "Install the splat trainer now? [Y/N] "
+if not "%errorlevel%"=="1" goto after_gsplat
+call setup_gsplat.bat
+:after_gsplat
 
 echo.
 choice /c YN /n /t 15 /d N /m "Install local AI (Strata)? [Y/N] "

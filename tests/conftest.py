@@ -99,6 +99,14 @@ def _no_automatic_ai_review(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_claude_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pages show the account of the claude program: tests never ask the one of this computer."""
+    from samcloud.assistant.providers import claude_code
+
+    monkeypatch.setattr(claude_code, "cli_account", lambda settings=None: {})
+
+
+@pytest.fixture(autouse=True)
 def _no_page_state_left_behind():
     """A queued or running job on the DXF page of one test keeps the graphics card from the splat runs of the next."""
     yield

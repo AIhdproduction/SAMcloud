@@ -778,7 +778,12 @@ def test_consolidate_passes_mirror_mask_reader(tmp_path: Path, monkeypatch: pyte
             return original(*args, **kwargs)
 
         monkeypatch.setattr(fusion, "visibility_mask", spy)
-        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror])
+        shares: list[float] = []
+        report = consolidate_classified_cloud(dense, ply, views, priors.get, settings, mirrors=[mirror],
+                                              progress=lambda done, total: shares.append(done / total))
+        # the mirror test, the fusion and the checks all report; the bar never stands still or runs back
+        assert shares == sorted(shares) and shares[0] < 0.1 and shares[-1] >= 0.6  # no plane passes here
+        assert {int(share * 5 - 1e-9) for share in shares} >= {0, 1, 2}
         return report, calls
 
     report, calls = run("on", SETTINGS)

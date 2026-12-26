@@ -995,7 +995,7 @@ class _Sync:
                 "symbol": symbol_owner.get(fid),
             }
             block = symbol_owner.get(fid, "").upper()
-            if block and (
+            if block and not item.label_en and (  # label_en = a name given by the AI or the user
                 str(item.layer) == "P-SANI" or block.startswith(SELF_NAMING_BLOCKS)
             ):
                 continue  # sanitary blocks carry their LABEL attribute; the sink / cooktop block in the worktop names itself
@@ -1429,7 +1429,9 @@ def sync_result_with_plan(
         "spaces": len(report["rooms"]),
         "furniture": len(report["furniture"]),
     }
-    return sync.finish(), report
+    from samcloud.dxf.stair_symbols import redraw
+
+    return redraw(sync.finish(), plan), report
 
 
 _SCENE_CACHE: dict[str, tuple[tuple[Any, ...], Any, Any]] = {}

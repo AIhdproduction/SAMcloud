@@ -19,7 +19,9 @@ from shapely.geometry import MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.ortho.vector.structure.common import CEILING, FLOOR, STAIRS, LevelPoints, StructureSettings
-from samcloud.ortho.vector.structure.stairs import Landing, Stair, _measure_soffit_and_railings
+from samcloud.ortho.vector.structure.stairs import RAILING_CODE, Landing, Stair, _measure_soffit_and_railings
+from samcloud.scan_cad.stair_parts import rounded_landing, stair_railings, straight_side
+from samcloud.scan_cad.winding import detect_winding_stairs
 
 CELL_M = 0.05  # along the flight and, for the landings, both ways
 STRIP_M = 0.10
@@ -30,6 +32,8 @@ GAP_M = 0.16  # nosing shadow or edge noise between two treads
 LANDING_DEPTH_M = 0.80  # deeper than any tread
 SAME_RISER_M = 0.02
 LANDING_REACH_M = 0.30
+SLIVER_M = 0.10
+ARRIVES_M = 0.30  # its last riser ends at the floor above
 LANDING_WINDOW_M = 4.0  # looked at around the end of a flight
 UNSEEN_AT_FLOOR = 3
 LONG_FLIGHT = 6  # treads in a row that nothing but a stair has ...
@@ -252,7 +256,7 @@ def runs_through_walls(stair: Stair, walls: Any) -> bool:
     return stair.evidence["steps_seen"] < 0.5 * stair.riser_count and walls.intersection(stair.footprint.buffer(-0.15)).length / 2 > CROSSED_WALL_M
 
 
-def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: Any = None) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
+def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: Any = None, railings: LevelPoints | None = None) -> tuple[list[Stair], list[Landing], list[dict[str, Any]]]:
     """Flights and landings of the storey: from this floor up to ``settings.stair_top_m``, the floor of the next storey.
 
     ``walls``: wall bodies in metres; a flight mostly completed, not seen, that runs through them is none (winding steps)."""
@@ -315,6 +319,9 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
         rejected += [{**stair.evidence, "reason": "through_walls"} for stair in stairs if runs_through_walls(stair, walls)]
         stairs = [stair for stair in stairs if not runs_through_walls(stair, walls)]
     stairs = _without_doubles(stairs)
+    turning, replaced = detect_winding_stairs(points, settings, stairs, top_m)
+    rejected += [{**stair.evidence, "reason": "winding"} for stair in replaced]
+    stairs = [stair for stair in stairs if not any(stair is other for other in replaced)] + turning
     landings: list[Landing] = []
     for stair in stairs:
         for z, at in ((stair.to_z_m, stair.riser_count - 1), (stair.from_z_m, 0)):
@@ -322,6 +329,8 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
                 continue
             axis = np.asarray((math.cos(math.radians(stair.direction_deg)), math.sin(math.radians(stair.direction_deg))))
             end = np.asarray(stair.start) + axis * (at * stair.tread_depth_m + (0.2 if at else -0.2))
+            if stair.treads:
+                end, axis = _beyond(stair, bool(at))
             landing = next((item for item in landings if abs(item.z_m - z) <= 0.5 * stair.riser_height_m and item.outline.distance(Point(end)) <= LANDING_REACH_M), None)
             if landing is None:
                 landing = _landing(level, end, z)
@@ -331,17 +340,63 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
             if at and stair.landing is None:
                 stair.landing = landing
     for stair in stairs:
-        if stair.landing is None and stair.to_z_m < top_m - 0.5 * stair.riser_height_m:
+        if stair.landing is None and not stair.treads and stair.to_z_m < top_m - 0.5 * stair.riser_height_m:
             _reach_landing(stair, landings)
     for landing in landings:  # its level cells run on into the first tread
+        arriving = next((stair for stair in stairs if stair.landing is landing and not stair.treads), None)
+        if arriving is not None:  # shortcut: a landing between flights that turn keeps its rectangle; add when a scan shows a round one
+            rounded_landing(landing, points, arriving.direction_deg, tuple(straight_side(arriving, "left")[1, :2]))
         rest = landing.outline.difference(unary_union([stair.footprint for stair in stairs]))
-        landing.outline = max(getattr(rest, "geoms", [rest]), key=lambda part: part.area)
+        whole = max(getattr(rest, "geoms", [rest]), key=lambda part: part.area)
+        clean = whole.buffer(-SLIVER_M, join_style=2).buffer(SLIVER_M, join_style=2)  # no slivers beside or between the flights
+        landing.outline = clean if clean.geom_type == "Polygon" and clean.area > 0.8 * whole.area else whole
     for stair in stairs:
-        _measure_soffit_and_railings(stair, points)
+        if not stair.treads:
+            _measure_soffit_and_railings(stair, points)
+        stair.evidence["arrives"] = bool(abs(stair.to_z_m - top_m) <= ARRIVES_M)
+        stair.railings = stair_railings(stair, railings or points, [other for other in stairs if other is not stair])  # a scan shows every railing there is
         stair.evidence["shaft"] = True
         if stair.from_z_m > stair.riser_height_m or stair.to_z_m < top_m - stair.riser_height_m:
             stair.evidence["split_from_cluster"] = stair.evidence["steps_seen"]  # one flight of a stair with landings
     return stairs, landings, rejected
+
+
+def with_all_railings(points: LevelPoints, source: Any, frame: Any, floor_z: float, units_per_metre: float) -> LevelPoints:
+    """``points`` with the railing points of the whole scan: a storey cloud ends just above the next floor and at the edge of its
+    rooms, the railing of the last steps and of a landing does not."""
+    import json
+    from pathlib import Path
+
+    from samcloud.dxf.las_source import iter_source_chunks
+    from samcloud.scan_cad.project import MANIFEST
+
+    try:
+        whole = Path(json.loads((Path(source).parent / MANIFEST).read_text(encoding="utf-8"))["source"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return points  # not split into storeys
+    if not whole.is_file():
+        return points
+    own = points.codes != RAILING_CODE
+    low, high = points.xyz.min(axis=0) - 1.0, points.xyz.max(axis=0) + 1.0  # metres; nothing of a stair lies farther out
+    xyz, codes = [points.xyz[own]], [points.codes[own]]
+    for chunk in iter_source_chunks(whole, 5_000_000):
+        local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[np.asarray(chunk.classification) == RAILING_CODE])
+        local = np.column_stack((local[:, :2], local[:, 2] - floor_z)) / units_per_metre
+        local = local[((local >= low) & (local <= high)).all(axis=1)]
+        xyz.append(local)
+        codes.append(np.full(len(local), RAILING_CODE, dtype=points.codes.dtype))
+    return LevelPoints(np.vstack(xyz), np.concatenate(codes), points.storey_height_m)
+
+
+def _beyond(stair: Stair, top: bool) -> tuple[np.ndarray, np.ndarray]:
+    """A point 0.2 m beyond the last (or before the first) nosing of a stair that turns, and the way out of the stair."""
+    ends = [np.asarray(side)[-1 if top else 0, :2] for side in stair.sides.values()]
+    across = ends[1] - ends[0]
+    away = np.asarray((-across[1], across[0])) / max(float(np.hypot(*across)), 1e-9)
+    middle = (ends[0] + ends[1]) / 2
+    tread = np.asarray(stair.treads[-1 if top else 0]).mean(axis=0)
+    away = away if (middle - tread) @ away > 0 else -away
+    return middle + 0.2 * away, away
 
 
 def _reach_landing(stair: Stair, landings: list[Landing]) -> None:

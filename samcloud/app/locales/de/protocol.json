@@ -70,6 +70,7 @@
   "version": "SAMcloud-Version",
   "capture": "Aufnahmeart",
   "class_set": "Klassensatz",
+  "scene_decision": "Innen oder aussen",
   "crs": "Koordinatensystem",
   "control_mode": "Passpunkte",
   "overview": "Übersichtsbild",
@@ -96,7 +97,16 @@
   "tag_dev": "AprilTag max. Abweichung (%)",
   "dense": "Dichte Punkte (Pkt.)",
   "filtered": "Gefilterte Punkte (Pkt.)",
-  "total_time": "Gesamtdauer"
+  "total_time": "Gesamtdauer",
+  "licence": "Lizenz der Kette",
+  "licence_commercial": "kommerziell nutzbar",
+  "licence_not_commercial": "nicht kommerziell nutzbar",
+  "licence_reason": {
+   "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",
+   "features_unrecorded": "Herkunft der Ausrichtung nicht vermerkt: älterer Lauf mit SiftGPU (nur Ausbildung und Forschung) oder abgebrochener Lauf",
+   "depth_large": "Tiefenmodell Depth Anything V2 Large (CC-BY-NC-4.0)",
+   "splat": "Splat mit einem Programm nur für nicht kommerzielle Nutzung"
+  }
  },
  "import": {
   "source": "Quelle",
@@ -342,6 +352,8 @@
   "warnings": "Warnungen aus dem Lauf",
   "project_focus": "Schwerpunkt des Projekts",
   "user_specified": "Vom Benutzer angegeben (nicht durch den Scan belegt)",
+  "ai_cloud_unreadable": "KI-Prüfung ({scope}): Punktwolke nicht lesbar, Löschungen wurden abgelehnt",
+  "ai_incomplete": "KI-Prüfung unvollständig ({scope}): {reason}",
   "ai_models": "Modelle der KI-Prüfung",
   "photo_agreement": "Übereinstimmung Modell / Fotos (pro Element)",
   "photo_agreement_line": "{scope}: {elements} Elemente gemessen, mittlere Übereinstimmung {agreement}/100, {share} % auf dem Foto, mittlerer Versatz {offset} cm",
@@ -461,7 +473,8 @@
  },
  "classset": {
   "indoor": "Innenraum",
-  "outdoor": "Aussenraum"
+  "outdoor": "Aussenraum",
+  "both": "Innen und aussen"
  },
  "na": {
   "no_control_points": "keine Kontrollpunkte",

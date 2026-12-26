@@ -128,7 +128,7 @@ class StructureAnalysis:
                 })
         plan.columns = [self._column_dict(index, column) for index, column in enumerate(self.columns, start=1)]
         plan.beams = [self._beam_dict(index, beam) for index, beam in enumerate(self.beams, start=1)]
-        plan.stairs = [self._stair_dict(index, stair) for index, stair in enumerate(self.stairs, start=1)]
+        plan.stairs = self.stair_dicts()
         report = {**self.metrics(), "walls": self.wall_report, "rejected_detail": {key: value[:20] for key, value in self.rejected.items()}}
         plan.source["structure"] = report
         return report
@@ -168,14 +168,28 @@ class StructureAnalysis:
             "z_min": self._z_local(beam.z_bottom_m), "z_max": self._z_local(beam.z_top_m), "confidence": beam.confidence, "evidence": beam.evidence,
         }
 
+    def stair_dicts(self) -> list[dict[str, Any]]:
+        return [self._stair_dict(index, stair) for index, stair in enumerate(self.stairs, start=1)]
+
     def _stair_dict(self, index: int, stair: Stair) -> dict[str, Any]:
         upm = self.units_per_metre
+
+        def along(rails: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{**rail, "axis": [[x * upm, y * upm, self._z_local(z)] for x, y, z in rail["axis"]],
+                     **({"bridged": [[[x * upm, y * upm] for x, y in gap] for gap in rail["bridged"]]} if rail.get("bridged") else {})} if rail.get("axis") else rail for rail in rails]
+
+        form: dict[str, Any] = {}
+        if stair.treads:  # not straight: the keys of samcloud.assistant.edits_stairs
+            form = {"shape": stair.shape, "predefined_type": stair.predefined_type, "treads": [[[x * upm, y * upm] for x, y in ring] for ring in stair.treads]}
+            if stair.arc:
+                form["arc"] = {**stair.arc, "center": [value * upm for value in stair.arc["center"]]}
         return {
+            **form,
             "id": f"ST{index:03d}", "start": [stair.start[0] * upm, stair.start[1] * upm], "direction_deg": round(stair.direction_deg, 4),
             "width_m": round(stair.width_m, 4), "riser_count": stair.riser_count, "riser_height_m": round(stair.riser_height_m, 4),
             "tread_depth_m": round(stair.tread_depth_m, 4), "from_z": self._z_local(stair.from_z_m), "to_z": self._z_local(stair.to_z_m),
             "footprint": ring_local(stair.footprint, upm), "confidence": stair.confidence, "evidence": stair.evidence,
-            "waist_m": round(stair.waist_m, 4), "waist_measured": stair.waist_measured, "railings": stair.railings,
+            "waist_m": round(stair.waist_m, 4), "waist_measured": stair.waist_measured, "railings": along(stair.railings),
             "landing": None if stair.landing is None else {"outline": ring_local(stair.landing.outline, upm), "z": self._z_local(stair.landing.z_m)},
         }
 
@@ -183,7 +197,7 @@ class StructureAnalysis:
 def analyse_structure(
     points: LevelPoints, rooms: list[Polygon], walls: list[Polygon], openings: list[Polygon], furniture: list[Polygon],
     units_per_metre: float, floor_z: float, level_ceiling_m: float, settings: StructureSettings = StructureSettings(),
-    instances: list[dict[str, Any]] | None = None,
+    instances: list[dict[str, Any]] | None = None, railings: LevelPoints | None = None,
 ) -> StructureAnalysis:
     """All detectors on metric inputs (rooms / walls / openings / furniture as metric polygons)."""
     levels = room_levels(points, rooms, settings)
@@ -202,7 +216,7 @@ def analyse_structure(
     else:
         from samcloud.scan_cad.stairs import detect_scan_stairs
 
-        stairs, _, rejected_stairs = detect_scan_stairs(points, settings, wall_union)
+        stairs, _, rejected_stairs = detect_scan_stairs(points, settings, wall_union, railings)
     return StructureAnalysis(
         units_per_metre=float(units_per_metre), floor_z=float(floor_z), level_ceiling_m=float(level_ceiling_m), rooms=rooms, levels=levels,
         columns=columns, beams=beams, stairs=stairs, rejected={"columns": rejected_columns, "beams": rejected_beams, "stairs": rejected_stairs},
@@ -268,12 +282,17 @@ def analyse_plan_structure(
         points = load_level_points(source, frame, float(level.floor_z), upm, storey_m, settings, cancel)
         if points is None:
             return None
+        railings = None
+        if settings.stair_top_m is not None:
+            from samcloud.scan_cad.stairs import with_all_railings
+
+            railings = with_all_railings(points, source, frame, float(level.floor_z), upm)
         metric_rooms = [to_metric(room, upm) for room in rooms]
         metric_walls = [to_metric(wall, upm) for wall in walls if wall is not None and not wall.is_empty]
         metric_openings = [polygon for polygon in (_opening_polygon(opening, upm) for opening in openings) if polygon is not None]
         return analyse_structure(
             points, metric_rooms, metric_walls, metric_openings, _furniture_polygons(layers, upm), upm, float(level.floor_z), storey_m, settings,
-            _instance_hulls(source, frame, upm),
+            _instance_hulls(source, frame, upm), railings,
         )
     except Exception as error:  # noqa: BLE001 - structure is an optional improvement of the plan
         from samcloud.dxf.cancel import Cancelled

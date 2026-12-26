@@ -2293,7 +2293,7 @@ def build_scene(
     if (cfg["walls"].get("full_height") or {}).get("enabled", False):
         report.closure["raised_to_ceiling"] = _raise_to_ceiling(walls, plan, height, cfg)
     joins = _build_joins(walls, cfg)
-    scanned = any(wall.evidence in ("two-sided", "one-sided") for wall in plan.walls)  # photo plans keep their marks
+    scanned = plan.from_scan  # photo plans keep their marks
     assumed = ASSUMED_THICKNESS | (BESIDE_DOORS if scanned else frozenset())
 
     wall_ids: dict[str, str] = {}
@@ -2935,6 +2935,8 @@ def build_scene(
                 cover = make_valid(
                     unary_union([shell, cover.difference(unary_union(piercing))])
                 )
+            if scanned:  # no hairline in the outline: the body would touch itself there
+                cover = make_valid(cover.buffer(-1e-3, join_style=2).buffer(1e-3, join_style=2))
             shells = [
                 piece
                 for part in _polygons(make_valid(cover))
@@ -2972,10 +2974,11 @@ def build_scene(
                             report.ceiling_wall_overlap_max_m2,
                             float(piece.intersection(footprint).area),
                         )
-        report.ceiling_closures = _close_ceiling_steps(
-            scene, plan, storey, building, ceiling_pieces, ceiling_keys, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
-            roof_knees, elevation,
-        )
+        if scanned:  # a photo plan knows its ceilings room by room, not where they meet
+            report.ceiling_closures = _close_ceiling_steps(
+                scene, plan, storey, building, ceiling_pieces, ceiling_keys, wall_tops, [footprints[key] for key in under_roof if key in scene.elements], float(cfg["ceiling"]["thickness_m"]),
+                roof_knees, elevation,
+            )
 
     # --- floor slabs --------------------------------------------------------------
     slab_cfg = cfg["slab"]
@@ -3051,7 +3054,8 @@ def build_scene(
         elevation,
         height,
     )
-    _furniture_ends_at_the_ceiling(scene, ceiling_pieces)
+    if scanned:
+        _furniture_ends_at_the_ceiling(scene, ceiling_pieces)
     # --- objects on the ceiling -----------------------------------------------------
     scene.derived["samcloud_ceiling_objects"] = add_ceiling_objects(
         plan,
@@ -3497,7 +3501,7 @@ def _end_walls_below_stairs(scene: Scene, plan: BuildingPlan, footprints: dict[s
     """Let the walls in a flight end at its underside (``stair["walls_end_below"]``, set where the scan shows no wall above it)."""
     upm, changed = float(plan.units_per_metre), []
     over = [(Polygon([(x / upm, y / upm) for x, y in ring]).buffer(0), (item["plane"][0], item["plane"][1], item["plane"][2] / upm))
-            for stair in plan.stairs or [] for item in [stair.get("walls_end_below") or {}] for ring in item.get("outlines", [])]
+            for stair in plan.stairs or [] for found in [stair.get("walls_end_below") or []] for item in (found if isinstance(found, list) else [found]) for ring in item.get("outlines", [])]
     for key, footprint in footprints.items():
         wall = scene.elements.get(key)
         regions = [(region, plane) for region, plane in over if region.intersection(footprint).area > 1e-4]

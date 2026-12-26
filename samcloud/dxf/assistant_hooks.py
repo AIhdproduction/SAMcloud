@@ -106,9 +106,11 @@ def read_edits(project_dir: Path | str, level_key: str) -> list[dict[str, Any]]:
 
 
 def stale_edits(project_dir: Path | str, level_key: str) -> list[dict[str, Any]]:
-    """``[{"id", "reason"}]`` of the level's stale edits."""
-    return [{"id": str(edit.get("id")), "reason": str(edit.get("stale_reason") or "")}
-            for edit in read_edits(project_dir, level_key) if edit.get("status") == "stale"]
+    """``[{"id", "reason"}]`` of the level's stale edits and of the parts of active ones that are no longer valid."""
+    edits = read_edits(project_dir, level_key)
+    return [{"id": str(edit.get("id")), "reason": str(edit.get("stale_reason") or "")} for edit in edits if edit.get("status") == "stale"] + [
+        {"id": str(edit.get("id")), "reason": str(item.get("reason") or ""), "op": str(item.get("op") or "")}
+        for edit in edits if edit.get("status") == "active" for item in edit.get("refused_ops") or []]
 
 
 def shared_active_edits(project_dir: Path | str, level_key: str) -> list[dict[str, Any]] | None:

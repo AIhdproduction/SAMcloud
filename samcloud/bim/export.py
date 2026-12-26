@@ -318,8 +318,8 @@ def _qa_payload(
         warnings.append(f"room_areas: {error['room']} {error['name']}: plan {error['plan_m2']} m2 vs IFC {error['ifc_m2']} m2")
     from samcloud.bim.shell_check import shell_report
 
-    shell = shell_report(scene, geometry)
-    for item in shell["findings"]:
+    shell = shell_report(scene, geometry) if plan.from_scan else {}
+    for item in shell.get("findings", []):
         warnings.append(f"shell: {item['kind']} {item['element']} at {item['at']}: {item['size']}")
     ids_n, express_n = len(report.ids_failures), len(report.express_findings)
     reimport_ok = report.reimport_checked and not report.reimport_mismatches

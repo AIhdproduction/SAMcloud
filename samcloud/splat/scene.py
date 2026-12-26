@@ -18,6 +18,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.spatial import cKDTree
 
 from samcloud.splat.plan import EXTRA_SHARE, local_spacing, voxel_first
 from samcloud.splat.source import Cameras, Photo, SplatError
@@ -388,10 +389,14 @@ def colour_points(photos: Photos, xyz: np.ndarray, unit: float, even: bool, prog
 
 
 def save_points(path: Path, xyz: np.ndarray, rgb: np.ndarray, shell_from: int) -> None:
+    """``size``: mean distance to the three nearest points, the size a splat starts with."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
+    xyz = np.asarray(xyz, np.float32)
+    apart = cKDTree(xyz).query(xyz, k=4, workers=-1)[0][:, 1:]
+    size = np.sqrt(np.maximum((apart**2).mean(axis=1), 1e-7)).astype(np.float32)
     with temporary.open("wb") as file:
-        np.savez(file, xyz=np.asarray(xyz, np.float32), rgb=rgb, shell_from=shell_from)
+        np.savez(file, xyz=xyz, rgb=rgb, size=size, shell_from=shell_from)
     os.replace(temporary, path)
 
 

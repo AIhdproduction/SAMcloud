@@ -70,6 +70,7 @@
   "version": "SAMcloud version",
   "capture": "Capture type",
   "class_set": "Class set",
+  "scene_decision": "Indoors or outdoors",
   "crs": "Coordinate system",
   "control_mode": "Control points",
   "overview": "Overview image",
@@ -96,7 +97,16 @@
   "tag_dev": "AprilTag max. deviation (%)",
   "dense": "Dense points (pts)",
   "filtered": "Filtered points (pts)",
-  "total_time": "Total duration"
+  "total_time": "Total duration",
+  "licence": "Licence of the chain",
+  "licence_commercial": "commercial use allowed",
+  "licence_not_commercial": "no commercial use",
+  "licence_reason": {
+   "siftgpu": "SiftGPU for the alignment (education and research only)",
+   "features_unrecorded": "origin of the alignment not recorded: older run with SiftGPU (education and research only) or an interrupted run",
+   "depth_large": "depth model Depth Anything V2 Large (CC-BY-NC-4.0)",
+   "splat": "splat made with a program for non-commercial use only"
+  }
  },
  "import": {
   "source": "Source",
@@ -342,6 +352,8 @@
   "warnings": "Warnings from the run",
   "project_focus": "Project focus",
   "user_specified": "Specified by the user (not confirmed by the scan)",
+  "ai_cloud_unreadable": "AI review ({scope}): point cloud not readable, removals were refused",
+  "ai_incomplete": "AI review incomplete ({scope}): {reason}",
   "ai_models": "AI review models",
   "photo_agreement": "Model / photo agreement (per element)",
   "photo_agreement_line": "{scope}: {elements} elements measured, mean agreement {agreement}/100, {share} % on the photo, median offset {offset} cm",
@@ -461,7 +473,8 @@
  },
  "classset": {
   "indoor": "Indoor",
-  "outdoor": "Outdoor"
+  "outdoor": "Outdoor",
+  "both": "Indoor and outdoor"
  },
  "na": {
   "no_control_points": "no control points",

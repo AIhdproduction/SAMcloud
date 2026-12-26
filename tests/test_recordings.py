@@ -187,6 +187,22 @@ def test_360_faces_and_normal_photos_share_one_image_root(tmp_path: Path) -> Non
     assert set(cs.recording_camera_groups(manifest, root)) == {"photos_02/photos_02_x.jpg"}  # faces keep the rig cameras
 
 
+def test_combined_360_video_reports_its_analysis_and_names_the_video_of_every_panorama(tmp_path: Path) -> None:
+    from samcloud.colmap import loops
+
+    clip = write_video(tmp_path / "tour.mp4", 25, width=128, height=64)
+    _photo(tmp_path / "stations" / "a.jpg", 128, 64)
+    calls: list[tuple[float, int, str]] = []
+    rec.prepare_recordings([_item("video", clip), _item("photos", tmp_path / "stations")], "panorama_360", tmp_path / "inputs",
+                           tmp_path / rec.MANIFEST_NAME, 1.0, progress_callback=lambda *call: calls.append(call))
+    done = [call[0] for call in calls]
+    assert calls[0][2].startswith("Video analysis") and done == sorted(done) and done[-1] == calls[-1][1]
+    analysis = [call for call in calls if call[2].startswith("Video analysis")]
+    assert calls[-1][1] == 3 * 5 + 2 and analysis[-1][0] == 3 * 2
+    tracks = loops.video_tracks(tmp_path / "inputs" / "panorama_manifest.json")
+    assert len(tracks) == 1 and len(tracks[0]) >= 3  # the photo station belongs to no video
+
+
 def test_matching_pairs_link_neighbours_and_all_sources() -> None:
     sources = [{"images": [{"name": f"{s}/{i:04d}.jpg"} for i in range(n)]} for s, n in (("video", 3000), ("photos", 400))]
     pairs = cs.matching_pairs(sources)
@@ -239,7 +255,7 @@ def test_large_combined_projects_match_selected_pairs(
     found: list[list[str]] = []
 
     def run(arguments, **_kwargs):
-        if arguments[1] == "matches_importer":
+        if "matches_importer" in arguments:
             found.append([str(value) for value in arguments])
             raise SystemExit("stop")
 
@@ -306,6 +322,28 @@ def test_complete_sources_keep_the_model_and_partial_ones_are_reported(tmp_path:
     report = cs.load_report(tmp_path)
     assert model == sparse / "0" and usable == 14
     assert cs.messages(report) == [("partial", {"name": "photos", "registered": 4, "images": 8})]
+
+
+def test_the_model_before_a_repair_is_no_other_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.engine import pipeline
+
+    for name in ("0", "0_repaired", "1"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "images.bin").write_bytes(b"x")
+    others = []
+
+    class Stop(Exception):
+        pass
+
+    def report(_manifest, _model, found):
+        others.append([path.name for path in found])
+        raise Stop
+
+    monkeypatch.setattr(pipeline.capture_sources, "registration_report", report)
+    for model in ("0_repaired", "0"):
+        with pytest.raises(Stop):
+            pipeline._check_recordings_aligned(tmp_path, tmp_path / model, {}, tmp_path)
+    assert others == [["1"], ["1"]]
 
 
 def test_run_stops_when_no_source_is_aligned(tmp_path: Path) -> None:

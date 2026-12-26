@@ -236,3 +236,14 @@ def test_refine_plan_is_returned_in_detector_units(tmp_path: Path) -> None:
     assert detector.rooms[0].area_m2 * 0.988 ** 2 == pytest.approx(4.0)
     plain = BuildingPlan(**{**{f: getattr(plan, f) for f in plan.__slots__}, "source": {}})
     assert plan_in_detector_units(plain) is plain
+
+
+def test_unscaled_storeys_share_one_scale(tmp_path: Path, evidence_on: None) -> None:
+    from samcloud.dxf.levels import Level
+    from samcloud.ortho.plan import CleanPlanSettings, _indoor_plan_scale
+
+    storeys = [("level_1", 0.0, 2.4), ("level_2", 2.7, 5.2), ("level_3", 5.5, 9.5)]
+    project = _project(tmp_path)
+    _json(project / "products" / "dxf" / "state.json", {"levels": [{"id": key, "name": key, "floor_z": low, "ceiling_z": high} for key, low, high in storeys]})
+    scales = {_indoor_plan_scale(project, Level(key, key, low, high, 1000, 1.0, False), CleanPlanSettings()).units_per_metre for key, low, high in storeys}
+    assert len(scales) == 1 and scales.pop() == pytest.approx(1.0)

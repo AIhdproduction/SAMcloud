@@ -8,10 +8,12 @@ not scanned or made of glass, and it may close a room.  Heights are metres above
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
-from shapely.geometry import LineString, Point, Polygon
+import shapely
+from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, HEIGHT_M, ScanWall, ScanWalls, wall_band
@@ -39,6 +41,9 @@ DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
 FRAMED = 0.08  # share of door and window surface: three posts and a rail
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
+SAME_PLANE_M = 0.04
+SAME_SHEET = 0.6
+SHEET_LENGTH_M = 1.0  # a person before a wall is narrower
 RAILING_M = 1.3  # above the treads: higher than any railing
 ABOVE_STAIR = 0.35
 
@@ -119,7 +124,7 @@ def _why_refuted(
 
 def refuted_walls(scan: ScanWalls) -> dict[int, str]:
     """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``open`` | ``indoors`` | ``doubled``.  Glass is judged by its panes, not here."""
-    frames, floor, ceiling = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling))
+    frames, floor, ceiling, others = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling, scan.others))
     found: dict[int, str] = {}
     framed: set[int] = set()
     if not len(frames):
@@ -154,6 +159,13 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
             top = max(top, rows * HEIGHT_M)
 
         if rows > 0:
+            same, place = _near(others, scan.faces[wall.face].start + axis * wall.start, axis, length, SAME_PLANE_M)
+            same, place = (values[~np.isin(others[same, 3], (105, 107))] for values in (same, place))
+            lower = np.zeros((columns, 40), dtype=bool)
+            lower[raster(place), np.clip((others[same, 2] / HEIGHT_M).astype(int), 0, 39)] = True
+            under = int(np.percentile(height, 5) / HEIGHT_M) if len(height) else 0
+            if under and length >= SHEET_LENGTH_M and lower[:, :under].mean() >= SAME_SHEET:  # the lower part of the same sheet is called furniture; clothes or a chest below a sash are not one plane
+                along, height = np.concatenate((along, place)), np.concatenate((height, others[same, 2]))
             tall = np.zeros((columns, rows + 3), dtype=int)  # under a slope the wall is higher at one end
             row = (height / HEIGHT_M).astype(int)
             np.add.at(tall, (raster(along[row < rows + 3]), row[row < rows + 3]), 1)
@@ -169,7 +181,9 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
                 why = _why_refuted(surface, through, stations, on_floor, bottom, slope, weak, wall.exterior)
                 beyond = start + scan.faces[wall.face].facing * (wall.thickness / 2 + 0.25)
                 if why is None and weak and wall.exterior and top < SLOPE_M and len(np.unique(raster(_near(floor, beyond, axis, length, 0.15)[1]))) >= OPEN_ABOVE * columns:
-                    why = "indoors"  # the floor of the room goes on beyond it: what was seen from outdoors is the roof
+                    foot = surface[:, 1].mean()
+                    if foot < 0.5:  # boards that stand on the floor below the slope part the room from the eaves
+                        why = "indoors"  # the floor of the room goes on beyond it: what was seen from outdoors is the roof
                 if why:
                     found[index] = why
         if index in found:
@@ -252,6 +266,17 @@ def columns_once(plan: Any) -> int:
     return before - len(plan.columns) - len(plan.furniture)
 
 
+def _hangs(along: np.ndarray, height: np.ndarray, length: float) -> bool:
+    """Whether a surface over the treads has no foot over half of its length: clothes, a board, a blind, and no wall."""
+    columns = max(1, int(round(length / 0.10)))
+    column = np.minimum((along * columns / length).astype(int), columns - 1)
+    shown = np.zeros((columns, 20), dtype=int)
+    keep = (height > HEIGHT_M) & (height < 19 * HEIGHT_M)  # the lowest step is the tread itself
+    np.add.at(shown, (column[keep], (height[keep] / HEIGHT_M).astype(int)), 1)
+    seen = shown >= 3
+    return bool(((np.where(seen.any(axis=1), seen.argmax(axis=1), 0) * HEIGHT_M) > STANDS_M).mean() >= 0.5)
+
+
 IN_FLIGHT = 0.7  # share of a piece of furniture over the outline of a flight that puts it in the flight
 UNDER_FLIGHT = 0.4  # of its height that must fit below the flight at its middle: a wedge-shaped cupboard under a stair fills about half
 
@@ -280,11 +305,13 @@ def furniture_off_the_flights(plan: Any) -> int:
     return removed
 
 
-def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
+def walls_end_below_stairs(plan: Any, frames: np.ndarray, storey: Any = None) -> int:
     """Mark on every flight of ``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) where walls end at its underside
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.
 
-    Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair."""
+    Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair.
+    The walls below its landing end there too: ``frames`` stop at the ceiling of the storey, often right above a landing; what stands
+    on it is looked up in ``storey`` (:class:`LevelPoints`), whose points reach the next floor."""
     from samcloud.bim.scene_builder import _without_holes
 
     upm = float(plan.units_per_metre)
@@ -296,6 +323,14 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         turn = math.radians(float(stair["direction_deg"]))
         axis, foot = np.asarray((math.cos(turn), math.sin(turn))), np.asarray(stair["start"], dtype=float) / upm
         slope, base = float(stair["riser_height_m"]) / float(stair["tread_depth_m"]), (float(stair["from_z"]) - plan.floor_z) / upm
+        steps = [Polygon(np.asarray(ring, dtype=float) / upm).buffer(0) for ring in stair.get("treads") or []]  # a stair that turns: step by step
+        riser = float(stair["riser_height_m"])
+
+        def tread_at(xy: np.ndarray) -> np.ndarray:
+            if not steps:
+                return base + ((xy - foot) @ axis) * slope
+            return base + riser * (1 + np.argmin([shapely.distance(step, shapely.points(xy)) for step in steps], axis=0))
+
         ceiling = (plan.ceiling_z - plan.floor_z) / upm if plan.ceiling_z else HIGH_M
         highest = min(float(frames[:, 2].max()), max(ceiling, HIGH_M)) - 0.1 if len(frames) else 0.0
         real, crossing = [], False
@@ -311,25 +346,269 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
                 continue
             a, b = (np.asarray(point) for point in (part.coords[0], part.coords[-1]))
             rows, along = _near(frames, a, (b - a) / part.length, part.length, wall.thickness_m / 2 + BAND_M)
-            tread = base + ((frames[rows, :2] - foot) @ axis) * slope
+            tread = tread_at(frames[rows, :2])
             columns = max(1, int(part.length / ALONG_M))
             middles = a + np.outer((np.arange(columns) + 0.5) * ALONG_M, (b - a) / part.length)
-            space = np.maximum(highest - (base + ((middles - foot) @ axis) * slope + RAILING_M), 0.0)
+            space = np.maximum(highest - (tread_at(middles) + RAILING_M), 0.0)
             if (space >= 2 * HEIGHT_M).mean() < 0.3:
                 continue  # nothing to look at above the flight
             above = (frames[rows, 2] > tread + RAILING_M) & (frames[rows, 2] < highest)
             cells = len(np.unique(np.minimum(along[above] / ALONG_M, columns - 1).astype(int) * 1000 + (frames[rows, 2][above] / HEIGHT_M).astype(int)))
-            if cells >= ABOVE_STAIR * float(space.sum()) / HEIGHT_M:
-                real.append(band.buffer(0.02, join_style=2))
+            if cells >= ABOVE_STAIR * float(space.sum()) / HEIGHT_M and not _hangs(along, frames[rows, 2] - tread, part.length):
+                # only as deep as it was seen: the assumed thickness of a wall seen from one side does not reach into the flight
+                way = (b - a) / part.length
+                across = np.asarray((-way[1], way[0]))
+                near, far = np.percentile((frames[rows, :2][above] - a) @ across, (2, 98)) + (-0.03, 0.03)
+                skin = Polygon([a - way + across * near, b + way + across * near, b + way + across * far, a - way + across * far])
+                real.append(skin.intersection(band.buffer(0.02, join_style=2)))
         if not crossing:
             continue
         clear = footprint.difference(unary_union(real)) if real else footprint
-        outlines = [whole for part in getattr(clear, "geoms", [clear]) if isinstance(part, Polygon) for whole in _without_holes(part) if whole.area > 0.01]
+
+        def under(region: Any, plane: list[float]) -> dict[str, Any]:
+            whole = [piece for part in getattr(region, "geoms", [region]) if isinstance(part, Polygon) for piece in _without_holes(part) if piece.area > 0.01]
+            return {"outlines": [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]] for piece in whole], "plane": plane}
+
+        marked += 1
+        if steps:
+            waist = float(stair.get("waist_m") or 0.18)
+            stair["walls_end_below"] = [under(clear.intersection(step), [0.0, 0.0, float(plan.floor_z) + max(base, base + k * riser - waist) * upm]) for k, step in enumerate(steps)]
+            continue
         drop = float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
         a, b = float(slope * axis[0]), float(slope * axis[1])
-        stair["walls_end_below"] = {
-            "outlines": [[[float(x) * upm, float(y) * upm] for x, y in part.exterior.coords[:-1]] for part in outlines],
-            "plane": [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm],
-        }
-        marked += 1
+        stair["walls_end_below"] = under(clear, [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm])
+    if storey is not None and len(frames):
+        higher = np.isin(storey.codes, (100, 103, 104)) & (storey.xyz[:, 2] > frames[:, 2].max())
+        frames = np.vstack((frames[:, :3], storey.xyz[higher]))
+        frames = frames[np.argsort(frames[:, 0])]
+    for stair in plan.stairs or []:
+        if (below := _under_landing(plan, stair, frames)) is not None:
+            known = stair.get("walls_end_below") or []
+            marked += not known
+            stair["walls_end_below"] = [*(known if isinstance(known, list) else [known]), below]
     return marked
+
+
+DOOR_GAP_M = 1.2  # widest door between two walls below a landing
+
+
+def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict[str, Any] | None:
+    """The walls that carry the landing of ``stair``: seen below it, but not above it.  Where no point reaches higher than the landing, those
+    whose own top is no higher than a railing on it; ``frames`` sorted by x."""
+    landing = stair.get("landing") or {}
+    if len(landing.get("outline") or ()) < 3 or not len(frames):
+        return None
+    upm = float(plan.units_per_metre)
+    outline, top = Polygon(np.asarray(landing["outline"], dtype=float) / upm).buffer(0), (float(landing["z"]) - plan.floor_z) / upm
+    highest = min(top + RAILING_M, float(frames[:, 2].max()))
+    blind = highest < top + 2 * HEIGHT_M
+    under, corners, others = [], [], []
+    for wall in plan.walls:
+        line = LineString(np.asarray(wall.centreline, dtype=float) / upm)
+        band = line.buffer(wall.thickness_m / 2, cap_style=2)
+        others.append(band)
+        part = line.intersection(outline)
+        if part.geom_type != "LineString" or part.length < 0.15:
+            continue
+        a, b = (np.asarray(point) for point in (part.coords[0], part.coords[-1]))
+        rows, along = _near(frames, a, (b - a) / part.length, part.length, wall.thickness_m / 2 + BAND_M)
+        height, columns = frames[rows, 2], max(1, int(part.length / ALONG_M))
+        cell = np.minimum(along / ALONG_M, columns - 1).astype(int)
+
+        def shown(low: float, high: float) -> float:
+            return len(np.unique(cell[(height > low) & (height < high)])) / columns
+
+        if shown(0.0, top) >= 0.5 and ((wall.height_m or math.inf) < top + RAILING_M if blind else shown(top + 0.05, highest) < 0.3):
+            under.append(others.pop())
+            corners.append(line.buffer(wall.thickness_m / 2, cap_style=3))  # as far as a wall reaches where it meets another one
+    if not under:
+        return None
+
+    def joined(bands: list[Polygon]) -> Any:
+        """With the corners where they meet and what closes the wall over a door between them."""
+        return unary_union(bands).buffer(DOOR_GAP_M / 2, join_style=2).buffer(-DOOR_GAP_M / 2, join_style=2)
+
+    ending = unary_union([joined(corners).buffer(0.03, join_style=2).difference(joined(others)), *under]).intersection(outline)
+    outlines = [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]]
+                for piece in getattr(ending, "geoms", [ending]) if isinstance(piece, Polygon) and piece.area > 1e-3]
+    return {"outlines": outlines, "plane": [0.0, 0.0, float(landing["z"]) - float(stair.get("waist_m") or 0.18) * upm]} if outlines else None
+
+
+FIRST_STEP_M = (-0.30, -0.10)  # height of the tread below the storey floor where a stair arrives
+WELL_M = 1.2  # walls this far down such a stair stand in its opening, with nothing below them to stand on
+STANDS_M = 0.35  # surface from here on down to the floor: the wall stands; higher up things hide its foot
+STUB_M = 0.30  # what is left of a wall beside the opening, if it is no shorter
+STUB_LONG_M = 1.0
+CARRIED = 0.6
+PITCH = (0.4, 1.5)  # rise over run of a railing beside a flight
+LINTEL_M = 1.8  # surface from this height up only: the wall above a door at the head of the stair
+
+
+def stair_heads(source: Any, frame: Any, floor_z: float, floor: np.ndarray) -> list[Polygon]:
+    """Openings where a stair arrives from the storey below: its width, ``WELL_M`` down from the floor's edge (plan metres)."""
+    from scipy import ndimage
+
+    from samcloud.dxf.las_source import iter_source_chunks
+
+    parts = [np.zeros((0, 2))]
+    for chunk in iter_source_chunks(source, 5_000_000):
+        local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[np.isin(np.asarray(chunk.classification), (102, 105))])
+        height = local[:, 2] - floor_z
+        parts.append(np.unique(np.floor(local[(height >= FIRST_STEP_M[0]) & (height <= FIRST_STEP_M[1]), :2] / 0.03).astype(np.int64), axis=0) * 0.03 + 0.015)
+    cells = np.vstack(parts)
+    if not len(cells) or not len(floor):
+        return []
+    low = cells.min(axis=0) - 0.3
+    grid = np.zeros(tuple(((cells.max(axis=0) - low) / 0.03).astype(int) + 11), dtype=bool)
+    grid[tuple(np.floor((cells - low) / 0.03).astype(int).T)] = True
+    labels, number = ndimage.label(ndimage.binary_opening(ndimage.binary_closing(grid, np.ones((3, 3))), np.ones((5, 5))))
+    heads = []
+    for label in range(1, number + 1):
+        step = MultiPoint(low + (np.argwhere(labels == label) + 0.5) * 0.03).minimum_rotated_rectangle.buffer(0.015, join_style=2)
+        corners = np.asarray(step.exterior.coords)[:4] if isinstance(step, Polygon) else np.zeros((0, 2))
+        if len(corners) < 4:
+            continue
+        sides = np.roll(corners, -1, axis=0) - corners
+        sizes = np.hypot(*sides.T)
+        wide = int(sizes.argmax())
+        going, width = sizes[(wide + 1) % 4], sizes[wide]
+        if not (0.15 <= going <= 0.45 and 0.6 <= width <= 3.0 and (labels == label).sum() * 0.03**2 >= 0.6 * going * width):
+            continue  # no tread: a sunken floor, a sill
+        across = sides[wide] / width
+        down, middle = np.asarray((-across[1], across[0])), corners.mean(axis=0)
+        relative = floor - middle
+        beside = np.abs(relative @ across) <= width / 2 - 0.1
+        near = [int((beside & (relative @ way > going / 2 - 0.03) & (relative @ way < going / 2 + 0.4)).sum()) for way in (down, -down)]
+        if max(near) < 20 or max(near) < 3 * min(near):
+            continue  # floor on one side of it, the opening on the other
+        down = down if near[0] < near[1] else -down
+        edge = middle - down * going / 2
+        heads.append(Polygon([edge - across * width / 2, edge + across * width / 2, edge + across * width / 2 + down * WELL_M, edge - across * width / 2 + down * WELL_M]))
+    return heads
+
+
+def carried_share(frames: np.ndarray, start: np.ndarray, axis: np.ndarray, length: float, thickness: float) -> float:
+    """Share of the length of a wall with surface on it; ``frames`` sorted by x."""
+    columns = max(1, int(round(length / 0.05)))
+    _, along = _near(frames, start, axis, length, thickness / 2 + BAND_M)
+    return len(np.unique(np.minimum((along * columns / length).astype(int), columns - 1))) / columns
+
+
+def without_stubs(scan: ScanWalls) -> ScanWalls:
+    """``scan`` without the short walls seen from one side that points do not carry over their length: the tooth of a panelling
+    makes a stub three times as long as itself."""
+    from dataclasses import replace
+
+    frames, kept = scan.frames[np.argsort(scan.frames[:, 0])], []
+    for wall in scan.walls:
+        line = _middle(scan, wall)
+        if wall.evidence != "one-sided" or not 0 < line[2] < STUB_LONG_M or carried_share(frames, *line, wall.thickness) >= CARRIED:
+            kept.append(wall)
+    return replace(scan, walls=kept)
+
+
+def without_railings(scan: ScanWalls) -> ScanWalls:
+    """``scan`` without the parts of its walls that are the railing of a flight: a band clear of the floor and of the ceiling whose
+    lower and upper edge both climb like the stair.  Nor is a surface a wall that hangs over the seen floor along its whole length
+    on a lower edge climbing like a stair: what hides the foot of a real wall hides the floor before it as well."""
+    from dataclasses import replace
+
+    cell = 0.10
+    frames, ground, kept = scan.frames[np.argsort(scan.frames[:, 0])], scan.floor[np.argsort(scan.floor[:, 0])], []
+    for wall in scan.walls:
+        start, axis, length = _middle(scan, wall)
+        columns = max(1, int(round(length / cell)))
+        rows, along = _near(frames, start, axis, length, wall.thickness / 2 + BAND_M)
+        shown = np.zeros((columns, max(30, int(frames[:, 2].max(initial=0.0) / cell) + 1)), dtype=int)
+        np.add.at(shown, (np.minimum((along * columns / max(length, 1e-9)).astype(int), columns - 1), np.maximum((frames[rows, 2] / cell).astype(int), 0)), 1)
+        seen = shown >= 3
+        seen[:, 0] = False  # the floor itself
+        low, top = seen.argmax(axis=1) * cell, (seen.shape[1] - 1 - seen[:, ::-1].argmax(axis=1)) * cell
+        hangs = np.flatnonzero(seen.any(axis=1) & (low > STANDS_M))
+        if len(hangs) * cell >= 0.5 and len(hangs) >= 0.8 * columns:
+            slope, base = np.polyfit(hangs * cell, low[hangs], 1)
+            floor = np.zeros(columns, dtype=bool)
+            floor[np.minimum((_near(ground, start, axis, length, wall.thickness / 2)[1] * columns / length).astype(int), columns - 1)] = True
+            if PITCH[0] <= abs(slope) <= PITCH[1] and np.std(low[hangs] - slope * hangs * cell - base) <= 0.05 and floor[hangs].mean() >= 0.6:
+                continue
+        band = np.flatnonzero(seen.any(axis=1) & (low > STANDS_M) & (top < LINTEL_M))
+        if len(band) * cell < 0.5 or len(band) < 0.7 * (band[-1] + 1 - band[0]):
+            kept.append(wall)
+            continue
+        slopes = []
+        for edge in (low, top):
+            slope, base = np.polyfit(band * cell, edge[band], 1)
+            slopes.append(slope if np.std(edge[band] - slope * band * cell - base) <= 0.12 else 0.0)
+        if not (PITCH[0] <= abs(slopes[0]) <= PITCH[1] and abs(slopes[0] - slopes[1]) <= 0.3):
+            kept.append(wall)
+            continue
+        step = length / columns
+        kept += [replace(wall, start=wall.start + first * step, end=wall.start + last * step)
+                 for first, last in ((0, band[0]), (band[-1] + 1, columns)) if (last - first) * step >= STUB_M]
+    return replace(scan, walls=kept)
+
+
+def without_open_floor(scan: ScanWalls, spans: Iterable[dict[str, Any]], upm: float) -> list[dict[str, Any]]:
+    """``spans`` a wall is to be continued over, less the parts where the floor was seen to go through and no surface stands on it.
+
+    What hides a wall hides the floor below it too; an opening up to the ceiling has no lintel and is no door, but no wall either."""
+    column = 0.10
+    frames, floor = scan.frames[np.argsort(scan.frames[:, 0])], scan.floor[np.argsort(scan.floor[:, 0])]
+    result: list[dict[str, Any]] = []
+    for span in spans:
+        axis, length = np.asarray((math.cos(float(span["axis_angle"])), math.sin(float(span["axis_angle"])))), float(span["width"]) / upm
+        start, half = np.asarray(span["center"], dtype=float)[:2] / upm - axis * length / 2, float(span.get("thickness") or 0.2 * upm) / upm / 2
+        columns = max(1, int(round(length / column)))
+        rows, along = _near(frames, start, axis, length, half + BAND_M)
+        _, below = _near(floor, start, axis, length, max(half - 0.03, 0.03))
+        surface, ground = (np.bincount(np.minimum((at * columns / length).astype(int), columns - 1), minlength=columns) for at in (along[frames[rows, 2] > STANDS_M], below))
+        free = np.zeros(columns, dtype=bool)
+        hits = np.flatnonzero((ground >= 2) & (surface < 3))
+        for run in np.split(hits, np.flatnonzero(np.diff(hits) > 2) + 1):
+            if len(run) and (run[-1] + 1 - run[0]) * column >= PASSABLE_M - 1e-6 and (surface[run[0]:run[-1] + 1] < 3).all():
+                free[run[0]:run[-1] + 1] = True
+        if not free.any():
+            result.append(span)
+            continue
+        edges, step = np.flatnonzero(np.diff(np.r_[1, free.astype(int), 1])), length / columns
+        result += [{**span, "center": tuple((start + axis * (first + last) / 2 * step) * upm), "width": (last - first) * step * upm}
+                   for first, last in zip(edges[::2], edges[1::2]) if (last - first) * step >= STUB_M]
+    return result
+
+
+def walls_at_stair_heads(scan: ScanWalls, heads: list[Polygon]) -> ScanWalls:
+    """Walls across the opening of a stair, reduced to the width over which points show them standing on the floor's edge.
+
+    Nobody walks through a wall: a leaf that stands open, a board or a blind over the flight gives a face, but no wall."""
+    from dataclasses import replace
+
+    if not heads:
+        return scan
+    column = 0.10
+    frames, kept = scan.frames[np.argsort(scan.frames[:, 0])], []
+    for wall in scan.walls:
+        start, axis, length = _middle(scan, wall)
+        line = LineString([start, start + axis * length])
+        free = np.zeros(max(1, int(round(length / column))), dtype=bool)
+        for head in heads:
+            across = np.asarray(head.exterior.coords[1]) - np.asarray(head.exterior.coords[0])
+            part = line.intersection(head.buffer(-0.05, join_style=2))
+            if part.is_empty or part.geom_type != "LineString" or abs(float(axis @ across)) < 0.9 * np.hypot(*across) or part.length < 0.3:
+                continue  # beside the stair
+            rows, along = _near(frames, start, axis, length, wall.thickness / 2 + BAND_M)
+            tall = np.zeros((len(free), int(frames[:, 2].max(initial=0.0) / HEIGHT_M) + 1), dtype=int)
+            np.add.at(tall, (np.minimum((along / column).astype(int), len(free) - 1), (frames[rows, 2] / HEIGHT_M).astype(int)), 1)
+            shown = tall[:, 1:] >= 3  # the lowest step is the floor itself
+            lowest = np.where(shown.any(axis=1), (shown.argmax(axis=1) + 1) * HEIGHT_M, 0.5 * (STANDS_M + LINTEL_M))
+            middles = (np.arange(len(free)) + 0.5) * length / len(free)
+            inside = np.abs(middles - (Point(part.coords[0]).distance(Point(start)) + Point(part.coords[-1]).distance(Point(start))) / 2) <= part.length / 2
+            loose = inside & (lowest > STANDS_M) & (lowest < LINTEL_M)
+            if loose.sum() >= 0.5 * inside.sum():
+                free |= loose
+        if not free.any():
+            kept.append(wall)
+            continue
+        edges = np.flatnonzero(np.diff(np.r_[1, free.astype(int), 1]))
+        step = length / len(free)
+        kept += [replace(wall, start=wall.start + first * step, end=wall.start + last * step) for first, last in zip(edges[::2], edges[1::2]) if (last - first) * step >= STUB_M]
+    return replace(scan, walls=kept)

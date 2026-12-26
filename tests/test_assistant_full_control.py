@@ -118,6 +118,8 @@ def test_indoor_tiers_and_tool_lists(tmp_path: Path) -> None:
                                   "add_room", "set_room_heights", "set_furniture_z", "add_opening", "set_opening_kind",
                                   # round 4: facade alignment of the object dossiers (edits_review_align)
                                   "align_walls_to_line",
+                                  # names in both languages; stairs of any shape (edits_stairs)
+                                  "rename_element", "add_stair", "set_stair", "delete_stair",
                                   # photo evidence where the cloud is thin (edits_photo)
                                   "fit_furniture_from_photos", "refit_wall_from_photos",
                                   # custom elements of primitives (edits_custom)

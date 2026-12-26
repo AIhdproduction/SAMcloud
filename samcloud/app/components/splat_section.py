@@ -16,11 +16,14 @@ from samcloud.app import splat_jobs
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.share.ui import render_splat_share_button
 from samcloud.splat import plan, trainer
+from samcloud.splat.licence import licence_of, licence_status
 from samcloud.splat.meta import load_splat_meta
-from samcloud.splat.settings import QUALITIES, splat_settings, write_splat_settings
+from samcloud.splat.settings import QUALITIES, TRAINERS, splat_settings, write_splat_settings
 
 LOGGER = logging.getLogger(__name__)
 ACTIVE = ("waiting", "running")
+# the same size and frame as .sam-potree / .sam-cloud-viewer
+VIEWER_BOX = "display:block; height:calc(100vh - 150px); min-height:480px; border:1px solid #28475b; border-radius:9px; background:#050b12"
 
 
 def quality_options() -> dict[str, str]:
@@ -45,9 +48,13 @@ def size(megabytes: float) -> str:
     return f"{number(megabytes / 1000, 1)} GB" if megabytes >= 1000 else f"{number(megabytes)} MB"
 
 
-def trainer_note() -> bool:
+def trainer_options() -> dict[str, str]:
+    return {trainer_key: t(f"splat.trainer.option_{trainer_key}") for trainer_key in TRAINERS}
+
+
+def trainer_note(chosen: str) -> bool:
     """Whether the training program is there; explains in the page what is missing when it is not."""
-    available = trainer.availability()
+    available = trainer.availability(chosen)
     if not available["ok"]:
         with ui.row().classes("items-start gap-3 no-wrap w-full").mark("splat-no-trainer"):
             ui.icon("info", color="warning").classes("text-xl")
@@ -57,11 +64,21 @@ def trainer_note() -> bool:
     return available["ok"]
 
 
-def licence_note() -> None:
-    """What the licence of the trainer allows; the only place that says so, wherever a splat can be asked for."""
-    with ui.column().classes("gap-0 max-w-[52rem]").mark("splat-licence"):
-        ui.label(t("splat.licence.title")).classes("text-sm text-amber-4")
-        ui.label(t("splat.licence.text")).classes("sam-muted text-sm")
+def licence_note(status: dict[str, Any]) -> None:
+    """What the licences of the parts of a splat allow; the only place that says so. A warning only when one forbids commercial use."""
+    parts = status["parts"]
+    with ui.column().classes("gap-0 max-w-[52rem] w-full").mark("splat-licence"):
+        if status["commercial"] is False:
+            ui.label(t("splat.licence.title")).classes("text-sm text-amber-4").mark("splat-licence-warning")
+            for part in parts:
+                if part["commercial"] is False:
+                    ui.label(t(f"splat.licence.no_{part['part']}", name=part["name"])).classes("sam-muted text-sm")
+        else:
+            ui.label(t("splat.licence.open" if status["commercial"] is None else "splat.licence.clean")).classes("sam-muted text-sm")
+        with ui.expansion(t("splat.licence.details")).props("dense").classes("w-full sam-muted text-sm"):
+            for part in parts:
+                ui.label(f"{t(f'splat.licence.part_{part['part']}')}: {part['name']}" + (f" ({part['licence']})" if part["licence"] else "")).classes("text-sm")
+            ui.label(t("splat.licence.no_advice")).classes("text-xs")
 
 
 def _notify_error(error: Exception) -> None:
@@ -77,15 +94,17 @@ def _share_button(project_dir: Path) -> None:
 
 def _outdated_note(project_dir: Path) -> None:
     """The splat of an earlier point cloud can still be looked at, but not without this note."""
-    if (load_splat_meta(project_dir) or {}).get("outdated"):
-        ui.label(t("splat.outdated")).classes("text-sm text-amber-4").mark("splat-outdated")
+    meta = load_splat_meta(project_dir) or {}
+    if meta.get("outdated"):
+        ui.label(t("splat.outdated_trainer" if meta["outdated_reason"] == "trainer" else "splat.outdated")).classes("text-sm text-amber-4").mark("splat-outdated")
 
 
 def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> None:
     """Slim card that switches the section on and off; switching off keeps every result."""
     if project_dir is None or is_scan(project):
         return
-    enabled = splat_settings(project)["enabled"]
+    current = splat_settings(project)
+    enabled = current["enabled"]
 
     def changed(event: Any) -> None:
         if not event.value and splat_jobs.status(project_dir)["state"] in ACTIVE:
@@ -108,7 +127,8 @@ def render_splat_switch(project_dir: Path | None, project: dict[str, Any]) -> No
                 ui.label(t("splat.switch.on" if enabled else "splat.switch.hint")).classes("sam-muted text-sm")
                 if enabled:
                     _outdated_note(project_dir)
-                licence_note()
+                meta = load_splat_meta(project_dir)
+                licence_note(licence_of(project_dir, meta) if meta else licence_status(project_dir, current["trainer"]))
             if enabled:
                 ui.button(t("splat.switch.open"), icon="blur_on", on_click=lambda: ui.navigate.to("/splat")).props(
                     "outline no-caps no-wrap").classes("sam-button-secondary").mark("splat-open")
@@ -166,9 +186,9 @@ def render_splat_section(project_dir: Path) -> None:
             attempt(project_dir)
         with ui.card().classes("w-full"):
             computation(project_dir, lambda: computation.refresh())
-    def look() -> tuple[str, Any, bool]:
+    def look() -> tuple[str, Any, Any]:
         current = splat_jobs.status(project_dir)
-        return current["state"], current.get("last_attempt"), bool((load_splat_meta(project_dir) or {}).get("outdated"))
+        return current["state"], current.get("last_attempt"), (load_splat_meta(project_dir) or {}).get("outdated_reason")
 
     shown = look()
 
@@ -190,26 +210,27 @@ def render_splat_section(project_dir: Path) -> None:
 
 def _result(project_dir: Path) -> None:
     meta = load_splat_meta(project_dir)
-    with ui.row().classes("items-center justify-between gap-3 w-full"):
-        ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
-        if meta is None:
-            _share_button(project_dir)  # a link made earlier can still be seen and deleted
-        else:
-            link = {"base": "/api/splat/files", "lang": current_language()}
-            full = f"/splat-viewer/index.html?{urlencode(link)}"
-            with ui.row().classes("items-center gap-2"):
-                _share_button(project_dir)
-                ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
-                    "outline dense no-caps").mark("splat-full")
+    link = {"base": "/api/splat/files", "lang": current_language()}
+    full = f"/splat-viewer/index.html?{urlencode(link)}"
+    # Header and viewer box as on the dense and sparse cloud pages.
+    with ui.row().classes("items-center gap-3"):
+        ui.label(t("splat.title")).classes("text-lg font-medium")
+        _share_button(project_dir)  # without a result: a link made earlier can still be seen and deleted
+        if meta is not None:
+            ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
+                "outline dense no-caps").mark("splat-full")
     if meta is None:
         with ui.column().classes("w-full items-center text-center gap-2 q-py-xl").mark("splat-empty"):
             ui.icon("blur_on").classes("text-5xl sam-muted")
             ui.label(t("splat.empty.title")).classes("text-base")
             ui.label(t("splat.empty.text")).classes("sam-muted text-sm max-w-[40rem]")
+            ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
         return
     ui.element("iframe").props(f'src="{full}&embed=1" allow="fullscreen" title="{t("splat.title")}"').classes("w-full").style(
-        "height:min(68vh,720px); min-height:420px; border:0; border-radius:7px; background:#09131d").mark("splat-frame")
+        VIEWER_BOX).mark("splat-frame")
+    ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
     _facts(meta)
+    licence_note(licence_of(project_dir, meta))
 
 
 def _last_attempt(project_dir: Path) -> None:
@@ -262,8 +283,8 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
     state = current["state"]
     has_result = load_splat_meta(project_dir) is not None
     project = splat_jobs.load_project(project_dir)
+    settings = splat_settings(project)
     ui.label(t("splat.compute.title")).classes("text-lg font-medium")
-    licence_note()
     if state in ACTIVE:
         _progress(project_dir, state, redraw)
         return
@@ -278,13 +299,16 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
                     ui.label(detail[-3000:]).classes("sam-muted text-xs whitespace-pre-wrap break-all")
     elif state == "cancelled":
         ui.label(t("splat.cancelled")).classes("sam-muted text-sm").mark("splat-cancelled")
-    has_trainer = trainer_note()
     ready = splat_jobs.cloud_ready(project)
     if not ready:
         ui.label(t("splat.error.no_dense")).classes("text-sm").mark("splat-not-ready")
 
-    quality = ui.select(quality_options(), label=t("splat.quality.label"), value=splat_settings(project)["quality"]).classes(
+    quality = ui.select(quality_options(), label=t("splat.quality.label"), value=settings["quality"]).classes(
         "w-full max-w-md").mark("splat-quality")
+    program = ui.select(trainer_options(), label=t("splat.trainer.label"), value=settings["trainer"]).classes(
+        "w-full max-w-md").mark("splat-trainer")
+    licence_note(licence_status(project_dir, settings["trainer"]))
+    has_trainer = trainer_note(settings["trainer"])
     explanation = ui.label().classes("sam-muted text-sm max-w-[52rem]")
     figures = ui.label().classes("text-sm").mark("splat-estimate")
     advice = ui.label().classes("text-sm text-amber-4 max-w-[52rem]").mark("splat-advice")
@@ -337,7 +361,15 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
                     "sam-button-primary").mark("splat-replace")
         dialog.open()
 
+    def choose_trainer() -> None:
+        try:
+            write_splat_settings(project_dir, trainer=program.value)
+        except (OSError, ValueError) as error:
+            _notify_error(error)
+        redraw()
+
     quality.on_value_change(choose)
+    program.on_value_change(choose_trainer)
     ui.timer(0.1, show_estimate, once=True)
     button = ui.button(t("splat.recompute" if has_result else "splat.start"), icon="play_arrow",
                        on_click=ask if has_result else start).props("no-caps").classes("sam-button-primary q-mt-sm").mark("splat-start")

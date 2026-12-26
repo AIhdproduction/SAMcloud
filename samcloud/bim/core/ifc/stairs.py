@@ -39,7 +39,7 @@ Entity = ifcopenshell.entity_instance
 
 def stair_predefined(ctx: ExportContext, element: StairElement, flights: int) -> str:
     """The element's valid IfcStairTypeEnum literal, else derived from the flight count."""
-    derived = {1: "STRAIGHT_RUN_STAIR", 2: "TWO_STRAIGHT_RUN_STAIR"}.get(flights, "USERDEFINED")
+    derived = "CURVED_RUN_STAIR" if element.params.treads else {1: "STRAIGHT_RUN_STAIR", 2: "TWO_STRAIGHT_RUN_STAIR"}.get(flights, "USERDEFINED")
     value = element.predefined_type
     if value is None:
         return derived
@@ -47,6 +47,13 @@ def stair_predefined(ctx: ExportContext, element: StairElement, flights: int) ->
         return value
     ctx.flag(element.id, f"invalid PredefinedType {value!r} for IfcStairTypeEnum; {derived} used")
     return derived
+
+
+def _flight_type(ctx: ExportContext, element: StairElement, flight: FlightGeometry) -> str:
+    if not flight.treads:
+        return "STRAIGHT"
+    kind = {"SPIRAL_STAIR": "SPIRAL", "CURVED_RUN_STAIR": "CURVED"}.get(str(element.predefined_type or "CURVED_RUN_STAIR"), "WINDER")
+    return kind if kind in enum_items(ctx, "IfcStairFlightTypeEnum") else "USERDEFINED"
 
 
 def stair_type(ctx: ExportContext, element: StairElement, predefined: str) -> Entity:
@@ -101,7 +108,7 @@ def _write_flight(
     entity = ifcopenshell.api.root.create_entity(
         f,
         ifc_class="IfcStairFlight",
-        predefined_type="STRAIGHT",
+        predefined_type=_flight_type(ctx, element, flight),
         name=f"{stair.Name} flight {flight.index + 1}",
     )
     set_key_guid(ctx, entity, f"{element.id}/flight/{flight.index}")
@@ -117,17 +124,31 @@ def _write_flight(
     entity.TreadLength = float(flight.tread_length)
     ifcopenshell.api.aggregate.assign_object(f, products=[entity], relating_object=stair)
     dx, dy = geometry.direction
-    shapes.place(ctx, entity, flight.origin, x_axis=(dx, dy, 0.0))
-    profile = shapes.polygon_profile(f, list(flight.profile))
-    solid = shapes.extrusion(
-        f,
-        profile,
-        geometry.width,
-        origin=(0.0, geometry.width / 2.0, 0.0),
-        axis=(0.0, -1.0, 0.0),
-        ref_direction=(1.0, 0.0, 0.0),
-    )
-    shapes.assign_representations(ctx, entity, [shapes.swept_solid_representation(ctx, [solid])])
+    if flight.treads:  # curved: one block per tread, upright, in the axes of the project
+        x0, y0, z0 = flight.origin
+        shapes.place(ctx, entity, flight.origin)
+        solids = [
+            shapes.extrusion(
+                f,
+                shapes.polygon_profile(f, [(x - x0, y - y0) for x, y in tread.outline]),
+                tread.top_z - tread.bottom_z,
+                origin=(0.0, 0.0, tread.bottom_z - z0),
+            )
+            for tread in flight.treads
+        ]
+    else:
+        shapes.place(ctx, entity, flight.origin, x_axis=(dx, dy, 0.0))
+        solids = [
+            shapes.extrusion(
+                f,
+                shapes.polygon_profile(f, list(flight.profile)),
+                geometry.width,
+                origin=(0.0, geometry.width / 2.0, 0.0),
+                axis=(0.0, -1.0, 0.0),
+                ref_direction=(1.0, 0.0, 0.0),
+            )
+        ]
+    shapes.assign_representations(ctx, entity, [shapes.swept_solid_representation(ctx, solids)])
     _add_pset(
         ctx,
         entity,

@@ -16,7 +16,8 @@ from shapely.validation import make_valid
 from samcloud.scan_cad.roof import CELL_M, Plane, height_cells, main_axis, plane_turned_back, roof_planes, split_into_faces, turned, turned_back
 
 SAME_M = 0.08  # half height of a plateau
-STEP_M = 0.30
+STEP_M = 0.15  # suspended panels and the bare slab between them
+BEYOND_M = 0.50  # a slope is not continued further below the lowest point seen of it than this
 MIN_PLATEAU_M2 = 6.0  # beams, ducts and single tiles are smaller
 MIN_PIECE_M2 = 1.0
 MIN_COVERAGE = 0.5
@@ -89,7 +90,15 @@ def roof_pieces(room: Polygon, points: np.ndarray, planes: list[Plane], reach: f
         owner[np.isin(parts, np.flatnonzero(sizes * CELL_M**2 < MIN_FACE_M2) + 1)] = -1
     if (owner < 0).all():
         return []
+    seen_at = [height[owner == index].min(initial=np.inf) for index in range(len(faces))]
     owner = owner[tuple(ndimage.distance_transform_edt(owner < 0, return_distances=False, return_indices=True))]
+    flat = [index for index, face in enumerate(faces) if face[0] == face[1] == 0.0 and np.isfinite(seen_at[index])]
+    beyond = np.stack([a * x + b * y + c < seen - BEYOND_M for (a, b, c), seen in zip(faces, seen_at)])
+    beyond = np.take_along_axis(beyond, owner[None], axis=0)[0] & ~known
+    if flat and beyond.any():  # nothing was seen there: the level ceiling goes on, not the slope down to the floor
+        level = np.isin(owner, flat)
+        if level.any():
+            owner = np.where(beyond, owner[tuple(ndimage.distance_transform_edt(~level, return_distances=False, return_indices=True))], owner)
     votes = np.stack([ndimage.uniform_filter((owner == index).astype(float), 5, mode="nearest") for index in range(len(faces))])
     pieces = split_into_faces(room.buffer(reach, join_style=2), votes.argmax(axis=0), inside, faces, x0, y0)
     if not pieces:  # no straight borders: the slope most of the room lies under
@@ -111,7 +120,7 @@ def ceiling_steps(room: Polygon, points: np.ndarray, reach: float = 0.0) -> list
         return []
     owner = np.full(shape, -1)
     distance = np.stack([np.abs(height - level) for level in levels])
-    near = np.isfinite(height) & (np.nanmin(np.where(np.isfinite(distance), distance, np.inf), axis=0) <= SAME_M)
+    near = np.isfinite(height) & (np.nanmin(np.where(np.isfinite(distance), distance, np.inf), axis=0) <= STEP_M)  # a part too close to another level to be one of its own joins that
     owner[near] = distance[:, near].argmin(axis=0)
     owner = owner[tuple(ndimage.distance_transform_edt(owner < 0, return_distances=False, return_indices=True))]
     votes = np.stack([ndimage.uniform_filter((owner == index).astype(float), 5, mode="nearest") for index in range(len(levels))])

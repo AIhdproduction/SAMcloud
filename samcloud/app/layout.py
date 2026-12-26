@@ -32,7 +32,7 @@ _NAVIGATION_CHILDREN = {
 
 _PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/splat", "/dxf"}
 
-_TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "Depth Anything")
+_TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "MoGe-2")
 
 
 def _visible_navigation(project_open: bool, project_directory: Path | str | None = None) -> list[tuple[str, str, str]]:

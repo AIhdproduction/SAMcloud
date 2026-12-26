@@ -24,6 +24,7 @@ from samcloud.core.project_manager import apriltags_enabled
 from samcloud.core.storage import ensure_text_model, storage_settings
 from samcloud.engine.auto_dxf import auto_dxf_enabled
 from samcloud.pointcloud.georeference import ensure_project_georeference
+from samcloud.scan_cad.project import is_combined as has_inside_and_outside
 
 if TYPE_CHECKING:
     from samcloud.app.state import ApplicationState
@@ -234,6 +235,8 @@ class ProcessingManager:
         engine = classification.get("engine", "sam3")
         output = classified.with_suffix(".las")
         georeference = self._ensure_georeference(project_directory)
+        combined = project_directory / "products" / "scan_cad" / "classes.json"
+        classes = combined if has_inside_and_outside(project_directory) and combined.is_file() else project_classes_path(project_directory)
         command = [
             sys.executable,
             "-m",
@@ -243,7 +246,7 @@ class ProcessingManager:
             "--output",
             str(output),
             "--classes-json",
-            str(project_classes_path(project_directory)),
+            str(classes),
             "--class-set",
             class_set,
             "--engine",
@@ -415,7 +418,7 @@ class ProcessingManager:
             "--classes-json",
             str(project_classes_path(project_directory)),
             "--class-set",
-            classification.get("class_set", "outdoor"),
+            classification.get("scene") or classification.get("class_set", "outdoor"),
             "--min-votes",
             str(classification.get("min_votes", 1)),
             "--sam-tile-size",
@@ -472,6 +475,8 @@ class ProcessingManager:
             "--auto-dxf",
             "1" if auto_dxf_requested(settings) else "0",
         ]
+        if workflow_settings.get("feature_engine"):
+            command.extend(["--feature-engine", workflow_settings["feature_engine"]])
         refinement = settings.get("refinement", {})
         model = project_depth_model(refinement.get("depth_model"))
         if model != "auto":
@@ -739,6 +744,7 @@ _SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
     "votes, station": "processing.scan.votes",
     "full cloud": "processing.scan.full_cloud",
 }
+_SCAN_DETAIL_KEYS["Video analysis"] = "processing.video_analysis"  # samcloud.acquisition.video.extract_frames
 _SCAN_DETAIL = re.compile(r"(.+) (\d+)/(\d+)")
 _AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
 

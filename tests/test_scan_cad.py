@@ -115,8 +115,10 @@ def test_one_storey_with_an_outdoor_zone_gets_the_combined_building(tmp_path, mo
     scene = site_project(tmp_path) / "products" / "environment" / "cache" / "scene.pkl"
     scene.parent.mkdir(parents=True)
     scene.write_bytes(b"")
+    building_export.export_building_ifc(tmp_path)  # left over from a capture that no longer shows both sides
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}')
     building_export.export_building_ifc(tmp_path)
-    assert seen == ["single", "combined"]
+    assert seen == ["single", "single", "combined"]
 
 
 @pytest.mark.parametrize("language", ["de", "en", None])
@@ -191,6 +193,24 @@ def test_storey_clouds_hold_one_storey_and_the_outdoor_zone_apart(tmp_path):
     outside = laspy.read(tmp_path / "products" / "scan_cad" / manifest["outdoor"]["file"])
     assert ((codes == 100) & (np.abs(xyz[:, 0] + 0.4) < 0.01)).sum() == 200  # the facade is the outer face of the storey wall
     assert set(np.unique(outside.classification)) == {2, 6} and manifest["outdoor"]["points"] == len(outside)
+
+
+def test_a_wall_seen_from_inside_stays_whole_however_often_it_was_seen_from_outside(tmp_path):
+    side, up = np.meshgrid(np.linspace(0, 8, 161), np.linspace(0.05, 2.5, 50))
+    inner = np.column_stack((np.full(side.size, 0.05), side.ravel(), up.ravel()))  # the outer wall from the room
+    room = _join([_plate(0, 0, 6, 8, 0.0, 102), _plate(3, 0, 6, 8, 2.6, 101)])  # no ceiling was seen along the wall
+    outer = np.repeat(inner - [0.35, 0, 0], 4, axis=0)
+    garden = _plate(-8, -5, 0, 12, -0.1, 2)
+    xyz = np.vstack((room[0], inner, outer, garden[0]))
+    classes = np.concatenate((room[1], np.full(len(inner), 100), np.full(len(outer), 6), garden[1])).astype(np.uint8)
+    source = tmp_path / "products" / "classified" / "classified.las"
+    _write_scan(source, xyz, classes, np.r_[np.full(len(room[0]) + len(inner), 1), np.full(len(outer) + len(garden[0]), 2)].astype(np.uint8))
+    levels = [{"id": "level_1", "name": "EG", "floor_z": 0.0, "ceiling_z": 2.6}]
+    save_state(tmp_path, DxfProjectState(levels=levels))
+    split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+    storey = laspy.read(storey_cloud(tmp_path, "level_1"))
+    kept = (np.asarray(storey.classification) == 100) & (np.abs(np.asarray(storey.x) - 0.05) < 0.01)
+    assert kept.sum() == len(inner)
 
 
 def test_outdated_storey_cloud_is_refused(tmp_path):
@@ -315,6 +335,10 @@ def test_wall_surface_another_scan_looked_through_is_a_closed_door():
         known = Opening("DOOR", centre, width, 0.0, 0.2)
         (item,) = looked_through(0.0, known=[known])
         assert (item.center, item.width, item.evidence) == ((right or known).center, (right or known).width, "scan-ray")
+    x, z = (values.ravel() for values in np.meshgrid(np.arange(0, 5, 0.02), np.arange(0.1, 2.4, 0.04)))
+    for code, doors in ((100, 0), (103, 1)):  # an image in a pane also lies behind a plain wall
+        frames = np.column_stack((x, np.zeros(x.size), z, np.where((x > 2) & (x < 3), code, 100)))
+        assert len(looked_through(0.0, replace(scan, frames=frames))) == doors
     assert looked_through(1.0) == []  # a mirror or a hatch
     assert looked_through(0.0, beside=0.5) == []  # no jamb stops the rays: a moved partition
     assert looked_through(0.0, replace(scan, walls=[replace(scan.walls[0], exterior=True)])) == []  # the glass of a front
@@ -365,10 +389,10 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     grid, empty = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80), np.zeros((80, 140), dtype=bool)
     side = np.sign(scan.faces[scan.walls[0].face].facing[1])  # into the room
 
-    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, known=()):
+    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, notice=False, known=()):
         x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.105, 2.4, 0.02)))
         leaf = (x > 2) & (x < 2 + width) & (z < 2.1)
-        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf, 103, 100)))]
+        parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf & ~(notice & (x > 2.35) & (x < 2.65) & (z > 0.4)) | notice & leaf & (z > 1.9), 103, 100)))]
         if handle:
             u, v = (values.ravel() for values in np.meshgrid(np.arange(2.05, 2.17, 0.01), np.arange(1.0, 1.04, 0.01)))
             parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.05)), v, np.full(u.size, 103))))
@@ -385,12 +409,12 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
 
     (door,) = closed(known=[Opening("DOOR", (2.55, 0.1), 0.8, 0.0, 0.2, evidence="scan-wall")])
     assert door.evidence == "scan-leaf" and door.width == pytest.approx(0.9, abs=0.08)  # found before by less, measured now
-    for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True)):  # set back, proud, double, a lift
+    for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True), dict(step=0.0, handle=False, frame=True, notice=True)):  # set back, proud, double, a lift, notices on a flush leaf
         (door,) = closed(**case)
         width = case.get("width", 0.9)
         assert door.kind == "DOOR" and door.center[0] == pytest.approx(2 + width / 2, abs=0.04) and door.width == pytest.approx(width, abs=0.08)
     assert closed(step=0.0) == []  # a stretch of wall called door, with a switch
-    assert closed(handle=False) == []  # panelling
+    assert closed(handle=False) == [] == closed(step=0.0, handle=False, notice=True)  # panelling, a wall with a notice
     assert closed(width=3.0) == []  # a gate
     assert closed(step=0.02, wall_behind=True) == []  # a fitted cupboard
     assert closed(tilt=0.1) == []  # a leaf that stands ajar
@@ -852,6 +876,16 @@ def _seen_outside(root: Path, indoor, outdoor):
         _write_scan(folder / f"{name}.las", xyz, codes, np.full(len(xyz), zone, dtype=np.uint8))
     (folder / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "eg.las", "floor_z": 0.0}}}), encoding="utf-8")
     return seen_from_outside(root, Frame(np.zeros(3)), 0.0, _ground_grid())
+
+
+@pytest.mark.parametrize(("base", "kept"), [(0.2, True), (-1.0, True), (3.2, False)])
+def test_a_neighbour_seen_only_from_its_upper_floor_does_not_float_in_the_model(base, kept):
+    from samcloud.scan_cad.outdoor import _on_ground
+
+    grid = np.stack(np.meshgrid(np.arange(-20, 20, 2.0), np.arange(-20, 20, 2.0)), axis=-1).reshape(-1, 2)
+    terrain = np.column_stack([grid, 0.05 * grid[:, 0]])  # a slope
+    hull = [(x, y, z) for x in (-4, 4) for y in (-3, 3) for z in (base, 9.0)]
+    assert _on_ground(SimpleNamespace(params=SimpleNamespace(vertices=hull)), terrain) is kept
 
 
 def test_covered_terrace_with_its_own_station_is_outside(tmp_path):
@@ -1745,3 +1779,33 @@ def test_what_stands_at_the_edge_of_the_floor_up_to_the_ceiling_bounds_the_room(
     behind = _walls_of(_wall_surface(0, 0, 8, 0, (2, 3)), _wall_surface(0, 4.6, 8, 4.6, (2, 3)))
     assert added(scan=behind) == []  # fitted cupboards before a wall
     assert with_screens(room, np.zeros((0, 4))) is room
+
+
+def test_a_wall_goes_on_behind_the_shelves_that_hide_it():
+    from dataclasses import replace
+
+    from samcloud.scan_cad.screens import with_hidden_walls
+
+    xy = lambda x0, x1, y0, y1, step=0.05: np.stack(np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step)), axis=-1).reshape(-1, 2)
+    room = _walls_of(_wall_surface(0, 0, 3, 0, (2, 3)), _wall_surface(8, 0, 11, 0, (2, 3)), _wall_surface(0, 0, 0, 4, (2, 3)), _wall_surface(11, 0, 11, 4, (2, 3)))
+    side = 1 if room.faces[0].facing[1] > 0 else -1  # the side of the room
+
+    def added(shelf=(3.0, 8.0), depth=0.4, floor_from=0.0, code=117, scan=room):
+        boards = [np.column_stack((np.arange(*shelf, 0.03), np.full(len(np.arange(*shelf, 0.03)), side * depth), np.full(len(np.arange(*shelf, 0.03)), at))) for at in np.arange(0.2, 2.0, 0.3)]
+        points, over = np.vstack(boards), xy(0, 11, 0.45, 4) * (1, side)
+        floor = xy(0, 11, floor_from, 4) * (1, side)
+        found = with_hidden_walls(replace(scan, floor=floor, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=np.zeros((0, 4))), np.column_stack((points, np.full(len(points), code))))
+        return found.walls[len(scan.walls):]
+
+    (hidden,) = added()
+    assert hidden.end - hidden.start == pytest.approx(5.0, abs=0.3) and hidden.evidence == "one-sided"
+    assert added(shelf=(3.0, 5.0)) == []  # nothing stands in the rest of the opening: nothing hides a wall there
+    assert added(floor_from=-3.0) == []  # the floor goes on behind the shelf: a wide opening
+    assert added(depth=1.5) == []  # a shelf in the room
+    assert added(code=105) == []  # a flight
+    beside = _walls_of(_wall_surface(0, 0, 3, 0, (2, 3)), _wall_surface(4.2, 0, 4.2, 4, (2, 3)))
+    door = np.array([(x, -side * 0.3, z, 103.0) for x in np.arange(3.02, 4.2, 0.03) for z in np.linspace(0.12, 2.05, 40)])
+    over = xy(0, 4.2, 0.1, 4) * (1, side)
+    found = with_hidden_walls(replace(beside, floor=over, ceiling=np.column_stack((over, np.full(len(over), 2.6))), frames=door), door)
+    (leaf,) = found.walls[len(beside.walls):]
+    assert found.faces[leaf.face].start[1] == pytest.approx(-side * 0.3, abs=0.05)  # a closed door at the bottom of its niche
