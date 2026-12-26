@@ -140,19 +140,22 @@ def _with_walls(interior: np.ndarray) -> np.ndarray:
 
 
 def _unscanned_fronts(interiors: list[np.ndarray], footprints: list[np.ndarray], ceilings: list[np.ndarray]) -> list[np.ndarray]:
-    """Per storey (lowest first) the cells of rooms nobody scanned, with their walls: outside its footprint, but with rooms in a
-    storey below and in one above, so inside the house.  A neighbour's house, a terrace or the garden has none in one of them;
+    """Per storey (lowest first) the outer walls of rooms nobody scanned: outside its footprint, but the rooms have others in a
+    storey below and in one above, so they are inside the house.  A neighbour's house, a terrace or the garden has none in one of them;
     over a yard or a light shaft between rooms no storey shows a ceiling."""
     fronts = []
     roofed = ndimage.binary_closing(np.pad(np.logical_or.reduce(ceilings), EAVES_CELLS), np.ones((EAVES_CELLS, EAVES_CELLS)))[EAVES_CELLS:-EAVES_CELLS, EAVES_CELLS:-EAVES_CELLS]
-    walls = ndimage.binary_dilation(roofed, np.ones((3, 3)), iterations=int(round(FOOTPRINT_REACH_M / CELL_M)))
+    reach = int(round(FOOTPRINT_REACH_M / CELL_M))
+    walls = ndimage.binary_dilation(roofed, np.ones((3, 3)), iterations=reach)
     for index, (interior, footprint) in enumerate(zip(interiors, footprints)):
         below, above = (np.logical_or.reduce(part) if part else np.zeros_like(interior) for part in (interiors[:index], interiors[index + 1:]))
         house = below & above
         for line in (np.ones((int(RECESS_M / CELL_M), 1)), np.ones((1, int(RECESS_M / CELL_M)))):  # clutter hides a part of their floors
             house = house | ndimage.binary_closing(np.pad(house, line.size), line)[line.size:-line.size, line.size:-line.size]
         rooms = ndimage.binary_opening(house & roofed & ~footprint, np.ones((EAVES_CELLS - 1, EAVES_CELLS - 1)))  # not the ragged edge of an outline
-        fronts.append(_with_walls(interior | rooms) & walls & ~footprint)
+        area = interior | footprint | rooms
+        inside = ndimage.binary_erosion(np.pad(ndimage.binary_closing(np.pad(area, 2), np.ones((3, 3)))[2:-2, 2:-2], 1), np.ones((3, 3)), iterations=reach)[1:-1, 1:-1]
+        fronts.append(_with_walls(interior | rooms) & walls & ~footprint & ~inside)  # not what is seen in there through the windows
     return fronts
 
 

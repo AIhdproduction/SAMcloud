@@ -639,6 +639,24 @@ def test_pane_with_an_incomplete_frame_has_the_sill_of_its_row():
     assert len(windows) == 5 and [window.sill for window in windows] == pytest.approx([0.85] * 5, abs=0.12)
 
 
+def test_front_goes_on_in_its_line_and_not_in_a_slanting_one():
+    from samcloud.scan_cad.glazing import _bands
+
+    def line(first, last, step):
+        along = np.arange(0.0, 1.0, step / (last[0] - first[0]))
+        rows = [np.column_stack((first[0] + along * (last[0] - first[0]), first[1] + along * (last[1] - first[1]), np.full(len(along), height))) for height in np.arange(0.5, 2.5, 0.05)]
+        return np.concatenate(rows)
+
+    sheets = line((11.0, 0.02), (21.0, 0.16), 0.05)  # longer than the row of frames, but with fewer points
+    points = np.concatenate((line((0, 0), (10, 0), 0.02), line((12, 0), (20, 0), 0.02), sheets))
+    bands = _bands(points, [0.0, 0.014, np.pi / 2])
+    assert not [band for band in bands if abs(band.direction[1]) > 0.01 and band.length > 2]
+    assert any(band.length > 7 and min(band.start[0], band.end[0]) > 11 and abs(band.start[1]) < 0.05 for band in bands) or any(band.length > 19 for band in bands)
+
+    alone = _bands(sheets, [0.0, 0.014])
+    assert any(band.length > 9 and abs(band.direction[1]) > 0.01 for band in alone)  # nothing tells another line: it stays
+
+
 def test_screen_in_front_of_the_glass_is_no_post():
     from samcloud.scan_cad.glazing import glaze
 
@@ -1293,7 +1311,8 @@ def test_yard_and_light_shaft_are_no_room_nobody_scanned():
         return _unscanned_fronts(interiors, [_with_walls(area) for area in interiors], [ceiling for _, ceiling in scanned])[1]
 
     full = front()
-    assert full[cells((3, 8, 27, 17.75))].all()
+    assert full[cells((3, 16.5, 27, 17.75), (1.25, 8, 2.5, 16), (27.5, 8, 28.75, 16))].all()
+    assert not full[cells((4, 8, 26, 15.5))].any()  # what is seen in there through the windows
     yard, court, shaft = (12, 11, 16.5, 17), (12, 9, 16.5, 14), (18, 9, 21, 12)  # all narrower than RECESS_M
     assert not front(open_yard=yard)[cells((13.5, 12.5, 15, 17.75))].any()
     assert front(open_yard=yard)[cells((11, 12, 12, 17), (16.5, 12, 17.5, 17), (12, 10, 16.5, 11))].all()  # the walls around it stay

@@ -17,7 +17,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, WALL_CODE, ScanFace, ScanWall, ScanWalls, ScanWallSettings, _faces_along, _runs, part_in_storey
+from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, HALF_BAND, OFFSET_M, WALL_CODE, ScanFace, ScanWall, ScanWalls, ScanWallSettings, _faces_along, _runs, part_in_storey
 
 DOOR_CODE, WINDOW_CODE = 103, 104
 CELL_M = 0.05  # raster of a band: along it and in height
@@ -39,6 +39,7 @@ CLEAR_WINDOW_FRAME = 0.80  # ... and this share proves the pane even with someth
 ROW_OF_PANES = 3
 FANLIGHT_SILL_M = 1.8
 WALL_DEPTH_M = 0.5  # window points this close in front of each other are frame, blind and outer frame in one wall
+SAME_LINE_M = 0.05
 MAX_GAP_M = 1.6  # bands of one line this close are one band: a pane whose frame has another class
 MAX_SASH_M, MEETING_STILE_M = 0.60, 0.25  # of a window with two sashes
 STILE_M = 0.10  # what is no wider and no deeper than this between two panes is a stile, a joint or the edge of a sash, not a post
@@ -74,13 +75,30 @@ def _bands(points: np.ndarray, directions: list[float]) -> list[ScanFace]:
     for theta in directions:
         towards = np.tile((-math.sin(theta), math.cos(theta)), (len(points), 1))
         found += _faces_along(points, towards, nowhere, theta, settings, MIN_BAND_M)
+
+    def on(face: ScanFace) -> int:
+        relative = points[:, :2] - face.start
+        along = relative @ face.direction
+        return int(((np.abs(relative @ face.facing) <= HALF_BAND * OFFSET_M) & (along >= 0) & (along <= face.length)).sum())
+
     kept: list[ScanFace] = []
     for face in sorted(found, key=lambda item: -item.length):
         middle = (face.start + face.end) / 2
-        if not any(abs(float(face.direction @ other.direction)) > 0.99 and abs(float((middle - other.start) @ other.facing)) <= DEPTH_M
-                   and -0.2 <= float((middle - other.start) @ other.direction) <= other.length + 0.2 for other in kept):
+        rivals = [index for index, other in enumerate(kept) if abs(float(face.direction @ other.direction)) > 0.99 and abs(float((middle - other.start) @ other.facing)) <= DEPTH_M
+                  and -0.2 <= float((middle - other.start) @ other.direction) <= other.length + 0.2]
+        if not rivals:
             kept.append(face)
+        elif len(rivals) == 1 and face.length >= ROW_OF_PANES * (MIN_PANE_M + MAX_POST_M):  # a single window tells no line of a front
+            rival = kept[rivals[0]]
+            # a slanting line runs from the plane of the frames into the one of the sheets: the front goes on in the line of its other glazing
+            slants = abs(float(rival.direction @ face.facing)) * face.length > SAME_LINE_M
+            if slants and any(other is not rival and _in_line(face, other) and not _in_line(rival, other) for other in kept) and on(face) > on(rival):
+                kept[rivals[0]] = face
     return _joined(kept)
+
+
+def _in_line(face: ScanFace, other: ScanFace) -> bool:
+    return max(abs(float((point - other.start) @ other.facing)) for point in (face.start, face.end)) <= SAME_LINE_M
 
 
 def _joined(bands: list[ScanFace]) -> list[ScanFace]:
@@ -90,7 +108,7 @@ def _joined(bands: list[ScanFace]) -> list[ScanFace]:
         for index, other in enumerate(result):
             ends = [(point - other.start) @ np.column_stack((other.direction, other.facing)) for point in (band.start, band.end)]
             along = sorted(float(end[0]) for end in ends)
-            if max(abs(float(end[1])) for end in ends) <= 0.05 and along[0] - other.length <= MAX_GAP_M and -along[1] <= MAX_GAP_M:
+            if max(abs(float(end[1])) for end in ends) <= SAME_LINE_M and along[0] - other.length <= MAX_GAP_M and -along[1] <= MAX_GAP_M:
                 first, last = min(0.0, along[0]), max(other.length, along[1])
                 result[index] = replace(other, start=other.start + other.direction * first, end=other.start + other.direction * last)
                 break
