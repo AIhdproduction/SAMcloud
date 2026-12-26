@@ -1515,7 +1515,9 @@ def _generate_indoor_clean_plan(
             if len(all_depth):
                 row_points = np.vstack((row_points, all_depth)) if len(row_points) else all_depth
             upper_points = np.vstack((kitchen_cloud, kitchen_depth)) if len(kitchen_cloud) else kitchen_depth
-        upper_bands = [measured_z_band(upper_points, polygon, units_per_metre) for polygon in upper_polygons]
+        # the fronts of a cabinet found in a scan are often called furniture: its height comes from both classes
+        band_points = upper_points if class_codes is None else cloud_points[np.isin(cloud_classes, (17, 18))]
+        upper_bands = [measured_z_band(band_points, polygon, units_per_metre) for polygon in upper_polygons]
         if plan_settings.indoor_tight_footprint.enabled:
             instance_points = instance_point_sets(cloud_points, _cloud_instances, None if plan_depth is None else depth_points, units_per_metre)
         if kitchen_zone is not None:
