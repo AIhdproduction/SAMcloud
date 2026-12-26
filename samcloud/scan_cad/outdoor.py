@@ -29,8 +29,11 @@ the outdoor zone would duplicate it; a roof the scanner never saw is left out.""
 OUTSIDE_KINDS = ("furniture", "stair")  # merged when they stand outside the house
 FLOATING_M = 1.0  # a neighbouring building whose base is higher above the ground around it was not seen completely
 GROUND_REACH_M = 3.0
+CARRIER_M = 1.0  # a railing stands at the edge of what carries it, a balcony reaches a little further
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
+SLOPED_SHARE = 0.5  # of the house under sloped ceilings: they are its roof
+OWN_ROOF = "own_roof.json"  # beside the manifest
 HOUSE_GROWN_M2 = 5.0  # a storey that adds more to the outline of the house needs new surroundings
 FACADE_GREEN_M = 0.5  # climbing plants and scan noise on the outer face
 
@@ -117,6 +120,7 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
     if not is_combined(project):
         internal[list(facade)] = 0
     ground = terrain_height(xyz, classes)
+    _write_own_roof(project, xyz, classes, plans, float(xyz[:, 2].min()) if ground is None else ground)
     house = _house(plans, -math.inf if ground is None else ground)
     if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
         near = house.buffer(FACADE_GREEN_M)
@@ -129,6 +133,50 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
     target.joinpath(*SCAN_VIEWS).write_text(json.dumps({"stations": []}), encoding="utf-8")  # scan marker: real metres
     write_classified_ply(target / "products" / "classified" / "classified.ply", xyz[keep], colour[keep], internal[classes[keep]])
     return target
+
+
+def _write_own_roof(project: Path, xyz: np.ndarray, classes: np.ndarray, plans: list[Any], ground: float) -> None:
+    """Measure the roof over the storeys (:mod:`samcloud.scan_cad.own_roof`); a failure only costs the roof."""
+    from samcloud.scan_cad.own_roof import build_own_roof
+
+    storeys = [(outline, plan.floor_z / plan.units_per_metre) for plan in plans if not (outline := _house([plan], -math.inf)).is_empty]
+    try:
+        roof, reason = build_own_roof(xyz, classes, storeys, ground)
+    except Exception as error:  # noqa: BLE001 - the surroundings stand without it
+        roof, reason = None, f"{type(error).__name__}: {error}"
+    print(f"Roof of the building: {'made' if roof is not None else reason}", flush=True)
+    (clouds_dir(project) / OWN_ROOF).write_text(
+        json.dumps({"reason": reason, "element": None if roof is None else roof.model_dump(mode="json")}), encoding="utf-8")
+
+
+def own_roof(project: Path | str) -> Any:
+    """Roof of the building measured in the present run (plan frame, metres), None without one."""
+    from samcloud.bim.core.model import BuildingElement
+
+    try:
+        data = json.loads((clouds_dir(project) / OWN_ROOF).read_text(encoding="utf-8"))["element"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return BuildingElement.model_validate(data) if data else None
+
+
+def _add_own_roof(scene: Any, project: Path | str, outline: Any) -> bool:
+    """Give the building of the storeys its measured roof, unless the storeys already bring one: ceilings that slope over
+    most of the house (``outline``) follow the roof from inside, a second skin above them would double it."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    from samcloud.bim.core.model import CeilingElement
+
+    roof = own_roof(project)
+    house = next(iter(scene.buildings), None)
+    sloped = unary_union([Polygon(element.params.outline).buffer(0) for element in scene.elements.values()
+                          if isinstance(element, CeilingElement) and element.params.plane_normal is not None])
+    if roof is None or house is None or sloped.intersection(outline).area > SLOPED_SHARE * outline.area:
+        return False
+    slabs = [{**slab, "id": f"{house}-{slab['id']}"} for slab in getattr(roof.params, "roof_slabs", None) or []]
+    scene.add(roof.model_copy(update={"id": house, "building_id": None, "params": roof.params.model_copy(update={"roof_slabs": slabs})}))
+    return True
 
 
 def _house(plans: list[Any], ground: float) -> Any:
@@ -239,9 +287,36 @@ def _on_ground(building: Any, terrain: np.ndarray) -> bool:
     return bool(len(around) and vertices[:, 2].min() <= np.median(around) + FLOATING_M)
 
 
+def _floats(element: Any, terrain: np.ndarray, carriers: Any) -> bool:
+    """Does a fence or wall hang in the air?  What stands on a building (``carriers``: their outlines) may be high."""
+    from shapely.geometry import LineString, Polygon
+
+    params = element.params
+    axis = getattr(params, "axis", None)
+    if not axis and not getattr(params, "footprint", None):
+        return False
+    path = np.asarray(axis or params.footprint, dtype=float)
+    if getattr(params, "base_z_axis", None):
+        bottom = float(np.median(params.base_z_axis))
+    elif getattr(params, "bottom_z", None):
+        bottom = float(np.median(params.bottom_z))
+    elif path.shape[1] > 2:
+        bottom = float(np.median(path[:, 2]) - params.height)
+    elif getattr(params, "base_z", None) is not None:
+        bottom = float(params.base_z)
+    else:
+        return False
+    around = terrain[np.hypot(*(terrain[:, :2] - path[:, :2].mean(axis=0)).T) <= np.ptp(path[:, :2], axis=0).max() / 2.0 + GROUND_REACH_M, 2]
+    if not len(around) or bottom <= around.max() + FLOATING_M:
+        return False
+    line = LineString(path[:, :2]) if axis else Polygon(path[:, :2]).exterior
+    return carriers.is_empty or line.intersection(carriers).length < 0.5 * line.length
+
+
 def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict[str, int]:
     """Add the site elements of the outdoor zone to the combined building ``scene``; {} without an outdoor result."""
     from shapely import contains_xy, prepare
+    from shapely.ops import unary_union
 
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
     from samcloud.bim.core.model import BuildingElement, ElementKind, TerrainElement
@@ -262,8 +337,17 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     neighbours = {key for key in others if _on_ground(outdoor.elements[key], points)}
     if others - neighbours:
         print(f"{len(others - neighbours)} neighbouring building(s) left out: only their upper part was seen", flush=True)
+    from samcloud.assistant.domains.outdoor_edits import mesh_footprint
+
+    carriers = unary_union([house, *(outline for key in neighbours if (outline := mesh_footprint(outdoor.elements[key])) is not None)]).buffer(CARRIER_M)
+    if _add_own_roof(scene, project, house):
+        counts["roof"] = 1
+    floating = 0
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
+        if kind in ("fence", "site_wall") and _floats(element, points, carriers):
+            floating += 1
+            continue
         if element.id in neighbours or element.building_id in neighbours:  # another building of the capture, complete
             if element.building_id in outdoor.buildings and element.building_id not in scene.buildings:
                 scene.buildings[element.building_id] = outdoor.buildings[element.building_id].model_copy(update={"site_id": site.id})
@@ -283,4 +367,6 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
                 "vertices": [tuple(row) for row in vertices[used].tolist()], "triangles": [tuple(row) for row in inverse.reshape(-1, 3).tolist()]})})
         scene.add(element.model_copy(update={"site_id": site.id, "building_id": None, "storey_id": None}))
         counts[kind] = counts.get(kind, 0) + 1
+    if floating:
+        print(f"{floating} fence(s) or wall(s) left out: nothing below carries them", flush=True)
     return counts

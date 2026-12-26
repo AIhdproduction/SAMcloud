@@ -31,6 +31,65 @@ def _terrain(project: Path) -> float:
     return float(np.median(np.concatenate(heights))) if heights else -np.inf
 
 
+SURROUNDINGS_M = 10.0  # around the house on the ground floor plan; the site plan shows everything
+QUIET_COLOUR = 8  # grey: the surroundings stay behind the walls of the plan
+FLATTEN_M = 0.02
+OUTER_WALL_M = 0.3  # from the rooms to the outside of the wall, beyond what the house outline has
+
+
+def _around_the_house(site: Any, house: Any) -> None:
+    """Cut the drawing of the surroundings (metres) for the ground floor plan: a strip around the house, nothing over it.
+
+    Tree crowns, kerbs and outlines end at the wall; texts and symbols stay only when they lie completely beside the house."""
+    from ezdxf import bbox, path
+    from shapely.geometry import LineString, box
+
+    space, window = site.modelspace(), house.buffer(SURROUNDINGS_M, join_style=2).difference(house)
+    for tree in [entity for entity in space.query("INSERT") if entity.dxf.layer == "S-TREE"]:
+        tree.explode()
+    for entity in list(space):
+        if not entity.dxf.layer.startswith(SITE_PREFIX):
+            continue
+        if entity.dxf.layer.startswith(NOT_ON_STOREY):
+            space.delete_entity(entity)
+            continue
+        if house.is_empty:  # nothing the surroundings could cover
+            continue
+        if entity.dxftype() in ("TEXT", "MTEXT", "INSERT", "HATCH"):
+            extents = bbox.extents([entity])
+            if not extents.has_data or not window.contains(box(*extents.extmin.vec2, *extents.extmax.vec2)):
+                space.delete_entity(entity)
+            continue
+        try:
+            line = LineString([(point.x, point.y) for point in path.make_path(entity).flattening(FLATTEN_M)])
+        except (TypeError, ValueError):  # no curve
+            space.delete_entity(entity)
+            continue
+        if window.contains(line):
+            continue
+        parts = line.intersection(window)
+        for part in getattr(parts, "geoms", [parts]):
+            if part.geom_type == "LineString" and part.length > FLATTEN_M:
+                space.add_lwpolyline(list(part.coords), dxfattribs={"layer": entity.dxf.layer})
+        space.delete_entity(entity)
+    for layer in site.layers:
+        if layer.dxf.name.startswith(SITE_PREFIX):
+            layer.color = QUIET_COLOUR
+            layer.dxf.discard("true_color")
+
+
+def _draw_roof(site: Any, roof: Any) -> None:
+    """Roof of the building seen from above: edge, ridges, hips and valleys (metres)."""
+    from samcloud.outdoor_model.buildings import LAYER_ROOF, LAYER_ROOF_EDGE, roof_line_sets
+
+    edges, inner = roof_line_sets(np.asarray(roof.params.vertices), np.asarray(roof.params.triangles))
+    for layer, chains in ((LAYER_ROOF_EDGE, edges), (LAYER_ROOF, inner)):
+        if layer not in site.layers:
+            site.layers.add(layer, color=151)
+        for chain in chains:
+            site.modelspace().add_polyline3d(chain.tolist(), dxfattribs={"layer": layer})
+
+
 def _import(source: Any, target: Any, wanted: Any) -> int:
     from ezdxf.addons import Importer
 
@@ -52,14 +111,19 @@ def write_site_drawings(project: Path | str) -> Path | None:
     from samcloud.dxf.state import load_state
     from samcloud.dxf.writer import sanitize_dxf_name
     from samcloud.pointcloud.georeference import local_scan_origin
-    from samcloud.scan_cad.outdoor import has_site, plan_frame_of, site_project
+    from samcloud.scan_cad.outdoor import _house, has_site, own_roof, plan_frame_of, site_project
 
     project = Path(project)
     sources = sorted((site_project(project) / "products" / "dxf" / "export").glob("*_clean.dxf"))
     plans = level_plan_models(project)
     if not has_site(project, plans) or not sources or not plans:
         return None
-    site = ezdxf.readfile(sources[0])
+    site, around = ezdxf.readfile(sources[0]), ezdxf.readfile(sources[0])
+    ground = ground_storey(plans, _terrain(project))
+    roof = own_roof(project)
+    if roof is not None:
+        _draw_roof(site, roof)
+    _around_the_house(around, _house([ground], -np.inf).buffer(OUTER_WALL_M, join_style=2))
     frame, units = plan_frame_of(plans[0]), plans[0].units_per_metre
     matrix = np.eye(4)
     matrix[:3, :3] *= units  # the site is drawn in metres
@@ -67,14 +131,14 @@ def write_site_drawings(project: Path | str) -> Path | None:
         origin = local_scan_origin(project)
         matrix[:3, :3] = frame.rotation * units / frame.scale_factor  # ezdxf multiplies row vectors, like Frame.to_original
         matrix[3, :3] = frame.origin + (0. if origin is None else origin)
-    if not np.array_equal(matrix, np.eye(4)):
-        log = transform.inplace(site.modelspace(), Matrix44(matrix.ravel()))
+    for document in (site, around) if not np.array_equal(matrix, np.eye(4)) else ():
+        log = transform.inplace(document.modelspace(), Matrix44(matrix.ravel()))
         if len(log):
             print(f"WARNING: {len(log)} elements of the site plan could not be moved to the coordinates of the storeys: {log.messages()[0]}", flush=True)
     folder, name = project / "products" / "dxf" / "export", sanitize_dxf_name(project.name)
     target = folder / f"{name}_Site_clean.dxf"
     folder.mkdir(parents=True, exist_ok=True)
-    storey = folder / f"{name}_{sanitize_dxf_name(ground_storey(plans, _terrain(project)).level_name)}_clean.dxf"
+    storey = folder / f"{name}_{sanitize_dxf_name(ground.level_name)}_clean.dxf"
 
     def save(document: Any, path: Path) -> None:
         temporary = path.with_name(f".{path.stem}.tmp.dxf")
@@ -86,7 +150,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
         for entity in [entity for entity in plan.modelspace() if entity.dxf.layer.startswith(SITE_PREFIX)]:
             plan.modelspace().delete_entity(entity)  # of an earlier run
         _import(plan, site, lambda layer: layer in BUILDING_LAYERS)
-        _import(site, plan, lambda layer: layer.startswith(SITE_PREFIX) and not layer.startswith(NOT_ON_STOREY))
+        _import(around, plan, lambda layer: layer.startswith(SITE_PREFIX))
         save(plan, storey)
     save(site, target)
     return target

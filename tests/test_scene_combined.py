@@ -230,7 +230,8 @@ def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, m
 
 
 def plan(name="EG", floor=0.0, units=1.0):
-    return SimpleNamespace(level_name=name, floor_z=floor * units, units_per_metre=units,
+    room = SimpleNamespace(polygon={"exterior": [[x * units, y * units] for x, y in ((0, 1), (4, 1), (4, 5), (0, 5))]})
+    return SimpleNamespace(level_name=name, floor_z=floor * units, units_per_metre=units, rooms=[room],
                            frame={"origin": [0, 0, 0], "scale_factor": 1.0, "rotation": np.eye(3).tolist()})
 
 
@@ -267,6 +268,107 @@ def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, u
         assert sorted(line.dxf.layer for line in site) == ["A-WALL", "S-FENC", "S-TOPO-TIN"]
         assert sorted(line.dxf.layer for line in storey) == ["A-FURN", "A-WALL", "S-FENC"]
         assert next(line for line in storey if line.dxf.layer == "S-FENC").dxf.end.x == pytest.approx(4 * units)
+
+
+def test_surroundings_never_cover_the_ground_floor_plan():
+    import ezdxf
+    from shapely.geometry import box
+
+    from samcloud.scan_cad import drawing
+
+    document = ezdxf.new()
+    space = document.modelspace()
+    for name in ("S-FENC", "S-TREE", "S-TREE-TEXT", "S-TOPO-TIN"):
+        document.layers.add(name, color=30)
+    symbol = document.blocks.new("TREE")
+    symbol.add_circle((0, 0), 2, dxfattribs={"layer": "S-TREE"})
+    space.add_blockref("TREE", (11, 5), dxfattribs={"layer": "S-TREE"})  # its crown reaches over the house
+    space.add_line((-5, 5), (15, 5), dxfattribs={"layer": "S-FENC"})  # through the house
+    space.add_line((-5, 12), (100, 12), dxfattribs={"layer": "S-FENC"})  # leaves the neighbourhood of the house
+    space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((5, 5))
+    space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((12, 12))
+    space.add_line((0, 12), (1, 12), dxfattribs={"layer": "S-TOPO-TIN"})
+    house = box(0, 0, 10, 10)
+    drawing._around_the_house(document, house)
+
+    from ezdxf import path
+    from shapely.geometry import LineString
+
+    assert len(space.query("TEXT")) == 1 and not space.query('*[layer=="S-TOPO-TIN"]') and space.query('*[layer=="S-TREE"]')
+    curves = [LineString([(p.x, p.y) for p in path.make_path(e).flattening(0.02)]) for e in space if e.dxftype() != "TEXT"]
+    assert all(curve.intersection(house.buffer(-1e-6)).is_empty for curve in curves)
+    assert max(curve.bounds[2] for curve in curves) <= 10 + drawing.SURROUNDINGS_M + 1e-6
+    assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(10)  # both sides stay
+    assert document.layers.get("S-FENC").color == drawing.QUIET_COLOUR
+
+
+@pytest.mark.parametrize("bottom, over_house, floats", [(0.0, False, False), (6.0, False, True), (6.0, True, False)])
+def test_a_strip_in_the_air_is_no_fence(bottom, over_house, floats):
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.outdoor import _floats
+
+    terrain = np.array([[x, y, 0.0] for x in range(-20, 21) for y in range(-20, 21)], dtype=float)
+    y = 9.8 if over_house else -8.0
+    fence = SimpleNamespace(params=SimpleNamespace(axis=[(0, y, bottom + 1), (8, y, bottom + 1)], height=1.0, bottom_z=[bottom, bottom]))
+    assert _floats(fence, terrain, box(0, 0, 10, 10)) is floats
+    wall = SimpleNamespace(params=SimpleNamespace(axis=[(0, y), (8, y)], footprint=None, base_z=bottom, top_z=bottom + 1))
+    assert _floats(wall, terrain, box(0, 0, 10, 10)) is floats
+
+
+def roofed_house(top=6.0, slope=0.7, seen=1.0):
+    """Points of a gable roof over 10 x 8 m, ridge along x; only the first ``seen`` of its length was captured."""
+    x, y = np.meshgrid(np.arange(-0.5, -0.5 + 11 * seen, 0.05), np.arange(-0.5, 8.5, 0.05))
+    x, y = x.ravel(), y.ravel()
+    noise = np.random.default_rng(0).normal(0, 0.01, len(x))
+    return np.column_stack([x, y, top + slope * (4.5 - np.abs(y - 4.0)) + noise])
+
+
+def test_the_own_roof_is_measured_and_never_invented():
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.own_roof import build_own_roof
+
+    storeys = [(box(0.3, 0.3, 9.7, 7.7), 0.0), (box(0.3, 0.3, 9.7, 7.7), 3.0)]
+    whole = roofed_house()
+    roof, reason = build_own_roof(whole, np.full(len(whole), 6), storeys, 0.0)
+    assert reason == "" and set(roof.params.face_roles) == {2} and len(roof.params.roof_slabs) == 2
+    corners = np.asarray(roof.params.vertices)
+    assert corners[:, 2].max() == pytest.approx(6.0 + 0.7 * 4.5, abs=0.15) and corners[:, 2].min() > 5.5  # no walls, no base
+
+    part = roofed_house(seen=0.4)
+    assert build_own_roof(part, np.full(len(part), 6), storeys, 0.0)[0] is None
+    assert build_own_roof(whole, np.full(len(whole), 5), storeys, 0.0)[0] is None  # a tree over the house
+    balcony = np.column_stack([whole[:, :2], np.full(len(whole), 4.1)])  # tables and railings of a roof terrace
+    assert build_own_roof(balcony, np.full(len(balcony), 6), storeys, 0.0)[0] is None
+    assert build_own_roof(whole[:0], np.zeros(0, int), storeys, 0.0)[0] is None
+
+
+@pytest.mark.parametrize("sloped_to, wanted", [(None, True), (2.0, True), (10.0, False)])
+def test_the_house_gets_one_roof_in_the_model(tmp_path, sloped_to, wanted):
+    """The measured roof joins the building of the storeys; sloped ceilings of the storeys already are its roof."""
+    from shapely.geometry import box
+
+    from samcloud.bim.core.model import BuildingElement
+    from samcloud.scan_cad import outdoor
+    from samcloud.scan_cad.own_roof import build_own_roof
+    from samcloud.scan_cad.project import clouds_dir
+
+    points = roofed_house()
+    roof, _ = build_own_roof(points, np.full(len(points), 6), [(box(0.3, 0.3, 9.7, 7.7), 3.0)], 0.0)
+    clouds_dir(tmp_path).mkdir(parents=True)
+    (clouds_dir(tmp_path) / outdoor.OWN_ROOF).write_text(json.dumps({"reason": "", "element": roof.model_dump(mode="json")}), encoding="utf-8")
+    scene = SimpleNamespace(buildings={"house": object()}, elements={})
+    scene.add = lambda element: scene.elements.update({element.id: element})
+    if sloped_to:  # a dormer or the whole attic
+        from samcloud.bim.core.model import CeilingElement
+
+        outline = [(0, 0), (sloped_to, 0), (sloped_to, 8), (0, 8)]
+        scene.elements["c"] = CeilingElement.model_construct(id="c", params=SimpleNamespace(plane_normal=(0.0, 0.5, 0.87), outline=outline))
+    assert outdoor._add_own_roof(scene, tmp_path, box(0, 0, 10, 8)) is wanted
+    roofs = [element for element in scene.elements.values() if isinstance(element, BuildingElement)]
+    assert [element.id for element in roofs] == (["house"] if wanted else [])
+    assert outdoor.own_roof(tmp_path / "other") is None
 
 
 def test_failed_outside_keeps_the_storeys_and_is_reported(tmp_path, monkeypatch):
@@ -317,7 +419,7 @@ def mixed(tmp_path, monkeypatch):
         runs.append(1)
 
     room = SimpleNamespace(polygon={"exterior": [(0, 0), (4, 0), (4, 4), (0, 4)]})
-    plans = [SimpleNamespace(**vars(plan()), rooms=[room])]
+    plans = [SimpleNamespace(**{**vars(plan()), "rooms": [room]})]
     written, runs = [], []
     monkeypatch.setattr(subprocess, "run", chain)
     monkeypatch.setattr(building_export, "level_plan_models", lambda _: plans)
@@ -411,3 +513,21 @@ def test_a_yard_beside_the_house_is_no_storey_of_a_combined_capture(tmp_path, mo
     found = []
     jobs.run_levels(tmp_path, tmp_path / "classified.ply", lambda *_: None, None, logging.getLogger())
     assert len(found) == (1 if combined else 2)
+
+
+def test_a_stair_landing_is_no_storey_of_a_combined_capture(tmp_path, monkeypatch):
+    from samcloud.dxf.state import DxfProjectState
+    from samcloud.scan_cad import levels
+
+    parts = [(plane((0, 5), (0, 4), 0.0), 102), (plane((0, 5), (0, 4), 2.5), 101), (plane((0, 5), (0, 4), 2.8), 102), (plane((0, 7), (0, 4), 5.3), 101),
+             (plane((5, 6.4), (0, 1.2), 1.4), 102)]  # the landing halfway up, under the ceiling of the open stairwell
+    xyz, codes = np.concatenate([p for p, _ in parts]), np.concatenate([np.full(len(p), code) for p, code in parts])
+    folder = tmp_path / "products" / "dxf"
+    folder.mkdir(parents=True)
+    np.savez(folder / "preview.npz", xyz=xyz, cls=codes, voxel_size=0.05, origin=np.zeros(3), scale_factor=1.0)
+
+    def floors(combined):
+        monkeypatch.setattr(levels, "is_combined", lambda _: combined)
+        return [round(level["floor_z"], 1) for level in levels.detect_scan_levels(tmp_path, DxfProjectState(), xyz, codes)]
+
+    assert floors(True) == [0.0, 2.8] and 1.4 in floors(False)
