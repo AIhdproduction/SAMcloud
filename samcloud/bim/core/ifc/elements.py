@@ -258,7 +258,10 @@ def write_walls(ctx: ExportContext) -> None:
             ax, ay = geometry.axis_start[0] - geometry.origin[0], geometry.axis_start[1] - geometry.origin[1]
 
             def in_wall(x: float, y: float) -> tuple[float, float]:
-                return (x - ax) * dx + (y - ay) * dy, -(x - ax) * dy + (y - ay) * dx
+                across = -(x - ax) * dy + (y - ay) * dx
+                # exactly on the side of the wall, where the openings end too: off by the rounding of the mesh they are not cut
+                side = min((geometry.offset_right, geometry.offset_left), key=lambda offset: abs(offset - across))
+                return (x - ax) * dx + (y - ay) * dy, side if abs(side - across) <= 1e-4 else across
 
             groups = [[geometry.top_faces[index] for index in group] for group in connected([face.outline for face in geometry.top_faces])]
             if all(len(group) == 1 and group[0].plane[:2] == (0.0, 0.0) for group in groups):
@@ -266,9 +269,16 @@ def write_walls(ctx: ExportContext) -> None:
                     shapes.extrusion(f, shapes.polygon_profile(f, *_rings(face.outline, in_wall)), face.plane[2] - geometry.base_z) for (face,) in groups
                 ])
             else:
-                meshes = [prism_mesh(group, geometry.base_z) for group in groups]
+                def placed(face: TopFace) -> TopFace:
+                    a, b, c = face.plane
+                    outline, holes = _rings(face.outline, in_wall)
+                    return TopFace(Polygon(outline, holes), (a * dx + b * dy, b * dx - a * dy, a * ax + b * ay + c - geometry.base_z))
+
+                # meshed in the frame of the wall: there its sides stay straight on the grid of the mesh, and no triangle collapses
+                meshes = [prism_mesh([placed(face) for face in group], 0.0) for group in groups]
+                sides = {round(offset, 5): offset for offset in (geometry.offset_right, geometry.offset_left)}
                 body = shapes.tessellation_representation(ctx, [
-                    shapes.triangulated_face_set(f, [(*in_wall(x, y), z - geometry.base_z) for x, y, z in vertices], triangles) for vertices, triangles in meshes if triangles
+                    shapes.triangulated_face_set(f, [(x, sides.get(round(y, 5), y), z) for x, y, z in vertices], triangles) for vertices, triangles in meshes if triangles
                 ])
             shapes.assign_representations(ctx, wall, [shapes.axis_representation(ctx, geometry.length), body])
             continue

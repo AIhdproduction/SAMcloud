@@ -626,3 +626,69 @@ def test_class_points_come_from_the_storey_cloud_of_a_scan_and_from_the_ply_of_a
 
     write_classified_ply(tmp_path / "classified.ply", np.array([[1.0, 0.0, 1.5], [2.0, 0.0, 1.5]], dtype=np.float32), np.zeros((2, 3), dtype=np.uint8), np.array([18, 3], dtype=np.uint8))
     assert load_class_points(tmp_path / "classified.ply", Frame(origin=np.zeros(3), scale_factor=1.0), 0.0)[1].tolist() == [18]
+
+
+def test_parts_of_a_wall_with_one_height_are_one_part_without_splinters():
+    from samcloud.bim.core.geometry.roof import TopFace, _joined
+
+    def block(x0, x1, y0=0.0, y1=0.2):
+        return Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+
+    flat, step = (0.0, 0.0, 2.5), (0.0, 0.0, 3.0)
+    one = _joined([TopFace(block(0, 1), flat), TopFace(block(1, 1.00001), step), TopFace(block(1.00001, 4), flat)])
+    assert len(one) == 1 and one[0].plane == flat and one[0].outline.area == pytest.approx(0.8, abs=1e-4) and len(one[0].outline.exterior.coords) == 5
+    two = _joined([TopFace(block(0, 1), flat), TopFace(block(1, 4), step)])  # a real step stays
+    assert sorted((face.plane[2], round(face.outline.area, 4)) for face in two) == [(2.5, 0.2), (3.0, 0.6)]
+    slit = Polygon([(0, 0), (4, 0), (4, 0.2), (2.00001, 0.2), (2.00001, 0.1), (2.0, 0.1), (2.0, 0.2), (0, 0.2)], [[(1, 0.1), (1.00002, 0.1), (1.00002, 0.10002)]])
+    (whole,) = _joined([TopFace(slit, flat)])
+    assert len(whole.outline.exterior.coords) == 5 and not whole.outline.interiors
+    shaft = Polygon(block(0, 4).exterior, [block(1, 1.1, 0.05, 0.15).exterior])
+    assert len(_joined([TopFace(shaft, flat)])[0].outline.interiors) == 1  # a real hole stays
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.000271, 0.4, 1.9])
+def test_openings_are_cut_from_a_wall_whose_top_changes(tmp_path, monkeypatch, turn):
+    """The opening ends exactly at the sides of the wall: a mesh off by its rounding, or with a triangle that has no area, is not cut or is lost."""
+    from samcloud.bim.core.geometry.roof import TopFace, _with_top
+    from samcloud.bim.core.ifc import writer
+
+    scene = build_scene(scene_tests.make_plan())
+    geometry = compute_scene_geometry(scene)
+    key = next(o.host_wall_id for o in geometry.openings.values())
+    start = np.asarray(scene.elements[key].params.start)
+    spin = np.array([[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]])
+    params = scene.elements[key].params
+    end = start + spin @ (np.asarray(params.end) - start)
+    keep = {key} | {o.element_id for o in geometry.openings.values() if o.host_wall_id == key}
+    for other in [k for k in scene.elements if k not in keep]:
+        del scene.elements[other]
+    params.end, params.thickness = (float(end[0]), float(end[1])), 0.1700435973899
+    geometry = compute_scene_geometry(scene)
+    wall = geometry.walls[key]
+    corner, along = np.asarray(wall.axis_start) - np.asarray(geometry.origin), np.asarray(wall.direction)
+    across, length = np.asarray((-along[1], along[0])), wall.length
+    at = lambda s, t: tuple(corner + along * s + across * t * wall.thickness)
+    part = lambda s0, s1, top: TopFace(Polygon([at(s0, -0.5), at(s1, -0.5), at(s1 + 0.0004, 0.5), at(s0 + 0.0004, 0.5)]), top)
+    high, low = (0.0, 0.0, wall.top_z), (0.02 * along[0], 0.02 * along[1], wall.top_z - 0.1)
+    cuts = [0.0, 0.3 * length, 0.3 * length + 1e-5, 0.55 * length, length - 0.0004]
+    raised = _with_top(wall, [part(cuts[0], cuts[1], high), part(cuts[1], cuts[2], low), part(cuts[2], cuts[3], high), part(cuts[3], cuts[4], low)])
+    assert len(raised.top_faces) == 2
+    geometry.walls[key] = raised
+    monkeypatch.setattr(writer, "compute_scene_geometry", lambda _scene, *args, **kwargs: geometry)
+    write_ifc(scene, tmp_path / "wall.ifc")
+    model = ifcopenshell.open(str(tmp_path / "wall.ifc"))
+    (body,) = model.by_type("IfcWall")
+    assert body.HasOpenings
+    (mesh,) = model.by_type("IfcTriangulatedFaceSet")
+    assert max(abs(abs(y) - wall.thickness / 2) for _x, y, _z in mesh.Coordinates.CoordList) < 1e-9
+
+    def solid(cut):
+        settings = ifcopenshell.geom.settings()
+        settings.set("disable-opening-subtractions", not cut)
+        shape = ifcopenshell.geom.create_shape(settings, body).geometry
+        corners = np.array(shape.verts).reshape(-1, 3)[np.array(shape.faces, dtype=int).reshape(-1, 3)]
+        return abs(np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6)
+
+    holes = sum(o.width * o.height for o in geometry.openings.values()) * wall.thickness
+    assert solid(False) == pytest.approx(raised.gross_volume, rel=2e-3)
+    assert solid(True) == pytest.approx(raised.gross_volume - holes, rel=5e-3)
