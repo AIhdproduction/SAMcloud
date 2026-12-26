@@ -107,13 +107,13 @@ def _standing(geometry: Any, walls: list[Any], level: float, near: Polygon) -> d
     return result
 
 
-def _clear_width(outline: Polygon, treads: list[Polygon], walls: list[Any], wanted: float, flights: list[Polygon]) -> float | None:
+def _clear_width(outline: Polygon, treads: list[Polygon], walls: list[Any], wanted: float, flights: Any) -> float | None:
     """Width of the way between ``treads`` (from the end of the flight inwards) and the floor around it, None when it is ``wanted``."""
     # shortcut: only walls close the way, railings and missing floor do not, when stairs ending in the void have to be found as well
     if not walls:
         return None
     on = _union([step.buffer(0.005, join_style=2) for step in treads])
-    around, away, closed = _union([on, treads[0].buffer(APPROACH_M).difference(_union([outline, *flights]))]), outline.buffer(AWAY_M), _union(walls)
+    around, away, closed = _union([on, treads[0].buffer(APPROACH_M).difference(_union([outline, flights]))]), outline.buffer(AWAY_M), _union(walls)
     clear = 0.0
     for width in (*(0.05 * k for k in range(1, int(wanted / 0.05) + 1)), wanted):
         middles = _polygons(around.difference(closed.buffer(width / 2)))  # where a person of this width can stand
@@ -168,8 +168,10 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         for end, level in (("foot", levels[0]), ("head", levels[1])):
             treads = treads_only[:END_STEPS] if end == "foot" else treads_only[-END_STEPS:][::-1]
             standing = _standing(geometry, walls, level, treads[0].buffer(APPROACH_M + PASS_M))
-            # nobody steps on or off over the side of the next flight
-            others = [other for number, (_, _, other, _, (low, high)) in enumerate(flights) if number != index and low < level + HEAD_ROOM_M and high > level - ABOVE_TREADS_M]
+            # nobody steps on or off over the side of the next flight; its upper treads may lie over the head,
+            # and flights in one well do not end on one line
+            others = _union([step.buffer(0.005, join_style=2) for number, (_, _, _, other, (low, high)) in enumerate(flights) if number != index and low < level + HEAD_ROOM_M and high > level - ABOVE_TREADS_M
+                             for step, (a, b, c) in other if a * step.centroid.x + b * step.centroid.y + c < level + HEAD_ROOM_M]).buffer(-AWAY_M / 2, join_style=2)
             clear = _clear_width(outline, treads, list(standing.values()), min(PASS_M, 0.8 * width), others)
             if clear is not None:  # named after the wall straight ahead, else the nearest one
                 (x0, y0), (x1, y1) = ((step.centroid.x, step.centroid.y) for step in (treads[min(1, len(treads) - 1)], treads[0]))

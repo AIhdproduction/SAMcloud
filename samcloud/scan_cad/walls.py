@@ -591,6 +591,7 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     scan = without_refuted_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
     scan = glaze(leaves_as_one_wall(scan, MAX_POST_M), framed, top_m)  # the panes stand in the whole wall, but in no wider one
     scan = without_reveals(with_screens(leaves_as_one_wall(scan), others))
+    scan = without_moved_leaves(scan)
     return without_open_leaves(scan, points) if top_m - 0.25 > FRAME_HEAD_M[1] else scan  # in a lower storey a wall is no taller than a door
 
 
@@ -839,6 +840,26 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
             if framed and (b - a) * ALONG_M <= 2.60 and face.solid[a:b].mean() >= 0.8:
                 found.append((origin + face.direction * ((a + b) / 2 * ALONG_M), face.direction, (b - a) * ALONG_M, wall.thickness))
     return found
+
+
+def without_moved_leaves(scan: ScanWalls) -> ScanWalls:
+    """Without the leaf of a door that was closed in one scan (:func:`_moved_leaves`) where another scan saw it standing open: hung
+    at a jamb of that door, square or slanted to it, and passed by the rays of the scan that saw it closed."""
+    doors = _moved_leaves(scan)
+
+    def leaf(wall: ScanWall) -> bool:
+        face = scan.faces[wall.face]
+        if not LEAF_M[0] <= wall.end - wall.start <= LEAF_M[1] or wall.evidence not in ("one-sided", "sheet"):
+            return False
+        start = face.start + face.direction * wall.start - face.facing * wall.thickness / 2
+        tips = (start, start + face.direction * (wall.end - wall.start))
+        if not any(abs(float(axis @ face.direction)) < 0.9 and min(float(np.linalg.norm(middle + side * axis * width / 2 - tip)) for side in (-1, 1) for tip in tips) <= 0.30
+                   for middle, axis, width, _ in doors):
+            return False
+        hits = _ray_hits(scan, start, face.direction, face.facing, wall.thickness, int(math.ceil((wall.end - wall.start) / ALONG_M)))
+        return bool(((hits >= 2).sum(axis=1) >= 6).mean() >= 0.8)
+
+    return replace(scan, walls=[wall for wall in scan.walls if not leaf(wall)]) if doors else scan
 
 
 CLOSED_LEAF_M = (0.75, 1.40)  # an entrance leaf; wider stretches are gates and claddings

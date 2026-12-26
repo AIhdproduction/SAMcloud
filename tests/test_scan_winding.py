@@ -421,6 +421,23 @@ def test_a_door_in_a_corner_is_found_though_the_view_goes_on_behind_the_crossing
     assert doors(leaf, before) == []  # nothing at its far end: a leaf or a cupboard that was moved
 
 
+def test_the_leaf_of_a_moved_door_is_no_wall_where_it_stands_open() -> None:
+    from samcloud.scan_cad.walls import without_moved_leaves
+
+    along, z = (values.ravel() for values in np.meshgrid(np.arange(0.01, 1.0, 0.02), np.arange(0.22, 2.0, 0.05)))
+    door = np.column_stack((np.full(len(z), 1.5), 0.3 + 0.7 * along, z, np.full(len(z), -1.5), 0.3 + 0.7 * along, z))
+    through = np.column_stack((0.1 + 0.8 * along, np.full(len(z), 0.05), z, 0.1 + 0.8 * along, np.full(len(z), 0.95), z))  # where the open leaf stands
+    walls = [((0.0, 0.3), (0.0, 1.0), (1.0, 0.0)), ((-1.0, 0.3), (0.0, 0.3), (0.0, 1.0)), ((-1.0, 1.0), (1.5, 1.0), (0.0, -1.0)), ((0.1, 0.45), (0.9, 0.45), (0.0, 1.0))]
+
+    def left(*rays: np.ndarray) -> int:
+        scan = _faced(walls, rays=np.vstack(rays))
+        return len(without_moved_leaves(scan).walls)
+
+    assert left(door, through) == 3
+    assert left(door) == 4  # nobody looked through it: a wall beside the door
+    assert left(through) == 4  # no door that moved
+
+
 def test_the_railing_of_a_flight_is_no_wall() -> None:
     from samcloud.scan_cad.evidence import without_railings
 
@@ -485,19 +502,21 @@ def test_a_wall_at_the_edge_of_a_flight_is_a_contact() -> None:
     assert _beside(flight, steps, one) and _beside(flight, steps, other) and not _beside(flight, steps, shapely.union_all([one, other]))  # no way left between them
 
 
-def _hall(*walls: tuple, doors: tuple = (), next_flight: bool = False):
-    """Findings about a straight flight along x (0 to 2.7 m, 1 m wide, up to 2.0 m) between ``(x0, y0, x1, y1, base, top)`` walls."""
+def _hall(*walls: tuple, doors: tuple = (), next_flight: tuple | None = None):
+    """Findings about a straight flight along x (0 to 2.7 m, 1 m wide, up to 2.0 m) between ``(x0, y0, x1, y1, base, top)`` walls;
+    ``next_flight``: origin, treads and way along x of another one."""
     from samcloud.bim.shell_check import shell_findings
 
     flat = {f"W{k}": SimpleNamespace(length=1.0, storey_id="s", base_z=low, top_z=high, top_faces=(), footprint=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
             for k, (x0, y0, x1, y1, low, high) in enumerate(walls)}
     flight = SimpleNamespace(origin=(0.0, 0.5, 0.0), tread_count=10, tread_length=0.27, riser_height=2.0 / 11, top_z=2.0)
-    down = SimpleNamespace(origin=(-0.1, 1.5, -2.0), tread_count=10, tread_length=0.27, riser_height=2.0 / 11, top_z=0.0)  # arrives beside the foot
+    origin, count, way = next_flight or ((0.0, 0.0, 0.0), 1, 1.0)
+    other = SimpleNamespace(origin=origin, tread_count=count, tread_length=0.27, riser_height=2.0 / 11, top_z=origin[2] + (count + 1) * 2.0 / 11)
     openings = {f"O{k}": SimpleNamespace(host_wall_id=host, corners=[(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (low, high)], z_min=low, z_max=high)
                 for k, (host, x0, y0, x1, y1, low, high) in enumerate(doors)}
     geometry = SimpleNamespace(origin=(0.0, 0.0), walls=flat, openings=openings, spaces={}, slabs={}, ceilings={},
                                stairs={"S": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[flight])}
-                               | ({"T": SimpleNamespace(direction=(1.0, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[down])} if next_flight else {}))
+                               | ({"T": SimpleNamespace(direction=(way, 0.0), normal=(0.0, 1.0), width=1.0, storey_id="s", flights=[other])} if next_flight else {}))
     scene = SimpleNamespace(elements={}, storeys={"s": SimpleNamespace(name="EG", elevation=0.0)})
     return {(item["kind"], item["element"]): item["size"] for item in shell_findings(scene, geometry) if "stair" in item["kind"]}
 
@@ -523,9 +542,11 @@ def test_what_stands_before_the_first_or_after_the_last_riser_is_reported() -> N
     assert _hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.0, 2.0),)) == {}  # a door in it
     assert set(_hall(*shaft, before, doors=(("W2", -0.23, 0.1, -0.03, 0.9, 0.9, 2.0),))) == {("stair_blocked", "W2")}  # a window
     assert _hall(shaft[0], before) == {}  # one gets on from the side
-    assert ("stair_blocked", "W1") in _hall(shaft[0], before, next_flight=True)  # not over the side of another flight
+    assert ("stair_blocked", "W1") in _hall(shaft[0], before, next_flight=((-0.1, 1.5, -2.0), 10, 1.0))  # not over the side of another flight
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 0.3, 0.0, 2.5)) == {}  # beside a stub
     assert _hall(*shaft, (-0.23, 0.0, -0.03, 1.0, 2.1, 2.5)) == {}  # a lintel
+    assert _hall(*shaft, next_flight=((-0.25, 0.5, 2.0), 14, 1.0)) == {}  # the next flight in the well passes over the head
+    assert _hall(*shaft, next_flight=((2.65, 0.5, -2.0), 10, -1.0)) == {}  # the one below ends 5 cm before the first riser
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
