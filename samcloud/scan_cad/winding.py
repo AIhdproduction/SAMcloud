@@ -14,7 +14,7 @@ in ``evidence["treads_assumed"]``.  Metres, heights above the storey floor."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -51,6 +51,9 @@ UNSEEN_AT_END = 3
 HIDDEN, HIDDEN_M = 3, 0.50  # steps in a row that nobody saw inside a stair, and the way over them
 SPINDLE_M = 0.30
 ALONG_SIDE = 0.35  # sine of 20 degrees: an edge almost along a side ends in the corner, not somewhere on that side
+LEVEL_BAND_M = 0.03  # points this close to the known height of a tread are on it
+WIDEST = 3.0  # a level surface with this many times the area of a usual tread is a shelf or a floor
+SEEN_SHARE = 0.10  # of a tread with points at its height; below, the tread is assumed
 BETTER_BY = 0.10  # share of the tread surface a turning stair must explain beyond the straight one
 
 
@@ -92,11 +95,14 @@ def detect_winding_stairs(points: LevelPoints, settings: StructureSettings, stra
     found: list[Stair] = []
     for surface in _surfaces(points.xyz[used], points.codes[used] == STAIRS, points.xyz, settings):
         for run in _runs(surface, settings, top_m):
-            stair = _round(run) or _winding(run)
+            stair, cells, z = _shape(run)
+            whole = _completed(run, points.xyz)
+            if whole is not None:  # with what lies under a board or carries another class
+                other, more, high = _shape(whole)
+                if other is not None and (stair is None or explained(other, more, high) >= explained(stair, more, high) + BETTER_BY):
+                    stair, cells, z = other, more, high
             if stair is None:
                 continue
-            cells = np.vstack(list(run.open.values()))
-            z = np.concatenate([np.full(len(part), run.from_z + number * run.riser) for number, part in run.open.items()])
             stair.evidence["treads_fit"] = round(explained(stair, cells, z), 3)
             best = max((explained(other, cells, z) for other in straight if _same_place(other, stair)), default=0.0)
             if stair.evidence["treads_fit"] < max(0.5, best + BETTER_BY):
@@ -109,6 +115,12 @@ def detect_winding_stairs(points: LevelPoints, settings: StructureSettings, stra
         if all(stair.footprint.intersection(other.footprint).area < 0.3 * stair.footprint.area for other in kept):
             kept.append(stair)
     return kept, [other for other in straight if any(_same_place(other, stair) for stair in kept)]
+
+
+def _shape(run: _Run) -> tuple[Stair | None, np.ndarray, np.ndarray]:
+    """The stair of a run with the cells and heights of its treads."""
+    z = np.concatenate([np.full(len(part), run.from_z + number * run.riser) for number, part in run.open.items()])
+    return _round(run) or _winding(run), np.vstack(list(run.open.values())), z
 
 
 def _same_place(flight: Stair, stair: Stair) -> bool:
@@ -364,6 +376,59 @@ def _run(surface: _Surface, cells: dict[int, np.ndarray], members: list[int], ed
                 _before_walls(surface.solid, treads, from_z, riser))
 
 
+def _completed(run: _Run, xyz: np.ndarray) -> _Run | None:
+    """The run with its poorly seen treads taken from all points at their heights: a board over the steps, stored things or
+    another class hide them from the search from above."""
+    usual = float(np.median([len(part) for part in run.treads.values()]))
+    seen = np.asarray(sorted(number for number, part in run.open.items() if len(part) >= 0.5 * usual))
+    if not len(seen):
+        return None
+    good = set(max(np.split(seen, np.flatnonzero(np.diff(seen) > 1) + 1), key=len).tolist())  # what follows a gap may be cut off too
+    poor = [number for number in range(1, run.count) if number not in good]
+    if not poor or len(good) < 3:
+        return None
+    around = np.vstack(list(run.treads.values()))
+    low, high = around.min(axis=0) - 1.5, around.max(axis=0) + 1.5
+    near = ((xyz[:, :2] > low) & (xyz[:, :2] < high)).all(axis=1) & (xyz[:, 2] > run.from_z) & (xyz[:, 2] < run.to_z + 0.2)
+    ij, z = np.floor((xyz[near, :2] - low) / CELL_M).astype(np.int64), xyz[near, 2]
+    shape = tuple(np.ceil((high - low) / CELL_M).astype(int) + 1)
+
+    def filled(bottom: float, top: float) -> np.ndarray:
+        mask, part = np.zeros(shape, dtype=bool), ij[(z >= bottom) & (z <= top)]
+        mask[part[:, 0], part[:, 1]] = True
+        return mask
+
+    level: dict[int, np.ndarray] = {}
+    for number in range(run.count, 0, -1):
+        height = run.from_z + number * run.riser
+        band, upright = filled(height - LEVEL_BAND_M, height + LEVEL_BAND_M), filled(height + 0.06, height + 0.10) & filled(height + 0.10, height + 0.14)
+        level[number] = band & ndimage.binary_opening(ndimage.binary_closing(band & ~upright, np.ones((3, 3))), np.ones((4, 4)))  # no edges of boards
+    treads = {number: run.treads[number] for number in good}
+    for number in sorted(poor, key=lambda number: min(abs(number - other) for other in good)):  # from the seen steps outwards
+        beside = [cKDTree(treads[other]) for other in (number - 1, number + 1) if other in treads]
+        if not beside:
+            continue
+        parts, amount = ndimage.label(level[number] & ~level[number + 1], np.ones((3, 3)))  # below the next step: its underside
+        found = []
+        for name in range(1, amount + 1):
+            cells = low + (np.argwhere(parts == name) + 0.5) * CELL_M
+            if MIN_PATCH_M2 / CELL_M**2 <= len(cells) <= WIDEST * usual and any(
+                    np.isfinite(tree.query(cells, distance_upper_bound=CONTACT_M)[0]).sum() * CELL_M >= 0.10 for tree in beside):
+                found.append(cells)
+        if found:
+            treads[number] = np.vstack(found)
+        elif number in run.treads:
+            treads[number] = run.treads[number]
+    nosings = dict(run.nosings)
+    for number in {step for tread in poor for step in (tread, tread + 1)}:
+        if number - 1 in treads and number in treads:
+            nosing = _nosing(treads[number - 1], treads[number])
+            nosings.pop(number, None)
+            if nosing is not None:
+                nosings[number] = nosing
+    return replace(run, treads=treads, nosings=nosings, open=treads)
+
+
 def _before_walls(solid: _Solid, treads: dict[int, np.ndarray], from_z: float, riser: float) -> dict[int, np.ndarray]:
     """The treads, each as far as no wall stands between it and the tread before."""
     def seen(number: int, before: np.ndarray) -> np.ndarray:
@@ -515,7 +580,8 @@ def _winding(run: _Run) -> Stair | None:
     for end, inner, step in ((0, numbers[0] - 1, -1), (run.count - 1, numbers[-1] - 1, 1)):  # an unseen end turns on up to the next axis
         axis = 90.0 * round(heading[inner] / 90.0)
         if abs(heading[inner] - axis) <= SQUARE_DEG:
-            heading[min(inner, end):max(inner, end) + 1] = axis
+            beyond = inner if inner == end or abs(heading[inner] - axis) <= PARALLEL_DEG else inner + step  # a slanted edge stays as measured
+            heading[min(beyond, end):max(beyond, end) + 1] = axis
         else:
             beyond = 90.0 * (math.floor if sign * step < 0 else math.ceil)(heading[inner] / 90.0)
             for index in range(inner + step, end + step, step):
@@ -546,7 +612,8 @@ def _winding(run: _Run) -> Stair | None:
     widths = [a + b for a, b in zip(insides, outsides)]
     for index, width in enumerate(widths):  # half hidden: as wide as the rest of the stair
         rest = float(np.median(widths[:index] + widths[index + 1:]))
-        if width < 0.8 * rest:
+        straight = sum(abs(angle - axes[index]) <= PARALLEL_DEG for number, angle in of_tread.items() if number in run.open)
+        if width < 0.8 * rest and straight < 3:
             insides[index] += rest - width
     if len(axes) == 3 and insides[0] + insides[2] > -0.02:  # the two parts meet in one newel
         shift = (insides[0] + insides[2] + 0.02) / 2
@@ -686,7 +753,8 @@ def _stair(run: _Run, treads: list[list[list[float]]], start: tuple[float, float
            sides: dict[str, np.ndarray]) -> Stair:
     whole = unary_union([Polygon(ring).buffer(0.005, join_style=2) for ring in treads]).buffer(-0.005, join_style=2)
     footprint = max(getattr(whole, "geoms", [whole]), key=lambda part: part.area)
-    assumed = [number for number in range(1, run.count) if number not in run.treads]
+    assumed = [number for number, ring in enumerate(treads, start=1)
+               if number not in run.treads or shapely.contains_xy(Polygon(ring), *run.treads[number].T).sum() * CELL_M**2 < SEEN_SHARE * Polygon(ring).area]
     evidence = {"steps_seen": len(run.treads), "treads_assumed": assumed, "nosings_seen": len(run.nosings), "winding": shape,
                 **({"split_from_cluster": len(run.treads)} if run.from_z > run.riser or run.landing_z is not None else {})}
     return Stair(start=(float(start[0]), float(start[1])), direction_deg=float((direction + 180.0) % 360.0 - 180.0), width_m=float(width), riser_count=run.count,
