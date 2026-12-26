@@ -744,6 +744,7 @@ _SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
     "votes, station": "processing.scan.votes",
     "full cloud": "processing.scan.full_cloud",
 }
+_SCAN_DETAIL_KEYS["Video analysis"] = "processing.video_analysis"  # samcloud.acquisition.video.extract_frames
 _SCAN_DETAIL = re.compile(r"(.+) (\d+)/(\d+)")
 _AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
 
