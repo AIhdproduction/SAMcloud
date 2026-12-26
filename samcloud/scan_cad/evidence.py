@@ -377,6 +377,9 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray, storey: Any = None) ->
     return marked
 
 
+DOOR_GAP_M = 1.2  # widest door between two walls below a landing
+
+
 def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict[str, Any] | None:
     """The walls that carry the landing of ``stair``: seen below it, but not above it.  Where no point reaches higher than the landing, those
     whose own top is no higher than a railing on it; ``frames`` sorted by x."""
@@ -387,10 +390,11 @@ def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict
     outline, top = Polygon(np.asarray(landing["outline"], dtype=float) / upm).buffer(0), (float(landing["z"]) - plan.floor_z) / upm
     highest = min(top + RAILING_M, float(frames[:, 2].max()))
     blind = highest < top + 2 * HEIGHT_M
-    under = []
+    under, corners, others = [], [], []
     for wall in plan.walls:
         line = LineString(np.asarray(wall.centreline, dtype=float) / upm)
         band = line.buffer(wall.thickness_m / 2, cap_style=2)
+        others.append(band)
         part = line.intersection(outline)
         if part.geom_type != "LineString" or part.length < 0.15:
             continue
@@ -403,9 +407,18 @@ def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict
             return len(np.unique(cell[(height > low) & (height < high)])) / columns
 
         if shown(0.0, top) >= 0.5 and ((wall.height_m or math.inf) < top + RAILING_M if blind else shown(top + 0.05, highest) < 0.3):
-            under.append(band.intersection(outline))
+            under.append(others.pop())
+            corners.append(line.buffer(wall.thickness_m / 2, cap_style=3))  # as far as a wall reaches where it meets another one
+    if not under:
+        return None
+
+    def joined(bands: list[Polygon]) -> Any:
+        """With the corners where they meet and what closes the wall over a door between them."""
+        return unary_union(bands).buffer(DOOR_GAP_M / 2, join_style=2).buffer(-DOOR_GAP_M / 2, join_style=2)
+
+    ending = unary_union([joined(corners).buffer(0.03, join_style=2).difference(joined(others)), *under]).intersection(outline)
     outlines = [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]]
-                for piece in getattr(unary_union(under), "geoms", [unary_union(under)]) if isinstance(piece, Polygon) and piece.area > 1e-3]
+                for piece in getattr(ending, "geoms", [ending]) if isinstance(piece, Polygon) and piece.area > 1e-3]
     return {"outlines": outlines, "plane": [0.0, 0.0, float(landing["z"]) - float(stair.get("waist_m") or 0.18) * upm]} if outlines else None
 
 
