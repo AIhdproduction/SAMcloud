@@ -55,8 +55,8 @@ def test_scene_of_a_capture(parts, expected):
 
 def test_reason_names_the_window_and_the_unclear_case():
     assert scene((GLASS_FRONT, 20))["reason"] == "window_view"
-    assert detect.decide({"a": WALL}, fallback="outdoor") | {"sides": {}} == {
-        "scene": "outdoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
+    assert detect.decide({"a": WALL}, fallback="indoor") | {"sides": {}} == {
+        "scene": "indoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
 
 
 def test_every_cube_face_gets_the_side_of_its_panorama():
