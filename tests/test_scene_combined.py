@@ -361,6 +361,7 @@ def test_ground_storey_is_entered_from_the_terrain():
 @pytest.mark.parametrize("units", [1.0, 2.0])
 def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, units):
     import ezdxf
+    from shapely.geometry import Polygon as ShapelyPolygon
 
     from samcloud.bim import building_export
     from samcloud.scan_cad import drawing, outdoor
@@ -381,7 +382,7 @@ def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, u
     for key in ("front-roof", "neighbour"):  # the model leaves out "front"
         document.modelspace().add_line((8, 0), (9, 0), dxfattribs={"layer": "S-BLDG-ROOF"}).set_xdata("SAMCLOUD", [(1000, key), (1000, "IfcRoof")])
     document.saveas(site_file)
-    monkeypatch.setattr(outdoor, "left_out_of_site", lambda *_: {"front"})
+    monkeypatch.setattr(outdoor, "shown_site", lambda *_: ({"front"}, ShapelyPolygon(), np.empty((0, 3, 3))))
     monkeypatch.setattr(outdoor, "has_site", lambda *_: True)
     monkeypatch.setattr(drawing, "_terrain", lambda _: 0.0)
     for _ in range(2):  # drawing again must not add the surroundings twice
@@ -422,9 +423,32 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     assert all(curve.intersection(house.buffer(-1e-6)).is_empty for curve in curves)
     assert min(curve.bounds[0] for curve in curves) >= -1 - drawing.SURROUNDINGS_M - 1e-6
     assert max(curve.bounds[2] for curve in curves) <= 10 + drawing.SURROUNDINGS_M + 1e-6
-    assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(9)  # both sides stay
+    assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(2 * drawing.SURROUNDINGS_M)  # both sides stay
     assert document.layers.get("S-FENC").color == drawing.QUIET_COLOUR
     assert all(entity.dxf.color == 256 and not entity.dxf.hasattr("true_color") for entity in space)
+
+
+def test_the_ground_reaches_the_house_and_far_scraps_go():
+    """A strip beside the house was hidden, and through a gap a little ground far away was seen with a tree on it."""
+    from shapely.geometry import Point, Polygon, box
+
+    from samcloud.scan_cad.outdoor import _site_ground
+
+    def ground(key, x0, y0, x1, y1):
+        corners = [(x, y, 0.1 * x) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        return SimpleNamespace(id=key, kind="terrain", building_id=None, params=SimpleNamespace(vertices=corners, triangles=[(0, 1, 2), (0, 2, 3)]))
+
+    def tree(key, x, y):
+        return SimpleNamespace(id=key, kind="tree", building_id=None, params=SimpleNamespace(trunk_xy=(x, y)))
+
+    house = box(11.5, 0, 20, 10)  # 1.5 m beside the ground
+    elements = [ground("garden", -20, -5, 10, 15), ground("scrap", 40, 0, 44, 4), tree("near", 0, 0), tree("far", 42, 2)]
+    area, vertices, triangles, alone = _site_ground(SimpleNamespace(elements={item.id: item for item in elements}), house)
+    assert alone == {"far"} and area.covers(Point(0, 0)) and not area.intersects(Point(42, 2))
+    strip = [Polygon(vertices[triangle][:, :2]) for triangle in triangles]
+    assert sum(part.area for part in strip) == pytest.approx(1.5 * 10, abs=2.0) and all(part.intersection(house).area < 0.02 for part in strip)
+    assert np.abs(vertices[:, 2] - 1.0).max() < 0.3  # as high as the ground beside it
+    assert _site_ground(SimpleNamespace(elements={}), house)[0].is_empty
 
 
 @pytest.mark.parametrize("bottom, over_house, floats", [(0.0, False, False), (6.0, False, True), (6.0, True, False)])

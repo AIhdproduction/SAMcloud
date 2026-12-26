@@ -91,7 +91,7 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
-from samcloud.scan_cad.project import is_scan_project
+from samcloud.scan_cad.project import is_combined, is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.eaves import find_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -1723,6 +1723,12 @@ def _generate_indoor_clean_plan(
     )
     if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
         output_layers["A-STAI"] = flight_entities(structure.stairs, units_per_metre)
+    elif stair_layer is not None and is_combined(project):  # beside a street the coloured areas hold kerbs, sills and steps outside as well
+        flights = structure.stairs if structure is not None else []
+        rooms = unary_union([polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep])
+        output_layers["A-STAI"] = flight_entities(flights, units_per_metre) if flights else stair_entities(
+            np.isin(classes, stair_layer.codes), grid, min_area=stair_layer.min_area * units_per_metre**2, tread_depth=0.28 * units_per_metre,
+            within=rooms.buffer(0.5 * units_per_metre).buffer(-0.5 * units_per_metre))
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.

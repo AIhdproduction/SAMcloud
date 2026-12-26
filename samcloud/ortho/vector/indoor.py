@@ -393,12 +393,12 @@ def flight_entities(stairs: list[Any], units: float) -> list[dict[str, object]]:
     return output
 
 
-def stair_entities(stair_mask: np.ndarray, grid: RasterGrid, *, tread_depth: float = 0.28, min_area: float) -> list[dict[str, object]]:
-    """Return tread lines, a travel arrow, and a Stairs text label per stair component."""
+def stair_entities(stair_mask: np.ndarray, grid: RasterGrid, *, tread_depth: float = 0.28, min_area: float, within: Any = None) -> list[dict[str, object]]:
+    """Return tread lines, a travel arrow, and a Stairs text label per stair component; with ``within`` only of those that lie in it."""
     mask = np.asarray(stair_mask, dtype=bool)
     output: list[dict[str, object]] = []
     for polygon in mask_to_polygons(mask, grid):
-        if polygon.area < min_area:
+        if polygon.area < min_area or within is not None and polygon.intersection(within).area < 0.5 * polygon.area:
             continue
         rectangle = polygon.minimum_rotated_rectangle
         coordinates = list(rectangle.exterior.coords)[:-1]

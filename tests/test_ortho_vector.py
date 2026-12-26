@@ -501,6 +501,9 @@ def test_stair_symbol_tread_count() -> None:
     treads = [entity for entity in entities if entity["type"] == "line"]
     assert 10 <= len(treads) <= 12
     assert any(entity["type"] == "polyline" for entity in entities)
+    centre = np.mean([treads[0]["start"], treads[-1]["end"]], axis=0) if "start" in treads[0] else (1.9, 3.1)
+    assert stair_entities(mask, grid, min_area=0.5, within=Point(centre).buffer(3.0)) == entities
+    assert stair_entities(mask, grid, min_area=0.5, within=Point(9, 9).buffer(3.0)) == []  # steps outside the house
 
 
 def test_fixture_guess_uses_fine_label_then_size() -> None:
