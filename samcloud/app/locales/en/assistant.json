@@ -576,6 +576,10 @@
     "title": "What matters most in this project? (optional)",
     "text_label": "In your own words",
     "hint": "The AI checks these areas first and most carefully. Applies from the next AI run, at most 500 characters.",
+    "hints_title": "What is special about this project? (tips for the AI)",
+    "hints_label": "One tip per line",
+    "hints_placeholder": "e.g. The wardrobe in the bedroom is curved, not a wall\nA large mirror hangs in the bathroom\nThe ground floor stair is a spiral stair",
+    "hints_hint": "Only the AI reads the tips: AI review, AI co-decision during the DXF/IFC run and AI assistant (through the chosen AI provider). They appear in the protocol PDF but not in shared packages. Applies from the next AI run, at most 2000 characters.",
     "preset": {
       "trees": "Trees and trunks",
       "facade": "Facade and building with terrain",

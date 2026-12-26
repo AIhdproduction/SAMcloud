@@ -368,6 +368,10 @@ class ReviewReport:
     model: str = ""
     scope: str = ""
     focus: str = ""  # the project focus of this run as text (samcloud.assistant.focus)
+    hints: list[str] = field(default_factory=list)  # the user's notes about the place, one per line
+    hint_answers: dict[str, str] = field(default_factory=dict)  # {note number: what the AI says it did}
+    hint_turns: int = 0  # answered requests of the review while there were notes
+    hints_missed: dict[str, int] = field(default_factory=dict)  # {note number: of these, without the whole note}
     turns: int = 0
     applied_edits: int = 0  # element changes written to edits.json and applied
     history_rejected_edits: int = 0
@@ -535,8 +539,9 @@ class ReviewReport:
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
-        if not self.focus:
-            data.pop("focus")
+        for name in ("focus", "hints", "hint_answers", "hint_turns", "hints_missed"):
+            if not data[name]:
+                data.pop(name)
         data["total_tokens"] = self.total_tokens
         data["seconds"] = round(float(self.seconds), 1)
         if self.cost_usd is not None:
@@ -630,6 +635,14 @@ def _earlier_review(project: Path, scope: str, basis: str) -> dict[str, Any] | N
         return None
 
 
+def _add_hint_answers(report: ReviewReport, answers: dict[str, str]) -> None:
+    for number, answer in answers.items():
+        if number.isdigit() and 0 < int(number) <= len(report.hints):
+            seen = report.hint_answers.get(number, "")
+            if answer not in seen:
+                report.hint_answers[number] = f"{seen}; {answer}".lstrip("; ")[:400]
+
+
 def _join_earlier(report: ReviewReport, earlier: dict[str, Any]) -> None:
     """The report of a continued review speaks for the whole level: what the earlier part checked and changed counts."""
     report.continued_from = str(earlier.get("started_at") or "")
@@ -646,6 +659,13 @@ def _join_earlier(report: ReviewReport, earlier: dict[str, Any]) -> None:
                              key=lambda entry: str(entry["id"]))
     report.edit_ids = list(dict.fromkeys([*(earlier.get("edit_ids") or []), *report.edit_ids]))
     report.suggestions = list(dict.fromkeys([*(earlier.get("suggestions") or []), *report.suggestions]))
+    if earlier.get("hints") == report.hints:  # edited notes: the old answers no longer belong to their numbers
+        report.hint_turns += int(earlier.get("hint_turns") or 0)
+        for number, count in (earlier.get("hints_missed") or {}).items():
+            report.hints_missed[number] = report.hints_missed.get(number, 0) + int(count)
+        later, report.hint_answers = report.hint_answers, {}
+        _add_hint_answers(report, dict(earlier.get("hint_answers") or {}))
+        _add_hint_answers(report, later)
     if report.status == "failed" and report.elements_checked > 0:
         report.status = "incomplete"
     elif report.status == "no_changes" and report.applied_edits > 0:
@@ -1993,10 +2013,12 @@ def run_review(
 
     project = Path(project_dir)
     started = time.monotonic()
+    focus = project_focus.load(project)
     report = ReviewReport(
         scope=str(scope),
         kind=str(kind),
-        focus=project_focus.summary(project_focus.load(project)),
+        focus=project_focus.summary(focus),
+        hints=project_focus.hint_lines(focus),
         started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -2632,6 +2654,8 @@ def _review(
         )
     system_extra = system_for(budget["photos_per_batch"])
     max_prompt, too_small = 0, ""
+    # the user's notes go into every turn: they count as rules when batches and photos are planned
+    notes_text = project_focus.prompt_block(project_focus.load(project)) if report.hints else ""
     if budget[
         "context_tokens"
     ]:  # batch size and photos follow the room the tool loop keeps (the goal block stays whole)
@@ -2644,7 +2668,7 @@ def _review(
                 window=budget["context_tokens"],
                 extra_tools=extra_tools,
             )
-            room = fit_budget_to_room(budget, system_extra, plan_tools, turn_settings)
+            room = fit_budget_to_room(budget, system_extra + notes_text, plan_tools, turn_settings)
             system_extra = system_for(budget["photos_per_batch"])
             if budget["batch_size"] != batch_size:
                 batch_size = report.batch_size = budget["batch_size"]
@@ -2655,11 +2679,13 @@ def _review(
                 - room["tools"]
                 - MIN_LOOP_ROOM_TOKENS
             )
+            if notes_text:  # still split batches when the notes used up the planned room
+                max_prompt = max(1, max_prompt)
             one = PROMPT_TOKENS_BATCH + PROMPT_TOKENS_PER_OBJECT
             loop_need = (PHOTO_TOKENS if vision else 0) + MIN_TOOL_ROOM_TOKENS
             left = room["prompt_budget"] - room["system"] - room["tools"] - one
             if (
-                left < loop_need
+                left + len(notes_text) // 3 < loop_need  # the notes alone never fail a run: the turn shortens
             ):  # not even one object with one photo fits: a clear message instead of an overflow
                 from samcloud.assistant.agent import CONTEXT_BUDGET_RATIO
 
@@ -2870,6 +2896,16 @@ def _review(
             for item in prompts.parse_review_suggestions(result.reply)
             if item not in report.suggestions
         )
+        _add_hint_answers(report, prompts.parse_review_notes(result.reply))
+        if report.hints and result.error is None:  # which notes this request really carried
+            report.hint_turns += 1
+            for number in result.notes_missing:
+                if number <= len(report.hints):
+                    report.hints_missed[str(number)] = report.hints_missed.get(str(number), 0) + 1
+        cut = "project notes shortened in some turns: the context window is too small"
+        if result.notes_cut and cut not in report.notes:
+            report.notes.append(cut)
+            log(cut)
         actions: dict[str, tuple[str, str | None]] = {}
         change_notes: dict[str, str] = {}
         stored = False

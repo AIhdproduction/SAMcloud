@@ -762,6 +762,14 @@ The assistant card is on the DXF and the IFC view (`/dxf/plan`, `/dxf/ifc`) and 
   stored in `project.samcloud.yml` (`settings.workflow.project_focus`), goes to every provider with the same text in the
   review and the chat, moves the matching elements to the front of the review, and appears in the review summary and the
   protocol PDF. Without a focus the prompts do not change.
+- **Tips for the AI** (what is special about this project): a second field next to the focus, one tip per line, up to
+  2000 characters (`settings.workflow.project_focus.hints`), e.g. "The wardrobe in the bedroom is curved, not a wall".
+  Every turn of the review and the chat gets them as their own block: the model checks each tip against the points and
+  photos, may not delete visible objects or invent measurements because of a tip, and reports a tip that contradicts
+  the data. The questions of the AI co-decision in the geometry scripts carry the focus and the tips too, at most 1500
+  characters with the same limits. A small context window shortens the tips; the AI review card on the DXF page lists
+  each tip with what the model says it did and marks the ones that were not (always) sent. The protocol PDF lists the
+  tips. They go to the chosen AI provider and stay in the local project files, never in a shared package.
 
 Marked places, photos and focus are data for the model: they never extend what its tools may do.
 

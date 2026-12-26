@@ -351,6 +351,7 @@
   "rms": "Error (px)",
   "warnings": "Warnings from the run",
   "project_focus": "Project focus",
+  "project_hints": "The user's tips for the AI",
   "user_specified": "Specified by the user (not confirmed by the scan)",
   "ai_cloud_unreadable": "AI review ({scope}): point cloud not readable, removals were refused",
   "ai_incomplete": "AI review incomplete ({scope}): {reason}",

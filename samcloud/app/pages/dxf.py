@@ -503,6 +503,26 @@ def review_line(report: dict[str, Any]) -> str:
     return format_summary_line(report)
 
 
+def review_notes(report: dict[str, Any]) -> list[tuple[str, bool]]:
+    """One line per project note of the user: ``(text, not always sent)``.  The text says what the AI says it did about
+    the note (when it answered) and when the note did not reach it."""
+    answers = report.get("hint_answers") or {}
+    missed = report.get("hints_missed") or {}
+    turns = int(report.get("hint_turns") or 0)
+    rows = []
+    for number, note in enumerate(report.get("hints") or [], 1):
+        count = int(missed.get(str(number)) or 0) if turns else 0
+        if not turns or count >= turns:
+            rows.append((t("ai_review.page.note_not_sent", note=note), True))
+            continue
+        answer = answers.get(str(number))
+        text = t("ai_review.page.note_answer", note=note, answer=answer) if answer else t("ai_review.page.note", note=note)
+        if count:
+            text = f"{text} – {t('ai_review.page.note_partly_sent', count=count, turns=turns)}"
+        rows.append((text, bool(count)))
+    return rows
+
+
 REVIEW_FAILING_SHOWN = 5
 
 
@@ -1614,6 +1634,14 @@ class DxfPage:
                         ui.label(t("ai_review.page.summary", summary=summary)).classes(
                             "text-sm sam-muted"
                         ).mark("ai-review-summary")
+                    notes = review_notes(review)
+                    if notes:
+                        ui.label(t("ai_review.page.notes")).classes("text-sm font-medium")
+                        if any(missing for _text, missing in notes):
+                            key = "notes_cut" if review.get("hint_turns") else "notes_unsent"
+                            ui.label(t(f"ai_review.page.{key}")).classes("text-sm text-warning").mark("ai-review-notes-warning")
+                        for text, missing in notes:
+                            ui.label(text).classes("text-sm text-warning" if missing else "text-sm").mark("ai-review-note")
                     score = review_score(review)
                     if score[
                         "line"

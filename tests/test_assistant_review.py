@@ -6,6 +6,7 @@ setup hints and the GPU plan.  Fake providers only, no network."""
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from samcloud.assistant import settings as ai_settings
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import ChatMessage, ModelInfo, Unreachable
 from samcloud.assistant.qa import QaResult
+from fake_clock import FakeClock
 from test_assistant_agent import FakeProvider, call, say
 
 DUMMY_KEY = "sk-test-DUMMY-0000"
@@ -304,12 +306,16 @@ def test_timeout_stops_the_review_and_counts_unchecked(
     monkeypatch.setattr(review, "MIN_TURN_S", 0.5)
     monkeypatch.setattr(review, "MIN_REVIEW_TIMEOUT_S", 1.0)
 
+    clock, release, answered = FakeClock(), threading.Event(), threading.Event()
+    monkeypatch.setattr(review, "time", clock)  # only the "slow model" uses up the limit
+
     def slow(_messages: Any) -> ChatMessage:
-        time.sleep(3.0)
+        clock.now += 3.0
+        release.wait(60)  # a model that does not answer
+        answered.set()
         return say("late")
 
-    _use(monkeypatch, FakeProvider([slow, slow, slow]))
-    started = time.monotonic()
+    provider = _use(monkeypatch, FakeProvider([slow, slow, slow]))
     report = review.run_review(
         project,
         LEVEL_ID,
@@ -318,7 +324,8 @@ def test_timeout_stops_the_review_and_counts_unchecked(
         creds=dict(CREDS),
         logger=_quiet().append,
     )
-    assert time.monotonic() - started < 3.0
+    assert not answered.is_set() and len(provider.requests) == 1  # the review did not wait and asked nothing more
+    release.set()
     assert report.status == "failed" and report.reason
     assert (
         report.elements_unchecked == report.elements_total and report.applied_edits == 0
@@ -646,8 +653,12 @@ def test_hitting_the_computed_limit_keeps_the_edits_and_reports_ok(
     monkeypatch.setattr(review, "MIN_REVIEW_TIMEOUT_S", 1.0)
     monkeypatch.setattr(review, "THREAD_GRACE_S", 0.1)
 
+    clock, release = FakeClock(), threading.Event()
+    monkeypatch.setattr(review, "time", clock)  # the first batch costs no time, the second model call all of it
+
     def slow_verdict(_messages: Any) -> ChatMessage:
-        time.sleep(8.0)
+        clock.now += 8.0
+        release.wait(60)
         return verdict(("O001", "ok", "late"))
 
     script = [
@@ -672,6 +683,7 @@ def test_hitting_the_computed_limit_keeps_the_edits_and_reports_ok(
         creds=dict(CREDS),
         logger=_quiet().append,
     )
+    release.set()
     assert report.time_limit_s == pytest.approx(6.5)
     assert (
         report.status == "ok"
