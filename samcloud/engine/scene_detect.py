@@ -26,7 +26,8 @@ FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
 MIN_SHARE = 0.04  # of the samples on the smaller side
 CLEAR = 0.25  # |score| from here on a picture speaks for itself
-ROOM_SHARE, OPEN_SHARE = 0.3, 0.05  # of a drone picture that shows a room
+ROOM_SHARE = 0.2  # of a drone picture taken inside; measured: rooms 0.13 to 0.8, flights at most 0.01
+ROOM_TO_OPEN = 1.5  # a room outweighs what is seen of the open (through a window)
 _VIEW = 644  # px, the canvas of SAM3
 
 
@@ -112,7 +113,7 @@ def frame_score(views: dict[str, dict[str, float]]) -> float:
 
 def drone_score(view: dict[str, float]) -> float:
     """As :func:`frame_score` for a picture of a GPS drone: outside unless the picture clearly shows a room."""
-    return -1.0 if view.get("room", 0.0) >= ROOM_SHARE and view.get("open", 1.0) <= OPEN_SHARE else 1.0
+    return -1.0 if view.get("room", 0.0) >= max(ROOM_SHARE, ROOM_TO_OPEN * view.get("open", 1.0)) else 1.0
 
 
 def _sides(scores: list[float], stay: int = MIN_STAY) -> np.ndarray:

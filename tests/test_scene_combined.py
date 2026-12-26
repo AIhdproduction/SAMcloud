@@ -234,7 +234,7 @@ def test_roofs_seen_by_a_drone_are_no_ceilings():
 def test_a_drone_capture_with_pictures_taken_inside_is_both(tmp_path, monkeypatch):
     names = [f"{index:03d}.jpg" for index in range(60)]
     monkeypatch.setattr(detect, "_read_image", lambda path: int(path.stem))
-    flight, room = {"room": 0.0, "open": 0.8}, {"room": 0.45, "open": 0.0}
+    flight, room = {"room": 0.0, "open": 0.8}, {"room": 0.45, "open": 0.15}  # with a window
     facade = {"room": 0.35, "open": 0.4}  # close to a wall: parts of it look like a room
     monkeypatch.setattr(detect, "DroneEvidence", lambda: lambda number: views[number])
 
