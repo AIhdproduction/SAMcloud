@@ -91,16 +91,30 @@ def test_expected_video_frame_count(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_prepare_panorama_reports_monotonic_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[int, int, str]] = []
-    # 6 frames at 2 fps, 1 s interval -> 3 kept frames, plus 1 photo = 4 sources, total 8
+    # 6 frames at 2 fps, 1 s interval -> 3 kept frames of work 5 (analysis 2, extraction 2, faces 1), plus 1 photo
     prepared = _prepare_with_video(tmp_path, monkeypatch, 6, lambda d, t, s: calls.append((d, t, s)))
 
     assert prepared.panorama_count == 4
     dones = [done for done, _, _ in calls]
     assert dones and dones == sorted(dones)
-    assert calls[-1][0] == calls[-1][1] == 8
+    assert calls[-1][0] == calls[-1][1] == 16
+    analysis = [call for call in calls if call[2].startswith("Video analysis")]
+    assert calls[:len(analysis)] == analysis and analysis[0][2] == "Video analysis 0/6"  # shown before the first frame is written
+    assert 0 < analysis[-1][0] <= 6
     assert any("Frames" in detail for _, _, detail in calls)
     assert any("Würfelflächen" in detail for _, _, detail in calls)
-    assert all(total == 8 for _, total, _ in calls)
+    assert all(total == 16 for _, total, _ in calls)
+    entries = json.loads(prepared.manifest_path.read_text(encoding="utf-8"))["panoramas"]
+    assert ["video" in entry for entry in entries] == [False, True, True, True]
+    assert entries[1]["video"].endswith("tour.mp4")
+
+
+@pytest.mark.parametrize("language, text", [("de", "Video wird analysiert: Bild 900/23130"), ("en", "Analysing the video: frame 900/23130")])
+def test_video_analysis_is_shown_in_the_chosen_language(monkeypatch: pytest.MonkeyPatch, language: str, text: str) -> None:
+    from samcloud.app.processing import display_progress_text
+
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+    assert display_progress_text("Video analysis 900/23130") == text
 
 
 def test_prepare_panorama_progress_with_unknown_frame_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,9 +123,9 @@ def test_prepare_panorama_progress_with_unknown_frame_count(tmp_path: Path, monk
 
     extraction = [call for call in calls if "Frames" in call[2]]
     # Round 7: 360 frames are picked by motion, which reads the video once before extracting, so the selected count
-    # (3 frames + 1 photo -> total 8) is exact even when the container reports no frame count.
-    assert extraction and all(total == 8 for _, total, _ in extraction)
-    assert calls[-1][0] == calls[-1][1] == 8
+    # (3 frames + 1 photo -> total 16) is exact even when the container reports no frame count.
+    assert extraction and all(total == 16 for _, total, _ in extraction)
+    assert calls[-1][0] == calls[-1][1] == 16
     dones = [done for done, _, _ in calls]
     assert dones == sorted(dones)
 

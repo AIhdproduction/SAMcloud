@@ -119,11 +119,16 @@ threads follows the free memory. The programs used are recorded in `products/spa
 
 360 degree recordings with up to 2000 cube faces (333 panoramas) compare every image with every other one. Longer ones
 (`samcloud/colmap/loops.py`) match each panorama with the next 10 and with the panoramas that look most similar in the
-whole recording, so a room is recognised when the recording comes back to it. Equal doors or stairs on another storey can
-still move a part of the recording. After the camera alignment such a part is found because the path jumps there (more than
-4 times the usual distance between two panoramas); it is placed again without its distant pairs, or left out if it still does
-not fit. `alignment_quality.wrong_places` in the run summary counts these panoramas. Without a CUDA GPU and with `siftgpu`
-long recordings only match neighbouring panoramas.
+whole recording, so a room is recognised when the recording comes back to it. Without a CUDA GPU and with `siftgpu` long
+recordings only match neighbouring panoramas.
+
+Equal doors or stairs on another storey can move a part of a recording. After the camera alignment of every 360 degree video,
+long or short, such a part is found because the path jumps there (more than 4 times the usual step while walking). It is
+placed again without its distant pairs. The new model `sparse/0_repaired` is only used when the jumps are gone, no images are
+lost and the reprojection error has not grown; `sparse/0` and `database.db` stay as they are. If more than 30 percent of a
+video stands out, nothing is changed. The project page warns when something could not be corrected, and
+`alignment_quality.wrong_places` in the run summary has the numbers. Photos and the step from one video to the next are not
+checked: those jumps are real.
 
 The `features` section controls COLMAP SIFT extraction. `max_num_features` remains
 the limit for every capture type. For `panorama_360` only,

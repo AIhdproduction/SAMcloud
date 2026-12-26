@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,8 +116,47 @@ def test_gaps_and_uneven_walking_are_no_jumps() -> None:
     assert loops.folded({}) == loops.folded({1: np.zeros(3), 2: np.ones(3)}) == set()
 
 
-@pytest.mark.parametrize("placed_again", [True, False])
-def test_moved_panoramas_are_placed_again_without_their_loops(tmp_path, placed_again) -> None:
+def test_standing_still_is_not_mistaken_for_the_usual_step() -> None:
+    noise = np.random.default_rng(1)
+    for still in (60, 90):  # percent of the panoramas in which the camera stands
+        path, moved, at = {}, set(), 0
+        for number, position in _path({number: 3.2 for number in range(150, 160)}, 200).items():
+            for _ in range(1 + round(still / (100 - still)) * 10 * (number % 10 == 0)):
+                path[at] = position + noise.normal(0, 0.004, 3)
+                moved |= {at} if 150 <= number < 160 else set()
+                at += 1
+        assert loops.folded(path) == moved
+
+
+def test_a_single_wild_position_does_not_hide_a_moved_part() -> None:
+    path = _path({number: 3.2 for number in range(50, 56)}, 120)
+    path[100] = np.array([1e6, 0, 0])
+    assert loops.folded(path) == {*range(50, 56), 100}
+
+
+def test_only_the_path_within_one_video_is_checked(tmp_path) -> None:
+    entries = [{"source_id": f"panorama_{number:06d}", "source_kind": "photo"} for number in range(3)]
+    entries += [{"source_id": f"panorama_{number:06d}", "source_kind": "video_frame", "video": "a.mp4" if number < 23 else "b.mp4"}
+                for number in range(3, 43)]
+    manifest = tmp_path / "panorama_manifest.json"
+    manifest.write_text(json.dumps({"panoramas": entries}), encoding="utf-8")
+    tracks = loops.video_tracks(manifest)
+    assert tracks == [list(range(3, 23)), list(range(23, 43))]
+    path = _path({number: 30.0 for number in range(23, 43)}, 43)  # the second video on another storey
+    path.update({number: np.array([90.0 * number, 0, 0]) for number in range(3)})
+    assert loops.moved_parts(path, tracks) == (set(), set())
+    path[30] = path[30] + np.array([0, 3.2, 0])
+    assert loops.moved_parts(path, tracks) == ({30}, set())
+    path.update({number: path[number] + np.array([0, 3.2, 0]) for number in range(13, 23)})
+    moved, unclear = loops.moved_parts(path, tracks)
+    assert moved == {30} and len(unclear) == 10  # half of the video: the check itself is in doubt
+    assert loops.video_tracks(tmp_path / "missing.json") == []
+    assert loops.repair(tmp_path / "0", tmp_path / "x.db", [], None)[0] == tmp_path / "0"  # photos: no model is read
+
+
+@pytest.fixture
+def folded_project(tmp_path):
+    """A walk of 30 panoramas; in ``sparse/0`` three of them lie one storey higher."""
     import pycolmap
 
     options = pycolmap.SyntheticDatasetOptions()
@@ -137,23 +177,123 @@ def test_moved_panoramas_are_placed_again_without_their_loops(tmp_path, placed_a
         for index, frame_id in enumerate(frames):
             place = np.array([0.4 * index, 3.2 if index in wrong else 0.0, 0.0])
             model.frame(frame_id).rig_from_world = pycolmap.Rigid3d(pycolmap.Rotation3d(), -place)
+        noise = np.random.default_rng(0)
+        for point in model.points3D.values():
+            point.xyz = point.xyz + (0, 0, 20)  # in front of every camera
+            for element in point.track.elements:
+                image = model.image(element.image_id)
+                image.points2D[element.point2D_idx].xy = image.project_point(point.xyz) + noise.normal(0, 0.5, 2)
     (tmp_path / "0").mkdir()
     moved.write(tmp_path / "0")
-    seen = []
+    return tmp_path, good, moved
 
-    def continue_mapper(start: Path, result: Path) -> None:
-        seen.append(set(range(30)) - set(loops._positions(pycolmap.Reconstruction(start))))
-        (good if placed_again else moved).write(result)
 
-    counts = loops.repair(tmp_path / "0", tmp_path / "database.db", continue_mapper)
-    assert seen == [{12, 13, 14}]
-    assert counts == {"moved": 3, "left_out": 0 if placed_again else 3}
-    positions = loops._positions(pycolmap.Reconstruction(tmp_path / "0"))
-    assert loops.folded(positions) == set() and len(positions) == (30 if placed_again else 27)
-    with pycolmap.Database.open(tmp_path / "database.db") as database:
-        number = {image.image_id: int(image.name[-10:-4]) for image in database.read_all_images()}
-        left = {tuple(sorted(number[i] for i in pycolmap.pair_id_to_image_pair(pair)))
-                for pair, count in zip(*database.read_two_view_geometry_num_inliers()) if count}
-    assert (0, 13) not in left and (12, 28) not in left  # their distant pairs are gone
-    assert {(0, 25), (10, 13), (13, 20)} <= left
-    assert loops.repair(tmp_path / "0", tmp_path / "database.db", None) == {"moved": 0, "left_out": 0}
+def _contents(folder: Path) -> list[bytes]:
+    return [(folder / "database.db").read_bytes(), *(path.read_bytes() for path in sorted((folder / "0").iterdir()))]
+
+
+@pytest.mark.parametrize("outcome", ["placed", "still wrong", "lost", "worse", "failed", "interrupted"])
+def test_moved_panoramas_are_placed_again_only_if_the_model_gets_better(folded_project, outcome) -> None:
+    import pycolmap
+
+    folder, good, moved = folded_project
+    before = _contents(folder)
+    seen = {}
+
+    def continue_mapper(database: Path, start: Path, result: Path) -> None:
+        seen["without"] = set(range(30)) - set(loops._positions(pycolmap.Reconstruction(start)))
+        with pycolmap.Database.open(database) as reduced:
+            number = {image.image_id: int(image.name[-10:-4]) for image in reduced.read_all_images()}
+            seen["pairs"] = {tuple(sorted(number[i] for i in pycolmap.pair_id_to_image_pair(pair)))
+                             for pair in reduced.read_two_view_geometry_num_inliers()[0]}
+        if outcome == "interrupted":
+            raise KeyboardInterrupt
+        if outcome == "lost":
+            pycolmap.Reconstruction(start).write(result)
+        elif outcome == "worse":
+            model = pycolmap.Reconstruction(good)
+            for point in model.points3D.values():
+                point.xyz = point.xyz + 0.5
+            model.write(result)
+        elif outcome != "failed":
+            (good if outcome == "placed" else moved).write(result)
+
+    def repair():
+        return loops.repair(folder / "0", folder / "database.db", [list(range(30))], continue_mapper)
+
+    if outcome == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            repair()
+        assert _contents(folder) == before
+        outcome = "placed"  # the next run finds everything as it was
+    model, record = repair()
+    assert _contents(folder) == before and not (folder / "wrong_places.db").exists()
+    assert seen["without"] == {12, 13, 14}
+    assert (0, 13) not in seen["pairs"] and (12, 28) not in seen["pairs"]  # their distant pairs are gone
+    assert {(0, 25), (10, 13), (13, 20)} <= seen["pairs"]
+    if outcome == "placed":
+        assert model == folder / "0_repaired" and record == {"moved": 3, "placed_again": 3, "unclear": 0}
+        positions = loops._positions(pycolmap.Reconstruction(model))
+        assert len(positions) == 30 and loops.folded(positions) == set()
+    else:
+        assert model == folder / "0" and record == {"moved": 3, "placed_again": 0, "unclear": 0}
+
+
+def test_a_model_without_jumps_stays_untouched(folded_project) -> None:
+    folder, good, _ = folded_project
+    good.write(folder / "0")
+    before = _contents(folder)
+    model, record = loops.repair(folder / "0", folder / "database.db", [list(range(30))], None)
+    assert model == folder / "0" and not any(record.values()) and _contents(folder) == before
+    assert {path.name for path in folder.iterdir() if path.is_dir()} == {"0"}
+
+
+def test_a_short_360_video_is_checked_with_the_mapper_of_the_run(tmp_path, monkeypatch) -> None:
+    from samcloud.engine import pipeline
+    from test_control_point_pipeline import _fake_run
+    from test_video_import import write_video
+
+    class Stop(Exception):
+        pass
+
+    commands, seen = [], {}
+
+    def repair(model, database, tracks, continue_mapper):
+        seen["mapper"] = commands[-1]
+        continue_mapper(tmp_path / "small.db", tmp_path / "start", tmp_path / "result")
+        seen.update(model=model, tracks=tracks, repair=commands[-1])
+        raise Stop
+
+    video = write_video(tmp_path / "tour.mp4", 25, width=128, height=64)
+    monkeypatch.setattr(pipeline, "run", _fake_run(commands))
+    monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _: "colmap")
+    monkeypatch.setattr(loops, "repair", repair)
+    monkeypatch.setattr(sys, "argv", ["pipeline", "--capture-type", "panorama_360", "--panorama-video", str(video), "--outdir",
+                                      str(tmp_path / "products"), "--panorama-workdir", str(tmp_path / "inputs"), "--control-points-mode", "none", "--skip-export"])
+    with pytest.raises(Stop):
+        pipeline.main()
+    assert seen["model"].name == "0" and len(seen["tracks"]) == 1
+    changed = {"--database_path", "--output_path"}
+    kept = [value for at, value in enumerate(seen["mapper"]) if seen["mapper"][at - 1] not in changed]
+    again = [value for at, value in enumerate(seen["repair"]) if seen["repair"][at - 1] not in changed]
+    assert again == [*kept, "--input_path", str(tmp_path / "start")]
+    assert str(tmp_path / "small.db") in seen["repair"] and str(tmp_path / "result") in seen["repair"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language, text", [("de", "7 Panoramen des Videos passen nicht"), ("en", "7 panoramas of the video do not fit")])
+async def test_project_page_warns_about_places_that_could_not_be_corrected(tmp_path, monkeypatch, language, text) -> None:
+    from nicegui.testing.user_simulation import user_simulation
+
+    from samcloud.app.pages import home
+
+    assert loops.unsolved_places(tmp_path) == 0
+    record = tmp_path / "products" / "sparse" / loops.WRONG_PLACES_RECORD
+    record.parent.mkdir(parents=True)
+    record.write_text('{"moved": 8, "placed_again": 8, "unclear": 0}', encoding="utf-8")
+    assert loops.unsolved_places(tmp_path) == 0
+    record.write_text('{"moved": 3, "placed_again": 0, "unclear": 4}', encoding="utf-8")
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+    async with user_simulation(root=lambda: home._render_wrong_places(tmp_path)) as user:
+        await user.open("/")
+        await user.should_see(text)

@@ -159,6 +159,7 @@ def extract_video_frames(
     progress_callback: ProgressCallback | None = None,
     *,
     max_frames: int | None = None,
+    analysis_callback: ProgressCallback | None = None,
 ) -> list[Path]:
     """Extract equirectangular frames: one per interval plus extra ones while the camera moves or turns fast,
     each the sharpest near its target time (``pick="motion"`` of :func:`extract_frames`; a fixed 1 s spacing left too little overlap on stairs), at most
@@ -170,6 +171,7 @@ def extract_video_frames(
         [Path(video_path)], output_directory, interval_seconds,
         pick="motion", frame_check=_require_2to1, progress_callback=progress_callback,
         label="360 degree video", max_frames=max_panorama_frames() if max_frames is None else max_frames,
+        analysis_callback=analysis_callback,
     )
     return [frame.path for frame in frames]
 
@@ -284,14 +286,28 @@ def _write_panorama_manifest(
     )
 
 
+def _analysis_progress(progress: Callable[..., None], frames: int) -> ProgressCallback:
+    """Turns "frames read of all" into the added work: 2 per expected panorama over the whole analysis."""
+    reported = 0.0
+
+    def analysed(read: int, total: int, detail: str) -> None:
+        nonlocal reported
+        work = 2 * frames * read / total
+        progress(detail, work - reported)
+        reported = work
+
+    return analysed
+
+
 def prepare_combined_panoramas(
     sources: list[dict[str, object]], project_inputs_directory: Path, frame_interval_seconds: float,
-    face_size: int, progress: Callable[[str], None],
+    face_size: int, progress: Callable[..., None],
 ) -> int:
     """Cube faces of all 360 degree recordings of a combined project (``samcloud.acquisition.recordings``).
 
     Fills ``images`` of every equirectangular entry of ``sources`` (the normal recordings are already prepared) and
     returns the face size: native for the widest recording, because all faces share one calibrated rig.
+    ``progress(detail, work)`` counts 5 per video frame (see :func:`prepare_panorama_inputs`) and 1 per photo.
     """
     from samcloud.acquisition.recordings import EQUIRECTANGULAR, VIDEO, recording_files
 
@@ -303,6 +319,7 @@ def prepare_combined_panoramas(
     image_paths: list[Path] = []
     source_kind: dict[Path, str] = {}
     owner: list[dict[str, object]] = []
+    videos: dict[str, str] = {}
     for source in panoramas:
         files = files_of[id(source)]
         if source["type"] == VIDEO:
@@ -310,9 +327,11 @@ def prepare_combined_panoramas(
                 files, project_inputs_directory / "panorama_frames" / str(source["id"]), frame_interval_seconds,
                 pick="motion", frame_check=_require_2to1, label="360 degree video",
                 max_frames=max(0, budget // videos_left), name_prefix=f"{source['id']}_frame_",
-                progress_callback=lambda _done, _total, detail: progress(detail),
+                progress_callback=lambda _done, _total, detail: progress(detail, 2),
+                analysis_callback=_analysis_progress(progress, int(source["count"] or 0)),
             )
             files = [frame.path for frame in frames]
+            videos.update({str(frame.path): str(frame.source) for frame in frames})
             budget, videos_left = budget - len(files), videos_left - 1
         else:
             validate_panorama_images(files)
@@ -329,6 +348,8 @@ def prepare_combined_panoramas(
         source["images"] = []
     for source, entry in zip(owner, entries):
         entry["recording"] = source["id"]
+        if entry["source_path"] in videos:
+            entry["video"] = videos[entry["source_path"]]
         source["images"].extend(  # type: ignore[attr-defined]
             {"name": face["path"], "panorama": entry["source_id"], "source_path": entry["source_path"],
              "width": size, "height": size}
@@ -354,9 +375,8 @@ def prepare_panorama_inputs(
     camera keeps its full resolution (e.g. 7680 px -> 1920 px).
 
     ``progress_callback(done, total, detail)`` reports one combined stage:
-    ``total`` is twice the number of panorama sources (frame extraction plus
-    cubemap faces; photos count as already extracted). ``total`` is 0 while a
-    video does not report its frame count. Callback errors are ignored.
+    a video frame counts 5 (analysis of the video 2, extraction 2, cubemap faces 1:
+    a large video is decoded twice), a photo 1. Callback errors are ignored.
     """
     validate_capture_configuration(
         "panorama_360",
@@ -378,35 +398,44 @@ def prepare_panorama_inputs(
         source_kind.update({path: "photo" for path in photo_paths})
     photo_count = len(image_paths)
     extracted_frames: list[Path] = []
+    video_of: dict[str, str] = {}
     if panorama_video_path:
         video_folder = Path(panorama_video_path).is_dir()
         video_cap = max(0, max_panorama_frames() - photo_count)  # photos and video frames share the matching budget
-        video_progress: ProgressCallback | None = None
-        if progress_callback is not None:
-            def video_progress(kept: int, expected: int, detail: str) -> None:
-                total = 2 * (photo_count + expected) if expected > 0 else 0
-                _notify(progress_callback, photo_count + kept, total, detail)
+        expected = 0  # interval frames; the analysis may select more
 
+        def analysis_progress(read: int, total: int, detail: str) -> None:
+            nonlocal expected
+            expected = expected or expected_frame_count(videos, frame_interval_seconds) or 1
+            _notify(progress_callback, 2 * expected * read / total, photo_count + 5 * expected, detail)
+
+        def video_progress(kept: int, selected: int, detail: str) -> None:
+            _notify(progress_callback, 2 * selected + 2 * kept, photo_count + 5 * selected, detail)
+
+        videos = find_videos(panorama_video_path, PANORAMA_VIDEO_EXTENSIONS) if video_folder else [Path(panorama_video_path)]
         if video_folder:
-            extracted_frames = [
-                frame.path for frame in extract_frames(
-                    find_videos(panorama_video_path, PANORAMA_VIDEO_EXTENSIONS), frame_directory,
-                    frame_interval_seconds, pick="motion", frame_check=_require_2to1,
-                    progress_callback=video_progress, label="360 degree video", max_frames=video_cap,
-                )
-            ]
-        elif video_progress is None:
-            extracted_frames = extract_video_frames(
-                Path(panorama_video_path), frame_directory, frame_interval_seconds, max_frames=video_cap
+            frames = extract_frames(
+                videos, frame_directory, frame_interval_seconds, pick="motion", frame_check=_require_2to1,
+                progress_callback=video_progress, analysis_callback=analysis_progress, label="360 degree video", max_frames=video_cap,
             )
+            extracted_frames = [frame.path for frame in frames]
+            video_of = {str(frame.path): str(frame.source) for frame in frames}
         else:
             extracted_frames = extract_video_frames(
-                Path(panorama_video_path), frame_directory, frame_interval_seconds, video_progress, max_frames=video_cap
+                videos[0], frame_directory, frame_interval_seconds, progress_callback=video_progress,
+                max_frames=video_cap, analysis_callback=analysis_progress,
             )
+            video_of = {str(path): str(videos[0]) for path in extracted_frames}
         image_paths.extend(extracted_frames)
         source_kind.update({path: "video_frame" for path in extracted_frames})
 
-    face_size, manifest_entries = _write_cubemap(image_paths, source_kind, cubemap_directory, face_size, progress_callback)
+    def cubemap_progress(done: int, total: int, detail: str) -> None:
+        _notify(progress_callback, 4 * len(extracted_frames) + done - total // 2, photo_count + 5 * len(extracted_frames), detail)
+
+    face_size, manifest_entries = _write_cubemap(image_paths, source_kind, cubemap_directory, face_size, cubemap_progress)
+    for entry in manifest_entries:
+        if entry["source_path"] in video_of:
+            entry["video"] = video_of[entry["source_path"]]
     _write_panorama_manifest(manifest_path, frame_interval_seconds, face_size, manifest_entries)
     return PreparedPanoramaInputs(
         cubemap_directory=cubemap_directory,

@@ -583,12 +583,15 @@ def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
     products = sparse_dir.parent
     if not (products.parent / "project.samcloud.yml").is_file():
         return
+    repaired = (sparse_dir / "0_repaired" / "images.bin").is_file()
     for path in sparse_dir.iterdir() if sparse_dir.is_dir() else ():
         is_intermediate = (
-            path.name in {"0", "0_geo", "0_accepted"}
+            path.name in {"0", "0_geo", "0_accepted", "0_repaired", "0_without_moved", "0_placed_again"}
             or "_filter_" in path.name
             or "_ba_" in path.name
         )
+        if path.name == "0" and repaired:
+            continue  # the camera positions before the repair stay available
         if path.is_dir() and is_intermediate and path != model0 and path.name not in {"pre_gcp", "gcp_adjusted"}:
             remove_generated(path, products)
 
@@ -4352,7 +4355,7 @@ def main():
         constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
     long_recording = panorama_strategy == "sequential" and manifest is None
     mapper = functools.partial(
-        mapper_command, colmap, db_path, images_dir,
+        mapper_command, colmap, images=images_dir,
         use_pose_priors=use_pose_priors,
         rtk=effective_rtk,
         georeferencing={
@@ -4368,7 +4371,7 @@ def main():
         constant_cameras=constant_cameras,
         long_recording=long_recording,
     )
-    run(mapper(sparse_dir), summary=summary, stage="Sparse reconstruction")
+    run(mapper(database=db_path, output=sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
 
@@ -4377,10 +4380,14 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
-    if long_recording:
-        summary.settings["alignment_quality"]["wrong_places"] = loops.repair(
-            model0, db_path, lambda start, result: run(
-                [*mapper(result), "--input_path", str(start)], summary=summary, stage="Sparse reconstruction"))
+    if is_panorama:
+        model0, wrong_places = loops.repair(
+            model0, db_path, loops.video_tracks(images_dir.parent / "panorama_manifest.json"),
+            lambda database, start, result: run(
+                [*mapper(database=database, output=result), "--input_path", str(start)],
+                summary=summary, stage="Sparse reconstruction", allow_failure=True))
+        summary.settings["alignment_quality"]["wrong_places"] = wrong_places
+        (sparse_dir / loops.WRONG_PLACES_RECORD).write_text(json.dumps(wrong_places), encoding="utf-8")
     usable_images = num_images
     if manifest is not None:
         model0, usable_images = _check_recordings_aligned(sparse_dir, model0, manifest, report_dir)

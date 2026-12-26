@@ -14,6 +14,11 @@ alignment, because a recording never jumps, and places them again without their 
 
 from __future__ import annotations
 
+import contextlib
+import json
+import math
+import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +33,9 @@ from samcloud.colmap.alignment import (
 COARSE_FEATURES = 3000  # largest features of a panorama, all six faces together
 MIN_COARSE_MATCHES = 15
 CANDIDATES = 10  # most similar distant panoramas of each panorama
-MAX_STEP = 4.0  # times the median distance of consecutive panoramas; correct recordings (home, office, playground) reach 2.1, one storey is 8
+MAX_STEP = 4.0  # times the usual step; correct recordings (home, office, playground) reach 2.0, one storey is 7.7
+WRONG_PLACES_RECORD = "wrong_places.json"  # beside the sparse models, for the project page
+MAX_MOVED_SHARE = 0.3  # of a video; above that the check is more likely wrong than the model
 
 
 def panoramas(images) -> list[list[int]]:
@@ -81,8 +88,32 @@ def loop_candidates(scores: np.ndarray) -> list[tuple[int, int]]:
     return sorted(pairs)
 
 
+def video_tracks(manifest_path: Path) -> list[list[int]]:
+    """Panorama numbers of every 360 degree video in recording order. Photos are single stations and belong to none."""
+    if not Path(manifest_path).is_file():
+        return []
+    tracks: dict[tuple, list[int]] = {}
+    for entry in json.loads(Path(manifest_path).read_text(encoding="utf-8"))["panoramas"]:
+        if entry.get("video"):
+            tracks.setdefault((entry.get("recording"), entry["video"]), []).append(_number(entry["source_id"]))
+    return list(tracks.values())
+
+
+def _number(name: str) -> int | None:
+    """Number of the panorama a cube face belongs to, None for other images."""
+    found = re.fullmatch(r"panorama_(\d+)", Path(name).stem)
+    return int(found[1]) if found else None
+
+
+def _usual_step(steps: np.ndarray) -> float:
+    """Step length that covers half of the way. A camera that stands still adds no way, so it does not count."""
+    ordered = np.sort(steps)[:len(steps) - math.ceil(0.02 * len(steps))]  # a single wild position must not count either
+    way = np.cumsum(ordered)
+    return float(ordered[np.searchsorted(way, way[-1] / 2)]) if len(way) else 0.0
+
+
 def folded(positions: dict[int, np.ndarray]) -> set[int]:
-    """Panoramas (recording number: camera position) that lie apart from the rest although the recording is continuous.
+    """Panoramas of one video (number: camera position) that lie apart from the rest although the recording is continuous.
 
     A wrong loop moves a part of the recording to another place, mostly by one storey. The path then jumps there and back.
     The parts between jumps that fit together and hold the most panoramas are kept.
@@ -91,7 +122,7 @@ def folded(positions: dict[int, np.ndarray]) -> set[int]:
     if len(numbers) < 3:
         return set()
     steps = {(a, b): float(np.linalg.norm(positions[b] - positions[a])) / (b - a) for a, b in zip(numbers, numbers[1:])}
-    limit = MAX_STEP * float(np.median(list(steps.values())))
+    limit = MAX_STEP * _usual_step(np.array(list(steps.values())))
     parts = [[numbers[0]]]
     for pair, step in steps.items():
         parts.append([pair[1]]) if step > limit else parts[-1].append(pair[1])
@@ -106,52 +137,123 @@ def folded(positions: dict[int, np.ndarray]) -> set[int]:
     return {number for index, part in enumerate(parts) if index not in kept for number in part}
 
 
+def moved_parts(positions: dict[int, np.ndarray], tracks: list[list[int]]) -> tuple[set[int], set[int]]:
+    """Moved panoramas of all videos, and those of videos where so many stand out that the check itself is in doubt."""
+    moved, unclear = set(), set()
+    for track in tracks:
+        own = {number: positions[number] for number in track if number in positions}
+        found = folded(own)
+        (unclear if len(found) > MAX_MOVED_SHARE * len(own) else moved).update(found)
+    return moved, unclear
+
+
+def unsolved_places(project_directory: Path) -> int:
+    """Panoramas of the last camera alignment that stand apart from their video and could not be corrected."""
+    try:
+        record = json.loads((Path(project_directory) / "products" / "sparse" / WRONG_PLACES_RECORD).read_text(encoding="utf-8"))
+        return record["moved"] - record["placed_again"] + record["unclear"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def _positions(model) -> dict[int, np.ndarray]:
-    """Mean camera position per panorama; the number is part of the file name."""
+    """Mean camera position per panorama."""
     faces: dict[int, list] = {}
     for image in model.images.values():
-        if image.has_pose:
-            faces.setdefault(int(Path(image.name).stem.rsplit("_", 1)[-1]), []).append(image.projection_center())
+        if image.has_pose and (number := _number(image.name)) is not None:
+            faces.setdefault(number, []).append(image.projection_center())
     return {number: np.mean(centers, axis=0) for number, centers in faces.items()}
 
 
-def _without(model, numbers: set[int]):
-    for frame_id in {image.frame_id for image in model.images.values()
-                     if image.has_pose and int(Path(image.name).stem.rsplit("_", 1)[-1]) in numbers}:
-        model.deregister_frame(frame_id)
-    return model
+def _error(model) -> float:
+    model.update_point_3d_errors()
+    return model.compute_mean_reprojection_error()
 
 
-def repair(model_dir: Path, database_path: Path, continue_mapper) -> dict[str, int]:
-    """Place the parts of a long recording again that a wrong loop moved elsewhere, this time without their loops.
+def _right_images(model, wrong: set[int]) -> int:
+    return sum(image.has_pose and _number(image.name) not in wrong for image in model.images.values())
 
-    ``continue_mapper(input, output)`` registers the missing panoramas of a model. Parts that still do not fit are left out:
-    a gap is better than a second copy of a room.
+
+def _database_without_loops(source: Path, target: Path, moved: set[int], tracks: list[list[int]]) -> None:
+    """Copy what the mapper needs, without the distant pairs of the moved panoramas. The source stays as it is."""
+    import pycolmap
+
+    track_of = {number: index for index, track in enumerate(tracks) for number in track}
+    for suffix in ("", "-wal", "-shm"):  # left over from an interrupted repair
+        target.with_name(target.name + suffix).unlink(missing_ok=True)
+    with contextlib.closing(sqlite3.connect(target)) as database:
+        database.execute("ATTACH ? AS source", (str(source),))
+        tables = database.execute("SELECT name, sql FROM source.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall()
+        for name, statement in tables:
+            database.execute(statement)
+            if name not in ("descriptors", "matches"):
+                database.execute(f'INSERT INTO main."{name}" SELECT * FROM source."{name}"')
+        for (statement,) in database.execute("SELECT sql FROM source.sqlite_master WHERE type = 'index' AND sql IS NOT NULL").fetchall():
+            database.execute(statement)
+        version = database.execute("PRAGMA source.user_version").fetchone()[0]
+        database.execute(f"PRAGMA main.user_version = {int(version)}")
+        number = {image_id: _number(name) for image_id, name in database.execute("SELECT image_id, name FROM main.images")}
+        distant = []
+        for (pair_id,) in database.execute("SELECT pair_id FROM main.two_view_geometries"):
+            a, b = (number[image_id] for image_id in pycolmap.pair_id_to_image_pair(pair_id))
+            near = (a is not None and b is not None and track_of.get(a) == track_of.get(b)
+                    and abs(a - b) <= PANORAMA_NEIGHBORING_FRAMES)
+            if {a, b} & moved and not near:
+                distant.append((pair_id,))
+        database.executemany("DELETE FROM main.two_view_geometries WHERE pair_id = ?", distant)
+        database.commit()
+
+
+def repair(model_dir: Path, database_path: Path, tracks: list[list[int]], continue_mapper) -> tuple[Path, dict[str, int]]:
+    """Place the parts of a video again that a wrong loop moved elsewhere, this time without their loops.
+
+    ``continue_mapper(database, input, output)`` registers the missing panoramas of a model. Neither the model nor the
+    database is changed: the repaired model lies beside the old one and is only returned when it is better. Otherwise the
+    old model is returned: a real jump (a lift, a cut in the video) must not cost a part of the building.
     """
+    if not tracks:  # photos only: every station may lie anywhere
+        return model_dir, {"moved": 0, "placed_again": 0, "unclear": 0}
     import pycolmap
 
     model = pycolmap.Reconstruction(model_dir)
-    moved = folded(_positions(model))
+    moved, unclear = moved_parts(_positions(model), tracks)
+    record = {"moved": len(moved), "placed_again": 0, "unclear": len(unclear)}
+    if unclear:
+        print(f"WARNING: {len(unclear)} panoramas seem to lie apart from the rest of their video. That is too many for wrong "
+              "loops, so nothing was changed. Please check the camera positions.", flush=True)
     if not moved:
-        return {"moved": 0, "left_out": 0}
+        return model_dir, record
     print(f"WARNING: {len(moved)} panoramas jumped to another place ({min(moved)}-{max(moved)}). Placing them again.", flush=True)
-    with pycolmap.Database.open(database_path) as database:
-        number = {image.image_id: int(Path(image.name).stem.rsplit("_", 1)[-1]) for image in database.read_all_images()}
-        with pycolmap.DatabaseTransaction(database):
-            for pair_id in database.read_two_view_geometry_num_inliers()[0]:
-                a, b = pycolmap.pair_id_to_image_pair(pair_id)
-                if abs(number[a] - number[b]) > PANORAMA_NEIGHBORING_FRAMES and {number[a], number[b]} & moved:
-                    database.update_two_view_geometry(a, b, pycolmap.TwoViewGeometry())
-    start, result = (model_dir.with_name(f"{model_dir.name}_{name}") for name in ("without_moved", "placed_again"))
-    for folder in (start, result):
+    right, error = _right_images(model, moved | unclear), _error(model)
+    wrong_images = _right_images(model, unclear) - right
+    start, result, repaired = (model_dir.with_name(f"{model_dir.name}_{name}")
+                               for name in ("without_moved", "placed_again", "repaired"))
+    for folder in (start, result, repaired):
         folder.mkdir(exist_ok=True)
-    _without(model, moved).write(start)
-    continue_mapper(start, result)
-    model = pycolmap.Reconstruction(result)
-    left_out = folded(_positions(model))
-    _without(model, left_out).write(model_dir)
-    print(f"Placed again: {len(moved - left_out)} panoramas, left out: {len(left_out)}.", flush=True)
-    return {"moved": len(moved), "left_out": len(left_out)}
+        for old in folder.glob("*.bin"):  # of an earlier, interrupted repair
+            old.unlink()
+    for frame_id in {image.frame_id for image in model.images.values() if image.has_pose and _number(image.name) in moved}:
+        model.deregister_frame(frame_id)
+    model.write(start)
+    reduced = Path(database_path).with_name("wrong_places.db")
+    try:
+        _database_without_loops(Path(database_path), reduced, moved, tracks)
+        continue_mapper(reduced, start, result)
+        model = pycolmap.Reconstruction(result)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as failure:  # the old model is still there
+        print(f"WARNING: The panoramas could not be placed again: {failure}", flush=True)
+        return model_dir, record
+    finally:
+        reduced.unlink(missing_ok=True)
+    still, still_unclear = moved_parts(_positions(model), tracks)
+    now, new_error = _right_images(model, still | still_unclear), _error(model)
+    better = not still and len(still_unclear) <= len(unclear) and now >= right + 0.8 * wrong_images and new_error <= 1.1 * error
+    print(f"{'Placed again' if better else 'WARNING: Repair rejected, the old model stays'}: jumping panoramas {len(moved)} -> "
+          f"{len(still)}, images that fit {right} -> {now}, error {error:.3f} -> {new_error:.3f} px.", flush=True)
+    if not better:
+        return model_dir, record
+    model.write(repaired)
+    return repaired, {**record, "placed_again": len(moved)}
 
 
 def run(colmap: str, database_path: str) -> int:

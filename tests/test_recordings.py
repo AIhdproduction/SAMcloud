@@ -187,6 +187,22 @@ def test_360_faces_and_normal_photos_share_one_image_root(tmp_path: Path) -> Non
     assert set(cs.recording_camera_groups(manifest, root)) == {"photos_02/photos_02_x.jpg"}  # faces keep the rig cameras
 
 
+def test_combined_360_video_reports_its_analysis_and_names_the_video_of_every_panorama(tmp_path: Path) -> None:
+    from samcloud.colmap import loops
+
+    clip = write_video(tmp_path / "tour.mp4", 25, width=128, height=64)
+    _photo(tmp_path / "stations" / "a.jpg", 128, 64)
+    calls: list[tuple[float, int, str]] = []
+    rec.prepare_recordings([_item("video", clip), _item("photos", tmp_path / "stations")], "panorama_360", tmp_path / "inputs",
+                           tmp_path / rec.MANIFEST_NAME, 1.0, progress_callback=lambda *call: calls.append(call))
+    done = [call[0] for call in calls]
+    assert calls[0][2].startswith("Video analysis") and done == sorted(done) and done[-1] == calls[-1][1]
+    analysis = [call for call in calls if call[2].startswith("Video analysis")]
+    assert 0 < analysis[-1][0] <= 0.4 * calls[-1][1]
+    tracks = loops.video_tracks(tmp_path / "inputs" / "panorama_manifest.json")
+    assert len(tracks) == 1 and len(tracks[0]) >= 3  # the photo station belongs to no video
+
+
 def test_matching_pairs_link_neighbours_and_all_sources() -> None:
     sources = [{"images": [{"name": f"{s}/{i:04d}.jpg"} for i in range(n)]} for s, n in (("video", 3000), ("photos", 400))]
     pairs = cs.matching_pairs(sources)

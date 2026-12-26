@@ -9,6 +9,7 @@ frame within +/-PICK_TOLERANCE_SECONDS of every target. Frames of several videos
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -343,10 +344,12 @@ def _open_video(video: Path, label: str) -> tuple[Any, float]:
     return capture, fps
 
 
-def motion_steps(video: Path, interval_seconds: float, label: str = "Video") -> tuple[int, int, list[tuple[int, float]]]:
+def motion_steps(
+    video: Path, interval_seconds: float, label: str = "Video", on_frame: Callable[[int], None] | None = None,
+) -> tuple[int, int, list[tuple[int, float]]]:
     """First pass of ``pick="motion"``: (window, min_gap, [(frame index, motion since the previous candidate)]) for the
     candidate frames (every min_gap-th and every window-th frame). Motion is :func:`motion_shift` as a share of the width,
-    capped at 1.0 (lost tracking); 0 after a frame without texture."""
+    capped at 1.0 (lost tracking); 0 after a frame without texture. ``on_frame(index)`` is called for every candidate."""
     capture, fps = _open_video(video, label)
     window = max(1, round(fps * interval_seconds))
     min_gap = max(1, window // MOTION_MIN_GAP_DIVISOR)
@@ -359,6 +362,8 @@ def motion_steps(video: Path, interval_seconds: float, label: str = "Video") -> 
             if not success:
                 break
             if index % min_gap == 0 or index % window == 0:
+                if on_frame is not None:
+                    on_frame(index)
                 step = 0.0 if reference is None else min(motion_shift(reference, frame), 1.0)
                 steps.append((index, step))
                 reference = motion_reference(frame)
@@ -438,6 +443,7 @@ def extract_frames(
     frame_exif: Callable[[Path, float], Image.Exif | None] | None = None,
     max_frames: int | None = None,
     name_prefix: str = "frame_",
+    analysis_callback: ProgressCallback | None = None,
 ) -> list[ExtractedFrame]:
     """Write the sharpest frame near every target time of every video, numbered continuously.
 
@@ -453,6 +459,8 @@ def extract_frames(
     ``{kept_frame, source_path, time_seconds, sharpness, kept_sharpness}``.
     A ``frame_exif`` callback supplies metadata before JPEG encoding. Returning None skips the frame.
     ``name_prefix`` replaces ``frame_`` in the file names.
+    ``analysis_callback(read, total, detail)`` counts the frames of the first pass of ``pick="motion"``, which takes about as
+    long as the extraction. A video without a frame count in its header is not reported.
     """
     if pick not in ("sharpest", "motion"):
         raise ValueError("pick must be 'sharpest' or 'motion'")
@@ -465,7 +473,17 @@ def extract_frames(
     expected_frames = 0
     selected: list[list[int]] = []
     if pick == "motion":
-        runs = [motion_steps(video, interval_seconds, label) for video in video_list]
+        lengths = [int((_video_header(video) or (0, 0))[0]) for video in video_list] if analysis_callback else []
+
+        def analysed(position: int, index: int) -> None:
+            if lengths[position]:
+                read, total = sum(lengths[:position]) + min(index, lengths[position]), sum(lengths)
+                notify_progress(analysis_callback, read, total, f"Video analysis {read}/{total}")
+
+        runs = [motion_steps(video, interval_seconds, label, functools.partial(analysed, position) if analysis_callback else None)
+                for position, video in enumerate(video_list)]
+        if sum(lengths):
+            notify_progress(analysis_callback, sum(lengths), sum(lengths), f"Video analysis {sum(lengths)}/{sum(lengths)}")
         selected = capped_motion_selection(runs, max_frames)
         expected_frames = sum(len(kept) for kept in selected)
     elif progress_callback is not None:

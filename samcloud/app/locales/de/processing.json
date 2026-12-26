@@ -24,6 +24,7 @@
     "complete": "Abgeschlossen",
     "failed": "Fehlgeschlagen"
   },
+  "video_analysis": "Video wird analysiert: Bild {done}/{total}",
   "scan": {
     "station": "Station {done}/{total}",
     "points_read": "{done}/{total} Millionen Punkte gelesen",

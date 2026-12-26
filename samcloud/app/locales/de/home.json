@@ -5,6 +5,7 @@
     "package": "Grund: Das Programmpaket des Modells fehlt. setup.bat installiert es.",
     "error": "Grund: Das Modell brach mit einem Fehler ab, Einzelheiten im Protokoll."
   },
+  "wrong_places": "{count} Panoramen des Videos passen nicht zum Weg der Kamera und wurden nicht korrigiert. Bitte prüfen, ob dort ein Raum doppelt oder auf dem falschen Stockwerk liegt.",
   "licence": {
     "commercial": "Lizenz der Kette: kommerziell nutzbar",
     "not_commercial": "Lizenz der Kette: nicht kommerziell nutzbar",
