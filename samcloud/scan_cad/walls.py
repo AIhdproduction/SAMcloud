@@ -736,8 +736,10 @@ def without_reveals(scan: ScanWalls) -> ScanWalls:
 
 
 def without_open_leaves(scan: ScanWalls, points: np.ndarray) -> ScanWalls:
-    """Without the door leaves that stand open in the room: hung beside a gap as wide as they are, square or slanted to it, free at
-    the other end and, unlike the short end of a wall, not measured above the head of a door."""
+    """Without the door leaves that stand open in the room: hung beside a gap as wide as they are, square or slanted to it, or read as
+    door for the most part, free at the other end and, unlike the short end of a wall, not measured above the head of a door."""
+    from samcloud.scan_cad.glazing import DOOR_CODE
+
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
     tree = STRtree(bands) if bands else None
     gaps = [gap for gap in _gaps(scan) if gap[2] <= LEAF_M[1]]
@@ -746,12 +748,20 @@ def without_open_leaves(scan: ScanWalls, points: np.ndarray) -> ScanWalls:
     def leaf(index: int) -> bool:
         wall, face = scan.walls[index], scan.faces[scan.walls[index].face]
         length = wall.end - wall.start
-        if not LEAF_M[0] <= length <= LEAF_M[1] or wall.evidence not in ("one-sided", "sheet"):
+        if not 0.45 <= length <= LEAF_M[1] or wall.evidence not in ("one-sided", "sheet"):
             return False
         tips = [face.start + face.direction * at - face.facing * wall.thickness / 2 for at in (wall.start, wall.end)]
+        on_it = np.abs((scan.frames[:, :2] - face.start) @ face.facing) <= 0.06
+        along_it = (scan.frames[:, :2] - face.start) @ face.direction
+        codes = scan.frames[on_it & (along_it > wall.start) & (along_it < wall.end) & (scan.frames[:, 2] > 0.1) & (scan.frames[:, 2] < 1.9), 3]
+        over = scan.ceiling[np.linalg.norm(scan.ceiling[:, :2] - (tips[0] + tips[1]) / 2, axis=1) < 0.5, 2] if len(scan.ceiling) else np.zeros(0)
+        # read as a door: glass in its frame shows few points; under a low ceiling a wall is no taller than a door
+        of_a_door = len(codes) >= 50 and float((codes == DOOR_CODE).mean()) >= 0.5 and len(over) > 0 and float(np.percentile(over, 10)) > FRAME_HEAD_M[1] + 0.3
+        if length < LEAF_M[0] and not of_a_door:
+            return False
         across = face.facing * wall.thickness / 2
         hung = [tip for tip in tips if any(other != index for other in tree.query(LineString([tip - across, tip + across]).buffer(0.15), predicate="intersects"))]
-        if len(hung) != 1 or not any(abs(width - length) <= 0.30 and abs(float(axis @ face.direction)) < 0.9 and min(
+        if len(hung) != 1 or not of_a_door and not any(abs(width - length) <= 0.30 and abs(float(axis @ face.direction)) < 0.9 and min(
                 float(np.linalg.norm(middle + side * axis * width / 2 - hung[0])) for side in (-1, 1)) <= 0.30 for middle, axis, width, _ in gaps):
             return False
         relative = high - face.start
@@ -1048,7 +1058,9 @@ def _solid_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
         filled = ((every >= 2) & (doors > 0.5 * every)).mean(axis=1)
         heads = np.zeros(columns, dtype=bool)
         heads[column[front & door & (height > 1.95) & (height < 2.35)]] = True
-        runs = _runs(filled >= 0.45, 2)
+        runs = []
+        for a, b in _runs(filled >= 0.45, 2):  # two doors side by side: the whole leaf is parted from the one with notices
+            runs += [(a, b)] if (b - a) * ALONG_M <= SOLID_LEAF_M[1] else [(a + first, a + last) for first, last in _runs(filled[a:b] >= 0.9, 2)]
         # notices on the leaf or a table before it: the head of the frame over it, door on both sides or as wide as the head, the surface goes on
         noticed = [(a, b) for (a, end), (start, b) in zip(runs, runs[1:]) if (b - a) * ALONG_M <= LEAF_M[1] and heads[a:b].mean() >= 0.8
                    and (every[end:start] >= 2).mean() >= 0.7 and filled[a:b].mean() >= 0.45]

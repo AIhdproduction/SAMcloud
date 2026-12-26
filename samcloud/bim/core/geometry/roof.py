@@ -365,6 +365,9 @@ def upstand_faces(ceiling: CeilingGeometry, origin: Vec2) -> list[TopFace]:
                for outline, plane in ceiling.upstands]
     regions.append((ceiling.polygon(origin).buffer(0), (a, b, c + ceiling.thickness)))
     # parts that meet in a point only, at any height: a pin of the higher one joins them
+    whole, top = regions[-1]
+    regions = [(shapely.union_all(_above(part, tuple(own - other for own, other in zip(plane, top)), 0.0)), plane)  # nowhere below the ceiling itself
+               for region, plane in regions[:-1] for part in _parts(region)] + [(whole, top)]
     regions = [(shapely.set_precision(region, STRIP_GRID), plane) for region, plane in regions]
     middles = [region.representative_point() for region, _ in regions]
     height = [plane[0] * at.x + plane[1] * at.y + plane[2] if not at.is_empty else 0.0 for (_, plane), at in zip(regions, middles)]
@@ -379,6 +382,7 @@ def upstand_faces(ceiling: CeilingGeometry, origin: Vec2) -> list[TopFace]:
             regions.insert(0, (corner.buffer(PIN_M, cap_style=3), max(near, key=lambda plane: plane[0] * corner.x + plane[1] * corner.y + plane[2])))
     faces, taken = [], Polygon()
     for region, plane in regions:
+        region = shapely.snap(region, taken, STRIP_GRID)  # no wedge of a hair between two parts
         faces += [TopFace(part, plane) for part in _parts(shapely.set_precision(region.difference(taken), STRIP_GRID))]
         taken = taken.union(region)
     whole = connected([face.outline for face in faces])  # a strip that only touches it with a corner is no part of the body

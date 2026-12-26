@@ -145,10 +145,10 @@ def covered_places(points: np.ndarray, floors: np.ndarray, rooms: Any, walls: An
         outline = _box(cells, x0, y0)
         if outline is None or outline.distance(house) > TOUCH_M:
             continue
-        grown = outline.buffer(0.35, join_style=2)  # up to the walls beside it
+        grown = outline.buffer(0.50, join_style=2)  # up to the walls beside it
         bands = _band(outline, height, points, house)
-        free = [LineString([band["start"], band["end"]]).buffer(0.35, cap_style=3, join_style=2) for band in bands]
-        filled = unary_union([outline, grown.difference(house).intersection(house.buffer(0.36, join_style=2)).difference(unary_union(free))]).difference(house).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
+        free = [LineString([band["start"], band["end"]]).buffer(0.50, cap_style=3, join_style=2) for band in bands]
+        filled = unary_union([outline, grown.difference(house).intersection(house.buffer(0.51, join_style=2)).difference(unary_union(free))]).difference(house).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
         filled = filled.buffer(-0.25, join_style=2).buffer(0.25, join_style=2)  # no slits between it and a pier
         filled = max((part for part in getattr(filled, "geoms", [filled]) if part.geom_type == "Polygon"), key=lambda part: part.area, default=None)
         if filled is None or filled.area < LEAST_M2:

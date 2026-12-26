@@ -1058,6 +1058,7 @@ def _bridge_exterior_t_gaps(
     cfg: dict[str, Any],
     report: SceneBuildReport,
     merged_into: dict[str, str],
+    thicker_m: float = math.inf,
 ) -> list[_Wall]:
     """Join exterior fragments separated only by an interior T-junction.
 
@@ -1067,7 +1068,7 @@ def _bridge_exterior_t_gaps(
     merge the exterior pieces before joins are made.  A real opening is always kept separate.
 
     Of several pieces side by side at one gap the one whose outer face is flush carries the facade on, among equally flush
-    ones the longest.  Wall ids decide nothing.
+    ones the longest.  Wall ids decide nothing.  A piece more than ``thicker_m`` thicker than the one it would become keeps its body.
     """
     flush = float(cfg["openings"].get("flush_m", 0.005))
     while True:
@@ -1079,7 +1080,7 @@ def _bridge_exterior_t_gaps(
                     (first, second), key=lambda wall: (wall.length, wall.thickness, *wall.p0, *wall.p1), reverse=True
                 )
                 views = [_bridged_gap(*pair, walls, openings, upm, cfg) for pair in ((keep, other), (other, keep))]
-                if views == [None, None]:
+                if views == [None, None] or other.thickness - keep.thickness > thicker_m:
                     continue
                 point, partition = views[0] or views[1]
                 # the partition comes from inside, the outer face is the one away from it
@@ -2275,7 +2276,7 @@ def build_scene(
     walls = _split_crossings(walls, cfg, report)
     merged_into = {k: v for k, v in merged_into.items()}
     hosted = _resolve_openings(plan, walls, merged_into, cfg, report)
-    walls = _bridge_exterior_t_gaps(walls, plan.openings, upm, cfg, report, merged_into)
+    walls = _bridge_exterior_t_gaps(walls, plan.openings, upm, cfg, report, merged_into, 0.25 if plan.from_scan else math.inf)
     live_walls = {wall.id: wall for wall in walls}
     for key, (wall, opening) in list(hosted.items()):
         target = wall.id

@@ -584,6 +584,22 @@ def test_strips_that_touch_in_a_point_are_one_closed_body():
     assert set(Counter(tuple(sorted(edge)) for a, b, c in triangles for edge in ((a, b), (b, c), (c, a))).values()) == {2}
 
 
+def test_a_strip_a_hair_beside_a_slope_and_lower_than_its_top_leaves_the_body_closed():
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from samcloud.bim.core.geometry import roof
+
+    base, slab = (0.8, 0.0, 0.0), Polygon([(0, 0), (2.067, 0), (2.067, 1.703), (0.246, 1.7), (0, 1.7)])
+    strip = ((0.3512, 1.8005), (0.3529, 1.7005), (2.042, 1.7029), (2.0419, 1.8029)), (0.0, 0.0, 1.654)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(roof, "ceiling_plane", lambda ceiling, origin: base)
+        faces = roof.upstand_faces(SimpleNamespace(upstands=(strip,), thickness=0.1, polygon=lambda origin: slab), (0.0, 0.0))
+    assert len(faces) == 2 and max(x for face in faces if face.plane[0] == 0 for x, _ in face.outline.exterior.coords) == pytest.approx(1.9425, abs=2e-3)  # beyond, the slope itself is higher
+    _, triangles = roof.prism_mesh(faces, base, roof.STRIP_GRID)
+    assert set(Counter(tuple(sorted(edge)) for a, b, c in triangles for edge in ((a, b), (b, c), (c, a))).values()) == {2}
+
+
 def test_ceilings_of_two_heights_meet_in_a_step_and_not_in_a_ramp():
     plan = _room_plan(box(0, 0, 12, 6), 3.4)
     beams = np.vstack([_plate(0, 0, 12, 6, lambda x, y: np.where((x % 4) < 1.0, 2.8, 3.2))])
