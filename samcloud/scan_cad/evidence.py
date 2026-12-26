@@ -133,6 +133,8 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.
 
     Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair."""
+    from samcloud.bim.scene_builder import _without_holes
+
     upm = float(plan.units_per_metre)
     frames, marked = frames[np.argsort(frames[:, 0])], 0
     for stair in plan.stairs or []:
@@ -170,7 +172,7 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         if not crossing:
             continue
         clear = footprint.difference(unary_union(real)) if real else footprint
-        outlines = [part for part in getattr(clear, "geoms", [clear]) if isinstance(part, Polygon) and part.area > 0.01]
+        outlines = [whole for part in getattr(clear, "geoms", [clear]) if isinstance(part, Polygon) for whole in _without_holes(part) if whole.area > 0.01]
         drop = float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
         a, b = float(slope * axis[0]), float(slope * axis[1])
         stair["walls_end_below"] = {
