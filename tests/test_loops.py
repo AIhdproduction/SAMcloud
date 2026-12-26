@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Long 360 degree recordings: which panoramas are matched, and which recognised places are believed."""
+"""Long 360 degree recordings: which panoramas are matched, and which moved parts are placed again."""
 
 from __future__ import annotations
 
@@ -41,39 +41,6 @@ def test_candidates_are_the_most_similar_distant_panoramas(monkeypatch) -> None:
     assert (0, 42) not in loops.loop_candidates(scores)
 
 
-def test_a_single_similar_pair_is_not_a_return() -> None:
-    real = [(10, 80), (11, 81), (12, 81)]
-    assert loops.supported([*real, (25, 58)]) == real  # exactly one storey apart, 164 matches, seen in the stairwell
-    assert loops.supported([(10, 80), (11, 81), (12, 83)]) == []  # (12, 83) does not support (10, 80)
-    assert loops.supported([]) == []
-
-
-@pytest.mark.parametrize("faces, count, returns, safe", [
-    (2, 15, 3, True),
-    (2, 14, 3, False),  # too few matches
-    (1, 90, 3, False),  # one door, seen in one cube face
-    (2, 90, 2, False),  # too short for a real return
-])
-def test_doubtful_places_lose_their_verified_matches(tmp_path, faces, count, returns, safe) -> None:
-    import pycolmap
-
-    matches = np.array([(row, row) for row in range(count)], dtype=np.uint32)
-    with pycolmap.Database.open(tmp_path / "database.db") as database:
-        camera_id = database.write_camera(pycolmap.Camera.create_from_model_name(1, "PINHOLE", 300, 600, 600))
-        frames = [[database.write_image(pycolmap.Image(name=f"{face}/{number}.jpg", camera_id=camera_id)) for face in range(3)]
-                  for number in range(2 * returns)]
-        candidates = [(number, number + returns) for number in range(returns)]
-        pairs = [(frames[a][face], frames[b][face]) for a, b in candidates for face in range(faces)]
-        geometry = pycolmap.TwoViewGeometry()
-        geometry.config, geometry.inlier_matches = pycolmap.TwoViewGeometryConfiguration.CALIBRATED, matches
-        for pair in pairs:
-            database.write_two_view_geometry(*pair, geometry)
-        for _ in range(2):  # the second time as in a repeated run
-            assert loops.reject_doubtful(database, frames, candidates) == (candidates if safe else [])
-            kept = {len(database.read_two_view_geometry(*pair).inlier_matches) for pair in pairs}
-            assert kept == {count if safe else 0}
-
-
 def test_a_run_matches_neighbours_and_similar_places_in_one_pass(tmp_path, monkeypatch, capsys) -> None:
     import pycolmap
 
@@ -96,7 +63,7 @@ def test_a_run_matches_neighbours_and_similar_places_in_one_pass(tmp_path, monke
     assert calls[0][:3] == [sys.executable, "-m", "samcloud.colmap.matching"] and "matches_importer" in calls[0]
     pairs = [tuple(int(name[6:9]) for name in line.split()) for line in (tmp_path / "loop_pairs.txt").read_text().splitlines()]
     assert set(pairs) == {(a, b) for a in range(30) for b in range(a + 1, min(a + 11, 30))} | {(a, a + 25) for a in range(5)}
-    assert "0 safe panorama pairs of 5" in capsys.readouterr().out
+    assert "and 5 similar panorama pairs" in capsys.readouterr().out
     monkeypatch.setattr(loops.subprocess, "run", lambda command: SimpleNamespace(returncode=3))
     assert loops.run("colmap", str(path)) == 3  # nothing is accepted without the verification
 
@@ -107,3 +74,73 @@ def test_without_cuda_the_neighbours_are_matched_on_the_cpu(monkeypatch) -> None
     monkeypatch.setattr(loops.subprocess, "run", lambda command: calls.append(command) or SimpleNamespace(returncode=0))
     assert loops.run("colmap", "database.db") == 0
     assert calls[0][:2] == ["colmap", "sequential_matcher"]
+
+
+def _path(shift: dict[int, float] | None = None, count: int = 40) -> dict[int, np.ndarray]:
+    """A walk with steps of 0.4 m; ``shift`` lifts single panoramas."""
+    return {number: np.array([0.4 * number, (shift or {}).get(number, 0.0), 0.0]) for number in range(count)}
+
+
+def test_parts_moved_to_another_storey_are_found() -> None:
+    assert loops.folded(_path()) == set()
+    assert loops.folded(_path({20: 3.2})) == {20}
+    assert loops.folded(_path({number: 3.2 for number in range(20, 27)})) == set(range(20, 27))
+    assert loops.folded(_path({number: 3.2 for number in range(30, 40)})) == set(range(30, 40))  # at the end
+    assert loops.folded(_path({number: 3.2 for number in range(8)})) == set(range(8))  # at the start
+    two = {**{number: 3.2 for number in range(10, 14)}, **{number: -3.2 for number in range(25, 28)}}
+    assert loops.folded(_path(two)) == set(two)
+
+
+def test_gaps_and_uneven_walking_are_no_jumps() -> None:
+    path = _path()
+    for number in (10, 11, 12):  # not registered
+        del path[number]
+    assert loops.folded(path) == set()
+    fast = {number: position * (1 if number < 20 else 1.5) for number, position in _path().items()}
+    fast = {number: position - (np.array([4.0, 0, 0]) if number >= 20 else 0) for number, position in fast.items()}
+    assert loops.folded(fast) == set()
+    assert loops.folded({}) == loops.folded({1: np.zeros(3), 2: np.ones(3)}) == set()
+
+
+@pytest.mark.parametrize("placed_again", [True, False])
+def test_moved_panoramas_are_placed_again_without_their_loops(tmp_path, placed_again) -> None:
+    import pycolmap
+
+    options = pycolmap.SyntheticDatasetOptions()
+    options.num_rigs, options.num_cameras_per_rig, options.num_frames_per_rig, options.num_points3D = 1, 2, 30, 40
+    with pycolmap.Database.open(tmp_path / "database.db") as database:
+        good = pycolmap.synthesize_dataset(options, database)
+        frames = sorted(good.frames)
+        for image in database.read_all_images():
+            image.name = f"face{image.camera_id}/panorama_{frames.index(image.frame_id):06d}.jpg"
+            database.update_image(image)
+    moved = pycolmap.Reconstruction()
+    for model, wrong in ((good, ()), (moved, range(12, 15))):
+        if model is moved:
+            good.write(tmp_path)
+            moved.read(tmp_path)
+        for image in model.images.values():
+            image.name = f"face{image.camera_id}/panorama_{frames.index(image.frame_id):06d}.jpg"
+        for index, frame_id in enumerate(frames):
+            place = np.array([0.4 * index, 3.2 if index in wrong else 0.0, 0.0])
+            model.frame(frame_id).rig_from_world = pycolmap.Rigid3d(pycolmap.Rotation3d(), -place)
+    (tmp_path / "0").mkdir()
+    moved.write(tmp_path / "0")
+    seen = []
+
+    def continue_mapper(start: Path, result: Path) -> None:
+        seen.append(set(range(30)) - set(loops._positions(pycolmap.Reconstruction(start))))
+        (good if placed_again else moved).write(result)
+
+    counts = loops.repair(tmp_path / "0", tmp_path / "database.db", continue_mapper)
+    assert seen == [{12, 13, 14}]
+    assert counts == {"moved": 3, "left_out": 0 if placed_again else 3}
+    positions = loops._positions(pycolmap.Reconstruction(tmp_path / "0"))
+    assert loops.folded(positions) == set() and len(positions) == (30 if placed_again else 27)
+    with pycolmap.Database.open(tmp_path / "database.db") as database:
+        number = {image.image_id: int(image.name[-10:-4]) for image in database.read_all_images()}
+        left = {tuple(sorted(number[i] for i in pycolmap.pair_id_to_image_pair(pair)))
+                for pair, count in zip(*database.read_two_view_geometry_num_inliers()) if count}
+    assert (0, 13) not in left and (12, 28) not in left  # their distant pairs are gone
+    assert {(0, 25), (10, 13), (13, 20)} <= left
+    assert loops.repair(tmp_path / "0", tmp_path / "database.db", None) == {"moved": 0, "left_out": 0}

@@ -4,8 +4,12 @@
 Usage: ``python -m samcloud.colmap.loops <colmap> <database>``, in place of matching all cube faces with each other.
 
 Neighbouring panoramas are matched in full. Every panorama is also compared with every other one by its largest
-features; the most similar ones are matched in full and verified with the rig geometry. A place only counts as recognised
-when several cube faces agree and the panoramas beside it match too; other pairs are taken out again.
+features; the most similar ones are matched in full and verified with the rig geometry.
+
+Some of these pairs are wrong: the same stairs one storey higher match well. Counting matches cannot tell them apart. On a
+stairwell a strict limit removed so many right pairs that the building broke apart and one part ended on the wrong storey,
+while all pairs together outvoted the wrong ones except for 8 of 233 panoramas. ``repair`` finds those after the camera
+alignment, because a recording never jumps, and places them again without their distant pairs.
 """
 
 from __future__ import annotations
@@ -24,14 +28,7 @@ from samcloud.colmap.alignment import (
 COARSE_FEATURES = 3000  # largest features of a panorama, all six faces together
 MIN_COARSE_MATCHES = 15
 CANDIDATES = 10  # most similar distant panoramas of each panorama
-# A stairwell of 234 panoramas showed what the check may ask for. About every fourth similar pair is wrong there (same
-# stairs, exactly one storey apart). A strict check (150 matches, 3 faces, spread over the picture) kept 50 pairs with one
-# wrong among them: the model broke into four parts, one of them folded onto the wrong storey. With these limits the many
-# right pairs outvote the wrong ones, as they do when every image is compared with every other one.
-MIN_INLIERS = 30
-MIN_FACES = 2  # of each panorama
-MIN_SUPPORT = 2  # other safe pairs at most SUPPORT_FRAMES panoramas away on both sides: a real return lasts longer
-SUPPORT_FRAMES = 2
+MAX_STEP = 4.0  # times the median distance of consecutive panoramas; correct recordings (home, office, playground) reach 2.1, one storey is 8
 
 
 def panoramas(images) -> list[list[int]]:
@@ -84,34 +81,77 @@ def loop_candidates(scores: np.ndarray) -> list[tuple[int, int]]:
     return sorted(pairs)
 
 
-def supported(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Pairs with enough other pairs beside them, repeated until nothing changes."""
-    while True:
-        kept = [(a, b) for a, b in pairs
-                if sum(abs(a - c) <= SUPPORT_FRAMES and abs(b - d) <= SUPPORT_FRAMES for c, d in pairs) > MIN_SUPPORT]
-        if len(kept) == len(pairs):
-            return kept
-        pairs = kept
+def folded(positions: dict[int, np.ndarray]) -> set[int]:
+    """Panoramas (recording number: camera position) that lie apart from the rest although the recording is continuous.
+
+    A wrong loop moves a part of the recording to another place, mostly by one storey. The path then jumps there and back.
+    The parts between jumps that fit together and hold the most panoramas are kept.
+    """
+    numbers = sorted(positions)
+    if len(numbers) < 3:
+        return set()
+    steps = {(a, b): float(np.linalg.norm(positions[b] - positions[a])) / (b - a) for a, b in zip(numbers, numbers[1:])}
+    limit = MAX_STEP * float(np.median(list(steps.values())))
+    parts = [[numbers[0]]]
+    for pair, step in steps.items():
+        parts.append([pair[1]]) if step > limit else parts[-1].append(pair[1])
+    best: list[tuple[int, list[int]]] = []  # panoramas kept and the parts used, when the last part kept is this one
+    for index, part in enumerate(parts):
+        chains = [(0, [])] + [
+            best[other] for other in range(index)
+            if np.linalg.norm(positions[part[0]] - positions[parts[other][-1]]) <= limit * (part[0] - parts[other][-1])]
+        count, used = max(chains, key=lambda chain: chain[0])
+        best.append((count + len(part), [*used, index]))
+    kept = max(best, key=lambda chain: chain[0])[1]
+    return {number for index, part in enumerate(parts) if index not in kept for number in part}
 
 
-def reject_doubtful(database, frames: list[list[int]], candidates: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Empty the verified matches of doubtful candidates, so that the camera alignment ignores them; returns the safe pairs."""
+def _positions(model) -> dict[int, np.ndarray]:
+    """Mean camera position per panorama; the number is part of the file name."""
+    faces: dict[int, list] = {}
+    for image in model.images.values():
+        if image.has_pose:
+            faces.setdefault(int(Path(image.name).stem.rsplit("_", 1)[-1]), []).append(image.projection_center())
+    return {number: np.mean(centers, axis=0) for number, centers in faces.items()}
+
+
+def _without(model, numbers: set[int]):
+    for frame_id in {image.frame_id for image in model.images.values()
+                     if image.has_pose and int(Path(image.name).stem.rsplit("_", 1)[-1]) in numbers}:
+        model.deregister_frame(frame_id)
+    return model
+
+
+def repair(model_dir: Path, database_path: Path, continue_mapper) -> dict[str, int]:
+    """Place the parts of a long recording again that a wrong loop moved elsewhere, this time without their loops.
+
+    ``continue_mapper(input, output)`` registers the missing panoramas of a model. Parts that still do not fit are left out:
+    a gap is better than a second copy of a room.
+    """
     import pycolmap
 
-    safe, verified = [], {}
-    with pycolmap.DatabaseTransaction(database):
-        for first, second in candidates:
-            matches = {(a, b): len(database.read_two_view_geometry(a, b).inlier_matches)
-                       for a in frames[first] for b in frames[second] if database.exists_two_view_geometry(a, b)}
-            verified[first, second] = found = [pair for pair, count in matches.items() if count]
-            faces = min(len({a for a, _ in found}), len({b for _, b in found}))
-            if sum(matches.values()) >= MIN_INLIERS and faces >= MIN_FACES:
-                safe.append((first, second))
-        safe = supported(safe)
-        for pair in set(candidates) - set(safe):
-            for a, b in verified[pair]:
-                database.update_two_view_geometry(a, b, pycolmap.TwoViewGeometry())
-    return safe
+    model = pycolmap.Reconstruction(model_dir)
+    moved = folded(_positions(model))
+    if not moved:
+        return {"moved": 0, "left_out": 0}
+    print(f"WARNING: {len(moved)} panoramas jumped to another place ({min(moved)}-{max(moved)}). Placing them again.", flush=True)
+    with pycolmap.Database.open(database_path) as database:
+        number = {image.image_id: int(Path(image.name).stem.rsplit("_", 1)[-1]) for image in database.read_all_images()}
+        with pycolmap.DatabaseTransaction(database):
+            for pair_id in database.read_two_view_geometry_num_inliers()[0]:
+                a, b = pycolmap.pair_id_to_image_pair(pair_id)
+                if abs(number[a] - number[b]) > PANORAMA_NEIGHBORING_FRAMES and {number[a], number[b]} & moved:
+                    database.update_two_view_geometry(a, b, pycolmap.TwoViewGeometry())
+    start, result = (model_dir.with_name(f"{model_dir.name}_{name}") for name in ("without_moved", "placed_again"))
+    for folder in (start, result):
+        folder.mkdir(exist_ok=True)
+    _without(model, moved).write(start)
+    continue_mapper(start, result)
+    model = pycolmap.Reconstruction(result)
+    left_out = folded(_positions(model))
+    _without(model, left_out).write(model_dir)
+    print(f"Placed again: {len(moved - left_out)} panoramas, left out: {len(left_out)}.", flush=True)
+    return {"moved": len(moved), "left_out": len(left_out)}
 
 
 def run(colmap: str, database_path: str) -> int:
@@ -130,13 +170,8 @@ def run(colmap: str, database_path: str) -> int:
     pairs_path = Path(database_path).with_name("loop_pairs.txt")
     pairs_path.write_text("".join(f"{images[a]} {images[b]}\n" for first, second in [*neighbours, *candidates]
                                   for a in frames[first] for b in frames[second]), encoding="utf-8")
-    code = subprocess.run(pairs_matching_command(colmap, Path(database_path), pairs_path, gpu=True, rig=True)).returncode
-    if code:
-        return code
-    with pycolmap.Database.open(database_path) as database:
-        safe = reject_doubtful(database, frames, candidates)
-    print(f"Recognised places: {len(safe)} safe panorama pairs of {len(candidates)} similar ones.", flush=True)
-    return 0
+    print(f"Matching {len(neighbours)} neighbouring and {len(candidates)} similar panorama pairs.", flush=True)
+    return subprocess.run(pairs_matching_command(colmap, Path(database_path), pairs_path, gpu=True, rig=True)).returncode
 
 
 if __name__ == "__main__":

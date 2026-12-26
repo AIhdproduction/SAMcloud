@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -22,7 +23,7 @@ from samcloud.acquisition import CaptureValidationError, prepare_panorama_inputs
 from samcloud.acquisition.recordings import (
     EQUIRECTANGULAR, MANIFEST_NAME, load_manifest, parse_recording_argument, prepare_recordings,
 )
-from samcloud.colmap import capture_sources
+from samcloud.colmap import capture_sources, loops
 from samcloud.colmap.alignment import (
     FEATURE_ENGINES,
     adaptive_dense_size,
@@ -4286,6 +4287,7 @@ def main():
     # 2) Cubemap faces need matching across multiple neighbouring panoramas.
     if progress:
         progress.begin("matching")
+    panorama_strategy = None
     if manifest is not None and num_images > capture_sources.EXHAUSTIVE_MAX_IMAGES:
         if progress:
             progress.update(18, "Matching images")
@@ -4347,8 +4349,8 @@ def main():
     if fixed_camera_ids:
         constant_cameras = outdir / "constant_cameras.txt"
         constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
-    run(mapper_command(
-        colmap, db_path, images_dir, sparse_dir,
+    mapper = functools.partial(
+        mapper_command, colmap, db_path, images_dir,
         use_pose_priors=use_pose_priors,
         rtk=effective_rtk,
         georeferencing={
@@ -4362,7 +4364,8 @@ def main():
         fixed_rig_sensors=is_panorama,
         init_min_num_inliers=30 if is_panorama else None,
         constant_cameras=constant_cameras,
-    ), summary=summary, stage="Sparse reconstruction")
+    )
+    run(mapper(sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
 
@@ -4371,6 +4374,10 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
+    if panorama_strategy == "sequential" and manifest is None:
+        summary.settings["alignment_quality"]["wrong_places"] = loops.repair(
+            model0, db_path, lambda start, result: run(
+                [*mapper(result), "--input_path", str(start)], summary=summary, stage="Sparse reconstruction"))
     usable_images = num_images
     if manifest is not None:
         model0, usable_images = _check_recordings_aligned(sparse_dir, model0, manifest, report_dir)
