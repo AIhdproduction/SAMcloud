@@ -123,7 +123,7 @@ def _why_refuted(
 
 
 def refuted_walls(scan: ScanWalls) -> dict[int, str]:
-    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``open`` | ``indoors`` | ``doubled``.  Glass is judged by its panes, not here."""
+    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``open`` | ``indoors`` | ``doubled`` | ``railing``.  Glass is judged by its panes, not here."""
     frames, floor, ceiling, others = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling, scan.others))
     found: dict[int, str] = {}
     framed: set[int] = set()
@@ -160,6 +160,9 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
 
         if rows > 0:
             same, place = _near(others, scan.faces[wall.face].start + axis * wall.start, axis, length, SAME_PLANE_M)
+            if wall.evidence == "sheet" and np.sum(others[same, 3] == 107) > len(points):  # balusters with a few points called wall between them
+                found[index] = "railing"
+                continue
             same, place = (values[~np.isin(others[same, 3], (105, 107))] for values in (same, place))
             lower = np.zeros((columns, 40), dtype=bool)
             lower[raster(place), np.clip((others[same, 2] / HEIGHT_M).astype(int), 0, 39)] = True
@@ -192,7 +195,7 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
                 framed.add(index)  # in both halves: not a window that ends there
         elif wall.evidence == "one-sided" and _stands_before_another(scan, index, lines):
             found[index] = "doubled"
-    return {index: why for index, why in found.items() if why == "doubled" or not _held(scan, lines, index, found, index in framed)}
+    return {index: why for index, why in found.items() if why in ("doubled", "railing") or not _held(scan, lines, index, found, index in framed)}
 
 
 def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], index: int, found: dict[int, str], framed: bool) -> bool:
