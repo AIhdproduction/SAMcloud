@@ -76,6 +76,45 @@ def test_unclear_pictures_follow_their_own_recording():
     assert {sides[key] for key in phone} == {"indoor"} and {sides[key] for key in flight} == {"outdoor"}
 
 
+def test_an_automatic_decision_of_older_rules_is_made_again(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from samcloud.engine import pipeline
+
+    names = [f"frame_{index:03d}.jpg" for index in range(12)]
+    (tmp_path / "products").mkdir()
+    (tmp_path / "products" / "image_list.txt").write_text("\n".join(names), encoding="utf-8")
+    monkeypatch.setattr(detect, "_read_image", lambda path: 0)
+    asked = []
+
+    def look(command, **_kwargs):
+        asked.append(command)
+        detect.resolve_scene(tmp_path, "auto", tmp_path, names, evidence=lambda _: ROOM["image"])
+
+    monkeypatch.setattr(pipeline, "run", look)
+
+    def scene(choice="auto", refine=False):
+        asked.clear()
+        args = SimpleNamespace(class_set=choice, capture_type="camera", outdir=tmp_path / "products", images=tmp_path, panorama_workdir="",
+                               refine_from_cache=refine)
+        pipeline._use_scene(args, tmp_path)
+        return args.class_set, len(asked)
+
+    report = tmp_path / "reports" / detect.REPORT
+    old = {"choice": "auto", "scene": "outdoor", "reason": "outdoor", "samples": 12}  # written before the rules had a version
+    detect._write_json(report, old)
+    assert scene(refine=True) == ("outdoor", 0)  # the cached scores belong to these classes
+    assert scene() == ("indoor", 1)
+    assert scene() == ("indoor", 0)
+    assert scene("outdoor") == ("outdoor", 0) and scene("outdoor") == ("outdoor", 0)  # the choice of the user
+
+
+def test_pictures_between_samples_follow_their_own_recording():
+    frames = detect.group_frames([*(f"IMG_{index:03d}.jpg" for index in range(10)), *(f"drone/{index:03d}.jpg" for index in range(10))])
+    sides = detect.camera_sides(frames, {"IMG_000.jpg": "indoor", "drone/002.jpg": "outdoor"})
+    assert all(side == ("indoor" if name.startswith("IMG") else "outdoor") for name, side in sides.items())
+
+
 def test_every_cube_face_gets_the_side_of_its_panorama():
     frames = detect.group_frames([f"{face}/{i}.jpg" for i in range(4) for face in ("up", "front", "right", "back", "left", "down")])
     sides = detect.camera_sides(frames, {"0.jpg": "indoor", "3.jpg": "outdoor"})
@@ -161,6 +200,20 @@ def test_a_strip_of_points_makes_no_room_of_an_island():
     zone = zones.split_zones(points, kinds, cameras, np.array([1, 1, 1, 2]))
     assert (zone[-len(island):] == 2).all()
     assert (zone[:len(xyz)][codes == 102] == 1).mean() > 0.97
+
+
+def test_a_room_without_photographed_ceiling_keeps_all_its_walls():
+    """Sparse pictures: no ceiling, no floor behind the bed, and pictures from the garden that look in through the window."""
+    xyz, codes, truth = house()
+    corner = (xyz[:, 0] > 3) & (xyz[:, 1] > 2)
+    seen = (codes != 101) & ~((codes == 102) & corner)
+    bed = plane((3.2, 5.8), (2.2, 4.8), 0.6)
+    points = np.concatenate([xyz[seen], bed])
+    kinds, sides = np.append(codes[seen], np.full(len(bed), 117)), np.append(truth[seen], np.ones(len(bed), dtype=int))
+    cameras = np.array([[1, 1, 1.6], [2, 3.5, 1.6], [1, 4, 1.6], [2.5, -1, 1.6], [3, -1.2, 1.6], [3.5, -1, 1.6], [3, -4, 1.6]], dtype=float)
+    zone = zones.split_zones(points, kinds, cameras, np.array([1, 1, 1, 2, 2, 2, 2]))
+    assert (zone[(sides == 1) & np.isin(kinds, (100, 102, 117))] == 1).mean() > 0.999
+    assert (zone[(sides == 2) & np.isin(kinds, (2, 5))] == 2).mean() > 0.97  # the garden stays outside
 
 
 def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
@@ -282,11 +335,11 @@ def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, m
 
     def run(command, **_):
         commands.append(command)
-        (tmp_path / "reports" / detect.REPORT).write_text(json.dumps({"scene": "both", "samples": 60}))
+        (tmp_path / "reports" / detect.REPORT).write_text(json.dumps({"scene": "both", "samples": 60, "rules": detect.RULES_VERSION}))
 
     monkeypatch.setattr(pipeline, "run", run)
     for _ in range(2):  # the second time the decision is known
-        args = SimpleNamespace(class_set="both", capture_type="camera", outdir=str(tmp_path / "products"), images=str(tmp_path), panorama_workdir=None)
+        args = SimpleNamespace(class_set="both", capture_type="camera", outdir=str(tmp_path / "products"), images=str(tmp_path), panorama_workdir=None, refine_from_cache=False)
         pipeline._use_scene(args, tmp_path)
         assert args.combined and len(commands) == 1
 
@@ -443,7 +496,7 @@ def test_the_house_gets_one_roof_in_the_model(tmp_path, monkeypatch, sloped_to, 
     clouds_dir(tmp_path).mkdir(parents=True)
     monkeypatch.setattr("samcloud.scan_cad.own_roof.build_own_roof", lambda *_: (roof, ""))
     outdoor._write_own_roof(tmp_path, points, np.full(len(points), 6), [plan()], 0.0)
-    scene = SimpleNamespace(buildings={"house": object()}, elements={})
+    scene = SimpleNamespace(buildings={"house": object()}, elements={}, storeys={})
     scene.add = lambda element: scene.elements.update({element.id: element})
     if sloped_to:  # a dormer or the whole attic
         from samcloud.bim.core.model import CeilingElement
@@ -454,6 +507,34 @@ def test_the_house_gets_one_roof_in_the_model(tmp_path, monkeypatch, sloped_to, 
     roofs = [element for element in scene.elements.values() if isinstance(element, BuildingElement)]
     assert [element.id for element in roofs] == (["house"] if wanted else [])
     assert outdoor.own_roof(tmp_path / "other") is None
+
+
+def test_the_outer_walls_reach_up_to_the_measured_roof():
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.own_roof import build_own_roof, walls_to_the_roof
+
+    points = roofed_house()
+    upper, lower = box(0, 0, 10, 8), box(0, 0, 14, 8)  # the lower storey reaches further than the roof
+    roof, _ = build_own_roof(points, np.full(len(points), 6), [(upper, 3.0)], 0.0)
+
+    def wall(x0, y0, x1, y1, top=5.5):
+        return np.array([x0, y0], float), np.array([x1, y1], float), 0.3, top
+
+    outer = [wall(0, 0.05, 10, 0.05), wall(0, 7.95, 10, 7.95), wall(0.05, 0.2, 0.05, 7.8), wall(9.95, 0.2, 9.95, 7.8)]
+    others = [wall(5, 0.2, 5, 7.8), wall(0, 0.05, 14, 0.05, 2.6), wall(13.95, 0.2, 13.95, 7.8, 2.6)]  # between two rooms; of the lower storey
+    storeys = [(lower, 0.0), (upper, 3.0)]
+    closed = walls_to_the_roof(roof, [*outer, *others], storeys)
+    assert closed.params.roof_slabs == roof.params.roof_slabs and type(closed).model_validate(closed.model_dump(mode="json"))
+    added = np.asarray(closed.params.vertices)[np.asarray([t for t, role in zip(closed.params.triangles, closed.params.face_roles) if role == 1])]
+    assert added[:, :, 2].min() == pytest.approx(5.5) and added[:, :, 2].max() == pytest.approx(9.1, abs=0.15)  # from the wall top to the ridge
+    assert not ((added[:, :, 0] > 1) & (added[:, :, 0] < 9) & (added[:, :, 1] > 1) & (added[:, :, 1] < 7)).any()
+    volume = abs(np.einsum("ij,ij->i", added[:, 0], np.cross(added[:, 1], added[:, 2])).sum()) / 6
+    eaves = 2 * 10 * 0.3 * (6.33 - 5.5)  # 0.7 x 0.55 m above the edge of the roof at 5.95 m
+    gables = 2 * 7.6 * 0.3 * (7.8 - 5.5)
+    assert volume == pytest.approx(eaves + gables, rel=0.08)
+    high = [(*item[:3], 9.5) for item in outer]
+    assert walls_to_the_roof(roof, high, storeys).params.triangles == roof.params.triangles  # nothing missing
 
 
 def test_failed_outside_keeps_the_storeys_and_is_reported(tmp_path, monkeypatch):

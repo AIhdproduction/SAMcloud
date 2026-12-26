@@ -22,6 +22,7 @@ import numpy as np
 CHOICES = ("auto", "indoor", "outdoor", "both")  # project setting classification.scene, "auto" is the default
 REPORT = "scene_detection.json"
 CAMERAS = "camera_scenes.json"
+RULES_VERSION = 2  # raise when the same pictures can be decided differently: automatic decisions are then made again
 SAMPLES = 60  # pictures (or panoramas) looked at
 FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
@@ -117,11 +118,15 @@ def drone_score(view: dict[str, float]) -> float:
     return -1.0 if view.get("room", 0.0) >= max(ROOM_SHARE, ROOM_TO_OPEN * view.get("open", 1.0)) else 1.0
 
 
+def _recordings(keys: Iterable[str]) -> np.ndarray:
+    return np.asarray([re.sub(r"\d+", "#", key) for key in keys])
+
+
 def _sides(scores: dict[str, float], stay: int = MIN_STAY) -> np.ndarray:
     """-1 / 1 per sample: unclear pictures follow the nearest clear one, first of their own recording (same name but for the
     numbers), stays shorter than ``stay`` their surroundings."""
     values = np.asarray(list(scores.values()), dtype=float)
-    recording = np.asarray([re.sub(r"\d+", "#", key) for key in scores])
+    recording = _recordings(scores)
     clear = np.flatnonzero(np.abs(values) >= CLEAR)
     if not len(clear):
         return np.zeros(len(values), dtype=int)
@@ -163,12 +168,14 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
 
 
 def camera_sides(frames: dict[str, dict[str, str]], sides: dict[str, str]) -> dict[str, str]:
-    """Side of every image name; frames between two samples follow the nearer one."""
+    """Side of every image name; frames between two samples follow the nearer one, first of their own recording."""
     keys = list(frames)
     known = [index for index, key in enumerate(keys) if key in sides]
     if not known:
         return {}
-    nearest = np.abs(np.arange(len(keys))[:, None] - np.asarray(known)[None, :]).argmin(axis=1)
+    recording, known = _recordings(keys), np.asarray(known)
+    nearest = (np.abs(np.arange(len(keys))[:, None] - known[None, :])
+               + len(keys) * (recording[:, None] != recording[known][None, :])).argmin(axis=1)
     return {name: sides[keys[known[nearest[index]]]] for index, key in enumerate(keys) for name in _all_faces(frames[key])}
 
 
@@ -228,7 +235,8 @@ def read_camera_sides(project: Path | str) -> dict[str, str]:
 def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterable[str], fallback: str = "indoor", evidence: Any = None) -> str:
     """indoor | outdoor | both for the setting ``choice``; writes the report.  The user's choice of inside or outside wins.
 
-    Without pictures to look at (``images`` None: a later step of the same project) the stored decision stays."""
+    Without pictures to look at (``images`` None: a later step of the same project) the stored decision stays; the
+    classification asks for the pictures again when :func:`is_current` says so."""
     project = Path(project)
     if choice in ("indoor", "outdoor"):
         _write_json(project / "reports" / REPORT, {"choice": choice, "scene": choice, "reason": "chosen"})
@@ -242,8 +250,14 @@ def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterab
     if choice == "both" and report["scene"] != "both":  # the pictures show only one side: there is nothing to combine
         report["reason"] = f"only_{report['scene']}" if report["reason"] != "unclear" else "unclear"
     _write_json(project / "products" / CAMERAS, sides)
-    _write_json(project / "reports" / REPORT, {"choice": choice, **report})
+    _write_json(project / "reports" / REPORT, {"choice": choice, "rules": RULES_VERSION, **report})
     return str(report["scene"])
+
+
+def is_current(project: Path | str) -> bool:
+    """Is there a decision from the pictures, made with the present rules?"""
+    report = read_report(project)
+    return "samples" in report and report.get("rules") == RULES_VERSION
 
 
 def main(argv: list[str] | None = None) -> int:

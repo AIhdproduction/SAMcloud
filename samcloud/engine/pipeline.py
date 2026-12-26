@@ -3680,11 +3680,12 @@ def _use_scene(args, project: Path, summary: RunSummary | None = None, images_di
     """Settle ``--class-set auto|both`` once the pictures are there; later steps of a project reuse the decision.
 
     A capture with both sides is processed with the indoor classes, its outside gets the outdoor classes on top."""
-    from samcloud.engine.scene_detect import read_report, resolve_scene
+    from samcloud.engine.scene_detect import is_current, read_report, resolve_scene
 
     choice, fallback = args.class_set, "outdoor" if args.capture_type == "drone_gps" else "indoor"
-    if choice in ("auto", "both") and images_dir is None and "samples" not in read_report(project):
-        # classified again after the user changed the setting: look at the pictures of the finished model
+    if choice in ("auto", "both") and images_dir is None and not (
+            "samples" in read_report(project) if args.refine_from_cache else is_current(project)):  # cached scores keep their classes
+        # classified again after the setting or the rules changed: look at the pictures of the finished model
         image_list = Path(args.outdir).resolve() / "image_list.txt"
         images_dir = next((folder for folder in (Path(args.images) if args.images else None, Path(args.panorama_workdir) / "cubemap" if args.panorama_workdir else None)
                            if folder is not None and folder.is_dir()), None) if image_list.is_file() else None
