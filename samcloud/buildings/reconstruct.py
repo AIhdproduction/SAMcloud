@@ -30,7 +30,7 @@ from samcloud.buildings.regularize import regularize_footprint, regularize_roof_
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
-from samcloud.buildings.roof_plan import edges_on_walls, plan_partition
+from samcloud.buildings.roof_plan import cuts_deep, edges_on_walls, plan_partition
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
 from samcloud.assistant.advisor import resolve as resolve_advisor
@@ -1937,12 +1937,14 @@ def _reconstruct_building(
         baseline = _robust_candidate(roof_source, footprint, planes, settings, ground=ground, ground_fn=ground_fn, max_edge_m=max_edge_m, started=started, raster_resolution=raster_res, low_xyz=low_xyz, check_xyz=check_xyz, outline_options=outline_options)
         timings["labeling"] = time.perf_counter() - stage
         reg_settings = regularize_settings(settings.get("regularize"))
-        if outline_options is not None or (settings.get("roof") or {}).get("line_plan"):  # the line plan straightens the outline itself
+        if outline_options is not None:
             # the facade footprint is already regular; snapping it again would move walls off the facade
             vertex_count = len(footprint.exterior.coords) - 1
-            regular_footprint, footprint_report = footprint, {"vertices_before": vertex_count, "vertices_after": vertex_count, "iou": 1.0, "reason": "facade footprint kept" if outline_options is not None else "line plan"}
+            regular_footprint, footprint_report = footprint, {"vertices_before": vertex_count, "vertices_after": vertex_count, "iou": 1.0, "reason": "facade footprint kept"}
         else:
             regular_footprint, footprint_report = regularize_footprint(footprint, reg_settings)
+            if (settings.get("roof") or {}).get("line_plan") and cuts_deep(footprint, regular_footprint):
+                regular_footprint, footprint_report = footprint, {**footprint_report, "vertices_after": footprint_report["vertices_before"], "iou": 1.0, "reason": "regular outline cuts a strip off the roof"}
         on_raster = raster_res is not None
         # DSM planes are already exact: ridges are intersections of fitted planes and
         # therefore horizontal.  Gradient snapping would only shift them off the DSM, so on

@@ -296,3 +296,18 @@ def test_body_at_the_ridge_and_a_bay_of_a_higher_roof():
     bay = Polygon([(0, 0), (5, 0), (5, 3), (6.5, 3), (6.5, 5), (5, 5), (5, 8), (0, 8)])
     cells, _planes = _draw(lambda x, y: np.where(shapely.contains_xy(bay, x, y), 8.5, 6.0), HOUSE)
     assert len(cells) == 2
+
+
+def test_tips_of_an_oblong_storey_are_no_boxes():
+    storey = rotate(box(3, 5.2, 13, 8.2), 35.0)
+    cells, planes = _draw(lambda x, y: np.where(shapely.contains_xy(storey, x, y), 8.5, 6.0), box(0, 0, 16, 14))
+    top = [cell for cell, plane in zip(cells, planes, strict=True) if _plane_heights(plane, np.asarray(cell.centroid.coords))[0] > 7.0]
+    assert len(top) == 1 and top[0].symmetric_difference(storey).area < 0.08 * storey.area
+
+
+def test_regular_outline_may_take_jags_but_no_strip():
+    from samcloud.buildings.roof_plan import cuts_deep
+
+    jagged = Polygon([(0, 0), (4, 0), (4, -0.4), (6, -0.4), (6, 0), (12, 0), (12, 8), (0, 8)])
+    assert not cuts_deep(jagged, HOUSE)
+    assert cuts_deep(jagged, box(0, 2, 12, 8))

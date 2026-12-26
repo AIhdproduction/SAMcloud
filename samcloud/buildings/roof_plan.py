@@ -65,6 +65,7 @@ BOX_MIN_RISE_M = 0.35      # a small body (lift head, dormer, unit) at least thi
 BOX_MIN_M2 = 0.8           # ... and this large ...
 BOX_FLAT_M = 0.2           # ... whose cells lie this close to one top plane (a domed skylight does, a bush does not) ...
 BOX_FLAT_SHARE = 0.7       # ... with this share ...
+BOX_LEVEL_SHARE = 0.25     # ... with at most this share of the roof around it at the same height (it stands free) ...
 BOX_FILL = 0.65            # ... and filling this share of its rectangle is drawn as a box
 
 
@@ -233,7 +234,9 @@ def _boxes(zimg: np.ndarray, labels: np.ndarray, planes: list[RoofPlane], grid: 
     elements modelled apart (chimneys), left out here."""
     from scipy import ndimage
 
-    below, widest = labels.copy(), int(math.ceil(math.sqrt(max_area_m2) / resolution))
+    below, reach = labels.copy(), math.sqrt(max_area_m2) / resolution / 2.0
+    offset = np.arange(-int(reach), int(reach) + 1)
+    disc = np.hypot(offset[:, None], offset[None, :]) <= reach  # fits into a face wider than such a body, whatever its direction
     for index, plane in enumerate(planes):
         mine = labels == index
         others = (labels >= 0) & ~mine
@@ -247,13 +250,13 @@ def _boxes(zimg: np.ndarray, labels: np.ndarray, planes: list[RoofPlane], grid: 
             at = mine & (hosts == host)
             xy = np.column_stack((grid[0][at], grid[1][at]))
             above[at] = _plane_heights(plane, xy) - _plane_heights(planes[host], xy)
-        face = ndimage.binary_opening(mine, structure=np.ones((widest, widest), dtype=bool))
+        face = ndimage.binary_opening(mine, structure=disc)
         raised = ~face & (above > BOX_MIN_RISE_M)
         parts, _count = ndimage.label(ndimage.binary_opening(raised, structure=np.ones((3, 3), dtype=bool)))
         for number, window in enumerate(ndimage.find_objects(parts), start=1):
-            window = tuple(slice(max(item.start - 1, 0), item.stop + 1) for item in window)
+            window = tuple(slice(max(item.start - 3, 0), item.stop + 3) for item in window)
             part = parts[window] == number
-            joint = above[window][ndimage.binary_dilation(part) & mine[window] & ~raised[window]]
+            joint = above[window][ndimage.binary_dilation(part, iterations=3) & mine[window] & ~raised[window]]
             # a bay of a higher roof is no body of its own: at its joint the plane lies above the other face as well
             if part.sum() * resolution ** 2 < max_area_m2 and not (len(joint) and np.median(joint) > BOX_MIN_RISE_M):
                 below[window][part] = np.bincount(hosts[window][part]).argmax()
@@ -265,6 +268,7 @@ def _boxes(zimg: np.ndarray, labels: np.ndarray, planes: list[RoofPlane], grid: 
     blobs, _count = ndimage.label(raised)
     axes, result = np.array((across, (-across[1], across[0]))), []
     for number, window in enumerate(ndimage.find_objects(blobs), start=1):
+        window = tuple(slice(max(item.start - 3, 0), item.stop + 3) for item in window)
         cells = blobs[window] == number
         area = float(cells.sum()) * resolution ** 2
         xy, heights = np.column_stack((grid[0][window][cells], grid[1][window][cells])), zimg[window][cells]
@@ -279,6 +283,10 @@ def _boxes(zimg: np.ndarray, labels: np.ndarray, planes: list[RoofPlane], grid: 
         tops = [_fit(np.column_stack((xy, heights)), host), replace(host, normal=np.array((0.0, 0.0, 1.0)), d=-float(np.median(heights)), slope_deg=0.0)]
         errors = [np.abs(heights - _plane_heights(top, xy)) if top is not None else np.full(len(xy), np.inf) for top in tops]
         best = 0 if np.median(errors[0]) < 0.7 * np.median(errors[1]) else 1  # flat unless the slope is measured
+        ring = ndimage.binary_dilation(cells, iterations=3) & ~ndimage.binary_dilation(cells) & np.isfinite(zimg[window])
+        level = np.abs(zimg[window][ring] - _plane_heights(tops[best], np.column_stack((grid[0][window][ring], grid[1][window][ring])))) <= BOX_FLAT_M
+        if len(level) and level.mean() > BOX_LEVEL_SHARE:
+            continue  # the edge strip of a neighbouring face
         if float(np.mean(errors[best] <= BOX_FLAT_M)) >= BOX_FLAT_SHARE:
             result.append((rectangle, tops[best]))
     return result, below
@@ -776,11 +784,18 @@ def plan_partition(footprint: Polygon, raster_xyz: np.ndarray, planes: list[Roof
     return partition, np.asarray([shape_labels[item] for item in order], dtype=int), planes
 
 
-__all__ = ["merge_noise_regions", "plan_partition"]
-
-
 WALL_CORNER_M = 0.18  # a roof corner this close to a wall corner is that corner ...
 WALL_EDGE_M = 0.10    # ... and a roof edge this close to a wall stands on it (one raster cell; no measurable overhang)
+
+
+CUT_DEPTH_M = 0.8     # an outline drawn more regular may move an edge inwards by this much ...
+CUT_AREA_M2 = 0.5     # ... beyond it only over this area
+
+
+def cuts_deep(outline: Polygon, regular: Polygon) -> bool:
+    """Whether ``regular`` leaves a strip of ``outline`` out (an eave moved inwards), not only its jags."""
+    half = CUT_DEPTH_M / 2.0
+    return outline.difference(regular).buffer(-half).buffer(half).area > CUT_AREA_M2
 
 
 def edges_on_walls(cells: list[Polygon], facade: Polygon) -> list[Polygon] | None:
@@ -812,3 +827,6 @@ def edges_on_walls(cells: list[Polygon], facade: Polygon) -> list[Polygon] | Non
         return None
     joined = shapely.union_all(result)
     return result if abs(joined.area - sum(cell.area for cell in result)) < 0.01 else None
+
+
+__all__ = ["cuts_deep", "edges_on_walls", "merge_noise_regions", "plan_partition"]
