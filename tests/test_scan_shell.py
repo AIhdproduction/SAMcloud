@@ -557,3 +557,28 @@ def test_a_sliver_thinner_than_the_grid_stops_no_export():
     assert len(roof._triangles([[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]])) == 2
     sliver = [(0.0, 0.0), (1.0, 0.0), (0.5, 0.0), (0.2, 0.0)]
     assert len(roof._triangles([sliver])) == 2
+
+
+def test_openings_take_no_more_from_a_wall_than_stands_there():
+    from samcloud.bim.core.geometry.openings import apply_openings
+    from samcloud.bim.core.geometry.roof import TopFace, _with_top
+
+    scene = build_scene(scene_tests.make_plan())
+    wall = next(item for item in compute_scene_geometry(scene).walls.values() if item.opening_cuts and abs(item.direction[0]) > 0.99)
+    x, y = wall.axis_start[0] - wall.origin[0], wall.axis_start[1] - wall.origin[1]
+    side = wall.direction[0]
+
+    def strip(low, high):
+        ends = sorted((x + side * low, x + side * high))
+        return Polygon(wall.footprint_relative_to(wall.origin)).intersection(box(ends[0], y - 9, ends[1], y + 9))
+
+    # 1 m of the wall is left (from 1 to 2 m along it), 1 m high at one end and 2 m at the other
+    base = wall.base_z
+    short = _with_top(wall, [TopFace(strip(1, 2), (side, 0.0, base - side * x))])
+    hole = SimpleNamespace(element_id="O", s_min=wall.s_start + 1.5, s_max=wall.s_start + 3.0, z_min=base + 0.5, z_max=base + 5.0)
+    lower = SimpleNamespace(element_id="P", s_min=wall.s_start + 1.5, s_max=wall.s_start + 2.0, z_min=base, z_max=base + 1.0)
+    cut = apply_openings(short, [hole])
+    assert short.gross_side_area == pytest.approx(1.5, abs=0.01) and cut.net_side_area == pytest.approx(1.5 - 0.5 * 1.25, abs=0.01)
+    both = apply_openings(short, [hole, lower])  # they overlap from 0.5 to 1 m above the base
+    assert both.net_side_area == pytest.approx(0.625, abs=0.01) and both.net_volume == pytest.approx(0.625 * wall.thickness, abs=0.01)
+    assert apply_openings(short, [SimpleNamespace(**{**vars(hole), "s_min": wall.s_start, "z_min": base})]).net_side_area == pytest.approx(0.0, abs=1e-6)

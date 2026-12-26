@@ -292,6 +292,24 @@ def without_regions(wall: WallGeometry, regions: Sequence[Polygon], origin: Vec2
     return _with_top(wall, rest) if rest else replace(wall, length=0.0, issues=(*wall.issues, "another wall stands where the whole wall is"))
 
 
+def volume_in(wall: WallGeometry, openings: Polygon) -> float:
+    """Volume of the body of a wall with ``top_faces`` inside ``openings`` (side view: distance along the wall, height above its base)."""
+    (dx, dy), ax, ay = wall.direction, wall.axis_start[0] - wall.origin[0], wall.axis_start[1] - wall.origin[1]
+    breaks = sorted({s for part in _parts(openings) for ring in (part.exterior, *part.interiors) for s, _z in ring.coords})
+    low, high = min(openings.bounds[1], 0.0) - 1.0, openings.bounds[3] + 1.0
+    reach, removed = 2 * wall.thickness + 1.0, 0.0
+    for start, end in zip(breaks, breaks[1:]):
+        band = Polygon([(ax + dx * (s - wall.s_start) - dy * t, ay + dy * (s - wall.s_start) + dx * t) for s, t in ((start, -reach), (end, -reach), (end, reach), (start, reach))])
+        crossed = LineString([((start + end) / 2, low), ((start + end) / 2, high)]).intersection(openings)
+        levels = [(part.bounds[1], part.bounds[3]) for part in getattr(crossed, "geoms", [crossed]) if part.length > 0]
+        for face in wall.top_faces:
+            for part in _parts(face.outline.intersection(band)):
+                for bottom, top in levels:
+                    over = [volume([TopFace(piece, face.plane) for piece in _above(part, face.plane, wall.base_z + z)], wall.base_z + z) for z in (bottom, top)]
+                    removed += over[0] - over[1]
+    return removed
+
+
 def _with_top(wall: WallGeometry, faces: Sequence[TopFace]) -> WallGeometry:
     body, top = volume(faces, wall.base_z), top_z(faces)
     side = body / wall.thickness
@@ -346,4 +364,4 @@ def touches_slope(ceilings: Sequence[tuple[Polygon, Plane]], region: Polygon) ->
     return any(abs(a) + abs(b) > 1e-6 for a, b, _ in over) or (bool(over) and max(c for *_, c in over) - min(c for *_, c in over) > SAME_Z)
 
 
-__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "connected", "over_whole_width", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "upstand_faces", "volume", "without_regions"]
+__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "connected", "over_whole_width", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "upstand_faces", "volume", "volume_in", "without_regions"]
