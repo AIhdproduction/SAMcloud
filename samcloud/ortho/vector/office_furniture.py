@@ -59,13 +59,19 @@ _LEG_MIN_POINTS = 50
 # a wider or larger level surface is a platform, not a table (long rows are 2 m deep at most)
 _MAX_TABLE_SHORT, _MAX_TABLE_AREA = 2.6, 20.0
 _STAIRS, _RAILING = 7, 8
+# a plan item called table / desk must be one: tables from other sources are held to these
+_ITEM_HEIGHT, _ITEM_MIN_AREA, _ITEM_MIN_SHORT, _SLIVER_AREA = (0.55, 1.25), 0.15, 0.30, 0.05
 
 _TABLE_NAMES = ("table", "desk", "dining table", "coffee table")
 _OTHER_NAMES = ("kitchen counter", "kitchen cabinet", "kitchen sink", "stove", "washbasin", "bed", "mattress", "blanket", "cushion", "sofa",
                 "armchair", "chest of drawers", "shelf", "bookcase", "sideboard", "tv stand", "wardrobe", "radiator")
 _CHAIR_NAMES = ("chair", "stool")
+_SEAT_WORDS = ("chair", "stool", "seat", "bench", "sofa", "couch", "stuhl", "hocker")  # a fine label of something to sit on
 _REPLACEABLE = frozenset({"table", "desk", "dining table", "coffee table", "a-furn", "möbel", "objekt", "furniture", "tisch",
                           "schreibtisch", "esstisch", "couchtisch"})
+# cabinet outlines a measured table may narrow (kitchen units are left as they are)
+_STORAGE = frozenset({"shelf", "bookcase", "sideboard", "cabinet", "wardrobe", "chest of drawers", "regal", "bücherregal", "schrank",
+                      "kleiderschrank", "kommode"})
 _CHAIR_LABELS = frozenset({"chair", "stuhl", "stool", "hocker"})
 _GENERIC_LABELS = frozenset({"a-furn", "möbel", "objekt", "furniture"})
 
@@ -175,12 +181,13 @@ def _surfaces(xy: np.ndarray, h: np.ndarray, raster: _Raster) -> list[tuple[floa
     return result
 
 
-def _closed_sides(corners: list[np.ndarray], xy: np.ndarray, h: np.ndarray, wall: np.ndarray, raster: _Raster, top: float) -> list[tuple[float, float]]:
-    """(share closed from floor to top, side length) of each outline side; samples at a wall are not judged."""
+def _closed_sides(corners: list[np.ndarray], xy: np.ndarray, h: np.ndarray, wall: np.ndarray, raster: _Raster, top: float,
+                  bins: list[tuple[float, float]] | None = None) -> list[tuple[float, float]]:
+    """(share closed over all height ``bins`` (default floor to top), side length) of each side; samples at a wall are not judged."""
     ring = np.asarray(corners)
     low, high = ring.min(0) - 0.1, ring.max(0) + 0.1
     near = np.flatnonzero((xy[:, 0] >= low[0]) & (xy[:, 0] <= high[0]) & (xy[:, 1] >= low[1]) & (xy[:, 1] <= high[1]) & (h >= 0.08) & (h <= top - 0.08))
-    bins = [(0.08, 0.28), (0.28, 0.48), (0.48, max(top - 0.08, 0.52))]
+    bins = bins or [(0.08, 0.28), (0.28, 0.48), (0.48, max(top - 0.08, 0.52))]
     masks = [cv2.dilate(raster.mask(xy[near[(h[near] >= a) & (h[near] < b)]]), _kernel(3)) for a, b in bins]
     sides = []
     for start, end in zip(corners, corners[1:] + corners[:1]):
@@ -277,6 +284,15 @@ def find_tables(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
         if not stools and ((len(closed) >= 2 and table_share < 0.7) or (long_closed and table_share < 0.3)):
             refuse(f"closed to the floor ({', '.join(f'{s:.2f}' for s, _ in sides)})")
             continue
+        if not stools and len(sides) >= 2 and min(share for share, _ in sides) >= _CLOSED_SIDE:
+            refuse("a body closed to the floor on every side")
+            continue
+        if table_share < 0.2:  # unlabelled: a bed, a mattress stack or a box has no room under its plate
+            under = _closed_sides(corners, xy, h, wall, raster, top, [(top - 0.30, top - 0.10)])
+            long_under = [share for share, side in under if side > 0.8 * max(length, width)]
+            if long_under and min(long_under) >= _CLOSED_SIDE:
+                refuse("no room under the plate")
+                continue
         polygon, shape = Polygon(corners), "rect"
         if top > _STANDING_FROM and table_share < 0.5 and not stools:  # a high top is a counter or cabinet, unless open below with seats at it
             seats = xy[np.isin(names, _CHAIR_NAMES) & (h < top)]
@@ -780,6 +796,11 @@ def _shape_of(entity: dict[str, Any], scale: float) -> Polygon | None:
     return polygon if polygon.geom_type == "Polygon" and not polygon.is_empty else None
 
 
+def _short_side(polygon: Polygon) -> float:
+    ring = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords)
+    return float(min(np.hypot(*(ring[1] - ring[0])), np.hypot(*(ring[2] - ring[1]))))
+
+
 def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_metre: float) -> None:
     """Plan item of a measured table / chair: its measured height and a clean standard shape, which the 3D reconstruction
     leaves as it is (``fit["measured_by"]``)."""
@@ -827,9 +848,19 @@ def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_met
     item.fit = {"measured_by": "office_furniture", "points": int(info["points"])}
 
 
-def unproven_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, tables: list[Polygon], floor_z: float,
-                   units_per_metre: float) -> bool:
-    """A chair away from every table that its points do not prove (plan units, ``names`` = fine label of every point)."""
+def _labelled_otherwise(xy: np.ndarray, h: np.ndarray, names: np.ndarray, outline: Polygon) -> bool:
+    """Positive evidence against a chair: most points there carry the label of something else (no label proves nothing)."""
+    pick = names[(h > 0.05) & (h < 1.4) & shapely.contains_xy(outline, xy[:, 0], xy[:, 1])]
+    if not len(pick):
+        return False
+    seats = [name for name in np.unique(pick) if any(word in name for word in _SEAT_WORDS)]
+    sits = np.isin(pick, seats)
+    return float(np.mean((pick != "") & ~sits)) >= 0.5 and float(np.mean(sits)) < _MIN_CHAIR_SHARE
+
+
+def disproven_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, tables: list[Polygon], floor_z: float,
+                    units_per_metre: float) -> bool:
+    """A chair away from every table whose points say it is something else (plan units, ``names`` = fine label of every point)."""
     upm = float(units_per_metre)
 
     def metres(shape: Polygon) -> Polygon:
@@ -839,22 +870,99 @@ def unproven_chair(points: np.ndarray, names: np.ndarray, footprint: Polygon, ta
     if any(metres(table).distance(outline) <= _ALONE for table in tables):
         return False
     xy, h = points[:, :2] / upm, (points[:, 2] - floor_z) / upm
-    return not _proven_alone(seat_of(xy, h, outline), xy, h, names, outline)
+    return _labelled_otherwise(xy, h, names, outline)
+
+
+def free_top(table: Found, xy: np.ndarray, h: np.ndarray, cls: np.ndarray, chairs: list[Found]) -> bool:
+    """A desk-high plate that is no corpus: no long side closed from floor to top, and two or more chairs along a long side."""
+    if not _MIN_TOP <= table.top_m <= _STANDING_FROM:
+        return False
+    corners = [np.asarray(point) for point in table.polygon.minimum_rotated_rectangle.exterior.coords[:4]]
+    low, high = np.min(corners, axis=0) - 0.3, np.max(corners, axis=0) + 0.3
+    near = np.all((xy >= low) & (xy <= high), axis=1)
+    size = np.ceil((high - low) / _CELL).astype(int) + 1
+    raster = _Raster(float(low[0]), float(low[1]), int(size[0]), int(size[1]))
+    wall = cv2.dilate(raster.mask(xy[near & (cls == _WALL) & (h > 0.2) & (h < 1.2)]), _kernel(9))
+    edges = list(zip(corners, corners[1:] + corners[:1]))
+    longest = max(float(np.hypot(*(b - a))) for a, b in edges)
+    sides = [share for share, length in _closed_sides(corners, xy[near], h[near], wall, raster, table.top_m) if length > 0.8 * longest]
+    if not sides or max(sides) >= _CLOSED_SIDE:
+        return False
+    return any(sum(shapely.LineString([a, b]).distance(chair.polygon.centroid) <= 0.6 for chair in chairs) >= 2
+               for a, b in edges if np.hypot(*(b - a)) > 0.8 * longest)
+
+
+def _plate_shows(points: np.ndarray, outline: Polygon, top: float, units_per_metre: float) -> bool:
+    """Half of the outline (5 cm cells) has points at its top height."""
+    x0, y0, x1, y1 = outline.bounds
+    level = points[(np.abs(points[:, 2] - top) <= 0.03 * units_per_metre) & (points[:, 0] >= x0) & (points[:, 0] <= x1)
+                   & (points[:, 1] >= y0) & (points[:, 1] <= y1)]
+    level = level[shapely.contains_xy(outline, level[:, 0], level[:, 1])]
+    cell = 0.05 * units_per_metre
+    return len(np.unique(np.floor(level[:, :2] / cell).astype(np.int64), axis=0)) * cell**2 >= 0.5 * outline.area
+
+
+def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: float, units_per_metre: float) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Plan "tables" that cannot be one (not measured by this module, not set by a person or the assistant): a sliver is removed; one
+    too low, high or small becomes plain furniture unless the points (plan units) show a low coffee / high table top there."""
+    upm = float(units_per_metre)
+    kept: list[Any] = []
+    report: list[dict[str, Any]] = []
+    for item in items:
+        outline = Polygon(item.footprint) if len(item.footprint) >= 3 else Polygon()
+        if (str(item.semantic_label or "").strip().lower() not in ("table", "desk") or (item.fit or {}).get("measured_by")
+                or item.z_source in ("assistant", "user") or item.z_max is None or not outline.is_valid):
+            kept.append(item)
+            continue
+        area, height = outline.area / upm**2, (float(item.z_max) - floor_z) / upm
+        if area < _SLIVER_AREA:
+            report.append({"id": item.id, "removed": True, "area_m2": round(area, 3)})
+            continue
+        short = _short_side(outline) / upm
+        plausible = _ITEM_HEIGHT[0] <= height <= _ITEM_HEIGHT[1] and area >= _ITEM_MIN_AREA and short >= _ITEM_MIN_SHORT
+        if not plausible and not (area >= 0.25 and short >= 0.35 and height >= 0.25 and points is not None and len(points)
+                                  and _plate_shows(points, outline, float(item.z_max), upm)):
+            report.append({"id": item.id, "from": item.label, "to": "Möbel", "top_m": round(height, 2), "area_m2": round(area, 2)})
+            item.label, item.semantic_label = "Möbel", "furniture"
+        kept.append(item)
+    return kept, report
 
 
 def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Found], chairs: list[Found], units_per_metre: float,
-                      blocks: tuple[Polygon, ...] | list[Polygon] = (), proven: Callable[[Polygon], bool] | None = None) -> dict[str, int]:
+                      blocks: tuple[Polygon, ...] | list[Polygon] = (), disproven: Callable[[Polygon], bool] | None = None,
+                      free: Callable[[Found], bool] | None = None) -> dict[str, int]:
     """Measured tables and chairs take the place of the plan's fragments of them; nothing else is touched or doubled.
-    A chair the plan has that ``proven`` (outline in metres) does not confirm on the points is removed."""
+    A chair the plan has that ``disproven`` (outline in metres) refutes on the points is removed. A cabinet outline over a
+    table that ``free`` shows to be no corpus is cut back to what lies beside the table (nothing left: removed)."""
     scale = float(units_per_metre)
     furniture = layers.setdefault("A-FURN", [])
     old = [(entity, shape, str(entity.get("_semantic_label") or entity.get("_label") or "a-furn").strip().lower())
            for name in ("A-FURN", "A-EINB") for entity in layers.get(name, []) if (shape := _shape_of(entity, scale)) is not None]
     gone: list[dict[str, Any]] = []
     new: list[Found] = []
+    cut_off: list[Polygon] = []
+    open_tops = unary_union([table.polygon for table in tables if free is not None and free(table)] or [Polygon()]).buffer(0.05)
+    for index, (entity, shape, label) in enumerate(old):
+        if label not in _STORAGE or shape.intersection(open_tops).area <= 0.2:
+            continue
+        rest = shape.difference(open_tops)
+        pieces = [piece for piece in getattr(rest, "geoms", [rest]) if piece.area >= 0.15 and _short_side(piece) >= 0.25]
+        if not pieces:
+            gone.append(entity)
+            continue
+        piece = max(pieces, key=lambda item: item.area)
+        cut_off.append(shape.difference(piece))
+        entity["points"] = [[float(x) * scale, float(y) * scale] for x, y in list(piece.exterior.coords)[:-1]]
+        entity["holes"] = []
+        point = piece.representative_point()
+        for note in layers.get("A-ANNO", []):
+            if entity.get("_furn_id") is not None and note.get("_furn_id") == entity["_furn_id"]:
+                note["point"] = [point.x * scale, point.y * scale]
+        old[index] = (entity, piece, label)
+    removed = {id(entity) for entity in gone}
     for found in tables:
         replaced = [entry for entry in old if entry[2] in _REPLACEABLE and entry[1].intersection(found.polygon).area >= 0.5 * entry[1].area]
-        replaced_ids = {id(entry[0]) for entry in replaced}
+        replaced_ids = {id(entry[0]) for entry in replaced} | removed
         covered = unary_union([*blocks, *(shape for entity, shape, label in old if id(entity) not in replaced_ids and label not in _CHAIR_LABELS)])
         if covered.intersection(found.polygon).area > 0.4 * found.polygon.area:
             continue  # the plan already has something there (a cabinet, a kitchen, a larger desk)
@@ -867,11 +975,11 @@ def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Foun
         new.append(found)
     replaced_ids = {id(entity) for entity in gone}
     unproven = [entity for entity, shape, label in old
-                if proven is not None and label in _CHAIR_LABELS and id(entity) not in replaced_ids and not proven(shape)]
+                if disproven is not None and label in _CHAIR_LABELS and id(entity) not in replaced_ids and disproven(shape)]
     gone.extend(unproven)
     dead = {id(entity) for entity in gone}
     dead_ids = {entity["_furn_id"] for entity in gone if entity.get("_furn_id") is not None}
-    dead_area = unary_union([shape for entity, shape, _ in old if id(entity) in dead] or [Polygon()]).buffer(0.02)
+    dead_area = unary_union([*(shape for entity, shape, _ in old if id(entity) in dead), *cut_off, Polygon()]).buffer(0.02)
     for name in ("A-FURN", "A-EINB", "A-ANNO", "A-FURN-DETL"):
         if name not in layers:
             continue
@@ -904,7 +1012,7 @@ def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Foun
             "height": (0.08 if found.polygon.area < 1.0 else 0.12) * scale, "rotation": 0.0, "_furn_id": number,
         })
     return {"tables": sum(f.kind != "chair" for f in new), "chairs": sum(f.kind == "chair" for f in new),
-            "replaced": len(dead) - len(unproven), "unproven_chairs_removed": len(unproven)}
+            "replaced": len(dead) - len(unproven), "unproven_chairs_removed": len(unproven), "cabinets_cut_back": len(cut_off)}
 
 
 def add_office_furniture(
@@ -938,8 +1046,13 @@ def add_office_furniture(
               if entity.get("type") == "insert" and (shape := _insert_footprint(entity)) is not None]
     solid = (cls != _WALL) & (cls != 4)
     sxy, sh, snames = xy[solid], h[solid], names[solid]
+    labelled = bool(np.any(names != ""))
     report = merge_into_layers(
         layers, tables, chairs, upm, blocks,
-        lambda shape: _table_distance(tables, shape) <= _ALONE or _proven_alone(seat_of(sxy, sh, shape), sxy, sh, snames, shape))
+        (lambda shape: _table_distance(tables, shape) > _ALONE and _labelled_otherwise(sxy, sh, snames, shape)) if labelled else None,
+        lambda table: free_top(table, xy, h, cls, chairs))
+    if not labelled:
+        report["note"] = "no fine labels: no chairs can be measured, the plan's chairs are kept"
+        _LOGGER.warning("office furniture: %s", report["note"])
     _LOGGER.info("office furniture: %s (%d table(s), %d chair(s) measured); surfaces refused: %s", report, len(tables), len(chairs), refused)
     return report

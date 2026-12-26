@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from shapely.geometry import Polygon, box
 
 from samcloud.bim.plan_model import PlanFurniture
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, WallRun, _Face, _facade_flucht
-from samcloud.ortho.vector.plan_furniture_tidy import FurnitureTidySettings, tidy_plan_furniture
+from samcloud.ortho.vector.plan_furniture_tidy import FurnitureTidySettings, desks_under_monitors, tidy_plan_furniture
 
 
 def _ring(x0, y0, x1, y1):
@@ -118,3 +119,11 @@ def test_switch_off_changes_nothing() -> None:
     items = _kitchen()
     out, report = tidy_plan_furniture(items, [], None, 0.0, 1.0, FurnitureTidySettings(enabled=False))
     assert out is items and report == {}
+
+
+def test_a_lowered_desk_keeps_no_monitor_in_its_mesh() -> None:
+    desk = _item("F001", "Schreibtisch", "desk", "A-FURN", (0.0, 0.0, 1.6, 0.8), 0.0, 1.26)
+    desk.mesh = {"vertices": [[0.0, 0.0, 0.0], [1.6, 0.0, 0.83], [0.8, 0.4, 1.26]], "faces": [[0, 1, 2]]}
+    monitor = _monitor("F002", (0.5, 0.3, 1.0, 0.4), z0=0.83)
+    desks_under_monitors([desk, monitor], [], None, 0.0, 1.0, FurnitureTidySettings(), {})
+    assert desk.z_max == pytest.approx(0.83) and max(v[2] for v in desk.mesh["vertices"]) == pytest.approx(0.83)

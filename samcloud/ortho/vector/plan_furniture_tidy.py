@@ -1154,6 +1154,8 @@ def desks_under_monitors(
             {**solid, "z_max": min(float(solid["z_max"]), top)} for solid in desk.solids
         ]
         desk.default_height_m = round((top - floor_z) / upm, 3)
+        if desk.mesh:  # the monitors in the mesh are not part of the desk body
+            desk.mesh = {**desk.mesh, "vertices": [[x, y, min(float(z), top)] for x, y, z in desk.mesh["vertices"]]}
         report.setdefault("desk_tops_lowered", []).append(
             {
                 "id": desk.id,

@@ -2439,10 +2439,14 @@ def build_plan_model(
         kitchen_points=_KITCHEN_POINTS[0] if _KITCHEN_POINTS else None,
     )
     _KITCHEN_POINTS.clear()
+    from samcloud.ortho.vector.office_furniture import check_table_items
+
+    furniture, implausible_tables = check_table_items(furniture, class_points, float(level.floor_z), upm)
     extra = {
         **(source_extra or {}),
         **({"furniture_recon": recon_report} if recon_report else {}),
         **({"furniture_tidy": tidy_report} if tidy_report else {}),
+        **({"implausible_tables": implausible_tables} if implausible_tables else {}),
     }
     if depth_report:
         extra["depth_furniture"] = depth_report

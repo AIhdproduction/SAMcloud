@@ -203,6 +203,7 @@ def _run_top_for(work: _Work, works: list[_Work], tops: dict[tuple, float]) -> f
 
 
 _CHAIR_MIN_TOP_M = 0.45
+_BACKED_CHAIRS = ("chair", "stuhl", "office chair", "bürostuhl", "buerostuhl")  # stools and benches may be lower
 
 
 def _apply(work: _Work, model: str, solids: list[Solid], mesh: Mesh | None, fit: dict[str, Any]) -> None:
@@ -422,8 +423,9 @@ def reconstruct_items(
         else:
             fit["reason"] = "too few points" if len(points) < settings.min_points else "footprint poorly covered"
         # the floor-anchored cleaning can cut a sparse chair down to its legs: that is no measured height
-        lowest_top = _CHAIR_MIN_TOP_M if work.family == "chair" else 0.10
-        if accepted and work.family == "chair" and max([s.z1 for s in solids] + ([float(mesh.vertices[:, 2].max())] if mesh is not None else [])) < lowest_top:
+        backed = work.family == "chair" and str(work.item.semantic_label or work.item.label or "").strip().lower() in _BACKED_CHAIRS
+        lowest_top = _CHAIR_MIN_TOP_M if backed else 0.10
+        if accepted and backed and max([s.z1 for s in solids] + ([float(mesh.vertices[:, 2].max())] if mesh is not None else [])) < lowest_top:
             accepted, fit["reason"] = False, "lower than a seat"
         if accepted:
             fit["model"] = model

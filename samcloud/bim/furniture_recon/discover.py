@@ -197,12 +197,12 @@ def discover_missing_items(
             footprint = rectangle
             z_range = (floor_z, floor_z + z_top * upm)
             if rule.semantic == "chair":
-                from samcloud.ortho.vector.office_furniture import unproven_chair
+                from samcloud.ortho.vector.office_furniture import disproven_chair
 
                 tables = [polygon for item, polygon in outlines if str(item.semantic_label or "").lower() in _TABLE_LABELS]
                 fine = np.array(["", *cloud.fine_names])[cloud.fine[order[start:stop]]]
-                if unproven_chair(member, fine, rectangle, tables, floor_z, upm):
-                    skip(identifier, label, "no seat or legs and no table near")
+                if disproven_chair(member, fine, rectangle, tables, floor_z, upm):
+                    skip(identifier, label, "labelled as something else and no table near")
                     continue
         ring = [[float(x), float(y)] for x, y in list(footprint.exterior.coords)[:-1]]
         item = item_factory(

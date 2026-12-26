@@ -961,3 +961,12 @@ def test_a_plan_item_with_instance_id_0_does_not_take_the_unassigned_points_away
     far = ItemDescriptor("B", shapely_box(9.0, 9.0, 10.0, 10.0), "none", 0)
     core = np.flatnonzero(xyz[:, 0] <= 0.8)
     assert len(grown_indices(cloud, ring_item, [far], core, 0.3, 0.2, families)) > 0  # not emptied by id 0 in the foreign list
+
+
+def test_pipeline_keeps_the_shape_of_a_low_bench() -> None:
+    rng = np.random.default_rng(17)
+    seat = box_points(rng, 0.0, 1.2, 0.0, 0.35, 0.36, 0.40)
+    legs = [box_points(rng, x, x + 0.05, y, y + 0.05, 0.0, 0.38) for x in (0.02, 1.13) for y in (0.02, 0.28)]
+    items = [_item("F032", "Bank", "bench", shapely_box(0.0, 0.0, 1.2, 0.35))]
+    reconstruct_items(items, _cloud((scan(rng, seat, *legs), "chair")), units_per_metre=1.0, floor_z=0.0, ceiling_z=2.5, settings=SETTINGS)
+    assert items[0].z_max == pytest.approx(0.40, abs=0.05) and items[0].z_source != "default"
