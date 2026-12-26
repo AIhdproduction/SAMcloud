@@ -779,6 +779,7 @@ def _corner_gaps(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, f
 
 
 RAY_DOOR = "scan-ray"  # evidence of a door laser rays passed, or whose closed leaf was seen: a hole measured in it is its glass, no window
+LEAF_DOOR = "scan-leaf"  # its closed leaf was measured from edge to edge: a wider hole beside it is something hidden
 JAMB_CELLS = 7  # looked at beside a door leaf, 0.35 m
 LEAF_M = (0.55, 1.40)  # width of a door leaf
 
@@ -1055,7 +1056,9 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
     corners = len(candidates)
     candidates += [(pane.center, pane.axis, pane.width, pane.thickness) for pane in scan.fanlights]
     closed = len(candidates)
-    candidates += _closed_leaves(scan) + _solid_leaves(scan)
+    candidates += _closed_leaves(scan)
+    solid = len(candidates)
+    candidates += _solid_leaves(scan)
     glass = len(candidates)
     candidates += _glass_leaves(scan, candidates[:gaps])
     leaves = len(candidates)
@@ -1120,7 +1123,7 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
             continue
         result = [opening for opening in result if not any(opening is other for other in beside)]
         result.append(Opening("DOOR" if is_door else "passage", (float(middle[0] * upm), float(middle[1] * upm)), width * upm,
-                              math.atan2(axis[1], axis[0]) % math.pi, thickness * upm, evidence=RAY_DOOR if is_door and (proved or closed <= index < leaves) else "scan-wall", class_evidence=doors))
+                              math.atan2(axis[1], axis[0]) % math.pi, thickness * upm, evidence=LEAF_DOOR if solid <= index < leaves else RAY_DOOR if is_door and (proved or closed <= index < leaves) else "scan-wall", class_evidence=doors))
     return result
 
 

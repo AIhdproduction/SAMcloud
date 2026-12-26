@@ -178,6 +178,11 @@ def test_door_proved_by_laser_rays_is_not_lost_to_a_hole_in_its_leaf() -> None:
     kinds = [[item.kind for item in points_only_detection({points_only.line.id: points_only}, [door], plan, config).openings] for door in (seed, replace(seed, evidence="scan-ray"))]
     assert kinds == [["window"], ["door"]]
 
+    evidence, plan, config = build_evidence(Scene(holes=[(1.0, 2.6, 0.0, 2.1)]))
+    points_only = build_line_evidence(evidence.line, evidence.grids, None, config)
+    widths = [[round(item.width_m, 1) for item in points_only_detection({points_only.line.id: points_only}, [replace(seed_door("O009", 1.5, 0.9), evidence=item)], plan, config).openings] for item in ("scan-ray", "scan-leaf")]
+    assert widths == [[pytest.approx(1.6, abs=0.11)], [0.9]]  # rays pass one leaf of two; a closed leaf was measured, a cupboard hides the wall beside it
+
 
 def test_plan_door_gives_way_only_to_an_opening_of_its_own_wall() -> None:
     from dataclasses import replace

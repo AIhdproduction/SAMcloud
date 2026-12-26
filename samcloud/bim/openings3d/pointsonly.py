@@ -361,7 +361,10 @@ def points_only_detection(evidence: dict[str, LineEvidence], seeds: list[SeedLik
     for seed in seeds:
         if seed.kind not in ("door", "passage"):
             continue
-        proved = getattr(seed, "evidence", "") == "scan-ray"  # laser rays passed it or its closed leaf was seen: a hole measured in it is no window
+        leaf = getattr(seed, "evidence", "") == "scan-leaf"  # measured from edge to edge: a much wider hole goes on behind what hides the wall
+        if leaf:
+            kept = [r for r in kept if r.kind == "window" or r.width_m <= 1.3 * seed.width_m or not _spans_overlap(r, seed, upm)]
+        proved = leaf or getattr(seed, "evidence", "") == "scan-ray"  # laser rays passed it or its closed leaf was seen: a hole measured in it is no window
         if proved:
             kept = [r for r in kept if r.kind != "window" or not _spans_overlap(r, seed, upm)]
         # shortcut: a door read from the 2D section alone ("gap") may be a shelf in front of the wall, it goes on giving way to any opening near it
