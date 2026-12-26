@@ -354,11 +354,11 @@ def test_moge2_provider_applies_mask_and_passes_fov() -> None:
     provider._last_key = None
     provider._last_output = None
     depth = provider.predict(np.zeros((4, 5, 3), np.uint8), fov_x=90.0)
-    assert provider.network.kwargs == {"num_tokens": 1200, "fov_x": 90.0}
+    assert provider.network.kwargs == {"num_tokens": 1200, "use_fp16": False, "fov_x": 90.0}
     assert depth[0, 0] == 0.0 and np.all(depth[1] == 0.0)
     assert np.all(depth[2:] == 2.0)
     provider.predict(np.zeros((4, 5, 3), np.uint8))
-    assert provider.network.kwargs == {"num_tokens": 1200}
+    assert provider.network.kwargs == {"num_tokens": 1200, "use_fp16": False}
 
 
 def test_view_fov_of_a_cubemap_face_is_90_degrees() -> None:

@@ -75,7 +75,7 @@ DEFAULTS: dict[str, Any] = {
     # least this many COLMAP pixels to check it against (MoGe-2's metric scale varies per image: 0.55-1.17
     # among well-aligned views). Depth-Anything keeps the old check (< 50 pixels = accepted unchecked).
     "moge2_global_check_min_pixels": 500,
-    # Providers with several candidates per view (MoGe-2): largest relative distance to the other good candidates.
+    # Providers with several candidates per view (MoGe-2): largest relative distance to the nearest other good one.
     "candidate_agreement": 0.1,
 }
 
@@ -404,7 +404,8 @@ class MoGe2Provider:
         tensor = torch.tensor(
             image / 255.0, dtype=torch.float32, device=self.device
         ).permute(2, 0, 1)
-        kwargs: dict[str, Any] = {"num_tokens": num_tokens}
+        # half precision fails on the CPU ("Input type (c10::Half) and bias type (float)")
+        kwargs: dict[str, Any] = {"num_tokens": num_tokens, "use_fp16": str(self.device).startswith("cuda")}
         if fov_x is not None:
             kwargs["fov_x"] = float(fov_x)
         with torch.no_grad():
@@ -565,8 +566,8 @@ def align_best_candidate(
     """Fit every candidate to COLMAP, keep the one with the smallest error, drop where the other good ones disagree.
 
     ``max_fit_error`` stays the limit for every candidate. COLMAP measures little on plain walls and ceilings, so a
-    candidate can fit and still be wrong there; the median distance to the other candidates (those with at most twice
-    the best error) shows such areas. A single good candidate is used as it is.
+    candidate can fit and still be wrong there. A pixel stays only when at least one other candidate (with at most twice
+    the best error) confirms it. A single good candidate is used as it is.
     """
     fits = [align_to_colmap(prediction, colmap_depth, settings, masked=masked) for prediction in predictions]
     good = sorted((fit for fit in fits if fit[0] is not None), key=lambda fit: fit[1]["median_error"])
@@ -575,7 +576,7 @@ def align_best_candidate(
     aligned, info = good[0]
     others = [other for other, found in good[1:] if found["median_error"] <= 2 * info["median_error"]]
     if others:
-        distance = np.median([np.abs(other - aligned) for other in others], axis=0)
+        distance = np.min([np.abs(other - aligned) for other in others], axis=0)
         aligned = np.where(distance < float(settings["candidate_agreement"]) * aligned, aligned, 0.0).astype(np.float32)
     return aligned, info
 
