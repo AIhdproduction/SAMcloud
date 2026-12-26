@@ -805,6 +805,37 @@ def _doorways(hits: np.ndarray) -> list[tuple[int, int]]:
             if (b - a) * ALONG_M >= 0.60 and hits[a:b, :3].any(axis=1).mean() >= 0.5]  # below 0.8 m a mirror or a hatch has not begun
 
 
+JAMB_REACH_M = 0.25  # the open leaf and the depth of the frame hide this much of the opening from the rays
+
+
+def _to_jambs(scan: ScanWalls, origin: np.ndarray, axis: np.ndarray, a: float, b: float, thickness: float) -> tuple[float, float]:
+    """Ends (in columns from ``origin``) of the closed leaf in a stretch passed by rays: its plane goes on to the edges of the frame or of a crossing
+    wall, which leave it over the height of a door.  An end without such an edge stays where the rays end.  The leaf that stands
+    open in the other scan leaves the plane like a jamb, on the side it opens to: both sides are read, the wider one counts."""
+    width = (b - a) * ALONG_M
+    relative = scan.frames[:, :2] - origin - axis * (a + b) / 2 * ALONG_M
+    along, across, height = relative @ axis, relative @ np.asarray((-axis[1], axis[0])), scan.frames[:, 2]
+    near = (np.abs(along) <= width / 2 + JAMB_REACH_M + 0.05) & (np.abs(across) <= thickness / 2 + 0.12) & (height > 0.2) & (height < 1.9)
+    along, across, bins = along[near], across[near], (height[near] / 0.1).astype(int)
+    leaf = np.abs(along) < width / 2 - 0.05
+    if leaf.sum() < 50:
+        return a, b
+    counts, edges = np.histogram(across[leaf], bins=np.arange(-thickness / 2 - 0.12, thickness / 2 + 0.13, 0.01))
+    off = across - edges[counts.argmax()] - 0.005
+
+    def end(side: int, front: int) -> float:
+        for place in np.arange(width / 2, width / 2 + JAMB_REACH_M, 0.01):
+            beside, edge = np.abs(side * along - place) <= 0.01, (front * off > HANDLE_M[0]) & (front * off < 0.12)
+            if len(np.unique(bins[beside & edge])) >= 0.7 * 17:
+                return float(np.median(side * along[edge & (np.abs(side * along - place - 0.01) <= 0.02)]))
+            if len(np.unique(bins[beside & (np.abs(off) <= 0.015)])) < 0.5 * 17:
+                break  # the leaf does not go on
+        return width / 2
+
+    low, high = max(((end(-1, front), end(1, front)) for front in (-1, 1)), key=sum)
+    return (a + b) / 2 - low / ALONG_M, (a + b) / 2 + high / ALONG_M
+
+
 def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
     """Stretches (as :func:`_gaps`) of an inner wall surface that rays of another scan pass from floor to head height: a door
     that was closed in one scan and open in the other.  Glass lets rays through as well, but it is no surface, and the wall goes
@@ -838,6 +869,7 @@ def _moved_leaves(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, 
                     continue  # beyond the crossing wall lies the next room
                 framed &= goes_on(jamb, axis) and (not len(beside) or bool(np.median(beside) <= 3))  # else the whole surface was moved or lets rays through
             if framed and (b - a) * ALONG_M <= 2.60 and face.solid[a:b].mean() >= 0.8:
+                a, b = _to_jambs(scan, origin, face.direction, a, b, wall.thickness)
                 found.append((origin + face.direction * ((a + b) / 2 * ALONG_M), face.direction, (b - a) * ALONG_M, wall.thickness))
     return found
 

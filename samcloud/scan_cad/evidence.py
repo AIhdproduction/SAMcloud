@@ -293,12 +293,13 @@ def furniture_off_the_flights(plan: Any) -> int:
     return removed
 
 
-def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
+def walls_end_below_stairs(plan: Any, frames: np.ndarray, storey: Any = None) -> int:
     """Mark on every flight of ``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) where walls end at its underside
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.
 
     Not where the points show the wall above the flight as well, higher than a railing: there a wall stands beside or on the stair.
-    The walls below its landing end there too."""
+    The walls below its landing end there too: ``frames`` stop at the ceiling of the storey, often right above a landing; what stands
+    on it is looked up in ``storey`` (:class:`LevelPoints`), whose points reach the next floor."""
     from samcloud.bim.scene_builder import _without_holes
 
     upm = float(plan.units_per_metre)
@@ -364,6 +365,10 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
         drop = float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
         a, b = float(slope * axis[0]), float(slope * axis[1])
         stair["walls_end_below"] = under(clear, [a, b, float(plan.floor_z) + (base - drop - slope * float(foot @ axis)) * upm])
+    if storey is not None and len(frames):
+        higher = np.isin(storey.codes, (100, 103, 104)) & (storey.xyz[:, 2] > frames[:, 2].max())
+        frames = np.vstack((frames[:, :3], storey.xyz[higher]))
+        frames = frames[np.argsort(frames[:, 0])]
     for stair in plan.stairs or []:
         if (below := _under_landing(plan, stair, frames)) is not None:
             known = stair.get("walls_end_below") or []
@@ -373,15 +378,15 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
 
 
 def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict[str, Any] | None:
-    """The walls that carry the landing of ``stair``: seen below it, but not above it although the points reach higher; ``frames`` sorted by x."""
+    """The walls that carry the landing of ``stair``: seen below it, but not above it.  Where no point reaches higher than the landing, those
+    whose own top is no higher than a railing on it; ``frames`` sorted by x."""
     landing = stair.get("landing") or {}
     if len(landing.get("outline") or ()) < 3 or not len(frames):
         return None
     upm = float(plan.units_per_metre)
     outline, top = Polygon(np.asarray(landing["outline"], dtype=float) / upm).buffer(0), (float(landing["z"]) - plan.floor_z) / upm
     highest = min(top + RAILING_M, float(frames[:, 2].max()))
-    if highest < top + 2 * HEIGHT_M:
-        return None  # nothing to look at above the landing
+    blind = highest < top + 2 * HEIGHT_M
     under = []
     for wall in plan.walls:
         line = LineString(np.asarray(wall.centreline, dtype=float) / upm)
@@ -397,7 +402,7 @@ def _under_landing(plan: Any, stair: dict[str, Any], frames: np.ndarray) -> dict
         def shown(low: float, high: float) -> float:
             return len(np.unique(cell[(height > low) & (height < high)])) / columns
 
-        if shown(0.0, top) >= 0.5 and shown(top + 0.05, highest) < 0.3:
+        if shown(0.0, top) >= 0.5 and ((wall.height_m or math.inf) < top + RAILING_M if blind else shown(top + 0.05, highest) < 0.3):
             under.append(band.intersection(outline))
     outlines = [[[float(x) * upm, float(y) * upm] for x, y in piece.exterior.coords[:-1]]
                 for piece in getattr(unary_union(under), "geoms", [unary_union(under)]) if isinstance(piece, Polygon) and piece.area > 1e-3]
@@ -479,11 +484,12 @@ def without_stubs(scan: ScanWalls) -> ScanWalls:
 
 def without_railings(scan: ScanWalls) -> ScanWalls:
     """``scan`` without the parts of its walls that are the railing of a flight: a band clear of the floor and of the ceiling whose
-    lower and upper edge both climb like the stair."""
+    lower and upper edge both climb like the stair.  Nor is a surface a wall that hangs over the seen floor along its whole length
+    on a lower edge climbing like a stair: what hides the foot of a real wall hides the floor before it as well."""
     from dataclasses import replace
 
     cell = 0.10
-    frames, kept = scan.frames[np.argsort(scan.frames[:, 0])], []
+    frames, ground, kept = scan.frames[np.argsort(scan.frames[:, 0])], scan.floor[np.argsort(scan.floor[:, 0])], []
     for wall in scan.walls:
         start, axis, length = _middle(scan, wall)
         columns = max(1, int(round(length / cell)))
@@ -493,6 +499,13 @@ def without_railings(scan: ScanWalls) -> ScanWalls:
         seen = shown >= 3
         seen[:, 0] = False  # the floor itself
         low, top = seen.argmax(axis=1) * cell, (seen.shape[1] - 1 - seen[:, ::-1].argmax(axis=1)) * cell
+        hangs = np.flatnonzero(seen.any(axis=1) & (low > STANDS_M))
+        if len(hangs) * cell >= 0.5 and len(hangs) >= 0.8 * columns:
+            slope, base = np.polyfit(hangs * cell, low[hangs], 1)
+            floor = np.zeros(columns, dtype=bool)
+            floor[np.minimum((_near(ground, start, axis, length, wall.thickness / 2)[1] * columns / length).astype(int), columns - 1)] = True
+            if PITCH[0] <= abs(slope) <= PITCH[1] and np.std(low[hangs] - slope * hangs * cell - base) <= 0.05 and floor[hangs].mean() >= 0.6:
+                continue
         band = np.flatnonzero(seen.any(axis=1) & (low > STANDS_M) & (top < LINTEL_M))
         if len(band) * cell < 0.5 or len(band) < 0.7 * (band[-1] + 1 - band[0]):
             kept.append(wall)

@@ -1786,7 +1786,7 @@ def _generate_indoor_clean_plan(
         if scan is not None:
             columns_in_walls(plan_model)
             columns_once(plan_model)
-            walls_end_below_stairs(plan_model, scan.frames)
+            walls_end_below_stairs(plan_model, scan.frames, shell_points)
             furniture_off_the_flights(plan_model)
             apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and

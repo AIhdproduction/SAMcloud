@@ -438,6 +438,29 @@ def test_the_leaf_of_a_moved_door_is_no_wall_where_it_stands_open() -> None:
     assert left(through) == 4  # no door that moved
 
 
+def test_a_moved_door_is_as_wide_as_its_frame_not_as_the_rays_beside_its_open_leaf() -> None:
+    from samcloud.scan_cad.walls import _moved_leaves
+
+    z = np.arange(0.01, 2.0, 0.02)
+
+    def upright(a: tuple, b: tuple) -> np.ndarray:
+        places = np.linspace(a, b, int(np.hypot(*np.subtract(b, a)) / 0.01) + 1)
+        return np.column_stack((np.repeat(places, len(z), axis=0), np.tile(z, len(places)), np.full(len(places) * len(z), 100.0)))
+
+    y, h = (values.ravel() for values in np.meshgrid(np.arange(0.41, 1.2, 0.02), np.arange(0.22, 2.0, 0.05)))
+    rays = np.column_stack((np.full(len(y), 1.0), y, h, np.full(len(y), -1.5), y, h))
+    leaf, before, behind = ((0.0, 0.2), (0.0, 1.2), (1.0, 0.0)), ((-1.0, 0.2), (1.5, 0.2), (0.0, 1.0)), ((-1.0, 1.2), (1.5, 1.2), (0.0, -1.0))
+    closed, opened = upright((0.0, 0.2), (0.0, 1.2)), upright((0.0, 0.32), (0.9, 0.34))  # hung with an offset: a false jamb inside the opening
+    jambs = np.vstack((upright((-0.3, 0.2), (0.0, 0.2)), upright((-0.3, 1.2), (0.0, 1.2))))
+
+    def width(*frames: np.ndarray) -> list:
+        return [round(w, 2) for _, axis, w, _ in _moved_leaves(_faced([leaf, before, behind], rays=rays, frames=np.vstack(frames))) if abs(axis[1]) > 0.9]
+
+    (narrow,) = width(closed)
+    assert narrow <= 0.85  # no edge to be seen: as far as the rays pass
+    assert width(closed, opened, jambs) == pytest.approx([1.0], abs=0.03)
+
+
 def test_the_railing_of_a_flight_is_no_wall() -> None:
     from samcloud.scan_cad.evidence import without_railings
 
@@ -451,6 +474,20 @@ def test_the_railing_of_a_flight_is_no_wall() -> None:
     assert kept(lambda x: 0.0, lambda x: 1.7 - 0.8 * x, pier) == [(0.0, 2.0)]  # stands on the floor
     assert kept(lambda x: 0.9, lambda x: 1.7, pier) == [(0.0, 2.0)]  # seen between a cupboard and a shelf
     assert kept(lambda x: 1.4 - 0.8 * x, lambda x: 2.4, pier) == [(0.0, 2.0)]  # above a flight that hides its foot
+
+
+def test_a_surface_that_climbs_over_the_seen_floor_is_no_wall() -> None:
+    from samcloud.scan_cad.evidence import without_railings
+
+    def stays(low, floor: float) -> bool:
+        rows = [(x, 0.0, z, 100.0) for x in np.arange(0.01, 0.8, 0.02) for z in np.arange(low(x), 1.8, 0.02)]
+        ground = np.asarray([(x, y) for x in np.arange(0.01, floor, 0.02) for y in np.arange(-0.2, 0.2, 0.02)]).reshape(-1, 2)
+        return bool(without_railings(_faced([((0.0, 0.0), (0.8, 0.0), (0.0, 1.0))], frames=np.asarray(rows), floor=ground)).walls)
+
+    assert not stays(lambda x: 1.0 + 0.65 * x, 0.8)
+    assert stays(lambda x: 1.0 + 0.65 * x, 0.0)  # what hides its foot hides the floor too
+    assert stays(lambda x: 1.0, 0.8)  # a level lower edge: a lintel, a counter
+    assert stays(lambda x: 0.0, 0.8)
 
 
 def test_no_wall_is_continued_over_floor_that_goes_through() -> None:
@@ -641,3 +678,20 @@ def test_a_wall_below_a_landing_ends_there() -> None:
     assert found["plane"] == pytest.approx([0.0, 0.0, 11.3]) and Polygon(found["outlines"][0]).bounds == pytest.approx((0.2, 0.25, 1.8, 0.35))
     assert below(2.4) == []  # it stands on the landing as well
     assert [len(item["outlines"]) for item in below(1.3, 2.4)] == [1]
+
+
+@pytest.mark.parametrize("storey", [False, True])
+def test_walls_below_a_landing_end_there_though_the_points_stop_right_above_it(storey: bool) -> None:
+    from samcloud.scan_cad.evidence import walls_end_below_stairs
+
+    def ends(top: float, height: float) -> bool:
+        line = [(0.2, 0.5), (1.8, 0.5)]
+        points = np.vstack((_upright(LineString(line), 0.02, top, 100)[:, :3], _upright(LineString([(5, 5), (6, 5)]), 0.0, 3.5, 100)[:, :3]))
+        stair = {"footprint": [[3, 0], [4, 0], [4, 1], [3, 1]], "start": [3, 0.5], "direction_deg": 0.0, "tread_depth_m": 0.27, "riser_height_m": 0.17, "from_z": 12.3, "waist_m": 0.2,
+                 "landing": {"outline": [[0, 0], [2, 0], [2, 1.2], [0, 1.2]], "z": 12.3}}
+        plan = SimpleNamespace(units_per_metre=1.0, floor_z=10.0, ceiling_z=12.5, stairs=[stair], walls=[SimpleNamespace(centreline=line, thickness_m=0.1, height_m=height)])
+        walls_end_below_stairs(plan, points[points[:, 2] < 2.5], SimpleNamespace(xyz=points, codes=np.full(len(points), 100)) if storey else None)
+        return bool(stair.get("walls_end_below"))
+
+    assert ends(2.1, 2.5)
+    assert not ends(3.5, 3.7)  # it stands on the landing as well
