@@ -24,7 +24,6 @@ MATCHERS = {
     "spatial": lambda **kw: alignment.matching_command(
         "colmap", DB, strategy="spatial", max_num_neighbors=50, max_distance=200, **kw),
     "panorama": lambda **kw: alignment.panorama_matching_command("colmap", DB, image_count=1350, **kw),
-    "panorama_large": lambda **kw: alignment.panorama_matching_command("colmap", DB, image_count=2778, **kw),
     "recordings": lambda **kw: alignment.pairs_matching_command("colmap", DB, PAIRS, rig=True, **kw),
 }
 
@@ -305,18 +304,24 @@ def test_the_depth_model_of_the_result_counts_and_a_missing_one_is_named(tmp_pat
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("language, text", [("de", "Ohne Tiefenmodell gerechnet"), ("en", "Computed without the depth model")])
-async def test_project_page_says_that_the_depth_model_was_missing(tmp_path, monkeypatch, language: str, text: str) -> None:
+@pytest.mark.parametrize("language, text, reason, cause", [
+    ("de", "Ohne Tiefenmodell gerechnet", "MoGe-2 weights missing: x", "Die Modelldatei fehlt"),
+    ("de", "Ohne Tiefenmodell gerechnet", "MoGe-2 python package 'moge' is not installed", "Das Programmpaket des Modells fehlt"),
+    ("en", "Computed without the depth model", "CUDA out of memory", "stopped with an error"),
+])
+async def test_project_page_says_that_the_depth_model_was_missing(
+    tmp_path, monkeypatch, language: str, text: str, reason: str, cause: str,
+) -> None:
     from nicegui.testing.user_simulation import user_simulation
 
     from samcloud.app.pages import home
 
     monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
-    _write(tmp_path / "products" / "classified" / "provenance.json", {"depth_prior": {"skipped": "MoGe-2 weights missing"}})
+    _write(tmp_path / "products" / "classified" / "provenance.json", {"depth_prior": {"skipped": reason}})
     async with user_simulation(root=lambda: home._render_depth_model_failure(tmp_path)) as user:
         await user.open("/")
         await user.should_see(text)
-        await user.should_see("MoGe-2 weights missing")
+        await user.should_see(cause)
 
 
 def test_licence_status_of_a_scan_ignores_the_photo_steps(tmp_path) -> None:

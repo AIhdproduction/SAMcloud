@@ -198,11 +198,14 @@ async def test_camera_outdoor_hint_follows_capture_type_and_class_set(monkeypatc
             assert not hint_visible(user)  # drone + outdoor by default
             select(user, "Capture type").value = "camera"
             await asyncio.sleep(0.1)
+            assert not hint_visible(user)  # surroundings are found automatically
+            select(user, "Surroundings").value = "outdoor"
+            await asyncio.sleep(0.1)
             assert hint_visible(user)
-            select(user, "Semantic class set").value = "indoor"
+            select(user, "Surroundings").value = "indoor"
             await asyncio.sleep(0.1)
             assert not hint_visible(user)
-            select(user, "Semantic class set").value = "outdoor"
+            select(user, "Surroundings").value = "outdoor"
             await asyncio.sleep(0.1)
             assert hint_visible(user)
             select(user, "Capture type").value = "drone_gps"

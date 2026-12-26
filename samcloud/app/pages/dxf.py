@@ -595,7 +595,7 @@ def _banner(text: str, kind: str = "warning") -> ui.label:
 
 def ifc_category_label(name: str, outdoor: bool) -> str:
     """Checkbox label of an IFC viewer category: outdoor names live in ``dxf.ifc_outdoor``, 'other' is shared."""
-    if outdoor and name != "other":
+    if outdoor and name in bim_ui_data.SITE_CATEGORIES:
         return t(f"dxf.ifc_outdoor.{name}")
     return t(f"ifc.category.{name}")
 
@@ -3042,6 +3042,8 @@ class DxfPage:
             self.ifc_storey_checks: dict[str, ui.checkbox] = {}
             if assets.stale:
                 _banner(t("ifc.card.stale"), "warning").mark("ifc-stale")
+            if assets.site_problem:
+                _banner(t("dxf.job.site_problem", error=assets.site_problem), "warning").mark("ifc-site-problem")
             if isinstance(assets.failures, int):
                 ui.label(t("ifc.card.qa_failures", count=assets.failures)).classes(
                     "sam-muted text-sm"
@@ -3113,7 +3115,7 @@ class DxfPage:
                     ui.label(t("ifc.panel.types")).classes("text-sm")
                     for name, count in counts.items():
                         with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                            if outdoor:
+                            if name in config["colors"]:
                                 ui.element("div").classes("sam-dxf-swatch").style(
                                     f"background:{config['colors'][name]}"
                                 )

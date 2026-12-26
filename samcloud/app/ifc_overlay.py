@@ -249,7 +249,7 @@ def category_label(name: str, outdoor: bool, translate: Callable[..., str] | Non
 
         translate = translate_or
 
-    if outdoor and name != "other":
+    if outdoor and name in ui_data.SITE_CATEGORIES:
         text = translate(f"dxf.ifc_outdoor.{name}", "")
         if text:
             return text
@@ -265,8 +265,8 @@ def class_list(key: str, data: dict[str, Any], translate: Callable[..., str] | N
     config = ui_data.viewer_config(key, data)
     outdoor = bool(config["outdoor"])
     counts: dict[str, int] = dict(config["counts"])
-    order = ui_data.OUTDOOR_CATEGORY_ORDER if outdoor else ui_data.CATEGORY_ORDER
-    colors = ui_data.OUTDOOR_COLORS if outdoor else INDOOR_OVERLAY_COLORS
+    order = ui_data.VIEWER_CATEGORY_ORDER if outdoor else ui_data.CATEGORY_ORDER
+    colors = {**INDOOR_OVERLAY_COLORS, **ui_data.OUTDOOR_COLORS} if outdoor else INDOOR_OVERLAY_COLORS
     hidden = set(config["hidden"])
     categories = [
         {"key": name, "label": category_label(name, outdoor, translate), "count": int(counts[name]),

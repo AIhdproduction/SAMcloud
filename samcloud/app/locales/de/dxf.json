@@ -28,6 +28,7 @@
     "refine_openings": "Öffnungen verfeinern"
   },
   "job": {
+    "site_problem": "Die Umgebung des Hauses fehlt oder ist unvollständig: {error}",
     "assistant_error": "KI-Änderungen in {level} wurden nicht vollständig übernommen (Schritt {step}): {error}",
     "fallback": "Job",
     "running": "{action}: {stage} ({percent} %)",
@@ -308,6 +309,7 @@
     "trees": "Bäume",
     "shrubs": "Büsche",
     "manholes": "Schächte",
-    "markings": "Markierungen"
+    "markings": "Markierungen",
+    "site_furniture": "Ausstattung aussen"
   }
 }

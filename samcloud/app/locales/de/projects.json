@@ -17,8 +17,10 @@
     "legacy": "Älteres Projekt"
   },
   "class_set": {
-    "outdoor": "Aussenbereich",
-    "indoor": "Innenbereich"
+    "auto": "Automatisch",
+    "indoor": "Innen",
+    "outdoor": "Aussen",
+    "both": "Innen und aussen"
   },
   "control_points_mode": {
     "auto": "Automatisch, wenn Passpunkte mit Koordinaten vorhanden",
@@ -49,7 +51,8 @@
     "name": "Projektname",
     "name_placeholder": "beispiel-projekt",
     "capture_type": "Aufnahmeart",
-    "class_set": "Semantischer Klassensatz",
+    "class_set": "Umgebung",
+    "scene_auto_hint": "SAMcloud erkennt an den Bildern, ob innen, aussen oder beides aufgenommen wurde, und zeigt alles in einem Modell. Eigene Klassen und das schnelle Modell FlurSeg: Umgebung selbst wählen.",
     "engine": "Klassifizierungsmodell (Aussenbereich)",
     "apriltags": "AprilTags suchen (Massstab)",
     "tag_coordinates": "Tag-Koordinaten (optional)",

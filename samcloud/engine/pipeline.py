@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -22,7 +23,7 @@ from samcloud.acquisition import CaptureValidationError, prepare_panorama_inputs
 from samcloud.acquisition.recordings import (
     EQUIRECTANGULAR, MANIFEST_NAME, load_manifest, parse_recording_argument, prepare_recordings,
 )
-from samcloud.colmap import capture_sources
+from samcloud.colmap import capture_sources, loops
 from samcloud.colmap.alignment import (
     FEATURE_ENGINES,
     adaptive_dense_size,
@@ -246,6 +247,19 @@ def _siftgpu_chosen(args, features_config: dict) -> bool:
     return getattr(args, "gpu", "1") == "1" and engine == "siftgpu"
 
 
+def _dense_fusion_units(images: int, size: int, capture_type: str) -> float:
+    """Images, more for large cube faces and when the maps must be read from disk (one thread, measured 1.8 x)."""
+    import psutil
+
+    from samcloud.acquisition.preflight import PANORAMA_FACE_MAP_FRACTION
+    from samcloud.colmap.alignment import fusion_fits_memory
+
+    panorama = capture_type == "panorama_360"
+    units = images * (size / 1232) ** 2 if panorama else float(images)  # 360 times were learned with 1232 px faces
+    pixels = images * size**2 * (PANORAMA_FACE_MAP_FRACTION if panorama else 0.75)  # photos are 4:3
+    return units if fusion_fits_memory(pixels, psutil.virtual_memory().available) else units * 1.8
+
+
 def _build_estimator(
     args, num_images: int, colmap_config: dict, *, resume: bool, dense_max_image_size: int | None = None,
     prepare_units: float | None = None,
@@ -268,6 +282,9 @@ def _build_estimator(
 
         faces = PANORAMA_FACES_PER_FRAME
         matching = select_panorama_matching_strategy(max(num_images, 1))
+        if (matching == "sequential" and getattr(args, "gpu", "1") == "1" and not getattr(args, "recording", None)
+                and not _siftgpu_chosen(args, colmap_config.get("features", {}))):
+            matching = "loops"
         overlap = PANORAMA_FACES_PER_FRAME * PANORAMA_NEIGHBORING_FRAMES
     else:
         matching = "exhaustive" if strategy == "exhaustive" or (strategy == "auto" and num_images <= 300) else "spatial"
@@ -290,7 +307,7 @@ def _build_estimator(
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
-                 ("dense_fusion", num_images)]
+                 ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
         plan.append(("classification", num_images))
@@ -310,7 +327,8 @@ def _build_estimator(
             plan.append(("geometry_refinement", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
-                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial"),
+                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
+                        depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
     )
 
 
@@ -565,12 +583,15 @@ def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
     products = sparse_dir.parent
     if not (products.parent / "project.samcloud.yml").is_file():
         return
+    repaired = (sparse_dir / "0_repaired" / "images.bin").is_file()
     for path in sparse_dir.iterdir() if sparse_dir.is_dir() else ():
         is_intermediate = (
-            path.name in {"0", "0_geo", "0_accepted"}
+            path.name in {"0", "0_geo", "0_accepted", "0_repaired", "0_without_moved", "0_placed_again"}
             or "_filter_" in path.name
             or "_ba_" in path.name
         )
+        if path.name == "0" and repaired:
+            continue  # the camera positions before the repair stay until the cleanup at the end of the run
         if path.is_dir() and is_intermediate and path != model0 and path.name not in {"pre_gcp", "gcp_adjusted"}:
             remove_generated(path, products)
 
@@ -1203,6 +1224,7 @@ def _run_tiepoint_filtering(
     prior_std_xy_m: float = 3.0,
     prior_std_z_m: float = 5.0,
     fixed_camera_ids: set[int] | None = None,
+    long_recording: bool = False,
 ) -> tuple[Path, list[dict[str, object]]]:
     """Run guarded filtering and bundle adjustment passes in separate model folders.
 
@@ -1222,7 +1244,7 @@ def _run_tiepoint_filtering(
         filtered_model = current_model.parent / f"{current_model.name}_filter_{index}"
         adjusted_model = current_model.parent / f"{current_model.name}_ba_{index}"
         filtering, adjustment = tiepoint_pass_commands(
-            colmap, current_model, filtered_model, adjusted_model, pass_settings
+            colmap, current_model, filtered_model, adjusted_model, pass_settings, long_recording=long_recording,
         )
         filtered_model.mkdir(parents=True, exist_ok=True)
         run(filtering, summary=summary, stage=f"Tie point filtering pass {index}")
@@ -1312,8 +1334,9 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
 
     Returns the model to continue with and the image count of the adopted recordings.
     """
+    own = {model0.name, model0.name.removesuffix("_repaired")}  # the model before a repair is no other part
     others = [path for path in sparse_dir.iterdir()
-              if path.is_dir() and path.name.isdigit() and path != model0 and (path / "images.bin").is_file()]
+              if path.is_dir() and path.name.isdigit() and path.name not in own and (path / "images.bin").is_file()]
     report = capture_sources.registration_report(manifest, model0, others)
     capture_sources.save_report(report_dir, report)
     capture_sources.print_report(report)
@@ -1328,8 +1351,12 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
     return model0, len(names)
 
 
-def _estimate_prepare_work(args) -> tuple[int, int]:
-    """Expected (prepare-stage units, COLMAP image count) before the images are prepared."""
+def _estimate_prepare_work(args, panorama_count: int | None = None) -> tuple[float, int]:
+    """Expected (prepare-stage units, COLMAP image count) before the images are prepared.
+
+    360 degree media count in expected seconds (length and resolution of the videos), ``panorama_count`` is their real number
+    once it is known. Other images count one by one.
+    """
     sources = 0
     if getattr(args, "recording", None):
         from samcloud.acquisition.recordings import check_recordings
@@ -1338,12 +1365,22 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
             checked = check_recordings(args.capture_type, args.recording, args.frame_interval)
         except CaptureValidationError:  # reported with its reason when the inputs are prepared
             return 1, 1
-        panoramas = sum(item["count"] or 0 for item in checked if item["projection"] == EQUIRECTANGULAR)
-        sources = max(sum(item["count"] or 0 for item in checked), 1)
-        return sources, max(sources + 5 * panoramas, 1)
-    if args.capture_type == "panorama_360":
-        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images
+        from samcloud.acquisition.panorama import panorama_prepare_seconds
+        from samcloud.acquisition.recordings import VIDEO, recording_files
+        from samcloud.acquisition.video import video_frame_total
 
+        spherical = [item for item in checked if item["projection"] == EQUIRECTANGULAR]
+        panoramas = sum(item["count"] or 0 for item in spherical)
+        sources = max(sum(item["count"] or 0 for item in checked), 1)
+        units = sources - panoramas + sum(
+            panorama_prepare_seconds(item["width"], video_frame_total(recording_files(item)) if item["type"] == VIDEO else 0,
+                                     item["count"] or 0) for item in spherical)
+        return max(units, 1), max(sources + 5 * panoramas, 1)
+    if args.capture_type == "panorama_360":
+        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images, panorama_prepare_seconds
+        from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos, video_frame_total
+
+        video_frames = 0
         if args.panorama_images:
             try:
                 sources += len(find_panorama_images(Path(args.panorama_images)))
@@ -1352,16 +1389,17 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
         if args.panorama_video:
             try:
                 if Path(args.panorama_video).is_dir():
-                    from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos
-
-                    for video in find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS):
+                    videos = find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS)
+                    for video in videos:
                         sources += expected_video_frame_count(video, args.frame_interval) or 0
                 else:
-                    sources += expected_video_frame_count(Path(args.panorama_video), args.frame_interval) or 0
+                    videos = [Path(args.panorama_video)]
+                    sources += expected_video_frame_count(videos[0], args.frame_interval) or 0
+                video_frames = video_frame_total(videos)
             except (OSError, ValueError, TypeError):
                 pass
-        sources = max(sources, 1)
-        return sources, 6 * sources
+        sources = max(sources if panorama_count is None else panorama_count, 1)
+        return max(panorama_prepare_seconds(_panorama_source_width(args), video_frames, sources), 1), 6 * sources
     if getattr(args, "video", None):
         try:
             from samcloud.acquisition.video import expected_frame_count, find_videos, video_extensions
@@ -3516,7 +3554,8 @@ def _refine_from_cache(
             plan.append(("geometry_refinement", views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
-                            profile=getattr(args, "capture_type", None)),
+                            profile=getattr(args, "capture_type", None),
+                            depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
         )
         global _ACTIVE_PROGRESS
         _ACTIVE_PROGRESS = progress
@@ -3723,6 +3762,7 @@ def _classify_and_finish(
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
     run(classify_command, summary=summary, stage="SAM3 classification")
+    _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
     if cache_after_sam:
         _cache_after_sam(args, dense_dir, classified_raw, classified_scores)
@@ -3735,6 +3775,95 @@ def _classify_and_finish(
                                  report_dir=report_dir, keep_caches=keep_caches)
     _finish_classification(args, outdir, report_dir, summary, progress, classified_raw, classified_scores,
                            classified_output, georeferenced, dense_dir=dense_dir)
+
+
+OUTSIDE_CLOUD = "classified_outside.ply"  # the outdoor classes of a capture with inside and outside
+
+
+def _use_scene(args, project: Path, summary: RunSummary | None = None, images_dir: Path | None = None, image_list: Path | None = None) -> None:
+    """Settle ``--class-set auto|both`` once the pictures are there; later steps of a project reuse the decision.
+
+    A capture with both sides is processed with the indoor classes, its outside gets the outdoor classes on top."""
+    from samcloud.engine.scene_detect import is_current, read_report, resolve_scene
+
+    choice, fallback = args.class_set, "outdoor" if args.capture_type == "drone_gps" else "indoor"
+    look = choice == "both" or choice == "auto" and fallback == "indoor"  # a drone flies outside
+    if look and images_dir is None and not (
+            "samples" in read_report(project) if args.refine_from_cache else is_current(project)):  # cached scores keep their classes
+        # classified again after the setting or the rules changed: look at the pictures of the finished model
+        image_list = Path(args.outdir).resolve() / "image_list.txt"
+        images_dir = next((folder for folder in (Path(args.images) if args.images else None, Path(args.panorama_workdir) / "cubemap" if args.panorama_workdir else None)
+                           if folder is not None and folder.is_dir()), None) if image_list.is_file() else None
+    if look and images_dir is not None:  # in its own process: SAM3 leaves the graphics card before COLMAP
+        run([sys.executable, "-m", "samcloud.engine.scene_detect", "--project", str(project), "--choice", choice, "--fallback", fallback,
+             "--images", str(images_dir), "--image-list", str(image_list)], summary=summary, stage="Inside or outside")
+    scene = resolve_scene(project, choice, None, (), fallback)
+    args.class_set, args.combined = ("indoor", True) if scene == "both" else (scene, False)
+    if getattr(args, "classification_engine", None) == "flurseg" and args.class_set != "outdoor":  # only now "auto" is settled
+        print("FlurSeg is outdoor only; the indoor class set is classified with SAM3.")
+    if choice in ("indoor", "outdoor"):
+        return
+    print(f"Capture shows: {scene} (setting: {choice}; reports/scene_detection.json)")
+    _store_class_set(project, args.class_set)
+    if _AUTO_DXF_REQUEST:
+        _AUTO_DXF_REQUEST.update(class_set=args.class_set, scene=scene)
+
+
+def _store_class_set(project: Path, class_set: str) -> None:
+    """The class set every later step of the project reads."""
+    from samcloud.core.project_manager import ProjectManager
+
+    if not (project / "project.samcloud.yml").is_file():
+        return
+    manager = ProjectManager(project.parent)
+    config = manager.load(project)
+    classification = config.setdefault("settings", {}).setdefault("classification", {})
+    if classification.get("class_set") != class_set:
+        classification["class_set"] = class_set
+        manager.save(project, config)
+
+
+def _classify_outside(args, dense_dir: Path, sparse: Path, classified_output: Path, summary: RunSummary) -> None:
+    """Classify the same dense cloud with the outdoor classes (capture with inside and outside)."""
+    if not getattr(args, "combined", False):
+        return
+    run([sys.executable, str(Path(__file__).resolve().parent / "classify.py"), "--dense-dir", str(dense_dir),
+         "--images-dir", str(dense_dir / "images"), "--model-dir", str(sparse), "--classes-json", str(args.classes_json),
+         "--class-set", "outdoor", "--min-votes", str(args.min_votes), "--tile-size", str(args.sam_tile_size),
+         "--tile-min-overlap", str(args.sam_tile_min_overlap), "--mode", args.classification_mode, "--engine", "sam3",
+         "--background-threshold", str(args.background_threshold), "--query-threshold", str(args.query_threshold),
+         "--out", str(classified_output.with_name(OUTSIDE_CLOUD)), *_depth_check_arguments(args)],
+        summary=summary, stage="SAM3 classification (outside)")
+
+
+def _join_outside(args, outdir: Path, classified_output: Path, summary: RunSummary) -> str:
+    """Join inside and outside in the classified cloud; returns the class list its ids belong to."""
+    from samcloud.engine.scene_detect import read_camera_sides
+    from samcloud.engine.scene_zones import forget_zones, join_zones
+
+    project = outdir.parent
+    if not getattr(args, "combined", False):
+        forget_zones(project)
+        return str(args.classes_json)
+    from samcloud.classification.custom import cloud_classes
+    from samcloud.core.sparse_model import resolve_sparse_model
+    from samcloud.drone.frames import unreferenced_frame
+
+    started_at = time.perf_counter()
+    model = next((path for path in (outdir / "dense" / "sparse", outdir.parent / "processing_cache" / "dense" / "sparse")
+                  if path.is_dir()), None) or resolve_sparse_model(outdir / "sparse")
+    outside = classified_output.with_name(OUTSIDE_CLOUD)
+    if model is None or not outside.is_file():
+        raise ValueError("Inside and outside cannot be joined: the camera model or the outdoor classes are missing. "
+                         "Start the classification again.")
+    units = 1.0 if _is_georeferenced(outdir) else unreferenced_frame(project).units_per_metre
+    counts = join_zones(project, classified_output, outside, model, read_camera_sides(project), units)
+    summary.settings["scene"] = {"scene": "both", **counts}
+    summary.record_stage("Inside and outside", time.perf_counter() - started_at)
+    print(f"Inside and outside joined: {counts}")
+    classes = project / "products" / "scan_cad" / "classes.json"
+    classes.write_text(json.dumps(cloud_classes(project), ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(classes)
 
 
 def _finish_classification(
@@ -3768,6 +3897,7 @@ def _finish_classification(
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     if args.skip_export:
         if progress:
@@ -3777,7 +3907,7 @@ def _finish_classification(
         summary.write("Completed")
         return
     run([sys.executable, str(Path(__file__).resolve().parent / "export_las.py"), "--input", str(classified_output),
-         "--output", str(outdir / "classified.las"), "--classes-json", str(args.classes_json),
+         "--output", str(outdir / "classified.las"), "--classes-json", export_classes,
          "--class-set", args.class_set, "--engine", _classification_engine(args), "--source-crs", args.source_crs, "--target-crs", args.export_crs,
          "--georeference", str(outdir / "georeference.json")], summary=summary, stage="LAS export")
     if progress:
@@ -3836,8 +3966,9 @@ def _argument_parser() -> argparse.ArgumentParser:
                     help="optional comma-separated SegEarth-OV3 background thresholds")
     ap.add_argument("--classes-json", default=str(PROJECT_ROOT / "config" / "classes.json"),
                     help="class configuration (a project's own config/classes.json when its classes are customised)")
-    ap.add_argument("--class-set", choices=("outdoor", "indoor"), default="outdoor",
-                    help="semantic class set used for SAM3 classification")
+    ap.add_argument("--class-set", choices=("outdoor", "indoor", "both", "auto"), default="outdoor",
+                    help="semantic class set used for SAM3 classification; auto = decided from the pictures, "
+                         "both = inside and outside in one model")
     ap.add_argument("--keep-processing-cache", choices=("0", "1"), default="0",
                     help="keep SAM result and dense workspace so step 6 can be re-run quickly")
     ap.add_argument("--keep-label-rasters", choices=("0", "1"), default="1",
@@ -3968,8 +4099,8 @@ def main():
         ap.error("--resume-classification cannot be combined with --resume-after-control-points")
     if args.resume_classification and args.resume_dense_stereo:
         ap.error("--resume-classification cannot be combined with --resume-dense-stereo")
-    if args.classification_engine == "flurseg" and args.class_set != "outdoor":
-        print("FlurSeg is outdoor only; the indoor class set is classified with SAM3.")
+    if args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification or args.resume_dense_stereo:
+        _use_scene(args, Path(args.outdir).resolve().parent)
 
     progress = ProgressTracker(Path(args.progress_file)) if args.progress_file else None
     if progress:
@@ -4130,11 +4261,14 @@ def main():
     summary.settings["dense_size_reason"] = dense_reason
     summary.settings["image_count"] = num_images
     print(f"Using {num_images} supported images from {images_dir}")
+    _use_scene(args, outdir.parent, summary, images_dir, image_list_path)
+    summary.settings.update(class_set=args.class_set, classification_engine=_classification_engine(args))
     if progress:
         if progress.estimator is not None and progress.estimator.current is not None:
             # Learn the preparation rate from the real source count, then plan the rest with real image counts.
-            progress.estimator.set_units("prepare_images", sum(source["count"] for source in manifest["sources"])
-                                         if manifest is not None else num_images / 6 if is_panorama else num_images)
+            progress.estimator.set_units("prepare_images", _estimate_prepare_work(args, num_images // 6)[0]
+                                         if is_panorama else sum(source["count"] for source in manifest["sources"])
+                                         if manifest is not None else num_images)
             progress.finish()
             progress.estimator.replan(_build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
@@ -4268,6 +4402,7 @@ def main():
     # 2) Cubemap faces need matching across multiple neighbouring panoramas.
     if progress:
         progress.begin("matching")
+    panorama_strategy = None
     if manifest is not None and num_images > capture_sources.EXHAUSTIVE_MAX_IMAGES:
         if progress:
             progress.update(18, "Matching images")
@@ -4329,8 +4464,9 @@ def main():
     if fixed_camera_ids:
         constant_cameras = outdir / "constant_cameras.txt"
         constant_cameras.write_text("".join(f"{item}\n" for item in sorted(fixed_camera_ids)), encoding="utf-8")
-    run(mapper_command(
-        colmap, db_path, images_dir, sparse_dir,
+    long_recording = panorama_strategy == "sequential" and manifest is None
+    mapper = functools.partial(
+        mapper_command, colmap, images=images_dir,
         use_pose_priors=use_pose_priors,
         rtk=effective_rtk,
         georeferencing={
@@ -4344,7 +4480,9 @@ def main():
         fixed_rig_sensors=is_panorama,
         init_min_num_inliers=30 if is_panorama else None,
         constant_cameras=constant_cameras,
-    ), summary=summary, stage="Sparse reconstruction")
+        long_recording=long_recording,
+    )
+    run(mapper(database=db_path, output=sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
 
@@ -4353,6 +4491,14 @@ def main():
     model0 = sparse_dir / "0"
     if not model0.exists():
         sys.exit("colmap mapper did not produce a reconstruction (sparse/0 missing). Check image overlap/quality.")
+    if is_panorama:
+        model0, wrong_places = loops.repair(
+            model0, db_path, loops.video_tracks(images_dir.parent / "panorama_manifest.json"),
+            lambda database, start, result: run(
+                [*mapper(database=database, output=result), "--input_path", str(start)],
+                summary=summary, stage="Sparse reconstruction", allow_failure=True))
+        summary.settings["alignment_quality"]["wrong_places"] = wrong_places
+        (sparse_dir / loops.WRONG_PLACES_RECORD).write_text(json.dumps(wrong_places), encoding="utf-8")
     usable_images = num_images
     if manifest is not None:
         model0, usable_images = _check_recordings_aligned(sparse_dir, model0, manifest, report_dir)
@@ -4416,7 +4562,8 @@ def main():
         if progress:
             progress.begin("tiepoint_filtering")
         model0, tiepoint_statistics = _run_tiepoint_filtering(
-            colmap, model0, tiepoint_config, summary, **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
+            colmap, model0, tiepoint_config, summary, long_recording=long_recording,
+            **({"fixed_camera_ids": fixed_camera_ids} if fixed_camera_ids else {})
         )
         summary.settings["alignment_quality"]["tiepoint_filter"]["passes"].extend(tiepoint_statistics)
 
@@ -4631,6 +4778,7 @@ def main():
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
     run(classify_command, summary=summary, stage="SAM3 classification")
+    _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
     _cache_after_sam(args, dense_dir, classified_raw, classified_scores)
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
@@ -4677,6 +4825,7 @@ def main():
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     if args.skip_export:
         if progress:
@@ -4694,7 +4843,7 @@ def main():
     run([sys.executable, str(las_script),
          "--input", str(classified_output),
          "--output", str(outdir / "classified.las"),
-         "--classes-json", str(args.classes_json),
+         "--classes-json", export_classes,
          "--class-set", args.class_set,
          "--source-crs", args.source_crs,
          "--target-crs", args.export_crs,

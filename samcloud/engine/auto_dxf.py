@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ REVIEW_DETAIL = "AI review"
 
 WARNING_MARKER = "[auto DXF/IFC]"
 REPORT_NAME = "auto_dxf.json"
+SITE_LATER_ENV = "SAMCLOUD_SITE_LATER"
 
 
 def auto_dxf_enabled(settings: dict[str, Any] | None) -> bool:
@@ -156,7 +158,11 @@ def _run_job(runner: Any, action: str, las: Path, mode: str, source: str, level:
     options: dict[str, Any] = {"source": source, "variant": "ortho"} if action == "run_all" else {}
     if action == "run_all" and review:
         options.update({key: value for key, value in review.items() if value is not None})
-    process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    os.environ[SITE_LATER_ENV] = "1"  # the surroundings follow once after all storeys, not with each of them
+    try:
+        process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    finally:
+        os.environ.pop(SITE_LATER_ENV, None)
     if on_tick is None:
         return int(process.wait())
     while True:
@@ -191,6 +197,17 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
             _write_progress(progress_path, STAGE_TEXT, wanted)
 
     return tick
+
+
+def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
+    """The surroundings of a capture with both sides (:func:`samcloud.scan_cad.outdoor.build_site`); None for every other project."""
+    from samcloud.scan_cad.project import is_combined
+
+    if not is_combined(project_dir):
+        return None
+    from samcloud.scan_cad.outdoor import build_site
+
+    return build_site(project_dir, review)
 
 
 def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project_dir: Path) -> None:
@@ -303,7 +320,15 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                         result["failed_levels"].append(level)
                 if reruns:
                     result["levels_updated"] = reruns
-                _combine_metrics(project_dir, runs, [*levels, *reruns])
+                _write_progress(progress_path, STAGE_TEXT, "outside")
+                outside = _outside(project_dir, review)
+                if outside is not None:
+                    result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
+                    result["warnings"] = outside["warnings"]
+                    runs.append(outside)
+                    if outside["status"] == "failed":
+                        result["failed_levels"].append("site")
+                _combine_metrics(project_dir, runs, [*levels, *reruns, *(["site"] if outside is not None else [])])
                 try:
                     _collect_reviews(result, runs, project_dir)
                 except Exception as error:  # noqa: BLE001 - the summary never fails the stage
@@ -322,7 +347,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     except OSError:
         pass
     if result["status"] == "completed":
-        _add_warning(project_dir, "")
+        _add_warning(project_dir, "; ".join(result.get("warnings") or []))
     else:
         verb = "skipped" if result["status"] == "skipped" else "failed"
         _add_warning(project_dir, f"DXF/IFC export {verb}: {result['reason']}. See products/dxf/job.log.")

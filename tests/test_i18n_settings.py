@@ -122,7 +122,7 @@ def test_translated_options_keep_values_and_follow_language(monkeypatch: pytest.
     assert settings_page.CONTROL_POINTS_MODE_OPTIONS["automatic"] == "Automatic (detect targets)"
     assert settings_page.CONTROL_POINTS_MODE_OPTIONS["auto"] == "Automatic when control points with coordinates exist"
     assert projects_page.CONTROL_POINTS_MODE_OPTIONS["auto"] == "Automatic when control points with coordinates exist"
-    assert dict(projects_page.CLASS_SET_OPTIONS) == {"outdoor": "Outdoor", "indoor": "Indoor"}
+    assert dict(projects_page.CLASS_SET_OPTIONS) == {"auto": "Automatic", "indoor": "Indoor", "outdoor": "Outdoor", "both": "Indoor and outdoor"}
 
 
 def test_draft_applies_only_to_its_own_project() -> None:

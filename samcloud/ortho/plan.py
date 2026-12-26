@@ -91,7 +91,7 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
-from samcloud.scan_cad.project import is_scan_project
+from samcloud.scan_cad.project import is_combined, is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.eaves import find_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -347,6 +347,8 @@ def clean_plan_fingerprint(
     metric = metric_scale_decision(project)
     if metric.known_scale:  # metric / explicitly scaled clouds plan with their known unit; unscaled projects keep their fingerprint
         payload["metric_scale"] = metric.fingerprint_key()
+    elif level is not None:
+        payload["storey_scale"] = _indoor_plan_scale(project, level, plan_settings).units_per_metre
     from samcloud.cad_snap.config import cad_snap_fingerprint
 
     snap_key = cad_snap_fingerprint(project)
@@ -937,6 +939,8 @@ def _generate_indoor_clean_plan(
     report_progress(progress, 0.18, "Building indoor section occupancy")
     plan_scale_info = _indoor_plan_scale(project, level, plan_settings)
     metric_units_per_metre, bands = _indoor_scale_and_bands(level, plan_settings, plan_scale_info.metric)
+    if level.ceiling_z is not None or plan_scale_info.scale_source == "storey_height":
+        metric_units_per_metre = plan_scale_info.units_per_metre  # one scale for all storeys, the bands follow this storey
     # The plan detectors (faces, openings, double walls, rooms, names, furniture) run in storey-normalised units: their
     # binning and thresholds follow the measured storey height, so a plan never depends on the (possibly uncertain)
     # metric scale; ``metric_units_per_metre`` converts the results to metres (plan_model, IFC, area / height texts).
@@ -1722,6 +1726,12 @@ def _generate_indoor_clean_plan(
     )
     if scan is not None and structure is not None:  # flights measured tread by tread; the coloured areas also hold shelves and the stairs outside
         output_layers["A-STAI"] = flight_entities(structure.stairs, units_per_metre)
+    elif stair_layer is not None and is_combined(project):  # beside a street the coloured areas hold kerbs, sills and steps outside as well
+        flights = structure.stairs if structure is not None else []
+        rooms = unary_union([polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep])
+        output_layers["A-STAI"] = flight_entities(flights, units_per_metre) if flights else stair_entities(
+            np.isin(classes, stair_layer.codes), grid, min_area=stair_layer.min_area * units_per_metre**2, tread_depth=0.28 * units_per_metre,
+            within=rooms.buffer(0.5 * units_per_metre).buffer(-0.5 * units_per_metre))
     # Optional room-level plane shell, wall part (config/plane_shell.yml, off by default): wall faces / standard thickness from the
     # classified points + junction lines move the SHARED plan (cad_snap displacement field: rooms, bodies, openings follow), so the
     # DXF result and plan_model.json (IFC) below stay identical.  Disabled -> nothing changes; never fatal.
@@ -2117,7 +2127,17 @@ def _indoor_plan_scale(project: Path, level: Level, settings: CleanPlanSettings)
     from samcloud.core.metric_scale import metric_scale_decision, plan_scale
 
     height = None if level.ceiling_z is None else float(level.ceiling_z - level.floor_z)
-    return plan_scale(metric_scale_decision(project), height, settings.nominal_storey_height)
+    return plan_scale(metric_scale_decision(project), _typical_storey_height(project, height), settings.nominal_storey_height)
+
+
+def _typical_storey_height(project: Path, height: float | None) -> float | None:
+    """Median height of the stored storeys: an unscaled building has one scale, not one per storey (they are one IFC)."""
+    from samcloud.dxf.state import load_state
+
+    heights = [float(item["ceiling_z"]) - float(item["floor_z"]) for item in load_state(project).levels
+               if isinstance(item, dict) and item.get("floor_z") is not None and item.get("ceiling_z") is not None]
+    heights = [value for value in heights if value > 0.0]
+    return float(np.median(heights)) if len(heights) > 1 else height
 
 
 def _indoor_scale_and_bands(level: Level, settings: CleanPlanSettings, metric: Any = None) -> tuple[float, dict[str, tuple[float, float]]]:

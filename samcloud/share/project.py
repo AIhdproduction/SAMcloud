@@ -59,6 +59,16 @@ def _project_level_names(project_dir: Path) -> dict[str, str]:
     return names
 
 
+def _stored_storeys(project_dir: Path) -> list[str]:
+    from samcloud.dxf.state import load_state
+
+    try:
+        return [str(level["id"]) for level in load_state(project_dir).levels if isinstance(level, dict) and level.get("id") is not None]
+    except Exception as error:  # noqa: BLE001 - state is optional for a share
+        LOGGER.debug("project share: DXF state unavailable: %s", error)
+        return []
+
+
 def _file_suffix(path: Path, project_name: str) -> str:
     stem = path.stem
     if stem.lower().endswith("_clean"):
@@ -72,9 +82,23 @@ def _safe_key(value: str, fallback: str) -> str:
     return key or fallback
 
 
+def _drawn_from(project_dir: Path, key: str, dxf: Path) -> bool:
+    """Was this file exported after the present plan of the storey was made?"""
+    try:
+        plan = project_dir / "products" / "dxf" / key / "ortho" / "plan_model.json"
+        return dxf.stat().st_mtime >= plan.stat().st_mtime
+    except OSError:
+        return False
+
+
 def find_project_outputs(project_dir: Path | str) -> list[Level]:
-    """Find and pair export DXFs with viewable IFC/GLB folders (without storeys replaced by a new storey detection)."""
+    """Find and pair export DXFs with viewable IFC/GLB folders, without what an earlier calculation left over: storeys
+    replaced by a new detection, a second plan of a storey under an old name, surroundings the present run does not have.
+
+    Only a file that is known to be left over is hidden.  A storey renamed after its export and a renamed or copied project
+    folder leave valid files under old names: they go to their storey.  A file that fits no storey for certain is not shared."""
     from samcloud.bim.building_export import load_level_plan, plan_level_keys, stale_level_reasons
+    from samcloud.dxf.writer import sanitize_dxf_name
 
     directory = Path(project_dir)
     names = _project_level_names(directory)
@@ -82,6 +106,7 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
     for key, label in names.items():
         by_suffix[_safe_key(label, key)] = key
         by_suffix[_safe_key(key, key)] = key
+        by_suffix[_safe_key(sanitize_dxf_name(label), key)] = key  # as the export writes it
 
     ifc_dirs: dict[str, Path] = {}
     bim = directory / "products" / "bim"
@@ -89,35 +114,45 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
         for candidate in sorted(bim.iterdir()):
             if candidate.is_dir() and (candidate / "model.glb").is_file():
                 ifc_dirs[candidate.name] = candidate
-    stale = stale_level_reasons(directory, dict.fromkeys([*ifc_dirs, *plan_level_keys(directory)]))
-    for key in stale:
-        ifc_dirs.pop(key, None)
-        plan = load_level_plan(directory, key)  # the state no longer knows the name in the file name of its DXF
+    plan_keys = plan_level_keys(directory)
+    stale = stale_level_reasons(directory, dict.fromkeys(["site", *ifc_dirs, *plan_keys]))
+    stored = _stored_storeys(directory)
+    for key in dict.fromkeys([*stored, *names, *plan_keys, *stale]):  # names from before the storey was renamed or replaced
+        if key in stale:
+            ifc_dirs.pop(key, None)
+        plan = load_level_plan(directory, key)
         for label in (key, key.removeprefix("level_"), *([plan.level_name] if plan is not None else [])):
             by_suffix.setdefault(_safe_key(label, key), key)
 
     dxfs: dict[str, Path] = {}
+    ranks: dict[str, tuple[bool, bool]] = {}
     unmatched_dxfs: list[tuple[str, Path]] = []
     export_dir = directory / "products" / "dxf" / "export"
     for path in sorted(export_dir.glob("*_clean.dxf")) if export_dir.is_dir() else []:
         suffix = _file_suffix(path, directory.name)
         normalized = _safe_key(suffix, "dxf")
-        key = "site" if normalized == "site" else by_suffix.get(normalized)
+        own_folder = path.stem.lower().startswith(f"{directory.name}_".lower())
+        if normalized not in by_suffix and not own_folder:  # the folder had another name: <old name>_<storey>
+            normalized = max((label for label in by_suffix if normalized.endswith(f"_{label}")), key=len, default=normalized)
+        key = by_suffix.get(normalized)
         if key is None:
             # A corresponding IFC key is a useful fallback when no DXF state was saved.
             key = next((item for item in ifc_dirs if _safe_key(item, item) == normalized), None)
         if key in stale:
             continue
+        rank = own_folder, normalized == _safe_key(sanitize_dxf_name(names.get(key, "")), str(key))  # the present names win
         if key is None:
             unmatched_dxfs.append((normalized, path))
-        else:
-            dxfs[key] = path
-    free_ifc_keys = [key for key in ifc_dirs if key not in dxfs]
-    for normalized, path in unmatched_dxfs:
-        if free_ifc_keys:
-            dxfs[free_ifc_keys.pop(0)] = path
-        else:
-            dxfs[f"dxf_{normalized}"] = path
+        elif key not in dxfs or rank > ranks[key]:
+            dxfs[key], ranks[key] = path, rank
+    free = [key for key in (stored or ifc_dirs) if key not in dxfs and key not in stale]
+    if len(unmatched_dxfs) == len(free) == 1 and _drawn_from(directory, free[0], unmatched_dxfs[0][1]):
+        dxfs[free[0]] = unmatched_dxfs[0][1]  # the only storey without a file and the only file without a storey
+    elif stored:  # which storey they show is not known: a plan on the wrong storey is worse than a missing one
+        for _, path in unmatched_dxfs:
+            LOGGER.warning("project share: %s belongs to no storey of the project and is not shared; export the storey again.", path.name)
+    else:
+        dxfs.update({f"dxf_{normalized}": path for normalized, path in unmatched_dxfs})
 
     keys: list[str] = []
     for key in ifc_dirs:
@@ -335,7 +370,7 @@ def ifc_view_json(level_key: str, ifc_dir: Path | str, lang: str) -> dict[str, A
     cfg = ui_data.viewer_config(level_key, data)
     counts = dict(cfg.get("counts", {}))
     outdoor = bool(cfg.get("outdoor"))
-    order = [name for name in ui_data.OUTDOOR_CATEGORY_ORDER if name in counts] if outdoor else sorted(counts, key=lambda name: (-int(counts[name]), name))
+    order = [name for name in ui_data.VIEWER_CATEGORY_ORDER if name in counts] if outdoor else sorted(counts, key=lambda name: (-int(counts[name]), name))
     translations = {language: _category_labels(language) for language in (lang, *LANGUAGES)}
     labels = {language: {name: table.get(name, name) for name in order} for language, table in translations.items()}
     names = _project_level_names(directory.parents[2]) if len(directory.parents) >= 3 else {}

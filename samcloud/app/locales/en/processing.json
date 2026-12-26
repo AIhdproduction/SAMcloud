@@ -24,6 +24,7 @@
     "complete": "Complete",
     "failed": "Failed"
   },
+  "video_analysis": "Analysing the video: frame {done}/{total}",
   "scan": {
     "station": "Station {done}/{total}",
     "points_read": "{done}/{total} million points read",

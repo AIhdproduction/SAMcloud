@@ -17,8 +17,10 @@
     "legacy": "Legacy project"
   },
   "class_set": {
+    "auto": "Automatic",
+    "indoor": "Indoor",
     "outdoor": "Outdoor",
-    "indoor": "Indoor"
+    "both": "Indoor and outdoor"
   },
   "control_points_mode": {
     "auto": "Automatic when control points with coordinates exist",
@@ -49,7 +51,8 @@
     "name": "Project name",
     "name_placeholder": "example-site",
     "capture_type": "Capture type",
-    "class_set": "Semantic class set",
+    "class_set": "Surroundings",
+    "scene_auto_hint": "SAMcloud sees from the pictures whether you captured indoors, outdoors or both, and shows everything in one model. For your own classes or the fast FlurSeg model, choose the surroundings yourself.",
     "engine": "Classification model (outdoor)",
     "apriltags": "Detect AprilTags (scale)",
     "tag_coordinates": "Tag coordinates (optional)",

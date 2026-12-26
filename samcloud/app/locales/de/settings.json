@@ -50,10 +50,23 @@
   "storage": {
     "title": "Speicher"
   },
+  "scene_found": {
+    "text": "Erkannt: {scene}. {reason}",
+    "both": "Von {samples} geprüften Bildern sind {inside} innen und {outside} aussen aufgenommen.",
+    "indoor": "Die Kamera stand immer innen ({inside} von {samples} geprüften Bildern).",
+    "window_view": "Die Kamera stand immer innen; der Himmel ist nur durch Fenster zu sehen.",
+    "outdoor": "Die Kamera stand immer im Freien ({outside} von {samples} geprüften Bildern).",
+    "only_indoor": "Die Bilder zeigen nur den Innenbereich: Es gibt nichts zu verbinden.",
+    "only_outdoor": "Die Bilder zeigen nur den Aussenbereich: Es gibt nichts zu verbinden.",
+    "balcony": "Kurzer Aufenthalt auf einem Balkon oder einer Terrasse ({outside} von {samples} geprüften Bildern): Das gehört zur Wohnung. Wähle «Innen und aussen», wenn auch Fassade und Umgebung ins Modell sollen.",
+    "drone": "Eine Drohne mit GPS fliegt im Freien. Wähle «Innen und aussen», wenn auch Innenräume dabei sind.",
+    "unclear": "Weder ein Raum noch das Freie ist klar zu sehen. Im Zweifel gilt innen, bei einer Drohne aussen. Wähle die Umgebung selbst, wenn das nicht stimmt.",
+    "no_ceiling": "Neben raumähnlichen Flächen ist der Himmel zu sehen, aber kaum eine Decke; darum gilt aussen. Wähle die Umgebung selbst, wenn das nicht stimmt."
+  },
   "classification": {
     "title": "Klassifizierung",
     "hint": "Diese Werte gelten für den nächsten Klassifizierungslauf.",
-    "class_set": "Semantischer Klassensatz",
+    "class_set": "Umgebung",
     "min_votes": "Mindestanzahl übereinstimmender Bilder pro Punkt",
     "engine": "Klassifizierungsmodell (Aussenbereich)",
     "engine_hint": "Innenbereich wird immer mit SAM3 klassifiziert.",

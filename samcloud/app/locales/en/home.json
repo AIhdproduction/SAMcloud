@@ -1,5 +1,11 @@
 {
   "depth_model_missing": "Computed without the depth model: ceilings and plain walls may have gaps.",
+  "depth_model_cause": {
+    "weights": "Reason: the model file is missing. setup.bat downloads it.",
+    "package": "Reason: the software package of the model is missing. setup.bat installs it.",
+    "error": "Reason: the model stopped with an error, see the protocol for details."
+  },
+  "wrong_places": "{count} panoramas of the video do not fit the path of the camera and were not corrected. Please check whether a room appears twice or on the wrong storey there.",
   "licence": {
     "commercial": "Licence of the chain: commercial use allowed",
     "not_commercial": "Licence of the chain: no commercial use",

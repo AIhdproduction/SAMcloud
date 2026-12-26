@@ -102,7 +102,14 @@ def test_extract_video_frames_uses_fixed_interval(tmp_path: Path, monkeypatch: p
         def get(self, _: int) -> float:
             return 2.0
 
-        def read(self) -> tuple[bool, np.ndarray | None]:
+        def grab(self) -> bool:
+            success, self.frame = self.read()
+            return success
+
+        def retrieve(self) -> tuple[bool, np.ndarray | None]:
+            return True, self.frame
+
+        def read(self, _image: np.ndarray | None = None) -> tuple[bool, np.ndarray | None]:
             if self.index == 5:
                 return False, None
             self.index += 1

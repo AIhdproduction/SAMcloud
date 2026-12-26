@@ -95,6 +95,17 @@ DEPTH_MODEL_OPTIONS = TranslatedOptions(
 DRAFT_STORAGE_KEY = "settings_draft"
 
 
+def scene_text(project_directory: Path) -> str:
+    """What the last run found in the pictures (inside, outside, both) and why; empty before the first run."""
+    from samcloud.engine.scene_detect import read_report
+
+    report = read_report(project_directory)
+    if report.get("choice") not in ("auto", "both"):
+        return ""
+    return t("settings.scene_found.text", scene=CLASS_SET_OPTIONS[report["scene"]],
+             reason=t(f"settings.scene_found.{report['reason']}", inside=report["inside"], outside=report["outside"], samples=report["samples"]))
+
+
 def _depth_form_values(config: dict, refinement: dict) -> tuple[str, str, bool]:
     model = refinement.get("depth_model")
     usage = refinement.get("depth_usage")
@@ -446,9 +457,11 @@ def render() -> None:
             ui.label(t("settings.classification.hint")).classes("text-sm")
             class_set = ui.select(
                 dict(CLASS_SET_OPTIONS),
-                value=classification["class_set"],
+                value=classification.get("scene") or classification["class_set"],
                 label=t("settings.classification.class_set"),
             )
+            if found := scene_text(project_directory):
+                ui.label(found).classes("text-sm").mark("scene-found")
             min_votes = ui.number(
                 t("settings.classification.min_votes"),
                 value=int(classification["min_votes"]),
@@ -668,7 +681,12 @@ def render() -> None:
                 project.setdefault("workflow", {})["control_points_mode"] = (
                     control_points.value
                 )
-                classification["class_set"] = class_set.value
+                if class_set.value in ("indoor", "outdoor"):
+                    classification["class_set"] = class_set.value
+                elif class_set.value == "both":
+                    classification["class_set"] = "indoor"
+                if scan_form is None:
+                    classification["scene"] = class_set.value
                 classification["min_votes"] = int(min_votes.value or 0)
                 classification["mode"] = classification_mode.value
                 classification["engine"] = (

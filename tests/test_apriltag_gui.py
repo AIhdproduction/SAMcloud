@@ -177,9 +177,9 @@ def _select_by_label(user: User, label: str) -> Any:
 @pytest.mark.anyio
 async def test_projects_page_shows_apriltag_switch_for_both_class_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
-        class_set = _select_by_label(user, "Semantic class set")
+        class_set = _select_by_label(user, "Surroundings")
         await asyncio.sleep(0.3)
-        assert class_set.value == "outdoor"
+        assert class_set.value == "auto"
         await user.should_see(marker="apriltag-switch")
         assert _element(user, "apriltag-switch").value is False
 
@@ -197,17 +197,17 @@ async def test_projects_page_shows_apriltag_switch_for_both_class_sets(tmp_path:
 
 
 @pytest.mark.anyio
-async def test_projects_page_panorama_selects_indoor_and_stays_manual(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_projects_page_panorama_keeps_automatic_and_stays_manual(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
-        class_set = _select_by_label(user, "Semantic class set")
+        class_set = _select_by_label(user, "Surroundings")
         capture_type = _select_by_label(user, "Capture type")
         await asyncio.sleep(0.3)
-        assert class_set.value == "outdoor"
+        assert class_set.value == "auto"
 
         with user:
             capture_type.value = "panorama_360"
         await asyncio.sleep(0.3)
-        assert class_set.value == "indoor"
+        assert class_set.value == "auto"
         assert _element(user, "apriltag-switch").value is True
 
         with user:
@@ -241,9 +241,9 @@ async def test_projects_page_outdoor_create_passes_apriltags_enabled(tmp_path: P
 
     monkeypatch.setattr(type(app_state.projects), "create_project", fake_create_project)
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
-        class_set = _select_by_label(user, "Semantic class set")
+        class_set = _select_by_label(user, "Surroundings")
         await asyncio.sleep(0.3)
-        assert class_set.value == "outdoor"
+        assert class_set.value == "auto"
         with user:
             _element(user, "apriltag-switch").value = True
         await asyncio.sleep(0.3)
@@ -254,7 +254,7 @@ async def test_projects_page_outdoor_create_passes_apriltags_enabled(tmp_path: P
         await asyncio.sleep(0.3)
 
     assert len(calls) == 1
-    assert calls[0]["class_set"] == "outdoor"
+    assert calls[0]["class_set"] == "auto"
     assert calls[0]["apriltags_enabled"] is True
     assert calls[0]["apriltag_coordinates_csv"] is None
 
@@ -302,7 +302,7 @@ async def test_coords_warning_shown_with_two_pass_tags_hidden_with_three(tmp_pat
 @pytest.mark.anyio
 async def test_projects_page_coords_upload_and_crs_follow_switch_for_both_class_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, german_ui: None) -> None:
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
-        class_set = _select_by_label(user, "Semantischer Klassensatz")
+        class_set = _select_by_label(user, "Umgebung")
         await asyncio.sleep(0.3)
         for chosen in ("outdoor", "indoor"):
             with user:
@@ -325,7 +325,7 @@ async def test_projects_page_coords_upload_and_crs_follow_switch_for_both_class_
 @pytest.mark.anyio
 async def test_projects_page_tag_crs_select_offers_local_and_shows_hint_only_for_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, german_ui: None) -> None:
     async with _page_user("/projects", _projects_route, None, monkeypatch) as user:
-        class_set = _select_by_label(user, "Semantischer Klassensatz")
+        class_set = _select_by_label(user, "Umgebung")
         await asyncio.sleep(0.3)
         with user:
             _element(user, "apriltag-switch").value = True

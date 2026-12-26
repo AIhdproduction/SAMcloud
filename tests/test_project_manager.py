@@ -201,3 +201,10 @@ def test_drone_gps_project_rejects_local_apriltag_crs(tmp_path: Path) -> None:
         set_apriltag_coordinates(
             directory, manager.load(directory), pd.DataFrame([{"id": 1, "x": 1.0, "y": 2.0, "z": 3.0, "role": "pass"}]), "LOCAL",
         )
+
+
+def test_automatic_scene_is_the_choice_and_the_run_settles_the_classes():
+    from samcloud.core.project_manager import project_class_set
+
+    assert [project_class_set(scene, "camera") for scene in ("auto", "both", "indoor", "outdoor")] == ["indoor", "indoor", "indoor", "outdoor"]
+    assert project_class_set("auto", "drone_gps") == "outdoor"
