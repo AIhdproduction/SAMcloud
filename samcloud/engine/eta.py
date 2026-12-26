@@ -41,7 +41,7 @@ PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
     "prepare_images": 1.0,         # per panorama source frame (video decode + 6 cubemap faces), first guess
     "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
-    "matching": 0.0019,            # per verified pair (exhaustive minus same-panorama pairs)
+    "matching": 0.006,             # per verified pair (exhaustive minus same-panorama pairs), own matcher
     "mapping": 0.2,
     "tiepoint_filtering": 0.135,
     "undistortion": 0.004,
@@ -62,6 +62,10 @@ SCAN_RATES: dict[str, float] = {
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
     "scan_full": 0.7,              # per million points in the files
 }
+# Stages whose speed depends on the feature engine. Their plain keys in the file hold SiftGPU times, which are
+# up to 45 times shorter; every other engine learns under "<stage>@<engine>".
+ENGINE_STAGES = ("feature_extraction", "matching")
+
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
     "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
@@ -141,7 +145,10 @@ class RateStore:
     ``rates`` block mixed drone and 360 runs and is not used for profiles.
     """
 
-    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None) -> None:
+    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
+                 feature_engine: str = "commercial") -> None:
+        self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
+                            for stage in ENGINE_STAGES}
         self.path = path
         self.alpha = alpha
         self.profile = profile
@@ -151,9 +158,10 @@ class RateStore:
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 learned = stored.get("profiles", {}).get(profile, {}) if profile else stored.get("rates", {})
-                for key, value in learned.items():
-                    if key in self.rates and float(value) > 0:
-                        self.rates[key] = float(value)
+                for key in self.rates:
+                    value = float(learned.get(self._stored_key.get(key, key), 0))
+                    if value > 0:
+                        self.rates[key] = value
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
 
@@ -170,14 +178,16 @@ class RateStore:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        rates = {self._stored_key.get(key, key): value for key, value in self.rates.items()}
         if self.profile is None:
-            self.path.write_text(json.dumps({"rates": self.rates}, indent=2), encoding="utf-8")
+            self.path.write_text(json.dumps({"rates": rates}, indent=2), encoding="utf-8")
             return
         try:
             stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         except (OSError, ValueError):
             stored = {}
-        stored.setdefault("profiles", {})[self.profile] = self.rates
+        profiles = stored.setdefault("profiles", {})
+        profiles[self.profile] = {**profiles.get(self.profile, {}), **rates}  # keeps the times of the other engine
         self.path.write_text(json.dumps(stored, indent=2), encoding="utf-8")
 
 

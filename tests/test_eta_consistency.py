@@ -22,7 +22,7 @@ LOCALES = Path(__file__).resolve().parents[1] / "samcloud" / "app" / "locales"
 @pytest.fixture
 def default_rates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Plan with the built-in rates and never read or write the real learned-rates file."""
-    monkeypatch.setattr(pipeline, "RateStore", lambda _path, profile=None: RateStore(None, profile=profile))
+    monkeypatch.setattr(pipeline, "RateStore", lambda _path, **options: RateStore(None, **options))
 
 
 def _v11_progress(*, geometry_skipped: bool = False) -> dict:
