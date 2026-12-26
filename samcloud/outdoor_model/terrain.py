@@ -34,8 +34,9 @@ MINOR_LAYER = "S-TOPO-MINR"
 LABEL_LAYER = "S-TOPO-TEXT"
 SPOT_LAYER = "S-ELEV"
 MEASURED = 1  # validity code of measured DTM cells
-MIN_TRIANGLE_AREA_M2 = 1e-6
-MIN_TRIANGLE_ANGLE_DEG = 1.0
+# 1 % above the QA limits (rule 10): a sliver right at the limit fell below it after the IFC coordinate rounding
+MIN_TRIANGLE_AREA_M2 = 1.01e-6
+MIN_TRIANGLE_ANGLE_DEG = 1.01
 AUTO_NOISE_MAX_M = 0.05
 AUTO_SLOPE_MAX = 0.10
 
