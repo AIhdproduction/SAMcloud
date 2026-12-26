@@ -34,6 +34,9 @@ AGREE = 0.85  # share of the cells that must keep their face in the straight-edg
 FINE_M = 0.10
 WALL_LIKE = 2.0  # rise per metre from which a face is a wall for the classes and for the plan
 
+CLIMB_CELLS = 3  # fine cells over which a slope has to climb by itself
+CLIMBING = 0.5  # share of its surface where a measured slope climbs like its plane; level parts at two heights climb only at their step
+
 Plane = tuple[float, float, float]
 
 
@@ -119,6 +122,22 @@ def sloped_wall_points(points: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
     return points[sloped[i, j] & (np.abs(points[:, 2] - height[i, j]) <= FINE_M * WALL_LIKE)]
 
 
+def _climbs(points: np.ndarray, plane: Plane) -> bool:
+    """Whether the surface itself climbs along ``plane``: a plane also fits level ceilings at two heights and the coving between them."""
+    a, b, c = plane
+    points = points[np.abs(a * points[:, 0] + b * points[:, 1] + c - points[:, 2]) <= 2 * FINE_M]
+    if len(points) < 50:
+        return False
+    low = points[:, :2].min(axis=0)
+    height = height_cells(points, *low, tuple(int(size / FINE_M) + 1 for size in np.ptp(points[:, :2], axis=0)), FINE_M)
+    along, fall = (0, a) if abs(a) >= abs(b) else (1, b)
+    height = np.moveaxis(height, along, 0)
+    rise = (height[CLIMB_CELLS:] - height[:-CLIMB_CELLS]) / (CLIMB_CELLS * FINE_M * fall)
+    rise = rise[np.isfinite(rise)]
+    climbing, level = np.abs(rise - 1.0) <= 0.5, np.abs(rise) < 0.25
+    return bool(len(rise) and climbing.mean() >= CLIMBING and climbing.sum() >= 2 * level.sum())
+
+
 def roof_planes(points: np.ndarray, axis: float = 0.0) -> list[Plane]:
     """The sloped faces in ceiling ``points`` (x, y, height; axes turned by ``axis``), the largest first; [] without a roof slope."""
     if len(points) < 50:
@@ -175,7 +194,7 @@ def roof_planes(points: np.ndarray, axis: float = 0.0) -> list[Plane]:
         width = float(np.ptp(np.percentile(across, [2, 98]))) + CELL_M
         climbed = float(np.ptp(np.percentile(height[on], [2, 98])))
         needed = (OTHER_WIDTH_M, OTHER_M2) if planes else (FIRST_WIDTH_M, FIRST_M2)
-        if width >= needed[0] and area >= needed[1] and climbed >= RISE_M:
+        if width >= needed[0] and area >= needed[1] and climbed >= RISE_M and fall >= FLAT and _climbs(points, plane):
             planes.append(plane)
             free &= ~(np.abs(plane[0] * x + plane[1] * y + plane[2] - height) <= OFF_PLANE_M) | (~on & ~ndimage.binary_dilation(on, iterations=2))
         tried |= on
