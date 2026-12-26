@@ -228,6 +228,8 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
 - **Names.** `rename_element` and `set_furniture_class` (`name_de`, `name_en`) name furniture and ceiling objects in both
   languages; the name appears in the IFC, as DXF text and in the viewer. `split_room` divides a large room; areas, stamps, IFC
   spaces and the DXF follow.
+  Outdoors `rename_element` names any object of the site except the terrain; the DXF text, the IFC name (with `NameDE` / `NameEN`)
+  and the viewer show it, and it finds its object again after a recompute.
 - **Stairs.** `add_stair`, `set_stair` and `delete_stair` model straight, round / spiral, winding and free stairs with (round)
   landings and curved railings. A stair is refused when the scan does not show its treads or when it ends in the air. It is
   drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run.
