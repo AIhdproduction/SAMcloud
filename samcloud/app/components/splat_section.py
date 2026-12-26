@@ -21,6 +21,8 @@ from samcloud.splat.settings import QUALITIES, splat_settings, write_splat_setti
 
 LOGGER = logging.getLogger(__name__)
 ACTIVE = ("waiting", "running")
+# the same size and frame as .sam-potree / .sam-cloud-viewer
+VIEWER_BOX = "display:block; height:calc(100vh - 150px); min-height:480px; border:1px solid #28475b; border-radius:9px; background:#050b12"
 
 
 def quality_options() -> dict[str, str]:
@@ -190,25 +192,25 @@ def render_splat_section(project_dir: Path) -> None:
 
 def _result(project_dir: Path) -> None:
     meta = load_splat_meta(project_dir)
-    with ui.row().classes("items-center justify-between gap-3 w-full"):
-        ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
-        if meta is None:
-            _share_button(project_dir)  # a link made earlier can still be seen and deleted
-        else:
-            link = {"base": "/api/splat/files", "lang": current_language()}
-            full = f"/splat-viewer/index.html?{urlencode(link)}"
-            with ui.row().classes("items-center gap-2"):
-                _share_button(project_dir)
-                ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
-                    "outline dense no-caps").mark("splat-full")
+    link = {"base": "/api/splat/files", "lang": current_language()}
+    full = f"/splat-viewer/index.html?{urlencode(link)}"
+    # Header and viewer box as on the dense and sparse cloud pages.
+    with ui.row().classes("items-center gap-3"):
+        ui.label(t("splat.title")).classes("text-lg font-medium")
+        _share_button(project_dir)  # without a result: a link made earlier can still be seen and deleted
+        if meta is not None:
+            ui.button(t("splat.open_full"), icon="open_in_full", on_click=lambda: ui.navigate.to(full, new_tab=True)).props(
+                "outline dense no-caps").mark("splat-full")
     if meta is None:
         with ui.column().classes("w-full items-center text-center gap-2 q-py-xl").mark("splat-empty"):
             ui.icon("blur_on").classes("text-5xl sam-muted")
             ui.label(t("splat.empty.title")).classes("text-base")
             ui.label(t("splat.empty.text")).classes("sam-muted text-sm max-w-[40rem]")
+            ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
         return
     ui.element("iframe").props(f'src="{full}&embed=1" allow="fullscreen" title="{t("splat.title")}"').classes("w-full").style(
-        "height:min(68vh,720px); min-height:420px; border:0; border-radius:7px; background:#09131d").mark("splat-frame")
+        VIEWER_BOX).mark("splat-frame")
+    ui.label(t("splat.not_survey")).classes("sam-muted text-sm").mark("splat-not-survey")
     _facts(meta)
 
 
