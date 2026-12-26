@@ -17,7 +17,7 @@ and a batch the QA rejects is salvaged edit by edit (:func:`samcloud.assistant.a
 (:func:`samcloud.assistant.agent.run_turn`); every proposal passes the domain QA and is stored through
 :meth:`samcloud.assistant.history.History.accept_with_report` with ``source="ai_review"``: it lands in ``edits.json``,
 is undoable in the UI and is re-applied after recomputes.  The total time limit grows with the project: it is computed
-from the objects and failing checks, capped at eight hours (:func:`time_limit`), and logged before
+from the objects and failing checks, capped at eight hours (24 for very large projects, :func:`time_limit`), and logged before
 the start; ``review_timeout_s`` > 0 is an optional hard override.  When it is hit, the remaining objects count as
 unchecked, the edits made so far stay and the status is ``ok`` with a reason.  Hang protection: the provider's
 per-request timeout and a stall guard (``review_stall_s``, default 600 s without any answer / tool call -> the hung
@@ -244,6 +244,12 @@ _TEXTS: dict[str, dict[str, str]] = {
         "en": "Install Claude Code: `npm install -g @anthropic-ai/claude-code`, then `claude setup-token` "
         "(enter the token in the settings) or start `claude` once and log in.",
     },
+    "cloud_consent": {
+        "de": "{provider} schickt Bilder und Plandaten an einen Cloud-Dienst: bitte in den KI-Einstellungen einmal speichern "
+        "und zustimmen, oder dort einen lokalen Anbieter wählen.",
+        "en": "{provider} sends pictures and plan data to a cloud service: please save the AI settings once and agree, or "
+        "choose a local provider there.",
+    },
     "api_key": {
         "de": "API-Key in den Einstellungen eintragen ({provider}).",
         "en": "Enter the API key in the settings ({provider}).",
@@ -424,6 +430,7 @@ class ReviewReport:
     # before / after (None without the quality package), the checks that failed, the lessons and the helper scripts
     score_before: float | None = None
     score_after: float | None = None
+    score_incomplete: list[str] = field(default_factory=list)  # checks the time limit cut off: not compared
     # P1c: the two headline values of the scorecard (realism = point cloud + photos, hygiene = formal checks)
     realism_before: float | None = None
     realism_after: float | None = None
@@ -664,6 +671,15 @@ def _size_hint(model: str) -> str:
     return f" (ca. {size} GB)" if _lang() == "de" else f" (about {size} GB)"
 
 
+def consent_hint(settings: Any) -> str:
+    """What to do when nobody has agreed yet that the chosen provider gets pictures and plan data ("" = agreed / local)."""
+    from samcloud.assistant.settings import provider_label
+
+    if getattr(settings, "consent_missing", False) is not True:
+        return ""
+    return _text("cloud_consent", provider=provider_label(str(settings.provider)))
+
+
 def setup_hint(settings: Any = None, creds: dict[str, Any] | None = None) -> str | None:
     """What the user has to do before the configured AI can run (German / English), or None when it is ready.
 
@@ -718,7 +734,9 @@ def setup_hint(settings: Any = None, creds: dict[str, Any] | None = None) -> str
                 and not token
             ):
                 return _text("claude_cli")
-            return None
+            from samcloud.assistant.providers.claude_code import login_problem
+
+            return login_problem(settings, creds) or None
         from samcloud.assistant.credentials import KEY_FIELDS
 
         if (
@@ -1252,10 +1270,11 @@ def time_limit(
     final = FINAL_TURN_S if final <= 0 else final
     automatic = float(getattr(settings, "review_seconds_per_object", 0) or 0) <= 0
     extra = min(max(0, defects), 20) * per if automatic else 0
-    limit = min(AUTO_TIME_CAP_S, max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + extra + final))
+    cap = AUTO_TIME_CAP_S * min(3.0, max(1.0, int(elements) / 500.0))  # a very large project needs more than one night
+    limit = min(cap, max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + extra + final))
     text = _text("limit", count=int(elements), per=per, final=final + extra, text=duration_text(limit))
-    if extra or limit == AUTO_TIME_CAP_S:
-        text += f" (includes {extra:g} s for {defects} failing checks, capped at 8 h)"
+    if extra or limit == cap:
+        text += f" (includes {extra:g} s for {defects} failing checks, capped at {cap / 3600:g} h)"
     return limit, text
 
 

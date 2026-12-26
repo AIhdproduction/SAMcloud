@@ -36,6 +36,8 @@ EARLY_CHECKS = frozenset({"outdoor.facade_windows", "outdoor.windows_in_wall", "
 LARGE_LOSS = 0.5  # weight x (1 - score) of a failing check from which its elements count as large defects
 SMALL_LENGTH_M = 2.0  # fences / walls / curbs shorter than this are small items
 SMALL_TYPES = ("manhole",)
+MAX_LEAN_BATCH = 40  # a real site with 2014 objects got lean batches of ~200 with 2 photos: "checked" in name only
+LEAN_OBJECTS_PER_PHOTO = 5
 LEAN_SAFETY = 1.15  # the remaining batches must fit 1.15 x the measured pace, else the rest goes lean
 
 
@@ -210,13 +212,16 @@ class LeanPlanner:
                      make_batches: Callable[..., list[list[dict[str, Any]]]], kind: str,
                      time_left_s: float | None = None) -> list[list[dict[str, Any]]]:
         """The remaining rows in lean batches (``factor`` x ``size``; with a measured pace the batch size grows so
-        every remaining row fits the time left), tier by tier."""
+        more rows fit the time left, up to ``MAX_LEAN_BATCH``), tier by tier, with photos by the batch size.  Rows
+        that still do not fit are reported as not checked instead of being waved through in a huge batch."""
         self.lean = True
         lean_size = max(1, int(size) * self.factor)
         pace = self.pace()
         if pace and time_left_s is not None and time_left_s > 0:
             slots = max(1, int(time_left_s / (pace * 1.1)))
-            lean_size = max(lean_size, int(math.ceil(len(rows) / float(slots))))
+            lean_size = max(lean_size, min(MAX_LEAN_BATCH, int(math.ceil(len(rows) / float(slots)))))
+        if self.photos:
+            self.photos = max(self.photos, math.ceil(min(lean_size, len(rows)) / LEAN_OBJECTS_PER_PHOTO))
         # the usual order (tier, type, place), then cut into lean batches across types: few, larger turns
         ordered = (priority.order(rows, len(rows) or 1, make_batches, kind) if priority is not None
                    else make_batches(rows, len(rows) or 1, kind))

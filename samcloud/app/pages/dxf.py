@@ -533,6 +533,8 @@ def review_score(report: dict[str, Any]) -> dict[str, Any]:
                 "ai_review.page.score_only",
                 score=f"{float(after if after is not None else before):.1f}",
             )
+        if result["line"] and report.get("score_incomplete"):
+            result["line"] += " " + t("ai_review.page.score_incomplete", count=len(report["score_incomplete"]))
         rows = (
             report.get("failing_after")
             if isinstance(after, (int, float))

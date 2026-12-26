@@ -70,6 +70,7 @@
     "suggestions": "AI suggestions (not applied automatically) ({count})",
     "level": "Storey {name}",
     "score": "Quality score: {before} → {after} of 100",
+    "score_incomplete": "(incomplete: {count} checks not evaluated in time, not compared)",
     "score_only": "Quality score: {score} of 100",
     "failing": "Not passed yet ({count})",
     "failing_row": "{title} ({percent} %)",

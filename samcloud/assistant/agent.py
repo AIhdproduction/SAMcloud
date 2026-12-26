@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1719,7 +1720,8 @@ def not_correctable_note(findings: Any) -> str:
 SALVAGE_MAX_OPS = (
     30  # a rejected review turn with more edit calls than this is salvaged in groups (bisection), not one by one
 )
-SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may spend (the rest is dropped)
+SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may always spend ...
+SALVAGE_MORE_S = 1800.0  # ... and beyond them as long as it took less than this (fast QA: every group is judged)
 
 
 def _salvage(
@@ -1761,12 +1763,19 @@ def _salvage(
     dropped = len(ops) - len(kept)
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
-        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass",
+        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = passed
     result.rejected_changes = max(0, before - len(proposal.summary()))
     return True
+
+
+def _dropped_text(ops: list[Any], kept: list[Any]) -> str:
+    """": dropped move_wall W003, ..." for the note of a salvage ("" when nothing was dropped)."""
+    left = {id(op) for op in kept}
+    names = [f"{getattr(op, 'op', '?')} {getattr(op, 'target', None) or ''}".strip() for op in ops if id(op) not in left]
+    return f"; dropped: {', '.join(names[:12])}{' ...' if len(names) > 12 else ''}" if names else ""
 
 
 def _salvage_groups(
@@ -1789,9 +1798,13 @@ def _salvage_groups(
     cloud = ctx.cloud_or_none()
     kept: list[Any] = []
     state: dict[str, Any] = {"runs": 0, "proposal": None, "qa": None, "findings": []}
+    began = time.monotonic()
+
+    def spent() -> bool:
+        return state["runs"] >= SALVAGE_MAX_QA_RUNS and time.monotonic() - began > SALVAGE_MORE_S
 
     def trial(chunk: list[list[Any]]) -> bool:
-        if state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if spent():
             return False
         state["runs"] += 1
         proposal = domain.new_proposal(base)
@@ -1811,7 +1824,7 @@ def _salvage_groups(
         return False
 
     def walk(chunk: list[list[Any]]) -> None:
-        if not chunk or trial(chunk) or len(chunk) == 1 or state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if not chunk or trial(chunk) or len(chunk) == 1 or spent():
             return
         middle = len(chunk) // 2
         walk(chunk[:middle])
@@ -1826,7 +1839,7 @@ def _salvage_groups(
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
         f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped (group salvage, {state['runs']} QA runs), "
-        "the others pass",
+        "the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = state["qa"]

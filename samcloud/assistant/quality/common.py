@@ -19,7 +19,17 @@ from samcloud.assistant.quality.specs import spec
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_BUDGET_S = 25.0
+DEFAULT_BUDGET_S = 25.0  # a small model; see budget_for
+BUDGET_PER_OBJECT_S = 0.4  # measured: 94 s for the whole scorecard of a site with several hundred objects
+MAX_BUDGET_S = 1200.0
+
+
+def budget_for(model: Any) -> float:
+    """Time limit of a scorecard by the size of the model: it only stops a hanging check, a big project is judged fully."""
+    elements = getattr(model, "elements", None)  # a scene; else the lists of a plan
+    groups = [elements] if elements is not None else (vars(model).values() if hasattr(model, "__dict__") else ())
+    count = sum(len(group) for group in groups if isinstance(group, (list, tuple, dict)))
+    return min(MAX_BUDGET_S, max(DEFAULT_BUDGET_S, BUDGET_PER_OBJECT_S * count))
 
 
 class Skip(Exception):
@@ -51,6 +61,7 @@ def run_checks(check_ids: Sequence[str], functions: dict[str, Callable[[Any], Ch
     for check_id in sorted(check_ids, key=lambda key: spec(key).weight, reverse=True):
         if time.monotonic() - start > budget_s:
             checks[check_id] = skipped(check_id, "time budget of the scorecard used up")
+            checks[check_id].metrics["unfinished"] = True
             continue
         function = functions.get(check_id)
         if function is None:

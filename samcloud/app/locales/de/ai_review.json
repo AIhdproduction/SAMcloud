@@ -70,6 +70,7 @@
     "suggestions": "Vorschläge der KI (nicht automatisch umgesetzt) ({count})",
     "level": "Ebene {name}",
     "score": "Qualitätszahl: {before} → {after} von 100",
+    "score_incomplete": "(unvollständig: {count} Prüfungen nicht fertig ausgewertet, nicht verglichen)",
     "score_only": "Qualitätszahl: {score} von 100",
     "failing": "Noch nicht bestanden ({count})",
     "failing_row": "{title} ({percent} %)",

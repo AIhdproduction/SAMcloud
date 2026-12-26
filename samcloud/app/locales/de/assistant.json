@@ -452,6 +452,7 @@
     "unknown_cost": "Preis unbekannt. Die Kostengrenze greift für dieses Modell nicht.",
     "model_unknown": "Kein Modell bekannt – bitte „Modelle laden“ oder eine Modell-ID eintragen.",
     "failed": "Modelle konnten nicht geladen werden: {detail}",
+    "consent_missing": "Der gewählte KI-Anbieter ist ein Cloud-Dienst: In den KI-Einstellungen einmal speichern und der Übertragung zustimmen, sonst läuft SAMcloud ohne KI.",
     "provider_not_configured": "Der Anbieter {provider} ist nicht eingerichtet.",
     "provider_setup": "Einrichten"
   },

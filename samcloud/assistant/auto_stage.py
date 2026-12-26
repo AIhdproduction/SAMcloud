@@ -75,7 +75,7 @@ def default_judge(project: Path, scope: str, kind: str, settings: Any, scorer: C
                   ) -> Callable[[Any, Any, list[str], Any], dict[str, Any]]:
     """The score-guard rule of the auto stage: ``judge(base, proposal_model, touched_ids, before_card)`` ->
     ``{"ok", "reason", "score_before", "score_after", "hard_veto"}``."""
-    from samcloud.assistant.score_guard import HARD_CHECKS, guard_score, regressions
+    from samcloud.assistant.score_guard import HARD_CHECKS, guard_score, paired_scores, regressions
 
     depth = None
     if bool(getattr(settings, "review_depth", True)):
@@ -91,6 +91,8 @@ def default_judge(project: Path, scope: str, kind: str, settings: Any, scorer: C
         out: dict[str, Any] = {"ok": True, "reason": "", "hard_veto": False, "score_before": None, "score_after": None}
         if before_card is not None and after_card is not None:
             before, after = guard_score(before_card), guard_score(after_card)
+            if getattr(before_card, "incomplete", None) or getattr(after_card, "incomplete", None):
+                before, after = paired_scores(before_card, after_card) or (None, None)  # cut off by time: like with like
             out["score_before"] = None if before is None else round(float(before), 2)
             out["score_after"] = None if after is None else round(float(after), 2)
             hard = [item for item in regressions(before_card, after_card) if item.check_id in HARD_CHECKS]

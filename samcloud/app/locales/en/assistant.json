@@ -452,6 +452,7 @@
     "unknown_cost": "Price unknown. The cost limit does not apply to this model.",
     "model_unknown": "No model known – click “Load models” or enter a model id.",
     "failed": "Could not load models: {detail}",
+    "consent_missing": "The chosen AI provider is a cloud service: save the AI settings once and agree to the transfer, otherwise SAMcloud runs without AI.",
     "provider_not_configured": "The provider {provider} is not configured.",
     "provider_setup": "Set up"
   },
