@@ -310,6 +310,9 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     return runs(mask)
 
 
+FANLIGHT_SILL_M = 1.8  # a window from here up is over a door, not in its place
+
+
 def _spans_overlap(record: RefinedOpening, seed: SeedLike, units_per_metre: float) -> bool:
     """True when the plan seed lies on the record's wall (across < 0.5 m) and their spans along it overlap."""
     axis = np.array([np.cos(record.axis_angle), np.sin(record.axis_angle)])
@@ -369,7 +372,8 @@ def points_only_detection(evidence: dict[str, LineEvidence], seeds: list[SeedLik
             kept = [r for r in kept if r.kind != "window" or not _spans_overlap(r, seed, upm)]
         # shortcut: a door read from the 2D section alone ("gap") may be a shelf in front of the wall, it goes on giving way to any opening near it
         own_wall = getattr(config.dedupe, "plan_doors_yield_on_their_wall", False) and getattr(seed, "evidence", "") != "gap"
-        near = [r for r in kept if not (proved and r.kind == "window") and not (own_wall and not _same_wall(r, seed, upm, proved)) and np.hypot(r.center[0] - seed.center[0], r.center[1] - seed.center[1]) / upm < config.dedupe.plan_door_merge_distance_m]
+        fanlight_from = FANLIGHT_SILL_M if getattr(config.dedupe, "plan_doors_yield_on_their_wall", False) else np.inf
+        near = [r for r in kept if not (r.kind == "window" and (proved or r.sill_m >= fanlight_from)) and not (own_wall and not _same_wall(r, seed, upm, proved)) and np.hypot(r.center[0] - seed.center[0], r.center[1] - seed.center[1]) / upm < config.dedupe.plan_door_merge_distance_m]
         if near:
             # The measured hole IS the plan's door / passage: it keeps the seed, so the classification knows the 2D plan saw an
             # opening there (weak door evidence then keeps the safe default, a door).

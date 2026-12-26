@@ -176,6 +176,9 @@ def cuda_available() -> bool:
         return False
 
 
+SCAN_RULES = 2  # raised when the rules between the doors of a laser scan and the holes change: refined openings of scans are then computed again
+
+
 def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path, level_key: str, config: Settings, point_source: Path | None) -> dict[str, Any]:
     """Fingerprint of every input that can change the refinement. Walls, not the openings: the next plan has the refined ones.
     Only the doors a laser scan proved count too; they are in the first plan alone, and holes and windows give way to them."""
@@ -193,8 +196,8 @@ def current_inputs(plan: BuildingPlan, lines: list[WallLine], project_root: Path
     if evidence_enabled(config):
         inputs["photo_evidence"] = [_stamp(path) for path in _photo_evidence_paths(project_root)]
     proved = sorted([opening.evidence, *(round(float(value), 2) for value in (*opening.center, opening.width_m))] for opening in plan.openings if opening.evidence in ("scan-ray", "scan-leaf"))
-    if proved:
-        inputs["scan_doors"] = proved
+    if proved or getattr(config.dedupe, "plan_doors_yield_on_their_wall", False):
+        inputs["scan_doors"] = [SCAN_RULES, *proved]
     return inputs
 
 

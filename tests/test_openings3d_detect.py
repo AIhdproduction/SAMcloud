@@ -202,6 +202,12 @@ def test_plan_door_gives_way_only_to_an_opening_of_its_own_wall() -> None:
     assert kinds(beside, scans) == ["door", "window"]
     assert kinds(own, scans) == kinds(replace(beside, evidence="gap"), scans) == ["window"]
 
+    evidence, plan, _ = build_evidence(Scene(holes=[(1.0, 2.4, 1.85, 2.45)], windows=[(1.0, 2.4, 1.85, 2.45)]))  # a fanlight over the closed door
+    high = load_openings_config(overrides={"dedupe": {"plan_doors_yield_on_their_wall": True}, "points_only": {"window_sill_range_m": [0.05, 3.0]}})
+    points_only = build_line_evidence(evidence.line, evidence.grids, None, high)
+    found = [sorted((item.kind, item.sill_m > 1.8) for item in points_only_detection({points_only.line.id: points_only}, [replace(own, evidence=item)], plan, high).openings) for item in ("scan-wall", "gap")]
+    assert found == [[("door", False), ("window", True)]] * 2
+
     evidence, plan, config = build_evidence(Scene(holes=[(1.0, 2.4, 0.0, 2.1)]))  # a passage under a canopy, the entrance 0.4 m behind it
     points_only = build_line_evidence(evidence.line, evidence.grids, None, config)
     behind = replace(own, center=[1.7, 0.4], wall_thickness_m=0.05)
