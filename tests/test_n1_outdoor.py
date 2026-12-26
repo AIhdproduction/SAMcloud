@@ -4,6 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from shapely.geometry import box
+
+from samcloud.buildings import roof_choice
 from samcloud.buildings.facades import facade_surfaces
 from samcloud.drone import contracts as c
 from samcloud.environment import curbs as cb
@@ -77,3 +80,35 @@ def test_no_curb_without_evidence():
     flat = _street(lambda x: 0 * x, verge=False)
     keep = flat.classes == c.CURB  # class points alone, flat, nothing beside them
     assert cb.curb_axes(c.PointSet(xyz=flat.xyz[keep], classes=flat.classes[keep])) == []
+
+
+def _roof(*polygons):
+    """A flat model whose roof faces are fans of the given plan polygons at their heights."""
+    vertices, faces = [], []
+    for ring, z in polygons:
+        n = len(vertices)
+        vertices += [(x, y, z) for x, y in ring]
+        faces += [(n, n + i, n + i + 1) for i in range(1, len(ring) - 1)]
+    return SimpleNamespace(vertices=np.array(vertices, float), faces=np.array(faces), face_roles=np.full(len(faces), 2))
+
+
+def _dsm(z=6.0):
+    x, y = np.meshgrid(np.arange(0.05, 10, 0.1), np.arange(0.05, 6, 0.1))
+    return np.column_stack([x.ravel(), y.ravel(), np.full(x.size, z)])
+
+
+def test_difficult_roof_takes_the_calmer_model_only_when_it_is_not_worse():
+    settings = roof_choice.settings_of(None)
+    teeth = [(0, 0), (10, 0), (10, 6)] + [(10 - 0.4 * i, 6.0 - 0.3 * (i % 2)) for i in range(1, 25)] + [(0, 6)]
+    jagged, straight = _roof((teeth, 6.0)), _roof(([(0, 0), (10, 0), (10, 6), (0, 6)], 6.0))
+    region = box(0, 0, 10, 6)
+    a, b = roof_choice.measure(jagged, _dsm(), region), roof_choice.measure(straight, _dsm(), region)
+    assert roof_choice.difficult(a, settings) and not roof_choice.difficult(b, settings)
+    assert roof_choice.second_is_better(a, b, settings) and not roof_choice.second_is_better(b, a, settings)
+    # calm but half a metre high, or half as large: rejected
+    high = roof_choice.measure(_roof(([(0, 0), (10, 0), (10, 6), (0, 6)], 6.5)), _dsm(), region)
+    half = roof_choice.measure(_roof(([(0, 0), (5, 0), (5, 6), (0, 6)], 6.0)), _dsm(), region)
+    assert not roof_choice.second_is_better(a, high, settings) and not roof_choice.second_is_better(a, half, settings)
+    # calm but reaching 3 m over nothing: rejected
+    wide = roof_choice.measure(_roof(([(0, 0), (13, 0), (13, 6), (0, 6)], 6.0)), _dsm(), box(0, 0, 13, 6))
+    assert not roof_choice.second_is_better(a, wide, settings)

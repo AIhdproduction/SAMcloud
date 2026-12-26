@@ -703,6 +703,7 @@ def _step_buildings(project, out, cfg, cache):
                 "roof_points": len(building_dsm),
                 "plausibility": plausibility,
                 "regularization": model.heights.get("regularization", {}),
+                "roof_choice": model.heights.get("roof_choice"),
                 "straighten": {key: value for key, value in (model.heights.get("straighten") or {}).items() if key != "directions_deg"},
             }
             if plausibility.get("cut_by_boundary"):
