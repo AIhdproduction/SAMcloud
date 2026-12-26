@@ -310,6 +310,44 @@ def close_storey_edges(scene: Scene) -> int:
     return added
 
 
+FLAT_ROOF_STEP_M = 1.0  # ceilings of one roof differ by suspended panels, beams and ducts; more is a roof of its own
+
+
+def level_flat_roofs(scene: Scene) -> int:
+    """Give the level ceilings under one flat roof one common top: what hangs below it shapes the underside only.
+
+    Only ceilings with no floor slab above them; pieces that touch and differ by less than ``FLAT_ROOF_STEP_M`` lie under one roof.
+    Returns the number of ceilings changed."""
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    storeys, changed = sorted(scene.storeys.values(), key=lambda storey: storey.elevation), 0
+    for number, storey in enumerate(storeys):
+        above = unary_union([Polygon(slab.params.outline, slab.params.openings).buffer(0) for upper in storeys[number + 1:] for _, slab in _storey_slabs(scene, upper.id)])
+        pieces = [(key, item, outline) for key, item in scene.elements.items()
+                  if isinstance(item, CeilingElement) and item.storey_id == storey.id and item.params.rises_to is None and item.params.plane_normal is None
+                  and (outline := Polygon(item.params.outline).buffer(0)).area > 0 and outline.intersection(above).area < 0.5 * outline.area]
+        if len(pieces) < 2:
+            continue
+        tree, tops = STRtree([outline for *_, outline in pieces]), [float(item.params.elevation + item.params.thickness) for _, item, _ in pieces]
+        left = set(range(len(pieces)))
+        while left:
+            group = [max(left, key=lambda index: tops[index])]
+            left -= set(group)
+            for index in group:  # grows while it is read
+                for other in tree.query(pieces[index][2], predicate="dwithin", distance=0.05).tolist():
+                    if other in left and tops[group[0]] - tops[other] < FLAT_ROOF_STEP_M:
+                        group.append(other)
+                        left.discard(other)
+            for index in group:
+                key, item, _outline = pieces[index]
+                strips = [strip for strip in item.params.upstands if strip.plane[0] or strip.plane[1] or strip.plane[2] > tops[group[0]] + 1e-3]
+                if tops[group[0]] - tops[index] > 1e-3:
+                    changed += 1
+                    scene.elements[key] = item.model_copy(update={"params": item.params.model_copy(update={"thickness": tops[group[0]] - float(item.params.elevation), "upstands": strips})})
+    return changed
+
+
 def _surface_share(void: Polygon, cells: np.ndarray, xyz: np.ndarray, hit: np.ndarray) -> float:
     """Share of the void cells (``cells``: integer cell indices) that hold a point of ``hit``."""
     inside = hit & contains_xy(void, xyz[:, 0], xyz[:, 1])
@@ -709,6 +747,8 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     if scanned and cloud is not None:
         _stair_hole_railings(combined, *cloud)
     edges_closed = close_storey_edges(combined) if scanned else 0
+    if scanned:
+        level_flat_roofs(combined)
     site_elements: dict[str, int] = {}
     if scanned:
         from samcloud.scan_cad.outdoor import add_site_elements

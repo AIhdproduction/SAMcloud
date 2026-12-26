@@ -171,7 +171,9 @@ def refuted_walls(scan: ScanWalls) -> dict[int, str]:
                 why = _why_refuted(surface, through, stations, on_floor, bottom, slope, weak, wall.exterior)
                 beyond = start + scan.faces[wall.face].facing * (wall.thickness / 2 + 0.25)
                 if why is None and weak and wall.exterior and top < SLOPE_M and len(np.unique(raster(_near(floor, beyond, axis, length, 0.15)[1]))) >= OPEN_ABOVE * columns:
-                    why = "indoors"  # the floor of the room goes on beyond it: what was seen from outdoors is the roof
+                    foot = surface[:, 1:max(2, rows - 2)].mean()
+                    if foot < 0.5:  # boards that stand on the floor below the slope part the room from the eaves
+                        why = "indoors"  # the floor of the room goes on beyond it: what was seen from outdoors is the roof
                 if why:
                     found[index] = why
         if index in found:
