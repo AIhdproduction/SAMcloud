@@ -52,11 +52,12 @@ def test_too_large_for_the_card_recommends_rooms():
 
 
 def test_little_graphics_memory():
-    sizes = plan.size_for(_facts(), "fine", 8.6)
-    assert sizes["recommended"] == "compact" and sizes["fine"].splats <= plan.capacity(8.6)
-    with pytest.raises(source.SplatError) as error:
-        plan.size_for(_facts(), "fine", 5.0)
-    assert error.value.key == "splat.error.gpu_memory"
+    for kind, free in (("perf_gs", 8.6), ("gsplat", 6.9)):  # gsplat needs less
+        sizes = plan.size_for(_facts(), "fine", free, trainer=kind)
+        assert sizes["recommended"] == "compact" and sizes["fine"].splats <= plan.capacity(free, kind)
+        with pytest.raises(source.SplatError) as error:
+            plan.size_for(_facts(), "fine", 5.0, trainer=kind)
+        assert error.value.key == "splat.error.gpu_memory"
 
 
 def test_large_photos_are_trained_smaller():

@@ -83,7 +83,7 @@ The size follows the project: one start point per 12 mm of captured surface, coa
 far away, and 45 training steps per photo. If that does not fit the graphics card, the points get coarser and `rooms`
 is recommended: one training per room of the project's IFC, or per area of equal size, joined afterwards.
 
-At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the training stops with a message.
+With gsplat a card with 8 GB should do for smaller projects (calculated, not tested). At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the training stops with a message.
 
 ## Pictures from given cameras
 
