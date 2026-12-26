@@ -557,3 +557,138 @@ def test_a_sliver_thinner_than_the_grid_stops_no_export():
     assert len(roof._triangles([[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]])) == 2
     sliver = [(0.0, 0.0), (1.0, 0.0), (0.5, 0.0), (0.2, 0.0)]
     assert len(roof._triangles([sliver])) == 2
+
+
+def test_openings_take_no_more_from_a_wall_than_stands_there():
+    from samcloud.bim.core.geometry.openings import apply_openings
+    from samcloud.bim.core.geometry.roof import TopFace, _with_top
+
+    scene = build_scene(scene_tests.make_plan())
+    wall = next(item for item in compute_scene_geometry(scene).walls.values() if item.opening_cuts and abs(item.direction[0]) > 0.99)
+    x, y = wall.axis_start[0] - wall.origin[0], wall.axis_start[1] - wall.origin[1]
+    side = wall.direction[0]
+
+    def strip(low, high):
+        ends = sorted((x + side * low, x + side * high))
+        return Polygon(wall.footprint_relative_to(wall.origin)).intersection(box(ends[0], y - 9, ends[1], y + 9))
+
+    # 1 m of the wall is left (from 1 to 2 m along it), 1 m high at one end and 2 m at the other
+    base = wall.base_z
+    short = _with_top(wall, [TopFace(strip(1, 2), (side, 0.0, base - side * x))])
+    hole = SimpleNamespace(element_id="O", s_min=wall.s_start + 1.5, s_max=wall.s_start + 3.0, z_min=base + 0.5, z_max=base + 5.0)
+    lower = SimpleNamespace(element_id="P", s_min=wall.s_start + 1.5, s_max=wall.s_start + 2.0, z_min=base, z_max=base + 1.0)
+    cut = apply_openings(short, [hole])
+    assert short.gross_side_area == pytest.approx(1.5, abs=0.01) and cut.net_side_area == pytest.approx(1.5 - 0.5 * 1.25, abs=0.01)
+    both = apply_openings(short, [hole, lower])  # they overlap from 0.5 to 1 m above the base
+    assert both.net_side_area == pytest.approx(0.625, abs=0.01) and both.net_volume == pytest.approx(0.625 * wall.thickness, abs=0.01)
+    assert apply_openings(short, [SimpleNamespace(**{**vars(hole), "s_min": wall.s_start, "z_min": base})]).net_side_area == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("item, stays", [
+    ({"footprint": [[1.0, 0.1], [2.0, 0.1], [2.0, 0.8], [1.0, 0.8]]}, False),  # on the lowest steps, nothing measured
+    ({"footprint": [[2.6, 0.1], [3.6, 0.1], [3.6, 0.8], [2.6, 0.8]], "z_min": 5.0, "z_max": 6.6}, True),  # a cupboard under the high end
+    ({"footprint": [[2.6, 0.1], [3.6, 0.1], [3.6, 0.8], [2.6, 0.8]], "z_min": 5.0, "z_max": 9.0}, False),  # reaches far through the flight
+    ({"footprint": [[1.0, -0.6], [2.0, -0.6], [2.0, 0.2], [1.0, 0.2]]}, True),  # beside the stair
+])
+def test_no_furniture_stands_in_a_flight(item, stays):
+    from samcloud.scan_cad.evidence import furniture_off_the_flights
+
+    stair = {"footprint": [[1, 0], [4, 0], [4, 0.9], [1, 0.9]], "start": [1.0, 0.45], "direction_deg": 0.0, "riser_height_m": 0.18, "tread_depth_m": 0.25, "from_z": 5.0, "waist_m": 0.2}
+    piece = SimpleNamespace(**{"z_min": None, "z_max": None, "default_height_m": 0.8, **item})
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=5.0, stairs=[stair], furniture=[piece])
+    assert furniture_off_the_flights(plan) == (0 if stays else 1) and bool(plan.furniture) is stays
+
+
+def test_class_points_come_from_the_storey_cloud_of_a_scan_and_from_the_ply_of_a_photo_project(tmp_path):
+    import laspy
+
+    from samcloud.classification.custom import cloud_classes
+    from samcloud.dxf.las_source import Frame
+    from samcloud.engine.ply_io import write_classified_ply
+    from samcloud.ortho.vector.upper_points import load_class_points
+
+    codes = cloud_classes(None)["las_codes"]["indoor"]
+    header = laspy.LasHeader(point_format=7, version="1.4")
+    header.offsets, header.scales = (2_600_000.0, 1_200_000.0, 400.0), (0.001, 0.001, 0.001)
+    header.add_extra_dim(laspy.ExtraBytesParams("instance_id", "uint32"))
+    cloud = laspy.LasData(header)
+    cloud.x, cloud.y = 2_600_000.0 + np.array([1.0, 1.001, 2.0, 3.0, 4.0]), np.full(5, 1_200_002.0)
+    cloud.z = 400.0 + np.array([1.8, 1.8, 1.0, 1.0, 4.0])
+    cloud.classification = np.array([codes[18], codes[18], codes[17], 100, codes[17]], dtype=np.uint8)  # two nearly the same, one wall, one of the next storey
+    cloud.instance_id = np.array([7, 7, 8, 0, 9], dtype=np.uint32)
+    cloud.write(tmp_path / "level_1.las")
+    frame = Frame(origin=np.array([2_600_000.0, 1_200_000.0, 400.0]), scale_factor=1.0)
+    points, classes, instances = load_class_points(tmp_path / "level_1.las", frame, 0.0, las_codes=codes, max_z=2.5)
+    order = np.argsort(points[:, 0])
+    assert classes[order].tolist() == [18, 17] and instances[order].tolist() == [7, 8]
+    assert points[order] == pytest.approx(np.array([[1.0, 2.0, 1.8], [2.0, 2.0, 1.0]]), abs=0.005)
+    assert not len(load_class_points(tmp_path / "level_1.las", frame, 0.0)[0])  # a photo project keeps reading the PLY only
+
+    write_classified_ply(tmp_path / "classified.ply", np.array([[1.0, 0.0, 1.5], [2.0, 0.0, 1.5]], dtype=np.float32), np.zeros((2, 3), dtype=np.uint8), np.array([18, 3], dtype=np.uint8))
+    assert load_class_points(tmp_path / "classified.ply", Frame(origin=np.zeros(3), scale_factor=1.0), 0.0)[1].tolist() == [18]
+
+
+def test_parts_of_a_wall_with_one_height_are_one_part_without_splinters():
+    from samcloud.bim.core.geometry.roof import TopFace, _joined
+
+    def block(x0, x1, y0=0.0, y1=0.2):
+        return Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+
+    flat, step = (0.0, 0.0, 2.5), (0.0, 0.0, 3.0)
+    one = _joined([TopFace(block(0, 1), flat), TopFace(block(1, 1.00001), step), TopFace(block(1.00001, 4), flat)])
+    assert len(one) == 1 and one[0].plane == flat and one[0].outline.area == pytest.approx(0.8, abs=1e-4) and len(one[0].outline.exterior.coords) == 5
+    two = _joined([TopFace(block(0, 1), flat), TopFace(block(1, 4), step)])  # a real step stays
+    assert sorted((face.plane[2], round(face.outline.area, 4)) for face in two) == [(2.5, 0.2), (3.0, 0.6)]
+    slit = Polygon([(0, 0), (4, 0), (4, 0.2), (2.00001, 0.2), (2.00001, 0.1), (2.0, 0.1), (2.0, 0.2), (0, 0.2)], [[(1, 0.1), (1.00002, 0.1), (1.00002, 0.10002)]])
+    (whole,) = _joined([TopFace(slit, flat)])
+    assert len(whole.outline.exterior.coords) == 5 and not whole.outline.interiors
+    shaft = Polygon(block(0, 4).exterior, [block(1, 1.1, 0.05, 0.15).exterior])
+    assert len(_joined([TopFace(shaft, flat)])[0].outline.interiors) == 1  # a real hole stays
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.000271, 0.4, 1.9])
+def test_openings_are_cut_from_a_wall_whose_top_changes(tmp_path, monkeypatch, turn):
+    """The opening ends exactly at the sides of the wall: a mesh off by its rounding, or with a triangle that has no area, is not cut or is lost."""
+    from samcloud.bim.core.geometry.roof import TopFace, _with_top
+    from samcloud.bim.core.ifc import writer
+
+    scene = build_scene(scene_tests.make_plan())
+    geometry = compute_scene_geometry(scene)
+    key = next(o.host_wall_id for o in geometry.openings.values())
+    start = np.asarray(scene.elements[key].params.start)
+    spin = np.array([[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]])
+    params = scene.elements[key].params
+    end = start + spin @ (np.asarray(params.end) - start)
+    keep = {key} | {o.element_id for o in geometry.openings.values() if o.host_wall_id == key}
+    for other in [k for k in scene.elements if k not in keep]:
+        del scene.elements[other]
+    params.end, params.thickness = (float(end[0]), float(end[1])), 0.1700435973899
+    geometry = compute_scene_geometry(scene)
+    wall = geometry.walls[key]
+    corner, along = np.asarray(wall.axis_start) - np.asarray(geometry.origin), np.asarray(wall.direction)
+    across, length = np.asarray((-along[1], along[0])), wall.length
+    at = lambda s, t: tuple(corner + along * s + across * t * wall.thickness)
+    part = lambda s0, s1, top: TopFace(Polygon([at(s0, -0.5), at(s1, -0.5), at(s1 + 0.0004, 0.5), at(s0 + 0.0004, 0.5)]), top)
+    high, low = (0.0, 0.0, wall.top_z), (0.02 * along[0], 0.02 * along[1], wall.top_z - 0.1)
+    cuts = [0.0, 0.3 * length, 0.3 * length + 1e-5, 0.55 * length, length - 0.0004]
+    raised = _with_top(wall, [part(cuts[0], cuts[1], high), part(cuts[1], cuts[2], low), part(cuts[2], cuts[3], high), part(cuts[3], cuts[4], low)])
+    assert len(raised.top_faces) == 2
+    geometry.walls[key] = raised
+    monkeypatch.setattr(writer, "compute_scene_geometry", lambda _scene, *args, **kwargs: geometry)
+    write_ifc(scene, tmp_path / "wall.ifc")
+    model = ifcopenshell.open(str(tmp_path / "wall.ifc"))
+    (body,) = model.by_type("IfcWall")
+    assert body.HasOpenings
+    (mesh,) = model.by_type("IfcTriangulatedFaceSet")
+    assert max(abs(abs(y) - wall.thickness / 2) for _x, y, _z in mesh.Coordinates.CoordList) < 1e-9
+
+    def solid(cut):
+        settings = ifcopenshell.geom.settings()
+        settings.set("disable-opening-subtractions", not cut)
+        shape = ifcopenshell.geom.create_shape(settings, body).geometry
+        corners = np.array(shape.verts).reshape(-1, 3)[np.array(shape.faces, dtype=int).reshape(-1, 3)]
+        return abs(np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6)
+
+    holes = sum(o.width * o.height for o in geometry.openings.values()) * wall.thickness
+    assert solid(False) == pytest.approx(raised.gross_volume, rel=2e-3)
+    assert solid(True) == pytest.approx(raised.gross_volume - holes, rel=5e-3)

@@ -21,6 +21,7 @@ import shapely
 from shapely import affinity, coverage_is_valid, line_merge, make_valid, unary_union
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon, box
 
+from samcloud.classification.custom import cloud_classes as classes_of_the_cloud
 from samcloud.classification.profiles import load_cyclone_codes
 from samcloud.bim.plan_model import build_plan_model, save_plan_model
 from samcloud.core.configuration import apply_config_overlay, load_config_overlay, load_yaml
@@ -91,7 +92,7 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
-from samcloud.scan_cad.evidence import columns_once, walls_end_below_stairs
+from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, walls_end_below_stairs
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
@@ -1493,8 +1494,10 @@ def _generate_indoor_clean_plan(
     instance_points: dict[int, np.ndarray] = {}
     upper_bands: list[tuple[float, float] | None] = [None] * len(upper_polygons)
     point_uppers: list[tuple[Polygon, tuple[float, float]]] = []
+    # the storey cloud of a scan is a LAS; a photo project reads its points from the PLY alone
+    class_codes = classes_of_the_cloud(project)["las_codes"]["indoor"] if is_scan_project(project) else None
     if plan_settings.indoor_upper_points.enabled:
-        all_points, all_classes, all_instances = load_class_points(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, min_z=0.0)
+        all_points, all_classes, all_instances = load_class_points(point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, min_z=0.0, las_codes=class_codes, max_z=ceiling_height)
         high_points = all_points[:, 2] >= 0.9 * units_per_metre if len(all_points) else np.zeros(0, dtype=bool)
         cloud_points, cloud_classes, _cloud_instances = all_points[high_points], all_classes[high_points], all_instances[high_points]
         row_points = all_points
@@ -1512,7 +1515,9 @@ def _generate_indoor_clean_plan(
             if len(all_depth):
                 row_points = np.vstack((row_points, all_depth)) if len(row_points) else all_depth
             upper_points = np.vstack((kitchen_cloud, kitchen_depth)) if len(kitchen_cloud) else kitchen_depth
-        upper_bands = [measured_z_band(upper_points, polygon, units_per_metre) for polygon in upper_polygons]
+        # the fronts of a cabinet found in a scan are often called furniture: its height comes from both classes
+        band_points = upper_points if class_codes is None else cloud_points[np.isin(cloud_classes, (17, 18))]
+        upper_bands = [measured_z_band(band_points, polygon, units_per_metre) for polygon in upper_polygons]
         if plan_settings.indoor_tight_footprint.enabled:
             instance_points = instance_point_sets(cloud_points, _cloud_instances, None if plan_depth is None else depth_points, units_per_metre)
         if kitchen_zone is not None:
@@ -1617,7 +1622,7 @@ def _generate_indoor_clean_plan(
     if double_walls_done and plan_settings.indoor_wardrobe_fronts.enabled:
         # A tall wardrobe front standing in front of a measured wall (its inside never seen) becomes a built-in unit up to the wall face.
         wardrobe_points, wardrobe_classes, _ = load_class_points(
-            point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, classes=tuple(code for code in range(256) if code not in (3, 4)), min_z=0.0,
+            point_source or _find_point_source(project, ortho.stats), frame, level.floor_z, classes=tuple(code for code in range(256) if code not in (3, 4)), min_z=0.0, las_codes=class_codes, max_z=ceiling_height,
         )
         footprint_metrics.update(_plan_stage(plan_stage_failures, "wardrobe_fronts", lambda: add_wardrobe_fronts(
             output_layers, plan_wall_pieces, wardrobe_points, wardrobe_classes, free_space | closed_floor, grid, units_per_metre, ceiling_height,
@@ -1776,6 +1781,7 @@ def _generate_indoor_clean_plan(
             columns_in_walls(plan_model)
             columns_once(plan_model)
             walls_end_below_stairs(plan_model, scan.frames)
+            furniture_off_the_flights(plan_model)
             apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and
         # thickness; writes the plan_model `plane_shell` block.  Disabled -> nothing changes; never fatal.

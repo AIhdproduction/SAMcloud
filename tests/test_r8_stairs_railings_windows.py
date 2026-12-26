@@ -60,6 +60,9 @@ def test_dog_leg_stair_gives_flights_landing_soffit_and_railings_in_the_ifc(tmp_
     for railing in model.by_type("IfcRailing"):
         assert railing.ContainedInStructure[0].RelatingStructure.is_a("IfcBuildingStorey")
     assert {slab.PredefinedType for slab in model.by_type("IfcSlab")} >= {"LANDING", "FLOOR"}
+    from samcloud.bim.core.qa.validate import reimport_check
+
+    assert not [item for item in reimport_check(model, scene) if item.check == "count"]  # the landing is a slab of the scene and of the file
 
 
 def test_flight_with_a_waist_has_a_soffit_parallel_to_the_pitch() -> None:

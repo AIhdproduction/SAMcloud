@@ -86,8 +86,9 @@ def extrusion(
 
 
 def swept_solid_representation(ctx: ExportContext, solids: Sequence[Entity]) -> Entity:
-    """Body representation of one or more extruded solids (RepresentationType SweptSolid)."""
-    return ctx.file.createIfcShapeRepresentation(ctx.body, "Body", "SweptSolid", list(solids))
+    """Body representation of one or more swept solids; the schema wants AdvancedSweptSolid for a body along a line."""
+    kind = "AdvancedSweptSolid" if any(solid.is_a("IfcFixedReferenceSweptAreaSolid") for solid in solids) else "SweptSolid"
+    return ctx.file.createIfcShapeRepresentation(ctx.body, "Body", kind, list(solids))
 
 
 def triangulated_face_set(

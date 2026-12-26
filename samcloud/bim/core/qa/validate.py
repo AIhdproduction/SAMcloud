@@ -297,7 +297,7 @@ def _ifc_counts(file: ifcopenshell.file) -> Counter[ElementKind]:
     slabs = [
         slab
         for slab in file.by_type("IfcSlab", include_subtypes=False)
-        if slab.PredefinedType != "LANDING"
+        if not (slab.PredefinedType == "LANDING" and slab.Decomposes)  # a landing inside an IfcStair is no element of the scene, one on its own is
     ]
     ceiling_slabs = [slab for slab in slabs if _is_ceiling(slab)]
     coverings = [

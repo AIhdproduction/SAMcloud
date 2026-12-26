@@ -27,7 +27,7 @@ import yaml
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
-from samcloud.scan_cad.project import reduced_frame
+from samcloud.scan_cad.project import is_scan_project, reduced_frame
 
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -963,6 +963,7 @@ def _furniture(
     row_settings: Any = None,
     measure_extents: Callable[[list[PlanFurniture]], None] | None = None,
     scene_cloud: Any = None,
+    near_by_box: bool = False,  # a tall unit is beside the kitchen when its bounding box is (scans: the unit across a doorway)
 ) -> list[PlanFurniture]:
     result: list[PlanFurniture] = []
     instances = instances or []
@@ -1245,7 +1246,7 @@ def _furniture(
             if (
                 bottom > 0.80
                 or top < float(kitchen_cfg.get("kitchen_tall_min_top_m", 1.80))
-                or hull.distance(kitchen_area) > 1e-9
+                or (item["hull"] if near_by_box else hull).distance(kitchen_area) > 1e-9
             ):
                 continue
             # A tall unit is one narrow cabinet column: a merged instance (hood + oven + counter) is wider than that.
@@ -2374,6 +2375,7 @@ def build_plan_model(
             depth=depth,
             depth_report=depth_report,
             row_points=class_points,
+            near_by_box=instances_path is not None and is_scan_project(Path(instances_path).parent.parent.parent),
             wall_union=wall_union,
             wall_lines=wall_lines,
             row_settings=row_settings,
