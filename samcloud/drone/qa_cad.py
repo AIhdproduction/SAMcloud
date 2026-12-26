@@ -146,14 +146,6 @@ def _entity_points(entity) -> list[tuple[float, float]]:
     return []
 
 
-def _polyline_xyz(entity) -> np.ndarray:
-    """Vertices with their height (one constant height for a flat polyline)."""
-    if entity.dxftype() == "POLYLINE":
-        return np.asarray([tuple(v.dxf.location) for v in entity.vertices], dtype=float).reshape(-1, 3)
-    xy = _polyline_xy(entity)
-    return np.column_stack([xy, np.zeros(len(xy))])
-
-
 def _polyline_xy(entity) -> np.ndarray:
     return np.asarray(_entity_points(entity), dtype=float).reshape(-1, 2)
 
@@ -276,24 +268,18 @@ def _curb_polylines(msp) -> list[tuple[str, np.ndarray]]:
     out = []
     for entity in msp.query(f'*[layer=="{CURB_LAYER}"]'):
         if entity.dxftype() in ("LWPOLYLINE", "POLYLINE") and not _is_polyface(entity):
-            out.append((_label(entity), _polyline_xyz(entity)))
+            out.append((_label(entity), _polyline_xy(entity)))
     return out
 
 
 def _collinear_triples(xy: np.ndarray, tol: float) -> list[tuple[int, float, float]]:
-    """Return (middle index, length a-b, length b-c) of every near-collinear consecutive triple.
-
-    With a height column a vertex more than 2 cm off the chord's height carries a lowered curb and is not redundant."""
+    """Return (middle index, length a-b, length b-c) of every near-collinear consecutive triple."""
     found = []
     for i in range(1, len(xy) - 1):
-        a, b, c = xy[i - 1, :2], xy[i, :2], xy[i + 1, :2]
+        a, b, c = xy[i - 1], xy[i], xy[i + 1]
         chord = c - a
         length = float(np.hypot(*chord))
         dist = float(np.hypot(*(b - a))) if length < 1e-12 else abs(chord[0] * (b - a)[1] - chord[1] * (b - a)[0]) / length
-        if dist <= tol and xy.shape[1] > 2 and length >= 1e-12:
-            t = float(np.clip(np.dot(b - a, chord) / length ** 2, 0.0, 1.0))
-            if abs(xy[i, 2] - xy[i - 1, 2] - t * (xy[i + 1, 2] - xy[i - 1, 2])) > 0.02:
-                continue
         if dist <= tol:
             found.append((i, float(np.hypot(*(b - a))), float(np.hypot(*(c - b)))))
     return found

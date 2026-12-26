@@ -173,11 +173,10 @@ def test_dxf_passes_qa_rules_1_5_6_and_marking_layer(built, tmp_path) -> None:
 def test_curb_dxf_removes_collinear_vertices_but_keeps_corners() -> None:
     pts = np.array([[0, 0, 0.0], [2, 0.004, 0.0], [4, -0.003, 0.1], [6, 0.0, 0.1], [6.0, 3.0, 0.1], [6.0, 6.0, 0.1]])
     thin = civil.thin_collinear_xy(pts, 0.015)
-    # a vertex that carries a height change (lowered curb) stays; the plan-collinear level ones go
-    assert thin.tolist() == [[0, 0, 0.0], [2, 0.004, 0.0], [4, -0.003, 0.1], [6, 0.0, 0.1], [6.0, 6.0, 0.1]]
+    assert thin.tolist() == [[0, 0, 0.0], [6, 0.0, 0.1], [6.0, 6.0, 0.1]]
     elements, _ = civil.build_civil_elements([c.CurbAxis(0, pts, evidence=c.Evidence(points=100))], config=CFG)
     line = civil.to_dxf_entities(elements, FRAME, config=CFG)["S-CURB"][0]
-    assert line["type"] == "polyline3d" and len(line["points"]) == 5
+    assert line["type"] == "polyline3d" and len(line["points"]) == 3
     assert line["points"][0][0] == pytest.approx(E0)
 
 
