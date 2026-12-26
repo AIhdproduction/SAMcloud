@@ -284,9 +284,9 @@ def analyse_plan_structure(
             return None
         railings = None
         if settings.stair_top_m is not None:
-            from samcloud.scan_cad.stairs import with_neighbour_railings
+            from samcloud.scan_cad.stairs import with_all_railings
 
-            railings = with_neighbour_railings(points, source, frame, float(level.floor_z), upm)
+            railings = with_all_railings(points, source, frame, float(level.floor_z), upm)
         metric_rooms = [to_metric(room, upm) for room in rooms]
         metric_walls = [to_metric(wall, upm) for wall in walls if wall is not None and not wall.is_empty]
         metric_openings = [polygon for polygon in (_opening_polygon(opening, upm) for opening in openings) if polygon is not None]

@@ -361,32 +361,30 @@ def detect_scan_stairs(points: LevelPoints, settings: StructureSettings, walls: 
     return stairs, landings, rejected
 
 
-def with_neighbour_railings(points: LevelPoints, source: Any, frame: Any, floor_z: float, units_per_metre: float) -> LevelPoints:
-    """``points`` plus the railing points of the storeys above and below: a storey cloud ends just above the next floor, the
-    railing of the last steps does not."""
+def with_all_railings(points: LevelPoints, source: Any, frame: Any, floor_z: float, units_per_metre: float) -> LevelPoints:
+    """``points`` with the railing points of the whole scan: a storey cloud ends just above the next floor and at the edge of its
+    rooms, the railing of the last steps and of a landing does not."""
     import json
     from pathlib import Path
 
     from samcloud.dxf.las_source import iter_source_chunks
     from samcloud.scan_cad.project import MANIFEST
 
-    folder = Path(source).parent
     try:
-        levels = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["levels"]
-        floors = sorted((float(item["floor_z"]), folder / item["file"]) for item in levels.values())
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        whole = Path(json.loads((Path(source).parent / MANIFEST).read_text(encoding="utf-8"))["source"])
+    except (OSError, ValueError, KeyError, TypeError):
         return points  # not split into storeys
-    own = next((index for index, (_, path) in enumerate(floors) if path.name == Path(source).name), None)
-    if own is None:
+    if not whole.is_file():
         return points
-    xyz, codes = [points.xyz], [points.codes]
-    for index in (own - 1, own + 1):
-        if not 0 <= index < len(floors) or not floors[index][1].is_file():
-            continue
-        for chunk in iter_source_chunks(floors[index][1], 5_000_000):
-            local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[np.asarray(chunk.classification) == RAILING_CODE])
-            xyz.append(np.column_stack((local[:, :2], local[:, 2] - floor_z)) / units_per_metre)
-            codes.append(np.full(len(local), RAILING_CODE, dtype=points.codes.dtype))
+    own = points.codes != RAILING_CODE
+    low, high = points.xyz.min(axis=0) - 1.0, points.xyz.max(axis=0) + 1.0  # metres; nothing of a stair lies farther out
+    xyz, codes = [points.xyz[own]], [points.codes[own]]
+    for chunk in iter_source_chunks(whole, 5_000_000):
+        local = frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[np.asarray(chunk.classification) == RAILING_CODE])
+        local = np.column_stack((local[:, :2], local[:, 2] - floor_z)) / units_per_metre
+        local = local[((local >= low) & (local <= high)).all(axis=1)]
+        xyz.append(local)
+        codes.append(np.full(len(local), RAILING_CODE, dtype=points.codes.dtype))
     return LevelPoints(np.vstack(xyz), np.concatenate(codes), points.storey_height_m)
 
 

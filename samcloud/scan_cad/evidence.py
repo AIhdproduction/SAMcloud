@@ -159,6 +159,17 @@ def columns_once(plan: Any) -> int:
     return before - len(plan.columns) - len(plan.furniture)
 
 
+def _hangs(along: np.ndarray, height: np.ndarray, length: float) -> bool:
+    """Whether a surface over the treads has no foot over half of its length: clothes, a board, a blind, and no wall."""
+    columns = max(1, int(round(length / 0.10)))
+    column = np.minimum((along * columns / length).astype(int), columns - 1)
+    shown = np.zeros((columns, 20), dtype=int)
+    keep = (height > HEIGHT_M) & (height < 19 * HEIGHT_M)  # the lowest step is the tread itself
+    np.add.at(shown, (column[keep], (height[keep] / HEIGHT_M).astype(int)), 1)
+    seen = shown >= 3
+    return bool(((np.where(seen.any(axis=1), seen.argmax(axis=1), 0) * HEIGHT_M) > STANDS_M).mean() >= 0.5)
+
+
 def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
     """Mark on every flight of ``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) where walls end at its underside
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.
@@ -206,7 +217,7 @@ def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
                 continue  # nothing to look at above the flight
             above = (frames[rows, 2] > tread + RAILING_M) & (frames[rows, 2] < highest)
             cells = len(np.unique(np.minimum(along[above] / ALONG_M, columns - 1).astype(int) * 1000 + (frames[rows, 2][above] / HEIGHT_M).astype(int)))
-            if cells >= ABOVE_STAIR * float(space.sum()) / HEIGHT_M:
+            if cells >= ABOVE_STAIR * float(space.sum()) / HEIGHT_M and not _hangs(along, frames[rows, 2] - tread, part.length):
                 # only as deep as it was seen: the assumed thickness of a wall seen from one side does not reach into the flight
                 way = (b - a) / part.length
                 across = np.asarray((-way[1], way[0]))

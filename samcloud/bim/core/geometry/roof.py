@@ -242,7 +242,7 @@ def under_stairs(wall: WallGeometry, over: Sequence[tuple[Polygon, Plane]], orig
                 parts.append(face)
                 continue
             changed = True
-            parts += [replace(face, outline=part) for part in _parts(face.outline.difference(shapely.union_all(cut)))]
+            parts += [replace(face, outline=part) for part in _parts(shapely.difference(face.outline, shapely.union_all(cut), grid_size=1e-6))]  # no needle left along the edge of the wall
             parts += [TopFace(part, plane) for piece in cut for part in _above(piece, plane, wall.base_z + MIN_HEIGHT)]
         faces = parts
     if not changed:

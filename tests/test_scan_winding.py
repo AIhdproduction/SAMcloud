@@ -426,6 +426,10 @@ def test_a_wall_at_the_edge_of_a_flight_is_a_contact() -> None:
     assert not _beside(flight, steps, box(0.5, 0.0, 0.7, 1.0))  # across
     assert not _beside(flight, steps, box(0.5, 0.5, 0.7, 1.0))  # half across
     assert not _beside(flight, steps, box(0.5, 0.4, 0.7, 0.6))  # a post in the way
+    along = box(0.5, 0.6, 1.5, 0.8)
+    assert _beside(flight, steps, along, above=True) and not _beside(flight, steps, along)  # of the next storey over the ends of the treads; on the steps
+    assert not _beside(flight, steps, box(0.5, 0.4, 1.5, 0.6), above=True)  # no way left
+    assert not _beside(flight, steps, box(0.5, 0.6, 0.7, 1.0), above=True)  # across: an error however wide the rest is
     assert not _beside(flight, steps, shapely.union_all([box(0.5, 0.0, 0.7, 0.24), box(0.5, 0.76, 0.7, 1.0)]))  # no way left
 
 
@@ -443,11 +447,11 @@ def test_the_walking_line_is_smooth(name: str) -> None:
     assert whole.contains(LineString(line))
 
 
-def test_the_railing_above_the_last_steps_comes_from_the_cloud_of_the_next_storey(tmp_path) -> None:
+def test_the_railing_beyond_the_storey_cloud_comes_from_the_whole_scan(tmp_path) -> None:
     import laspy
 
     from samcloud.dxf.las_source import Frame
-    from samcloud.scan_cad.stairs import with_neighbour_railings
+    from samcloud.scan_cad.stairs import with_all_railings
 
     def store(name: str, rows: np.ndarray) -> None:
         las = laspy.LasData(laspy.LasHeader(point_format=6, version="1.4"))
@@ -457,9 +461,19 @@ def test_the_railing_above_the_last_steps_comes_from_the_cloud_of_the_next_store
         las.write(tmp_path / name)
 
     rail = _upright(LineString([(0, 0), (1, 0)]), 3.1, 3.6, 107)
-    store("level_1.las", rail), store("level_2.las", np.vstack((rail, rail - (0, 0, 0, 7))))
-    (tmp_path / "clouds.json").write_text(json.dumps({"levels": {"level_1": {"file": "level_1.las", "floor_z": 5.0}, "level_2": {"file": "level_2.las", "floor_z": 7.7}}}))
-    own = LevelPoints(np.zeros((1, 3)), np.asarray([100], dtype=np.uint16), TOP)
-    both = with_neighbour_railings(own, tmp_path / "level_1.las", Frame(np.zeros(3)), 0.5, 1.0)
-    assert len(both.xyz) == 1 + len(rail) and set(both.codes.tolist()) == {100, 107} and both.xyz[1:, 2].min() == pytest.approx(2.6, abs=0.01)
-    assert with_neighbour_railings(own, tmp_path / "elsewhere" / "cloud.las", Frame(np.zeros(3)), 0.5, 1.0) is own
+    store("classified.las", np.vstack((rail, rail - (0, 0, 0, 7), rail + (0, 0, 9, 0))))
+    (tmp_path / "clouds.json").write_text(json.dumps({"source": str(tmp_path / "classified.las")}))
+    own = LevelPoints(np.asarray([[0.0, 0.0, 0.0], [1.0, 1.0, 2.9], [1.0, 0.0, 2.8]]), np.asarray([100, 105, 107], dtype=np.uint16), TOP)
+    both = with_all_railings(own, tmp_path / "level_1.las", Frame(np.zeros(3)), 0.5, 1.0)
+    assert len(both.xyz) == 2 + len(rail) and (both.codes == 107).sum() == len(rail) and both.xyz[2:, 2].min() == pytest.approx(2.6, abs=0.01)
+    assert with_all_railings(own, tmp_path / "elsewhere" / "cloud.las", Frame(np.zeros(3)), 0.5, 1.0) is own
+
+
+def test_what_hangs_over_the_steps_is_no_wall_on_them() -> None:
+    from samcloud.scan_cad.evidence import _hangs
+
+    def hangs(low: float) -> bool:
+        rows = _upright(LineString([(0.0, 0.0), (1.0, 0.0)]), low, 2.4, 100)
+        return _hangs(rows[:, 0], rows[:, 2], 1.0)
+
+    assert not hangs(0.0) and hangs(0.6)

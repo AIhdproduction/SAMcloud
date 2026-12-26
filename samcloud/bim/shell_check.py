@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from itertools import product
 import logging
+import math
 from typing import Any
 
 import shapely
@@ -18,7 +19,8 @@ from samcloud.bim.core.geometry.roof import TopFace
 STAIR_INSET_M = 0.10  # a wall beside the flight may touch it
 MIN_IN_STAIR_M2 = 0.02
 EDGE_M = 0.25  # plaster, a stringer or a pillar over the ends of the treads: the wall touches the flight ...
-PASS_M = 0.60  # ... as long as one can walk past it
+PASS_M = 0.55  # ... as long as a person gets past it
+ALONG = 0.8  # cosine between a wall and the way
 ABOVE_TREADS_M = 0.10
 MIN_HOLE_M2 = 0.05
 MIN_HOLE_WIDTH_M = 0.05
@@ -79,10 +81,23 @@ def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, list[tuple[P
     return found
 
 
-def _beside(outline: Polygon, steps: list[Polygon], wall: Any) -> bool:
-    """Whether ``wall`` only covers the edge of the flight, no deeper than ``EDGE_M``, and leaves a way of ``PASS_M`` over all steps."""
+def _beside(outline: Polygon, steps: list[Polygon], wall: Any, above: bool = False) -> bool:
+    """Whether ``wall`` stands at the side of the flight and leaves a way of ``PASS_M`` over all steps: it covers no more than
+    ``EDGE_M`` of the edge, or it is a wall of the storey above (its foot is ``above`` the treads that end under it) and runs in
+    the direction one walks there. Across the flight nothing deeper is a contact."""
     if not outline.exterior.buffer(EDGE_M).covers(wall):
-        return False
+        if not above:
+            return False
+        touched = [k for k, step in enumerate(steps) if step.intersection(wall).area > 1e-3]
+        middles = shapely.get_coordinates([step.centroid for step in steps])
+        corners = shapely.get_coordinates(wall.minimum_rotated_rectangle)
+        sides = sorted((corners[1] - corners[0], corners[2] - corners[1]), key=lambda side: math.hypot(*side))
+        if not touched or len(steps) < 2 or math.hypot(*sides[1]) < 1.5 * math.hypot(*sides[0]):
+            return False
+        first, last = (touched[0], touched[-1]) if len(touched) > 1 else (max(touched[0] - 1, 0), min(touched[0] + 1, len(steps) - 1))
+        way = middles[last] - middles[first]
+        if abs(float(way @ sides[1])) < ALONG * math.hypot(*way) * math.hypot(*sides[1]):
+            return False
     way = _polygons(outline.difference(wall.buffer(1e-3)).buffer(-PASS_M / 2))
     return any(all(part.distance(step) <= PASS_M / 2 + 0.02 for step in steps) for part in way)
 
@@ -99,7 +114,7 @@ def shell_report(scene: Any, geometry: Any) -> dict[str, Any]:
 
 def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
     """Every finding: ``{"kind", "element", "storey", "at", "size", ...}``; kinds ``wall_in_stair`` | ``wall_beside_stair``
-    (it covers the edge of the flight only: a contact, no error) | ``ceiling_hole`` | ``open_edge``
+    (at the side of the flight, with a way left: a contact, no error) | ``ceiling_hole`` | ``open_edge``
     | ``in_the_air``."""
     from samcloud.bim.core.geometry.roof import _above
 
@@ -122,7 +137,9 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
                 parts += [part for piece in _polygons(face.intersection(core).intersection(step)) for higher in _above(piece, rise, ABOVE_TREADS_M) for part in _above(higher, low, 0.0)]
             area = sum(part.area for part in parts)
             if area > MIN_IN_STAIR_M2:
-                kind = "wall_beside_stair" if _beside(outline, [step for step, _ in steps], _union(parts)) else "wall_in_stair"
+                body = _union(parts)
+                above = all(bottom >= treads[0] * step.centroid.x + treads[1] * step.centroid.y + treads[2] for step, treads in steps if step.intersects(body))
+                kind = "wall_beside_stair" if _beside(outline, [step for step, _ in steps], body, above) else "wall_in_stair"
                 findings.append({"kind": kind, "element": name(key), "stair": name(stair), "storey": storeys.get(storey or "", ""),
                                  "at": _place(core.intersection(_union([face for face, _ in faces]))), "size": round(area, 3)})
     for storey_id, storey_name in storeys.items():
