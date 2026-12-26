@@ -10,7 +10,7 @@ from shapely.geometry import Point, Polygon, box
 from samcloud.bim.furniture_recon.cloud import SceneCloud
 from samcloud.bim.furniture_recon.discover import discover_missing_items
 from samcloud.bim.furniture_recon.pipeline import reconstruct_items
-from samcloud.bim.plan_model import PlanFurniture
+from samcloud.bim.plan_model import PlanFurniture, _apply_depth_rules
 from samcloud.dxf.las_source import Frame
 from samcloud.ortho.vector.office_furniture import (add_office_furniture, find_office_furniture, measured_item, merge_into_layers,
                                                     unproven_chair)
@@ -408,6 +408,21 @@ def test_a_photo_cloud_chair_without_a_seat_surface_is_kept_when_its_legs_show()
             scene.solid(x - 0.02, y - 0.02, x + 0.02, y + 0.02, 0.45, name="chair")
     scene.face((0.08, 0.05), (0.08, 0.4), 0.55, 0.9, name="chair")
     assert not unproven_chair(*_points(scene), box(0.0, -0.05, 0.6, 0.5), [], 0.0, 1.0)
+
+
+def test_a_measured_chair_is_not_rejected_for_the_air_inside_it():
+    class EmptySpace:
+        settings = {"plan_floor_contact_z_m": 0.1, "plan_empty_share": 0.8}
+
+        def furniture_points(self, colmap_only):
+            return np.zeros((0, 3)), None
+
+        def free_share(self, *_):
+            return 1.0
+
+    measured, other = _item("F001", "chair", box(0.0, 0.0, 0.5, 0.5)), _item("F002", "chair", box(2.0, 0.0, 2.5, 0.5))
+    measured_item(measured, {"kind": "chair", "shape": "rect", "top": 0.9, "points": 300, "seat": 0.46, "back": (1.0, 0.0)}, 0.0, 1.0)
+    assert _apply_depth_rules([measured, other], EmptySpace(), 1.0, 0.0, None) == [measured]
 
 
 def test_a_plan_chair_the_points_do_not_confirm_is_removed():

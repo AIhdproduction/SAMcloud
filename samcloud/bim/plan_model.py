@@ -2017,7 +2017,8 @@ def _apply_depth_rules(
         )
         if report is not None:
             report.setdefault("free_share", {})[item.id] = round(share, 3)
-        if share >= float(depth.settings["plan_empty_share"]):
+        # a chair is mostly air: what was measured on the classified points is not rejected for empty space inside it
+        if share >= float(depth.settings["plan_empty_share"]) and (item.fit or {}).get("measured_by") != "office_furniture":
             evidence, cover = _instance_evidence(item, polygon, cloud, upm)
             if (
                 share < _INSTANCE_EVIDENCE_MAX_FREE_SHARE

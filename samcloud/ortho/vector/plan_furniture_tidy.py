@@ -1136,7 +1136,8 @@ def desks_under_monitors(
         ]
         for desk in carriers:
             # a desk measured with the monitors on it (instance box) has its top at the monitor bottom
-            if _is_desk(desk, settings) and float(desk.z_max) > bottom + tolerance:
+            # (a height measured on the classified points stays: it is the one the plan text shows)
+            if _is_desk(desk, settings) and float(desk.z_max) > bottom + tolerance and (desk.fit or {}).get("measured_by") != "office_furniture":
                 tops.setdefault(desk.id, (desk, []))[1].append(bottom)
         if not carriers:
             loose.append((item, shape, bottom))
