@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.share import export
+from samcloud.splat.licence import licence_of
 from samcloud.splat.meta import load_splat_meta, splat_directory
 from samcloud.splat.settings import read_splat_settings
 
@@ -33,7 +34,7 @@ def splat_share_available(project_dir: Path | str, project: dict[str, Any] | Non
 
 def splat_outdated(project_dir: Path | str) -> bool:
     """True when the point cloud is newer than the splat: it has other coordinates and is not offered for sharing."""
-    return bool((load_splat_meta(project_dir) or {}).get("outdated")) and read_splat_settings(project_dir)["enabled"]
+    return (load_splat_meta(project_dir) or {}).get("outdated_reason") == "source" and read_splat_settings(project_dir)["enabled"]
 
 
 def unavailable_text(project_dir: Path | str) -> str:
@@ -47,7 +48,7 @@ def unavailable_text(project_dir: Path | str) -> str:
 def file_sizes(project_dir: Path | str) -> dict[str, int]:
     """Size in bytes of every splat file of the project, smallest first (empty = none finished, outdated, or switched off)."""
     meta = load_splat_meta(project_dir)
-    if meta is None or meta.get("outdated") or not read_splat_settings(project_dir)["enabled"]:
+    if meta is None or meta["outdated_reason"] == "source" or not read_splat_settings(project_dir)["enabled"]:
         return {}
     folder = splat_directory(project_dir)
     sizes = {key: (folder / entry["path"]).stat().st_size for key, entry in meta["files"].items()}
@@ -99,7 +100,8 @@ def add_splat(project_dir: Path | str, target: Path, wanted: str, *, limit: int 
     check()
     splats = int(reduced["files"][key].get("splats") or 0)
     name = re.sub(r"[\x00-\x1f]", " ", str(export._load_project(directory).get("project", {}).get("name") or directory.name))[:120]
-    page_data = {"project_name": name, "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "splats": splats, "generator": "SAMcloud"}
+    page_data = {"project_name": name, "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "splats": splats, "generator": "SAMcloud",
+                 "non_commercial": licence_of(directory, meta)["commercial"] is False}
     for file_name, data in (("splat_meta.json", reduced), ("share.json", page_data)):
         (target / "data" / file_name).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     return {"file": key, "size_mb": round(sizes[key] / 1e6, 1), "splats": splats, "fallback": key != wanted}

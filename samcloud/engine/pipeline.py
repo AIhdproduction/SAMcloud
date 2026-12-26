@@ -212,6 +212,11 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
     try:
         if not _splat_requested(args):
             return
+        from samcloud.splat.meta import made_with_another_trainer
+
+        if made_with_another_trainer(Path(args.outdir).resolve().parent):
+            print("The existing splat stays: it was made with another trainer. Compute it again in the app to replace it.")
+            return
         if progress:
             progress.begin("splat")
             progress.update(84, "Creating splat")

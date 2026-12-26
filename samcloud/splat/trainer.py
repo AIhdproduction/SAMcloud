@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""The external splat trainer PERF-GS: find it, prepare a patched copy, run one training.
+"""The two splat trainers: find them, run one training or one comparison in their own Python.
 
-PERF-GS (https://github.com/electronicarts/perf-gs) is not part of SAMcloud. Its NOTICE names parts under the
+``gsplat`` (default, Apache-2.0) is a package with a Python environment of its own, because its Windows build needs
+another PyTorch than SAMcloud; the training around it is SAMcloud's own code (gsplat_trainer.py).
+
+``perf_gs`` (optional): PERF-GS (https://github.com/electronicarts/perf-gs) is not part of SAMcloud. Its NOTICE names parts under the
 Inria licence, which allows research and evaluation only: a splat made with it is for non-commercial use.
 The user's installation is never changed. A copy next to it gets short additions (masks, photos from disk instead of
 RAM, start from given points); they fit exactly one version, which is checked by the hashes of the touched files.
@@ -25,14 +28,16 @@ from pathlib import Path
 from samcloud.core.configuration import load_global_config
 from samcloud.core.gpu_memory import nvidia_smi
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.splat.settings import DEFAULT_TRAINER
 from samcloud.splat.source import SplatError
 
-NAME = "PERF-GS"
-VERSION = "57daed2"  # upstream commit
+VERSIONS = {"gsplat": ("gsplat", "1.5.3"), "perf_gs": ("PERF-GS", "57daed2")}  # name, version or upstream commit
 ENVIRONMENT = "SAMCLOUD_PERF_GS"
+GSPLAT_ENVIRONMENT = "SAMCLOUD_GSPLAT"
 WORKER = Path(__file__).with_name("trainer_worker.py")
 MIN_FREE_GPU_GB = 3.0
 MIN_FREE_RAM_GB = 8.0
+CUDA_OWN_GB = 0.8  # what CUDA itself takes beside the memory PyTorch counts
 
 _SSIM, _L1 = "shaders/losses/ssim_loss.slang", "shaders/losses/l1_l2_loss.slang"
 _TARGETS, _APP, _CONFIG = "src/trainer/data/targets.py", "src/trainer/frontend/app.py", "src/trainer/config/config.py"
@@ -114,11 +119,13 @@ def start(fallback):
 '''
 
 
-def trainer_directory() -> Path:
-    configured = os.environ.get(ENVIRONMENT, "").strip().strip('"')
+def trainer_directory(trainer: str = "perf_gs") -> Path:
+    variable, setting, folder = (GSPLAT_ENVIRONMENT, "gsplat_directory", "gsplat") if trainer == "gsplat" else (
+        ENVIRONMENT, "trainer_directory", "perf-gs")
+    configured = os.environ.get(variable, "").strip().strip('"')
     if not configured:
-        configured = str(load_global_config("splat.yaml").get("trainer_directory") or "").strip()
-    return Path(configured) if configured else PROJECT_ROOT / "tools" / "perf-gs"
+        configured = str(load_global_config("splat.yaml").get(setting) or "").strip()
+    return Path(configured) if configured else PROJECT_ROOT / "tools" / folder
 
 
 def _python(root: Path) -> Path:
@@ -129,13 +136,25 @@ def _source(path: Path) -> str:
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def availability() -> dict[str, object]:
+def _gsplat_version(root: Path) -> str | None:
+    """Version of the installed package, read from its folder name: starting its Python would take seconds."""
+    for folder in (root / ".venv").glob("[Ll]ib/**/site-packages/gsplat-*.dist-info"):
+        return folder.name.removeprefix("gsplat-").removesuffix(".dist-info").split("+")[0]
+    return None
+
+
+def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
     """``{"ok", "reason_key", "path"}``: installed, in the supported version, with its own Python and an NVIDIA GPU."""
-    root = trainer_directory()
+    root = trainer_directory(trainer)
 
     def answer(key: str = "") -> dict[str, object]:
         return {"ok": not key, "reason_key": key, "path": str(root)}
 
+    if trainer == "gsplat":
+        version = _gsplat_version(root) if _python(root).is_file() else None
+        if version != VERSIONS["gsplat"][1]:
+            return answer("splat.trainer.gsplat_version" if version else "splat.trainer.gsplat_missing")
+        return answer("" if nvidia_smi("memory.total") else "splat.trainer.no_gpu")
     if not (root / "src" / "trainer").is_dir():
         return answer("splat.trainer.missing")
     if not _python(root).is_file():
@@ -175,15 +194,16 @@ def patched_copy(root: Path) -> Path:
 
 
 def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[str, str] | None = None,
-               on_line: Callable[[str], None] | None = None, timeout_s: float = 12 * 3600) -> dict:
+               on_line: Callable[[str], None] | None = None, timeout_s: float = 12 * 3600, trainer: str = DEFAULT_TRAINER) -> dict:
     """Run ``trainer_worker.py`` with the trainer's Python; it ends when this process ends.
 
     Returns seconds and memory figures; raises :class:`SplatError` on failure or when the machine runs out of memory."""
     import psutil  # here, so that the app opens without it
 
-    root = trainer_directory()
-    copy = patched_copy(root)
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(copy / "src"), **(environment or {})}
+    root = trainer_directory(trainer)
+    modules = PROJECT_ROOT if trainer == "gsplat" else patched_copy(root) / "src"
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(modules), "SAMCLOUD_SPLAT_TRAINER": trainer,
+           **(environment or {})}
     before = nvidia_smi("memory.used")
     figures = {"baseline_mib": before[0][0] if before else 0.0, "peak_mib": 0.0, "min_free_ram_gb": 1e9}
     stop, reason = threading.Event(), []
@@ -221,7 +241,7 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
     watcher.start()
     tail: list[str] = []
     try:
-        with log.open("w", encoding="utf-8") as output:
+        with log.open("w", encoding="utf-8", buffering=1) as output:
             for line in process.stdout:
                 output.write(line)
                 tail = [*tail[-14:], line.rstrip()]
@@ -246,27 +266,41 @@ _STEP = re.compile(r"iter (\d+): train step")
 
 def train(scene: Path, start: Path, name: str, *, cwd: Path, steps: int, splats: int, downsample: int,
           free_gb: float | None, on_progress: Callable[[float], None] | None = None, exposure: bool = False,
-          fine_tune: bool = False) -> tuple[Path, dict]:
+          fine_tune: bool = False, trainer: str = DEFAULT_TRAINER) -> tuple[Path, dict]:
     """One training without densification: the start points decide where splats are. Returns (output.ply, figures)."""
     output = cwd / "outputs" / "train" / name / "output.ply"
-    command = ["train", "--scene", str(scene), "--preset", "quality", "--no-stereo-init", "--densify-mode", "none",
-               "--downsample", str(downsample), "--iters", str(steps), "--max-splats", str(splats), "--lens-strength", "0",
-               "--seed", "42", "--eval", "0", "--no-evaluation", "--no-viewer", "--save-ply", "--run-name", name]
-    if free_gb is not None:
-        command += ["--vram-budget-gib", f"{max(1.0, free_gb - MIN_FREE_GPU_GB):.1f}"]
-    if exposure:
-        command.append("--ppisp")
-    environment = {"SAMCLOUD_SPLAT_START": str(start)}
-    if fine_tune:  # gentle: the places are already right
-        command += ["--sh-band-interval", "1"]
-        environment["SAMCLOUD_SPLAT_MEAN_LR"] = "1.6e-5"
+    budget = None if free_gb is None else free_gb - MIN_FREE_GPU_GB
+    if trainer == "gsplat":
+        command = ["train", "--scene", str(scene), "--start", str(start), "--output", str(output), "--iters", str(steps),
+                   "--downsample", str(downsample), *(["--exposure"] if exposure else []), *(["--fine-tune"] if fine_tune else [])]
+        if budget is not None:
+            command += ["--vram-budget-gib", f"{max(1.0, budget - CUDA_OWN_GB):.1f}"]
+        environment = {}
+    else:
+        command, environment = _perf_gs_command(scene, start, name, steps, splats, downsample, budget, exposure, fine_tune)
 
     def line(text: str) -> None:
         found = _STEP.search(text)
         if found and on_progress is not None:
             on_progress(int(found[1]) / steps)
 
-    figures = run_worker(command, cwd / "logs" / f"{name}.log", cwd=cwd, environment=environment, on_line=line)
+    figures = run_worker(command, cwd / "logs" / f"{name}.log", cwd=cwd, environment=environment, on_line=line, trainer=trainer)
     if not output.is_file():
         raise SplatError("splat.error.training", f"The trainer wrote no result for {name}")
     return output, figures
+
+
+def _perf_gs_command(scene: Path, start: Path, name: str, steps: int, splats: int, downsample: int, budget: float | None,
+                     exposure: bool, fine_tune: bool) -> tuple[list[str], dict[str, str]]:
+    command = ["train", "--scene", str(scene), "--preset", "quality", "--no-stereo-init", "--densify-mode", "none",
+               "--downsample", str(downsample), "--iters", str(steps), "--max-splats", str(splats), "--lens-strength", "0",
+               "--seed", "42", "--eval", "0", "--no-evaluation", "--no-viewer", "--save-ply", "--run-name", name]
+    if budget is not None:
+        command += ["--vram-budget-gib", f"{max(1.0, budget):.1f}"]
+    if exposure:
+        command.append("--ppisp")
+    environment = {"SAMCLOUD_SPLAT_START": str(start)}
+    if fine_tune:  # gentle: the places are already right
+        command += ["--sh-band-interval", "1"]
+        environment["SAMCLOUD_SPLAT_MEAN_LR"] = "1.6e-5"
+    return command, environment
