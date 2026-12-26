@@ -189,7 +189,7 @@ through `--depth-usage` and `--depth-model`. Omit the latter for automatic selec
 |---|---|---|
 | Depth Anything V2 Large | `models/depth_anything_v2/depth_anything_v2_metric_hypersim_vitl.pth` | `third_party/Depth-Anything-V2` |
 | Depth Anything V2 Small | `models/depth_anything_v2/depth_anything_v2_metric_hypersim_vits.pth` | `third_party/Depth-Anything-V2` |
-| MoGe-2 ViT-L Normal | `models/moge2/vitl-normal/model.pt` (also accepts the legacy folder `moge-2-vitl-normal`) | Optional Python package `moge` |
+| MoGe-2 ViT-L Normal | `models/moge2/vitl-normal/model.pt` (also accepts the legacy folder `moge-2-vitl-normal`) | Python package `moge` (`requirements-moge.txt`, installed by `setup.bat`) |
 
 SAMcloud uses local weights. If the selected weights or package are missing,
 step 6 reports the reason and continues without a prior. With MoGe-2,

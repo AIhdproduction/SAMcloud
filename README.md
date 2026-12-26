@@ -1279,8 +1279,8 @@ reconstruction requires CUDA.
    print `COLMAP 4.2.0 ... with CUDA` for `colmap\COLMAP.bat --help`.
 4. Request SAM3 model access at <https://huggingface.co/facebook/sam3>.
 5. Store the downloaded checkpoint as `models/sam3.pt`.
-6. **Indoor depth prior (step 6).** The default is MoGe-2 ViT-L Normal (MIT): provide the `moge` package and
-   `models/moge2/vitl-normal/model.pt`. For Depth-Anything-V2, add the code and weights locally:
+6. **Indoor depth prior (step 6).** The default is MoGe-2 ViT-L Normal (MIT). `setup.bat` installs the pinned package
+   (`requirements-moge.txt`, needs git) and downloads the weights (1.3 GB) to `models/moge2/vitl-normal/model.pt`. For Depth-Anything-V2, add the code and weights locally:
    - Code: `git clone https://github.com/DepthAnything/Depth-Anything-V2 third_party/Depth-Anything-V2`
      (Apache-2.0; only `metric_depth/depth_anything_v2` is used, no extra packages).
    - Weights (metric indoor / Hypersim) into `models/depth_anything_v2/`:
