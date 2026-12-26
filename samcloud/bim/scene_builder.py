@@ -3368,11 +3368,21 @@ def _close_ceiling_steps(
 
 
 FACADE_SLIT_M = 0.40  # narrower than any door, too narrow for a window without a frame in the points
+FACADE_GAP_M = 0.70  # between two walls in one line: a pier stood there; a door is wider and planned as one
+
+
+def _in_one_line(one: BaseGeometry, two: BaseGeometry) -> bool:
+    """Two wall bodies that go on in one line."""
+    def width(body: BaseGeometry) -> float:
+        corners = list(body.minimum_rotated_rectangle.exterior.coords)
+        return min(math.dist(corners[0], corners[1]), math.dist(corners[1], corners[2]))
+
+    return width(_safe_union([one, two])) <= max(width(one), width(two)) + 0.10
 
 
 def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms: list[Polygon], columns: list[Polygon], uid: Any) -> list[str]:
-    """Fill the slits (up to FACADE_SLIT_M) through which a room opens outdoors between two walls or a wall and a column: a tall
-    unit hid the wall there or its two sides were measured apart.  Slits between rooms stay, a door may be planned there."""
+    """Fill the slits (up to FACADE_SLIT_M, in line FACADE_GAP_M) through which a room opens outdoors between two walls or a wall and a
+    column: a tall unit or a pier hid the wall there or its two sides were measured apart.  Slits between rooms stay, a door may be planned there."""
     from samcloud.bim.wall_closure import _polygons as polygons_of
 
     if not rooms or not footprints:
@@ -3380,9 +3390,9 @@ def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms
     bodies = [*footprints.values(), *(shape.buffer(0) for shape in columns)]
     solid, tree, bridges = _safe_union(bodies), STRtree(bodies), []
     for index, body in enumerate(bodies):
-        for other in tree.query(body, predicate="dwithin", distance=FACADE_SLIT_M):
+        for other in tree.query(body, predicate="dwithin", distance=FACADE_GAP_M):
             gap = body.distance(bodies[other]) if other > index else 0.0
-            if gap > 1e-3:  # what lies between the two ends
+            if gap > 1e-3 and (gap <= FACADE_SLIT_M or _in_one_line(body, bodies[other])):  # what lies between the two ends
                 ends = [one.intersection(two.buffer(gap + 0.03)) for one, two in ((body, bodies[other]), (bodies[other], body))]
                 bridges += polygons_of(_safe_union(ends).convex_hull.difference(solid))
     if not bridges:
@@ -3397,7 +3407,9 @@ def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms
     added: list[str] = []
     for piece in polygons_of(_safe_union(bridges).buffer(-2e-3).buffer(2e-3)):
         near = piece.buffer(0.05)
-        if piece.area < 0.004 or near.intersection(outdoors).area < 1e-4 or near.intersection(floor).area < 1e-4:
+        # past the strip the grown floor takes outside where another slit is open, never through a wall
+        open_to = [part for part in polygons_of(piece.buffer(0.15).difference(solid)) if part.intersects(piece)]
+        if piece.area < 0.004 or sum(part.intersection(outdoors).area for part in open_to) < 1e-4 or near.intersection(floor).area < 1e-4:
             continue
         beside = max(footprints, key=lambda key: near.intersection(footprints[key]).area)
         wall = scene.elements.get(beside)

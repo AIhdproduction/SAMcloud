@@ -292,12 +292,12 @@ def test_wall_above_a_row_of_lockers_is_a_wall():
 def test_a_slit_in_the_facade_is_closed_and_a_door_gap_or_a_slit_indoors_is_not():
     from samcloud.bim.scene_builder import _close_facade_slits
 
-    def run(gap, room_beyond=False):
+    def run(gap, room_beyond=False, aside=0.05):
         scene = build_scene(scene_tests.make_plan())
         host = next(element for element in scene.elements.values() if isinstance(element, WallElement) and element.name == "W001")
         for key in [key for key, element in scene.elements.items() if isinstance(element, WallElement)]:
             del scene.elements[key]
-        pieces = {"a": ((0, 0), (3, 0)), "b": ((3 + gap, 0.1), (6, 0.1)), "c": ((6, 0), (6, 4)), "d": ((6, 4), (0, 4)), "e": ((0, 4), (0, 0))}
+        pieces = {"a": ((0, 0), (3, 0)), "b": ((3 + gap, aside), (6, aside)), "c": ((6, 0), (6, 4)), "d": ((6, 4), (0, 4)), "e": ((0, 4), (0, 0))}
         for key, (start, end) in pieces.items():
             scene.elements[key] = host.model_copy(update={"id": key, "name": key, "tag": key, "params": host.params.model_copy(update={"start": start, "end": end, "thickness": 0.2})})
         footprints = {key: box(min(a[0], b[0]) - 0.1 * (a[0] == b[0]), min(a[1], b[1]) - 0.1 * (a[1] == b[1]), max(a[0], b[0]) + 0.1 * (a[0] == b[0]), max(a[1], b[1]) + 0.1 * (a[1] == b[1])) for key, (a, b) in pieces.items()}
@@ -307,6 +307,7 @@ def test_a_slit_in_the_facade_is_closed_and_a_door_gap_or_a_slit_indoors_is_not(
 
     added, scene = run(0.2)
     assert len(added) == 1 and compute_scene_geometry(scene).walls[added[0]].net_volume > 0
+    assert len(run(0.6)[0]) == 1 and run(0.6, aside=0.35)[0] == []  # a pier hid the wall there; two walls beside each other have a way between them
     assert run(0.8)[0] == [] and run(0.2, room_beyond=True)[0] == []
 
 
