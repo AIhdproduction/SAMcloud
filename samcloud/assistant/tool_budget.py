@@ -44,6 +44,7 @@ PHOTO_TOOLS = frozenset({
     "compare_to_photos",  # the photo comparison of the compare -> edit -> compare loop
     "cloud_quality",
     "probe_mismatch",  # The root-cause probe before an edit (a verification, not exploration)
+    "splat_view",  # a picture of the splat (only with a current splat)
     "furniture_shape_probe",  # TRELLIS shape probe of one unclean furniture item (slow, optional)
 })
 SCRIPT_TOOL_PREFIXES = ("run_script", "script_", "improve_slot_script")

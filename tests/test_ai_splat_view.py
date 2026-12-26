@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""``splat_view``: right camera in the splat's frame, privacy masks, picture budget; every problem is only a message."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from assistant_synthetic import make_plan
+from samcloud.assistant import photos, splat_view
+from samcloud.assistant.domains.indoor import outline_ring
+from samcloud.assistant.tool_budget import ToolBudget
+from samcloud.assistant.visual import privacy_masks
+from samcloud.tools.class_audit.cameras import look_at, project_np
+
+
+class Renderer:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.cameras: list[dict[str, Any]] = []
+        self.error = error
+
+    def finished_splat(self, project: Path) -> Path:
+        return Path(project) / "splat.sog"
+
+    def render_views(self, project: Path, cameras: list[dict[str, Any]], out: Path) -> list[Path]:
+        if self.error:
+            raise self.error
+        self.cameras += cameras
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{cameras[0]['name']}.png"
+        cv2.imwrite(str(path), np.random.default_rng(0).integers(0, 255, (768, 1024, 3), np.uint8))
+        return [path]
+
+
+def _plan() -> Any:
+    """The plan of a project whose cloud is in another frame: turned by 30 degrees, moved, 2.5 units per metre."""
+    plan = copy.deepcopy(make_plan())
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    plan.frame = {"origin": [40.0, -7.0, 3.0], "scale_factor": 1.0, "rotation": [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]}
+    return plan
+
+
+@pytest.fixture
+def ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, Renderer]:
+    renderer, plan = Renderer(), _plan()
+    cameras = photos._Model(SimpleNamespace(root=str(tmp_path)), [look_at((0, 0, 1), (1, 0, 1))], np.zeros((1, 3)), {"frame": None})
+    monkeypatch.setattr(photos, "_model", lambda _project: cameras)
+    monkeypatch.setattr(photos, "_ensure_privacy_masks", lambda *_a: {})
+    monkeypatch.setattr(privacy_masks, "privacy_image", lambda _project, _path, image: image)
+    monkeypatch.setattr(splat_view, "_renderer", lambda: renderer)
+    monkeypatch.setattr(splat_view, "unavailable", lambda _project: "")
+    monkeypatch.setattr(splat_view, "_gpu_busy", lambda: "")
+    ctx = SimpleNamespace(project=tmp_path, level_id="level_0", images_allowed=True, stats={}, domain=SimpleNamespace(kind="indoor"),
+                          proposal=SimpleNamespace(plan=plan))
+    return ctx, renderer
+
+
+def _call(ctx: Any, **arguments: Any) -> tuple[dict[str, Any], list[bytes]]:
+    result = splat_view.handler(ctx, SimpleNamespace(arguments=arguments))
+    return json.loads(result.content), result.images
+
+
+def test_the_camera_looks_at_the_element_in_the_splats_frame(ready: tuple[Any, Renderer]) -> None:
+    ctx, renderer = ready
+    plan = ctx.proposal.plan
+    answer, images = _call(ctx, element_id="W005")
+    assert answer["images"] == 1 and len(images) == 1 and ctx.stats["images"] == 1
+    [camera] = renderer.cameras
+    pose = np.asarray(camera["pose"])
+    width, height, fx, fy, cx, cy = camera["camera"]
+    view = SimpleNamespace(rotation=pose[:, :3], translation=pose[:, 3], fx=fx, fy=fy, cx=cx, cy=cy)
+    assert np.allclose(pose[:, :3] @ pose[:, :3].T, np.eye(3), atol=1e-9) and np.linalg.det(pose[:, :3]) == pytest.approx(1.0)
+    ring = np.asarray(outline_ring(plan, "wall", "W005"), float)
+    middle = np.asarray([*(ring.min(axis=0) + ring.max(axis=0)) / 2, 1.2])
+    world = photos._frame(plan).to_original(np.vstack((middle, middle + (0, 0, 0.5))))  # the way the cloud was made
+    u, v, z = project_np(view, np.asarray(world))
+    assert z[0] > 0.5 and abs(u[0] - width / 2) < 2 and abs(v[0] - height / 2) < 120
+    assert v[1] < v[0] and u[1] == pytest.approx(u[0], abs=2)  # up is up
+
+
+def test_a_free_position_and_a_picture_from_a_side(ready: tuple[Any, Renderer]) -> None:
+    ctx, renderer = ready
+    answer, _images = _call(ctx, target=[4.0, 2.0, 1.0], position=[2.0, 2.0, 1.5])
+    pose = np.asarray(renderer.cameras[-1]["pose"])
+    centre = -pose[:, :3].T @ pose[:, 3]
+    assert np.allclose(centre, photos._frame(ctx.proposal.plan).to_original(np.asarray([[2.0, 2.0, 1.5 + float(ctx.proposal.plan.floor_z)]]))[0])
+    answer, _images = _call(ctx, target=[4.0, 2.0, 1.0], from_deg=180.0, distance_m=3.0)
+    assert answer["position"][:2] == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("arguments, word", [({}, "element_id or target"), ({"element_id": "W999"}, "no element"),
+                                             ({"target": [1, 2, 3], "position": [1, 2, 3]}, "same place"), ({"target": [1, 2]}, "three numbers|index|shape|dimension")])
+def test_a_wrong_call_is_explained(ready: tuple[Any, Renderer], arguments: dict[str, Any], word: str) -> None:
+    import re
+
+    answer, images = _call(ready[0], **arguments)
+    assert not images and re.search(word, answer["note"]) and not ready[1].cameras
+
+
+def test_busy_card_failed_drawing_and_missing_mask_are_messages(ready: tuple[Any, Renderer], monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, renderer = ready
+    monkeypatch.setattr(splat_view, "_gpu_busy", lambda: "the graphics card is computing something else")
+    answer, images = _call(ctx, element_id="W005")
+    assert "computing" in answer["note"] and not images and not renderer.cameras
+    monkeypatch.setattr(splat_view, "_gpu_busy", lambda: "")
+    renderer.error = RuntimeError("out of memory")
+    assert "could not be drawn" in _call(ctx, element_id="W005")[0]["note"]
+    renderer.error = None
+    monkeypatch.setattr(privacy_masks, "privacy_image", lambda *_a: None)
+    answer, images = _call(ctx, element_id="W005")
+    assert "privacy mask missing" in answer["note"] and not images and "images" not in ctx.stats
+    ctx.images_allowed = False
+    drawn = len(renderer.cameras)
+    assert "cannot see images" in _call(ctx, element_id="W005")[0]["note"] and len(renderer.cameras) == drawn
+
+
+def test_persons_in_a_splat_picture_are_hidden(ready: tuple[Any, Renderer], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real mask index: a picture gets its mask by its own path and only then leaves the project."""
+    monkeypatch.undo()
+    ctx, renderer = ready
+    project = Path(ctx.project)
+    [path] = renderer.render_views(project, [{"name": "a"}], project / "processing_cache" / "splat_views")
+
+    class Labeler:
+        class_names = ["person", "screen"]
+
+        def label(self, image: np.ndarray, *_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("no model")
+
+    monkeypatch.setattr(photos, "_ensure_privacy_masks", lambda *_a: {})
+    assert splat_view._private(project, path) is None  # no mask: withheld
+    mask = np.zeros((768, 1024), np.uint8)
+    mask[100:300, 200:400] = privacy_masks.MASK_PERSON
+    monkeypatch.setattr(privacy_masks, "mask_for_image", lambda _project, asked: mask if Path(asked) == path else None)
+    hidden = splat_view._private(project, path)
+    clear = cv2.imread(str(path))[..., ::-1]
+    assert (hidden[120:280, 220:380] != clear[120:280, 220:380]).mean() > 0.9 and np.array_equal(hidden[500:], clear[500:])
+
+
+def test_the_tool_needs_a_current_splat_and_counts_as_photo_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert splat_view.unavailable(tmp_path) and splat_view.unavailable(None)  # with or without the renderer installed
+    monkeypatch.setattr(splat_view, "_renderer", lambda: (_ for _ in ()).throw(ImportError("render_views")))
+    assert "not available" in splat_view.unavailable(tmp_path)
+    budget = ToolBudget(5, photo_reserve=2)
+    assert budget.category(splat_view.TOOL) == "photo"
+
+
+def test_the_card_is_left_to_other_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.core import gpu_memory
+
+    monkeypatch.setattr(splat_view.time, "sleep", lambda _s: None)
+    for row, word in (([20000.0, 95.0], "something else"), ([3000.0, 0.0], "3|2.9"), ([20000.0, 3.0], "")):
+        monkeypatch.setattr(gpu_memory, "nvidia_smi", lambda _fields, row=row: [row])
+        busy = splat_view._gpu_busy()
+        assert bool(busy) == bool(word)
+    monkeypatch.setattr(gpu_memory, "nvidia_smi", lambda _fields: None)
+    assert splat_view._gpu_busy()
