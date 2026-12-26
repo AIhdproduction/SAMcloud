@@ -50,8 +50,10 @@ def licence_status(project_directory: Path, project: dict[str, Any]) -> dict[str
         if _depth_model(products, settings, colmap) == ("depth_anything_v2", "large"):
             reasons.append(DEPTH_LARGE)
     splat = _read(products / "splat" / "splat_meta.json")
-    if splat is not None and splat.get("commercial") is not True:
-        reasons.append(SPLAT)
+    if splat is not None:
+        licence = splat.get("licence")
+        if not isinstance(licence, dict) or licence.get("commercial") is not True:  # older results state nothing
+            reasons.append(SPLAT)
     return {"commercial": not reasons, "reasons": reasons}
 
 

@@ -2949,6 +2949,9 @@ def _refine_after_classification(
                         save_depth_priors(dense_dir.parent.parent, dense_dir)
                     except (OSError, ValueError) as error:
                         print(f"WARNING: The depth prior cache was not saved: {error}")
+    from samcloud.core.gpu_memory import release_cuda_memory
+
+    release_cuda_memory()  # the depth model's cache; with a full GPU Windows pages and the next steps crawl
     labels_dir = dense_dir / "sam_labels"
     fill_settings = _depth_fill_settings(args)
     fusion = _surface_fusion_settings(args)

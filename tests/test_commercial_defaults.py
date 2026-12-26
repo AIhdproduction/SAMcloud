@@ -254,7 +254,13 @@ def test_licence_status_of_a_computed_project_follows_its_records(tmp_path) -> N
     assert licence_status(tmp_path, project)["commercial"] is True
     _write(tmp_path / "products" / "splat" / "splat_meta.json", {"quality": "fine"})
     assert licence_status(tmp_path, project)["reasons"] == ["splat"]
-    _write(tmp_path / "products" / "splat" / "splat_meta.json", {"commercial": True})
+    # as samcloud/splat/run.py writes it: the status is nested under "licence" and may be open (None)
+    parts = [{"part": "trainer", "name": "gsplat", "licence": "Apache-2.0", "commercial": True}]
+    for noted, reasons in (({"commercial": False, "parts": parts}, ["splat"]), ({"commercial": None, "parts": parts}, ["splat"]),
+                           ({"parts": parts}, ["splat"]), (True, ["splat"]), ({"commercial": True, "parts": parts}, [])):
+        _write(tmp_path / "products" / "splat" / "splat_meta.json",
+               {"quality": "fine", "trainer": {"name": "gsplat", "version": "1.5.3"}, "licence": noted, "notes": []})
+        assert licence_status(tmp_path, project)["reasons"] == reasons
     assert licence_status(tmp_path, project)["commercial"] is True
 
 
