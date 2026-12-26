@@ -82,12 +82,21 @@ def _safe_key(value: str, fallback: str) -> str:
     return key or fallback
 
 
+def _drawn_from(project_dir: Path, key: str, dxf: Path) -> bool:
+    """Was this file exported after the present plan of the storey was made?"""
+    try:
+        plan = project_dir / "products" / "dxf" / key / "ortho" / "plan_model.json"
+        return dxf.stat().st_mtime >= plan.stat().st_mtime
+    except OSError:
+        return False
+
+
 def find_project_outputs(project_dir: Path | str) -> list[Level]:
     """Find and pair export DXFs with viewable IFC/GLB folders, without what an earlier calculation left over: storeys
     replaced by a new detection, a second plan of a storey under an old name, surroundings the present run does not have.
 
     Only a file that is known to be left over is hidden.  A storey renamed after its export and a renamed or copied project
-    folder leave valid files under old names: they go to their storey, or are shown as well as the names allow."""
+    folder leave valid files under old names: they go to their storey.  A file that fits no storey for certain is not shared."""
     from samcloud.bim.building_export import load_level_plan, plan_level_keys, stale_level_reasons
     from samcloud.dxf.writer import sanitize_dxf_name
 
@@ -136,14 +145,14 @@ def find_project_outputs(project_dir: Path | str) -> list[Level]:
             unmatched_dxfs.append((normalized, path))
         elif key not in dxfs or rank > ranks[key]:
             dxfs[key], ranks[key] = path, rank
-    if stored and all(key in dxfs or key in stale for key in stored):
-        unmatched_dxfs = []  # every storey has its own plan: the rest shows storeys of an earlier calculation
-    free_ifc_keys = [key for key in (stored or ifc_dirs) if key not in dxfs and key not in stale]
-    for normalized, path in unmatched_dxfs:
-        if free_ifc_keys:
-            dxfs[free_ifc_keys.pop(0)] = path
-        else:
-            dxfs[f"dxf_{normalized}"] = path
+    free = [key for key in (stored or ifc_dirs) if key not in dxfs and key not in stale]
+    if len(unmatched_dxfs) == len(free) == 1 and _drawn_from(directory, free[0], unmatched_dxfs[0][1]):
+        dxfs[free[0]] = unmatched_dxfs[0][1]  # the only storey without a file and the only file without a storey
+    elif stored:  # which storey they show is not known: a plan on the wrong storey is worse than a missing one
+        for _, path in unmatched_dxfs:
+            LOGGER.warning("project share: %s belongs to no storey of the project and is not shared; export the storey again.", path.name)
+    else:
+        dxfs.update({f"dxf_{normalized}": path for normalized, path in unmatched_dxfs})
 
     keys: list[str] = []
     for key in ifc_dirs:

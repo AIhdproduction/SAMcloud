@@ -73,7 +73,8 @@ def test_plans_under_an_old_storey_name_are_not_shared(tmp_path: Path) -> None:
     def shared() -> dict[str, tuple[str | None, bool]]:
         return {level.key: (level.dxf and level.dxf.name, level.ifc_dir is not None) for level in project.find_project_outputs(directory)}
 
-    assert {name for name, _ in shared().values()} == {"demo_1_clean.dxf", "demo_EG_clean.dxf"}  # no stored storeys: everything, as before
+    assert {name for name, _ in shared().values()} == {"demo_1_clean.dxf", "demo_EG_clean.dxf", None}  # no stored storeys: everything
+    assert shared()["level_2"] == (None, True)  # ... but no plan at the model of another storey
     _store_levels(directory, {"level_1": 0.0, "level_2": 3.0})
     from samcloud.dxf.state import load_state, save_state
 
@@ -106,6 +107,9 @@ def test_a_valid_plan_under_an_old_name_is_shared(tmp_path: Path, folder: str, s
     state = load_state(directory)
     state.levels = [{"id": "level_1", "name": storey, "floor_z": 0.0, "ceiling_z": 2.5}]
     save_state(directory, state)
+    plan = directory / "products" / "dxf" / "level_1" / "ortho" / "plan_model.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}", encoding="utf-8")
     (export_dir / f"{file}_clean.dxf").write_bytes(b"dxf")
     (export_dir / "old_name_Site_clean.dxf").write_bytes(b"dxf")
 
@@ -115,6 +119,36 @@ def test_a_valid_plan_under_an_old_name_is_shared(tmp_path: Path, folder: str, s
     assert shared() == {key: f"{file}_clean.dxf", "site": "old_name_Site_clean.dxf"}
     (export_dir / f"{folder}_{storey}_clean.dxf").write_bytes(b"dxf")  # exported again: the old file is left over
     assert shared() == {key: f"{folder}_{storey}_clean.dxf", "site": "old_name_Site_clean.dxf"}
+
+
+@pytest.mark.parametrize("storeys, planned, files, shown", [
+    (["1", "2"], ["level_1", "level_2"], ["1", "Keller"], {"level_1": "1"}),  # older than the plan of storey 2, which has no file yet
+    (["1", "2"], ["level_1"], ["1", "Keller"], {"level_1": "1"}),  # storey 2 has no plan
+    (["1", "2"], ["level_1", "level_2"], ["Dach"], {}),  # which of the two?
+    (["1"], ["level_1"], ["1", "Keller"], {"level_1": "1"}),
+    (["EG", "OG"], ["level_1", "level_2"], ["Parterre", "Dach"], {}),
+])
+def test_a_plan_of_an_unknown_storey_is_named_and_not_shared(tmp_path: Path, caplog, storeys, planned, files, shown) -> None:
+    import os
+
+    from samcloud.dxf.state import load_state, save_state
+
+    directory = tmp_path / "demo"
+    export_dir = directory / "products" / "dxf" / "export"
+    export_dir.mkdir(parents=True)
+    state = load_state(directory)
+    state.levels = [{"id": f"level_{index}", "name": name, "floor_z": 0.0, "ceiling_z": 2.5} for index, name in enumerate(storeys, 1)]
+    save_state(directory, state)
+    for key in planned:
+        (directory / "products" / "dxf" / key / "ortho").mkdir(parents=True)
+        (directory / "products" / "dxf" / key / "ortho" / "plan_model.json").write_text("{}", encoding="utf-8")
+    for name in files:
+        (export_dir / f"demo_{name}_clean.dxf").write_bytes(b"dxf")
+        if name == "Keller":
+            os.utime(export_dir / f"demo_{name}_clean.dxf", (1e9, 1e9))
+    found = {level.key: level.dxf.name for level in project.find_project_outputs(directory) if level.dxf}
+    assert found == {key: f"demo_{name}_clean.dxf" for key, name in shown.items()}
+    assert all((f"demo_{name}_clean.dxf" in caplog.text) == (name not in shown.values()) for name in files)
 
 
 def test_a_copied_folder_keeps_its_surroundings() -> None:
