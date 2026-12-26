@@ -32,6 +32,8 @@ GROUND_REACH_M = 3.0
 FRONT_RATIO = 2.5  # height to depth: a garage has 1, a detached house up to 2
 OWN_FRONT_SHARE = 0.25  # of a building of the outside that lies on the house of the storeys
 CARRIER_M = 1.0  # a railing stands at the edge of what carries it, a balcony reaches a little further
+SCRAP_SHARE, GROUND_GAP_M = 0.05, 2.0  # smaller pieces of ground, further away from the house, are scraps seen through a gap
+PLACES = ("vertices", "footprint", "axis", "outline", "center", "position", "start", "trunk_xy")
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
 SLOPED_SHARE = 0.5  # of the house under sloped ceilings: they are its roof
@@ -372,12 +374,61 @@ def _sorted_out(outdoor: Any, house: Any) -> tuple[set[str], set[str]]:
     return neighbours, left_out
 
 
-def left_out_of_site(project: Path | str, plans: list[Any]) -> set[str]:
-    """Ids of the site elements the combined model does not show; the drawings of the site leave them out too."""
+def _site_ground(outdoor: Any, house: Any) -> tuple[Any, np.ndarray, np.ndarray, set[str]]:
+    """``(area, vertices, triangles, ids)``: the area of the connected ground without far scraps, the strip that is missing between it
+    and the ``house`` (the wall hid it; heights of the ground beside it), and the elements that stand on no ground of the area."""
+    import shapely
+    from scipy.spatial import cKDTree
+
+    from samcloud.bim.core.model import ElementKind
+
+    none = shapely.Polygon(), np.empty((0, 3)), np.empty((0, 3), dtype=np.int64), set()
+    corners = [np.asarray(e.params.vertices, dtype=float)[np.asarray(e.params.triangles, dtype=np.int64)] for e in outdoor.elements.values()
+               if ElementKind(e.kind).value in ("terrain", "pavement") and e.params.triangles]
+    if not corners or house.is_empty:
+        return none
+    shapes = np.concatenate(corners)
+    pieces = shapely.get_parts(shapely.union_all(shapely.polygons(shapes[:, :, :2]).tolist()).buffer(0.05, join_style=2))
+    largest = max(piece.area for piece in pieces)
+    area = shapely.union_all([piece for piece in pieces if piece.area >= SCRAP_SHARE * largest or piece.distance(house) <= GROUND_GAP_M])
+    reach = area.buffer(GROUND_GAP_M)
+    shapely.prepare(reach)
+    alone = set()
+    for element in outdoor.elements.values():
+        place = next((np.atleast_2d(np.asarray(value, dtype=float))[:, :2].mean(axis=0) for name in PLACES
+                      if (value := getattr(element.params, name, None)) is not None and len(value)), None)
+        if place is not None and ElementKind(element.kind).value not in ("terrain", "pavement") and not reach.contains(shapely.Point(place)):
+            alone.add(element.id)
+    alone |= {element.id for element in outdoor.elements.values() if element.building_id in alone}
+    both = shapely.union_all([area, house])
+    gap = both.buffer(GROUND_GAP_M).buffer(-GROUND_GAP_M).intersection(house.buffer(2 * GROUND_GAP_M)).difference(both.buffer(0.01))
+    points = shapes.reshape(-1, 3)
+    points = points[shapely.contains_xy(area.buffer(0.1), points[:, 0], points[:, 1])]
+    vertices, triangles = [], []
+    for part in shapely.get_parts(gap):
+        if part.geom_type == "Polygon" and part.area >= 0.05:
+            for triangle in shapely.get_parts(shapely.constrained_delaunay_triangles(part.segmentize(0.5))):
+                triangles.append(range(len(vertices), len(vertices) + 3))
+                vertices += list(shapely.geometry.polygon.orient(triangle).exterior.coords)[:3]
+    if not vertices:
+        return area, none[1], none[2], alone
+    places = np.asarray(vertices, dtype=float)[:, :2]
+    distance, index = cKDTree(points[:, :2]).query(places, k=min(4, len(points)))
+    distance, index = distance.reshape(len(places), -1), index.reshape(len(places), -1)
+    weight = 1.0 / np.maximum(distance, 0.05)
+    height = (points[index, 2] * weight).sum(axis=1) / weight.sum(axis=1)
+    return area, np.column_stack([places, height]), np.asarray(triangles, dtype=np.int64), alone
+
+
+def shown_site(project: Path | str, plans: list[Any]) -> tuple[set[str], Any, np.ndarray]:
+    """What the combined model shows, for the drawings of the site: ``(ids it leaves out, area of its ground, faces of the ground
+    added beside the house)``."""
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
 
     outdoor = load_pipeline_scene(site_project(project))
-    return _sorted_out(outdoor, _house(plans, _ground_height(outdoor)))[1]
+    house = _house(plans, _ground_height(outdoor))
+    area, vertices, triangles, alone = _site_ground(outdoor, house)
+    return _sorted_out(outdoor, house)[1] | alone, area, vertices[triangles]
 
 
 def _ground_height(outdoor: Any) -> float:
@@ -403,6 +454,9 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     prepare(house)
     counts: dict[str, int] = {}
     neighbours, left_out = _sorted_out(outdoor, house)
+    area, strip, strip_triangles, alone = _site_ground(outdoor, house)
+    neighbours -= alone
+    prepare(area)
     if left_out:
         kinds = [ElementKind(outdoor.elements[key].kind).value for key in left_out]
         print("Left out (only a front or upper part seen, or nothing below): " + ", ".join(f"{kinds.count(kind)} {kind}" for kind in sorted(set(kinds))), flush=True)
@@ -410,7 +464,7 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
         counts["roof"] = 1
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
-        if element.id in left_out and kind in ("fence", "site_wall"):
+        if element.id in alone or element.id in left_out and kind in ("fence", "site_wall"):
             continue
         if element.id in neighbours or element.building_id in neighbours:  # another building of the capture, complete
             if element.building_id in outdoor.buildings and element.building_id not in scene.buildings:
@@ -423,9 +477,12 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
         if kind in ("terrain", "pavement") and element.params.triangles:
             vertices, triangles = np.asarray(element.params.vertices, dtype=float), np.asarray(element.params.triangles, dtype=np.int64)
             centre = vertices[triangles].mean(axis=1)
-            triangles = triangles[~contains_xy(house, centre[:, 0], centre[:, 1])]
+            triangles = triangles[~contains_xy(house, centre[:, 0], centre[:, 1]) & (area.is_empty | contains_xy(area, centre[:, 0], centre[:, 1]))]
             if not len(triangles):
                 continue
+            if kind == "terrain" and len(strip_triangles):
+                triangles, vertices = np.concatenate([triangles, strip_triangles + len(vertices)]), np.concatenate([vertices, strip])
+                strip_triangles = strip_triangles[:0]  # once
             used, inverse = np.unique(triangles, return_inverse=True)
             element = element.model_copy(update={"params": element.params.model_copy(update={
                 "vertices": [tuple(row) for row in vertices[used].tolist()], "triangles": [tuple(row) for row in inverse.reshape(-1, 3).tolist()]})})

@@ -31,7 +31,7 @@ def _terrain(project: Path) -> float:
     return float(np.median(np.concatenate(heights))) if heights else -np.inf
 
 
-SURROUNDINGS_M = 10.0  # around the house on the ground floor plan; the site plan shows everything
+SURROUNDINGS_M = 4.0  # around the house on the ground floor plan; the site plan shows everything
 QUIET_COLOUR = 8  # grey: the surroundings stay behind the walls of the plan
 FLATTEN_M = 0.02
 OUTER_WALL_M = 0.3  # from the rooms to the outside of the wall, beyond what the house outline has
@@ -113,6 +113,17 @@ def _import(source: Any, target: Any, wanted: Any) -> int:
     return len(entities)
 
 
+def _on_the_ground(entity: Any, area: Any) -> bool:
+    """Terrain faces, contours and heights without an element belong to the connected ground of the site."""
+    from ezdxf import bbox
+    from shapely.geometry import Point
+
+    if area.is_empty or not entity.dxf.layer.startswith("S-TOPO"):
+        return True
+    extents = bbox.extents([entity], fast=True)
+    return extents.has_data and area.distance(Point(*extents.center.vec2)) < 1.0 or entity.dxftype() == "SPLINE"
+
+
 def write_site_drawings(project: Path | str) -> Path | None:
     """``<project>_Site_clean.dxf`` beside the storey plans, and the surroundings on the ground floor plan; None without a site."""
     import ezdxf
@@ -124,7 +135,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
     from samcloud.dxf.state import load_state
     from samcloud.dxf.writer import sanitize_dxf_name
     from samcloud.pointcloud.georeference import local_scan_origin
-    from samcloud.scan_cad.outdoor import _house, has_site, left_out_of_site, own_roof, plan_frame_of, site_project
+    from samcloud.scan_cad.outdoor import _house, has_site, own_roof, plan_frame_of, shown_site, site_project
 
     project = Path(project)
     sources = sorted((site_project(project) / "products" / "dxf" / "export").glob("*_clean.dxf"))
@@ -132,10 +143,12 @@ def write_site_drawings(project: Path | str) -> Path | None:
     if not has_site(project, plans) or not sources or not plans:
         return None
     site, around = ezdxf.readfile(sources[0]), ezdxf.readfile(sources[0])
-    hidden = left_out_of_site(project, plans)
+    hidden, area, strip = shown_site(project, plans)
     for document in (site, around):
-        for entity in [entity for entity in document.modelspace() if _element_id(entity) in hidden]:
+        for entity in [entity for entity in document.modelspace() if _element_id(entity) in hidden or not _on_the_ground(entity, area)]:
             document.modelspace().delete_entity(entity)
+    for face in strip:
+        site.modelspace().add_3dface([*face.tolist(), face[-1].tolist()], dxfattribs={"layer": "S-TOPO-TIN"})
     ground = ground_storey(plans, _terrain(project))
     roof = own_roof(project)
     if roof is not None:
