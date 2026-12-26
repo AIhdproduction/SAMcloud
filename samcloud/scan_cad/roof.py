@@ -31,6 +31,9 @@ NOTCH_M = 1.0  # a chimney, niche or shaft cut out of the room
 RUN_M = 0.75  # a straight step is at least this long
 AGREE = 0.85  # share of the cells that must keep their face in the straight-edged split
 
+FINE_M = 0.10
+WALL_LIKE = 2.0  # rise per metre from which a face is a wall for the classes and for the plan
+
 Plane = tuple[float, float, float]
 
 
@@ -55,9 +58,9 @@ def main_axis(outlines: list[Polygon]) -> float:
     return math.radians(peak + float(np.average(off[near], weights=length[near]))) if length[near].sum() > 0 else 0.0
 
 
-def height_cells(points: np.ndarray, x0: float, y0: float, shape: tuple[int, int]) -> np.ndarray:
+def height_cells(points: np.ndarray, x0: float, y0: float, shape: tuple[int, int], cell: float = CELL_M) -> np.ndarray:
     """Median height per cell, nan where nothing was seen."""
-    ij = np.floor((points[:, :2] - (x0, y0)) / CELL_M).astype(np.int64)
+    ij = np.floor((points[:, :2] - (x0, y0)) / cell).astype(np.int64)
     known = ((ij >= 0) & (ij < shape)).all(axis=1)
     ij, z = ij[known], points[known, 2]
     height = np.full(shape, np.nan)
@@ -89,6 +92,33 @@ def _local_slopes(height: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[np.
     return slope, error
 
 
+def sloped_wall_points(points: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
+    """The wall points (x, y, height) that lie on a broad slope where no ``ceiling`` was seen: the classes call the steep underside
+    of a roof a wall.  Seen from above a wall is a narrow line, a slope is broad."""
+    if len(points) < 50:
+        return points[:0]
+    both = np.vstack((points, ceiling))  # a slope is often part ceiling, part wall
+    low = both[:, :2].min(axis=0)
+    shape = tuple(int(size / FINE_M) + 1 for size in both[:, :2].max(axis=0) - low)
+    height = height_cells(both, *low, shape, FINE_M)
+    part = tuple(slice(1, -1) for _ in range(2))
+    sloped = np.zeros(shape, dtype=bool)
+    if min(shape) >= 3:
+        rise = np.full(shape, np.nan)
+        rise[part] = np.hypot(height[2:, 1:-1] - height[:-2, 1:-1], height[1:-1, 2:] - height[1:-1, :-2]) / (2 * FINE_M)
+        sloped = np.nan_to_num(rise, nan=0.0) >= 2 * FLAT
+        sloped &= np.nan_to_num(rise, nan=np.inf) <= WALL_LIKE
+    sloped = ndimage.binary_opening(sloped, np.ones((5, 5)))  # broader than any wall, reveal or board
+    parts, count = ndimage.label(sloped)
+    sizes = ndimage.sum(sloped, parts, np.arange(1, count + 1)) * FINE_M**2
+    sloped = np.isin(parts, np.flatnonzero(sizes >= 1.0) + 1) & sloped
+    covered = np.zeros(shape, dtype=bool)
+    covered[tuple(np.floor((ceiling[:, :2] - low) / FINE_M).astype(np.int64).T)] = True
+    sloped &= ~ndimage.binary_dilation(covered)
+    i, j = np.floor((points[:, :2] - low) / FINE_M).astype(np.int64).T
+    return points[sloped[i, j] & (np.abs(points[:, 2] - height[i, j]) <= FINE_M * WALL_LIKE)]
+
+
 def roof_planes(points: np.ndarray, axis: float = 0.0) -> list[Plane]:
     """The sloped faces in ceiling ``points`` (x, y, height; axes turned by ``axis``), the largest first; [] without a roof slope."""
     if len(points) < 50:
@@ -101,6 +131,7 @@ def roof_planes(points: np.ndarray, axis: float = 0.0) -> list[Plane]:
     rise = np.hypot(slope[..., 0], slope[..., 1])
     free = np.isfinite(rise) & (rise >= FLAT) & (rise <= STEEP) & (error <= OFF_PLANE_M / 2)
     direction = np.stack((-slope[..., 0], -slope[..., 1], np.ones(shape)), axis=-1) / np.sqrt(1 + rise**2)[..., None]
+    seen = np.isfinite(height)
     planes: list[Plane] = []
     tried = np.zeros(shape, dtype=bool)
     while (free & ~tried).any():
@@ -121,17 +152,20 @@ def roof_planes(points: np.ndarray, axis: float = 0.0) -> list[Plane]:
                 break
             a, b, c = _fit(x[on], y[on], height[on])
             for snapped, flat in ((abs(b) <= abs(a) * math.tan(math.radians(AXIS_DEG)), 1), (abs(a) <= abs(b) * math.tan(math.radians(AXIS_DEG)), 0)):
-                if snapped:  # ridge, eaves and walls run along the building axes
+                if snapped and np.ptp((x if flat else y)[on]) > CELL_M:  # ridge, eaves and walls run along the building axes
                     along = x if flat else y
                     fall, c = np.polyfit(along[on], height[on], 1)
                     a, b = (fall, 0.0) if flat else (0.0, fall)
             normal = np.array([-a, -b, 1.0]) / math.sqrt(a * a + b * b + 1)
             plane = (float(a), float(b), float(c))
             on = free & (np.abs(a * x + b * y + c - height) <= OFF_PLANE_M) & (direction @ normal >= math.cos(math.radians(SAME_SLOPE_DEG)))
-            parts, count = ndimage.label(ndimage.binary_dilation(on, np.ones((3, 3))))  # one face, not every parallel one
-            if count > 1:
+            parts, count = ndimage.label(ndimage.binary_dilation(on, np.ones((3, 3))))  # no crumbs of other faces
+            if count > 1:  # a dormer may stand in the middle of it
                 sizes = ndimage.sum(on, parts, np.arange(1, count + 1))
-                on &= parts == int(np.argmax(sizes)) + 1
+                on &= np.isin(parts, np.flatnonzero((sizes == sizes.max()) | (sizes * CELL_M**2 >= OTHER_M2 / 2)) + 1)
+        if plane is not None:  # beside a dormer or a wall the cells show no slope of their own
+            unsure = seen & ~(error <= OFF_PLANE_M / 2) & (np.abs(plane[0] * x + plane[1] * y + plane[2] - height) <= OFF_PLANE_M / 2)
+            on = ndimage.binary_propagation(on, mask=on | unsure)
         area = on.sum() * CELL_M**2
         if plane is None or area < OTHER_M2:
             tried |= on

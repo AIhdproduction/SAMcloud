@@ -156,6 +156,10 @@ def gables_to_eaves(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
     for eave in eaves:
         along = np.array([math.cos(eave.angle), math.sin(eave.angle)])
         normal = np.array([-along[1], along[0]])
+        # no further than the room: to the last floor or roof seen (rooms_to_eaves)
+        floor = _turned(scan.floor, eave.angle) if len(scan.floor) else np.zeros((0, 2))
+        under = floor[(floor[:, 1] > eave.low) & (floor[:, 1] < eave.high) & (floor[:, 0] > eave.knee) & (floor[:, 0] < eave.at), 0]
+        last = min(eave.at, max(eave.seen, float(np.percentile(under, 99)) if len(under) else eave.seen))
         for closed, edge, outward in zip(eave.gables, (eave.low, eave.high), (-1.0, 1.0)):
             ends = []  # how far down the slope, wall, which end
             for index, wall in enumerate(walls if closed else ()):
@@ -170,14 +174,14 @@ def gables_to_eaves(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
             if not ends:
                 continue
             down, index, end = max(ends)
-            if not eave.knee - RUN_M / 2 < down < eave.at - 0.02:
+            if not eave.knee - RUN_M / 2 < down < last - 0.02:
                 continue
             wall, face = walls[index], faces[walls[index].face]
             tip = face.start + face.direction * (wall.end if end else wall.start)
-            band = LineString([tip + along * 0.05, tip + along * (eave.at - down)]).buffer(0.02)
+            band = LineString([tip + along * 0.05, tip + along * (last - down)]).buffer(0.02)
             if any(wall_band(faces[other.face], other).intersects(band) for at, other in enumerate(walls) if at != index):
                 continue  # another wall stands there
-            more = eave.at - down
+            more = last - down
             reached, ahead = (wall.end, face.length) if end else (wall.start, 0.0)
             if abs(ahead - reached) < 0.05:  # the wall ends with its face: the face grows with it
                 step = face.direction * more
@@ -208,7 +212,8 @@ def rooms_to_eaves(rooms: list[Polygon], eaves: list[Eave], walls: list[Polygon]
             turned = turned.union(box((eave.knee - KNEE_REACH_M) * upm, low, line, high)).difference(box(line, low, max(last, line) + upm, high))
             for closed, edge, outward in zip(eave.gables, (low, high), (-1.0, 1.0)):
                 if closed:  # the room ends at the gable where stored things hide it
-                    turned = turned.difference(box(eave.knee * upm, min(edge, edge + outward * GABLE_REACH_M * upm), max(last, line) + upm, max(edge, edge + outward * GABLE_REACH_M * upm)))
+                    beyond = box(eave.knee * upm, min(edge, edge + outward * GABLE_REACH_M * upm), max(last, line) + upm, max(edge, edge + outward * GABLE_REACH_M * upm))
+                    turned = turned.difference(beyond.difference(unary_union([box(beyond.bounds[0], other.low * upm, beyond.bounds[2], other.high * upm) for other in eaves if other is not eave and other.angle == eave.angle])))
             others = [other for at, other in enumerate(result) if at != index]
             changed = rotate(turned, eave.angle, origin=(0, 0), use_radians=True).difference(unary_union([solid, *others]))
             result[index] = max(getattr(changed, "geoms", [changed]), key=lambda part: part.area, default=room)

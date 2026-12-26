@@ -25,7 +25,7 @@ OVER_WALLS_M = 1.0  # the ceiling pieces reach this far past the room: the ceili
 SLOPED_SHARE = 0.25  # of the ceiling seen in a room: it lies under the roof
 ON_ROOF_M = 0.20
 MIN_FACE_M2 = 1.0  # of a roof slope in one room
-MIN_LEVEL_M2 = 2.0  # a flat part under a roof: collar beams boarded up, the flat roof of a dormer
+MIN_LEVEL_M2 = 1.0  # a flat part under a roof: collar beams boarded up, the flat roof of a dormer
 
 
 def _plateaus(height: np.ndarray, least_m2: float = MIN_PLATEAU_M2) -> list[float]:

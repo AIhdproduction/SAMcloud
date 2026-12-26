@@ -575,9 +575,12 @@ def scan_walls(source: Path, frame: Any, floor_z: float, top_m: float, project: 
     faces = extract_faces(points, seen, outdoor, settings, ceilings)
     from samcloud.scan_cad.evidence import without_unproven_walls
     from samcloud.scan_cad.glazing import glaze
+    from samcloud.scan_cad.roof import sloped_wall_points
 
     arcs, arc_walls = round_walls(points, seen, outdoor, faces, settings, ceilings)
     rooms = cKDTree(ceiling[:, :2]) if len(ceiling) else None
+    slopes = sloped_wall_points(points[~outdoor], ceiling)  # from outdoors the tiles are seen
+    ceiling = np.vstack((ceiling, slopes[slopes[:, 2] >= KNEE_M]))
     walls = _fronts_in_storey(faces, pair_faces(faces, settings), rooms)
     scan = without_unproven_walls(ScanWalls(faces + arcs, walls + arc_walls, frame_heads=heads, ceiling=ceiling, rays=rays, frames=framed, floor=floor))
     scan = without_reveals(glaze(scan, framed, top_m))

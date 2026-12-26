@@ -374,7 +374,7 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
         faces.append(ScanFace(front + band.direction * first, front + band.direction * last, band.facing, False, solid))
         walls.append(ScanWall(len(faces) - 1, 0.0, last - first, thickness, exterior, evidence))
         windows += [replace(pane, center=band.start + band.direction * at + band.facing * offset, thickness=thickness) for at, pane in zip(positions, panes)]
-    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays, scan.frames)
+    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays, scan.frames, scan.floor)
 
 
 def _open_below(points: np.ndarray, pane: Pane) -> bool:

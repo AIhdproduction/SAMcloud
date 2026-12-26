@@ -239,3 +239,23 @@ def test_walls_share_no_volume_and_a_chimney_is_there_once():
     pier = [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5]]
     plan = SimpleNamespace(columns=[{"id": "C1", "footprint": pier}], furniture=[SimpleNamespace(footprint=[[0.05, 0.05], [0.5, 0.05], [0.5, 0.5], [0.05, 0.5]]), SimpleNamespace(footprint=[[0, 0], [2, 0], [2, 0.5], [0, 0.5]])])
     assert columns_once(plan) == 1 and len(plan.furniture) == 1  # the counter that reaches past the pier stays
+
+
+def test_a_steep_roof_the_classes_call_a_wall_is_a_ceiling_and_a_dormer_stays_level():
+    from samcloud.scan_cad.roof import sloped_wall_points
+
+    outline = box(0, 0, 8, 5)
+    slope = lambda x, y: np.minimum(np.minimum(0.8 + 0.85 * x, 2.1), 0.5 + 0.85 * (8 - x))
+    whole = np.vstack([_plate(0, 0, 8, 5, slope), _plate(0, 1.6, 1.5, 3.2, lambda x, y: np.full_like(x, 2.1))])
+    dormer = (whole[:, 0] < 1.5) & (whole[:, 1] > 1.6) & (whole[:, 1] < 3.2)
+    whole = whole[~dormer | (whole[:, 2] == 2.1)]
+    steep = whole[:, 2] < 2.05
+    rows = np.linspace(0.2, 2.1, 60)
+    wall = np.array([(x, y, z) for y in np.linspace(0, 5, 160) for x in (3.98, 4.0) for z in rows])
+    slopes = sloped_wall_points(np.vstack((whole[steep], wall)), whole[~steep])
+    assert len(slopes) > 0.6 * steep.sum() and not ((slopes[:, 0] > 1.7) & (slopes[:, 0] < 6.0)).any()  # the wall is no slope
+    plan = _room_plan(outline)
+    apply_ceilings(plan, np.vstack((whole[~steep], slopes)), 3.0)
+    steps = plan.rooms[0].ceiling_steps
+    tilted = [Polygon(step["outline"]).intersection(outline).area for step in steps if step.get("plane")]
+    assert sum(tilted) == pytest.approx(1.53 * 3.4 + 1.88 * 5, rel=0.1)
