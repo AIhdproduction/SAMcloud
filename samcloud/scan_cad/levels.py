@@ -154,6 +154,12 @@ def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.n
         count = max(1, int(storey_area(floor_z, voxel, settings.bin_size, smallest) / voxel**2))
         settings = replace(settings, min_point_count=count, min_prominence=count / 2.0)
     detected = _detect_state_levels(state, xyz, classes, config=settings, progress=progress, cancel=cancel)
+    if is_combined(project) and any(level["ceiling_z"] is None for level in detected):  # the area is asked of floors: few pictures look up
+        ceilings = {level["floor_z"]: level["ceiling_z"] for level in _detect_state_levels(state, xyz, classes, config=load_dxf_config().levels, cancel=cancel)}
+        for level in detected:
+            near = min(ceilings, key=lambda floor: abs(floor - level["floor_z"]), default=None)
+            if level["ceiling_z"] is None and near is not None and abs(near - level["floor_z"]) <= SEARCH_M:
+                level["ceiling_z"] = ceilings[near]
     upright = np.asarray(xyz, dtype=np.float64) @ np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64).T
     detected = [level for level in detected if roofed_share(float(level["floor_z"]), upright, classes, settings.max_floor_to_ceiling) >= ROOFED_SHARE]
     frame = Frame(origin, float(state.scale.get("factor", 1.0)), np.asarray((state.alignment or {}).get("rotation", np.eye(3))))
