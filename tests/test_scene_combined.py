@@ -108,6 +108,18 @@ def test_points_belong_to_the_side_whose_cameras_see_them(units):
     assert faces[codes == 6].mean() > 0.95 and not faces[codes != 6].any()
 
 
+def test_specks_far_from_every_camera_inside_are_not_the_house():
+    xyz, codes, _ = house()
+    speck = plane((40, 42), (40, 42), 1.0)  # behind a hedge: no camera outside sees it, the nearest one stands inside
+    hedge = plane(39.5, (35, 45), (-3, 6))
+    points = np.concatenate([xyz, speck, hedge])
+    kinds = np.concatenate([codes, np.full(len(speck), 1), np.full(len(hedge), 100)])
+    cameras = np.array([[1, 2, 1.6], [3, 2.5, 1.6], [5, 2, 1.6], [0, -4, 1.6], [3, -4, 1.6], [6, -4, 1.6]], dtype=float)
+    zone = zones.split_zones(points, kinds, cameras, np.array([1, 1, 1, 2, 2, 2]))
+    assert (zone[len(xyz):] == 2).all()
+    assert (zone[:len(xyz)][codes == 102] == 1).mean() > 0.97
+
+
 def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
     from plyfile import PlyData
 

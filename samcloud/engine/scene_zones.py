@@ -26,6 +26,8 @@ OCCLUDERS = (100, 101, 102, 103, 6)  # LAS codes of walls, ceilings, floors, doo
 CEILING = 101
 FACADE_CODES = {6: 100, 100: 100}  # the outer face of an exterior wall, seen from outside
 WALL_REACH_M = 0.7  # farthest outer face from the inner one
+ISLAND_CELL_M = 1.0  # plan cells that connect the inside to its cameras ...
+ISLAND_DENSITY = 0.1  # ... when they hold this share of the points usual around a camera
 
 
 def _keys(xyz: np.ndarray, low: np.ndarray, size: float) -> np.ndarray:
@@ -106,7 +108,28 @@ def split_zones(xyz: np.ndarray, codes: np.ndarray, cameras: np.ndarray, scenes:
             covered = np.zeros(len(part), dtype=bool)
         outside |= both & ~covered
         zone[begin:begin + chunk] = np.where(outside, OUTDOOR, INDOOR)
+    zone[(zone == INDOOR) & ~_reached_inside(places, zone == INDOOR, sides[INDOOR])] = OUTDOOR
     return zone[inverse.ravel()]
+
+
+def _reached_inside(places: np.ndarray, inside: np.ndarray, cameras: np.ndarray) -> np.ndarray:
+    """Places whose plan cell hangs together with the cell of a camera inside: specks far out in the garden are no rooms."""
+    from scipy.ndimage import binary_dilation, label
+
+    low = np.minimum(places[:, :2].min(axis=0), cameras[:, :2].min(axis=0))
+    cells, stand = (np.floor((points[:, :2] - low) / ISLAND_CELL_M).astype(int) for points in (places, cameras))
+    counts = np.zeros(np.maximum(cells.max(axis=0), stand.max(axis=0)) + 1, dtype=np.int64)
+    np.add.at(counts, tuple(cells[inside].T), 1)
+    near = binary_dilation(_mark(counts.shape, stand), np.ones((3, 3)))
+    typical = np.median(counts[near & (counts > 0)]) if (near & (counts > 0)).any() else 0.0
+    regions, _ = label((counts >= ISLAND_DENSITY * typical) & (counts > 0) | near)
+    return np.isin(regions, np.unique(regions[near]))[tuple(cells.T)]
+
+
+def _mark(shape: tuple[int, ...], cells: np.ndarray) -> np.ndarray:
+    mask = np.zeros(shape, dtype=bool)
+    mask[tuple(cells.T)] = True
+    return mask
 
 
 def outer_faces(xyz: np.ndarray, codes: np.ndarray, zone: np.ndarray, units_per_metre: float) -> np.ndarray:
