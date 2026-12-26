@@ -20,6 +20,7 @@ ortho_plan:
   walls:
     max_thickness_m: 0.90                  # basement and stair core walls; the rules below need no photo walk
     room_edge_walls: false                 # no wall where only the data ends
+  plan_polish: {room_slit_m: 0.24}         # the points of a wall face stop some centimetres short of its corner; nobody walks through
   structure:
     column_max_section_m: 1.2              # concrete columns of large buildings
     stair_max_width_m: 6.0                 # public stairs, aisles of a raked hall

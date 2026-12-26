@@ -605,6 +605,22 @@ def test_a_single_kitchen_item_does_not_turn_a_bedroom_into_a_kitchen() -> None:
 
 
 
+def test_two_rooms_joined_by_a_slit_at_a_wall_corner_stay_two() -> None:
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.plan_polish import PlanPolishSettings, rooms_from_wall_cells
+
+    def rooms(slit, **settings):
+        ring = box(-0.2, -0.2, 10.2, 4.2).difference(box(0.0, 0.0, 10.0, 4.0))
+        walls = [ring, box(5.0, 0.0, 5.2, 2.0), box(5.2 + slit, 2.03, 5.4 + slit, 4.0)]  # the two pieces miss each other at the corner
+        return rooms_from_wall_cells([], walls, [], None, None, 1.0, 0.0, replace(PlanPolishSettings(), **settings))[0]
+
+    assert len(rooms(0.05)) == 1  # photo projects as before
+    assert len(rooms(0.05, room_slit_m=0.24)) == 2
+    assert len(rooms(0.60, room_slit_m=0.24)) == 1  # a passage
+    assert len(rooms(0.05, room_slit_m=0.24, wall_crack_cell_max_m2=25.0)) == 1  # a small room is left to the rule of the door cracks
+
+
 def test_a_narrow_slot_between_two_wall_bodies_closes_the_wall_cell() -> None:
     """A 9 cm slot between a closing piece and the measured partition beside it is no way through: the cell is closed.  A 0.6 m
     gap (a doorway width) and a short notch stay open."""
