@@ -57,6 +57,7 @@ Further documentation in [`docs/`](docs/):
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
+- [Splat](docs/splat.md): optional picture-like 3D view from an external, non-commercial trainer
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
 - [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
 - [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6
@@ -923,6 +924,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
+| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. The licence of the external trainer (PERF-GS) is not yet confirmed for commercial use |
 | DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
@@ -978,7 +980,8 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 | Button | Where | Available when | Content |
 |---|---|---|---|
 | **Share (QR)** | Dense cloud | step 6 is finished | classified point cloud |
-| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos |
+| **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos and the splat |
+| **Share (QR)** in the splat section | Overview | the splat is finished | the splat alone |
 
 A project share of the indoor example (apartment `test_home_v13_tag`) is online:
 [point cloud, DXF plan and IFC model](https://pub-c77fc3c3582246af9ffef1b9e877a798.r2.dev/share/indoor-360-example/index.html).
@@ -997,6 +1000,15 @@ the neighbouring positions. Persons, screens and licence plates are pixelated wi
 the copy is written, and the copies carry no EXIF or GPS data. A photo that
 cannot be pixelated (for example without a free GPU) is left out, never shared
 as it is. Automatic detection can miss a person or a plate: check the shared photos.
+
+**Splat.** A finished Gaussian splat can be part of the project share or be shared
+alone. The dialog offers the splat files with their size: *Compact* is the default,
+*Fine* looks better and loads longer. If a file is larger than the storage takes,
+the smaller one is shared and the dialog says so. The splat shows the rooms
+photo-realistically and is **not** pixelated; photos and training data are never included.
+
+All shared pages have the look of the app, a link to this repository and the
+**DE | EN** switch.
 
 The files are uploaded to your own Cloudflare R2 bucket; a setup guide in the
 app asks for the five values it needs and stores them outside the repository

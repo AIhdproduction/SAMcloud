@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md -->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>SAMcloud Gaussian Splat</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "@sparkjsdev/spark": "./vendor/spark/spark.module.js" } }</script>
+</head>
+<body>
+<header class="bar">
+  <img src="logo.png" alt="" width="26" height="26">
+  <div class="brand"><strong>SAM</strong>cloud</div>
+  <div class="title">Gaussian Splat</div>
+  <div data-language-switch></div>
+</header>
+<main class="stage">
+  <canvas id="view" tabindex="0" data-label-de="3D-Ansicht. Bewegen mit W A S D oder den Pfeiltasten, umsehen durch Ziehen." data-label-en="3D view. Move with W A S D or the arrow keys, drag to look around."></canvas>
+  <div class="toolbar" id="toolbar" hidden>
+    <div class="group" role="group" data-label-de="Bewegung" data-label-en="Movement">
+      <button type="button" data-mode="eye" data-de="Augenhöhe" data-en="Eye level"></button>
+      <button type="button" data-mode="free" data-de="Frei" data-en="Free"></button>
+      <button type="button" data-mode="cloud" data-de="Wie Punktwolke" data-en="Like point cloud"></button>
+    </div>
+    <button type="button" id="start" data-de="Zum Start" data-en="Back to start"></button>
+    <select id="place" data-label-de="Standort" data-label-en="Place" hidden></select>
+    <select id="file" data-label-de="Qualität" data-label-en="Quality" hidden></select>
+  </div>
+  <section class="notice" id="notice" role="status" aria-live="polite">
+    <strong id="notice-title"></strong>
+    <progress id="notice-bar" max="1" data-label-de="Ladefortschritt" data-label-en="Loading progress" hidden></progress>
+    <p id="notice-text"></p>
+    <button type="button" id="retry" data-de="Nochmals versuchen" data-en="Try again" hidden></button>
+  </section>
+  <div class="pad" id="pad" role="group" data-label-de="Bewegen" data-label-en="Move" hidden>
+    <button type="button" data-key="KeyW" data-label-de="Vorwärts" data-label-en="Forward">▲</button>
+    <button type="button" data-key="KeyA" data-label-de="Links" data-label-en="Left">◀</button>
+    <button type="button" data-key="KeyS" data-label-de="Rückwärts" data-label-en="Backward">▼</button>
+    <button type="button" data-key="KeyD" data-label-de="Rechts" data-label-en="Right">▶</button>
+    <button type="button" data-key="KeyE" data-label-de="Hoch" data-label-en="Up">＋</button>
+    <button type="button" data-key="KeyQ" data-label-de="Runter" data-label-en="Down">−</button>
+  </div>
+  <footer class="foot">
+    <span class="label" data-de="Visualisierung, keine Vermessungsdaten" data-en="Visualisation, not survey data"></span>
+    <span class="help" id="help"></span>
+  </footer>
+</main>
+<script src="language.js"></script>
+<script>
+  // Without a module script nothing below runs: say so instead of showing an empty page.
+  window.addEventListener("error", () => window.splatFailed && window.splatFailed("start"), true);
+  window.splatFailed = kind => {
+    const texts = SAMLanguage.texts({
+      de: { start: "Die Ansicht konnte nicht starten. Lade die Seite neu oder nutze einen aktuellen Browser (Chrome, Edge, Firefox, Safari)." },
+      en: { start: "The viewer could not start. Reload the page or use a current browser (Chrome, Edge, Firefox, Safari)." },
+    });
+    document.getElementById("notice").classList.add("is-error");
+    document.getElementById("notice-text").textContent = texts(kind);
+  };
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

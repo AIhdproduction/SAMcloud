@@ -53,7 +53,26 @@
     "photos_line": "Photos: {count} (pixelated)",
     "photos_withheld": "{count} images left out because they could not be pixelated (e.g. not enough free graphics memory).",
     "confirm_photos": "Project photos will also be publicly reachable. People, screens and licence plates are pixelated automatically; location and capture data are removed. The detection can miss individual spots.",
-    "phase_photos": "Pixelating photos"
+    "phase_photos": "Pixelating photos",
+    "view_splat": "Splat"
+  },
+  "source_gone": "The data for a new version is missing or switched off. The link stays reachable until it expires or you delete it.",
+  "previous_failed": "The previous link could not be deleted and stays online: {error}",
+  "splat": {
+    "title": "Share splat via QR code",
+    "intro": "The photo 3D view (Gaussian splat) is uploaded as a web view. You then get a QR code and a link. Photos and training data are not shared.",
+    "confirm": "The splat will be publicly reachable through this link. It shows the rooms and objects photo-realistically and is not pixelated. Continue?",
+    "info": "{points} splats, {size} MB",
+    "include": "Share splat",
+    "file": "Quality",
+    "file_compact": "Compact ({size} MB)",
+    "file_fine": "Fine ({size} MB)",
+    "file_rooms": "Per room ({size} MB)",
+    "hint": "Compact loads fastest, also on a phone. The splat is a visualisation, not survey data.",
+    "fallback": "The chosen file is larger than the storage allows per file. The smaller file was shared instead.",
+    "too_large": "The splat is too large for the storage: {size} MB, the limit is {limit} MB per file.",
+    "outdated": "The splat is outdated: the point cloud or photos have changed. It can be shared again after it has been computed again.",
+    "unavailable_error": "The project has no finished splat."
   },
   "setup": {
     "title": "Set up Cloudflare R2",

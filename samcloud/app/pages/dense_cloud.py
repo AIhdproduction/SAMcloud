@@ -8,6 +8,7 @@ from pathlib import Path
 
 from nicegui import ui
 
+from samcloud.app.components.splat_section import render_splat_switch
 from samcloud.app.i18n import t, translate_or
 from samcloud.app.layout import render_page
 from samcloud.app.pointcloud_viewer import default_class_colors, render_pointcloud_viewer
@@ -63,6 +64,7 @@ def render() -> None:
                     fine_term_names_de=fine_term_names_de,
                     marker_endpoint="/api/apriltags/markers",
                 )
+            render_splat_switch(state.active_project_directory, project)
             with ui.card().classes("w-full"):
                 ui.label(t("dense.classes.title")).classes("text-lg font-medium")
                 ui.label(t("dense.classes.description")).classes("sam-muted")

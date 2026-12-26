@@ -34,6 +34,7 @@ class ShareProvider(ABC):
 
     name = "base"
     expiry_days: int | None = None  # lifetime of a published package; ``None`` = unlimited
+    max_file_bytes: int | None = None  # largest single file the provider takes; ``None`` = unlimited
 
     @abstractmethod
     def upload(self, local_dir: Path, share_id: str, progress_cb: ProgressCallback | None = None) -> str:

@@ -13,12 +13,15 @@
       dxf: "Plan (DXF)",
       pc: "Punktwolke",
       ifc: "IFC-Modell",
+      splat: "Foto-3D (Splat)",
       dxf_short: "DXF",
       pc_short: "Punkte",
       ifc_short: "IFC",
+      splat_short: "Splat",
       dxf_desc: "Grundriss/Lageplan von oben",
       pc_desc: "Klassifizierte Punktwolke",
       ifc_desc: "BIM-Modell mit Kategorien",
+      splat_desc: "Fotorealistisch durch das Projekt gehen. Visualisierung, keine Vermessungsdaten.",
       points: "Punkte",
       level: "Ebene",
       project: "Projekt"
@@ -28,17 +31,32 @@
       dxf: "Plan (DXF)",
       pc: "Point cloud",
       ifc: "IFC model",
+      splat: "Photo 3D (splat)",
       dxf_short: "DXF",
       pc_short: "Points",
       ifc_short: "IFC",
+      splat_short: "Splat",
       dxf_desc: "Plan view from above",
       pc_desc: "Classified point cloud",
       ifc_desc: "BIM model with categories",
+      splat_desc: "Walk through the project photo-realistically. Visualisation, not survey data.",
       points: "points",
       level: "Level",
       project: "Project"
     }
   });
+
+  const icons = {
+    dxf: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/><path d="M14 14l3 3m0-3l-3 3"/></svg>',
+    pc: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="1.5" fill="currentColor"/><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="18" cy="7" r="1.5" fill="currentColor"/><circle cx="8" cy="12" r="1.5" fill="currentColor"/><circle cx="14" cy="11" r="1.5" fill="currentColor"/><circle cx="19" cy="14" r="1.5" fill="currentColor"/><circle cx="5" cy="17" r="1.5" fill="currentColor"/><circle cx="11" cy="18" r="1.5" fill="currentColor"/><circle cx="17" cy="19" r="1.5" fill="currentColor"/></svg>',
+    ifc: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 4.5v9L12 21l-9-4.5v-9L12 3z"/><path d="M12 12l9-4.5"/><path d="M12 12v9"/><path d="M12 12L3 7.5"/></svg>',
+    splat: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="9" cy="9" rx="6" ry="3.5" transform="rotate(-35 9 9)"/><ellipse cx="16" cy="13" rx="5" ry="3" transform="rotate(30 16 13)"/><ellipse cx="9" cy="18" rx="4" ry="2.2"/></svg>'
+  };
+
+  function pageOf(viewKey, lvl) {
+    const lvlQuery = lvl ? "?level=" + encodeURIComponent(lvl) : "";
+    return { dxf: "dxf.html" + lvlQuery, pc: "pc/index.html", ifc: "ifc.html" + lvlQuery, splat: "splat/index.html" }[viewKey];
+  }
 
   function getStoredLevel() {
     try {
@@ -90,11 +108,7 @@
     if (!navElement) return;
     currentLevel = lvl || currentLevel;
     if (currentLevel) setStoredLevel(currentLevel);
-    const lvlQuery = currentLevel ? "?level=" + encodeURIComponent(currentLevel) : "";
-    const dxfLink = navElement.querySelector('.reg-segment[data-key="dxf"]');
-    if (dxfLink) dxfLink.href = root + "dxf.html" + lvlQuery;
-    const ifcLink = navElement.querySelector('.reg-segment[data-key="ifc"]');
-    if (ifcLink) ifcLink.href = root + "ifc.html" + lvlQuery;
+    navElement.querySelectorAll(".reg-segment").forEach(function (link) { link.href = root + pageOf(link.dataset.key, currentLevel); });
   }
 
   function buildBar(project) {
@@ -104,19 +118,16 @@
     document.body.classList.add("has-register");
 
     const nav = document.createElement("nav");
-    nav.className = "reg-bar";
+    nav.className = "sam-bar reg-bar";
     navElement = nav;
 
     // Home link
-    const homeLink = document.createElement("a");
-    homeLink.className = "reg-home";
-    homeLink.href = root + "index.html";
+    const homeLink = SAMHeader.brand(root + "index.html");
+    homeLink.classList.add("reg-home");
     SAMLanguage.bind(function () {
       homeLink.setAttribute("aria-label", t("overview"));
       homeLink.title = t("overview");
     });
-    homeLink.innerHTML =
-      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1V9.5z"/></svg>';
     nav.appendChild(homeLink);
 
     // Segments container
@@ -127,20 +138,9 @@
       ? project.views
       : ["dxf", "pc", "ifc"];
 
-    const lvlQuery = currentLevel ? "?level=" + encodeURIComponent(currentLevel) : "";
-
     for (const viewKey of views) {
-      let href = "#";
-
-      if (viewKey === "dxf") {
-        href = root + "dxf.html" + lvlQuery;
-      } else if (viewKey === "pc") {
-        href = root + "pc/index.html";
-      } else if (viewKey === "ifc") {
-        href = root + "ifc.html" + lvlQuery;
-      } else {
-        continue;
-      }
+      const page = pageOf(viewKey, currentLevel);
+      if (!page) continue;
 
       const seg = document.createElement("a");
       seg.className = "reg-segment" + (activeView === viewKey ? " is-active" : "");
@@ -148,7 +148,8 @@
       if (activeView === viewKey) {
         seg.setAttribute("aria-current", "page");
       }
-      seg.href = href;
+      seg.href = root + page;
+      seg.innerHTML = icons[viewKey];
 
       const spanFull = document.createElement("span");
       spanFull.className = "reg-full";
@@ -174,6 +175,7 @@
     titleDiv.title = projName;
     nav.appendChild(titleDiv);
     nav.appendChild(SAMLanguage.createSwitch());
+    nav.appendChild(SAMHeader.github());
 
     // Insert as FIRST child of <body>
     if (document.body.firstChild) {
@@ -218,6 +220,8 @@
         window.SAMShare = {
           project: project,
           t: t,
+          icons: icons,
+          pageOf: pageOf,
           root: root,
           level: currentLevel,
           setLevel: function (lvl) {
@@ -240,6 +244,8 @@
         window.SAMShare = {
           project: fallbackProject,
           t: t,
+          icons: icons,
+          pageOf: pageOf,
           root: root,
           level: currentLevel,
           setLevel: function (lvl) {

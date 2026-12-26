@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md */
+/* The SAMcloud look of every share page: colours, font, header and footer. Load it before the page's own stylesheet.
+   --sam-* are the values of samcloud/app/layout.py, --view-* those of the app's viewers (samcloud/app/potree_viewer.py); tests keep them equal. */
+@font-face { font-family: "Roboto"; font-weight: 100 900; font-display: swap; src: url(../fonts/roboto-latin.woff2) format("woff2"); }
+:root {
+  color-scheme: dark;
+  --sam-bg: #09131d; --sam-panel: #0e1c28; --sam-line: #20394b; --sam-line-soft: rgba(113,154,181,.18);
+  --sam-text: #eaf2f8; --sam-muted: #96aabe; --sam-accent: #26b7ef;
+  --view-bg: #050b12; --view-button: #102131; --view-button-line: #47718a; --view-button-text: #dcecf6; --view-active: #16516c;
+  --view-line: #28475b; --view-panel-line: #365c74; --view-panel: rgba(9,19,29,.94); --view-label: #b9ccda;
+  --sam-font: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bar-h: 48px;
+  --foot-h: 24px;
+}
+/* the page itself never scrolls, bounces or zooms (iOS Safari); dynamic viewport height for the address bar */
+html, body { position: fixed; inset: 0; width: 100%; height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: var(--view-bg); color: var(--sam-text); font-family: var(--sam-font); -webkit-text-size-adjust: 100%; }
+button, select, input { font-family: inherit; accent-color: var(--sam-accent); }
+:focus-visible { outline: 2px solid var(--sam-accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* header: logo, title or views of the project, DE|EN, GitHub */
+.sam-bar { box-sizing: border-box; display: flex; flex: none; align-items: center; gap: 12px; height: calc(var(--bar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid var(--sam-line); background: linear-gradient(180deg, #0a1824 0%, #0a1520 100%); color: var(--sam-text); user-select: none; -webkit-user-select: none; }
+.sam-brand { display: inline-flex; flex: none; align-items: center; gap: 8px; min-height: 44px; font-size: 23px; line-height: 1; letter-spacing: -1px; color: var(--sam-text); text-decoration: none; }
+.sam-brand img { display: block; width: 27px; height: 27px; }
+.sam-brand strong { color: var(--sam-accent); font-weight: 800; }
+.sam-title { flex: 1 1 auto; min-width: 0; overflow: hidden; padding-left: 14px; border-left: 1px solid var(--sam-line); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.sam-title strong { font-weight: 500; }
+.sam-meta { margin-left: 10px; color: var(--sam-muted); font-size: 12px; }
+.sam-bar .sam-github { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 7px; min-width: 44px; min-height: 44px; border-radius: 8px; color: #d5e1eb; font-size: 13px; font-weight: 500; text-decoration: none; }
+.sam-github svg { display: block; width: 20px; height: 20px; fill: currentColor; }
+.sam-bar .sam-github:hover { color: var(--sam-accent); }
+.sam-bar a:focus-visible, .sam-foot a:focus-visible { outline: 2px solid var(--sam-accent); outline-offset: -2px; }
+
+/* a view of its own: header, stage, footer */
+.share-app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.share-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+
+/* footer: a slim line, given to the view on small screens */
+.sam-foot { box-sizing: border-box; display: flex; flex: none; align-items: center; justify-content: flex-end; height: var(--foot-h); padding: 0 14px; border-top: 1px solid var(--sam-line-soft); background: var(--sam-bg); color: var(--sam-muted); font-size: 11px; }
+.sam-foot.is-fixed { position: fixed; right: 0; bottom: 0; left: 0; }
+/* a second class or pseudo-class: potree.css colours plain links */
+.sam-foot a:any-link { color: inherit; text-decoration: none; }
+.sam-foot a:any-link:hover { color: var(--sam-accent); }
+
+@media (max-width: 1000px) { .sam-github span { display: none; } }
+@media (max-width: 600px) {
+  :root { --foot-h: 0px; }
+  .sam-foot { display: none; }
+  .sam-bar { gap: 8px; padding-right: max(4px, env(safe-area-inset-right, 0px)); padding-left: max(10px, env(safe-area-inset-left, 0px)); }
+  .sam-brand span { display: none; }
+  .sam-title { padding-left: 0; border-left: 0; line-height: 1.25; }
+  .sam-title strong { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .sam-meta { display: block; overflow: hidden; margin-left: 0; font-size: 11px; text-overflow: ellipsis; }
+}
+@media (max-height: 500px) { /* phone held sideways */
+  :root { --bar-h: 40px; --foot-h: 0px; }
+  .sam-foot { display: none; }
+  .sam-brand, .sam-bar .sam-github { min-height: 40px; }
+}

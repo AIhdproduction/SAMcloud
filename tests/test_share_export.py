@@ -178,7 +178,7 @@ def test_package_privacy_scan_is_clean_and_detects_violations(package: dict, tmp
 def test_package_has_no_forbidden_files_or_gps_data(package: dict) -> None:
     root: Path = package["package"]
     suffixes = {path.suffix.lower() for path in root.rglob("*")
-                if path.is_file() and not path.relative_to(root).as_posix().startswith(export.RESOURCE_PREFIX)}
+                if path.is_file() and not path.relative_to(root).as_posix().startswith((export.RESOURCE_PREFIX, export.LOGO_FILE))}
     assert not suffixes & {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".ply", ".las", ".laz", ".yml", ".yaml"}
     for path in root.rglob("*"):
         assert "gps_ref" not in path.name and "georeference" not in path.name

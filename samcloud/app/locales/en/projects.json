@@ -133,7 +133,11 @@
     "created": "Created {date}"
   },
   "delete": {
-    "busy": "This project is still processing and cannot be deleted.",
+    "shares": "The project has shared links. They are deleted first and can no longer be opened.",
+    "links_online_title": "Link could not be deleted",
+    "links_online": "Without the project, SAMcloud can no longer delete these links. They stay online until they expire or you delete them in the storage yourself.",
+    "anyway": "Delete project anyway, the link stays online",
+    "busy": "This project is still being processed or shared and cannot be deleted.",
     "title": "Delete project?",
     "message": "This permanently removes {name} and all generated files.",
     "confirm": "Delete permanently",

@@ -12,8 +12,10 @@ from nicegui import ui
 from samcloud.acquisition.recordings import is_combined
 from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
+from samcloud.app import splat_jobs
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
+from samcloud.app.components.splat_section import render_splat_step
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
     apriltag_step_display,
@@ -29,6 +31,7 @@ from samcloud.app.processing import (
 )
 from samcloud.app.state import state
 from samcloud.core.project_manager import apriltags_enabled
+from samcloud.splat.settings import splat_settings
 from samcloud.share.ui import render_project_share_button
 
 
@@ -40,6 +43,7 @@ _WORKFLOW = (
     ("Align cameras", "alignment"),
     ("Add control points", "control_points"),
     ("Build dense cloud", "dense_cloud"),
+    ("Gaussian splat", "splat"),
     ("Classify", "classification"),
     ("Improve & filter", "refinement"),
     ("Export LAS / PLY", "export"),
@@ -65,13 +69,14 @@ _PHASE_STAGES = {
     "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
     "control_points": ("control_points",),
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
+    "splat": ("splat",),
     "classification": ("classification",),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
                    "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
 }
 
 # Order of the processing phases; the live status follows the estimator's running stage.
-_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "classification", "refinement")
+_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
 
 _TIME_GROUPS = (
     ("Bilder vorbereiten", ("Preparing images",)),
@@ -80,6 +85,7 @@ _TIME_GROUPS = (
                      "Sparse reconstruction", "Tie point analysis", "GPS alignment")),
     ("Passpunkte", ("Preparing automatic control points", "Applying control points", "Preparing control points")),
     ("Dichte Punktwolke", ("Preparing dense reconstruction", "Dense stereo", "Dense fusion")),
+    ("Gaussian Splat", ("Splat",)),
     ("Klassifizierung", ("Preparing classification", "Preparing images for reclassification", "SAM3 classification",
                          "SAM3 classification (legacy log)", "Georeference", "Scan classification")),
     ("Verbessern & filtern", ("Depth prior", "Mirror detection", "Point cleaning", "Depth fill", "Surface fusion",
@@ -94,6 +100,7 @@ _TIME_GROUP_KEYS = {
     "Ausrichtung": "home.time_group.alignment",
     "Passpunkte": "home.time_group.control_points",
     "Dichte Punktwolke": "home.time_group.dense_cloud",
+    "Gaussian Splat": "nav.splat",
     "Klassifizierung": "home.time_group.classification",
     "Verbessern & filtern": "home.time_group.refinement",
     "Export": "home.time_group.export",
@@ -184,11 +191,15 @@ def _processing_time_summary(project_directory: Path | None) -> dict | None:
     other = max(0.0, photogrammetry_total - sum(groups.values()))
     if other >= 1.0:
         groups["Übrige Schritte"] = other
+    splat_seconds = 0.0
+    if not groups["Gaussian Splat"]:  # started on its own page, so it is not part of the chain
+        splat_seconds = groups["Gaussian Splat"] = splat_jobs.computing_seconds(project_directory) or 0.0
     if dxf_seconds is not None:
         groups["DXF/IFC-Export"] = dxf_seconds
     visible = {name: value for name, value in groups.items() if value >= 1.0}
     # The header and the Total line are the sum of exactly the lines shown, DXF/IFC included.
     total = photogrammetry_total + (dxf_seconds if dxf_seconds is not None and dxf_seconds >= 1.0 else 0.0)
+    total += splat_seconds if splat_seconds >= 1.0 else 0.0
     dxf_pending = dxf_seconds is None and not dxf_ifc_created(project_directory)
     return {"total_seconds": total, "groups": visible, "runs": len(chain), "dxf_pending": dxf_pending}
 
@@ -414,10 +425,11 @@ def _dxf_unavailable_reason(project: dict | None) -> str | None:
 
 
 def _workflow_steps(project: dict | None) -> tuple[tuple[str, str], ...]:
-    """Workflow steps shown in the side panel; FlurSeg projects have no DXF/IFC step."""
-    if project is not None and settings_use_flurseg(project.get("settings", {})):
-        return tuple(step for step in _WORKFLOW if step[1] != "dxf")
-    return _WORKFLOW
+    """Workflow steps shown in the side panel; FlurSeg projects have no DXF/IFC step, the splat step exists only if switched on."""
+    hidden = {"dxf"} if project is not None and settings_use_flurseg(project.get("settings", {})) else set()
+    if not splat_settings(project)["enabled"]:
+        hidden.add("splat")
+    return tuple(step for step in _WORKFLOW if step[1] not in hidden)
 
 
 def _workflow_is_active(workflow: dict) -> bool:
@@ -675,7 +687,7 @@ def _phase_eta(stage: str, statuses: dict, progress: dict) -> float | None:
     remaining = 0.0
     found = False
     for item in _phase_items(stage, progress):
-        if item.get("status") in {"done", "skipped"}:
+        if item.get("status") in {"done", "skipped", "failed"}:
             continue
         found = True
         if item.get("status") == "running" and progress.get("stage_eta_seconds") is not None:
@@ -904,7 +916,19 @@ def _render_workflow(project: dict | None) -> None:
     dxf_bar = None
     dxf_bar_row = None
     dxf_status_label = None
+    if project is not None and not is_scan(project):
+        shown = splat_settings(project)["enabled"]
+
+        def follow_splat_switch() -> None:
+            """Switched on or off in another window: draw the panel with or without the step."""
+            if state.active_project_directory is not None and splat_jobs.splat_visible(state.active_project_directory) != shown:
+                ui.navigate.reload()
+
+        ui.timer(3.0, follow_splat_switch)
     for index, (label, key) in enumerate(_workflow_steps(project), start=1):
+        if key == "splat":
+            render_splat_step(index, state.active_project_directory)
+            continue
         if key == "dxf" and project is not None:
             status = dxf_step["status"] if dxf_step["status"] != "ready" else ("ready" if dxf_reason is None else dxf_reason)
         else:

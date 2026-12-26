@@ -23,6 +23,7 @@ from typing import Any, Callable
 from samcloud.share import export
 from samcloud.share.export import ShareCancelled
 from samcloud.share import project as project_share
+from samcloud.share import splat as splat_share
 from samcloud.share.providers import ProviderError, ShareProvider, get_provider
 from samcloud.share.qr import make_qr
 
@@ -44,6 +45,9 @@ _PROJECT_PHOTO_PHASES: list[tuple[str, str, float]] = [
     ("prepare", "Vorbereiten", 0.08), ("octree", "Octree bauen", 0.25), ("dxf", "DXF aufbereiten", 0.05),
     ("ifc", "IFC aufbereiten", 0.03), ("assemble", "Viewer zusammenstellen", 0.02), ("photos", "Fotos verpixeln", 0.35),
     ("upload", "Hochladen", 0.19), ("qr", "QR erzeugen", 0.03),
+]
+_SPLAT_PHASES: list[tuple[str, str, float]] = [
+    ("assemble", "Viewer zusammenstellen", 0.10), ("upload", "Hochladen", 0.85), ("qr", "QR erzeugen", 0.05),
 ]
 _ACTIVE_STATES = {"running"}
 
@@ -96,7 +100,20 @@ POINTCLOUD = ShareKind("pointcloud", "share", Path("reports") / "share_progress.
                        _POINTCLOUD_PHASES, share_available, _build_pointcloud_package)
 PROJECT = ShareKind("project", "project_share", Path("reports") / "project_share_progress.json", Path("products") / "share" / "project",
                     _PROJECT_PHASES, project_share.project_share_available, project_share.build_project_package)
-PROJECT_WITH_PHOTOS = replace(PROJECT, phases=_PROJECT_PHOTO_PHASES, build=partial(project_share.build_project_package, photos=True))
+SPLAT = ShareKind("splat", "splat_share", Path("reports") / "splat_share_progress.json", Path("products") / "share" / "splat",
+                  _SPLAT_PHASES, splat_share.splat_share_available, splat_share.build_splat_package)
+
+KINDS = (POINTCLOUD, PROJECT, SPLAT)
+
+
+def share_kind(kind: ShareKind, *, photos: bool = False, splat: str | None = None) -> ShareKind:
+    """``kind`` with the chosen parts: pixelated photos (project) and the splat file (project, splat alone)."""
+    if kind.name == PROJECT.name and photos:
+        kind = replace(kind, phases=_PROJECT_PHOTO_PHASES, build=partial(kind.build, photos=True))
+    if kind.name in (PROJECT.name, SPLAT.name) and splat:
+        kind = replace(kind, build=partial(kind.build, splat=splat))
+    return kind
+
 
 # Backward-compatible aliases for existing imports and point-cloud tests.
 PROGRESS_RELATIVE = POINTCLOUD.progress_relative
@@ -110,6 +127,25 @@ def get_share(project_dir: Path | str, project: dict[str, Any] | None = None, *,
         project = export._load_project(Path(project_dir))
     block = project.get(kind.key)
     return dict(block) if isinstance(block, dict) and block.get("url") else None
+
+
+def online_shares(project_dir: Path | str) -> list[dict[str, Any]]:
+    """The blocks of all links that are still reachable, whatever became of the data in the project."""
+    return [block for kind in KINDS if share_state(block := get_share(project_dir, kind=kind)) == "active"]
+
+
+def share_running(project_dir: Path | str) -> bool:
+    """True while a share of any kind is being made or uploaded."""
+    return any(share_manager.is_running(project_dir, kind=kind) for kind in KINDS)
+
+
+def delete_all_shares(project_dir: Path | str) -> None:
+    """Try to delete every link of the project, expired ones too; ``online_shares`` tells afterwards what is left."""
+    for kind in KINDS:
+        try:
+            delete_share(project_dir, kind=kind)
+        except Exception as error:  # no network, no credentials, ...: the caller decides what happens to the project
+            LOGGER.warning("share: %s link could not be deleted: %s", kind.name, error)
 
 
 def read_progress(project_dir: Path | str, *, kind: ShareKind = POINTCLOUD) -> dict[str, Any]:
@@ -187,9 +223,8 @@ class ShareJob:
     def __init__(self, project_dir: Path | str, *, config: dict[str, Any] | None = None,
                  provider: ShareProvider | None = None, max_points: int | None = None,
                  project_manager: Any | None = None, converter: Path | None = None, kind: ShareKind = POINTCLOUD,
-                 photos: bool = False) -> None:
-        if photos and kind.name == PROJECT.name:
-            kind = PROJECT_WITH_PHOTOS
+                 photos: bool = False, splat: str | None = None) -> None:
+        kind = share_kind(kind, photos=photos, splat=splat)
         self.project_dir = Path(project_dir).resolve()
         self.config = config if config is not None else export.load_share_config()
         self.provider = provider
@@ -231,6 +266,8 @@ class ShareJob:
         try:
             self.progress.update(state="running", started_at=time.time(), error=None, result=None, phases_done=[])
             if not self.kind.available(self.project_dir, None):
+                if self.kind.name == SPLAT.name:
+                    raise RuntimeError(splat_share.unavailable_text(self.project_dir))
                 raise RuntimeError(
                     project_share._text("share.project.unavailable_error", "Verfügbar nach dem DXF/IFC-Export: Punktwolke, DXF und IFC-Modell müssen vorhanden sein.")
                     if self.kind.name == PROJECT.name else "Verfügbar nach Schritt 6: die klassifizierte Punktwolke fehlt.")
@@ -239,12 +276,12 @@ class ShareJob:
             for stale in (package_dir, work_dir):
                 _remove_below(self.project_dir, stale, self.kind)
 
-            metadata = self.kind.build(self.project_dir, package_dir, config=self.config, progress_for_phase=self.progress.phase,
+            metadata = self.kind.build(self.project_dir, package_dir, config={**self.config, "max_file_bytes": provider.max_file_bytes}, progress_for_phase=self.progress.phase,
                                        check=self.check, max_points=self.max_points, converter=self.converter)
 
             problems = export.scan_package(package_dir)
             if problems:
-                if self.kind.name == PROJECT.name:  # the project share speaks the UI language (the point-cloud share stays as it was)
+                if self.kind.name != POINTCLOUD.name:  # the newer shares speak the UI language (the point-cloud share stays as it was)
                     raise RuntimeError(project_share._text("share.project.privacy_failed", "Datenschutzprüfung fehlgeschlagen: {problems}",
                                                            problems="; ".join(problems[:5])))
                 raise RuntimeError("Datenschutzprüfung fehlgeschlagen: " + "; ".join(problems[:5]))
@@ -269,7 +306,7 @@ class ShareJob:
             report = self.progress.phase(len(self.kind.phases) - 1)
             share_root.mkdir(parents=True, exist_ok=True)
             make_qr(url, share_root / "qr.png", share_root / "qr.svg")
-            report(1.0, project_share._text("share.project.qr_created", "QR-Code erzeugt") if self.kind.name == PROJECT.name else "QR-Code erzeugt")
+            report(1.0, project_share._text("share.project.qr_created", "QR-Code erzeugt") if self.kind.name != POINTCLOUD.name else "QR-Code erzeugt")
             created = datetime.now(timezone.utc)
             block = {
                 "url": url, "share_id": share_id, "created_at": created.isoformat(timespec="seconds"),
@@ -280,6 +317,8 @@ class ShareJob:
                 block["levels"] = list(metadata["levels"])
                 if metadata.get("photos"):
                     block["photos"] = dict(metadata["photos"])
+            if metadata.get("splat"):
+                block["splat"] = dict(metadata["splat"])
             if provider.expiry_days:
                 block["expires_at"] = (created + timedelta(days=provider.expiry_days)).isoformat(timespec="seconds")
             self._store_share(block)
@@ -313,13 +352,17 @@ class ShareJob:
         manager.save(self.project_dir, project)
 
     def _drop_previous_share(self) -> None:
+        """An old link that stays online must stay known to the project: without its removal there is no new one."""
         previous = get_share(self.project_dir, kind=self.kind)
         if previous is None:
             return
         try:
             get_provider(self.config, self.project_dir, name=previous.get("provider")).delete(str(previous["share_id"]))
-        except Exception as error:  # an old link that cannot be removed must not block the new one
-            LOGGER.warning("share: previous package could not be removed: %s", error)
+        except Exception as error:
+            if share_state(previous) != "expired":
+                raise RuntimeError(project_share._text("share.previous_failed", "Der bisherige Link konnte nicht gelöscht werden und bleibt online: {error}",
+                                                       error=error)) from error
+            LOGGER.warning("share: expired package could not be removed: %s", error)
 
     def _rollback(self, provider: ShareProvider | None, share_id: str | None) -> None:
         if provider is not None and share_id:

@@ -78,6 +78,7 @@ class CloudflareR2Provider(ShareProvider):
     """Publishes packages under ``share/<share_id>/`` of the user's bucket; packages expire after ``expiry_days``."""
 
     name = "cloudflare_r2"
+    max_file_bytes = 5 * 1024**3  # the upload takes more, but ``extend`` copies every object in one request (5 GiB)
 
     def __init__(self, credentials: dict[str, str], *, expiry_days: int = DEFAULT_EXPIRY_DAYS, client: Any | None = None) -> None:
         self.credentials = dict(credentials)

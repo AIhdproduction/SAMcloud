@@ -6,16 +6,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="robots" content="noindex, nofollow">
 <title>SAMcloud Punktwolke</title>
+<link rel="icon" href="img/samcloud-logo.png">
+<link rel="stylesheet" href="css/samcloud.css">
 <link rel="stylesheet" href="lib/potree/potree.css">
 <link rel="stylesheet" href="css/share.css">
 <link rel="stylesheet" href="css/language.css">
 </head>
 <body>
 <div id="app" class="share-app">
-  <header class="share-header">
-    <div class="share-title"><strong id="project-name"></strong>
-      <span id="project-meta" class="share-meta"></span></div>
-    <div class="share-brand"><strong>SAM</strong>cloud</div>
+  <header class="sam-bar share-header" data-share-header>
+    <div class="sam-title"><strong id="project-name"></strong><span id="project-meta" class="sam-meta"></span></div>
     <div data-language-switch></div>
   </header>
   <main class="share-stage">
@@ -40,8 +40,10 @@
     </aside>
     <div id="status" class="share-status" role="status"></div>
   </main>
+  <footer class="sam-foot" data-share-footer></footer>
 </div>
 <script src="js/language.js"></script>
+<script src="js/header.js"></script>
 <script src="lib/jquery/jquery-3.1.1.min.js"></script>
 <script src="lib/spectrum/spectrum.js"></script>
 <script src="lib/jquery-ui/jquery-ui.min.js"></script>

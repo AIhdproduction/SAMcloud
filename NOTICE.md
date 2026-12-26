@@ -74,6 +74,14 @@ i18next and three.js (`three.min.js`; the project share adds `three.module.js` a
 files are not copied with them; whoever publishes a share should check that the file headers carry the required
 notices (d3 and the BSD/MIT terms ask for the copyright notice to be kept).
 
+`samcloud/viewer/splat_viewer/vendor/` is part of the repository: the same unchanged `three.module.js` (three.js r170, MIT) and
+Spark 0.1.8 (`@sparkjsdev/spark@0.1.8`, MIT, Copyright 2025 World Labs Technologies, Inc.), which draws the Gaussian splats.
+Both `LICENSE` files lie next to them and are copied into a share together with the viewer.
+
+`samcloud/share/viewer_template/fonts/roboto-latin.woff2` is part of the repository: the Latin subset of Roboto (Copyright 2011 The
+Roboto Project Authors, SIL Open Font License 1.1) as bundled with NiceGUI, the font of the app. Every share contains it with its
+`LICENSE.txt`. The GitHub mark in the header of the shared pages only links to the repository; it is a trademark of GitHub, Inc.
+
 The following components are installed by hand into `assets/potree/` and `tools/`. These folders are excluded from Git.
 Their own license files stay with them.
 
@@ -153,6 +161,10 @@ The 3D line mapping (`samcloud/lines3d`: matching, triangulation, refinement, me
 SAMcloud's own code. It does not use LIMAP (which links the GPL-2.0 JLinkage library), GlueStick, SuperPoint,
 SuperGlue, LineTR, L2D2, SOLD2, HAWP or the DeepLSD wireframe weights; with Depth-Anything-V2 Small it adds no
 non-commercial component. LIMAP's BSD-3-Clause sources were only read for ideas; no code was copied.
+
+The optional splat step (`samcloud/splat`) starts PERF-GS as an external program that the user installs. PERF-GS is not
+part of SAMcloud and no code of it is included. Its own NOTICE names parts under the Inria licence for research and
+evaluation; splats made with it are for non-commercial use only (see `docs/splat.md`).
 
 Cyclone 3DR is a trademark of Leica Geosystems. SAMcloud only writes
 classification codes and layer names that Cyclone 3DR can read and is not

@@ -427,8 +427,8 @@ def test_package_without_photos_stays_as_before(tmp_path: Path, segmentation: No
     assert "photos" not in result
     assert not [path for path in package.rglob("*") if "photo" in path.name.lower()]
     for name in ("ifc.html", "js/ifc_viewer.js", "js/register.js", "index.html"):
-        built = (package / name).read_bytes().replace(b'<html lang="en">', b'<html lang="de">')  # start language
-        assert built == (project.PROJECT_TEMPLATE_DIRECTORY / name).read_bytes()
+        built = (package / name).read_text(encoding="utf-8").replace('<html lang="en">', '<html lang="de">')  # start language
+        assert built == (project.PROJECT_TEMPLATE_DIRECTORY / name).read_text(encoding="utf-8")
     assert "photo" not in (package / "pc" / "index.html").read_text(encoding="utf-8").lower()
     assert [key for key, _label, _weight in job.PROJECT.phases] == ["prepare", "octree", "dxf", "ifc", "assemble", "upload", "qr"]
 
@@ -451,7 +451,7 @@ def test_job_runs_the_photo_phase_and_stores_the_counts(tmp_path: Path, segmenta
     assert progress["state"] == "done", progress
     assert progress["phases_done"] == ["prepare", "octree", "dxf", "ifc", "assemble", "photos", "upload", "qr"] == progress["phase_keys"]
     assert block is not None and block["photos"] == {"included": 3, "withheld": 0}
-    assert abs(sum(weight for _key, _label, weight in job.PROJECT_WITH_PHOTOS.phases) - 1) < 1e-9
+    assert abs(sum(weight for _key, _label, weight in job.share_kind(job.PROJECT, photos=True).phases) - 1) < 1e-9
 
 
 def test_estimate_counts_and_writes_nothing(tmp_path: Path) -> None:

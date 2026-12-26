@@ -52,7 +52,7 @@ def room_ceiling_pieces(
 ) -> list[tuple[Polygon, float, tuple[float, float, float] | None, float | None, bool]]:
     """Ceiling pieces of one room shell (metres): ``[(outline, elevation, plane_normal, plane_offset, measured)]``.
 
-    A ceiling in steps (``room.ceiling_steps``) has one flat piece per plateau.  A two-plane ceiling (``room.ceiling_planes``) is split along the line where both planes meet (ridge for the lower
+    A ceiling in pieces (``room.ceiling_steps``) has one flat piece per plateau and one sloped piece per roof slope.  A two-plane ceiling (``room.ceiling_planes``) is split along the line where both planes meet (ridge for the lower
     envelope, valley for the upper); each part carries its own plane.  Otherwise one piece (flat, one plane or storey).
     """
     if room.ceiling_steps:
@@ -60,7 +60,10 @@ def room_ceiling_pieces(
         for step in room.ceiling_steps:
             part = rest.intersection(Polygon([(float(x) / upm, float(y) / upm) for x, y in step["outline"]]).buffer(0))
             rest = rest.difference(part)
-            pieces.append([part, float(step["z"]) / upm])
+            if not part.is_empty:
+                pieces.append([part, float(step["z"]) / upm, _plane_metric(step["plane"], upm) if step.get("plane") else None])
+        if not pieces:  # moved away by an edit
+            return [(shell, *room_ceiling(room, upm, default_elevation, (shell.representative_point().x, shell.representative_point().y)))]
         for part in getattr(rest, "geoms", [rest]):  # the ceiling over the walls belongs to the plateau beside it
             if not part.is_empty:
                 nearest = max(pieces, key=lambda piece: (-round(piece[0].distance(part), 3), piece[0].buffer(0.02).intersection(part).area))
@@ -68,8 +71,10 @@ def room_ceiling_pieces(
         from samcloud.bim.scene_builder import _polygons, _without_holes
 
         # without spikes and vertices a hair apart: the triangulation of the IFC readers loses whole triangles there
-        clean = [(geometry.buffer(-0.005, join_style=2).buffer(0.005, join_style=2).simplify(0.01), z) for geometry, z in pieces]
-        return [(part, z, None, None, True) for geometry, z in clean for whole in _polygons(geometry.buffer(0)) for part in _without_holes(whole) if part.area >= 0.05]
+        clean = [(geometry.buffer(-0.005, join_style=2).buffer(0.005, join_style=2).simplify(0.01), z, plane) for geometry, z, plane in pieces]
+        return [(part, z if plane is None else plane[0] * part.centroid.x + plane[1] * part.centroid.y + plane[2], None if plane is None else (-plane[0], -plane[1], 1.0),
+                 None if plane is None else plane[2], True)
+                for geometry, z, plane in clean for whole in _polygons(geometry.buffer(0)) for part in _without_holes(whole) if part.area >= 0.05]
     planes = [_plane_metric(plane, upm) for plane in (room.ceiling_planes or []) if len(plane) == 3]
     if room.ceiling_source != "level" and room.ceiling_z is not None and len(planes) == 2:
         (a0, b0, c0), (a1, b1, c1) = planes

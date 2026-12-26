@@ -383,3 +383,20 @@ def test_hook_refuses_unknown_rules(tmp_path):
 
 def test_flags_do_not_overlap():
     assert MOVED & REFLECTION == 0 and CEILING not in rules._PROTECTED
+
+
+@pytest.mark.parametrize(("shape", "ends"), [("hedge", 5), ("bench", 117), ("fence", 77), ("front door", 103), ("shed door", 103), ("plant indoors", 117)])
+def test_hedge_and_fence_in_the_open_air_are_no_furniture_and_no_door(tables, shape, ends):
+    from samcloud.scan.open_air import open_air
+
+    random = np.random.default_rng(0)
+    room = (box((0, 4), (0, 4), 2.5), CEILING)
+    yard = (box((8, 20), (0, 12), 0.0), 2)
+    leaves = lambda x: (random.uniform((x, 1, 0), (x + 1.5, 4, 2.2), (6000, 3)).astype(np.float32), FURNITURE)
+    thing = {"hedge": leaves(9.0), "plant indoors": leaves(1.0), "bench": (box((9, 11), (2, 2.6), 0.45), FURNITURE),
+             "fence": (box((9, 15), 5.0, (0, 1.2)), DOOR), "front door": (box(4.2, (1, 2), (0, 1.6)), DOOR), "shed door": (box((9, 9.9), 5.0, (0, 2.0)), DOOR)}[shape]
+    scene, (_, rows, outside) = build(tables, room, thing, yard)
+    scene.zone[outside] = OUTDOOR
+    open_air(scene)
+    codes, sizes = np.unique(scene.code[rows], return_counts=True)
+    assert codes[sizes.argmax()] == ends and sizes.max() > 0.95 * len(rows)

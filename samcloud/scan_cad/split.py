@@ -40,7 +40,7 @@ def _zone(chunk: Any) -> np.ndarray:
     return np.asarray(chunk["zone"], dtype=np.uint8) if "zone" in names else np.zeros(len(chunk), dtype=np.uint8)
 
 
-OPEN_AIR_CODES = {102: 73, 107: 81}  # floor and railing of a terrace: paving and fence of the site
+OPEN_AIR_CODES = {102: 73, 107: 77}  # floor and railing of a terrace: paving and fence of the site
 
 
 def _open_air(chunk: Any, stations: list[int]) -> tuple[np.ndarray, np.ndarray]:

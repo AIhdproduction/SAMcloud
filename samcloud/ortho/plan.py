@@ -91,9 +91,10 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
+from samcloud.scan_cad.evidence import columns_once, walls_end_below_stairs
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
-from samcloud.scan_cad.eaves import find_eaves, rooms_to_eaves, without_verge_boards
+from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
@@ -986,7 +987,7 @@ def _generate_indoor_clean_plan(
         faces = scan_plan_faces(scan)
         eaves = find_eaves(scan, _indoor_wall_axis([face.line for face in faces if face.line is not None], [face.axis_snapped for face in faces if face.line is not None]))
         if eaves:
-            scan = without_verge_boards(scan, eaves)
+            scan = gables_to_eaves(without_verge_boards(scan, eaves), eaves)
             faces = scan_plan_faces(scan)
     # A door is never a wall: a face fitted along an open door leaf (door-class support ending below the ceiling) is dropped.
     faces, door_leaf_faces = (faces, []) if scan is not None else drop_door_leaf_faces(
@@ -1602,8 +1603,9 @@ def _generate_indoor_clean_plan(
             if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no
                 # ceiling or it was scanned from outside; a stairwell has at least its landing
                 covered = ceiling_mask(scan.ceiling, grid, units_per_metre)
-                sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.05
-                                and mask_share(room, covered, grid) >= 0.3]
+                sorted_rooms = [room for room in sorted_rooms if (on_floor := mask_share(room, free_space, grid)) >= 0.05
+                                and mask_share(room, covered, grid) >= 0.3
+                                and mask_share(room, free_space & covered, grid) >= 0.3 * on_floor]  # its floor, not a landing beside it
                 sorted_rooms = without_outdoor_ground(sorted_rooms, outside, grid, units_per_metre)
             if polish.furniture:
                 footprint_metrics.update(regularize_furniture(
@@ -1772,6 +1774,8 @@ def _generate_indoor_clean_plan(
         apply_plan_structure(plan_model, structure)  # wall heights, room floor / ceiling, columns, beams, stairs (never fatal)
         if scan is not None:
             columns_in_walls(plan_model)
+            columns_once(plan_model)
+            walls_end_below_stairs(plan_model, scan.frames)
             apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and
         # thickness; writes the plan_model `plane_shell` block.  Disabled -> nothing changes; never fatal.

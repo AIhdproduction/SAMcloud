@@ -17,6 +17,7 @@ _NAVIGATION = (
     ("nav.control_points", "/control-points", "my_location"),
     ("nav.targets", "/targets", "qr_code_2"),
     ("nav.dense", "/dense", "view_in_ar"),
+    ("nav.splat", "/splat", "blur_on"),
     ("nav.dxf", "/dxf", "architecture"),
     ("nav.settings", "/settings", "tune"),
 )
@@ -29,7 +30,7 @@ _NAVIGATION_CHILDREN = {
     ),
 }
 
-_PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/dxf"}
+_PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/splat", "/dxf"}
 
 _TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "Depth Anything")
 
@@ -37,14 +38,20 @@ _TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "Depth Anything")
 def _visible_navigation(project_open: bool, project_directory: Path | str | None = None) -> list[tuple[str, str, str]]:
     """Hide project-specific pages until a project is open; returns (translated label, path, icon).
 
-    FlurSeg projects deliver point clouds only, so their navigation has no DXF/IFC entry at all."""
+    FlurSeg projects deliver point clouds only, so their navigation has no DXF/IFC entry at all; the Gaussian splat
+    appears only where it is switched on."""
     from samcloud.app.processing import project_uses_flurseg
+    from samcloud.app.splat_jobs import splat_visible
 
-    hide_dxf = project_open and project_uses_flurseg(project_directory)
+    hidden = set()
+    if project_open and project_uses_flurseg(project_directory):
+        hidden.add("/dxf")
+    if not splat_visible(project_directory):
+        hidden.add("/splat")
     return [
         (t(key), path, icon)
         for key, path, icon in _NAVIGATION
-        if (project_open or path not in _PROJECT_PAGES) and not (hide_dxf and path == "/dxf")
+        if (project_open or path not in _PROJECT_PAGES) and path not in hidden
     ]
 
 

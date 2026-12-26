@@ -47,6 +47,9 @@ EXPORT_VIEWS: dict[str, tuple[str, ...]] = {
 }
 """Job action -> views whose files it writes (environment runs always write both)."""
 
+GPU_ACTIONS = frozenset({"ortho", "segment", "clean_plan", "run_all"})
+"""Job actions that need the graphics card: they wait for a running Gaussian splat (see ``needs_gpu``)."""
+
 Step = tuple[str, str | None]  # (job action, storey id; None = the site, or every storey indoors)
 
 
@@ -108,6 +111,7 @@ class PageState:
     ifc_choice: str | None = None  # source of the IFC viewer (building / storey)
     queue: list[Step] = field(default_factory=list)  # export steps still to run
     job: str | None = None  # export step started from the queue and still running
+    forced: Step | None = None  # the waiting step that recomputes everything, also what is up to date
     manual: str | None = None  # manual step the queue waits for; the queue is dropped when it fails
     step: Step | None = None  # the running job when the app started it itself
     running: bool = False  # a job was running at the last look
@@ -145,6 +149,39 @@ def storeys_of(level: str | None, controller: Any) -> list[str | None]:
 
 def is_running(controller: Any) -> bool:
     return controller.environment_running() if controller.uses_environment_chain else controller.is_running()
+
+
+def any_running() -> bool:
+    """Whether a DXF/IFC or environment job of any project opened since the app started is running."""
+    return any(is_running(state.controller) for state in list(_PAGE_STATES.values()) if state.controller is not None)
+
+
+def needs_gpu(action: str) -> bool:
+    environment = parse_env_action(action)
+    return action in GPU_ACTIONS if environment is None else not environment[1]
+
+
+def _next_step(state: PageState) -> Step:
+    action, level = state.queue[0]
+    if action == "export" and not state.controller.assistant_export_ready(level):
+        return "run_all", level  # the cache vanished while waiting: compute everything
+    return action, level
+
+
+def waits_for_splat(state: PageState) -> bool:
+    """Whether the next queued step needs the graphics card while a Gaussian splat is being computed on it."""
+    from samcloud.app import splat_jobs  # it imports this module
+
+    return bool(state.queue) and needs_gpu(_next_step(state)[0]) and splat_jobs.running_project() is not None
+
+
+def gpu_step_waiting() -> bool:
+    """Whether a queued step takes the graphics card next: the following splat lets it pass, so neither waits for ever."""
+    return any(
+        state.queue and not state.tick_error and needs_gpu(_next_step(state)[0])
+        for state in list(_PAGE_STATES.values())
+        if state.controller is not None
+    )
 
 
 def running_step(state: PageState) -> Step:
@@ -226,7 +263,7 @@ def _finish_run(state: PageState) -> None:
     steps = [step]
     if error is not None and (ours is not None or manual is not None):
         steps += state.queue  # dropped with the failed step
-        state.queue = []
+        state.queue, state.forced = [], None
     record_exports(state, steps, error)
     if ours is not None:
         if error is not None:
@@ -245,25 +282,28 @@ def _finish_run(state: PageState) -> None:
 
 
 def start_next(state: PageState) -> bool:
-    """Start the next queued export; False when nothing waits or the start failed (``outcome`` has the reason)."""
-    if not state.queue:
+    """Start the next queued export; False when nothing waits, the start failed (``outcome`` has the reason) or the step
+    stays in the queue until a Gaussian splat is finished (``waits_for_splat``)."""
+    if not state.queue or waits_for_splat(state):
         return False
     controller = state.controller
-    action, level = state.queue.pop(0)
+    action, level = _next_step(state)
+    queued = state.queue.pop(0)
+    if action != queued[0]:
+        state.queue = []  # the full computation writes the other exports too
+    force, state.forced = state.forced == queued, None
     environment = parse_env_action(action)
-    if environment is None and action == "export" and not controller.assistant_export_ready(level):
-        action, state.queue = "run_all", []  # the cache vanished while waiting: compute everything
     try:
         if environment is not None:
             if controller.blocked_message is not None:
                 raise ValueError(controller.blocked_message)
-            env_job.start_environment_job(controller.project_dir, False, steps=environment[0] or None, cad_only=environment[1])
+            env_job.start_environment_job(controller.project_dir, force, steps=environment[0] or None, cad_only=environment[1])
         elif action == "export":
             # the panel only exists in the ortho view: the assistant export always writes the ortho plan and
             # exports a stale cached plan as it is (``--assistant``)
             controller.start_job(action, level, assistant=True)
         else:
-            controller.start_job(action, level)
+            controller.start_job(action, level, **({"force": True} if force else {}))
     except (ValueError, RuntimeError, OSError) as error:
         reason = t("dxf_ui.errors.environment_running") if environment is not None and isinstance(error, RuntimeError) else error
         message = t("assistant.panel.export_start_failed", error=reason)

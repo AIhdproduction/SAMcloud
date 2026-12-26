@@ -7,11 +7,12 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from nicegui import events, ui
+from nicegui import events, run, ui
 
 from samcloud.acquisition.preflight import PreflightResult
 from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined, project_recordings
 from samcloud.acquisition.scan import SCAN
+from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
 from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
 from samcloud.app.components.project_focus import FocusField
@@ -27,6 +28,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
+from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
@@ -50,6 +52,9 @@ from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
 from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
+from samcloud.share.job import delete_all_shares, online_shares, share_running
+from samcloud.share.ui import _format_date as format_share_date
+from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
 
 
 class TranslatedOptions(Mapping):
@@ -485,6 +490,17 @@ def render() -> None:
                 value="large",
             ).mark("create-depth-model")
 
+            with ui.column().classes("w-full gap-1") as splat_box:
+                splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
+                with ui.column().classes("q-pl-md"):
+                    licence_note()
+                with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
+                    splat_quality = ui.select(
+                        quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
+                    ).classes("w-full max-w-md").mark("create-splat-quality")
+                    ui.label(t("splat.create.hint")).classes("sam-muted text-sm max-w-[52rem]")
+                    trainer_note()
+
             ai_defaults = creation_ai_defaults()
             try:
                 ai_settings: Any = load_settings()
@@ -803,7 +819,7 @@ def render() -> None:
                 """A laser scan needs its files and the classification only; everything about photos disappears."""
                 scan = capture_type.value == SCAN
                 for element in (class_set, apriltag_switch, tag_fields, control_points_mode, depth_model,
-                                storage_card):
+                                splat_box, storage_card):
                     element.set_visibility(not scan)
                 classification_engine.set_visibility(not scan and class_set.value == "outdoor")
                 # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
@@ -881,6 +897,8 @@ def render() -> None:
                         apriltag_crs=tag_crs.value if tag_upload["path"] else None,
                     )
                     scan_form.cancel()
+                    if splat_switch.value and not scan:
+                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value)
                     if focus_field is not None:
                         project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)
@@ -1037,7 +1055,9 @@ def _extend_project(project_directory: Path) -> None:
 
 def _project_is_processing(project_directory: Path) -> bool:
     """Protect projects with active persisted or in-memory processing jobs."""
-    if state.processing.is_running(project_directory):
+    if state.processing.is_running(project_directory) or splat_jobs.status(project_directory)["state"] in {"waiting", "running"}:
+        return True
+    if share_running(project_directory):  # an upload would put a link online that no project knows
         return True
     project = state.projects.load(project_directory)
     return any(
@@ -1048,31 +1068,76 @@ def _project_is_processing(project_directory: Path) -> bool:
 
 
 def _confirm_delete(project_directory: Path, refresh_projects) -> None:
-    """Ask for confirmation before deleting a project and all its outputs."""
+    """Ask for confirmation before deleting a project, its shared links and all its outputs."""
     if _project_is_processing(project_directory):
         ui.notify(t("projects.delete.busy"), type="warning")
         return
+    started = False  # one run only, whatever is clicked how often
+
+    def remove(dialog: ui.dialog) -> None:
+        """The last step, without any pause in it. Nothing is deleted once ``dialog`` is closed or something works on the project."""
+        if not dialog.value or not project_directory.is_dir():
+            return
+        dialog.close()
+        try:
+            if _project_is_processing(project_directory):
+                ui.notify(t("projects.delete.busy"), type="warning")
+                return
+            delete_project(state.projects.projects_directory, project_directory)
+        except (OSError, ValueError) as error:
+            ui.notify(str(error), type="negative")
+            return
+        if state.active_project_directory == project_directory.resolve():
+            state.active_project_directory = None
+        refresh_projects()
+        ui.notify(t("projects.delete.done", name=project_directory.name))
+
+    def ask_with_links_online(links: list[dict[str, Any]]) -> None:
+        with ui.dialog() as anyway, ui.card().classes("w-full").mark("project-delete-links-online"):
+            ui.label(t("projects.delete.links_online_title")).classes("text-lg font-medium")
+            ui.label(t("projects.delete.links_online")).classes("text-sm")
+            for link in links:
+                ui.link(str(link["url"]), str(link["url"]), new_tab=True).classes("break-all text-sm")
+                if link.get("expires_at"):
+                    ui.label(t("share.valid_until", date=format_share_date(link["expires_at"]))).classes("text-xs sam-muted")
+            with ui.row().classes("justify-end w-full gap-2 q-mt-md"):
+                ui.button(t("projects.delete.anyway"), icon="delete", on_click=lambda: remove(anyway)).props(
+                    "flat color=negative").mark("project-delete-anyway")
+                ui.button(t("common.cancel"), on_click=anyway.close).props("autofocus").mark("project-delete-keep")
+        anyway.open()
 
     with ui.dialog() as dialog, ui.card().classes("w-full"):
         ui.label(t("projects.delete.title")).classes("text-lg font-medium")
         ui.label(t("projects.delete.message", name=project_directory.name)).classes(
             "text-sm"
         )
+        if online_shares(project_directory):
+            ui.label(t("projects.delete.shares")).classes("text-sm text-warning").mark("project-delete-shares")
         with ui.row().classes("justify-end w-full gap-2 q-mt-md"):
-            ui.button(t("common.cancel"), on_click=dialog.close).props("flat")
+            cancel = ui.button(t("common.cancel"), on_click=dialog.close).props("flat").mark("project-delete-cancel")
 
-            def delete_confirmed() -> None:
-                try:
-                    delete_project(state.projects.projects_directory, project_directory)
-                    if state.active_project_directory == project_directory.resolve():
-                        state.active_project_directory = None
+            async def delete_confirmed() -> None:
+                nonlocal started
+                if started or not dialog.value:
+                    return
+                started = True
+                dialog.props("persistent")
+                cancel.disable()
+                confirm.disable()
+                confirm.props("loading")
+                if not _project_is_processing(project_directory):  # else remove() says so
+                    await run.io_bound(delete_all_shares, project_directory)  # nobody could do it after the project is gone
+                    if dialog.is_deleted:  # the page was closed meanwhile: the project stays
+                        return
+                links = online_shares(project_directory) if dialog.value else []
+                if links and not _project_is_processing(project_directory):
                     dialog.close()
-                    refresh_projects()
-                    ui.notify(t("projects.delete.done", name=project_directory.name))
-                except (OSError, ValueError) as error:
-                    ui.notify(str(error), type="negative")
+                    with dialog.parent_slot:  # not inside the closed dialog: a browser would not show it
+                        ask_with_links_online(links)
+                else:
+                    remove(dialog)
 
-            ui.button(
+            confirm = ui.button(
                 t("projects.delete.confirm"), icon="delete", on_click=delete_confirmed
-            ).props("color=negative")
+            ).props("color=negative").mark("project-delete-confirm")
     dialog.open()

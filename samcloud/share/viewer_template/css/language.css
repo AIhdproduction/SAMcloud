@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md */
-.language-switch { display: flex; flex: none; border: 1px solid #47718a; border-radius: 6px; overflow: hidden; }
-.language-switch button { min-width: 44px; min-height: 44px; margin: 0; border: 0; padding: 0; background: #102131; color: #8fb3c9; font: 600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.language-switch button:hover { background: #162c42; color: #dcecf6; }
-.language-switch button[aria-pressed="true"] { background: #16516c; color: #fff; }
-.language-switch button:focus-visible { outline: 2px solid #26b7ef; outline-offset: -3px; }
-/* phone landscape: the bar is only 40px high */
-@media (max-height: 500px) { .language-switch button { min-height: 34px; } }
+.language-switch { display: flex; flex: none; overflow: hidden; border: 1px solid var(--sam-line); border-radius: 7px; }
+.language-switch button { min-width: 44px; min-height: 34px; margin: 0; border: 0; padding: 0; background: transparent; color: var(--sam-muted); font: 500 13px var(--sam-font); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.language-switch button:hover { background: rgba(55,137,182,.14); color: var(--sam-text); }
+.language-switch button[aria-pressed="true"] { background: rgba(36,150,207,.22); color: var(--sam-accent); }
+.language-switch button:focus-visible { outline: 2px solid var(--sam-accent); outline-offset: -3px; }
+@media (max-width: 600px) { .language-switch { border-color: transparent; } .language-switch button { min-height: 44px; } }

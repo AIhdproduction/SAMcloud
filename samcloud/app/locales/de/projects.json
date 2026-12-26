@@ -133,7 +133,11 @@
     "created": "Erstellt {date}"
   },
   "delete": {
-    "busy": "Dieses Projekt wird noch verarbeitet und kann nicht gelöscht werden.",
+    "shares": "Das Projekt hat geteilte Links. Sie werden zuerst gelöscht und sind danach nicht mehr erreichbar.",
+    "links_online_title": "Link konnte nicht gelöscht werden",
+    "links_online": "Ohne das Projekt kann SAMcloud diese Links nicht mehr löschen. Sie bleiben online, bis sie ablaufen oder du sie im Speicher selbst löschst.",
+    "anyway": "Projekt trotzdem löschen, der Link bleibt online",
+    "busy": "Dieses Projekt wird noch verarbeitet oder geteilt und kann nicht gelöscht werden.",
     "title": "Projekt löschen?",
     "message": "Dadurch werden {name} und alle erzeugten Dateien endgültig entfernt.",
     "confirm": "Endgültig löschen",

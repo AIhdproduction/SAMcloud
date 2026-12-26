@@ -391,6 +391,8 @@
   "preparing_dense_reconstruction": "Dichte Rekonstruktion vorbereiten",
   "dense_stereo": "Dichte Stereo-Berechnung",
   "dense_fusion": "Dichte Fusion",
+  "gaussian_splat": "Gaussian Splat",
+  "splat": "Gaussian Splat",
   "preparing_classification": "Klassifikation vorbereiten",
   "sam3_classification": "SAM3-Klassifikation",
   "point_cleaning": "Punktbereinigung",
