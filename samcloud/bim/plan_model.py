@@ -1213,6 +1213,10 @@ def _furniture(
                     else float(entity["_facing_deg"]),
                 )
             )
+            if entity.get("_office"):  # a table / chair measured on the classified points: its height, a clean shape
+                from samcloud.ortho.vector.office_furniture import measured_item
+
+                measured_item(result[-1], entity["_office"], floor_z, upm)
     # A tall kitchen appliance may be visible only as an instance front, while
     # the 2D kitchen run has no matching catalogue block.  Add it only when
     # measured tall evidence is immediately next to a measured kitchen leg and

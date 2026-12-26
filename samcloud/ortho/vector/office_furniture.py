@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,13 @@ _CLOSED_SIDE = 0.60
 # share of chair-labelled points among all that stands in a chair's outline (table tops aside): a few stray labels on a
 # flip chart, a screen or a shelf are no chair
 _MIN_CHAIR_SHARE = 0.10
+# a chair further than this from every table needs a measured seat with something under it
+_ALONE, _SEAT_MIN_AREA, _SEAT_MIN_UNDER = 0.8, 0.035, 10  # thin metal legs give few points
+_SEAT_LOW, _SEAT_HIGH = 0.40, 0.86  # office seats 0.40-0.55, bar stools up to 0.85
+_SEAT_ALONE_HIGH = 0.65  # without a table near, a higher level patch is a sill or a shelf, not a seat
+# a wider or larger level surface is a platform, not a table (long rows are 2 m deep at most)
+_MAX_TABLE_SHORT, _MAX_TABLE_AREA = 2.6, 20.0
+_STAIRS, _RAILING = 7, 8
 
 _TABLE_NAMES = ("table", "desk", "dining table", "coffee table")
 _OTHER_NAMES = ("kitchen counter", "kitchen cabinet", "kitchen sink", "stove", "washbasin", "bed", "mattress", "blanket", "cushion", "sofa",
@@ -68,6 +76,16 @@ class Found:
     top_m: float
     points: int
     shape: str = "rect"
+    seat_m: float | None = None  # chairs only
+    back: tuple[float, float] | None = None  # unit vector from a chair's centre to its back
+
+
+@dataclass(slots=True)
+class _Seat:
+    level: float
+    area: float
+    centre: np.ndarray
+    under: int
 
 
 @dataclass(slots=True)
@@ -176,6 +194,14 @@ def _closed_sides(corners: list[np.ndarray], xy: np.ndarray, h: np.ndarray, wall
     return sides
 
 
+def _beside_stairs(polygon: Polygon, xy: np.ndarray, h: np.ndarray, cls: np.ndarray, top: float) -> bool:
+    """Stair or railing points along 0.5 m or more of the outline: a landing or podium, not a table."""
+    near = np.flatnonzero(np.isin(cls, (_STAIRS, _RAILING)) & (h < top + 1.2))
+    band = polygon.buffer(0.15).difference(polygon.buffer(-0.10))
+    near = near[shapely.contains_xy(band, xy[near, 0], xy[near, 1])]
+    return len(np.unique(np.floor(xy[near] / 0.10).astype(np.int64), axis=0)) >= 5
+
+
 def find_tables(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarray, refused: list[str] | None = None) -> list[Found]:
     """Table tops among points in metres (``h`` above the floor); ``names`` is the fine label of every point ("" = none)."""
     if not len(xy):
@@ -243,11 +269,15 @@ def find_tables(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
         sides = _closed_sides(corners, xy, h, wall, raster, top)
         closed = [side for side in sides if side[0] >= _CLOSED_SIDE]
         long_closed = any(side[1] > 0.8 * max(length, width) for side in closed)
-        if (len(closed) >= 2 and table_share < 0.7) or (long_closed and table_share < 0.3):
+        stools = False  # a high table with end panels: stools at it and no long side closed like a counter front
+        if top > _STANDING_FROM and table_share >= 0.15 and all(share < 0.8 for share, side in sides if side > 0.8 * max(length, width)):
+            seats = xy[np.isin(names, _CHAIR_NAMES) & (h > 0.55) & (h < top - 0.15)]
+            stools = np.count_nonzero(shapely.contains_xy(Polygon(corners).buffer(0.3), seats[:, 0], seats[:, 1])) >= 200
+        if not stools and ((len(closed) >= 2 and table_share < 0.7) or (long_closed and table_share < 0.3)):
             refuse(f"closed to the floor ({', '.join(f'{s:.2f}' for s, _ in sides)})")
             continue
         polygon, shape = Polygon(corners), "rect"
-        if top > _STANDING_FROM and table_share < 0.5:  # a high top is a counter or cabinet, unless open below with seats at it
+        if top > _STANDING_FROM and table_share < 0.5 and not stools:  # a high top is a counter or cabinet, unless open below with seats at it
             seats = xy[np.isin(names, _CHAIR_NAMES) & (h < top)]
             if closed or np.count_nonzero(shapely.contains_xy(polygon.buffer(0.3), seats[:, 0], seats[:, 1])) < 200:
                 refuse("too high for an unlabelled table")
@@ -258,6 +288,13 @@ def find_tables(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
             if min(np.hypot(*(box_ring[1] - box_ring[0])), np.hypot(*(box_ring[2] - box_ring[1]))) < _MIN_SHORT:
                 refuse("narrow outline")
                 continue
+        box_ring = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords)
+        if min(np.hypot(*(box_ring[1] - box_ring[0])), np.hypot(*(box_ring[2] - box_ring[1]))) > _MAX_TABLE_SHORT or polygon.area > _MAX_TABLE_AREA:
+            refuse(f"larger than a table ({polygon.area:.1f} m2)")
+            continue
+        if table_share < 0.5 and _beside_stairs(polygon, xy, h, cls, top):
+            refuse("platform beside stairs or a railing")
+            continue
         label_names, counts = np.unique(labels[np.isin(labels, _TABLE_NAMES)], return_counts=True)
         kind = "desk" if len(counts) and label_names[counts.argmax()] == "desk" else "table"
         tables.append(Found(kind, polygon, top, int(len(members)), shape))
@@ -362,6 +399,139 @@ def _split(points: np.ndarray) -> list[np.ndarray]:
     return [np.flatnonzero(nearest == k) for k in range(count) if np.any(nearest == k)]
 
 
+def _level_pieces(xy: np.ndarray, h: np.ndarray, low: np.ndarray, high: np.ndarray):
+    """(level, cell centres, area, short side, long side) of every level patch at seat height within the window."""
+    size = np.ceil((high - low) / _CELL).astype(int) + 1
+    raster = _Raster(float(low[0]), float(low[1]), int(size[0]), int(size[1]))
+
+    def measure(piece: np.ndarray) -> tuple[np.ndarray, float, float, float]:
+        rows, cols = np.nonzero(piece)
+        cells = np.column_stack((cols, rows)).astype(np.float32) * _CELL
+        short, long = sorted(side + _CELL for side in cv2.minAreaRect(cells)[1])
+        return cells + low + _CELL / 2, len(cells) * _CELL**2, short, long
+
+    order = np.argsort(h, kind="stable")
+    sorted_h = h[order]
+    for level in np.arange(_SEAT_LOW, _SEAT_HIGH + 1e-9, 0.02):
+        band = order[np.searchsorted(sorted_h, level - 0.025):np.searchsorted(sorted_h, level + 0.025)]
+        if len(band) < 15:
+            continue
+        mask = cv2.morphologyEx(cv2.morphologyEx(raster.mask(xy[band]), cv2.MORPH_CLOSE, _kernel(3)), cv2.MORPH_OPEN, _kernel(3))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        for index in range(1, count):
+            left, top, width, height, area = stats[index]
+            if area * _CELL**2 < 0.03:
+                continue
+            piece = np.zeros_like(mask)
+            piece[top:top + height, left:left + width] = labels[top:top + height, left:left + width] == index
+            cells, size_m2, short, long = measure(piece)
+            yield float(level), cells, size_m2, short, long
+            if 0.6 < long <= 2.2 and size_m2 <= 1.5:  # seats that touch: one disc around each inner peak
+                depth = cv2.distanceTransform(np.pad(piece, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+                while depth.max() * _CELL >= 0.12:
+                    row, col = np.unravel_index(int(depth.argmax()), depth.shape)
+                    disc = cv2.circle(np.zeros_like(piece), (int(col), int(row)), int(0.21 / _CELL), 1, -1)
+                    yield (float(level), *measure(piece & disc))
+                    cv2.circle(depth, (int(col), int(row)), int(0.32 / _CELL), 0, -1)
+
+
+def seat_of(xy: np.ndarray, h: np.ndarray, outline: Polygon) -> _Seat | None:
+    """The level seat surface of a chair or stool standing in ``outline`` (metres): compact, at seat height, not part of a
+    larger surface (a sill, a shelf or a bench goes on beyond a seat's size)."""
+    low = np.asarray(outline.bounds[:2]) - 0.45
+    high = np.asarray(outline.bounds[2:]) + 0.45
+    pick = np.flatnonzero((xy[:, 0] >= low[0]) & (xy[:, 0] <= high[0]) & (xy[:, 1] >= low[1]) & (xy[:, 1] <= high[1]) & (h > 0.03) & (h < 0.90))
+    if len(pick) < 15:
+        return None
+    xy, h = xy[pick], h[pick]
+    inner = outline.buffer(0.03)
+    best: tuple[float, float, np.ndarray] | None = None
+    for level, cells, area, short, long in _level_pieces(xy, h, low, high):
+        if short < 0.2 or long > 0.75 or np.mean(shapely.contains_xy(inner, cells[:, 0], cells[:, 1])) < 0.5:
+            continue
+        if best is None or min(area, 0.3) > best[0]:
+            best = (min(area, 0.3), level, cells.mean(0))
+    if best is None:
+        return None
+    under = h < best[1] - 0.08
+    return _Seat(best[1], best[0], best[2], int(np.count_nonzero(shapely.contains_xy(inner, xy[under, 0], xy[under, 1]))))
+
+
+def find_seats(xy: np.ndarray, h: np.ndarray, names: np.ndarray) -> list[_Seat]:
+    """Seats seen whole (a full disc or shell with legs below, chair labels on it), one per chair: chairs standing close
+    together and stools under a high table are told apart by their seats."""
+    labelled = np.isin(names, _CHAIR_NAMES)
+    if np.count_nonzero(labelled) < 50:
+        return []
+    low = xy[labelled].min(0) - 0.6
+    high = xy[labelled].max(0) + 0.6
+    near = (xy[:, 0] >= low[0]) & (xy[:, 0] <= high[0]) & (xy[:, 1] >= low[1]) & (xy[:, 1] <= high[1]) & (h > 0.03) & (h < 1.3)
+    xy, h, labelled = xy[near], h[near], labelled[near]
+    order = np.argsort(xy[:, 0], kind="stable")
+    xy, h, labelled = xy[order], h[order], labelled[order]
+    pieces = [(level, cells, area) for level, cells, area, short, long in _level_pieces(xy, h, low, high)
+              if short >= 0.28 and long <= 0.6 and area >= 0.08 and area >= 0.6 * short * long]
+    seats: list[_Seat] = []
+    for level, cells, area in sorted(pieces, key=lambda item: -item[2]):
+        centre = cells.mean(0)
+        if any(np.hypot(*(centre - seat.centre)) < 0.35 for seat in seats):
+            continue
+        radius = math.sqrt(area / math.pi)
+        first, last = np.searchsorted(xy[:, 0], (centre[0] - radius, centre[0] + radius))
+        column = first + np.flatnonzero(np.hypot(xy[first:last, 0] - centre[0], xy[first:last, 1] - centre[1]) <= radius)
+        under = int(np.count_nonzero(h[column] < level - 0.08))
+        own = column[h[column] < level + 0.2]  # a table top above a stool says nothing about the stool
+        if under < _SEAT_MIN_UNDER or np.mean(labelled[own]) < _MIN_CHAIR_SHARE:
+            continue
+        seats.append(_Seat(level, min(area, 0.3), centre, under))
+    return seats
+
+
+def _proven_alone(seat: _Seat | None) -> bool:
+    return seat is not None and seat.area >= _SEAT_MIN_AREA and seat.under >= _SEAT_MIN_UNDER and seat.level <= _SEAT_ALONE_HIGH
+
+
+def _table_distance(tables: list[Found], shape: Any) -> float:
+    return min((table.polygon.distance(shape) for table in tables), default=math.inf)
+
+
+def _clean_chair(outline: Polygon, seat: _Seat | None, back: np.ndarray | None, table: Found | None, top: float, points: int) -> Found:
+    """A standard shape at the measured place: a round stool without a back, else a rectangle square to its back."""
+    centre = np.asarray(outline.centroid.coords[0])
+    if seat is not None and np.hypot(*(seat.centre - centre)) <= 0.2:  # a neighbour's seat does not move the chair
+        centre = seat.centre
+    if back is None and seat is not None:
+        radius = min(max(math.sqrt(seat.area / math.pi), 0.17), 0.23)
+        return Found("chair", Point(centre).buffer(radius, quad_segs=4), top, points, "round", seat.level)
+    if back is None:  # at a table without a seen seat: the chair faces the table
+        away = centre - np.asarray(table.polygon.centroid.coords[0]) if table is not None else np.array((0.0, 1.0))
+        back = away / max(float(np.hypot(*away)), 1e-9)
+    angle = math.atan2(back[1], back[0])
+    if table is not None:  # square to the table when it nearly is
+        ring = np.asarray(table.polygon.minimum_rotated_rectangle.exterior.coords)
+        edge = math.atan2(ring[1][1] - ring[0][1], ring[1][0] - ring[0][0])
+        snapped = edge + round((angle - edge) / (math.pi / 2)) * (math.pi / 2)
+        if abs(math.remainder(angle - snapped, math.tau)) <= math.radians(30):
+            angle = snapped
+    v = np.array((math.cos(angle), math.sin(angle)))  # towards the back
+    u = np.array((v[1], -v[0]))
+    ring = np.asarray(outline.exterior.coords)
+    width = min(max(float(np.ptp(ring @ u)), 0.42), 0.52)
+    depth = min(max(float(np.ptp(ring @ v)), 0.45), 0.56)
+    cu, cv = float(centre @ u), float(centre @ v)
+    shape = Polygon(_corners(u, v, cu - width / 2, cu + width / 2, cv - depth / 2, cv + depth / 2))
+    return Found("chair", shape, top, points, "rect", None if seat is None else seat.level, (float(v[0]), float(v[1])))
+
+
+def _back_of(xy: np.ndarray, h: np.ndarray, pick: np.ndarray, seat: _Seat) -> np.ndarray | None:
+    """Direction from the seat to the chair-labelled points standing well above it."""
+    above = pick[h[pick] > seat.level + 0.14]
+    if len(above) < 40:
+        return None
+    offset = xy[above].mean(0) - seat.centre
+    return offset / np.hypot(*offset) if np.hypot(*offset) >= 0.08 else None
+
+
 def find_chairs(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarray, tables: list[Found], min_points: int = 50) -> list[Found]:
     """Single chairs from the chair-labelled points (metres).  A scan sees of a chair under a table often only the rim of
     its back: that counts at a table edge above the top, or when legs / a seat stand below it."""
@@ -382,6 +552,7 @@ def find_chairs(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
     body = np.flatnonzero(body)
     body = body[np.argsort(xy[body, 0], kind="stable")]
     body_x = xy[body, 0]
+    solid = body[(cls[body] != _WALL) & (cls[body] != 4)]
     points = xy[chair]
     low = points.min(0) - 0.2
     size = np.ceil((points.max(0) + 0.2 - low) / _CELL).astype(int) + 1
@@ -406,7 +577,7 @@ def find_chairs(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
                 del groups[j], centres[j]
                 merged = True
                 break
-    found: list[Found] = []
+    raw: list[tuple[Polygon, _Seat | None, np.ndarray | None, Found | None, float, int, np.ndarray]] = []
     for group in groups:
         if len(group) < min_points:
             continue
@@ -462,12 +633,71 @@ def find_chairs(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
         inside = inside[shapely.contains_xy(outline, xy[inside, 0], xy[inside, 1])]
         if len(inside) and np.mean(labelled[inside]) < _MIN_CHAIR_SHARE:
             continue
-        found.append(Found("chair", outline, top, int(len(group))))
+        first, last = np.searchsorted(xy[solid, 0], (outline.bounds[0] - 0.5, outline.bounds[2] + 0.5))
+        around = solid[first:last]
+        seat = seat_of(xy[around], h[around], outline)
+        if seat is not None and nearest is not None and nearest.polygon.distance(Point(seat.centre)) <= 0.3 and seat.level > nearest.top_m - 0.10:
+            seat = None  # the edge of the table itself
+        if _table_distance(tables, outline) > _ALONE and not _proven_alone(seat):
+            continue
+        back = None if seat is None else _back_of(xy, h, inside[labelled[inside]], seat)
+        raw.append((outline, seat, back, nearest, top, int(len(group)), own))
+    # whole seats: one chair each where the grouping around the labels missed or joined them
+    seats = find_seats(xy[solid], h[solid], names[solid])
+    if seats:
+        chair = chair[np.argsort(xy[chair, 0], kind="stable")]
+        whole = []
+        for seat in seats:
+            first, last = np.searchsorted(xy[chair, 0], (seat.centre[0] - 0.35, seat.centre[0] + 0.35))
+            around = chair[first:last]
+            around = around[np.hypot(*(xy[around] - seat.centre).T) <= 0.35]
+            nearest = min(tables, key=lambda t: t.polygon.distance(Point(seat.centre)), default=None)
+            if nearest is not None and nearest.polygon.distance(Point(seat.centre)) > 0.6:
+                nearest = None
+            if nearest is not None and nearest.polygon.distance(Point(seat.centre)) <= 0.3 and seat.level > nearest.top_m - 0.10:
+                continue  # the edge of the table itself
+            outline = Point(seat.centre).buffer(0.23, quad_segs=4)
+            top = max(seat.level, float(np.percentile(h[around], 98))) if len(around) else seat.level
+            whole.append((outline, seat, _back_of(xy, h, around, seat), nearest, top, int(seat.area / _CELL**2) + len(around), xy[around]))
+        # a group that covers two seats is two chairs; a group with one seat of its own stays as it is
+        raw = [entry for entry in raw if sum(entry[0].buffer(0.1).contains(Point(seat.centre)) for seat in seats) < 2]
+        centres = [np.asarray(entry[0].centroid.coords[0]) for entry in raw]
+        raw += [entry for entry in whole if all(np.hypot(*(entry[1].centre - c)) > 0.38 for c in centres)]
+    # two halves of one back (no seat seen): together still no longer than one chair
+    raw.sort(key=lambda entry: -entry[5])
+    halves = set()
+    for i, first in enumerate(raw):
+        for j in range(i + 1, len(raw)):
+            second = raw[j]
+            if i in halves or j in halves or first[1] is not None or second[1] is not None or first[0].centroid.distance(second[0].centroid) >= 0.65:
+                continue
+            both = np.concatenate((first[6], second[6]))
+            u, v, a0, a1, b0, b1 = _rect(both, _main_angle(both), 2, 98)
+            (short, _, _, _), (long, axis, lo, hi) = sorted(((a1 - a0, u, a0, a1), (b1 - b0, v, b0, b1)), key=lambda side: side[0])
+            along = np.sort(both @ axis)
+            along = along[(along >= lo) & (along <= hi)]
+            if len(along) > 1 and np.diff(along).max() <= 0.12 and (long <= 0.75 or (long <= 0.80 and short <= 0.25)):  # no gap between them
+                halves.add(j)
+    raw = [entry for i, entry in enumerate(raw) if i not in halves]
+    # a back seen apart from its seat is one chair with it
+    lost = set()
+    for i, (outline, seat, back, nearest, top, count, _) in enumerate(raw):
+        if seat is not None:
+            continue
+        for j, other in enumerate(raw):
+            if j != i and j not in lost and other[1] is not None and other[2] is None:
+                offset = np.asarray(outline.centroid.coords[0]) - other[1].centre
+                if 0.1 <= np.hypot(*offset) <= 0.6:
+                    raw[j] = (other[0], other[1], offset / np.hypot(*offset), other[3], max(other[4], top), other[5] + count, other[6])
+                    lost.add(i)
+                    break
+    found = [_clean_chair(*entry[:6]) for i, entry in enumerate(raw) if i not in lost]
     # no chair inside another one
-    found.sort(key=lambda item: -item.points)
+    found.sort(key=lambda item: (item.seat_m is None, -item.points))
     kept: list[Found] = []
     for item in found:
-        if all(item.polygon.intersection(other.polygon).area <= 0.35 * min(item.polygon.area, other.polygon.area) for other in kept):
+        if all(item.polygon.centroid.distance(other.polygon.centroid) >= 0.30
+               and item.polygon.intersection(other.polygon).area <= 0.35 * min(item.polygon.area, other.polygon.area) for other in kept):
             kept.append(item)
     return kept
 
@@ -531,9 +761,70 @@ def _shape_of(entity: dict[str, Any], scale: float) -> Polygon | None:
     return polygon if polygon.geom_type == "Polygon" and not polygon.is_empty else None
 
 
+def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_metre: float) -> None:
+    """Plan item of a measured table / chair: its measured height and a clean standard shape, which the 3D reconstruction
+    leaves as it is (``fit["measured_by"]``)."""
+    from samcloud.bim.furniture_recon.geometry import ItemFrame, box, cylinder, extrusion, frame_for_footprint, solid_to_plan
+
+    polygon = Polygon(item.footprint)
+    frame = frame_for_footprint(polygon, units_per_metre, floor_z)
+    if info.get("back"):  # +y of the item frame points to the back
+        centre = polygon.centroid
+        frame = ItemFrame((float(centre.x), float(centre.y)), math.atan2(info["back"][1], info["back"][0]) - math.pi / 2,
+                          units_per_metre, floor_z)
+    shape = frame.polygon_to_item(polygon)
+    x0, y0, x1, y1 = shape.bounds
+    cx, cy, radius = shape.centroid.x, shape.centroid.y, math.sqrt(shape.area / math.pi)
+    top = float(info["top"])
+
+    def pedestal(under: float, foot: float) -> list[Any]:
+        return [cylinder("pedestal", cx, cy, 0.04, 0.03, under, source="prior"), cylinder("foot", cx, cy, foot, 0.0, 0.03, source="prior")]
+
+    def legs(corners: Any, size: float, under: float) -> list[Any]:
+        return [box("leg", x - size / 2, x + size / 2, y - size / 2, y + size / 2, 0.0, under, source="prior") for x, y in corners]
+
+    if info["kind"] != "chair":
+        under = top - 0.03
+        if info["shape"] == "round":
+            solids = [cylinder("top", cx, cy, radius, under, top), *pedestal(under, 0.6 * radius)]
+        else:
+            inner = shape.buffer(-0.08, join_style="mitre").simplify(0.02)
+            solids = [extrusion("top", shape, under, top)]
+            if inner.geom_type == "Polygon" and not inner.is_empty:
+                solids += legs(list(inner.exterior.coords)[:-1], 0.05, under)
+    else:
+        seat = float(info.get("seat") or min(0.46, max(top - 0.25, 0.40)))
+        if info["shape"] == "round":  # a stool ends at its seat
+            top = seat
+            solids = [cylinder("seat", cx, cy, radius, seat - 0.05, seat), *pedestal(seat - 0.05, 0.8 * radius)]
+        else:
+            top = min(max(top, seat + 0.30), 1.30)
+            corners = [(x, y) for x in (x0 + 0.04, x1 - 0.04) for y in (y0 + 0.04, y1 - 0.04)]
+            solids = [box("seat", x0, x1, y0, y1, seat - 0.05, seat), box("back", x0, x1, y1 - 0.04, y1, seat, top),
+                      *legs(corners, 0.035, seat - 0.05)]
+    item.solids = [solid_to_plan(solid, frame) for solid in solids]
+    item.mesh, item.shape_source = None, "parametric"
+    item.z_min, item.z_max, item.z_source = floor_z, floor_z + top * units_per_metre, "points"
+    item.fit = {"measured_by": "office_furniture", "points": int(info["points"])}
+
+
+def unproven_chair(points: np.ndarray, footprint: Polygon, tables: list[Polygon], floor_z: float, units_per_metre: float) -> bool:
+    """A chair away from every table without a measured seat (plan units): too little to draw it."""
+    upm = float(units_per_metre)
+
+    def metres(shape: Polygon) -> Polygon:
+        return shapely.affinity.scale(shape, 1.0 / upm, 1.0 / upm, origin=(0.0, 0.0))
+
+    outline = metres(footprint)
+    if any(metres(table).distance(outline) <= _ALONE for table in tables):
+        return False
+    return not _proven_alone(seat_of(points[:, :2] / upm, (points[:, 2] - floor_z) / upm, outline))
+
+
 def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Found], chairs: list[Found], units_per_metre: float,
-                      blocks: tuple[Polygon, ...] | list[Polygon] = ()) -> dict[str, int]:
-    """Measured tables and chairs take the place of the plan's fragments of them; nothing else is touched or doubled."""
+                      blocks: tuple[Polygon, ...] | list[Polygon] = (), proven: Callable[[Polygon], bool] | None = None) -> dict[str, int]:
+    """Measured tables and chairs take the place of the plan's fragments of them; nothing else is touched or doubled.
+    A chair the plan has that ``proven`` (outline in metres) does not confirm on the points is removed."""
     scale = float(units_per_metre)
     furniture = layers.setdefault("A-FURN", [])
     old = [(entity, shape, str(entity.get("_semantic_label") or entity.get("_label") or "a-furn").strip().lower())
@@ -553,6 +844,10 @@ def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Foun
             shape.centroid.distance(found.polygon.centroid) < 0.35 or shape.intersection(found.polygon).area > 0.3 * min(shape.area, found.polygon.area)))
             or (label in _GENERIC_LABELS and shape.intersection(found.polygon).area >= 0.6 * shape.area))  # a nameless scrap of it
         new.append(found)
+    replaced_ids = {id(entity) for entity in gone}
+    unproven = [entity for entity, shape, label in old
+                if proven is not None and label in _CHAIR_LABELS and id(entity) not in replaced_ids and not proven(shape)]
+    gone.extend(unproven)
     dead = {id(entity) for entity in gone}
     dead_ids = {entity["_furn_id"] for entity in gone if entity.get("_furn_id") is not None}
     dead_area = unary_union([shape for entity, shape, _ in old if id(entity) in dead] or [Polygon()]).buffer(0.02)
@@ -578,6 +873,8 @@ def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Foun
             "type": "polyline", "points": ring, "closed": True, "holes": [], "_furn_id": number, "_label": names[found.kind],
             "_semantic_label": found.kind, "_footprint_kind": found.shape, "_footprint_dev90": 0.0, "_hausdorff": 0.0,
             "_wall_aligned": False,
+            "_office": {"kind": found.kind, "shape": found.shape, "top": round(found.top_m, 3), "points": found.points,
+                        "seat": found.seat_m, "back": found.back},
         })
         point = found.polygon.representative_point()
         text = names[found.kind] if found.kind == "chair" else f"{names[found.kind]} h={found.top_m:.2f}"  # as plan._furniture_label_text
@@ -585,24 +882,32 @@ def merge_into_layers(layers: dict[str, list[dict[str, Any]]], tables: list[Foun
             "type": "text", "text": text, "point": [point.x * scale, point.y * scale],
             "height": (0.08 if found.polygon.area < 1.0 else 0.12) * scale, "rotation": 0.0, "_furn_id": number,
         })
-    return {"tables": sum(f.kind != "chair" for f in new), "chairs": sum(f.kind == "chair" for f in new), "replaced": len(dead)}
+    return {"tables": sum(f.kind != "chair" for f in new), "chairs": sum(f.kind == "chair" for f in new),
+            "replaced": len(dead) - len(unproven), "unproven_chairs_removed": len(unproven)}
 
 
 def add_office_furniture(
     layers: dict[str, list[dict[str, Any]]], project: Path, frame: Any, floor_z: float, units_per_metre: float, rooms: list[Polygon],
 ) -> dict[str, Any]:
-    """Plan hook: detect on ``products/classified/classified.ply`` inside ``rooms`` (local units) and update ``layers``."""
+    """Plan hook: detect on ``products/classified/classified.ply`` inside ``rooms`` (local units) and update ``layers``.
+    Returns the counts, or ``{"skipped": reason}`` when nothing could be looked at."""
     from samcloud.ortho.plan import _insert_footprint  # (plan imports this module)
     from samcloud.scan_cad.project import reduced_frame
 
+    def skipped(reason: str) -> dict[str, Any]:
+        _LOGGER.warning("office furniture skipped: %s", reason)
+        return {"skipped": reason}
+
     ply = Path(project) / "products" / "classified" / "classified.ply"
-    if not ply.is_file() or not rooms:
-        return {}
+    if not ply.is_file():
+        return skipped("no classified point cloud (products/classified/classified.ply)")
+    if not rooms:
+        return skipped("no rooms in the plan")
     upm = max(float(units_per_metre), 1e-9)
     area = shapely.affinity.scale(unary_union(list(rooms)), 1.0 / upm, 1.0 / upm, origin=(0.0, 0.0)).buffer(0.3)
     xy, h, cls, names = load_points(ply, reduced_frame(project, frame), floor_z, upm, area.bounds)
     if not len(xy):
-        return {}
+        return skipped("no classified points inside the plan (cloud without scalar_class, or another frame)")
     inside = shapely.contains_xy(area, xy[:, 0], xy[:, 1])
     xy, h, cls, names = xy[inside], h[inside], cls[inside], names[inside]
     refused: list[str] = []
@@ -610,6 +915,9 @@ def add_office_furniture(
     blocks = [shapely.affinity.scale(shape, 1.0 / upm, 1.0 / upm, origin=(0.0, 0.0))
               for name, entities in layers.items() for entity in entities
               if entity.get("type") == "insert" and (shape := _insert_footprint(entity)) is not None]
-    report = merge_into_layers(layers, tables, chairs, upm, blocks)
+    solid = (cls != _WALL) & (cls != 4)
+    sxy, sh = xy[solid], h[solid]
+    report = merge_into_layers(layers, tables, chairs, upm, blocks,
+                               lambda shape: _table_distance(tables, shape) <= _ALONE or _proven_alone(seat_of(sxy, sh, shape)))
     _LOGGER.info("office furniture: %s (%d table(s), %d chair(s) measured); surfaces refused: %s", report, len(tables), len(chairs), refused)
     return report

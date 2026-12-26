@@ -325,8 +325,9 @@ def reconstruct_items(
     tops = _kitchen_tops(works, cloud, descriptors, fine_family, settings, upm)
     for work, descriptor in zip(works, descriptors):
         item = work.item
-        if getattr(item, "mounting", None):
-            # measured by samcloud.bim.room_objects (wall shelf, screen): it only keeps its points from the other items
+        if getattr(item, "mounting", None) or (item.fit or {}).get("measured_by") == "office_furniture":
+            # measured by samcloud.bim.room_objects (wall shelf, screen) or ortho.vector.office_furniture (table, chair):
+            # it only keeps its points from the other items
             report["items"] += 1
             family_report = report["by_family"].setdefault(work.family, {"items": 0, "parametric": 0, "mesh": 0, "footprint": 0})
             family_report["items"] += 1

@@ -7,8 +7,13 @@ import numpy as np
 import pytest
 from shapely.geometry import Point, Polygon, box
 
+from samcloud.bim.furniture_recon.cloud import SceneCloud
+from samcloud.bim.furniture_recon.discover import discover_missing_items
+from samcloud.bim.furniture_recon.pipeline import reconstruct_items
+from samcloud.bim.plan_model import PlanFurniture
 from samcloud.dxf.las_source import Frame
-from samcloud.ortho.vector.office_furniture import add_office_furniture, find_office_furniture, merge_into_layers
+from samcloud.ortho.vector.office_furniture import (add_office_furniture, find_office_furniture, measured_item, merge_into_layers,
+                                                    unproven_chair)
 
 STEP = 0.015
 FURNITURE, WALL, CONSTRUCTION, APPLIANCES = 17, 2, 1, 18
@@ -234,7 +239,7 @@ def test_merge_replaces_fragments_and_doubles_nothing():
                    {"type": "text", "text": "Zimmer", "point": [1.0, 1.0], "height": 0.2}],
     }
     report = merge_into_layers(layers, tables, chairs, scale)
-    assert report == {"tables": 1, "chairs": 1, "replaced": 4}  # the second top is what the plan calls a cabinet: kept
+    assert report == {"tables": 1, "chairs": 1, "replaced": 4, "unproven_chairs_removed": 0}  # the second top is what the plan calls a cabinet: kept
     labels = sorted(entity["_semantic_label"] for entity in layers["A-FURN"])
     assert labels == ["cabinet", "chair", "shelf", "table"]
     table = next(entity for entity in layers["A-FURN"] if entity["_semantic_label"] == "table")
@@ -272,4 +277,131 @@ def test_plan_hook_reads_the_classified_cloud_and_writes_local_units(tmp_path):
     assert (report["tables"], report["chairs"]) == (1, 1)
     table = next(entity for entity in layers["A-FURN"] if entity["_semantic_label"] == "table")
     assert Polygon(table["points"]).bounds == pytest.approx((2.0, 2.0, 5.2, 3.6), abs=0.15)
-    assert add_office_furniture(layers, tmp_path / "missing", frame, floor, scale, rooms) == {}
+    assert "classified" in add_office_furniture(layers, tmp_path / "missing", frame, floor, scale, rooms)["skipped"]
+    assert "rooms" in add_office_furniture(layers, tmp_path, frame, floor, scale, [])["skipped"]
+    assert "no classified points" in add_office_furniture(layers, tmp_path, frame, floor, scale, [box(100.0, 100.0, 110.0, 110.0)])["skipped"]
+
+
+def _sheet_on_a_wall(scene):
+    scene.face((0.0, 0.0), (0.5, 0.0), 0.3, 1.4, name="chair")
+
+
+def _shelf_band(scene):
+    scene.top(0.0, 0.0, 3.0, 0.12, 0.75, name="chair")
+    scene.face((0.0, 0.0), (3.0, 0.0), 0.02, 1.4, name="chair")
+
+
+def _labelled_sill(scene):
+    scene.face((0.0, 0.0), (3.0, 0.0), 0.02, 0.5, cls=WALL)
+    scene.top(0.0, 0.0, 3.0, 0.35, 0.5, name="chair")
+
+
+@pytest.mark.parametrize("build", [_sheet_on_a_wall, _shelf_band, _labelled_sill])
+def test_chair_labels_without_a_seat_away_from_any_table_are_no_chair(build):
+    scene = Scene()
+    build(scene)
+    chairs = scene.find()[1]
+    assert not chairs, [c.polygon.bounds for c in chairs]
+
+
+def test_a_chair_on_its_own_is_found_with_a_clean_rectangle_and_its_back():
+    scene = Scene()
+    scene.chair(1.0, 1.0)  # back towards -x
+    chairs = scene.find()[1]
+    assert len(chairs) == 1
+    chair = chairs[0]
+    assert chair.shape == "rect" and chair.back[0] < -0.9 and abs(chair.seat_m - 0.46) < 0.03
+    assert len(chair.polygon.exterior.coords) == 5 and 0.18 < chair.polygon.area < 0.31
+
+
+def test_stools_under_a_high_table_with_end_panels_are_single_round_seats():
+    scene = Scene()
+    scene.top(0.0, 0.0, 1.8, 1.1, 1.12, name="desk")
+    for x in (0.0, 1.8):
+        scene.face((x, 0.0), (x, 1.1), 0.02, 1.10, name="desk")
+    for x in (0.0, 1.45):  # end pieces of the long sides, the middle stays open
+        for y in (0.0, 1.1):
+            scene.face((x, y), (x + 0.35, y), 0.02, 1.10, name="desk")
+    stools = [(x, y) for x in (0.55, 0.95, 1.35) for y in (-0.05, 1.15)]
+    for x, y in stools:
+        scene.top(x - 0.19, y - 0.19, x + 0.19, y + 0.19, 0.74, name="chair", keep=lambda a, b, x=x, y=y: (a - x) ** 2 + (b - y) ** 2 <= 0.036)
+        for dx in (-0.12, 0.12):
+            scene.solid(x + dx - 0.015, y - 0.015, x + dx + 0.015, y + 0.015, 0.72, name="chair")
+    tables, chairs, refused = scene.find()
+    assert len(tables) == 1 and abs(tables[0].top_m - 1.12) < 0.02, refused
+    assert len(chairs) == 6 and all(c.shape == "round" and c.polygon.area < 0.2 for c in chairs), [c.polygon.bounds for c in chairs]
+    assert all(min(c.polygon.centroid.distance(Point(p)) for c in chairs) < 0.08 for p in stools)
+
+
+def test_a_back_scanned_in_two_halves_is_one_chair():
+    scene = Scene()
+    scene.table(0.0, 0.0, 1.6, 0.8)
+    for y0, y1 in ((0.05, 0.36), (0.42, 0.75)):  # one back panel with a hole
+        scene.face((1.66, y0), (1.66, y1), 0.55, 0.95, name="chair")
+    scene.solid(1.70, 0.38, 1.72, 0.40, 0.45, name="chair")
+    assert len(scene.find()[1]) == 1
+
+
+def test_a_platform_beside_a_railing_or_larger_than_a_table_is_no_table():
+    scene = Scene()
+    scene.top(0.0, 0.0, 1.8, 1.4, 0.75, cls=CONSTRUCTION)
+    scene.face((0.0, 1.45), (1.8, 1.45), 0.75, 1.7, cls=8)  # railing along the landing
+    scene.top(5.0, 0.0, 9.0, 3.0, 0.75, cls=CONSTRUCTION)  # 3 x 4 m podium
+    tables, _, refused = scene.find()
+    assert not tables, refused
+    assert any("stairs" in r for r in refused) and any("larger" in r for r in refused)
+
+
+def _item(identifier, semantic, outline):
+    ring = [[float(x), float(y)] for x, y in list(outline.exterior.coords)[:-1]]
+    return PlanFurniture(id=identifier, instance_id=None, label=semantic, semantic_label=semantic, catalogue_kind=None, layer="A-FURN",
+                         footprint=ring, z_min=None, z_max=None, z_source="default", confidence=None, default_height_m=0.75)
+
+
+def test_measured_table_and_chairs_keep_height_and_clean_shape_through_the_reconstruction():
+    upm, floor = 2.0, 3.0
+    table = _item("F001", "table", box(2.0, 2.0, 5.2, 3.6))
+    chair = _item("F002", "chair", box(6.0, 2.0, 6.96, 3.0))
+    stool = _item("F003", "chair", Point(9.0, 3.0).buffer(0.4, quad_segs=4))
+    measured_item(table, {"kind": "table", "shape": "rect", "top": 0.82, "points": 900, "seat": None, "back": None}, floor, upm)
+    measured_item(chair, {"kind": "chair", "shape": "rect", "top": 0.9, "points": 300, "seat": 0.46, "back": (1.0, 0.0)}, floor, upm)
+    measured_item(stool, {"kind": "chair", "shape": "round", "top": 0.74, "points": 300, "seat": 0.74, "back": None}, floor, upm)
+    assert (table.z_min, table.z_max) == (floor, pytest.approx(floor + 0.82 * upm))
+    assert sorted(s["role"] for s in table.solids) == ["leg"] * 4 + ["top"]
+    assert max(s["z_max"] for s in table.solids) == pytest.approx(table.z_max)
+    back = next(s for s in chair.solids if s["role"] == "back")
+    assert back["center"][0] > 6.8 and back["z_max"] == pytest.approx(floor + 0.9 * upm)  # at the +x side
+    assert stool.z_max == pytest.approx(floor + 0.74 * upm) and {s["type"] for s in stool.solids} == {"cylinder"}
+    before = (table.z_max, [dict(s) for s in table.solids])
+    legs = np.random.default_rng(1).uniform((2.0, 2.0, floor), (5.2, 3.6, floor + 0.6), (2000, 3))  # only what stands under the top
+    cloud = SceneCloud(legs, np.ones(len(legs), dtype=np.int64), np.zeros(len(legs), dtype=np.int64), ["table"])
+    reconstruct_items([table, chair, stool], cloud, units_per_metre=upm, floor_z=floor, ceiling_z=floor + 2.5 * upm)
+    assert (table.z_max, table.solids) == before and table.fit["measured_by"] == "office_furniture"
+
+
+def _patch(scene):
+    return np.concatenate([part[0] for part in scene.parts])
+
+
+def test_a_scan_instance_without_a_seat_away_from_tables_is_no_chair():
+    stand, chair = Scene(), Scene()
+    stand.face((0.0, 0.0), (0.6, 0.0), 0.02, 1.1, name="chair")
+    stand.face((0.0, 0.0), (0.0, 0.4), 0.02, 1.1, name="chair")
+    chair.chair(0.3, 0.2)
+    outline = box(0.0, 0.0, 0.6, 0.45)
+    assert unproven_chair(_patch(stand), outline, [], 0.0, 1.0)
+    assert not unproven_chair(_patch(stand), outline, [box(0.7, 0.0, 2.0, 0.8)], 0.0, 1.0)  # at a table a back is enough
+    assert not unproven_chair(_patch(chair), outline, [], 0.0, 1.0)
+    skipped = []
+    points = _patch(stand)
+    cloud = SceneCloud(points, np.zeros(len(points), dtype=np.int64), np.full(len(points), 7, dtype=np.int64), [])
+    assert discover_missing_items([], cloud, {7: "chair"}, units_per_metre=1.0, floor_z=0.0, item_factory=PlanFurniture, skipped=skipped) == []
+    assert "no seat" in skipped[0]["reason"]
+
+
+def test_a_plan_chair_the_points_do_not_confirm_is_removed():
+    layers = {"A-FURN": [_entity(0.0, 0.0, 0.5, 0.5, "chair", 1), _entity(3.0, 0.0, 3.5, 0.5, "chair", 2)],
+              "A-ANNO": [{"type": "text", "text": "Stuhl", "point": [0.2, 0.2], "height": 0.1, "_furn_id": 1}]}
+    report = merge_into_layers(layers, [], [], 1.0, proven=lambda shape: shape.centroid.x > 1.0)
+    assert report["unproven_chairs_removed"] == 1
+    assert [e["_furn_id"] for e in layers["A-FURN"]] == [2] and not layers["A-ANNO"]
