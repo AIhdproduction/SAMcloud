@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import ifcopenshell
 import ifcopenshell.geom
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
@@ -278,3 +280,10 @@ def test_a_gable_cuts_no_room_that_goes_on_under_the_next_roof():
     high, low = Eave(0.0, 6.0, 3.5, 5.0, 0.0, 4.0, (True, True)), Eave(0.0, 5.0, 2.5, 4.0, 4.0, 9.0, (True, True))
     (room,) = rooms_to_eaves([Polygon([(0, 0), (5, 0), (5, 4), (4, 4), (4, 9), (0, 9)])], [high, low], [], 1.0)
     assert room.intersection(box(3.0, 3.0, 4.0, 4.0)).area == pytest.approx(1.0, abs=0.02)
+
+
+def test_wall_above_a_row_of_lockers_is_a_wall():
+    wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
+    scan = _scan([wall], [_surface(0, 4, 0, 1.8, 3.6)])
+    assert unproven_walls(scan) == {0: "unseen"}  # under a ceiling at 2.6 m that is a strip
+    assert unproven_walls(replace(scan, ceiling=scan.ceiling + (0, 0, 1.0))) == {}

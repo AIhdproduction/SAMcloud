@@ -68,15 +68,16 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
         start, axis, length = lines[index]
         rows, along = _near(frames, start, axis, length, wall.thickness / 2 + BAND_M)
         over, _ = _near(ceiling, start, axis, length, wall.thickness / 2 + 0.5)
-        top = min(HIGH_M, float(np.median(ceiling[over, 2])) - 0.1) if len(over) else HIGH_M
+        whole = min(float(np.median(ceiling[over, 2])) - 0.1, float(frames[:, 2].max())) if len(over) else HIGH_M
+        top = min(HIGH_M, whole)
         height = frames[rows, 2]
         if top >= KNEE_M:
             on_floor, at = _near(floor, start, axis, length, max(wall.thickness / 2 - 0.03, 0.02))
             seen = len(np.unique((at / ALONG_M).astype(int))) / max(1, int(length / ALONG_M))
             if top > LOW_M + HEIGHT_M and seen >= FLOOR_SEEN and _share(along, height, length, 0.2, LOW_M) < HANGING:
                 found[index] = "hanging"
-            elif wall.evidence in ("one-sided", "sheet") and _share(along, height, length, 0.2, top) < PROVEN:
-                found[index] = "unseen"
+            elif wall.evidence in ("one-sided", "sheet") and max(_share(along, height, length, 0.2, upto) for upto in (top, whole)) < PROVEN:
+                found[index] = "unseen"  # nor above lockers, shelves and boards that stand before it
             leaf = np.isin(frames[rows, 3], (103, 104))
             if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, top) >= FRAMED for half in (along < length / 2, along >= length / 2)):
                 framed.add(index)  # in both halves: not a window that ends there
