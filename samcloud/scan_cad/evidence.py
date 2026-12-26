@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Which walls of a laser scan are proven by the points: over their length and height, down to the floor, and only once.
+"""Which walls of a laser scan do the points refute: free view through them, the floor seen where they would stand, or the same wall twice.
 
 A face needs little surface to be found (a lintel or a parapet is enough), so boards on a roof slope, the edge of a canopy, the
-underside of a stair or the front of a built-in end up as walls too.  Heights are metres above the storey floor."""
+underside of a stair or the front of a built-in end up as walls too.  Points that are missing refute nothing: a wall may be hidden,
+not scanned or made of glass, and it may close a room.  Heights are metres above the storey floor."""
 
 from __future__ import annotations
 
@@ -14,18 +15,28 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 
-from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, HEIGHT_M, KNEE_M, ScanWall, ScanWalls, wall_band
+from samcloud.scan_cad.walls import ALONG_M, ASSUMED_THICKNESS, HEIGHT_M, ScanWall, ScanWalls, wall_band
 
 BAND_M = 0.07  # noise of a surface beside the wall body
-HIGH_M = 2.0  # looked at up to here: above it lintels, ducts and cable trays
+HIGH_M = 2.0  # height of a storey whose ceiling is not known
 LOW_M = 1.0
-PROVEN = 0.45  # share of the height and length of a wall seen from one side only that has to show surface
+SURFACE = 0.45  # a wall with surface on more than this share of its height and length is not refuted by the view through its gaps
+SEEN_THROUGH = 0.40  # share of its height and length that laser rays cross without meeting anything
+STATIONS = 2  # one scanner alone may be registered badly
+UPRIGHT = 4  # steps of HEIGHT_M that ceiling points cover in one column: steeper than any roof
+RAYS = 2  # that cross a cell of the raster
+COLUMN_M = 0.10  # raster of the view through a wall, HEIGHT_M high
+CLEAR_M = 0.15  # a ray crosses only when it starts and ends this far from the wall body
+OPEN_ABOVE = 0.8  # share of the length over which the room goes on above a low wall ...
+CLOSED_BELOW = 0.7  # ... that then has to be closed itself, like a parapet
 HANGING = 0.25  # less than this share below LOW_M ...
 FLOOR_SEEN = 0.5  # ... while the floor goes on under the wall: it hangs, nothing stands there
+SILL_M = 1.3
+SLOPE_M = 1.5  # ceiling lower than this: under a slope, nobody walks from the room to a terrace there
+PASSABLE_M = 0.60  # a narrower gap below a lintel is no passage
+STRIP_M = 0.45  # a fascia or a lintel is lower; a wall whose lower part is hidden shows more
 GOES_ON_M = 0.80  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
 DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
-SOLID_M = 1.0  # a closed surface this high below the ceiling is a wall, whatever stands before its lower part; fascias and beams are lower
-CLOSED = 0.9
 FRAMED = 0.08  # share of door and window surface: three posts and a rail
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
@@ -57,8 +68,58 @@ def _middle(scan: ScanWalls, wall: ScanWall) -> tuple[np.ndarray, np.ndarray, fl
     return face.start + face.direction * wall.start - face.facing * wall.thickness / 2, face.direction, wall.end - wall.start
 
 
-def unproven_walls(scan: ScanWalls) -> dict[int, str]:
-    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``unseen`` | ``doubled``.  Glass is judged by its panes, not here."""
+def _seen_through(rays: np.ndarray, start: np.ndarray, axis: np.ndarray, columns: int, rows: int, clear: float) -> tuple[np.ndarray, int]:
+    """Cells of the wall raster (columns along it, rows up from the floor) that rays cross, and from how many scanners."""
+    cells = np.zeros((columns, rows), dtype=int)
+    if not len(rays):
+        return cells > 0, 0
+    normal = np.asarray((-axis[1], axis[0]))
+    here, there = (rays[:, :2] - start) @ normal, (rays[:, 3:5] - start) @ normal
+    crossing = np.flatnonzero((here * there < 0) & (np.abs(here) > clear) & (np.abs(there) > clear))
+    part = here[crossing] / (here[crossing] - there[crossing])
+    at = rays[crossing, :3] + part[:, None] * (rays[crossing, 3:] - rays[crossing, :3])
+    cell = np.floor(np.column_stack(((at[:, :2] - start) @ axis / COLUMN_M, at[:, 2] / HEIGHT_M))).astype(int)
+    inside = (cell >= 0).all(axis=1) & (cell[:, 0] < columns) & (cell[:, 1] < rows)
+    np.add.at(cells, tuple(cell[inside].T), 1)
+    return cells >= RAYS, len(np.unique(np.round(rays[crossing[inside], :3], 1), axis=0))
+
+
+def _why_refuted(
+    surface: np.ndarray, through: np.ndarray, stations: int, floor: np.ndarray, bottom: np.ndarray, slope: np.ndarray, weak: bool, exterior: bool,
+) -> str | None:
+    """``surface`` / ``through``: raster (columns, rows of HEIGHT_M up to the ceiling) of what was measured on the wall and where rays
+    cross it; ``floor``: columns with floor inside the wall body; ``bottom``: lowest surface per column; ``slope``: ceiling at that height;
+    ``weak``: seen from one side only."""
+    rows = surface.shape[1]
+    if rows < 4:
+        return None
+    low = min(int(LOW_M / HEIGHT_M), rows - 2)
+    posts = np.flatnonzero(surface[:, 1:].mean(axis=1) >= 0.7)
+    if len(posts) and posts[-1] - posts[0] >= 0.7 * len(surface) and surface[:, 0].mean() >= 0.7:
+        return None  # posts at both ends and a sill: the view goes through glass
+    rails = np.flatnonzero(surface.mean(axis=0) >= 0.7)
+    if exterior and len(rails) and rails[0] * HEIGHT_M <= SILL_M and np.diff(rails).max(initial=0) >= 3:
+        return None  # sill and head of a window in the front
+    if np.nanmax(bottom, initial=0.0) - np.nanmin(bottom, initial=9.0) >= 0.3 and slope.mean() >= 0.5:
+        return None  # it stands on the roof below it, like the cheek of a dormer: the view goes on under the slope
+    if floor.mean() >= FLOOR_SEEN and surface[:, 1:low].mean() < HANGING:
+        open_below = stations >= STATIONS and (through & ~surface)[:, 1:low + 1].any(axis=1).mean() >= 0.5
+        shown = surface[surface.any(axis=1)]
+        ends = rows - 1 - shown[:, ::-1].argmax(axis=1)
+        thin = len(shown) and (np.median(shown.sum(axis=1)) * HEIGHT_M < STRIP_M or np.median(ends) < rows - 3)  # a fascia, or a board that ends below the ceiling as well
+        if open_below or floor.mean() >= 0.9 and thin:
+            return "hanging"
+    if not weak or stations < STATIONS:
+        return None
+    closed = np.flatnonzero(surface.mean(axis=0) >= 0.5)
+    top = int(closed[-1]) + 1 if len(closed) else 0
+    if top and top + 1 < rows and through[:, top:top + 2].mean(axis=0).min() >= OPEN_ABOVE:  # the room goes on above it: a parapet, or stored things
+        return "open" if surface[:, 1:top].mean() < CLOSED_BELOW else None
+    return "open" if surface[:, 1:].mean() < SURFACE and (through & ~surface)[:, 1:].mean() >= SEEN_THROUGH else None
+
+
+def refuted_walls(scan: ScanWalls) -> dict[int, str]:
+    """Index in ``scan.walls`` -> why no wall stands there: ``hanging`` | ``open`` | ``indoors`` | ``doubled``.  Glass is judged by its panes, not here."""
     frames, floor, ceiling = (points[np.argsort(points[:, 0])] for points in (scan.frames, scan.floor, scan.ceiling))
     found: dict[int, str] = {}
     framed: set[int] = set()
@@ -69,23 +130,54 @@ def unproven_walls(scan: ScanWalls) -> dict[int, str]:
         if wall.evidence.startswith("glazing") or scan.faces[wall.face].length <= 0 or wall.evidence == "arc":
             continue
         start, axis, length = lines[index]
-        rows, along = _near(frames, start, axis, length, wall.thickness / 2 + BAND_M)
+
+        points, along = _near(frames, start, axis, length, wall.thickness / 2 + BAND_M)
         over, _ = _near(ceiling, start, axis, length, wall.thickness / 2 + 0.5)
-        whole = min(float(np.median(ceiling[over, 2])) - 0.1, float(frames[:, 2].max())) if len(over) else HIGH_M
-        top = min(HIGH_M, whole)
-        height = frames[rows, 2]
-        if top >= KNEE_M:
-            on_floor, at = _near(floor, start, axis, length, max(wall.thickness / 2 - 0.03, 0.02))
-            seen = len(np.unique((at / ALONG_M).astype(int))) / max(1, int(length / ALONG_M))
-            if top > LOW_M + HEIGHT_M and seen >= FLOOR_SEEN and _share(along, height, length, 0.2, LOW_M) < HANGING:
-                found[index] = "hanging"
-            elif wall.evidence in ("one-sided", "sheet") and max(_share(along, height, length, 0.2, upto) for upto in (top, whole)) < PROVEN \
-                    and (whole < 2 * SOLID_M or _share(along, height, length, whole - SOLID_M, whole) < CLOSED):
-                found[index] = "unseen"  # nor above lockers, boards or the landing of a stair that stand before it
-            leaf = np.isin(frames[rows, 3], (103, 104))
-            if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, top) >= FRAMED for half in (along < length / 2, along >= length / 2)):
+        beside, above = _near(ceiling, start, axis, length, wall.thickness / 2 + 0.1)  # under a slope half a metre changes the height
+        height = frames[points, 2]
+        highest = beside if len(beside) >= 20 else over
+        top = min(float(np.median(ceiling[highest, 2])), float(frames[:, 2].max())) if len(highest) else float(frames[:, 2].max())
+        columns, rows = max(1, int(round(length / COLUMN_M))), int(round(top / HEIGHT_M))
+
+        def raster(place: np.ndarray) -> np.ndarray:
+            return np.minimum((place / COLUMN_M).astype(int), columns - 1)
+
+        inside, there = _near(ceiling, start, axis, length, wall.thickness / 2 + BAND_M)
+        face = np.zeros((columns, 40), dtype=bool)
+        face[raster(there), np.clip((ceiling[inside, 2] / HEIGHT_M).astype(int), 0, 39)] = True
+        lowest = face.argmax(axis=1)
+        runs = np.logical_and.accumulate(face | (np.arange(40) < lowest[:, None]), axis=1).sum(axis=1)  # top of the unbroken part
+        upright = face.any(axis=1) & (runs - lowest >= UPRIGHT)
+        if upright.mean() >= 0.5:  # labelled as ceiling, but it stands: the boarding between two roofs of different height
+            standing = upright[raster(there)]
+            along, height = np.concatenate((along, there[standing])), np.concatenate((height, ceiling[inside[standing], 2]))
+            rows = max(rows, int(np.median(runs[upright])))
+            top = max(top, rows * HEIGHT_M)
+
+        if rows > 0:
+            tall = np.zeros((columns, rows + 3), dtype=int)  # under a slope the wall is higher at one end
+            row = (height / HEIGHT_M).astype(int)
+            np.add.at(tall, (raster(along[row < rows + 3]), row[row < rows + 3]), 1)
+            tall = tall >= 3
+            surface, bottom = tall[:, :rows], np.where(tall.any(axis=1), tall.argmax(axis=1) * HEIGHT_M, np.nan)
+            on_floor, slope = np.zeros(columns, dtype=bool), np.zeros(columns, dtype=bool)
+            on_floor[raster(_near(floor, start, axis, length, max(wall.thickness / 2 - 0.03, 0.02))[1])] = True
+            place = raster(above)
+            slope[place[np.abs(ceiling[beside, 2] - bottom[place]) <= 0.25]] = True
+            weak = wall.evidence in ("one-sided", "sheet")
+            if weak or on_floor.mean() >= FLOOR_SEEN:
+                through, stations = _seen_through(scan.rays, start, axis, columns, rows, wall.thickness / 2 + CLEAR_M)
+                why = _why_refuted(surface, through, stations, on_floor, bottom, slope, weak, wall.exterior)
+                beyond = start + scan.faces[wall.face].facing * (wall.thickness / 2 + 0.25)
+                if why is None and weak and wall.exterior and top < SLOPE_M and len(np.unique(raster(_near(floor, beyond, axis, length, 0.15)[1]))) >= OPEN_ABOVE * columns:
+                    why = "indoors"  # the floor of the room goes on beyond it: what was seen from outdoors is the roof
+                if why:
+                    found[index] = why
+        if index in found:
+            leaf = np.concatenate((np.isin(frames[points, 3], (103, 104)), np.zeros(len(along) - len(points), dtype=bool)))
+            if all(_share(along[leaf & half] % (length / 2), height[leaf & half], length / 2, 0.2, min(2.0, top)) >= FRAMED for half in (along < length / 2, along >= length / 2)):
                 framed.add(index)  # in both halves: not a window that ends there
-        if index not in found and wall.evidence == "one-sided" and _stands_before_another(scan, index, lines):
+        elif wall.evidence == "one-sided" and _stands_before_another(scan, index, lines):
             found[index] = "doubled"
     return {index: why for index, why in found.items() if why == "doubled" or not _held(scan, lines, index, found, index in framed)}
 
@@ -95,12 +187,14 @@ def _held(scan: ScanWalls, lines: list[tuple[np.ndarray, np.ndarray, float]], in
     or crosses; an outer wall goes on in line at one end at least (the front beam of a canopy hangs between two crossing walls) or
     is ``framed``: posts and leaves of doors stand in it."""
     start, axis, length = lines[index]
+    if found[index] == "indoors" or found[index] == "hanging" and length < PASSABLE_M:
+        return False
     normal, sides, crossed = np.asarray((-axis[1], axis[0])), set(), set()
     for other, (first, direction, size) in enumerate(lines):
         if other in found:
             continue
         if abs(float(direction @ axis)) < 0.996:
-            if length <= PASSAGE_M or found[index] == "unseen":
+            if length <= PASSAGE_M or found[index] == "open":
                 line = LineString([first, first + direction * size])
                 reach = scan.walls[other].thickness / 2 + 0.10
                 crossed |= {side for side, tip in (("start", start), ("end", start + axis * length)) if line.distance(Point(tip)) <= reach}
@@ -133,11 +227,11 @@ def _stands_before_another(scan: ScanWalls, index: int, lines: list[tuple[np.nda
     return bool(covered.mean() >= 0.7)
 
 
-def without_unproven_walls(scan: ScanWalls) -> ScanWalls:
+def without_refuted_walls(scan: ScanWalls) -> ScanWalls:
     from dataclasses import replace
 
-    unproven = unproven_walls(scan)
-    return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if index not in unproven]) if unproven else scan
+    refuted = refuted_walls(scan)
+    return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if index not in refuted]) if refuted else scan
 
 
 def columns_once(plan: Any) -> int:
@@ -168,6 +262,34 @@ def _hangs(along: np.ndarray, height: np.ndarray, length: float) -> bool:
     np.add.at(shown, (column[keep], (height[keep] / HEIGHT_M).astype(int)), 1)
     seen = shown >= 3
     return bool(((np.where(seen.any(axis=1), seen.argmax(axis=1), 0) * HEIGHT_M) > STANDS_M).mean() >= 0.5)
+
+
+IN_FLIGHT = 0.7  # share of a piece of furniture over the outline of a flight that puts it in the flight
+UNDER_FLIGHT = 0.4  # of its height that must fit below the flight at its middle: a wedge-shaped cupboard under a stair fills about half
+
+
+def furniture_off_the_flights(plan: Any) -> int:
+    """Remove from ``plan`` the furniture that stands in a flight (its steps were taken for an object); returns how many.
+
+    What has room below the flight, a cupboard under the stair, stays."""
+    upm, kept = float(plan.units_per_metre), []
+    for item in plan.furniture:
+        shape = Polygon(np.asarray(item.footprint, dtype=float)).buffer(0) if item.footprint is not None and len(item.footprint) >= 3 else Polygon()
+        in_flight = False
+        for stair in plan.stairs or []:
+            if shape.is_empty or not stair.get("tread_depth_m") or shape.intersection(Polygon(np.asarray(stair["footprint"], dtype=float)).buffer(0)).area < IN_FLIGHT * shape.area:
+                continue
+            turn, slope = math.radians(float(stair["direction_deg"])), float(stair["riser_height_m"]) / float(stair["tread_depth_m"])
+            run = float((np.asarray((shape.centroid.x, shape.centroid.y)) - np.asarray(stair["start"], dtype=float)) @ (math.cos(turn), math.sin(turn))) / upm
+            bottom = float(item.z_min) if item.z_min is not None else float(plan.floor_z)
+            height = (float(item.z_max) - bottom) / upm if item.z_max is not None else float(item.default_height_m or 0.8)
+            underside = (float(stair["from_z"]) - bottom) / upm + run * slope - float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
+            in_flight |= underside < UNDER_FLIGHT * height
+        if not in_flight:
+            kept.append(item)
+    removed = len(plan.furniture) - len(kept)
+    plan.furniture = kept
+    return removed
 
 
 def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:

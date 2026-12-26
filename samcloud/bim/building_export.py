@@ -216,7 +216,8 @@ def _cut_ceilings(scene: Scene, storey_id: str, hole: Polygon) -> bool:
     hole-free pieces (extra pieces get derived ids). False when no ceiling touches the hole."""
     from shapely.validation import make_valid
 
-    from samcloud.bim.scene_builder import _polygons, _without_holes
+    from samcloud.bim.core.model.elements import StairOver
+    from samcloud.bim.scene_builder import _polygons, _ring, _without_holes
 
     cut = False
     for key, ceiling in [(key, item) for key, item in scene.elements.items() if isinstance(item, CeilingElement) and item.storey_id == storey_id]:
@@ -228,7 +229,9 @@ def _cut_ceilings(scene: Scene, storey_id: str, hole: Polygon) -> bool:
         for index, piece in enumerate(pieces):
             ring = [(float(x), float(y)) for x, y in list(piece.exterior.coords)[:-1]]
             element_id = key if index == 0 else str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/void/{index}"))
-            scene.elements[element_id] = ceiling.model_copy(update={"id": element_id, "params": ceiling.params.model_copy(update={"outline": ring})})
+            upstands = [StairOver(outline=_ring(part), plane=item.plane) for item in ceiling.params.upstands if (strip := Polygon(item.outline).buffer(0)).distance(piece) < 1e-3
+                        for part in _polygons(strip.difference(hole)) if part.area >= 0.005 and part.distance(piece) < 1e-3]
+            scene.elements[element_id] = ceiling.model_copy(update={"id": element_id, "params": ceiling.params.model_copy(update={"outline": ring, "upstands": upstands})})
         cut = True
     return cut
 
@@ -280,8 +283,11 @@ EDGE_CLOSURE_M = 0.20  # width of the strip that closes the storey between a low
 
 def close_storey_edges(scene: Scene) -> int:
     """Close the slot between the ceilings of a storey and the floor slab above along the outline of the storey and its shafts: a
-    suspended ceiling or a slab of unknown thickness leaves the space above the ceiling open to the outside.  Returns the strips added."""
+    suspended ceiling or a slab of unknown thickness leaves the space above the ceiling open to the outside.  The edge of the ceiling
+    itself reaches up to the slab (``upstands``).  Returns the number of ceilings changed."""
     from shapely.ops import unary_union
+
+    from samcloud.bim.core.model.elements import StairOver
 
     from samcloud.bim.scene_builder import _polygons, _ring, _without_holes
 
@@ -296,18 +302,11 @@ def close_storey_edges(scene: Scene) -> int:
         edge = storey.difference(storey.buffer(-EDGE_CLOSURE_M, join_style=2))
         for key, ceiling, outline in flat:
             top = float(ceiling.params.elevation + ceiling.params.thickness)
-            for slab, underside in slabs:
-                if underside - top < 0.02:
-                    continue
-                strips = [piece for part in _polygons(outline.intersection(edge).intersection(slab)) if part.area > 0.01 for piece in _without_holes(part)]
-                for piece in strips:
-                    ring = _ring(piece)
-                    added += 1
-                    element_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/edge/{added}"))
-                    scene.elements[element_id] = ceiling.model_copy(update={
-                        "id": element_id, "name": f"Ceiling edge {added}", "tag": f"CE{added:02d}", "evidence": {"steps": True, "closure": True},
-                        "params": ceiling.params.model_copy(update={"outline": ring, "elevation": top, "thickness": min(underside - top, 2.0), "rises_to": (0.0, 0.0, underside), "trim_to_walls": False, "region_seed": None}),
-                    })
+            strips = [StairOver(outline=_ring(piece), plane=(0.0, 0.0, underside)) for slab, underside in slabs if underside - top >= 0.02
+                      for part in _polygons(outline.intersection(edge).intersection(slab)) if part.area > 0.01 for piece in _without_holes(part)]
+            if strips:
+                added += 1
+                scene.elements[key] = ceiling.model_copy(update={"params": ceiling.params.model_copy(update={"upstands": [*ceiling.params.upstands, *strips]})})
     return added
 
 

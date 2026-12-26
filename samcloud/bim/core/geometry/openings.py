@@ -20,6 +20,7 @@ from shapely.geometry import box
 from shapely.ops import unary_union
 
 from samcloud.bim.core.geometry._math import Vec3
+from samcloud.bim.core.geometry.roof import volume_in
 from samcloud.bim.core.geometry.walls import TOLERANCE, OpeningCut, WallGeometry
 from samcloud.bim.core.model import (
     DoorElement,
@@ -205,6 +206,8 @@ def apply_openings(wall: WallGeometry, openings: Sequence[OpeningGeometry]) -> W
         rectangles.append(rectangle)
         cuts.append(OpeningCut(opening.element_id, s_min, s_max, z_min, z_max, rectangle.area))
     cut_area = float(unary_union(rectangles).area) if rectangles else 0.0
+    if wall.top_faces and rectangles:  # only what stands there: the body ends below the ceiling, a flight or another wall
+        cut_area = min(volume_in(wall, unary_union(rectangles)) / wall.thickness, wall.gross_side_area)
     return dataclasses.replace(
         wall,
         opening_cuts=tuple(cuts),

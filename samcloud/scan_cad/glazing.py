@@ -374,7 +374,60 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
         faces.append(ScanFace(front + band.direction * first, front + band.direction * last, band.facing, False, solid))
         walls.append(ScanWall(len(faces) - 1, 0.0, last - first, thickness, exterior, evidence))
         windows += [replace(pane, center=band.start + band.direction * at + band.facing * offset, thickness=thickness) for at, pane in zip(positions, panes)]
-    return ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays, scan.frames, scan.floor)
+    return _rows_to_next_wall(ScanWalls(faces, [wall for wall in walls if wall.end > wall.start], windows, fanlights, scan.frame_heads, scan.ceiling, scan.rays, scan.frames, scan.floor), points)
+
+
+HIDDEN_PANE_M = 1.80  # one pane with its posts
+PARAPET_M = (0.35, 1.25)
+WAY_OUT_M = 0.60  # a narrower gap in the sill is hidden, nobody walks through
+
+
+def _rows_to_next_wall(scan: ScanWalls, points: np.ndarray) -> ScanWalls:
+    """A glazed outer wall goes on to the next wall in its line or across it when a pane between them was not read (something hides
+    it) but its sill or parapet runs through.  A way out has none, and a glass door is glass below it as well."""
+    faces, walls = list(scan.faces), list(scan.walls)
+    for index, wall in enumerate(walls):
+        if not wall.exterior or not wall.evidence.startswith("glazing"):
+            continue
+        for side in (-1, 1):
+            wall = walls[index]
+            face = faces[wall.face]
+            axis, normal = face.direction * side, face.facing
+            tip = face.start + face.direction * (wall.end if side > 0 else wall.start) - normal * wall.thickness / 2
+            gap = math.inf
+            for other, beside in enumerate(walls):
+                if other == index:
+                    continue
+                line = faces[beside.face]
+                ends = np.asarray([line.start + line.direction * at - line.facing * beside.thickness / 2 for at in (beside.start, beside.end)]) - tip
+                along, across = ends @ axis, ends @ normal
+                if np.abs(across).max() <= 0.15:
+                    reach = float(along.min())
+                elif across.min() <= wall.thickness / 2 + 0.20 and across.max() >= -wall.thickness / 2 - 0.20 and np.ptp(along) <= 0.2 * np.ptp(across):
+                    reach = float(along.mean()) - beside.thickness / 2
+                else:
+                    continue
+                if reach > -0.05:
+                    gap = min(gap, reach)
+            count = int(math.ceil(gap / ALONG_M)) if ALONG_M < gap <= HIDDEN_PANE_M else 0
+            if not count:
+                continue
+            relative = points[:, :2] - tip
+            along = relative @ axis
+            near = (along >= 0) & (along < gap) & (np.abs(relative @ normal) <= DEPTH_M) & (points[:, 2] >= 0.10) & (points[:, 2] < PARAPET_M[1])
+            seen = np.zeros((count, 13), dtype=bool)
+            seen[(along[near] / ALONG_M).astype(int), (points[near, 2] / 0.10).astype(int)] = True
+            glass = near & (points[:, 3] == WINDOW_CODE) & (points[:, 2] < PARAPET_M[0])
+            sills = [seen[:, row] | seen[:, row + 1] for row in range(int(PARAPET_M[0] / 0.10), 12)]
+            if (len(np.unique((along[glass] / ALONG_M).astype(int))) >= 0.5 * count
+                    or min(max((b - a for a, b in _runs(~sill, 0)), default=0) for sill in sills) * ALONG_M > WAY_OUT_M):
+                continue
+            first, last = int(round(wall.start / ALONG_M)), int(round(wall.end / ALONG_M))
+            hidden, solid = np.ones(count, dtype=bool), face.solid[first:last]
+            begin, end = face.start + face.direction * (wall.start - (gap if side < 0 else 0.0)), face.start + face.direction * (wall.end + (gap if side > 0 else 0.0))
+            faces.append(replace(face, start=begin, end=end, solid=np.concatenate((hidden, solid) if side < 0 else (solid, hidden))))
+            walls[index] = replace(wall, face=len(faces) - 1, start=0.0, end=wall.end - wall.start + gap)
+    return replace(scan, faces=faces, walls=walls)
 
 
 def _open_below(points: np.ndarray, pane: Pane) -> bool:

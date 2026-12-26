@@ -237,9 +237,9 @@ def segments(scene: Scene) -> None:
 # --------------------------------------------------------------------------- the hook
 
 RULES = ("reflections", "stairs", "doors", "door_leaves", "windows", "behind_glass", "ground", "fences",
-         "segments", "persons", "zones")  # zones last: the votes belong to the old zone
+         "segments", "persons", "zones", "open_air")  # zones and open_air last: the votes belong to the old zone
 # The others showed no gain on the benchmark; for persons no labelled case was at hand.
-DEFAULT = ("reflections", "stairs", "doors", "door_leaves", "ground", "fences", "zones")
+DEFAULT = ("reflections", "stairs", "doors", "door_leaves", "ground", "fences", "zones", "open_air")
 
 
 def apply_rules(cells, result: dict[str, np.ndarray], workspace, *, only=DEFAULT) -> dict:
@@ -250,6 +250,7 @@ def apply_rules(cells, result: dict[str, np.ndarray], workspace, *, only=DEFAULT
     from samcloud.classification.custom import load_project_classes
     from samcloud.engine.export_las import classification_codes
 
+    from .open_air import open_air
     from .persons import persons
     from .reflections import reflections
     from .terrain import ground, zones
@@ -259,7 +260,7 @@ def apply_rules(cells, result: dict[str, np.ndarray], workspace, *, only=DEFAULT
     steps = {"reflections": lambda s: reflections(s, workspace), "stairs": stairs, "doors": doors,
              "door_leaves": door_leaves, "windows": windows,
              "behind_glass": lambda s: behind_glass(s, workspace), "ground": ground, "fences": fences, "segments": segments,
-             "persons": lambda s: persons(s, workspace), "zones": zones}
+             "persons": lambda s: persons(s, workspace), "zones": zones, "open_air": open_air}
     unknown = set(only) - set(RULES)
     if unknown:
         raise ValueError(f"Unknown scan rules: {sorted(unknown)}")

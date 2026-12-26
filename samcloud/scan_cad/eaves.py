@@ -28,7 +28,8 @@ OFF_SLOPE_M, ON_SLOPE_SHARE = 0.12, 0.7
 BIN_M = 0.10  # along a column: the roof is its highest surface, foil and boxes hang or stand below
 SAME_EDGE_M, MAX_HOLE_M = 0.30, 3.0  # of the outermost roof points; between the columns may be a chimney, foil or stored boxes
 GABLE_REACH_M = 1.0  # from the last column to the gable
-MIN_EAVE_M = 2.5  # the underside of a stair is narrower
+MIN_EAVE_M = 2.5  # the underside of a stair is narrower ...
+MIN_CLOSED_EAVE_M, ROOF_STOREY_M = 1.2, 1.4  # ... but beside a dormer a strip between two walls is roof, where a quarter of the ceiling is this low
 KNEE_REACH_M = 0.75  # a room reaches this close to where the slope is SLOPE_HEIGHT_M high
 OVERHANG_M = 0.80  # a verge board stands no further outside the gable
 
@@ -58,6 +59,7 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
         return eaves
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
     tree = STRtree(bands) if bands else None
+    roof_storey = float(np.percentile(ceiling[:, 2], 25)) < ROOF_STOREY_M
     for angle in (theta + quarter * math.pi / 2 for quarter in range(4)):
         along = np.array([math.cos(angle), math.sin(angle)])
         normal = np.array([-along[1], along[0]])
@@ -96,7 +98,7 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
             else:
                 groups.append([item])
         for group in groups:
-            if len(group) * COLUMN_M < MIN_EAVE_M:
+            if len(group) * COLUMN_M < (MIN_CLOSED_EAVE_M if roof_storey else MIN_EAVE_M):
                 continue
             _, at, knee, seen = (float(value) for value in np.median(np.asarray(group), axis=0))
             ends, gables = [group[0][0] - COLUMN_M / 2, group[-1][0] + COLUMN_M / 2], [False, False]
@@ -110,6 +112,8 @@ def find_eaves(scan: ScanWalls, theta: float) -> list[Eave]:
                             gaps.append(gap)
                 if gaps:
                     ends[side], gables[side] = ends[side] + outward * min(gaps), True
+            if len(group) * COLUMN_M < MIN_EAVE_M and not all(gables):
+                continue
             eaves.append(Eave(angle, at, knee, seen, ends[0], ends[1], (gables[0], gables[1])))
     return eaves
 

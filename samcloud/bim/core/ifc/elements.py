@@ -38,7 +38,6 @@ import ifcopenshell.api.type
 import ifcopenshell.util.element
 from shapely.geometry import Polygon
 from shapely.geometry.polygon import orient
-from shapely.ops import unary_union
 
 from samcloud.bim.core.geometry import (
     CeilingGeometry,
@@ -47,7 +46,7 @@ from samcloud.bim.core.geometry import (
     SlabGeometry,
     WallGeometry,
 )
-from samcloud.bim.core.geometry.roof import TopFace, ceiling_plane, prism_mesh
+from samcloud.bim.core.geometry.roof import TopFace, ceiling_plane, connected, prism_mesh, upstand_faces
 from samcloud.bim.core.ifc import identity, shapes
 from samcloud.bim.core.ifc.context import ExportContext, is_a
 from samcloud.bim.core.ifc.ids import set_guid
@@ -261,17 +260,12 @@ def write_walls(ctx: ExportContext) -> None:
             def in_wall(x: float, y: float) -> tuple[float, float]:
                 return (x - ax) * dx + (y - ay) * dy, -(x - ax) * dy + (y - ay) * dx
 
-            if all(face.plane[:2] == (0.0, 0.0) for face in geometry.top_faces):
+            groups = [[geometry.top_faces[index] for index in group] for group in connected([face.outline for face in geometry.top_faces])]
+            if all(len(group) == 1 and group[0].plane[:2] == (0.0, 0.0) for group in groups):
                 body = shapes.swept_solid_representation(ctx, [
-                    shapes.extrusion(f, shapes.polygon_profile(f, *_rings(face.outline, in_wall)), face.plane[2] - geometry.base_z) for face in geometry.top_faces
+                    shapes.extrusion(f, shapes.polygon_profile(f, *_rings(face.outline, in_wall)), face.plane[2] - geometry.base_z) for (face,) in groups
                 ])
             else:
-                if any(face.outline.buffer(-0.45 * geometry.thickness).is_empty for face in geometry.top_faces):
-                    # a step runs along inside the wall: openings cannot be cut out of one body with such slivers, viewers then lose the wall
-                    groups = [[face] for face in geometry.top_faces]
-                else:
-                    parts = unary_union([face.outline.buffer(1e-4) for face in geometry.top_faces])
-                    groups = [[face for face in geometry.top_faces if face.outline.intersects(part)] for part in getattr(parts, "geoms", [parts])]
                 meshes = [prism_mesh(group, geometry.base_z) for group in groups]
                 body = shapes.tessellation_representation(ctx, [
                     shapes.triangulated_face_set(f, [(*in_wall(x, y), z - geometry.base_z) for x, y, z in vertices], triangles) for vertices, triangles in meshes if triangles
@@ -483,11 +477,14 @@ def write_ceilings(ctx: ExportContext) -> None:
             ceiling.PredefinedType = "USERDEFINED"
             ceiling.ObjectType = "CEILING"
 
-        if geometry.rises_to is not None:
+        if geometry.rises_to is not None or geometry.upstands:
             ox, oy = geometry.origin
-            a, b, c = geometry.rises_to
-            face = TopFace(geometry.polygon(geometry.origin), (a, b, a * ox + b * oy + c))
-            vertices, triangles = prism_mesh([face], ceiling_plane(geometry, geometry.origin))
+            if geometry.rises_to is not None:
+                a, b, c = geometry.rises_to
+                faces = [TopFace(geometry.polygon(geometry.origin), (a, b, a * ox + b * oy + c))]
+            else:
+                faces = upstand_faces(geometry, geometry.origin)
+            vertices, triangles = prism_mesh(faces, ceiling_plane(geometry, geometry.origin))
             low = min(z for *_, z in vertices)
             shapes.place(ctx, ceiling, (ox, oy, low))
             body = shapes.triangulated_face_set(f, [(x, y, z - low) for x, y, z in vertices], triangles)

@@ -178,8 +178,10 @@ class CeilingParams(ParamsBase):
     """Plan point inside the piece this ceiling takes when the walls split the envelope (the
     largest piece when None)."""
     rises_to: Point3 | None = None
-    """``(a, b, c)``: the body reaches from its underside up to the plane ``z = a x + b y + c`` instead of a thickness (the
-    vertical closure between two ceilings of different height)."""
+    """``(a, b, c)``: the body reaches from its underside up to the plane ``z = a x + b y + c`` instead of a thickness (the closure
+    between the foot of a roof and the floor)."""
+    upstands: list[StairOver] = Field(default_factory=list)
+    """Strips along its edge where the ceiling reaches up to a plane: a higher ceiling beside it or the floor slab above."""
 
     @model_validator(mode="after")
     def _validate(self) -> CeilingParams:

@@ -26,6 +26,8 @@ SLOPED_SHARE = 0.25  # of the ceiling seen in a room: it lies under the roof
 ON_ROOF_M = 0.20
 MIN_FACE_M2 = 1.0  # of a roof slope in one room
 MIN_STRIP_M2 = 0.75
+WAIST_M = (-0.10, 0.70)  # below the treads: the underside of a flight with its slab
+MIN_OWN_M2 = 0.5  # a smaller piece above a room is a remnant between beams: it joins the one beside it
 MIN_LEVEL_M2 = 1.0  # a flat part under a roof: collar beams boarded up, the flat roof of a dormer
 
 
@@ -145,6 +147,20 @@ def ceiling_mask(points: np.ndarray, grid: Any, upm: float) -> np.ndarray:
     return seen.repeat(step, axis=0).repeat(step, axis=1)[: grid.height, : grid.width]
 
 
+def _without_flights(points: np.ndarray, plan: Any, upm: float) -> np.ndarray:
+    """Without the undersides of the flights of the storey: they slope like a roof but cover no room."""
+    for stair in getattr(plan, "stairs", None) or []:
+        if not stair.get("tread_depth_m") or len(stair.get("footprint") or []) < 3:
+            continue
+        turn = math.radians(float(stair["direction_deg"]))
+        slope = float(stair["riser_height_m"]) / float(stair["tread_depth_m"])
+        along = (points[:, 0] - float(stair["start"][0]) / upm) * math.cos(turn) + (points[:, 1] - float(stair["start"][1]) / upm) * math.sin(turn)
+        below = (float(stair["from_z"]) - plan.floor_z) / upm + slope * along - points[:, 2]
+        over = contains_xy(Polygon(np.asarray(stair["footprint"], dtype=float) / upm).buffer(0.30, join_style=2), points[:, 0], points[:, 1])
+        points = points[~(over & (below >= WAIST_M[0]) & (below <= WAIST_M[1] * math.hypot(1.0, slope)))]
+    return points
+
+
 def apply_ceilings(plan: Any, points: np.ndarray, storey_m: float) -> None:
     """Write the measured ceiling plateaus (``points``: x, y in metres, height above the floor) into the rooms of ``plan``.
 
@@ -153,6 +169,7 @@ def apply_ceilings(plan: Any, points: np.ndarray, storey_m: float) -> None:
     upm = float(plan.units_per_metre)
     outlines = [Polygon(np.asarray(room.polygon["exterior"], dtype=float) / upm).buffer(0) for room in plan.rooms]
     axis = main_axis([outline for outline in outlines if outline.geom_type == "Polygon"])
+    points = _without_flights(points, plan, upm)
     planes = roof_planes(turned(points[points[:, 2] <= storey_m], axis))
     for room, outline in zip(plan.rooms, outlines):
         if outline.geom_type != "Polygon":
@@ -169,6 +186,8 @@ def apply_ceilings(plan: Any, points: np.ndarray, storey_m: float) -> None:
             for part, plane in sorted(roof, key=lambda item: Polygon(item[0].exterior).area):
                 part, (a, b, c) = turned_back(part, axis), plane_turned_back(plane, axis)
                 own_part = part.intersection(outline)
+                if own_part.area < MIN_OWN_M2 and own_part.area < 0.5 * outline.area:
+                    continue
                 z = a * part.centroid.x + b * part.centroid.y + c
                 if own_part.area > 0:
                     weighted, area = weighted + own_part.area * max(a * own_part.centroid.x + b * own_part.centroid.y + c, 0.0), area + own_part.area

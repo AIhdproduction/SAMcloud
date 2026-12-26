@@ -45,6 +45,7 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
 
     from samcloud.bim.building_export import level_plan_models
     from samcloud.engine.ply_io import write_classified_ply
+    from samcloud.scan.open_air import HOUSE_M, plants_and_fences
 
     source = clouds_dir(project) / f"{OUTDOOR}.las"
     if not source.is_file():
@@ -61,12 +62,18 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
     for index in range(len(codes) - 1, 0, -1):
         internal[codes[index]] = index
     internal[[6, 100, 103, 104]] = 0  # the facade belongs to the storeys: no second building shell from its outer face
-    ground = terrain_height(xyz, np.asarray(cloud.classification))
+    las_code = np.array(cloud.classification, dtype=np.uint8)
+    ground = terrain_height(xyz, las_code)
     house = _house(level_plan_models(project), -math.inf if ground is None else ground)
+    around = house.buffer(HOUSE_M)
+    prepare(around)
+    # what a station in the yard, taken for an indoor one, called furniture or a door
+    for code, rows in plants_and_fences(xyz[keep], las_code[keep], ~contains_xy(around, xyz[keep, 0], xyz[keep, 1])).items():
+        las_code[keep[rows]] = code
     if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
         near = house.buffer(FACADE_GREEN_M)
         prepare([house, near])
-        plants = np.isin(np.asarray(cloud.classification)[keep], (3, 4, 5))
+        plants = np.isin(las_code[keep], (3, 4, 5))
         x, y = xyz[keep, 0], xyz[keep, 1]
         keep = keep[~(contains_xy(house, x, y) | plants & contains_xy(near, x, y))]
     colour = np.column_stack((cloud.red, cloud.green, cloud.blue))[keep]
@@ -74,7 +81,7 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
     (target / "products" / "classified").mkdir(parents=True, exist_ok=True)
     target.joinpath(*SCAN_VIEWS).write_text(json.dumps({"stations": []}), encoding="utf-8")  # scan marker: real metres
     write_classified_ply(target / "products" / "classified" / "classified.ply", xyz[keep],
-                         (colour >> 8 if colour.max(initial=0) > 255 else colour).astype(np.uint8), internal[np.asarray(cloud.classification)[keep]])
+                         (colour >> 8 if colour.max(initial=0) > 255 else colour).astype(np.uint8), internal[las_code[keep]])
     return target
 
 

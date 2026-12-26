@@ -24,6 +24,7 @@ GRID = 1e-5  # plan coordinates of the split (m)
 SAME_Z = 2e-3  # heights this close at one plan point are one height (m)
 MIN_HEIGHT = 0.02  # a body lower than this ends (m)
 MIN_PART_M2 = 1e-5
+PINCH_M = 1e-3
 
 Plane = tuple[float, float, float]
 """z = a x + b y + c in the local frame."""
@@ -96,6 +97,16 @@ def top_z(faces: Sequence[TopFace]) -> float:
 
 def _node(x: float, y: float) -> tuple[int, int]:
     return (round(x / GRID), round(y / GRID))
+
+
+def _triangles(rings: list[list[tuple[float, float]]]) -> list[list[tuple[int, int]]]:
+    """Grid nodes of the triangles of one cell, counter-clockwise."""
+    try:
+        parts = shapely.constrained_delaunay_triangles(Polygon(rings[0], rings[1:])).geoms
+        return [[_node(x, y) for x, y in list(orient(part).exterior.coords)[:3]] for part in parts]
+    except shapely.errors.GEOSException:  # a sliver thinner than the grid has no convex corner; a fan keeps the body closed
+        nodes = [_node(x, y) for x, y in rings[0]]
+        return [[nodes[0], p, q] for p, q in zip(nodes[1:], nodes[2:])]
 
 
 def prism_mesh(faces: Sequence[TopFace], base: float | Plane) -> tuple[list[Vec3], list[Triangle]]:
@@ -189,8 +200,7 @@ def prism_mesh(faces: Sequence[TopFace], base: float | Plane) -> tuple[list[Vec3
             triangles.append(corners)  # type: ignore[arg-type]
 
     for index, own in enumerate(rings):
-        for triangle in shapely.constrained_delaunay_triangles(Polygon(own[0], own[1:])).geoms:
-            corners = [_node(x, y) for x, y in list(orient(triangle).exterior.coords)[:3]]
+        for corners in _triangles(own):
             add(*(vertex(node, top_level(index, node)) for node in corners))
             add(*(vertex(node, 0) for node in reversed(corners)))
     for (p, q), index in sides.items():
@@ -222,7 +232,28 @@ def under_ceilings(wall: WallGeometry, ceilings: Sequence[CeilingGeometry], orig
     faces = top_faces(footprint, pieces, wall.base_z)
     if not faces:
         return replace(wall, length=0.0, issues=(*wall.issues, "the roof lies on the floor over the whole wall"))
-    return _with_top(wall, faces)
+    return _with_top(wall, over_whole_width(faces, wall, origin))
+
+
+def over_whole_width(faces: list[TopFace], wall: WallGeometry, origin: Vec2) -> list[TopFace]:
+    """``faces`` without a step along inside the wall (the ceilings on its two sides differ in height): the higher side takes the whole
+    thickness there, so the wall stays one body that openings can be cut from."""
+    (dx, dy), (ax, ay) = wall.direction, (wall.axis_start[0] - origin[0], wall.axis_start[1] - origin[1])
+
+    def along(face: TopFace) -> tuple[float, float]:
+        places = [(x - ax) * dx + (y - ay) * dy for x, y in face.outline.exterior.coords]
+        return min(places), max(places)
+
+    spans = [along(face) for face in faces]
+    if not any(high - low > wall.thickness and face.outline.area < 0.9 * (high - low) * wall.thickness for face, (low, high) in zip(faces, spans)):
+        return faces
+    footprint, taken, whole = shapely.union_all([face.outline for face in faces]), Polygon(), []
+    reach = 2 * wall.thickness + 1.0
+    for face, (low, high) in sorted(zip(faces, spans), key=lambda item: -item[0].z(*item[0].outline.centroid.coords[0])):
+        band = Polygon([(ax + dx * s - dy * t, ay + dy * s + dx * t) for s, t in ((low, -reach), (high, -reach), (high, reach), (low, reach))])
+        whole += [TopFace(part, face.plane) for part in _parts(footprint.intersection(band).difference(taken))]
+        taken = taken.union(band)
+    return whole
 
 
 def under_stairs(wall: WallGeometry, over: Sequence[tuple[Polygon, Plane]], origin: Vec2) -> WallGeometry:
@@ -255,8 +286,28 @@ def under_stairs(wall: WallGeometry, over: Sequence[tuple[Polygon, Plane]], orig
 def without_regions(wall: WallGeometry, regions: Sequence[Polygon], origin: Vec2) -> WallGeometry:
     """``wall`` without its body in ``regions`` (local frame), which another wall fills."""
     faces = list(wall.top_faces) or [TopFace(Polygon(wall.footprint_relative_to(origin)), (0.0, 0.0, wall.top_z))]
-    rest = [replace(face, outline=part) for face in faces for part in _parts(face.outline.difference(shapely.union_all(list(regions))))]
+    body = shapely.union_all([face.outline for face in faces]).difference(shapely.union_all(list(regions)))
+    body = body.buffer(-PINCH_M, join_style=2).buffer(0.9 * PINCH_M, join_style=2)  # parts joined only at a corner or by a hair are no closed body
+    rest = [replace(face, outline=part) for face in faces for part in _parts(face.outline.intersection(body))]
     return _with_top(wall, rest) if rest else replace(wall, length=0.0, issues=(*wall.issues, "another wall stands where the whole wall is"))
+
+
+def volume_in(wall: WallGeometry, openings: Polygon) -> float:
+    """Volume of the body of a wall with ``top_faces`` inside ``openings`` (side view: distance along the wall, height above its base)."""
+    (dx, dy), ax, ay = wall.direction, wall.axis_start[0] - wall.origin[0], wall.axis_start[1] - wall.origin[1]
+    breaks = sorted({s for part in _parts(openings) for ring in (part.exterior, *part.interiors) for s, _z in ring.coords})
+    low, high = min(openings.bounds[1], 0.0) - 1.0, openings.bounds[3] + 1.0
+    reach, removed = 2 * wall.thickness + 1.0, 0.0
+    for start, end in zip(breaks, breaks[1:]):
+        band = Polygon([(ax + dx * (s - wall.s_start) - dy * t, ay + dy * (s - wall.s_start) + dx * t) for s, t in ((start, -reach), (end, -reach), (end, reach), (start, reach))])
+        crossed = LineString([((start + end) / 2, low), ((start + end) / 2, high)]).intersection(openings)
+        levels = [(part.bounds[1], part.bounds[3]) for part in getattr(crossed, "geoms", [crossed]) if part.length > 0]
+        for face in wall.top_faces:
+            for part in _parts(face.outline.intersection(band)):
+                for bottom, top in levels:
+                    over = [volume([TopFace(piece, face.plane) for piece in _above(part, face.plane, wall.base_z + z)], wall.base_z + z) for z in (bottom, top)]
+                    removed += over[0] - over[1]
+    return removed
 
 
 def _with_top(wall: WallGeometry, faces: Sequence[TopFace]) -> WallGeometry:
@@ -265,18 +316,45 @@ def _with_top(wall: WallGeometry, faces: Sequence[TopFace]) -> WallGeometry:
     return replace(wall, top_faces=tuple(faces), top_z=top, height=top - wall.base_z, gross_side_area=side, net_side_area=side, gross_volume=body, net_volume=body)
 
 
-def closures(ceilings: Sequence[tuple[Polygon, Plane]], width: float) -> list[tuple[Polygon, Plane, Plane]]:
-    """Vertical strips where a ceiling piece borders on a higher one: ``(outline, underside, upper plane)``; the strip lies under the
-    edge of the higher piece, so neither ceiling is covered."""
+def upstand_faces(ceiling: CeilingGeometry, origin: Vec2) -> list[TopFace]:
+    """Top faces of a ceiling with strips that reach higher (:func:`prism_mesh` with its underside as base makes one body of them)."""
+    a, b, c = ceiling_plane(ceiling, origin)
+    regions = [(Polygon([(x - origin[0], y - origin[1]) for x, y in outline]).buffer(0), (plane[0], plane[1], plane[0] * origin[0] + plane[1] * origin[1] + plane[2]))
+               for outline, plane in ceiling.upstands]
+    regions.append((ceiling.polygon(origin).buffer(0), (a, b, c + ceiling.thickness)))
+    faces, taken = [], Polygon()
+    for region, plane in regions:
+        faces += [TopFace(part, plane) for part in _parts(shapely.set_precision(region.difference(taken), GRID))]
+        taken = taken.union(region)
+    whole = connected([face.outline for face in faces])  # a strip that only touches it with a corner is no part of the body
+    if len(whole) > 1:
+        body = max(whole, key=lambda group: sum(faces[index].outline.area for index in group))
+        faces = [faces[index] for index in body]
+    return faces
+
+
+def connected(outlines: Sequence[Polygon]) -> list[list[int]]:
+    """Indices of the outlines that share an edge, group by group."""
+    joined = shapely.union_all([outline.buffer(1e-4, join_style=2) for outline in outlines]).buffer(-3e-4, join_style=2).buffer(3e-4, join_style=2)
+    parts = [part for part in getattr(joined, "geoms", [joined]) if part.area > 0]
+    groups: dict[int, list[int]] = defaultdict(list)
+    for index, outline in enumerate(outlines):
+        groups[max(range(len(parts)), key=lambda k: parts[k].intersection(outline).area, default=0)].append(index)
+    return list(groups.values())
+
+
+def closures(ceilings: Sequence[tuple[Polygon, Plane]], width: float) -> list[tuple[Polygon, int, Plane]]:
+    """Vertical strips where a ceiling piece borders on a higher one: ``(outline, index of the lower piece, upper plane)``; the strip lies
+    under the edge of the higher piece, so neither ceiling is covered."""
     found = []
-    for low, low_plane in ceilings:
+    for index, (low, low_plane) in enumerate(ceilings):
         around = low.buffer(width, join_style=2)
         for high, high_plane in ceilings:
             if high is low or not around.intersects(high):
                 continue
             strip = around.intersection(high).difference(low)
             rise = (high_plane[0] - low_plane[0], high_plane[1] - low_plane[1], high_plane[2] - low_plane[2])
-            found += [(piece, low_plane, high_plane) for part in _parts(strip) for piece in _above(part, rise, MIN_HEIGHT) if piece.area >= width * 0.05]
+            found += [(piece, index, high_plane) for part in _parts(strip) for piece in _above(part, rise, MIN_HEIGHT) if piece.area >= width * 0.05]
     return found
 
 
@@ -286,4 +364,4 @@ def touches_slope(ceilings: Sequence[tuple[Polygon, Plane]], region: Polygon) ->
     return any(abs(a) + abs(b) > 1e-6 for a, b, _ in over) or (bool(over) and max(c for *_, c in over) - min(c for *_, c in over) > SAME_Z)
 
 
-__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "volume", "without_regions"]
+__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "connected", "over_whole_width", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "upstand_faces", "volume", "volume_in", "without_regions"]
