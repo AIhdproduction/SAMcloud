@@ -428,7 +428,8 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     assert all(entity.dxf.color == 256 and not entity.dxf.hasattr("true_color") for entity in space)
 
 
-def test_the_ground_reaches_the_house_and_far_scraps_go():
+@pytest.mark.parametrize("reaches", [42, 39])
+def test_the_ground_reaches_the_house_and_far_scraps_go(reaches):
     """A strip beside the house was hidden, and through a gap a little ground far away was seen with a tree on it."""
     from shapely.geometry import Point, Polygon, box
 
@@ -449,6 +450,16 @@ def test_the_ground_reaches_the_house_and_far_scraps_go():
     assert sum(part.area for part in strip) == pytest.approx(1.5 * 10, abs=2.0) and all(part.intersection(house).area < 0.02 for part in strip)
     assert np.abs(vertices[:, 2] - 1.0).max() < 0.3  # as high as the ground beside it
     assert _site_ground(SimpleNamespace(elements={}), house)[0].is_empty
+
+    path = ground("path", -40, 0, -20, 0.8)  # narrow, but it leads to nothing that is left out
+    thread = ground("thread", 5, 14.9, reaches, 15.1)  # a sliver of the terrain mesh reaches to the scrap: it goes with it
+    elements[1] = ground("scrap", 40, 12, 44, 16)
+    elements[3] = tree("far", 42, 14)
+    corners = [(x, y, z) for x in (-10, 0) for y in (15, 25) for z in (0, 6)]  # a neighbour: the terrain has a hole there with a narrow rim
+    neighbour = SimpleNamespace(id="neighbour", kind="building", building_id=None, params=SimpleNamespace(vertices=corners))
+    rim = [ground("side", -10.6, 15, -10, 25), ground("behind", -10.6, 25, 0, 26.5)]
+    area, _, _, alone = _site_ground(SimpleNamespace(elements={item.id: item for item in [*elements, path, thread, neighbour, *rim]}), house)
+    assert alone == {"far"} and not area.intersects(box(13, 11, 50, 20)) and area.covers(Point(-39, 0.4)) and area.covers(Point(-5, 26))
 
 
 @pytest.mark.parametrize("bottom, over_house, floats", [(0.0, False, False), (6.0, False, True), (6.0, True, False)])
@@ -738,3 +749,20 @@ def test_a_stair_landing_is_no_storey_of_a_combined_capture(tmp_path, monkeypatc
         return [round(level["floor_z"], 1) for level in levels.detect_scan_levels(tmp_path, DxfProjectState(), xyz, codes)]
 
     assert floors(True) == [0.0, 2.8] and 1.4 in floors(False)
+
+def test_a_ceiling_seen_by_few_pictures_still_closes_the_storey_of_a_combined_capture(tmp_path, monkeypatch):
+    from samcloud.dxf.state import DxfProjectState
+    from samcloud.scan_cad import levels
+
+    parts = [(plane((0, 5), (0, 4), 0.0), 102), (plane((0, 1.2), (0, 1), 2.5), 101)]  # 1.2 of 20 m2 of the ceiling
+    xyz, codes = np.concatenate([p for p, _ in parts]), np.concatenate([np.full(len(p), code) for p, code in parts])
+    folder = tmp_path / "products" / "dxf"
+    folder.mkdir(parents=True)
+    np.savez(folder / "preview.npz", xyz=xyz, cls=codes, voxel_size=0.05, origin=np.zeros(3), scale_factor=1.0)
+
+    def heights(combined):
+        monkeypatch.setattr(levels, "is_combined", lambda _: combined)
+        monkeypatch.setattr(levels, "roofed_share", lambda *_: 1.0)
+        return [(round(level["floor_z"], 1), round(level["ceiling_z"], 1)) for level in levels.detect_scan_levels(tmp_path, DxfProjectState(), xyz, codes)]
+
+    assert heights(True) == heights(False) == [(0.0, 2.5)]

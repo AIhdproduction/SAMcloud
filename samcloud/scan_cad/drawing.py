@@ -116,10 +116,14 @@ def _import(source: Any, target: Any, wanted: Any) -> int:
 def _on_the_ground(entity: Any, area: Any) -> bool:
     """Terrain faces, contours and heights without an element belong to the connected ground of the site."""
     from ezdxf import bbox
+    from ezdxf.math import Vec3
     from shapely.geometry import Point
 
     if area.is_empty or not entity.dxf.layer.startswith("S-TOPO"):
         return True
+    if entity.dxftype() == "3DFACE":  # as in the model
+        corners = {corner.round(6) for corner in entity.wcs_vertices()}
+        return area.distance(Point(*(sum(corners, Vec3()) / len(corners)).vec2)) < 0.01
     extents = bbox.extents([entity], fast=True)
     return extents.has_data and area.distance(Point(*extents.center.vec2)) < 1.0 or entity.dxftype() == "SPLINE"
 

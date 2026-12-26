@@ -33,6 +33,7 @@ FRONT_RATIO = 2.5  # height to depth: a garage has 1, a detached house up to 2
 OWN_FRONT_SHARE = 0.25  # of a building of the outside that lies on the house of the storeys
 CARRIER_M = 1.0  # a railing stands at the edge of what carries it, a balcony reaches a little further
 SCRAP_SHARE, GROUND_GAP_M = 0.05, 2.0  # smaller pieces of ground, further away from the house, are scraps seen through a gap
+THREAD_M = 1.0  # narrower ground joins nothing: long thin triangles of the terrain reach towards scraps
 PLACES = ("vertices", "footprint", "axis", "outline", "center", "position", "start", "trunk_xy")
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
@@ -388,7 +389,17 @@ def _site_ground(outdoor: Any, house: Any) -> tuple[Any, np.ndarray, np.ndarray,
     if not corners or house.is_empty:
         return none
     shapes = np.concatenate(corners)
-    pieces = shapely.get_parts(shapely.union_all(shapely.polygons(shapes[:, :, :2]).tolist()).buffer(0.05, join_style=2))
+    ground = shapely.union_all(shapely.polygons(shapes[:, :, :2]).tolist()).buffer(0.05, join_style=2)
+    under = {e.id: shapely.MultiPoint(np.asarray(e.params.vertices, dtype=float)[:, :2]).convex_hull for e in outdoor.elements.values()
+             if ElementKind(e.kind).value == "building" and len(getattr(e.params, "vertices", None) or [])}
+    wide = shapely.get_parts(shapely.union_all([ground, *under.values()]).buffer(-THREAD_M / 2))  # the ground runs on under a building
+    scraps = shapely.Polygon()
+    if len(wide) > 1:
+        far = (shapely.area(wide) < SCRAP_SHARE * shapely.area(wide).max()) & (shapely.distance(wide, house) > GROUND_GAP_M)
+        hanging = shapely.get_parts(ground.difference(shapely.union_all(wide[~far]).buffer(THREAD_M)))
+        scraps = shapely.union_all(wide[far])
+        ground = ground.difference(shapely.union_all(hanging[shapely.distance(hanging, scraps) <= GROUND_GAP_M]))
+    pieces = shapely.get_parts(ground)
     largest = max(piece.area for piece in pieces)
     area = shapely.union_all([piece for piece in pieces if piece.area >= SCRAP_SHARE * largest or piece.distance(house) <= GROUND_GAP_M])
     reach = area.buffer(GROUND_GAP_M)
@@ -397,7 +408,8 @@ def _site_ground(outdoor: Any, house: Any) -> tuple[Any, np.ndarray, np.ndarray,
     for element in outdoor.elements.values():
         place = next((np.atleast_2d(np.asarray(value, dtype=float))[:, :2].mean(axis=0) for name in PLACES
                       if (value := getattr(element.params, name, None)) is not None and len(value)), None)
-        if place is not None and ElementKind(element.kind).value not in ("terrain", "pavement") and not reach.contains(shapely.Point(place)):
+        if place is not None and ElementKind(element.kind).value not in ("terrain", "pavement") and (
+                scraps.intersects(under[element.id]) if element.id in under else not reach.contains(shapely.Point(place))):
             alone.add(element.id)
     alone |= {element.id for element in outdoor.elements.values() if element.building_id in alone}
     both = shapely.union_all([area, house])
