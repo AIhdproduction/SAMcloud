@@ -14,7 +14,7 @@ in ``evidence["treads_assumed"]``.  Metres, heights above the storey floor."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -35,6 +35,7 @@ FLAT_M = 0.06  # height range of one tread ...
 LEVEL_SHARE = 0.6  # ... for this much of its cells
 HEAD_M = 0.60  # a surface this close below another one is its underside
 LAYERS = 3
+WALL_BINS = 5  # of 0.10 m above a tread: points in all but one of them are a wall (a riser fills two)
 CONTACT_M = 0.18  # nosing shadow between two treads
 MIN_PATCH_M2 = 0.012
 LANDING_RADIUS_M = 0.40  # a disc this large fits on no tread
@@ -61,6 +62,7 @@ class _Surface:
     patch: np.ndarray  # number of the patch, -1: none
     big: set[int]  # floors and landings
     height: dict[int, float]
+    solid: _Solid
 
 
 @dataclass(slots=True)
@@ -80,19 +82,20 @@ class _Run:
     from_z: float
     to_z: float
     landing_z: float | None = None
+    open: dict[int, np.ndarray] = field(default_factory=dict)  # cells of the treads without what is level behind a wall
 
 
 def detect_winding_stairs(points: LevelPoints, settings: StructureSettings, straight: list[Stair], top_m: float) -> tuple[list[Stair], list[Stair]]:
     """(stairs that turn, straight flights they replace)."""
     used = points.mask((FLOOR, STAIRS)) & (points.xyz[:, 2] >= -0.10) & (points.xyz[:, 2] <= top_m + 0.06)
     found: list[Stair] = []
-    for surface in _surfaces(points.xyz[used], points.codes[used] == STAIRS, settings):
+    for surface in _surfaces(points.xyz[used], points.codes[used] == STAIRS, points.xyz, settings):
         for run in _runs(surface, settings, top_m):
             stair = _round(run) or _winding(run)
             if stair is None:
                 continue
-            cells = np.vstack(list(run.treads.values()))
-            z = np.concatenate([np.full(len(part), run.from_z + number * run.riser) for number, part in run.treads.items()])
+            cells = np.vstack(list(run.open.values()))
+            z = np.concatenate([np.full(len(part), run.from_z + number * run.riser) for number, part in run.open.items()])
             stair.evidence["treads_fit"] = round(explained(stair, cells, z), 3)
             best = max((explained(other, cells, z) for other in straight if _same_place(other, stair)), default=0.0)
             if stair.evidence["treads_fit"] < max(0.5, best + BETTER_BY):
@@ -136,7 +139,7 @@ def explained(stair: Stair, xy: np.ndarray, z: np.ndarray, tolerance: float = 0.
 
 # ------------------------------------------------------------------------------------------------------------ level patches
 
-def _surfaces(xyz: np.ndarray, stair: np.ndarray, settings: StructureSettings) -> list[_Surface]:
+def _surfaces(xyz: np.ndarray, stair: np.ndarray, everything: np.ndarray, settings: StructureSettings) -> list[_Surface]:
     if int(stair.sum()) < settings.stair_min_points:
         return []
     low = xyz[:, :2].min(axis=0) - 1.0
@@ -152,13 +155,13 @@ def _surfaces(xyz: np.ndarray, stair: np.ndarray, settings: StructureSettings) -
             continue
         near = ndimage.binary_dilation(core, iterations=9)
         part = near[coarse[:, 0], coarse[:, 1]]
-        surface = _surface(xyz[part])
+        surface = _surface(xyz[part], everything)
         if surface is not None:
             result.append(surface)
     return result
 
 
-def _surface(xyz: np.ndarray) -> _Surface | None:
+def _surface(xyz: np.ndarray, everything: np.ndarray) -> _Surface | None:
     low = xyz[:, :2].min(axis=0)
     ij = np.floor((xyz[:, :2] - low) / CELL_M).astype(np.int64)
     shape = tuple(ij.max(axis=0) + 1)
@@ -215,7 +218,35 @@ def _surface(xyz: np.ndarray) -> _Surface | None:
         if level.mean() < LEVEL_SHARE:  # a ramp, clutter
             patch[group] = -1
             del height[name]
-    return _Surface(low + (np.column_stack((i, j)) + 0.5) * CELL_M, heights, patch, big, height)
+    return _Surface(low + (np.column_stack((i, j)) + 0.5) * CELL_M, heights, patch, big, height, _Solid(everything, low, shape))
+
+
+class _Solid:
+    """Where the points stand on top of each other: a wall above a tread."""
+
+    def __init__(self, xyz: np.ndarray, low: np.ndarray, shape: tuple[int, ...]) -> None:
+        self.low, self.base = low, float(xyz[:, 2].min()) if len(xyz) else 0.0
+        ij = np.floor((xyz[:, :2] - low) / CELL_M).astype(np.int64)
+        here = (ij >= 0).all(axis=1) & (ij[:, 0] < shape[0]) & (ij[:, 1] < shape[1])
+        level = np.floor((xyz[here, 2] - self.base) / 0.10).astype(np.int64)
+        self.filled = np.zeros((*shape, int(level.max(initial=0)) + 1), dtype=bool)
+        self.filled[ij[here, 0], ij[here, 1], level] = True
+
+    def above(self, i: np.ndarray, j: np.ndarray, z: np.ndarray) -> np.ndarray:
+        first = np.ceil((z + 0.05 - self.base) / 0.10).astype(np.int64)
+        count = np.zeros(first.shape, dtype=np.int64)
+        for level in (first + step for step in range(WALL_BINS)):
+            known = (level >= 0) & (level < self.filled.shape[2])
+            count += known & self.filled[i, j, np.where(known, level, 0)]
+        return count >= WALL_BINS - 1
+
+    def between(self, a: np.ndarray, b: np.ndarray, z: float) -> np.ndarray:
+        """Whether a wall stands between the points ``a`` and ``b`` (row by row)."""
+        result = np.zeros(len(a), dtype=bool)
+        for share in np.linspace(0.0, 1.0, 2 + int(np.hypot(*(b - a).T).max(initial=0.0) / CELL_M)):
+            i, j = np.floor((a + share * (b - a) - self.low) / CELL_M).astype(np.int64).T
+            result |= self.above(i, j, np.full(len(a), z))
+        return result
 
 
 # ------------------------------------------------------------------------------------------------------------ runs of treads
@@ -298,6 +329,7 @@ def _run(surface: _Surface, cells: dict[int, np.ndarray], members: list[int], ed
     numbers = sorted(treads)
     if len(numbers) < max(MIN_TREADS, settings.stair_min_level_share * (numbers[-1] - numbers[0] + 1)):
         return None
+
     # floors and landings at both ends
     below, above = _terminal(surface, edges, inside, treads, phase, riser, lower=True), _terminal(surface, edges, inside, treads, phase, riser, lower=False)
     first = numbers[0] - 1 if below is None else below[0]
@@ -327,7 +359,30 @@ def _run(surface: _Surface, cells: dict[int, np.ndarray], members: list[int], ed
                 nosings[number] = nosing
     if len(nosings) < MIN_TREADS - 1:
         return None
-    return _Run((to_z - from_z) / count, treads, nosings, count, from_z, to_z, to_z if above is not None and to_z < top_m - 0.5 * riser else None)
+    return _Run((to_z - from_z) / count, treads, nosings, count, from_z, to_z, to_z if above is not None and to_z < top_m - 0.5 * riser else None,
+                _before_walls(surface.solid, treads, from_z, riser))
+
+
+def _before_walls(solid: _Solid, treads: dict[int, np.ndarray], from_z: float, riser: float) -> dict[int, np.ndarray]:
+    """The treads, each as far as no wall stands between it and the tread before."""
+    def seen(number: int, before: np.ndarray) -> np.ndarray:
+        part = treads[number]
+        return part[~solid.between(np.broadcast_to(np.median(before, axis=0), part.shape), part, from_z + number * riser)]
+
+    result, numbers, least = dict(treads), sorted(treads), MIN_PATCH_M2 / CELL_M**2
+    last, ended = numbers[0], False
+    for index, number in enumerate(numbers[1:], start=1):
+        part = seen(number, result[last])
+        if len(part) < least:
+            if ended:  # only what lies behind the wall the stair ends at
+                del result[number]
+                continue
+        elif len(numbers) < index + 3 or any(len(seen(after, part)) >= least for after in numbers[index + 1:index + 3]):
+            ended = len(part) < len(treads[number]) - least
+            result[number] = part
+        # else a panel across the flight, which ends no tread: the steps go on behind it
+        last = number
+    return result
 
 
 def _terminal(surface: _Surface, edges: list[tuple[int, int, int]], inside: set[int], treads: dict[int, np.ndarray], phase: float, riser: float, lower: bool) -> tuple[int, float, np.ndarray] | None:
@@ -477,7 +532,7 @@ def _winding(run: _Run) -> Stair | None:
     def side(axis: float, way: float) -> float | None:
         """How far the treads of the part along ``axis`` reach to its inner (``way`` = 1) or outer (-1) side."""
         for limit in (30.0, 50.0) if way > 0 else (60.0,):
-            parts = [run.treads[number] for number, angle in of_tread.items() if abs(angle - axis) <= limit]
+            parts = [run.open[number] for number, angle in of_tread.items() if abs(angle - axis) <= limit and number in run.open]
             if parts:
                 reach = np.sort([np.percentile(part @ (way * _unit(axis + sign * 90.0)), 99.5) for part in parts])[::-1]
                 most = reach[0 if len(reach) <= 3 else 1]
@@ -585,12 +640,14 @@ def _path(axes: np.ndarray, normals: list[np.ndarray], offsets: list[float]) -> 
 
 def _hit(path: LineString, point: np.ndarray, direction: np.ndarray) -> np.ndarray:
     """Where the line through ``point`` along ``direction`` meets the path; the nearest corner when it passes it."""
+    corners = np.asarray(path.coords)[1:-1]
+    corner = corners[np.abs((corners - point) @ np.asarray((-direction[1], direction[0]))).argmin()]
     crossing = LineString([point - direction * 0.5, point + direction * 5.0]).intersection(path)
     if crossing.is_empty:
-        corners = np.asarray(path.coords)[1:-1]
-        return corners[np.abs((corners - point) @ np.asarray((-direction[1], direction[0]))).argmin()]
+        return corner
     hits = shapely.get_coordinates(crossing)
-    return hits[np.abs((hits - point) @ direction).argmin()]
+    hit = hits[np.abs((hits - point) @ direction).argmin()]
+    return corner if np.hypot(*(hit - point)) > np.hypot(*(corner - point)) + 0.5 else hit  # almost along the next side
 
 
 def _part(path: LineString, start: float, end: float) -> list[np.ndarray]:

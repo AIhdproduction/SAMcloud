@@ -132,6 +132,15 @@ def test_hidden_steps_are_completed_and_marked() -> None:
     assert _covers(stairs[0], rings) > 0.75
 
 
+def test_what_is_level_behind_a_wall_is_no_part_of_the_steps_before_it() -> None:
+    rings, riser = SHAPES["quarter"], TOP / 13
+    behind = [_sheet(box(1.12, 1.62 + 0.4 * k, 1.5, 2.02 + 0.4 * k), (7 + k) * riser) for k in range(2)]
+    faces = [_upright(LineString([(x, 0.0), (x, 2.62)]), 0.0, TOP + 0.6, 100) for x in (1.01, 1.11)]
+    stairs, _ = _detect(np.vstack((_flight(rings, riser), _floor(shapely.union_all(rings)), *behind, *faces)))
+    assert len(stairs) == 1 and len(stairs[0].treads) == len(rings)
+    assert stairs[0].footprint.bounds[2] == pytest.approx(1.0, abs=0.04)
+
+
 def _two_flights(landing: Polygon) -> np.ndarray:
     lower, upper = _straight(6), _straight(6, x0=-1.1, y0=1.62, up=-1)
     return np.vstack((_flight(lower, TOP / 14), _sheet(landing, TOP / 2), _flight(upper, TOP / 14, TOP / 2), _floor(shapely.union_all([*lower, *upper]))))
