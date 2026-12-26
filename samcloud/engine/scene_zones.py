@@ -213,14 +213,53 @@ def join_zones(project: Path, classified: Path, outdoor_cloud: Path, model: Path
             part["scalar_class"] = ids[codes[side][keep[side]]]
         part["zone"] = side
         parts.append(part)
-    walls = parts[1][faces[split:][keep[OUTDOOR]]].copy()
-    walls["scalar_class"] = ids[100]
-    _write_ply(target / "interior.ply", np.concatenate((parts[0], walls)))
-    _write_ply(target / "outdoor.ply", parts[1])
+    walls = _write_sides(target, *parts, faces[split:][keep[OUTDOOR]], ids[100])
     _write_ply(classified, np.concatenate(parts))
-    _write_manifest(target / MANIFEST, {**manifest, "source": str(classified.resolve()), "source_stamp": file_stamp(classified)})
-    return {"indoor_points": int(len(parts[0])), "outdoor_points": int(len(parts[1])), "outer_wall_points": int(len(walls)),
+    _write_manifest(target / MANIFEST, {**manifest, "source": str(classified.resolve()), "source_stamp": file_stamp(classified),
+                                        "units_per_metre": units_per_metre})
+    return {"indoor_points": int(len(parts[0])), "outdoor_points": int(len(parts[1])), "outer_wall_points": walls,
             "indoor_cameras": int((zones == INDOOR).sum()), "outdoor_cameras": int((zones == OUTDOOR).sum())}
+
+
+def _write_sides(target: Path, inside: np.ndarray, outside: np.ndarray, faces: np.ndarray, wall_id: int) -> int:
+    """Write both sides; the outer wall ``faces`` of ``outside`` also belong to the inside.  Returns their number."""
+    walls = outside[faces].copy()
+    walls["scalar_class"] = wall_id
+    _write_ply(target / "interior.ply", np.concatenate((inside, walls)))
+    _write_ply(target / "outdoor.ply", outside)
+    return int(len(walls))
+
+
+def can_refresh_zones(project: Path) -> bool:
+    """Does the changed classified cloud still say which side every point belongs to?"""
+    try:
+        with (Path(project) / "products" / "classified" / "classified.ply").open("rb") as file:
+            header = file.read(4096).split(b"end_header")[0]
+    except OSError:
+        return False
+    return any(line.split()[-1:] == [b"zone"] for line in header.splitlines() if line.startswith(b"property"))
+
+
+def refresh_zones(project: Path) -> bool:
+    """Write both sides again from a classified cloud that was rewritten later (turned upright, copied); False when they are
+    current.  A newly classified cloud has no sides yet: refused, never measured as a whole."""
+    from samcloud.classification.custom import cloud_classes
+    from samcloud.engine.ply_io import read_vertex_array
+    from samcloud.scan_cad.project import MANIFEST, OutdatedZones, clouds_dir, file_stamp, is_combined, read_manifest, zones_current
+
+    if not is_combined(project) or zones_current(project):
+        return False
+    manifest, classified = read_manifest(project), Path(project) / "products" / "classified" / "classified.ply"
+    if not can_refresh_zones(project) or not manifest.get("units_per_metre"):
+        raise OutdatedZones("The point cloud was classified again without splitting it into inside and outside. Start the classification again.")
+    stamp, cloud = file_stamp(classified), np.array(read_vertex_array(classified))
+    table = cloud_classes(project)["las_codes"]["indoor"]
+    codes, xyz = _codes(cloud["scalar_class"], table), np.column_stack([cloud[axis] for axis in "xyz"])
+    faces = outer_faces(xyz, codes, cloud["zone"], float(manifest["units_per_metre"]))
+    _write_sides(clouds_dir(project), cloud[cloud["zone"] == INDOOR], cloud[cloud["zone"] == OUTDOOR],
+                 faces[cloud["zone"] == OUTDOOR], list(table).index(100))
+    _write_manifest(clouds_dir(project) / MANIFEST, {**manifest, "source": str(classified.resolve()), "source_stamp": stamp})
+    return True
 
 
 def _codes(ids: np.ndarray, table: list[int]) -> np.ndarray:

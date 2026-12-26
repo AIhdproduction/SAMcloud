@@ -125,7 +125,10 @@ def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
 
     from samcloud.classification.custom import cloud_classes, load_project_classes, write_project_classes
     from samcloud.engine.ply_io import write_classified_ply
-    from samcloud.scan_cad.project import interior_cloud, is_combined
+    from samcloud.app.dxf_controller import dxf_unavailable_reason, project_point_source
+    from samcloud.app.i18n import t
+    from samcloud.engine.ply_io import read_vertex_array as zones_of
+    from samcloud.scan_cad.project import OutdatedZones, interior_cloud, is_combined
 
     project = tmp_path / "mixed"
     folder = project / "products" / "classified"
@@ -141,7 +144,7 @@ def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
     monkeypatch.setattr(zones, "_camera_zones", lambda *_: (cameras, np.array([1, 1, 1, 2, 2, 2])))
     counts = zones.join_zones(project, folder / "classified.ply", folder / "outside.ply", tmp_path, {}, 1.0)
     assert counts["indoor_points"] + counts["outdoor_points"] == pytest.approx(len(xyz), rel=0.01) and counts["outer_wall_points"] > 1000
-    joined = PlyData.read(str(folder / "classified.ply"))["vertex"].data
+    joined = PlyData.read(str(folder / "classified.ply"), mmap=False)["vertex"].data
     codes_now = np.asarray(cloud_classes(project)["las_codes"]["indoor"])[joined["scalar_class"]]
     assert {100, 101, 102} <= set(codes_now[joined["zone"] == 1]) and {2, 5, 6} <= set(codes_now[joined["zone"] == 2])
     assert is_combined(project) and interior_cloud(project).name == "interior.ply"
@@ -149,6 +152,23 @@ def test_joined_cloud_keeps_the_classes_of_both_sides(tmp_path, monkeypatch):
 
     inside = np.concatenate([part.classification for part in iter_source_chunks(interior_cloud(project), 100_000)])
     assert set(np.unique(inside)) <= {1, 100, 101, 102}
+    # the classified cloud is turned or copied afterwards: the sides follow, the whole cloud never stands in for the inside
+    rows = zones_of(folder / "classified.ply")
+    moved = rows.copy()
+    moved["z"] += 5.0
+    zones._write_ply(folder / "classified.ply", moved)
+    with pytest.raises(OutdatedZones):
+        interior_cloud(project)
+    assert project_point_source(project).name == "interior.ply"  # the job splits again before it reads
+    before = len(inside)
+    assert zones.refresh_zones(project) and not zones.refresh_zones(project)
+    inside = np.concatenate([part.z for part in iter_source_chunks(interior_cloud(project), 100_000)])
+    assert len(inside) == before and inside.min() == pytest.approx(5.0, abs=0.01)
+    # classified again, stopped before the split: no side is known
+    write_classified_ply(folder / "classified.ply", xyz, None, ids["indoor"])
+    with pytest.raises(OutdatedZones):
+        zones.refresh_zones(project)
+    assert project_point_source(project) is None and dxf_unavailable_reason(project) == t("dxf_ui.unavailable.zones_outdated")
     zones.forget_zones(project)
     assert not is_combined(project) and interior_cloud(project) is None
 
@@ -239,7 +259,7 @@ def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, u
             document.modelspace().add_line((0, 0), (4, 0), dxfattribs={"layer": layer})
         document.saveas(folder / name)
     monkeypatch.setattr(building_export, "level_plan_models", lambda _: [plan(units=units)])
-    monkeypatch.setattr(outdoor, "has_site", lambda _: True)
+    monkeypatch.setattr(outdoor, "has_site", lambda *_: True)
     monkeypatch.setattr(drawing, "_terrain", lambda _: 0.0)
     for _ in range(2):  # drawing again must not add the surroundings twice
         site = ezdxf.readfile(drawing.write_site_drawings(project)).modelspace()
@@ -263,8 +283,113 @@ def test_failed_outside_keeps_the_storeys_and_is_reported(tmp_path, monkeypatch)
         raise RuntimeError("no terrain")
 
     monkeypatch.setattr(outdoor, "run_site", broken)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda _: {"written": True})
     result = auto_dxf._outside(tmp_path, {})
     assert result["status"] == "failed" and "no terrain" in result["reason"]
+    assert "no terrain" in scan_project.site_problem(tmp_path)
+
+
+@pytest.fixture
+def mixed(tmp_path, monkeypatch):
+    """A combined project with one storey and the result of an outdoor chain that is only pretended."""
+    import subprocess
+
+    from samcloud.bim import building_export
+    from samcloud.engine.ply_io import write_classified_ply
+    from samcloud.scan_cad import outdoor
+    from samcloud.scan_cad.project import clouds_dir
+
+    project = tmp_path / "mixed"
+    clouds_dir(project).mkdir(parents=True)
+    zones._write_manifest(clouds_dir(project) / "clouds.json", {"interior": "interior.ply"})
+
+    def garden(size):
+        points = plane((0, size), (0, size), 0.0)
+        write_classified_ply(clouds_dir(project) / "outdoor.ply", points, np.zeros((len(points), 3), np.uint8), np.full(len(points), 2, np.uint8))
+
+    steps = {"scene": {"status": "done"}, "export": {"status": "done"}}
+    site = outdoor.site_project(project) / "products" / "environment"
+
+    def chain(*_, **__):
+        (site / "cache").mkdir(parents=True, exist_ok=True)
+        (site / "cache" / "scene.pkl").write_bytes(b"scene")
+        (site / "state.json").write_text(json.dumps({"steps": steps}))
+        runs.append(1)
+
+    room = SimpleNamespace(polygon={"exterior": [(0, 0), (4, 0), (4, 4), (0, 4)]})
+    plans = [SimpleNamespace(**vars(plan()), rooms=[room])]
+    written, runs = [], []
+    monkeypatch.setattr(subprocess, "run", chain)
+    monkeypatch.setattr(building_export, "level_plan_models", lambda _: plans)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda _: written.append("ifc") or {"written": True})
+    monkeypatch.setattr("samcloud.scan_cad.drawing.write_site_drawings", lambda _: written.append("dxf"))
+    monkeypatch.setattr("samcloud.dxf.ai_review.run_override", lambda *_: False)
+    garden(20)
+    return SimpleNamespace(project=project, garden=garden, steps=steps, plans=plans, written=written, runs=runs, room=room)
+
+
+def test_an_outside_of_an_earlier_run_is_not_used(mixed):
+    from samcloud.scan_cad import outdoor
+
+    assert outdoor.build_site(mixed.project)["status"] == "completed" and outdoor.has_site(mixed.project, mixed.plans)
+    turned = SimpleNamespace(**{**vars(mixed.plans[0]), "frame": {**mixed.plans[0].frame, "origin": [1, 0, 0]}})
+    assert not outdoor.has_site(mixed.project, [turned])
+    mixed.garden(2)  # the next run shows nearly nothing outside
+    assert not outdoor.has_site(mixed.project)
+    result = outdoor.build_site(mixed.project)
+    assert (result["status"], result["reason"]) == ("completed", "too few points outside")
+    assert (outdoor.site_project(mixed.project) / "products" / "environment" / "cache" / "scene.pkl").is_file()
+    assert not outdoor.has_site(mixed.project) and mixed.written == ["ifc", "dxf"] * 2
+
+
+def test_a_scan_made_before_the_state_was_written_keeps_its_outside(mixed):
+    from samcloud.scan_cad import outdoor
+
+    outdoor.build_site(mixed.project)
+    zones._write_manifest(mixed.project / "products" / "scan_cad" / "clouds.json", {})
+    zones._write_manifest(mixed.project / "products" / "scan_cad" / "site_state.json", {})
+    assert not outdoor.has_site(mixed.project)
+    (mixed.project / "products" / "scan_views.json").write_text("{}")
+    assert outdoor.has_site(mixed.project)
+
+
+def test_a_failed_step_of_the_outside_is_a_warning_although_the_files_are_written(mixed):
+    from samcloud.app.ifc_viewer import IfcAssets
+    from samcloud.dxf import jobs
+    from samcloud.engine import auto_dxf
+    from samcloud.scan_cad.project import site_problem
+
+    mixed.steps["vegetation"] = {"status": "failed", "error": "no trees"}
+    result = auto_dxf._outside(mixed.project, {})
+    assert result["status"] == "completed" and result["warnings"] == ["The surroundings are incomplete: vegetation: no trees"]
+    assert site_problem(mixed.project) == "vegetation: no trees" and "no trees" in jobs._assistant_problems(mixed.project, "")
+    assert IfcAssets(None, False).site_problem == ""
+    reports = mixed.project / "reports"
+    reports.mkdir()
+    (reports / "run_summary.txt").write_text("ok\n")
+    auto_dxf._add_warning(mixed.project, "; ".join(result["warnings"]))
+    assert "WARNING [auto DXF/IFC] The surroundings are incomplete" in (reports / "run_summary.txt").read_text()
+
+
+def test_storeys_computed_by_hand_get_their_surroundings_once(mixed, monkeypatch):
+    import logging
+
+    from samcloud.dxf import jobs
+    from samcloud.engine.auto_dxf import SITE_LATER_ENV
+
+    def step():
+        return jobs._site_built(mixed.project, lambda *_: None, logging.getLogger())
+
+    monkeypatch.setenv(SITE_LATER_ENV, "1")  # the automatic run makes them after its last storey
+    assert not step() and not mixed.runs
+    monkeypatch.delenv(SITE_LATER_ENV)
+    assert step() and mixed.written == ["ifc", "dxf"]
+    assert not step() and len(mixed.runs) == 1
+    mixed.room.polygon["exterior"] = [(0, 0), (9, 0), (9, 4), (0, 4)]  # another storey reaches further
+    assert step() and len(mixed.runs) == 2
+    zones._write_manifest(mixed.project / "products" / "scan_cad" / "clouds.json", {})
+    mixed.garden(10)
+    assert not step()  # no combined capture
 
 
 @pytest.mark.parametrize("combined", [True, False])

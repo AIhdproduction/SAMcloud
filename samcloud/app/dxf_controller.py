@@ -99,12 +99,15 @@ def chosen_las_path(project_dir: Path | str) -> Path | None:
 def project_point_source(project_dir: Path | str) -> Path | None:
     """Return the project's classified point cloud for DXF: the classified LAS when it exists and is not older than
     classified.ply, otherwise classified.ply (read directly, no LAS export needed). Existence and mtime checks only.
-    The storeys of a capture with inside and outside are measured from its inside.
+    The storeys of a capture with inside and outside are measured from its inside; the jobs split a changed cloud again
+    first, and one that lost its sides is no source.
     """
-    from samcloud.scan_cad.project import interior_cloud
+    from samcloud.engine.scene_zones import can_refresh_zones
+    from samcloud.scan_cad.project import clouds_dir, is_combined, read_manifest, zones_current
 
-    if (inside := interior_cloud(project_dir)) is not None:
-        return inside
+    if is_combined(project_dir):
+        usable = zones_current(project_dir) or can_refresh_zones(Path(project_dir))
+        return clouds_dir(project_dir) / read_manifest(project_dir)["interior"] if usable else None
     las = classified_las_path(project_dir)
     ply = classified_ply_path(project_dir)
     if las is not None and ply is not None:
@@ -130,7 +133,9 @@ def dxf_unavailable_reason(project_dir: Path | str | None) -> str | None:
         return None
     if project_point_source(project_dir) is not None:
         return None
-    return t("dxf_ui.unavailable.not_classified")
+    from samcloud.scan_cad.project import is_combined
+
+    return t("dxf_ui.unavailable.zones_outdated" if is_combined(project_dir) else "dxf_ui.unavailable.not_classified")
 
 
 def _environment_detail(item: dict[str, Any]) -> str:

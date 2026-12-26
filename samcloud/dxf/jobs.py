@@ -755,7 +755,7 @@ def run_export(
         else:
             write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
                                   variant=variant, level=level_id, **assistant_kwargs)
-        if variant == "ortho" and level_id and not os.environ.get("SAMCLOUD_SCAN_RUN"):
+        if variant == "ortho" and not os.environ.get("SAMCLOUD_SCAN_RUN"):
             from samcloud.scan_cad.drawing import write_site_drawings
 
             try:  # a plan drawn again has lost its surroundings
@@ -811,6 +811,8 @@ def run_export_ifc(
     for other_level in levels_with_edits(project_dir):  # the combined IFC reads every level's plan_model.json
         if other_level != level.id:
             ensure_applied_safely(project_dir, other_level, "building_ifc", logger)
+    if _site_built(project_dir, progress, logger):
+        return
     try:  # combined multi-storey IFC, only when the project has more than one level (never fatal)
         from samcloud.bim.building_export import export_building_ifc
 
@@ -819,6 +821,25 @@ def run_export_ifc(
             logger.info(f"Building IFC: {building.get('ifc') or 'not written'} ({building.get('reason') or ', '.join(building.get('levels', []))})")
     except Exception:  # noqa: BLE001 - the per-level IFC is complete without the combined file
         logger.warning("combined building IFC could not be written", exc_info=True)
+
+
+def _site_built(project_dir: Path, progress: ProgressCallback, logger: logging.Logger) -> bool:
+    """Storeys computed by hand of a capture with inside and outside: make the missing or outdated surroundings with their
+    IFC and drawings.  False when there is nothing to make (the caller then writes the building IFC)."""
+    from samcloud.bim.building_export import level_plan_models
+    from samcloud.engine.auto_dxf import SITE_LATER_ENV
+    from samcloud.scan_cad.outdoor import build_site, site_wanted
+
+    try:
+        if os.environ.get(SITE_LATER_ENV) or not site_wanted(project_dir, level_plan_models(project_dir)):
+            return False
+        progress(0.9, "Surroundings of the building")
+        result = build_site(project_dir)
+    except Exception:  # noqa: BLE001 - the per-level IFC is complete without the surroundings
+        logger.warning("the surroundings could not be made", exc_info=True)
+        return False
+    logger.info(f"Surroundings: {result['status']} ({result.get('reason') or 'complete'})")
+    return True
 
 
 def run_ortho(
@@ -1480,15 +1501,17 @@ def exported_file_language(project_dir: Path, file: Path | str) -> str | None:
 
 
 def _assistant_problems(project_dir: Path, since: str) -> str:
-    """What the user must know although the job is done: AI edits that a step of this job could not carry over ("" = none)."""
-    errors = reported_errors(project_dir, since)
-    if not errors:
-        return ""
+    """What the user must know although the job is done: missing surroundings, AI edits that a step of this job could not
+    carry over ("" = none)."""
     from samcloud.dxf.ai_review import _t
+    from samcloud.scan_cad.project import site_problem
 
+    problem = site_problem(project_dir)
+    lines = [_t("dxf.job.site_problem", "The surroundings of the building are missing or incomplete: {error}", error=problem)] if problem else []
+    errors = reported_errors(project_dir, since)
     names = {str(level.get("id")): str(level.get("name")) for level in load_state(project_dir).levels}
-    return " ".join(_t("dxf.job.assistant_error", "AI changes of {level} were not fully carried over (step {step}): {error}",
-                       level=names.get(str(info.get("level")), str(info.get("level"))), step=info.get("step"), error=info["error"]) for info in errors)
+    return " ".join([*lines, *(_t("dxf.job.assistant_error", "AI changes of {level} were not fully carried over (step {step}): {error}",
+                       level=names.get(str(info.get("level")), str(info.get("level"))), step=info.get("step"), error=info["error"]) for info in errors)])
 
 
 def main() -> None:
@@ -1561,6 +1584,10 @@ def main() -> None:
             pass
 
     try:
+        from samcloud.engine.scene_zones import refresh_zones
+
+        if refresh_zones(project_dir):
+            logger.info("The classified cloud was rewritten: split into inside and outside again.")
         if action != "run_all":  # run_all may detect the storeys again first and picks the storey cloud itself
             las_path = _storey_source(project_dir, las_path, level_id)
         if action == "preview":

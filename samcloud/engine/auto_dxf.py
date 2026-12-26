@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ REVIEW_DETAIL = "AI review"
 
 WARNING_MARKER = "[auto DXF/IFC]"
 REPORT_NAME = "auto_dxf.json"
+SITE_LATER_ENV = "SAMCLOUD_SITE_LATER"
 
 
 def auto_dxf_enabled(settings: dict[str, Any] | None) -> bool:
@@ -156,7 +158,11 @@ def _run_job(runner: Any, action: str, las: Path, mode: str, source: str, level:
     options: dict[str, Any] = {"source": source, "variant": "ortho"} if action == "run_all" else {}
     if action == "run_all" and review:
         options.update({key: value for key, value in review.items() if value is not None})
-    process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    os.environ[SITE_LATER_ENV] = "1"  # the surroundings follow once after all storeys, not with each of them
+    try:
+        process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    finally:
+        os.environ.pop(SITE_LATER_ENV, None)
     if on_tick is None:
         return int(process.wait())
     while True:
@@ -194,38 +200,14 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
 
 
 def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
-    """Outside of a capture with both sides: site model in the frame of the storeys, its review, then one IFC and the
-    drawings with both.  None for every other project; ``status`` "failed" keeps the storeys."""
+    """The surroundings of a capture with both sides (:func:`samcloud.scan_cad.outdoor.build_site`); None for every other project."""
     from samcloud.scan_cad.project import is_combined
 
     if not is_combined(project_dir):
         return None
-    from samcloud.bim.building_export import export_building_ifc, level_plan_models
-    from samcloud.scan_cad.drawing import write_site_drawings
-    from samcloud.scan_cad.outdoor import plan_frame_of, run_site, site_project, write_site_project
+    from samcloud.scan_cad.outdoor import build_site
 
-    started, clock = datetime.now(timezone.utc), time.monotonic()
-    result: dict[str, Any] = {"level": "site", "status": "completed", "started_at": started.isoformat(), "ai_review": {}}
-    try:
-        plans = level_plan_models(project_dir)
-        if not plans:
-            raise RuntimeError("no storey plan to place the outside at")
-        if write_site_project(project_dir, plan_frame_of(plans[0]), plans[0].units_per_metre) is None:
-            return {**result, "reason": "too few points outside"}
-        from samcloud.dxf.ai_review import run_override
-
-        failed = run_site(project_dir, review={**review, "ai_review": run_override(review.get("ai_review"), project_dir)})["failed_steps"]
-        steps = _read_json(site_project(project_dir) / "products" / "environment" / "state.json").get("steps", {})
-        result["ai_review"] = (steps.get("ai_review") or {}).get("outputs") or {}
-        if failed:
-            result["reason"] = "; ".join(f"{name}: {error}" for name, error in failed.items())
-        building = export_building_ifc(project_dir) or {}
-        if not building.get("written"):  # the storeys do not fit together: say so instead of a silent "completed"
-            result.update(status="failed", reason=str(building.get("reason") or "no building IFC"))
-        write_site_drawings(project_dir)
-    except Exception as error:  # noqa: BLE001 - the storeys are finished and stay
-        result.update(status="failed", reason=f"{type(error).__name__}: {error}")
-    return {**result, "finished_at": datetime.now(timezone.utc).isoformat(), "total_seconds": round(time.monotonic() - clock, 1)}
+    return build_site(project_dir, review)
 
 
 def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project_dir: Path) -> None:
@@ -342,6 +324,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                 outside = _outside(project_dir, review)
                 if outside is not None:
                     result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
+                    result["warnings"] = outside["warnings"]
                     runs.append(outside)
                     if outside["status"] == "failed":
                         result["failed_levels"].append("site")
@@ -364,7 +347,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     except OSError:
         pass
     if result["status"] == "completed":
-        _add_warning(project_dir, "")
+        _add_warning(project_dir, "; ".join(result.get("warnings") or []))
     else:
         verb = "skipped" if result["status"] == "skipped" else "failed"
         _add_warning(project_dir, f"DXF/IFC export {verb}: {result['reason']}. See products/dxf/job.log.")

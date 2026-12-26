@@ -590,7 +590,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     plans = level_plan_models(project_root)
     from samcloud.scan_cad.outdoor import has_site
 
-    if not plans or len(plans) == 1 and not has_site(project_root):
+    if not plans or len(plans) == 1 and not has_site(project_root, plans):
         return export_single_level_building(project_root)
     out_dir = building_output_dir(project_root)
     reason = _compatible(plans)
@@ -629,7 +629,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
         from samcloud.scan_cad.project import set_map_reference
 
         set_map_reference(combined, project_root, plans[0].frame)
-    if has_site(project_root):
+    if has_site(project_root, plans):
         from samcloud.scan_cad.outdoor import add_site_elements
 
         site_elements = add_site_elements(combined, project_root, plans)

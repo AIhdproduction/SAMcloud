@@ -11,6 +11,8 @@ import math
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ import numpy as np
 from samcloud.core.paths import CONFIG_DIRECTORY
 from samcloud.dxf.las_source import Frame, iter_source_chunks
 from samcloud.scan_cad.levels import terrain_height
-from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, clouds_dir, is_combined, is_scan_project
+from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, SITE_STATE, clouds_dir, file_stamp, is_combined, is_scan_project, read_site_state, site_problem
 
 SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "curb", "marking", "manhole", "vegetation_area")
 """Site elements merged into the building.  The facade is the outer face of the storey walls, a second building shell from
@@ -29,6 +31,7 @@ FLOATING_M = 1.0  # a neighbouring building whose base is higher above the groun
 GROUND_REACH_M = 3.0
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
+HOUSE_GROWN_M2 = 5.0  # a storey that adds more to the outline of the house needs new surroundings
 FACADE_GREEN_M = 0.5  # climbing plants and scan noise on the outer face
 
 
@@ -36,14 +39,48 @@ def site_project(project: Path | str) -> Path:
     return clouds_dir(project) / OUTDOOR
 
 
-def has_site(project: Path | str) -> bool:
-    """The outdoor chain has a result, and the capture still shows both sides."""
-    return (is_scan_project(project) or is_combined(project)) and (site_project(project) / "products" / "environment" / "cache" / "scene.pkl").is_file()
+def has_site(project: Path | str, plans: list[Any] | None = None) -> bool:
+    """The outdoor chain has a result of the present outdoor cloud (and of the frame of ``plans``), and the capture still
+    shows both sides.  The result of an earlier run stays on disk, but belongs to no drawing any more."""
+    if not (is_scan_project(project) or is_combined(project)) or not (
+        site_project(project) / "products" / "environment" / "cache" / "scene.pkl"
+    ).is_file():
+        return False
+    state = read_site_state(project)
+    if not state:
+        return is_scan_project(project)  # made before the state was written
+    return bool(state.get("done")) and state.get("cloud") == _cloud_stamp(project) and (
+        not plans or not is_combined(project) or _same_frame(state.get("frame"), plan_frame_of(plans[0])))
+
+
+def _outdoor_source(project: Path | str) -> Path:
+    return clouds_dir(project) / f"{OUTDOOR}.{'ply' if is_combined(project) else 'las'}"
+
+
+def _cloud_stamp(project: Path | str) -> list[int] | None:
+    source = _outdoor_source(project)
+    return file_stamp(source) if source.is_file() else None
+
+
+def _frame_values(frame: Frame) -> list[float]:
+    return [float(value) for value in (*np.ravel(frame.origin), frame.scale_factor, *np.ravel(frame.rotation))]
+
+
+def _same_frame(stored: Any, frame: Frame) -> bool:
+    return isinstance(stored, list) and len(stored) == 13 and bool(np.allclose(stored, _frame_values(frame), atol=1e-4))
+
+
+def _note_state(project: Path | str, **values: Any) -> None:
+    path = clouds_dir(project) / SITE_STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps({**read_site_state(project), **values}), encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def _outdoor_cloud(project: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Coordinates, LAS codes and 8 bit colours of the outdoor zone; None when it is too small to model."""
-    source = clouds_dir(project) / f"{OUTDOOR}.{'ply' if is_combined(project) else 'las'}"
+    source = _outdoor_source(project)
     if not source.is_file():
         raise FileNotFoundError(f"{source}: split the scan into storeys first ({MANIFEST})")
     chunks = list(iter_source_chunks(source, 2_000_000))
@@ -62,6 +99,8 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
     from samcloud.bim.building_export import level_plan_models
     from samcloud.engine.ply_io import write_classified_ply
 
+    plans = level_plan_models(project)
+    _note_state(project, done=False, problem="", cloud=_cloud_stamp(project), frame=_frame_values(frame), house=_house(plans, -math.inf).wkt)
     cloud = _outdoor_cloud(project)
     if cloud is None:
         return None
@@ -78,7 +117,7 @@ def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0
     if not is_combined(project):
         internal[list(facade)] = 0
     ground = terrain_height(xyz, classes)
-    house = _house(level_plan_models(project), -math.inf if ground is None else ground)
+    house = _house(plans, -math.inf if ground is None else ground)
     if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
         near = house.buffer(FACADE_GREEN_M)
         prepare([house, near])
@@ -116,13 +155,66 @@ def run_site(project: Path, *, resume: bool = False, review: dict[str, Any] | No
     if review is not None and review.get("ai_review") is not False:  # the settings of the run decide, as for the storeys
         options = [part for key in ("ai_review", "ai_provider", "ai_model") if (value := review.get(key)) not in (None, "")
                    for part in (f"--{key.replace('_', '-')}", str(int(value)) if isinstance(value, bool) else str(value))]
+    _note_state(project, done=False, problem="not finished")  # stays when the chain ends early
     subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), *options, *(() if resume else ("--no-resume",))],
                    check=True, env=environment)
     steps = json.loads((target / "products" / "environment" / "state.json").read_text(encoding="utf-8"))["steps"]
     failed = {name: step.get("error") for name, step in steps.items() if step.get("status") == "failed"}
     if "scene" in failed or "export" in failed:
         raise RuntimeError(f"The outdoor zone failed: {failed}")
+    _note_state(project, done=True, cloud=_cloud_stamp(project), problem="; ".join(f"{name}: {error}" for name, error in failed.items()))
     return {"failed_steps": failed}
+
+
+def site_wanted(project: Path | str, plans: list[Any]) -> bool:
+    """Must the surroundings of a combined capture be made (again) for these storey plans?  An attempt that failed with the
+    same input is not repeated."""
+    from shapely import from_wkt
+
+    if not plans or not is_combined(project):
+        return False
+    state = read_site_state(project)
+    if state.get("cloud") != _cloud_stamp(project) or not _same_frame(state.get("frame"), plan_frame_of(plans[0])):
+        return True
+    known = from_wkt(state["house"]) if state.get("house") else None
+    return known is None or _house(plans, -math.inf).difference(known).area > HOUSE_GROWN_M2
+
+
+def build_site(project: Path, review: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Outside of a capture with both sides: site model in the frame of the storeys, its review, then one IFC and the
+    drawings with both.  ``status`` "failed" keeps the storeys; ``warnings`` are what the user must know although the
+    files are written."""
+    from samcloud.bim.building_export import export_building_ifc, level_plan_models
+    from samcloud.dxf.ai_review import run_override
+    from samcloud.scan_cad.drawing import write_site_drawings
+
+    review = review or {}
+    started, clock = datetime.now(timezone.utc), time.monotonic()
+    result: dict[str, Any] = {"level": "site", "status": "completed", "started_at": started.isoformat(), "ai_review": {}, "warnings": []}
+    try:
+        plans = level_plan_models(project)
+        if not plans:
+            raise RuntimeError("no storey plan to place the outside at")
+        if write_site_project(project, plan_frame_of(plans[0]), plans[0].units_per_metre) is None:
+            result["reason"] = "too few points outside"
+        else:
+            run_site(project, review={**review, "ai_review": run_override(review.get("ai_review"), project)})
+            steps = json.loads((site_project(project) / "products" / "environment" / "state.json").read_text(encoding="utf-8"))["steps"]
+            result["ai_review"] = (steps.get("ai_review") or {}).get("outputs") or {}
+            if problem := site_problem(project):
+                result["reason"] = problem
+                result["warnings"].append(f"The surroundings are incomplete: {problem}")
+    except Exception as error:  # noqa: BLE001 - the storeys are finished and stay
+        result.update(status="failed", reason=f"{type(error).__name__}: {error}")
+        _note_state(project, done=False, problem=result["reason"])
+    try:  # also without an outside: files of an earlier run must not keep its surroundings
+        building = export_building_ifc(project) or {}
+        if not building.get("written") and result["status"] == "completed":  # say so instead of a silent "completed"
+            result.update(status="failed", reason=str(building.get("reason") or "no building IFC"))
+        write_site_drawings(project)
+    except Exception as error:  # noqa: BLE001
+        result.update(status="failed", reason="; ".join(filter(None, (result.get("reason"), f"{type(error).__name__}: {error}"))))
+    return {**result, "finished_at": datetime.now(timezone.utc).isoformat(), "total_seconds": round(time.monotonic() - clock, 1)}
 
 
 def _outside(element: Any, house: Any) -> bool:
@@ -154,7 +246,7 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
     from samcloud.bim.core.model import BuildingElement, ElementKind, TerrainElement
 
-    if not has_site(project):
+    if not has_site(project, plans):
         return {}
     outdoor = load_pipeline_scene(site_project(project))
     site = next(iter(scene.sites.values()))

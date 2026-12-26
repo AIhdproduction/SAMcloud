@@ -18,6 +18,7 @@ SCAN_VIEWS = ("products", "scan_views.json")
 CLOUDS = ("products", "scan_cad")
 MANIFEST = "clouds.json"
 OUTDOOR = "outdoor"  # manifest key and folder of the outdoor zone
+SITE_STATE = "site_state.json"  # beside the manifest: what the site project was made from and what went wrong
 
 
 def is_scan_project(project: Path | str) -> bool:
@@ -101,14 +102,40 @@ def is_combined(project: Path | str) -> bool:
     return bool(read_manifest(project).get("interior"))
 
 
+def read_site_state(project: Path | str) -> dict[str, Any]:
+    try:
+        data = json.loads((clouds_dir(project) / SITE_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def site_problem(project: Path | str) -> str:
+    """Why the surroundings of the building model are missing or incomplete, "" when they are fine."""
+    return str(read_site_state(project).get("problem") or "")
+
+
+class OutdatedZones(RuntimeError):
+    """The classified cloud changed after it was split into inside and outside."""
+
+
+def zones_current(project: Path | str) -> bool:
+    """Are the two sides of a combined capture those of the present classified cloud?"""
+    manifest, source = read_manifest(project), Path(project) / "products" / "classified" / "classified.ply"
+    return bool(manifest.get("source_stamp")) and source.is_file() and (clouds_dir(project) / str(manifest["interior"])).is_file() and (
+        file_stamp(source) == manifest["source_stamp"])
+
+
 def interior_cloud(project: Path | str) -> Path | None:
-    """The inside of a combined photo capture: what its storeys are measured from.  None for every other project, and when
-    the classified cloud is newer than the split."""
-    manifest = read_manifest(project)
-    if not manifest.get("interior") or not manifest.get("source_stamp"):
+    """The inside of a combined photo capture: what its storeys are measured from.  None for every other project.
+
+    A split that no longer belongs to the classified cloud is refused: storeys measured from both sides look right and
+    are wrong.  :func:`samcloud.engine.scene_zones.refresh_zones` splits again where that is possible."""
+    if not is_combined(project):
         return None
-    source, path = Path(project) / "products" / "classified" / "classified.ply", clouds_dir(project) / manifest["interior"]
-    return path if path.is_file() and source.is_file() and file_stamp(source) == manifest["source_stamp"] else None
+    if not zones_current(project):
+        raise OutdatedZones("The point cloud changed after it was split into inside and outside. Start the classification again.")
+    return clouds_dir(project) / read_manifest(project)["interior"]
 
 
 def storey_cloud(project: Path | str, level_id: str | None) -> Path | None:

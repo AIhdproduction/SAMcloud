@@ -3006,6 +3006,8 @@ class DxfPage:
             self.ifc_storey_checks: dict[str, ui.checkbox] = {}
             if assets.stale:
                 _banner(t("ifc.card.stale"), "warning").mark("ifc-stale")
+            if assets.site_problem:
+                _banner(t("dxf.job.site_problem", error=assets.site_problem), "warning").mark("ifc-site-problem")
             if isinstance(assets.failures, int):
                 ui.label(t("ifc.card.qa_failures", count=assets.failures)).classes(
                     "sam-muted text-sm"

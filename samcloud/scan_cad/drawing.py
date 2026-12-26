@@ -57,7 +57,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
     project = Path(project)
     sources = sorted((site_project(project) / "products" / "dxf" / "export").glob("*_clean.dxf"))
     plans = level_plan_models(project)
-    if not has_site(project) or not sources or not plans:
+    if not has_site(project, plans) or not sources or not plans:
         return None
     site = ezdxf.readfile(sources[0])
     frame, units = plan_frame_of(plans[0]), plans[0].units_per_metre

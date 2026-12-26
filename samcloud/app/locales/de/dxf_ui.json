@@ -2,6 +2,7 @@
   "unavailable": {
     "no_project": "Zuerst ein Projekt öffnen",
     "not_classified": "Zuerst die Punktwolke klassifizieren",
+    "zones_outdated": "Die Punktwolke wurde geändert, ohne sie wieder in innen und aussen zu trennen. Bitte die Klassierung neu starten.",
     "flurseg": "DXF/IFC nur mit SAM3"
   },
   "source": {
