@@ -80,6 +80,10 @@ PHOTOS_AT_DESCRIPTION = ("Photos of a free box of the plan (no element needed): 
                          "corner, a gap between walls, a ceiling area.")
 
 
+SHARED_EDGE_M = 0.05
+LARGE_ROOM_M2 = 35.0
+
+
 def _r(value: float, digits: int = 3) -> float:
     return float(round(float(value), digits))
 
@@ -166,7 +170,7 @@ def _furniture_union_m(plan: Any) -> Any:
     return unary_union(parts) if parts else None
 
 
-def _open_edges(polygon: Any, bands: dict[str, Any], openings: list[Any]) -> list[dict[str, Any]]:
+def _open_edges(polygon: Any, bands: dict[str, Any], openings: list[Any], borders: list[Any] = ()) -> list[dict[str, Any]]:
     """Stretches of the room outline with no wall band (or opening) within reach: the outline is not closed there."""
     from shapely.geometry import LineString
     from shapely.ops import unary_union
@@ -175,7 +179,7 @@ def _open_edges(polygon: Any, bands: dict[str, Any], openings: list[Any]) -> lis
     if not solid:
         return [{"length_m": _r(polygon.exterior.length, 2)}]
     cover = unary_union(solid).buffer(OPEN_EDGE_REACH_M)
-    free = polygon.exterior.difference(cover)
+    free = polygon.exterior.difference(unary_union([cover, *borders]))
     lines = [free] if isinstance(free, LineString) else [part for part in getattr(free, "geoms", []) if isinstance(part, LineString)]
     rows = []
     for line in sorted(lines, key=lambda item: -item.length):
@@ -260,7 +264,10 @@ def room_report(cloud: Any, plan: Any, room: Any, bands: dict[str, Any] | None =
         row["walls_below_ceiling"] = low_walls[:MAX_LISTED]
         problems.append(f"{len(low_walls)} wall(s) end below the ceiling: check them (points / photos); set_wall_height "
                         "to_ceiling unless the scan shows a low wall")
-    edges = _open_edges(polygon, bands, _opening_polygons_m(plan))
+    # an outline shared with the next room is a deliberate border inside one open space (split_room), not a missing wall
+    neighbours = [other for item in plan.rooms if item.id != room.id and (other := _room_polygon_m(plan, item)) is not None
+                  and other.distance(polygon) <= SHARED_EDGE_M]
+    edges = _open_edges(polygon, bands, _opening_polygons_m(plan), [other.buffer(SHARED_EDGE_M) for other in neighbours])
     if edges:
         row["open_edges"] = edges[:MAX_LISTED]
         row["open_edge_total_m"] = _r(sum(edge["length_m"] for edge in edges), 2)
@@ -276,6 +283,10 @@ def room_report(cloud: Any, plan: Any, room: Any, bands: dict[str, Any] | None =
         if cover.covers(Point(float(centre[0]), float(centre[1]))):
             contents[str(item.label or item.id)] = contents.get(str(item.label or item.id), 0) + 1
     row["contents"] = dict(sorted(contents.items(), key=lambda entry: -entry[1])[:14])
+    if polygon.area >= LARGE_ROOM_M2 and len(contents) >= 2:
+        problems.append(f"large room ({polygon.area:.0f} m2): when its contents show separate uses side by side (cooking, "
+                        "dining, sitting, working), split_room along the natural border and name every part in German and "
+                        "English; one use stays one room")
     doors = windows = 0
     for opening in plan.openings:
         centre = np.asarray(opening.center, dtype=float) / upm

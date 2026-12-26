@@ -179,6 +179,7 @@ def resolve_settings(
     project = project_override(project_dir)
     provider = (provider or os.environ.get(ENV_PROVIDER) or "").strip() or None
     model = model if model is not None else os.environ.get(ENV_MODEL)
+    chosen = provider is not None  # --ai-provider / SAMCLOUD_AI_PROVIDER: a deliberate choice, also of a cloud service
     if provider is None and model is None and project.get("provider"):
         provider, model = project["provider"], project.get("model")
     elif model is None and provider is None and "model" in project:
@@ -186,7 +187,8 @@ def resolve_settings(
     model = None if model is None else str(model).strip()
     if provider is not None:
         settings = _with(
-            settings, provider=provider, model=model if model is not None else ""
+            settings, provider=provider, model=model if model is not None else "",
+            privacy_ack_cloud=True if chosen else None,
         )
     elif model is not None:
         settings = _with(settings, model=model)
@@ -244,6 +246,9 @@ def setup_hint(settings: Any, creds: dict[str, Any] | None = None) -> str | None
     try:
         from samcloud.assistant import review as review_module
 
+        consent = getattr(review_module, "consent_hint", lambda _settings: "")(settings)
+        if consent:
+            return consent
         function = getattr(review_module, "setup_hint", None)
         if not callable(function):
             return None
@@ -258,6 +263,30 @@ def setup_hint(settings: Any, creds: dict[str, Any] | None = None) -> str | None
     return text or None
 
 
+def announce(project_dir: Path | str | None, logger: Callable[[str], None] = print, *, ai_review: bool | None = None,
+             provider: str | None = None, model: str | None = None) -> str:
+    """At the start of a long run: say now when the AI review of this project will not run (login missing or expired,
+    server down, key missing).  The run goes on without it, never with another provider.  Returns the reason ("" = ready
+    or switched off on purpose); never raises."""
+    try:
+        override = run_override(ai_review, project_dir)
+        settings = resolve_settings(ai_review=override, provider=provider, model=model, project_dir=project_dir)
+        if override is False or settings is None or not (override or (settings.enabled and settings.auto_review)):
+            return ""
+        reason = setup_hint(settings)
+        if not reason and settings.provider == "claude_code":
+            from samcloud.assistant.credentials import load_ai_credentials
+            from samcloud.assistant.providers.claude_code import login_problem
+
+            reason = login_problem(settings, load_ai_credentials(), probe=True, warn=logger)
+        if reason:
+            logger(f"WARNING: AI review not available: {reason} The run goes on without the AI review.")
+        return reason or ""
+    except Exception as error:  # noqa: BLE001 - a notice never stops a run
+        LOGGER.info("AI review notice failed (%s)", type(error).__name__)
+        return ""
+
+
 def check_active(
     ai_review: bool | None = None, settings: Any = None
 ) -> tuple[bool, str]:
@@ -266,10 +295,16 @@ def check_active(
     if override is False:
         return False, "switched off for this run (--ai-review 0)"
     try:
-        from samcloud.assistant.review import review_settings_active
+        from samcloud.assistant import review as review_module
+
+        review_settings_active = review_module.review_settings_active
+        consent_hint = getattr(review_module, "consent_hint", lambda _settings: "")
     except Exception:  # noqa: BLE001 - worker module missing or broken
         return False, UNAVAILABLE_TEXT
     try:
+        consent = consent_hint(settings)
+        if consent and settings.enabled and settings.auto_review:
+            return False, consent
         return (
             review_settings_active(settings)
             if settings is not None
@@ -354,6 +389,13 @@ def _read_runs(path: Path) -> list[dict[str, Any]]:
         if isinstance(data, list)
         else []
     )
+
+
+def can_continue(report: dict[str, Any] | None) -> bool:
+    """True when a review left elements open: a used-up limit, an expired login, the time limit."""
+    report = report or {}
+    return bool(report.get("open_elements")) or (
+        report.get("status") in ("failed", "incomplete") and report.get("stop_error_kind") in ("auth", "rate_limited"))
 
 
 def latest_review(project_dir: Path | str, scope: str) -> dict[str, Any] | None:
@@ -666,6 +708,11 @@ def format_time(report: dict[str, Any]) -> str:
     return text
 
 
+def cloud_unreadable(report: dict[str, Any]) -> bool:
+    """The review or the auto stage before it could not read the point cloud, so removals were refused."""
+    return bool(report.get("cloud_unreadable") or (report.get("auto_stage") or {}).get("cloud_unreadable"))
+
+
 def format_summary_line(
     report: dict[str, Any] | None, language: str | None = None
 ) -> str:
@@ -677,12 +724,14 @@ def format_summary_line(
     provider = provider_label(str(report.get("provider") or ""))
     model = str(report.get("model") or "") or "?"
     reason = str(report.get("reason") or "")
+    cloud = _t("ai_review.line.no_cloud", "Point cloud not readable: the AI removed nothing that it could not check"
+               ) if cloud_unreadable(report) else ""
     if status == "skipped":
         return _t(
             "ai_review.line.skipped",
             "AI review skipped: {reason}",
             reason=reason or "-",
-        )
+        ) + (f" · {cloud}" if cloud else "")
     objects = format_objects(report)  # the duration comes from format_time(report)
     count = len(suggestions(report))
     proposals = (
@@ -700,6 +749,7 @@ def format_summary_line(
                 format_cost(report),
                 format_time(report),
                 _t("ai_review.line.focus", "Focus: {focus}", focus=report["focus"]) if report.get("focus") else "",
+                cloud,
             )
             if part
         ]
@@ -1035,6 +1085,7 @@ def rescore_after_export(
             "realism_after": after["realism"],
             "hygiene_after": after["hygiene"],
             "failing_after": check_rows(card)[:MAX_FAILING_REPORTED],
+            "score_incomplete": list(card.incomplete),
         }
         runs = quality.read_runs(project, scope)
         if runs:
@@ -1314,7 +1365,7 @@ def run_review_step(
     progress: Progress | None = None,
     cancel_check: Callable[[], bool] | None = None,
     poll_seconds: float = 0.25,
-    fresh: bool = False,
+    fresh: bool | str = False,
     reexport: bool | None = None,
     exporter: Exporter | None = None,
     language: str | None = None,
@@ -1323,7 +1374,8 @@ def run_review_step(
     ``samcloud.dxf.cancel.Cancelled`` when ``cancel_check`` says the job was cancelled).
 
     ``fresh`` (CLI ``--ai-review-fresh 1``) first undoes the earlier automatic-review edits of the scope
-    (:func:`undo_review_edits`; user edits stay) and implies ``ai_review`` unless it is explicitly False. With Ollama the
+    (:func:`undo_review_edits`; user edits stay) and implies ``ai_review`` unless it is explicitly False. ``"open"``
+    (CLI ``--ai-review-fresh open``) undoes nothing and checks only what the last review left open. With Ollama the
     step releases this process's unused GPU memory before the review (:func:`prepare_gpu`) and unloads the model after
     it (:func:`unload_ollama`), also after a failure or the hang guard.
 
@@ -1350,7 +1402,7 @@ def run_review_step(
         if automatic_opus(settings.provider, settings.model):
             settings = _with(settings, model=effective_model(settings, network=True))
     extras: dict[str, Any] = {}
-    if active and fresh:  # before the auto stage: a fresh review also runs the auto tools again
+    if active and fresh and fresh != "open":  # before the auto stage: a fresh review also runs the auto tools again
         undone = undo_review_edits(project_dir, scope, kind, logger=log)
         extras["undone_edits"] = int(undone.get("undone") or 0)
         log(
@@ -1422,6 +1474,7 @@ def run_review_step(
                 settings=settings,
                 logger=review_log,
                 progress=guarded_progress,
+                **({"only_open": True} if fresh == "open" else {}),
             )
         except BaseException as error:  # noqa: BLE001 - reported below, never propagated into the export
             box["error"] = error

@@ -14,7 +14,13 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
+from samcloud.app.components.assistant_settings import (
+    account_line,
+    choice_options,
+    claude_controls,
+    provider_options,
+    provider_question_card,
+)
 from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
@@ -38,6 +44,7 @@ from samcloud.assistant.settings import (
     AUTO_OPUS,
     CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
+    DEFAULT_PROVIDER,
     AssistantSettings,
     effective_model,
     load_settings,
@@ -292,12 +299,12 @@ def creation_ai_defaults() -> dict[str, Any]:
     try:
         saved = load_settings()
         return {
-            "provider": str(saved.provider or "ollama"),
+            "provider": str(saved.provider or DEFAULT_PROVIDER),
             "model": (saved.model or AUTO_OPUS) if saved.provider in CLAUDE_PROVIDERS else effective_model(saved),
             "effort": normalize_effort(getattr(saved, "effort", "")),
         }
     except Exception:  # noqa: BLE001 - a broken settings file must not block the page
-        return {"provider": "ollama", "model": "", "effort": ""}
+        return {"provider": DEFAULT_PROVIDER, "model": AUTO_OPUS, "effort": ""}
 
 
 def create_project_with_ai(
@@ -522,6 +529,7 @@ def render() -> None:
                 ui.label(t("projects.create.ai_title")).classes(
                     "text-base font-medium"
                 ).mark("create-ai-title")
+                ai_question = ui.column().classes("w-full")
                 create_ai_provider = (
                     ui.select(
                         provider_options(),
@@ -589,7 +597,10 @@ def render() -> None:
                         t("assistant.model_picker.provider_setup"), "/settings"
                     ).mark("create-ai-notice-setup")
                 create_ai_notice.set_visibility(False)
+                with ui.column().classes("w-full") as create_ai_account:
+                    refresh_account = account_line(lambda: ai_settings)
 
+                account_known: list[bool] = []  # asked once, not on every change of the model
                 update_effort = bind_effort(create_ai_effort, ai_defaults["provider"], ai_defaults["effort"])
 
                 def refresh_create_ai_effort() -> None:
@@ -610,6 +621,12 @@ def render() -> None:
 
                 def refresh_create_ai_notice() -> None:
                     provider = str(create_ai_provider.value or "")
+                    if provider != "claude_code":
+                        create_ai_account.set_visibility(False)
+                    elif not create_ai_account.visible or not account_known:
+                        account_known.append(True)
+                        create_ai_account.set_visibility(True)
+                        ui.timer(0.05, refresh_account, once=True)
                     key = provider_notice(provider, ai_settings, ai_credentials)
                     if not key:
                         create_ai_notice.set_visibility(False)
@@ -659,6 +676,16 @@ def render() -> None:
                 refresh_create_ai_effort()
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
+
+                def on_provider_switched(settings: Any) -> None:
+                    nonlocal ai_settings
+                    ai_settings = settings
+                    create_ai_provider.set_value(settings.provider)
+                    fill_claude_select(settings.model)
+                    on_create_ai_change()
+
+                with ai_question:
+                    provider_question_card(on_provider_switched)
 
                 focus_field = (
                     FocusField(class_set.value)

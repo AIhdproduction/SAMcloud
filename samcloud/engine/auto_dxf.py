@@ -217,7 +217,7 @@ def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project
 
 
 def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = None, ai_review: bool | None = None,
-                 ai_provider: str | None = None, ai_model: str | None = None, ai_review_fresh: bool = False) -> dict[str, Any]:
+                 ai_provider: str | None = None, ai_model: str | None = None, ai_review_fresh: bool | str = False) -> dict[str, Any]:
     """Run the final DXF/IFC stage for a finished project and return the recorded result (never raises).
 
     ``ai_review`` / ``ai_provider`` / ``ai_model`` fix the AI review of every run_all job (CLI ``--ai-review 0|1``,
@@ -226,7 +226,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     afresh: earlier automatic-review edits are undone through the History first (user edits stay), the review stamp
     is ignored."""
     review = {"ai_review": ai_review, "ai_provider": ai_provider, "ai_model": ai_model,
-              "ai_review_fresh": True if ai_review_fresh else None}
+              "ai_review_fresh": ai_review_fresh or None}
     project_dir = Path(project_dir).resolve()
     progress_path = Path(progress_file) if progress_file else project_dir / "reports" / "progress.json"
     started = time.monotonic()
@@ -353,12 +353,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ai-review", choices=["0", "1"], default=None, help="automatic AI review off (0) / on (1) for this run")
     parser.add_argument("--ai-provider", default=None, help="AI provider of the review for this run only (e.g. ollama, claude_code)")
     parser.add_argument("--ai-model", default=None, help="AI model of the review for this run only (empty = recommended)")
-    parser.add_argument("--ai-review-fresh", choices=["0", "1"], default=None,
+    parser.add_argument("--ai-review-fresh", choices=["0", "1", "open"], default=None,
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and "
-                             "ignore the review stamp")
+                             "ignore the review stamp; open = continue the last reviews with the elements they left open")
     args = parser.parse_args(argv)
     result = run_auto_dxf(args.project, ai_review=None if args.ai_review is None else args.ai_review == "1",
-                          ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh=args.ai_review_fresh == "1")
+                          ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh="open" if args.ai_review_fresh == "open" else args.ai_review_fresh == "1")
     print(json.dumps(result, indent=2))
     return 0 if result["status"] in {"completed", "skipped"} else 1
 

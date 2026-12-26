@@ -28,7 +28,7 @@ import numpy as np
 
 LOGGER = logging.getLogger(__name__)
 
-INDOOR_KINDS = ("wall", "opening", "furniture", "ceiling_object", "room")
+INDOOR_KINDS = ("wall", "opening", "furniture", "ceiling_object", "stair", "room")
 OUTDOOR_KINDS = (
     "building",
     "fence",
@@ -575,6 +575,12 @@ class IndoorAdapter(Adapter):
                     element=obj,
                 )
             )
+        for stair in plan.stairs or []:
+            if not isinstance(stair, dict) or not stair.get("id") or len(stair.get("footprint") or []) < 3:
+                continue
+            floor = float(plan.floor_z)
+            items.append(Item(str(stair["id"]), "stair", "stair", str(stair["id"]), np.asarray(stair["footprint"], dtype=float)[:, :2] / upm,
+                              ((float(stair["from_z"]) - floor) / upm, (float(stair["to_z"]) - floor) / upm), signature=short_hash(stair), element=stair))
         for room in plan.rooms:
             polygon = _room_polygon(room)
             if polygon is None or polygon.is_empty:
@@ -599,7 +605,7 @@ class IndoorAdapter(Adapter):
 
     def fit(self, item: Item) -> dict[str, Any]:
         if (
-            item.kind not in ("wall", "opening", "furniture", "ceiling_object", "room")
+            item.kind not in INDOOR_KINDS
             or self.cloud is None
         ):
             return {}

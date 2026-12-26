@@ -148,6 +148,10 @@ def _split_lawn_surfaces(
     return lawn_meshes, {terrain.id: _submesh(vertices, triangles[keep])}
 
 
+#: Parts of a building that carry its given name in both languages (their IFC name stays "<name> roof")
+_PART_NAMES = {"Roof": ("Dach", "roof"), "BaseSlab": ("Bodenplatte", "base slab")}
+
+
 def _pset(
     ctx: ExportContext, product: Entity, category: str, element: object, values: dict[str, object],
     quantities: dict[str, float] | None = None,
@@ -159,6 +163,8 @@ def _pset(
     ``quantities`` become the element quantity set ``Qto_SAMcloud_<category>``.
     """
     main = dict(values)
+    if category in _PART_NAMES and {"NameDE", "NameEN"} <= set(element.properties):
+        main.update({key: f"{element.properties[key].value} {part}" for key, part in zip(("NameDE", "NameEN"), _PART_NAMES[category])})
     if getattr(ctx.scene.settings.crs, "name", None) == "LOCAL":
         main = {outdoor_props.local_property_name(key): value for key, value in main.items()}
     carried = {key: main.pop(key) for key in outdoor_props.PROVENANCE_KEYS if key in main}
@@ -656,6 +662,8 @@ def write_outdoor(ctx: ExportContext) -> None:
             if building is None:
                 continue
             ctx.entities[element.id] = building
+            if "NameDE" in element.properties and element.name:  # a name given by the user or the AI
+                building.Name = element.name
             walls = [triangle for triangle, role in zip(element.params.triangles, element.params.face_roles, strict=True) if role == 1]
             roofs = [triangle for triangle, role in zip(element.params.triangles, element.params.face_roles, strict=True) if role == 2]
             grounds = [triangle for triangle, role in zip(element.params.triangles, element.params.face_roles, strict=True) if role == 0]

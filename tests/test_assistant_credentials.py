@@ -38,10 +38,10 @@ def _sha(path: Path) -> str:
 
 
 def test_provider_order_and_defaults(config_home: Path) -> None:
-    assert ai_settings.PROVIDERS[0] == "ollama"
+    assert ai_settings.PROVIDERS[0] == "claude_code"
     assert ai_settings.PROVIDERS == (
-        "ollama",
         "claude_code",
+        "ollama",
         "anthropic",
         "openai",
         "openrouter",
@@ -50,8 +50,8 @@ def test_provider_order_and_defaults(config_home: Path) -> None:
     settings = ai_settings.load_settings()
     assert (
         settings.enabled is True
-        and settings.provider == "ollama"
-        and settings.model == "smtek/Qwen3.8-27B:Q3_K_XL"
+        and settings.provider == "claude_code"
+        and settings.model == "auto-opus"
     )
     assert settings.auto_review is True
     # text_only: auto = photos for every model that sees images (explicit true is respected, see test_text_only_auto*)
@@ -77,10 +77,10 @@ def test_repo_defaults_file_matches_dataclass_defaults() -> None:
     data = yaml.safe_load(ai_settings.DEFAULTS_PATH.read_text(encoding="utf-8"))
     assert (
         data["enabled"] is True
-        and data["provider"] == "ollama"
+        and data["provider"] == "claude_code"
         and data["text_only"] == "auto"
     )
-    assert data["auto_review"] is True and data["model"] == "smtek/Qwen3.8-27B:Q3_K_XL"
+    assert data["auto_review"] is True and data["model"] == "auto-opus"
     assert data["ollama_url_default"] == "http://localhost:11434"
     assert set(data["base_urls"]) == {"anthropic", "openai", "openrouter"}
     # only the published Claude 5.5 list prices (USD per million tokens), nothing invented
@@ -230,7 +230,7 @@ def test_user_file_extra_keys_kept_and_broken_values_ignored(config_home: Path) 
     )
     loaded = ai_settings.load_settings()
     assert (
-        loaded.provider == "ollama"
+        loaded.provider == "claude_code"
         and loaded.max_tool_calls == 20
         and loaded.request_timeout_s == 30
     )
@@ -241,7 +241,7 @@ def test_user_file_extra_keys_kept_and_broken_values_ignored(config_home: Path) 
     assert (
         saved["request_timeout_s"] == 30
         and "base_urls" in saved
-        and saved["provider"] == "ollama"
+        and saved["provider"] == "claude_code"
     )
 
 
@@ -250,8 +250,8 @@ def test_broken_user_file_falls_back_to_defaults(config_home: Path) -> None:
     (config_home / "ai_settings.yaml").write_text("enabled: [\n", encoding="utf-8")
     loaded = ai_settings.load_settings()
     assert (
-        loaded.enabled is True and loaded.model == "smtek/Qwen3.8-27B:Q3_K_XL"
-    )  # the repository defaults (AI on, Ollama)
+        loaded.enabled is True and loaded.model == "auto-opus"
+    )  # the repository defaults (AI on, Claude subscription)
 
 
 def test_is_active_requires_switch_configuration_and_model() -> None:
@@ -269,7 +269,7 @@ def test_is_active_requires_switch_configuration_and_model() -> None:
         ai_settings.AssistantSettings(enabled=False, model="m"), creds
     )
     assert not ai_settings.is_active(
-        ai_settings.AssistantSettings(enabled=True, model=" "), creds
+        ai_settings.AssistantSettings(enabled=True, provider="ollama", model=" "), creds
     )
     assert not ai_settings.is_active(
         ai_settings.AssistantSettings(enabled=True, provider="anthropic", model="m"),

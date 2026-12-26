@@ -10,7 +10,11 @@ terrain):
 * ``box``: ``size [w, d, h]``, ``at [x, y, z]`` (centre of the footprint, bottom), ``rotation_deg``;
 * ``cylinder``: ``radius``, ``height``, ``at``;
 * ``extrusion``: a 2D ``outline [[x, y], ...]`` with ``height`` and bottom ``z``;
-* ``sweep``: a rectangular ``section [w, h]`` swept along a ``path [[x, y, z], ...]`` (one prism per segment).
+* ``sweep``: a rectangular ``section [w, h]`` swept along a ``path [[x, y, z], ...]`` (one body per segment; a rising segment
+  is a rising body);
+* ``arc``: a ring sector ``inner_radius``, ``outer_radius``, ``from_deg``, ``to_deg``, ``height`` around ``at`` (curved wall, counter,
+  railing, round landing);
+* ``loft``: ``outline`` at the bottom ``z`` and ``top`` (as many points) ``height`` above it (leaning wall, slope, cone).
 
 Indoor the element is a :class:`~samcloud.bim.plan_model.PlanFurniture` with ``shape_source: parametric`` and one entry
 in ``solids`` per primitive: the existing exporters draw its outline in the DXF (the union of the parts on the layer of
@@ -39,7 +43,7 @@ from samcloud.assistant.edits import (
     MAX_ELEMENT_NAME_LENGTH, Change, EditError, EditOp, OpSpec, _next_furniture_id, _schema, snapshot)
 
 CATEGORIES = ("furniture", "fixture", "building_part", "site")
-PART_TYPES = ("box", "cylinder", "extrusion", "sweep")
+PART_TYPES = ("box", "cylinder", "extrusion", "sweep", "arc", "loft")
 # requested IFC class -> what the plan exporter can write (furniture mapping key resolution, see _ifc_resolution)
 IFC_CLASSES = ("IfcBuildingElementProxy", "IfcFurniture", "IfcFurnishingElement")
 DEFAULT_IFC = {"furniture": "IfcFurniture", "fixture": "IfcBuildingElementProxy",
@@ -70,6 +74,10 @@ PART_SCHEMA = {
                                                "maxItems": 2}, "minItems": 3},
         "path": {"type": "array", "items": _NUM3, "minItems": 2},
         "section": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+        "inner_radius": {"type": "number"}, "outer_radius": {"type": "number"},
+        "from_deg": {"type": "number"}, "to_deg": {"type": "number"},
+        "top": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3,
+                "description": "loft: the upper outline, as many points as outline"},
     },
     "required": ["type"],
 }
@@ -90,7 +98,10 @@ PROPERTIES: dict[str, Any] = {
 DESCRIPTION = "Add a custom element of primitives when NO other op / furniture kind fits (fireplace, stairs, counter)."
 NOTE = ("Only if no add_* op / furniture kind fits. Max 24 parts, metres, local frame. Example: {name_de: 'Kamin', name_en: 'Fireplace', "
         "category: 'building_part', placement: {x: 3.1, y: 0.4}, parts: [{type: 'box', size: [1.2, 0.5, 1.1], "
-        "at: [0, 0, 0]}, {type: 'box', size: [0.5, 0.4, 1.5], at: [0, 0, 1.1]}]}. Judged by photos AND depth maps.")
+        "at: [0, 0, 0]}, {type: 'box', size: [0.5, 0.4, 1.5], at: [0, 0, 1.1]}]}. Round and leaning bodies: {type: 'arc', at: [0, 0, 0], "
+        "inner_radius: 1.9, outer_radius: 2.0, from_deg: 0, to_deg: 90, height: 1.0} (curved wall / railing), {type: 'loft', outline: "
+        "[[0,0],[3,0],[3,0.2],[0,0.2]], top: [[0,0.6],[3,0.6],[3,0.8],[0,0.8]], z: 0, height: 2.4} (leaning wall). A stair is no custom "
+        "element: add_stair / set_stair. Judged by photos AND depth maps.")
 
 
 # ------------------------------------------------------------------------------------------------------- parsing
@@ -120,6 +131,56 @@ def _rotate(xy: np.ndarray, angle_deg: float) -> np.ndarray:
 
 def _rect(width: float, depth: float) -> np.ndarray:
     return np.asarray([[-width / 2, -depth / 2], [width / 2, -depth / 2], [width / 2, depth / 2], [-width / 2, depth / 2]])
+
+
+def _loft_ring(points: Any, name: str, rotation: float, at: list[float]) -> np.ndarray:
+    from shapely.geometry import Polygon
+
+    if not isinstance(points, list) or not 3 <= len(points) <= 64:
+        raise EditError(f"{name} needs 3..64 points.", key=BAD, params={"param": "parts"})
+    ring = _rotate(np.asarray([_vec(point, name, 2) for point in points]), rotation) + np.asarray(at[:2])
+    polygon = Polygon(ring)
+    if not polygon.is_valid or polygon.area < MIN_DIM_M ** 2 or math.dist(ring.min(axis=0), ring.max(axis=0)) > MAX_DIM_M * 1.5:
+        raise EditError(f"{name} is not a valid polygon within {MAX_DIM_M:g} m.", key=BAD, params={"param": "parts"})
+    return ring if polygon.exterior.is_ccw else ring[::-1]
+
+
+def _leaning(low: np.ndarray, high: np.ndarray, low_z: list[float], high_z: list[float]) -> dict[str, Any]:
+    """A body between two rings; ``outline`` / ``z_min`` / ``z_max`` describe the upright prism around it (plan, limits, checks)."""
+    from shapely.geometry import MultiPoint, Polygon
+
+    same = np.allclose(low, high)
+    cover = Polygon(low) if same else MultiPoint(np.vstack((low, high))).convex_hull
+    return {"type": "loft", "outline": [[float(x), float(y)] for x, y in list(cover.exterior.coords)[:-1]],
+            "z_min": float(min(low_z)), "z_max": float(max(high_z)),
+            "rings": [[[float(x), float(y), float(z)] for (x, y), z in zip(ring, heights)] for ring, heights in ((low, low_z), (high, high_z))]}
+
+
+def body_mesh(solids: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """One closed mesh of all bodies when one of them leans (prisms alone are written as solids): ``{"vertices", "faces"}``."""
+    import shapely
+    from shapely.geometry import Polygon
+
+    if not any(solid.get("rings") for solid in solids):
+        return None
+    vertices: list[list[float]] = []
+    faces: list[list[int]] = []
+    for solid in solids:
+        rings = solid.get("rings") or [[[x, y, solid[key]] for x, y in solid["outline"]] for key in ("z_min", "z_max")]
+        low, high = (np.asarray(ring, dtype=float) for ring in rings)
+        if not Polygon(low[:, :2]).exterior.is_ccw:
+            low, high = low[::-1], high[::-1]
+        start, count = len(vertices), len(low)
+        vertices += [*low.tolist(), *high.tolist()]
+        for index in range(count):
+            after = (index + 1) % count
+            faces += [[start + index, start + after, start + count + after], [start + index, start + count + after, start + count + index]]
+        for ring, offset, flip in ((low, start, True), (high, start + count, False)):
+            places = {(round(x, 9), round(y, 9)): index for index, (x, y) in enumerate(ring[:, :2])}
+            for triangle in shapely.constrained_delaunay_triangles(Polygon(ring[:, :2])).geoms:
+                corner = [places[(round(x, 9), round(y, 9))] + offset for x, y in list(triangle.exterior.coords)[:3]]
+                faces.append(corner if triangle.exterior.is_ccw != flip else corner[::-1])
+    return {"vertices": vertices, "faces": faces}
 
 
 def compose(params: dict[str, Any], *, domain: str = "indoor") -> list[dict[str, Any]]:
@@ -169,7 +230,25 @@ def compose(params: dict[str, Any], *, domain: str = "indoor") -> list[dict[str,
                 raise EditError(f"parts[{index}].outline is larger than {MAX_DIM_M:g} m.", key=BAD,
                                 params={"param": "parts"})
             solids.append({"type": "extrusion", "outline": ring.tolist(), "z_min": bottom, "z_max": bottom + height})
-        else:  # sweep: one prism per path segment (sloped segments: the box covering the segment)
+        elif kind == "arc":
+            from samcloud.assistant.edits_stairs import sector
+
+            inner = _num(part.get("inner_radius", 0.0), f"parts[{index}].inner_radius", 0.0, MAX_DIM_M * 4)
+            outer = _num(part.get("outer_radius"), f"parts[{index}].outer_radius", inner + MIN_DIM_M, MAX_DIM_M * 4)
+            first, last = (_num(part.get(key), f"parts[{index}].{key}", -720.0, 720.0) for key in ("from_deg", "to_deg"))
+            if not 1.0 <= abs(last - first) <= 350.0:
+                raise EditError(f"parts[{index}]: an arc spans 1..350 degrees (a full disc: cylinder).", key=BAD, params={"param": "parts"})
+            height = _num(part.get("height"), f"parts[{index}].height", MIN_DIM_M, MAX_DIM_M)
+            ring = _rotate(np.asarray(sector((0.0, 0.0), inner, outer, first, last - first)), rotation) + np.asarray(at[:2])
+            solids.append({"type": "extrusion", "outline": ring.tolist(), "z_min": at[2], "z_max": at[2] + height})
+        elif kind == "loft":
+            rings = [_loft_ring(part.get(key), f"parts[{index}].{key}", rotation, at) for key in ("outline", "top")]
+            if len(rings[0]) != len(rings[1]):
+                raise EditError(f"parts[{index}]: outline and top need the same number of points.", key=BAD, params={"param": "parts"})
+            height = _num(part.get("height"), f"parts[{index}].height", MIN_DIM_M, MAX_DIM_M)
+            bottom = _num(part.get("z", at[2]), f"parts[{index}].z", -1.0, max_height)
+            solids.append(_leaning(rings[0], rings[1], [bottom] * len(rings[0]), [bottom + height] * len(rings[0])))
+        else:  # sweep: one body per path segment
             path = part.get("path")
             if not isinstance(path, list) or not 2 <= len(path) <= MAX_PATH_POINTS:
                 raise EditError(f"parts[{index}].path needs 2..{MAX_PATH_POINTS} points.", key=BAD,
@@ -183,6 +262,10 @@ def compose(params: dict[str, Any], *, domain: str = "indoor") -> list[dict[str,
                     continue
                 angle = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
                 ring = _rotate(_rect(length, w), angle) + (a[:2] + b[:2]) / 2.0
+                if abs(b[2] - a[2]) > 0.01:
+                    lows = [float(z) for z in (a[2], b[2], b[2], a[2])]  # the corners of _rect: start, end, end, start
+                    solids.append(_leaning(ring, ring, lows, [z + h for z in lows]))
+                    continue
                 solids.append({"type": "box", "outline": ring.tolist(), "z_min": float(min(a[2], b[2])),
                                "z_max": float(max(a[2], b[2]) + h)})
         if len(solids) > MAX_PARTS * 4:
@@ -214,6 +297,9 @@ def placed(solids: list[dict[str, Any]], origin_xy: Iterable[float], rotation_de
             centre = (_rotate(np.asarray([solid["center"]]), rotation_deg)[0] + origin) * scale
             row["center"] = [float(centre[0]), float(centre[1])]
             row["radius"] = float(solid["radius"]) * scale
+        if solid.get("rings"):
+            row["rings"] = [np.column_stack(((_rotate(np.asarray(ring)[:, :2], rotation_deg) + origin) * scale, (np.asarray(ring)[:, 2] + z0) * scale)).tolist()
+                            for ring in solid["rings"]]
         out.append(row)
     return out
 
@@ -291,10 +377,18 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
         if spec["mounting"] == "standing" and low > 0.05:
             raise EditError(f"A standing element must start on the floor (bottom {low:.2f} m); use mounting resting / "
                             "wall for a raised one.", key=BAD, params={"param": "mounting"})
+        if spec["mounting"] == "standing":
+            from shapely.geometry import Polygon
+
+            from samcloud.assistant.edits_stairs import inside_share
+
+            if inside_share(ctx, Polygon(footprint_of(solids))) < 0.5:
+                raise EditError("The element stands outside the building.", key=BAD, params={"param": "placement"})
         native = [{**solid, "outline": [[px * upm, py * upm] for px, py in solid["outline"]],
                    "z_min": floor + solid["z_min"] * upm, "z_max": floor + solid["z_max"] * upm,
                    **({"center": [solid["center"][0] * upm, solid["center"][1] * upm],
-                       "radius": solid["radius"] * upm} if solid.get("center") is not None else {})}
+                       "radius": solid["radius"] * upm} if solid.get("center") is not None else {}),
+                   **({"rings": [[[px * upm, py * upm, floor + pz * upm] for px, py, pz in ring] for ring in solid["rings"]]} if solid.get("rings") else {})}
                   for solid in solids]
         semantic, catalogue = _ifc_resolution(spec["ifc_class"])
         layer = CATEGORY_LAYERS[spec["category"]]
@@ -304,7 +398,8 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
             id=_next_furniture_id(plan), instance_id=None, label=spec["name"], label_en=spec.get("name_en"), semantic_label=semantic,
             catalogue_kind=catalogue, layer=layer, footprint=footprint_of(native), z_min=min(s["z_min"] for s in native),
             z_max=max(s["z_max"] for s in native), z_source="assistant", default_height_m=round(high - low, 3),
-            solids=native, shape_source="parametric",
+            solids=[{key: value for key, value in solid.items() if key != "rings"} for solid in native],  # later moves change the mesh
+            mesh=body_mesh(native), shape_source="mesh" if body_mesh(native) else "parametric",
             mounting=None if spec["mounting"] == "standing" else spec["mounting"],
             floor_contact=True if spec["mounting"] == "standing" else None,
             fit={"added": "assistant", CUSTOM_KEY: {**spec, "parts": len(local), "placement": [x, y, z, rotation],
@@ -331,6 +426,10 @@ def solid_triangles(solids: Iterable[dict[str, Any]]) -> np.ndarray:
 
     parts = []
     for solid in solids:
+        if solid.get("rings"):
+            mesh = body_mesh([solid])
+            parts.append(np.asarray(mesh["vertices"], float)[np.asarray(mesh["faces"], int)])
+            continue
         ring = solid.get("outline") or []
         if len(ring) < 3:
             continue
@@ -359,6 +458,8 @@ def custom_triangles_of(model: Any, element_id: str) -> np.ndarray | None:
     for item in getattr(model, "furniture", None) or []:
         if str(getattr(item, "id", "")) == str(element_id):
             if CUSTOM_KEY in (getattr(item, "fit", None) or {}) and getattr(item, "solids", None):
+                if item.mesh:
+                    return np.asarray(item.mesh["vertices"], float)[np.asarray(item.mesh["faces"], int)]
                 return solid_triangles(item.solids)
             return None
     elements = getattr(model, "elements", None)
@@ -366,6 +467,8 @@ def custom_triangles_of(model: Any, element_id: str) -> np.ndarray | None:
         element = elements[str(element_id)]
         extra = getattr(getattr(element, "params", None), "model_extra", None) or {}
         if extra.get(CUSTOM_KEY):
+            if extra.get("mesh"):
+                return np.asarray(extra["mesh"]["vertices"], float)[np.asarray(extra["mesh"]["faces"], int)]
             return solid_triangles([{"outline": part["footprint"], "z_min": part["z_bottom"], "z_max": part["z_top"]}
                                     for part in extra.get("parts") or []])
     return None
@@ -459,6 +562,7 @@ def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
                           z_top=max(p["z_top"] for p in parts), parts=parts, label=spec["name"],
                           object_type=spec["name"], layer="A-FURN" if spec["category"] != "site" else "SITE-CUSTOM",
                           mounting="grounded" if spec["mounting"] == "standing" else spec["mounting"],
+                          **({"mesh": body_mesh(solids)} if body_mesh(solids) else {}),
                           **({"label_en": spec["name_en"]} if spec.get("name_en") else {}),
                           **{CUSTOM_KEY: {**spec, "parts": len(local), "local": local, "reference": reference}})
     names = {"NameDE": spec["name"], "NameEN": spec["name_en"]} if spec.get("name_en") else {}

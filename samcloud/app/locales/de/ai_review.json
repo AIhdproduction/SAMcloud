@@ -7,6 +7,7 @@
     "openrouter": "OpenRouter"
   },
   "line": {
+    "no_cloud": "Punktwolke nicht lesbar: Die KI hat nichts entfernt, was sie nicht prüfen konnte",
     "focus": "Fokus: {focus}",
     "ok": "KI-Prüfung ({provider}, {model}): {counts} · {tail}",
     "counts": "{turns} Runden, {applied} Änderungen übernommen, {rejected} verworfen",
@@ -56,6 +57,8 @@
     "choice": "KI: {provider} · {model}",
     "choice_off": "KI-Prüfung: aus",
     "choice_unavailable": "KI-Prüfung: nicht verfügbar",
+    "continue_open": "Offene Objekte weiterprüfen ({count})",
+    "continue": "KI-Prüfung fortsetzen",
     "change": "in Einstellungen ändern",
     "choose_model": "Modell wählen",
     "model_recommended": "empfohlenes Modell",
@@ -70,6 +73,7 @@
     "suggestions": "Vorschläge der KI (nicht automatisch umgesetzt) ({count})",
     "level": "Ebene {name}",
     "score": "Qualitätszahl: {before} → {after} von 100",
+    "score_incomplete": "(unvollständig: {count} Prüfungen nicht fertig ausgewertet, nicht verglichen)",
     "score_only": "Qualitätszahl: {score} von 100",
     "failing": "Noch nicht bestanden ({count})",
     "failing_row": "{title} ({percent} %)",

@@ -34,7 +34,8 @@ INDOOR_TOOL_NAMES = ["list_elements", "element_details", "points_in_box", "secti
                      "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
                      "rotate_furniture", "delete_furniture", "set_furniture_class", "rename_room"]
 # (2026-11-28: furniture kinds extended by built-in / kitchen units, monitor and TV for the automatic review)
-INDOOR_SCHEMA_SHA256 = "4ee26035050425e12f1d72cd1d5b25eaa176e6b758bd56c15dc3ad6f4f1a071c"
+# (2026-12-26: names in both languages for set_furniture_class, "because" of a removal, stairs in list_elements)
+INDOOR_SCHEMA_SHA256 = "a457c24093e229fd705a4f59d3e6d7ccd08a1be961ccd769022baa62c002887e"
 # SHA-256 of the phase 1 system prompts (elements tier, proposal wording)
 PROMPT_SHA256 = {"de": "4d4139f41878e6e2df0c6b48c62c9d7291a12e5d5a06f0d2a00e82e7edfe54d3",
                  "en": "f47721d698c9bcddc9b56af97c66abaa39d4595b15413be8d95adbe522c8c2e7"}

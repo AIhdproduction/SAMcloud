@@ -450,6 +450,14 @@ def element_fit(ctx: Any, element_id: str) -> dict[str, Any]:
         return _furniture_fit(cloud, plan, kind, element, z_range)
     if kind == "opening":
         return _opening_fit(cloud, plan, element)
+    if kind == "stair":
+        from samcloud.assistant.edits_stairs import stair_snapshot, tread_support
+
+        seen, treads = tread_support(cloud, element, plan.units_per_metre or 1.0, float(plan.floor_z)) if cloud is not None else (0, 0)
+        return {**stair_snapshot(plan, element), "kind": "stair", "found": True, "treads": treads, "treads_seen": seen,
+                "doubtful": bool(treads) and seen < 0.5 * treads,
+                **({"reason": f"only {seen} of {treads} treads lie on scan points: another shape (curved, winding), position or riser count?"}
+                   if treads and seen < 0.5 * treads else {})}
     if (
         kind == "room"
     ):  # completeness of the room: floor / ceiling coverage, open outline stretches, contents

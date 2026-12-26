@@ -33,7 +33,9 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import split as split_geometry
 from shapely.ops import unary_union
 
+from samcloud.assistant.visible_guard import BECAUSE as VISIBLE_BECAUSE
 from samcloud.assistant.edits import (
+    MAX_ELEMENT_NAME_LENGTH,
     MAX_FURNITURE_MOVE_M,
     MAX_ROOM_NAME_LENGTH,
     MIN_WALL_LENGTH_M,
@@ -609,6 +611,25 @@ def _op_delete_ceiling_object(ctx: _Context, op: EditOp) -> list[Change]:
     return [change]
 
 
+def _op_rename_element(ctx: _Context, op: EditOp) -> list[Change]:
+    """A better name (German + English) for a furniture item or ceiling object; its class and geometry stay."""
+    found = find_element(ctx.plan, str(op.target))
+    if found is None or found[0] not in ("furniture", "ceiling_object"):
+        raise EditError(f"No furniture item or ceiling object with id {op.target!r} in the plan (rooms: rename_room).",
+                        key="assistant.edit.not_found", params={"id": op.target, "kind": "furniture"})
+    kind, item = found
+    before = snapshot(ctx.plan, kind, item)
+    names = {"label": str(op.params["name_de"]), "label_en": str(op.params["name_en"])}
+    if kind == "furniture":
+        item.label, item.label_en = names["label"], names["label_en"]
+    else:
+        item.update(names)
+    after = snapshot(ctx.plan, kind, item)
+    if after == before:
+        raise EditError(f"{op.target} already has this name.", key="assistant.edit.bad_params", params={"param": "name_de"})
+    return [Change(str(op.target), kind, "modified", before, after, f"renamed from {before.get('label')}")]
+
+
 def _op_set_ceiling_object_height(ctx: _Context, op: EditOp) -> list[Change]:
     plan, upm = ctx.plan, ctx.upm
     item = _require(plan, op.target, "ceiling_object")
@@ -795,8 +816,14 @@ FULL_OPS: dict[str, OpSpec] = {
     "move_ceiling_object": OpSpec(_op_move_ceiling_object, _schema({
         "target": _TARGET, "dx_m": {"type": "number"}, "dy_m": {"type": "number"},
     }, ["target"]), "Move a ceiling object (lamp, detector, ...).", "ceiling_object"),
-    "delete_ceiling_object": OpSpec(_op_delete_ceiling_object, _schema({"target": _TARGET}, ["target"]),
+    "delete_ceiling_object": OpSpec(_op_delete_ceiling_object, _schema({"target": _TARGET, "because": VISIBLE_BECAUSE}, ["target"]),
                                     "Delete a ceiling object.", "ceiling_object"),
+    "rename_element": OpSpec(_op_rename_element, _schema({
+        "target": _TARGET,
+        "name_de": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Short German name, e.g. Laufband."},
+        "name_en": {"type": "string", "maxLength": MAX_ELEMENT_NAME_LENGTH, "description": "Short English name, e.g. Treadmill."},
+    }, ["target", "name_de", "name_en"]), "Rename a furniture item or ceiling object (shown in the DXF, the IFC and the viewer; "
+                               "class and shape stay). A wrong kind: set_furniture_class.", None),
     "set_ceiling_object_height": OpSpec(_op_set_ceiling_object_height, _schema({
         "target": _TARGET,
         "top_m": {"type": "number", "description": "Top above the floor (metres)."},

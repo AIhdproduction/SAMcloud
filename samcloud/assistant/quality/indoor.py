@@ -610,6 +610,9 @@ def check_rooms_enclosed(ctx: IndoorContext) -> Check:
         if length <= 0:
             continue
         gaps = boundary if support is None else boundary.difference(support)
+        for other, neighbour in ctx.rooms:  # a border shared with the next room divides one open space: no missing wall
+            if other is not room and not gaps.is_empty and neighbour.distance(polygon) <= ctx.m(0.05):
+                gaps = gaps.difference(neighbour.buffer(ctx.m(0.05)))
         pieces = [g for g in getattr(gaps, "geoms", [gaps]) if not g.is_empty]
         gap_lengths = [float(g.length) / ctx.upm for g in pieces if g.length / ctx.upm > 0.3]
         open_m = sum(gap_lengths)
