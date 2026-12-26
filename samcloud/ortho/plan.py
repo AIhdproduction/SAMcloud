@@ -1603,8 +1603,9 @@ def _generate_indoor_clean_plan(
             if scan is not None:  # a lift shaft or a strip under the roof edge has no floor of this storey, the ground in front of a door no
                 # ceiling or it was scanned from outside; a stairwell has at least its landing
                 covered = ceiling_mask(scan.ceiling, grid, units_per_metre)
-                sorted_rooms = [room for room in sorted_rooms if mask_share(room, free_space, grid) >= 0.05
-                                and mask_share(room, covered, grid) >= 0.3]
+                sorted_rooms = [room for room in sorted_rooms if (on_floor := mask_share(room, free_space, grid)) >= 0.05
+                                and mask_share(room, covered, grid) >= 0.3
+                                and mask_share(room, free_space & covered, grid) >= 0.3 * on_floor]  # its floor, not a landing beside it
                 sorted_rooms = without_outdoor_ground(sorted_rooms, outside, grid, units_per_metre)
             if polish.furniture:
                 footprint_metrics.update(regularize_furniture(

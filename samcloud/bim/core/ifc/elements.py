@@ -24,7 +24,7 @@ Decisions (see docs/IFC_MAPPING.md, "Implementation notes (WP1.5)"):
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import ifcopenshell
 import ifcopenshell.api.aggregate
@@ -36,6 +36,9 @@ import ifcopenshell.api.spatial
 import ifcopenshell.api.style
 import ifcopenshell.api.type
 import ifcopenshell.util.element
+from shapely.geometry import Polygon
+from shapely.geometry.polygon import orient
+from shapely.ops import unary_union
 
 from samcloud.bim.core.geometry import (
     CeilingGeometry,
@@ -252,18 +255,23 @@ def write_walls(ctx: ExportContext) -> None:
             (geometry.axis_start[0], geometry.axis_start[1], geometry.base_z),
             x_axis=(dx, dy, 0.0),
         )
-        if geometry.top_faces:  # the top follows the ceilings above: one closed mesh in the wall frame
-            vertices, triangles = prism_mesh(geometry.top_faces, geometry.base_z)
+        if geometry.top_faces:  # the top follows the ceilings above or another wall stands in a part of it: one body per connected part
             ax, ay = geometry.axis_start[0] - geometry.origin[0], geometry.axis_start[1] - geometry.origin[1]
-            local_vertices = [((x - ax) * dx + (y - ay) * dy, -(x - ax) * dy + (y - ay) * dx, z - geometry.base_z) for x, y, z in vertices]
-            shapes.assign_representations(
-                ctx,
-                wall,
-                [
-                    shapes.axis_representation(ctx, geometry.length),
-                    shapes.tessellation_representation(ctx, shapes.triangulated_face_set(f, local_vertices, triangles)),
-                ],
-            )
+
+            def in_wall(x: float, y: float) -> tuple[float, float]:
+                return (x - ax) * dx + (y - ay) * dy, -(x - ax) * dy + (y - ay) * dx
+
+            if all(face.plane[:2] == (0.0, 0.0) for face in geometry.top_faces):
+                body = shapes.swept_solid_representation(ctx, [
+                    shapes.extrusion(f, shapes.polygon_profile(f, *_rings(face.outline, in_wall)), face.plane[2] - geometry.base_z) for face in geometry.top_faces
+                ])
+            else:
+                parts = unary_union([face.outline.buffer(1e-4) for face in geometry.top_faces])
+                meshes = [prism_mesh([face for face in geometry.top_faces if face.outline.intersects(part)], geometry.base_z) for part in getattr(parts, "geoms", [parts])]
+                body = shapes.tessellation_representation(ctx, [
+                    shapes.triangulated_face_set(f, [(*in_wall(x, y), z - geometry.base_z) for x, y, z in vertices], triangles) for vertices, triangles in meshes if triangles
+                ])
+            shapes.assign_representations(ctx, wall, [shapes.axis_representation(ctx, geometry.length), body])
             continue
         local = _footprint_local(geometry)
         lo, hi = geometry.offset_right, geometry.offset_left
@@ -282,6 +290,13 @@ def write_walls(ctx: ExportContext) -> None:
                 shapes.swept_solid_representation(ctx, [solid]),
             ],
         )
+
+
+def _rings(outline: Polygon, place: Callable[[float, float], tuple[float, float]]) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]:
+    """Outline and holes of a polygon as rings of placed points, without the closing point."""
+    outline = orient(outline)
+    rings = [[place(x, y) for x, y in ring.coords[:-1]] for ring in (outline.exterior, *outline.interiors)]
+    return rings[0], rings[1:]
 
 
 def write_joins(ctx: ExportContext) -> None:

@@ -327,3 +327,28 @@ def test_wall_above_the_landing_of_a_stair_is_a_wall_and_a_deep_fascia_is_not():
     wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
     assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.45, 2.6)])) == {}
     assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.9, 2.6)])) == {0: "unseen"}
+
+
+def test_a_wall_cut_in_two_by_another_wall_keeps_its_body_and_openings(tmp_path):
+    from samcloud.bim.scene_builder import _cut_wall_overlaps
+
+    scene = build_scene(scene_tests.make_plan())
+    before = compute_scene_geometry(scene)
+    host = next(element for element in scene.elements.values() if isinstance(element, WallElement) and any(o.host_wall_id == element.id for o in before.openings.values()))
+    wall = before.walls[host.id]
+    middle = next(np.asarray(wall.axis_start) + np.asarray(wall.direction) * at for at in np.arange(0.6, wall.length, 0.1)
+                  if all(at < o.s_min - 0.3 or at > o.s_max + 0.3 for o in before.openings.values() if o.host_wall_id == host.id))
+    normal = np.asarray((-wall.direction[1], wall.direction[0]))
+    scene.add(host.model_copy(update={"id": "pier", "name": "P", "tag": "P", "params": host.params.model_copy(update={
+        "start": tuple(middle - normal), "end": tuple(middle + normal), "thickness": 0.2, "height": host.params.height + 0.1})}))
+    footprints = {key: Polygon(item.footprint) for key, item in compute_scene_geometry(scene).walls.items()}
+    assert _cut_wall_overlaps(scene, footprints, [{"a": host.name, "b": "P"}]) == []
+    write_ifc(scene, tmp_path / "cut.ifc")
+    model = ifcopenshell.open(str(tmp_path / "cut.ifc"))
+    cut = next(item for item in model.by_type("IfcWall") if item.Name == host.name)
+    body = next(item for item in cut.Representation.Representations if item.RepresentationIdentifier == "Body")
+    assert body.RepresentationType == "SweptSolid" and len(body.Items) == 2 and cut.HasOpenings
+    shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), cut).geometry
+    corners = np.asarray(shape.verts).reshape(-1, 3)[np.asarray(shape.faces).reshape(-1, 3)]
+    made = float(np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6)
+    assert made == pytest.approx(wall.net_volume - 0.2 * wall.thickness * wall.height, rel=0.01)

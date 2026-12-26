@@ -3419,6 +3419,9 @@ def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms
     return added
 
 
+SAME_TOP_M = 0.05  # two measured wall heights this close are one height
+
+
 def _cut_wall_overlaps(scene: Scene, footprints: dict[str, BaseGeometry], overlaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Give the region two walls share to one of them, the higher and then the larger; returns the overlaps that stay (a wall that ends
     at a roof or under a stair has no one height to compare).  A wall inside another one is removed unless it hosts an opening."""
@@ -3430,7 +3433,9 @@ def _cut_wall_overlaps(scene: Scene, footprints: dict[str, BaseGeometry], overla
         if None in pair or any(scene.elements[key].params.follows_ceiling or scene.elements[key].params.stairs_over for key in pair):
             left.append(item)
             continue
-        cut, keep = sorted(pair, key=lambda key: (round(scene.elements[key].params.height + scene.elements[key].params.base_offset, 2), footprints[key].area))
+        tops = [scene.elements[key].params.height + scene.elements[key].params.base_offset for key in pair]
+        level = abs(tops[0] - tops[1]) <= SAME_TOP_M
+        cut, keep = (key for _, key in sorted(zip([footprints[key].area for key in pair] if level else tops, pair)))
         wall = scene.elements[cut]
         if wall.params.base_offset < scene.elements[keep].params.base_offset - 0.01:
             left.append(item)
