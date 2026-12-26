@@ -80,7 +80,8 @@ PROPERTIES: dict[str, Any] = {
     "category": {"type": "string", "enum": list(CATEGORIES)},
     "ifc_class": {"type": "string", "enum": list(IFC_CLASSES)},
     "placement": {"type": "object", "description": "indoor {x, y, z, rotation_deg} plan m; outdoor {e, n, z, "
-                  "rotation_deg} LV95, z = height above the ground there, normally left out"},
+                  "rotation_deg} LV95, z = height above the ground there, normally left out; z_reference: 'absolute' when z is "
+                  "a height of the project"},
     "parts": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_PARTS,
               "description": "box {size [w,d,h], at [x,y,z], rotation_deg} | cylinder {radius, height, at} | extrusion "
                              "{outline [[x,y]..], height, z} | sweep {path [[x,y,z]..], section [w,h]}; metres"},
@@ -431,6 +432,73 @@ def outdoor_base(ctx: Any, x: float, y: float, spec: dict[str, Any], *, explicit
 
 
 SUPPORT_REACH_M = 0.3  # a surface this far above the requested height still carries the element
+Z_REFERENCES = ("ground", "absolute")
+RING_M = (0.1, 0.75)  # the scan around an element shows what it stands on; under it the scan mostly shows the object itself
+RING_CELL_M = 0.25
+RING_LAYER_M = 0.1
+RING_SHARE = 0.4  # of the ring: a wall beside the element covers less
+RING_PEAK = 2.0  # times the points just above and below: branches and clutter fill every height alike
+VEGETATION_CODES = (3, 4, 5)
+
+
+def _lift(ctx: Any, placement: dict[str, Any], ground: float) -> float:
+    """Height above ``ground`` (local z) that ``placement`` asks for.
+
+    ``z`` counts from the ground unless ``z_reference`` says "absolute": then it is a height of the project (LN02, or the
+    local height the tools show).  Without the field only a ``z`` no object can have above the ground is read as absolute."""
+    reference = placement.get("z_reference")
+    if reference not in (None, *Z_REFERENCES):
+        raise EditError(f"placement.z_reference must be one of {', '.join(Z_REFERENCES)}.", key=BAD, params={"param": "placement.z_reference"})
+    limit = MAX_HEIGHT_M["outdoor"]
+    if reference == "absolute" and placement.get("z") is None:
+        raise EditError("An absolute height needs placement.z.", key=BAD, params={"param": "placement.z"})
+    z = _num(placement.get("z", 0.0), "placement.z")
+    if reference == "absolute" or reference is None and z > limit:
+        for height in (z - float(ctx.offset[2]), *((z,) if reference else ())):
+            if -1.0 <= height - ground <= limit:
+                return height - ground
+        raise EditError(f"placement.z = {z:g} is no height near the ground there ({ground + float(ctx.offset[2]):.2f}).", key=BAD,
+                        params={"param": "placement.z"})
+    return _num(z, "placement.z", -1.0, limit)
+
+
+def _seen_surfaces(ctx: Any, footprint: Any, ground: float, top: float, *, load: bool = False) -> list[float] | None:
+    """Heights (local z) of the level surfaces the scan shows around ``footprint``; None when it shows nothing there."""
+    from shapely import contains_xy
+    from shapely.geometry import Polygon
+
+    from samcloud.assistant.domains.outdoor_cloud import CloudUnavailable, OutdoorCloud, Region
+
+    cloud = getattr(ctx, "cloud", None)
+    if cloud is None and load and getattr(ctx, "project", None) is not None:
+        try:
+            cloud = OutdoorCloud.load(ctx.project)
+        except (CloudUnavailable, OSError, ValueError):
+            return None
+    if cloud is None or len(footprint) < 3:
+        return None
+    base = Polygon(footprint).buffer(0)
+    ring = base.buffer(RING_M[1]).difference(base.buffer(RING_M[0]))
+    x0, y0, x1, y1 = ring.bounds
+    points, classes = cloud.select(Region(box=(x0, x1, y0, y1), z=(ground - 1.0, top)))
+    points = points[~np.isin(classes, VEGETATION_CODES) & contains_xy(ring, points[:, 0], points[:, 1])]
+    needed = RING_SHARE * ring.area / RING_CELL_M ** 2
+    cells = np.floor(points[:, :2] / RING_CELL_M).astype(np.int64)
+    if len(np.unique(cells, axis=0)) < needed:
+        return None
+    heights = np.sort(points[:, 2])
+
+    def count(low: float) -> int:
+        return int(np.diff(np.searchsorted(heights, (low, low + RING_LAYER_M)))[0])
+
+    found = []
+    for low in np.unique(np.floor(heights / (RING_LAYER_M / 2.0))) * (RING_LAYER_M / 2.0):  # half steps: a surface may lie on an edge
+        here = (points[:, 2] >= low) & (points[:, 2] < low + RING_LAYER_M)
+        if here.sum() >= RING_PEAK * max(count(low - 2.0 * RING_LAYER_M), count(low + 2.0 * RING_LAYER_M)) and (
+            len(np.unique(cells[here], axis=0)) >= needed
+        ):
+            found.append(float(np.median(points[here, 2])))
+    return found
 
 
 def _supports(ctx: Any, x: float, y: float, ignore: str | None = None) -> list[float]:
@@ -459,22 +527,31 @@ def _supports(ctx: Any, x: float, y: float, ignore: str | None = None) -> list[f
     return heights
 
 
-def standing_base(ctx: Any, x: float, y: float, ground: float, lift: float, ignore: str | None = None) -> float:
-    """Base height of an object that stands: the highest surface at or below the requested height, never the air.
+def standing_base(ctx: Any, x: float, y: float, ground: float, lift: float, ignore: str | None = None,
+                  footprint: Any = (), *, load: bool = False) -> float:
+    """Base height of an object that stands: the highest surface at or below the requested height.
 
-    ``placement.z`` counts from the ground.  A ``z`` equal to the height of the ground itself is an absolute height given
-    by mistake (it would put the object twice as high): the object stands on the ground."""
-    if abs(lift - ground) <= SUPPORT_REACH_M and abs(ground) > SUPPORT_REACH_M:
-        return ground
-    wanted = ground + lift + SUPPORT_REACH_M
-    return max([ground, *(height for height in _supports(ctx, x, y, ignore) if height <= wanted)])
+    Surfaces are the ground, the model and what the scan shows around ``footprint`` (a balcony nobody modelled).  Where the
+    scan shows nothing and no surface is near, the requested height stays: it may be right.  With no surface near it, but
+    one at exactly that height of the project, the height was meant absolute."""
+    wanted = ground + lift
+    known = max([ground, *(height for height in _supports(ctx, x, y, ignore) if height <= wanted + SUPPORT_REACH_M)])
+    if wanted - known <= SUPPORT_REACH_M:
+        return known
+    seen = _seen_surfaces(ctx, footprint, ground, wanted + SUPPORT_REACH_M, load=load)
+    if seen is None:
+        return wanted
+    surfaces = [known, *(height for height in seen if height > known + SUPPORT_REACH_M)]
+    absolute = [height for height in surfaces if abs(height - lift) <= SUPPORT_REACH_M]
+    return absolute[0] if absolute and wanted - max(surfaces) > SUPPORT_REACH_M else max(surfaces)
 
 
 def _settle(ctx: Any, element: Any) -> float:
-    """Put the stored custom ``element`` of an earlier edit on what carries it; returns how far it moved (m)."""
+    """Put the stored custom ``element`` of an edit made before heights were checked on what the scan shows to carry it;
+    returns how far it moved (m).  An element placed by the present rules (``placed``) keeps its height."""
     extra = element.params.model_extra or {}
     spec = extra.get(CUSTOM_KEY) or {}
-    if spec.get("mounting") != "standing" or spec.get("category") == "building_part" or not extra.get("parts") or not spec.get("local"):
+    if spec.get("placed") or spec.get("mounting") != "standing" or spec.get("category") == "building_part" or not extra.get("parts") or not spec.get("local"):
         return 0.0
     x, y = np.asarray(extra["footprint"], dtype=float).mean(axis=0)
     try:
@@ -482,9 +559,7 @@ def _settle(ctx: Any, element: Any) -> float:
     except EditError:
         return 0.0
     base = float(extra["z_bottom"]) - min(float(part["z_min"]) for part in spec["local"])
-    move = standing_base(ctx, x, y, ground, base - ground, str(element.id)) - base
-    if abs(base - 2.0 * ground) <= 2.0 * SUPPORT_REACH_M and abs(ground) > SUPPORT_REACH_M:
-        move = ground - base  # the ground height was added twice
+    move = standing_base(ctx, x, y, ground, base - ground, str(element.id), extra["footprint"], load=True) - base
     if move > -SUPPORT_REACH_M:  # only what hangs in the air: the terrain may have changed by centimetres since the edit
         return 0.0
     for part in extra["parts"]:
@@ -510,14 +585,14 @@ def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
         raise EditError("Outdoor placement needs LV95 e / n.", key=BAD, params={"param": "placement"})
     x, y = ctx.local_xy(_num(placement["e"], "placement.e"), _num(placement["n"], "placement.n"))
     rotation = _num(placement.get("rotation_deg", 0.0), "placement.rotation_deg", -360.0, 360.0)
-    lift = _num(placement.get("z", 0.0), "placement.z", -1.0, MAX_HEIGHT_M["outdoor"])
     ground, reference = outdoor_base(ctx, x, y, spec, explicit_z=placement.get("z") is not None)
+    lift = _lift(ctx, placement, ground)
     if reference != "terrain":
         ctx.notes.append(f"custom element '{spec['name']}': no terrain at its position, height from {reference}")
     local = compose(op.params, domain="outdoor")
     base = ground + lift
     if spec["mounting"] == "standing" and spec["category"] != "building_part":
-        base = standing_base(ctx, x, y, ground, lift)
+        base = standing_base(ctx, x, y, ground, lift, footprint=footprint_of(placed(local, (x, y), rotation, 0.0, 1.0)), load=True)
         if abs(base - ground - lift) > 0.05:
             ctx.notes.append(f"custom element '{spec['name']}': stands on the surface {base - ground:.2f} m above the ground, not at {lift:.2f} m")
     solids = placed(local, (x, y), rotation, base, 1.0)
@@ -532,7 +607,7 @@ def _op_add_custom_element_outdoor(ctx: Any, op: EditOp) -> list[Change]:
                           object_type=spec["name"], layer="A-FURN" if spec["category"] != "site" else "SITE-CUSTOM",
                           mounting="grounded" if spec["mounting"] == "standing" else spec["mounting"],
                           **({"label_en": spec["name_en"]} if spec.get("name_en") else {}),
-                          **{CUSTOM_KEY: {**spec, "parts": len(local), "local": local, "reference": reference}})
+                          **{CUSTOM_KEY: {**spec, "parts": len(local), "local": local, "reference": reference, "placed": True}})
     names = {"NameDE": spec["name"], "NameEN": spec["name_en"]} if spec.get("name_en") else {}
     element = FurnitureElement(id=element_id, tag=element_id.rsplit("-", 1)[-1][:6], name=spec["name"],
                                ifc_class="IfcFurniture" if spec["ifc_class"] == "IfcFurnishingElement" else

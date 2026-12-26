@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from assistant_synthetic import FLOOR_Z, LEVEL_ID, TABLE_BOX, make_project
@@ -302,13 +303,56 @@ def test_a_standing_outdoor_object_never_hangs_in_the_air() -> None:
     assert _bottom(proposal, proposal.apply(_bench(z=6.0))) == pytest.approx(ground)
 
 
-@pytest.mark.parametrize("lift, base", [(0.0, 5.9), (2.0, 5.9), (3.1, 8.9), (8.0, 8.9), (5.92, 5.9)])
+@pytest.mark.parametrize("lift, base", [(0.0, 5.9), (2.0, 5.9), (3.1, 8.9), (8.0, 8.9)])
 def test_standing_base_is_the_highest_surface_below_the_requested_height(monkeypatch, lift, base) -> None:
-    """Terrain at 5.9 m, a flat roof 3 m above it; 5.92 is the height of the ground itself, given by mistake."""
+    """Terrain at 5.9 m, a flat roof 3 m above it, and a scan that shows nothing but the ground around the place."""
     from samcloud.assistant import edits_custom
 
     monkeypatch.setattr(edits_custom, "_supports", lambda *_args: [8.9])
+    monkeypatch.setattr(edits_custom, "_seen_surfaces", lambda *_args, **_kwargs: [5.9])
     assert edits_custom.standing_base(None, 0.0, 0.0, 5.9, lift) == pytest.approx(base)
+
+
+def _balcony_scan(*heights: float):
+    from samcloud.assistant.domains.outdoor_cloud import OutdoorCloud
+
+    x, y = (axis.ravel() for axis in np.meshgrid(np.arange(-2, 4, 0.1), np.arange(-2, 3, 0.1)))
+    xyz = np.concatenate([np.column_stack((x, y, np.full(len(x), z))) for z in heights] or [np.empty((0, 3))])
+    return OutdoorCloud(xyz, np.full(len(xyz), 6))
+
+
+@pytest.mark.parametrize("scan, z, reference, offset, base", [
+    ((3.0, 6.0), 3.0, None, 0.0, 6.0),  # the height equals the one of the terrain and still counts from the ground
+    ((3.0,), 3.0, None, 0.0, 3.0),  # nothing up there: the ground carries it
+    ((), 3.0, None, 0.0, 6.0),  # the scan does not show the place: in doubt the wish stays
+    ((3.0, 6.0), 6.0, "absolute", 0.0, 6.0),
+    ((3.0, 6.0, 8.0), 6.0, None, 0.0, 6.0),  # nothing at 9 m, a surface at exactly 6 m: the height was meant absolute
+    ((3.0, 12.3), 452.3, None, 440.0, 12.3),  # no object stands 452 m above the ground
+    ((3.0, 12.3), 452.3, "absolute", 440.0, 12.3),
+    ((3.0, 12.3), 12.3, "absolute", 440.0, 12.3),  # the local height the tools show
+    ((3.0, 12.3), 443.0, "absolute", 440.0, 3.0),
+])
+def test_height_of_a_standing_object_is_read_from_its_reference(scan, z, reference, offset, base) -> None:
+    from types import SimpleNamespace as Fake
+
+    from samcloud.assistant import edits_custom
+
+    ctx = Fake(cloud=_balcony_scan(*scan), offset=(0.0, 0.0, offset), scene=Fake(elements={}), project=None)
+    lift = edits_custom._lift(ctx, {"z": z, **({"z_reference": reference} if reference else {})}, 3.0)
+    footprint = [(0, 0), (2, 0), (2, 1), (0, 1)]
+    assert edits_custom.standing_base(ctx, 1.0, 0.5, 3.0, lift, footprint=footprint) == pytest.approx(base)
+
+
+@pytest.mark.parametrize("placement", [{"z": 452.3, "z_reference": "ground"}, {"z": 900.0}, {"z": 900.0, "z_reference": "absolute"},
+                                       {"z": 1.0, "z_reference": "sea"}, {"z_reference": "absolute"}])
+def test_an_impossible_height_is_refused(placement) -> None:
+    from types import SimpleNamespace as Fake
+
+    from samcloud.assistant import edits_custom
+    from samcloud.assistant.edits import EditError
+
+    with pytest.raises(EditError):
+        edits_custom._lift(Fake(offset=(0.0, 0.0, 440.0)), placement, 3.0)
 
 
 def test_supports_are_the_roof_of_a_building_and_the_top_of_an_object_at_the_position() -> None:
@@ -340,8 +384,14 @@ def test_a_stored_edit_with_the_ground_height_added_twice_settles_on_the_ground(
 
     monkeypatch.setattr(edits_custom, "outdoor_base", lambda *_args, **_kwargs: (5.918, "terrain"))
     monkeypatch.setattr(edits_custom, "_supports", lambda *_args: [])
+    monkeypatch.setattr(edits_custom, "_seen_surfaces", lambda *_args, **_kwargs: None)
+    assert edits_custom._settle(Fake(), element(11.838)) == 0.0  # no scan of the place: an accepted element stays
+    monkeypatch.setattr(edits_custom, "_seen_surfaces", lambda *_args, **_kwargs: [5.92])
+    present = element(11.838)
+    present.params.model_extra["custom"]["placed"] = True
+    assert edits_custom._settle(Fake(), present) == 0.0
     bench = element(11.838)
-    assert edits_custom._settle(Fake(), bench) == pytest.approx(-5.92)
+    assert edits_custom._settle(Fake(), bench) == pytest.approx(-5.92, abs=0.01)
     extra = bench.params.model_extra
     assert extra["z_bottom"] == pytest.approx(5.918) and extra["parts"][0]["z_top"] == pytest.approx(6.318)
     assert edits_custom._settle(Fake(), element(5.80)) == 0.0  # a terrain that moved by centimetres is no reason
