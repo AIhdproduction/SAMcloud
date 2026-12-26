@@ -22,18 +22,18 @@ from samcloud.bim.plan_model import BuildingPlan
 
 HIT_PRIORITY = ("opening", "furniture", "ceiling_object", "wall", "room")
 _SCENE_KINDS = {"wall": ("wall",), "opening": ("door", "window", "opening"), "furniture": ("furniture",), "room": ("space",),
-                "ceiling_object": ("ceiling-object",)}
+                "ceiling_object": ("ceiling-object",), "stair": ("stair",)}
 _PLAN_KIND = {"wall": "wall", "opening": "opening", "door": "opening", "window": "opening", "passage": "opening",
               "opening_element": "opening", "room": "room", "space": "room", "furniture": "furniture",
-              "ceiling_object": "ceiling_object", "ceiling-object": "ceiling_object"}
+              "ceiling_object": "ceiling_object", "ceiling-object": "ceiling_object", "stair": "stair"}
 _SPLIT_SUFFIXES = ("a", "b", "aa", "ab", "ba", "bb")
 _ROOM_PIECES = 10
 
 _CHIP_FALLBACK = {
     "de": {"wall": "Wand {id}", "door": "Tür {id} ({width} m)", "window": "Fenster {id} ({width} m)", "passage": "Durchgang {id} ({width} m)",
-           "furniture": "{label} {id}", "ceiling_object": "{label} {id}", "room": "Raum {label}", "point": "Punkt x {x} / y {y}"},
+           "furniture": "{label} {id}", "ceiling_object": "{label} {id}", "room": "Raum {label}", "stair": "Treppe {id}", "point": "Punkt x {x} / y {y}"},
     "en": {"wall": "Wall {id}", "door": "Door {id} ({width} m)", "window": "Window {id} ({width} m)", "passage": "Passage {id} ({width} m)",
-           "furniture": "{label} {id}", "ceiling_object": "{label} {id}", "room": "Room {label}", "point": "Point x {x} / y {y}"},
+           "furniture": "{label} {id}", "ceiling_object": "{label} {id}", "room": "Room {label}", "stair": "Stair {id}", "point": "Point x {x} / y {y}"},
 }
 
 
@@ -50,6 +50,8 @@ def _label(kind: str, element: Any) -> str:
         return str(element.name or element.id)
     if kind == "ceiling_object":
         return str(element.get("label") or element.get("id"))
+    if kind == "stair":
+        return str(element.get("id"))
     if kind == "opening":
         return f"{element.kind} {element.id}"
     return str(element.id)
@@ -190,6 +192,8 @@ def global_id_table(plan: BuildingPlan) -> dict[str, tuple[str, str]]:
         table[_guid(plan, "furniture", item.id)] = ("furniture", item.id)
     for item in plan.ceiling_objects:
         table[_guid(plan, "ceiling-object", str(item.get("id")))] = ("ceiling_object", str(item.get("id")))
+    for item in plan.stairs:
+        table[_guid(plan, "stair", str(item.get("id")))] = ("stair", str(item.get("id")))
     return table
 
 
@@ -231,7 +235,7 @@ def element_list(plan: BuildingPlan, filter: Any = None) -> list[dict[str, Any]]
     rows: list[dict[str, Any]] = []
     for kind in ELEMENT_KINDS:
         for element in {"wall": plan.walls, "opening": plan.openings, "furniture": plan.furniture, "room": plan.rooms,
-                        "ceiling_object": plan.ceiling_objects}[kind]:
+                        "ceiling_object": plan.ceiling_objects, "stair": plan.stairs}[kind]:
             entry = snapshot(plan, kind, element)
             subtype = entry.get("type")
             if kinds is not None and kind not in kinds and subtype not in kinds:

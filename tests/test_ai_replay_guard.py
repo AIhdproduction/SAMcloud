@@ -1,0 +1,332 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Stored automatic edits are measured again whenever they are applied again: after a new computation, after an undo, on a
+plan that changed meanwhile.  What the user decided stays.  Also: flat ground elements, stairs, the wall guard, no cloud."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from plyfile import PlyData, PlyElement
+
+from assistant_synthetic import LEVEL_ID, make_plan, make_project, renumbered_recompute
+from samcloud.assistant.domains.indoor import IndoorDomain
+from samcloud.assistant.edits import EditError, EditOp, Proposal
+from samcloud.assistant.history import History, HistoryError, ensure_applied
+from samcloud.assistant.visible_guard import KEY, KEY_NO_CLOUD
+from samcloud.bim.plan_model import save_plan_model
+from test_ai_free_geometry import CURVED, _cloud, _treads
+
+TABLE = {"name_de": "Tisch", "name_en": "Table", "category": "building_part", "placement": {"x": 1.6, "y": 1.4},
+         "parts": [{"type": "box", "size": [1.25, 0.85, 0.76], "at": [0, 0, 0]}]}
+KEY_GROUND = "assistant.edit.visible_ground"
+DELETE = EditOp("delete_furniture", "F001", {})
+
+
+def _store(domain: IndoorDomain, *ops: EditOp, source: str | None = "ai_review", guarded: bool = True) -> str:
+    proposal = domain.new_proposal(domain.load_base()) if guarded else Proposal(domain.load_base())
+    for op in ops:
+        proposal.apply(copy.deepcopy(op))
+    history = History.load(domain.project, LEVEL_ID, domain.history_backend())
+    return history.accept_with_report(proposal, prompt="t", provider="p", model="m", source=source).edit_id
+
+
+def _history(domain: IndoorDomain) -> History:
+    return History.load(domain.project, LEVEL_ID, domain.history_backend())
+
+
+def _with_ghost(tmp_path: Path) -> tuple[IndoorDomain, Any]:
+    """A second table where the scan shows nothing."""
+    project = make_project(tmp_path, with_cloud=True)
+    domain = IndoorDomain(project, LEVEL_ID)
+    plan = domain.load_base()
+    ghost = copy.deepcopy(plan.furniture[0])
+    ghost.id, ghost.footprint = "F002", [[6.0, 3.2], [7.2, 3.2], [7.2, 4.0], [6.0, 4.0]]
+    plan.furniture.append(ghost)
+    save_plan_model(plan, domain.plan_path.parent)
+    return domain, plan
+
+
+def _now_scanned(project: Path) -> None:
+    """The next scan shows a table at the place of the ghost."""
+    path = project / "products" / "classified" / "classified.ply"
+    points = np.array(PlyData.read(str(path))["vertex"].data)
+    table = points[points["instance_id"] == 5].copy()
+    table["x"] += 5.0
+    table["y"] += 2.2
+    table["instance_id"] = 11
+    PlyData([PlyElement.describe(np.concatenate([points, table]), "vertex")]).write(str(path))
+
+
+@pytest.mark.parametrize("source, feedback, kept", [("ai_review", None, True), ("auto_tool", "not_better", True), (None, None, False), ("ai_review", "better", False)])
+def test_a_new_computation_does_not_repeat_a_deletion_of_something_visible_now(tmp_path: Path, source: str | None, feedback: str | None, kept: bool) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("delete_furniture", "F002", {}), source=source)
+    if feedback:
+        _history(domain).annotate(edit_id, feedback={"value": feedback})
+    _now_scanned(domain.project)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert len(domain.load_base().furniture) == (2 if kept else 1)
+    if kept:
+        assert [(item["id"], item["key"]) for item in report.stale] == [(edit_id, KEY)]
+        record = _history(domain).edit(edit_id)
+        assert record["status"] == "stale" and "visible in the scan" in record["stale_reason"] and record["stale_code"] == KEY
+    else:
+        assert report.applied == [edit_id]
+
+
+def test_an_automatic_deletion_of_a_phantom_still_applies_after_a_new_computation(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("delete_furniture", "F002", {}))
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    assert len(domain.load_base().furniture) == 1
+
+
+def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_path: Path) -> None:
+    from samcloud.dxf.assistant_hooks import stale_edits
+
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}), EditOp("delete_furniture", "F002", {}))
+    _now_scanned(domain.project)
+    fresh = renumbered_recompute(plan)
+    save_plan_model(fresh, domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    after = domain.load_base()
+    assert len(after.furniture) == 2 and any(wall.thickness_m == pytest.approx(0.25) for wall in after.walls)
+    [left_out] = stale_edits(domain.project, LEVEL_ID)
+    assert left_out["id"] == edit_id and left_out["op"] == "delete_furniture" and "visible in the scan" in left_out["reason"]
+    # a lost state file: the edited plan is recognised, it does not become the new automatic plan
+    _history(domain).state_path.write_text("", encoding="utf-8")
+    before = _history(domain).base_path.read_text(encoding="utf-8")
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert _history(domain).base_path.read_text(encoding="utf-8") == before
+
+
+def test_the_changes_of_an_edit_name_no_deletion_that_did_not_happen(tmp_path: Path) -> None:
+    from samcloud.assistant.service import AssistantService
+
+    def told() -> set[tuple[str, str]]:
+        [row] = AssistantService(domain.project, LEVEL_ID).edits()
+        [record] = _history(domain).edits()
+        assert [(item["element_id"], item["change"]) for item in row["summary"]] == [(item["element_id"], item["change"]) for item in record["changes"]]
+        return {(item["element_id"], item["change"]) for item in record["changes"]}
+
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}), EditOp("delete_furniture", "F002", {}))
+    everything = told()
+    assert ("F002", "removed") in everything
+    cloud_file = domain.project / "products" / "classified" / "classified.ply"
+    empty_there = cloud_file.read_bytes()
+    _now_scanned(domain.project)
+    save_plan_model(plan, domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert told() == everything - {("F002", "removed")}
+    cloud_file.write_bytes(empty_there)  # the next scan shows nothing there again: the deletion happens and is named
+    save_plan_model(plan, domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert told() == everything and "all_changes" not in _history(domain).edits()[0]
+
+
+def test_an_edit_that_makes_a_new_element_without_an_add_op_is_refused_as_a_whole(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    wall = copy.deepcopy(next(item for item in plan.walls if item.id == "W005"))
+    edit_id = _store(domain, EditOp("convert_wall_to_furniture", wall.id, {"kind": "builtin_wardrobe"}), EditOp("delete_furniture", "F002", {}))
+    [record] = _history(domain).edits()
+    assert record["ops"][0]["params"]["_created_ids"]  # a later op could mean this element
+    _now_scanned(domain.project)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert [item["id"] for item in report.stale] == [edit_id] and report.applied == []
+    after = domain.load_base()
+    assert len(after.furniture) == 2 and len(after.walls) == len(plan.walls)
+    assert "refused_ops" not in _history(domain).edits()[0]
+
+
+@pytest.mark.parametrize("source", ["ai_review", None])
+def test_taking_the_replacement_back_brings_the_replaced_table_back(tmp_path: Path, source: str | None) -> None:
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    added = _store(domain, EditOp("add_custom_element", None, TABLE))
+    deleted = _store(domain, DELETE, source=source)
+    assert "F001" not in {item.id for item in domain.load_base().furniture}
+    report = _history(domain).undo(added)
+    left = [item.id for item in domain.load_base().furniture]
+    if source:
+        assert left == ["F001"] and [item["id"] for item in report.stale] == [deleted]
+        again = _store(domain, EditOp("add_custom_element", None, TABLE))  # with a replacement the deletion is valid again
+        assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).stale == [] and again
+    else:
+        assert left == [] and report.stale == []  # the user deleted it
+
+
+def test_an_automatic_edit_is_measured_when_the_plan_changed_and_when_nobody_measured_it(tmp_path: Path) -> None:
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    with pytest.raises(HistoryError) as error:
+        _store(domain, DELETE, guarded=False)
+    assert error.value.key == KEY
+    added = _store(domain, EditOp("add_custom_element", None, TABLE))
+    late = domain.new_proposal(domain.load_base())
+    late.apply(copy.deepcopy(DELETE))
+    _history(domain).undo(added)  # meanwhile the replacement is gone
+    with pytest.raises(HistoryError, match="visible in the scan"):
+        _history(domain).accept_with_report(late, prompt="t", provider="p", model="m", source="ai_review")
+    assert [item.id for item in domain.load_base().furniture] == ["F001"]
+
+
+# ------------------------------------------------------------------------------------------------------- without a cloud
+
+def test_without_a_cloud_an_added_element_justifies_no_deletion(tmp_path: Path) -> None:
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=False), LEVEL_ID)
+    for size in ([1.25, 0.85, 0.76], [3.0, 3.0, 2.4]):
+        proposal = domain.new_proposal(domain.load_base())
+        proposal.apply(EditOp("add_custom_element", None, {**copy.deepcopy(TABLE), "parts": [{"type": "box", "size": size, "at": [0, 0, 0]}]}))
+        with pytest.raises(EditError) as error:
+            proposal.apply(copy.deepcopy(DELETE))
+        assert error.value.key == KEY_NO_CLOUD
+    plan = domain.load_base()
+    twin = copy.deepcopy(plan.furniture[0])
+    twin.id = "F002"
+    plan.furniture.append(twin)
+    proposal = IndoorDomain(domain.project, LEVEL_ID).new_proposal(plan)
+    proposal.apply(EditOp("delete_furniture", "F002", {}))  # a real duplicate
+    assert [item.id for item in proposal.plan.furniture] == ["F001"]
+
+
+def test_an_unreadable_cloud_is_said_in_the_result_and_the_protocol(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf.ai_review import format_summary_line
+
+    assert IndoorDomain(make_project(tmp_path / "a", with_cloud=False), LEVEL_ID).cloud_unreadable()
+    assert not IndoorDomain(make_project(tmp_path / "b", with_cloud=True), LEVEL_ID).cloud_unreadable()
+    for status in ("ok", "incomplete", "failed", "skipped", "no_changes"):
+        for report in ({"cloud_unreadable": True}, {"auto_stage": {"cloud_unreadable": True}}):
+            line = format_summary_line({"status": status, **report}, "en")
+            assert "not readable" in line or "nicht lesbar" in line, status
+        line = format_summary_line({"status": status, "cloud_unreadable": False}, "en")
+        assert "not readable" not in line and "nicht lesbar" not in line
+
+
+def test_the_warnings_of_the_ai_review_are_in_the_language_of_the_report(tmp_path: Path) -> None:
+    from samcloud.report.collect import collect_protocol_data
+
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "ai_review_EG.json").write_text(
+        '[{"status": "incomplete", "scope": "EG", "reason": "timeout", "cloud_unreadable": true}]', encoding="utf-8")
+    said = {language: collect_protocol_data(tmp_path, language).sections["appendix"].data["warnings"] for language in ("de", "en")}
+    assert said["de"] == ["KI-Prüfung (EG): Punktwolke nicht lesbar, Löschungen wurden abgelehnt", "KI-Prüfung unvollständig (EG): timeout"]
+    assert said["en"] == ["AI review (EG): point cloud not readable, removals were refused", "AI review incomplete (EG): timeout"]
+
+
+# -------------------------------------------------------------------------------------------------- flat on the ground
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    from assistant_outdoor_synthetic import make_outdoor_project
+    from samcloud.assistant.domains.outdoor import OutdoorDomain
+    from samcloud.assistant.domains.outdoor_selection import kind_of
+
+    domain = OutdoorDomain(make_outdoor_project(tmp_path_factory.mktemp("site")), "site", mode="outdoor")
+    scene = domain.load_base()
+    ids = {kind: next(item.id for item in scene.elements.values() if kind_of(item) == kind) for kind in ("curb", "manhole", "pavement")}
+
+    def apply(model: Any, *ops: EditOp, chat: bool = False) -> Any:
+        fresh = OutdoorDomain(domain.project, "site", mode="outdoor")
+        fresh.protect_visible = not chat
+        proposal = fresh.new_proposal(model)
+        for op in ops:
+            proposal.apply(op)
+        return proposal.plan
+
+    return SimpleNamespace(scene=scene, ids=ids, apply=apply)
+
+
+@pytest.mark.parametrize("name, kind, params", [
+    ("delete_curb", "curb", {}), ("delete_manhole", "manhole", {}), ("delete_pavement", "pavement", {}),
+    ("offset_curb", "curb", {"distance_m": 2.0}), ("move_manhole", "manhole", {"dx_m": 3.0, "dy_m": 0.0}),
+    ("set_manhole", "manhole", {"diameter": 0.3})])
+def test_flat_ground_elements_go_only_on_the_users_wish(site: Any, name: str, kind: str, params: dict[str, Any]) -> None:
+    op = EditOp(name, site.ids[kind], params)
+    with pytest.raises(EditError) as error:
+        site.apply(site.scene, copy.deepcopy(op))
+    assert error.value.key == KEY_GROUND
+    site.apply(site.scene, copy.deepcopy(op), chat=True)
+
+
+def test_duplicates_and_corrections_of_flat_ground_elements_pass(site: Any) -> None:
+    twins = {f"{item_id}-twin": site.scene.elements[item_id].model_copy(update={"id": f"{item_id}-twin"}) for item_id in site.ids.values()}
+    double = site.scene.model_copy(update={"elements": {**site.scene.elements, **twins}})
+    for kind, item_id in site.ids.items():
+        op = EditOp(f"delete_{kind}", f"{item_id}-twin", {})
+        assert f"{item_id}-twin" not in site.apply(double, copy.deepcopy(op)).elements
+        with pytest.raises(EditError):  # the last one stays
+            site.apply(double, copy.deepcopy(op), EditOp(f"delete_{kind}", item_id, {}))
+    site.apply(site.scene, EditOp("offset_curb", site.ids["curb"], {"distance_m": 0.1}))
+    site.apply(site.scene, EditOp("move_manhole", site.ids["manhole"], {"dx_m": 0.1, "dy_m": 0.05}))
+    with pytest.raises(EditError):  # small steps do not add up to a removal
+        site.apply(site.scene, *[EditOp("move_manhole", site.ids["manhole"], {"dx_m": 0.2, "dy_m": 0.0}) for _ in range(8)])
+
+
+# ---------------------------------------------------------------------------------------------------------------- stairs
+
+def _found_and_edit(change: Any) -> tuple[Any, list[Any]]:
+    """(plan with the stair the computation found, the stored ops of an edit that added it before)."""
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("add_stair", None, copy.deepcopy(CURVED)), cloud=_cloud(_treads(CURVED)))
+    plan = make_plan()
+    found = {**copy.deepcopy(proposal.plan.stairs[0]), "id": "ST001", "evidence": {}, "width_m": 0.77}
+    change(found, proposal.ops[0].params["_stair"])
+    plan.stairs = [found]
+    return plan, proposal.ops
+
+
+def _replay(plan: Any, ops: list[Any], cloud: Any) -> Proposal:
+    proposal = Proposal(plan)
+    proposal.visible_cloud = lambda: cloud
+    for op in ops:
+        proposal.apply(op.to_dict(), replay=True)
+    return proposal
+
+
+def test_an_edited_stair_takes_the_place_of_a_found_one_only_with_at_least_the_same_evidence() -> None:
+    cloud = _cloud(_treads(CURVED))
+    plan, ops = _found_and_edit(lambda found, edited: None)
+    proposal = _replay(plan, ops, cloud)
+    assert len(proposal.plan.stairs) == 1 and proposal.plan.stairs[0]["evidence"] == {"assistant": True}
+    assert [(change.change, change.element_id) for change in proposal.changes][0] == ("removed", "ST001")  # said, not silent
+
+    def off(found: dict[str, Any], edited: dict[str, Any]) -> None:  # the old edit was 10 cm too low
+        edited["from_z"], edited["to_z"] = edited["from_z"] - 0.1, edited["to_z"] - 0.1
+
+    def half(found: dict[str, Any], edited: dict[str, Any]) -> None:  # ... or only the lower half of the flight
+        edited["to_z"] = (edited["from_z"] + edited["to_z"]) / 2.0
+
+    for change, scan, key in ((off, cloud, "better"), (half, cloud, "higher"), (lambda *_a: None, None, "no_cloud")):
+        plan, ops = _found_and_edit(change)
+        with pytest.raises(EditError) as error:
+            _replay(plan, ops, scan)
+        assert error.value.key == f"assistant.edit.stair_{key}"  # the reason says what was compared
+        by_user = Proposal(copy.deepcopy(plan))  # the same stair from the chat: the user decides
+        by_user.apply(ops[0].to_dict(), replay=True)
+        assert [stair["evidence"] for stair in by_user.plan.stairs] == [{"assistant": True}]
+
+
+# ------------------------------------------------------------------------------------------------------------ wall guard
+
+@pytest.mark.parametrize("scan, moved", [("fits", True), ("beyond", False), (None, False)])
+def test_the_wall_guard_moves_only_what_keeps_its_points(tmp_path: Path, scan: str | None, moved: bool) -> None:
+    from samcloud.assistant.review_wall_guard import _still_backed
+
+    plan = make_plan()
+    plan.walls = [plan.walls[0]]  # along y = 0, 0.30 m thick
+    item = plan.furniture[0]
+    item.footprint = [[1.0, 0.05], [2.0, 0.05], [2.0, 0.85], [1.0, 0.85]]
+    rng = np.random.default_rng(3)
+    x, y = (1.0, 2.0), ((0.2, 0.84) if scan == "fits" else (0.06, 0.45))
+    points = np.column_stack((rng.uniform(*x, 900), rng.uniform(*y, 900), rng.uniform(plan.floor_z + 0.1, plan.floor_z + 0.6, 900)))
+    ops = [{"op": "move_furniture", "target": item.id, "params": {"dx_m": 0.0, "dy_m": 0.1 if scan == "fits" else 0.4}}]
+    good, left = _still_backed(plan, ops, None if scan is None else _cloud(points))
+    assert bool(good) is moved and [row["id"] for row in left] == ([] if moved else [item.id])

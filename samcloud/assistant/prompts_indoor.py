@@ -31,7 +31,8 @@ PRINCIPLES = {
 - Furniture is modelled as furniture with its measured box: bottom and top (a wall shelf at 1.9-2.05 m does not reach
   the floor), footprint and the right kind (table, shelf, wardrobe, cabinet, appliance ...). When no kind of the list
   fits (sports equipment, a pile of boxes), keep the generic object: a wrong kind is worse than a generic one. Loose
-  things on the floor (clothes, bags) are no furniture: delete them. A table / chair / shelf drawn as a closed block
+  things on the floor (clothes, bags) are no furniture: delete them (because: person_or_movable). What the scan shows is
+  never deleted: correct its kind or shape. A table / chair / shelf drawn as a closed block
   (no legs, no boards): furniture_shape_probe, then set_furniture_structure (slow: only the worst few).
 - Look at photos, and at several: before every type decision, before every delete, for every doubtful wall, door,
   window or wardrobe. Photos decide what the points cannot (wardrobe front vs wall, closed door vs wall, mirror, glass).
@@ -40,7 +41,8 @@ PRINCIPLES = {
 - Rooms get a correct name in German AND English from what is in them: kitchen (stove, sink, kitchen fronts), bathroom
   (bathtub / shower, WC, washbasin), guest WC (WC + basin, small), bedroom (bed, wardrobe), living room (sofa, TV), office
   (desk, monitor), hall / corridor (long and narrow, many doors), storage room, dining room; combined rooms as
-  "Wohnen / Küche" = "Living / Kitchen". Rename a room whose name does not fit or is generic.
+  "Wohnen / Küche" = "Living / Kitchen". Rename a room whose name does not fit or is generic. A large open room with
+  separate uses: split_room.
 - Typical sizes: interior wall 0.07-0.30 m thick, exterior wall 0.25-0.60 m; door 0.6-1.2 m wide, head 2.0-2.3 m; window
   sill 0.0-1.2 m; wardrobe 0.5-0.7 m deep and 1.8-2.6 m high, built-in wardrobe up to the ceiling; shelf 0.25-0.45 m
   deep; table / desk 0.70-0.78 m high; kitchen base 0.6 m deep and 0.9 m high; wall cabinet 0.3-0.4 m deep at 1.4-2.2 m.""",
@@ -63,7 +65,7 @@ PRINCIPLES = {
 - Möbel werden als Möbel mit ihrer gemessenen Box modelliert: Unter- und Oberkante (ein Wandbrett auf 1.9-2.05 m reicht
   nicht bis zum Boden), Grundriss und die richtige Art (Tisch, Regal, Schrank, Gerät ...). Passt keine Art der Liste
   (Sportgerät, Kartonstapel), bleibt es das allgemeine Objekt: eine falsche Art ist schlechter als eine allgemeine.
-  Loses am Boden (Kleider, Taschen) ist kein Möbel: löschen.
+  Loses am Boden (Kleider, Taschen) ist kein Möbel: löschen. Gescanntes nie löschen: Art / Form ändern.
 - Schau Fotos an, und zwar mehrere: vor jeder Typ-Entscheidung, vor jedem Löschen, bei jeder fraglichen Wand, Tür,
   jedem Fenster oder Schrank. Fotos entscheiden, was die Punkte nicht können (Schrankfront oder Wand, geschlossene Tür
   oder Wand, Spiegel, Glas).
@@ -127,7 +129,7 @@ Fix (edit tools; every call also needs reason):
   evidence.
 - move_furniture {target, dx_m, dy_m}; rotate_furniture {target, angle_deg}; resize_furniture {target, width_m, depth_m,
   height_m}; set_furniture_z {target: "F007", bottom_m: 1.9, top_m: 2.05}  -> bottom / top of a shelf or hanging unit;
-  set_furniture_class {target: "F026", kind: "floor_lamp"}; delete_furniture {target}; add_furniture {box, kind}  -> only
+  set_furniture_class {target: "F026", kind: "floor_lamp"}; rename_element; delete_furniture {target}; add_furniture {box, kind}  -> only
   with points.
 - move_ceiling_object / resize_ceiling_object / set_ceiling_object_height / delete_ceiling_object.
 - rename_room {target: "R003", name_de: "Wohnen / Küche", name_en: "Living / Kitchen"}; add_room {outline: [[x, y], ...],
@@ -150,6 +152,7 @@ every room and of the storey (room_check) and what the object pass did. Work thr
    align_walls_to_line; clusters of unmodelled points (unmodelled_clusters) are missing objects or noise: decide each.
 4. Logic of the whole: windows in exterior walls, every room reachable through a door or passage, no wall that is a
    furniture front, no furniture inside a wall, wardrobes with their wall behind them, no duplicates.
+   Stairs round or winding in the scan, straight in the plan: set_stair (measured circle or treads, landing, railings).
 5. Room names: every room has a fitting German and English name from its contents (rename_room with name_de and
    name_en); no two rooms share a name without a number.
 6. Anything else you see. This list is an example, not a limit.
@@ -205,6 +208,8 @@ def batch_prompt(batch: list[dict[str, Any]], *, index: int, total: int, context
              "ready edit call) and check the type; measure more and look at photos where it is not obviously right; then "
              "fix it with the edit tools (with reason)."]
     context = context or {}
+    if any(row.get("shell") for row in batch):
+        lines.append("'shell' = a hole, an open facade, a wall in a stair or in the air measured at this object: solve it first.")
     if context.get("rooms"):
         lines.append("Rooms these objects lie in: " + json.dumps(context["rooms"], ensure_ascii=False, separators=(",", ":")))
     if context.get("hint"):
@@ -230,6 +235,9 @@ def final_prompt(summary: dict[str, Any], *, context: dict[str, Any] | None = No
     context = context or {}
     if context.get("room_check") is not None:
         lines.append("room_check: " + json.dumps(context["room_check"], ensure_ascii=False, separators=(",", ":")))
+    if context.get("shell"):
+        lines.append("Shell check (walls in a stair, holes, open facade, parts in the air), fix these first: "
+                     + json.dumps(context["shell"], ensure_ascii=False, separators=(",", ":")))
     if context.get("doubtful"):
         lines.append("Doubtful after the object pass: " + json.dumps(context["doubtful"], ensure_ascii=False, separators=(",", ":")))
     lines.append("Object pass so far: " + json.dumps(summary, ensure_ascii=False, separators=(",", ":")))

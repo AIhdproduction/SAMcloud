@@ -39,6 +39,7 @@ LOGGER = logging.getLogger(__name__)
 TOOL = "attempt_variant"
 PER_ELEMENT = 3
 PER_ROOM = 5
+HARD_OPS = ("add_stair", "set_stair", "add_custom_element")  # as many variants as a room
 TOTAL = 40
 MAX_OPS = 12
 OVERLAP_M2 = 0.02  # furniture footprint overlap (m2) that counts as a hard overlap
@@ -150,11 +151,13 @@ class Attempts:
                 {"description": "Try a variant for a target on a copy (measured, not applied); finish=true applies the "
                                 "best."} if lean else {})
 
-    def _target(self, key: str, scope: str) -> Target:
+    def _target(self, key: str, scope: str, ops: list[dict[str, Any]] = ()) -> Target:
         scope = "room" if scope == "room" else "element"
         name = f"{scope}:{key}"
         if name not in self.targets:
             self.targets[name] = Target(name, scope, self.per_room if scope == "room" else self.per_element)
+        if any(op["op"] in HARD_OPS for op in ops):  # a free shape is rarely right at once
+            self.targets[name].limit = max(self.targets[name].limit, self.per_room)
         return self.targets[name]
 
     def prompt(self, target: Target, last: Variant | None) -> str:
@@ -218,7 +221,7 @@ class Attempts:
             ops = variant_ops(arguments.get("ops", []))
         except ValueError as error:
             return {"ok": False, "error": str(error), "hint": "Correct all ops. No attempt was used."}
-        target = self._target(key, str(arguments.get("scope") or "element"))
+        target = self._target(key, str(arguments.get("scope") or "element"), ops)
         if not ops:  # finish without a new variant: apply the best one
             if target.variants:
                 return self.apply_best(ctx, target)

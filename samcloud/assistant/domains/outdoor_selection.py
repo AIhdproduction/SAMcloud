@@ -18,7 +18,8 @@ from typing import Any
 import numpy as np
 
 from samcloud.assistant.domains.outdoor_edits import (
-    building_heights, element_anchor, element_height, find_element, is_manual, kind_of, mesh_footprint, polyline_length,
+    building_heights, element_anchor, element_height, find_element, is_manual, kind_of, mesh_footprint, own_names,
+    polyline_length,
 )
 from samcloud.assistant.domains.outdoor_scene import origin_offset
 
@@ -60,7 +61,8 @@ def _ln02(scene: Any, z: float) -> float:
 # ---------------------------------------------------------------------------------------------------- element lists
 
 def _label_en(element: Any) -> dict[str, str]:
-    name = (getattr(element.params, "model_extra", None) or {}).get("label_en")
+    names = own_names(element)
+    name = names[1] if names else (getattr(element.params, "model_extra", None) or {}).get("label_en")
     return {"label_en": str(name)} if name else {}
 
 

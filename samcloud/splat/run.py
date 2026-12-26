@@ -23,11 +23,13 @@ import psutil
 from scipy.spatial import cKDTree
 
 from samcloud.assistant.history import _try_lock, _unlock
-from samcloud.splat import areas, cleanup, export, meta, plan, scene, source, trainer, views
+from samcloud.splat import areas, cleanup, depth_points, export, meta, plan, scene, source, trainer, views
+from samcloud.splat.licence import licence_status
 from samcloud.splat.settings import QUALITIES, read_splat_settings
 from samcloud.splat.source import SplatError
 
 RECIPE = 1  # raise when a change of the recipe should make finished steps run again
+GSPLAT_RECIPE = 1  # the same for the trainer gsplat alone
 
 
 class Run:
@@ -72,17 +74,22 @@ class Run:
         return self.record[key]["result"]
 
 
-def _sizes(run: Run, facts: dict[str, Any], quality: str) -> dict[str, Any]:
+def _versions(kind: str) -> list[Any]:
+    """Part of every signature. PERF-GS came first and has none, so results from before the choice stay valid."""
+    return ["gsplat", GSPLAT_RECIPE] if kind == "gsplat" else []
+
+
+def _sizes(run: Run, facts: dict[str, Any], quality: str, kind: str) -> dict[str, Any]:
     """The sizes of a stopped run if they still fit the card (finished steps stay valid), otherwise new ones."""
     free, ram = plan.free_memory_gb(), psutil.virtual_memory().available / 2**30
     path = run.work / f"plan_{quality}.json"
-    key = [RECIPE, facts["signature"], facts["units_per_metre"]]
+    key = [RECIPE, facts["signature"], facts["units_per_metre"], *_versions(kind)]
     stored = meta.read_json(path)
-    if stored and stored["key"] == key and plan.capacity(free) >= stored["largest"]:
+    if stored and stored["key"] == key and plan.capacity(free, kind) >= stored["largest"]:
         return {name: plan.Size(**value) if isinstance(value, dict) else value for name, value in stored["sizes"].items()}
-    sizes = plan.size_for(facts, quality, free, ram)
+    sizes = plan.size_for(facts, quality, free, ram, kind)
     main = sizes[quality]
-    largest = min(plan.capacity(free), main.splats if quality != "rooms" else round(1.33 * main.splats / sizes["pieces"]))
+    largest = min(plan.capacity(free, kind), main.splats if quality != "rooms" else round(1.33 * main.splats / sizes["pieces"]))
     meta.write_json(path, {"key": key, "largest": largest,
                            "sizes": {name: asdict(value) if isinstance(value, plan.Size) else value for name, value in sizes.items()}})
     return sizes
@@ -130,7 +137,7 @@ def _undistort(project_dir: Path, project: dict[str, Any], cameras: source.Camer
         raise SplatError("splat.error.no_photos", "The photos or cameras changed since the dense cloud was made")
 
 
-def _worker_job(run: Run, kind: str, job: dict[str, Any], progress: Callable[[float], None]) -> dict[str, Any]:
+def _worker_job(run: Run, kind: str, job: dict[str, Any], progress: Callable[[float], None], program: str) -> dict[str, Any]:
     path = run.work / f"{kind}.json"
     job["out"] = str(run.work / f"{kind}_result.json")
     meta.write_json(path, job)
@@ -140,7 +147,7 @@ def _worker_job(run: Run, kind: str, job: dict[str, Any], progress: Callable[[fl
             done, total = text.split()[1].split("/")
             progress(int(done) / int(total))
 
-    trainer.run_worker([kind, str(path)], run.work / "logs" / f"{kind}.log", cwd=run.work, on_line=line)
+    trainer.run_worker([kind, str(path)], run.work / "logs" / f"{kind}.log", cwd=run.work, on_line=line, trainer=program)
     return json.loads(Path(job["out"]).read_text(encoding="utf-8"))
 
 
@@ -161,7 +168,8 @@ def _look(position: list[float], look_at: list[float]) -> list[list[float]]:
     return np.c_[rotation, -rotation @ eye].tolist()
 
 
-def _score(run: Run, photos: scene.Photos, ply: Path, about: dict[str, Any], quality: str, progress: Callable[[float], None]) -> dict[str, Any]:
+def _score(run: Run, photos: scene.Photos, ply: Path, about: dict[str, Any], quality: str, progress: Callable[[float], None],
+           kind: str) -> dict[str, Any]:
     """Held-out photos against the splat, and pictures from the start views."""
     size = _render_size(photos, 616)
     jobs = [{**photos.job(i, photos.original(i)), "label": str(photos.label(i))} for i in photos.held_out]
@@ -170,7 +178,7 @@ def _score(run: Run, photos: scene.Photos, ply: Path, about: dict[str, Any], qua
         jobs.append({"index": f"view_{n}", "pose": _look(view["position"], view["look_at"]),
                      "camera": [*size, focal, focal, size[0] / 2, size[1] / 2]})
     found = _worker_job(run, "score", {"ply": str(ply), "size": size, "photos": jobs,
-                                       "pictures": str(run.work / f"pictures_{quality}")}, progress)
+                                       "pictures": str(run.work / f"pictures_{quality}")}, progress, kind)
     rows = [row for row in found.values() if row]
 
     def mean(name: str, value: str, even: bool = False) -> float | None:
@@ -186,13 +194,14 @@ def _score(run: Run, photos: scene.Photos, ply: Path, about: dict[str, Any], qua
             "psnr_exposure_matched": mean("no_persons", "psnr", True)}
 
 
-def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coarse: Path, whole: plan.Size, pieces: int, unit: float) -> Path:
+def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coarse: Path, whole: plan.Size, pieces: int, unit: float,
+                  kind: str) -> Path:
     """One training per room or area, joined at their borders, then a short common one if the card holds it all."""
     with np.load(start) as stored:
         xyz, rgb, shell_from = stored["xyz"], stored["rgb"], int(stored["shell_from"])
     with np.load(coarse) as stored:
         backdrop, backdrop_rgb = stored["xyz"], stored["rgb"]
-    limit = plan.capacity(plan.free_memory_gb())
+    limit = plan.capacity(plan.free_memory_gb(), kind)
     rooms = areas.rooms_from_plan(run.project_dir, photos.cameras.centres)
     sample = xyz[:shell_from][:: max(1, shell_from // 200_000)]
     if rooms:
@@ -223,7 +232,7 @@ def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coars
             folder = photos.write_scene(run.work / f"area_{n + 1}", chosen, even=True)
             steps = plan.steps_for("piece", len(chosen))
             _, figures = trainer.train(folder, path, f"area_{n + 1}", cwd=run.work, steps=steps, splats=len(points),
-                                       downsample=whole.downsample, free_gb=plan.free_memory_gb(), on_progress=progress)
+                                       downsample=whole.downsample, free_gb=plan.free_memory_gb(), on_progress=progress, trainer=kind)
             return {**figures, "splats": len(points), "steps": steps, "photos": len(chosen)}
 
         output = run.work / "outputs" / "train" / f"area_{n + 1}" / "output.ply"
@@ -231,24 +240,24 @@ def _train_pieces(run: Run, photos: scene.Photos, even: Path, start: Path, coars
         outputs.append(output)
     merged = run.work / "merged.ply"
     kept = run.step("merge", [merged], lambda progress: areas.merge_pieces(outputs, rooms, merged))
-    if sum(kept) > plan.capacity(plan.free_memory_gb()):
+    if sum(kept) > plan.capacity(plan.free_memory_gb(), kind):
         return merged
 
     def joint(progress: Callable[[float], None]) -> dict[str, Any]:
         steps = plan.steps_for("joint", len(photos.train))
         return trainer.train(even, merged, "joint", cwd=run.work, steps=steps, splats=sum(kept), downsample=whole.downsample,
-                             free_gb=plan.free_memory_gb(), on_progress=progress, fine_tune=True)[1]
+                             free_gb=plan.free_memory_gb(), on_progress=progress, fine_tune=True, trainer=kind)[1]
 
     output = run.work / "outputs" / "train" / "joint" / "output.ply"
     run.step("joint", [output], joint)
     return output
 
 
-def _inputs(project_dir: Path, facts: dict[str, Any], cameras: source.Cameras, quality: str) -> str:
+def _inputs(project_dir: Path, facts: dict[str, Any], cameras: source.Cameras, quality: str, kind: str) -> str:
     """What a finished result depends on; ``rooms`` also on the rooms of the plan, which can appear later."""
     rooms = areas.rooms_from_plan(project_dir, cameras.centres) if quality == "rooms" else []
     return json.dumps([RECIPE, facts["signature"], facts["units_per_metre"], facts["indoor"],
-                       [[np.round(room.ring, 4).tolist(), str(room.low)] for room in rooms]])
+                       [[np.round(room.ring, 4).tolist(), str(room.low)] for room in rooms], *_versions(kind)])
 
 
 def _photo_identity(run: Run, project: dict[str, Any], cameras: source.Cameras) -> list[str] | None:
@@ -270,13 +279,19 @@ def _photo_identity(run: Run, project: dict[str, Any], cameras: source.Cameras) 
     return identity
 
 
-def _finished(run: Run, inputs: str, identity: list[str] | None, signature: Any, quality: str) -> dict[str, Any] | None:
+def _joins(old: dict[str, Any] | None, signature: Any, identity: list[str] | None, kind: str) -> bool:
+    """True when the files of an earlier result may stay next to new ones: same photos, cameras and trainer (licence)."""
+    return bool(old) and old.get("source") == signature and old.get("photos") == identity and meta.trainer_of(old) == kind
+
+
+def _finished(run: Run, inputs: str, identity: list[str] | None, signature: Any, quality: str,
+              kind: str) -> dict[str, Any] | None:
     """The meta data of this quality if it was made from the same inputs and its browser file is still there."""
     done, folder = run.record.get(f"done_{quality}"), meta.splat_directory(run.project_dir)
     if not done or done["inputs"] != inputs or identity is None or done["meta"].get("photos") != identity:
         return None
     old = meta.load_splat_meta(run.project_dir)
-    files = {**done["meta"]["files"], **(old["files"] if old and old.get("source") == signature and old.get("photos") == identity else {})}
+    files = {**done["meta"]["files"], **(old["files"] if _joins(old, signature, identity, kind) else {})}
     files = {name: entry for name, entry in files.items()
              if (folder / entry["path"]).is_file() and (folder / entry["path"]).stat().st_size == entry["bytes"]}
     return {**done["meta"], "files": files} if quality in files else None
@@ -300,50 +315,99 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     run = Run(project_dir)
     run.report(force=True)
     project = source.load_project(project_dir)
-    available = trainer.availability()
+    kind = read_splat_settings(project_dir)["trainer"]
+    available = trainer.availability(kind)
     if not available["ok"]:
         raise SplatError(str(available["reason_key"]), f"The splat trainer cannot be used: {available['path']}")
-    facts = plan.survey(project_dir)
     cameras = source.read_cameras(source.dense_model(project_dir))
-    inputs = _inputs(project_dir, facts, cameras, quality)
     identity = _photo_identity(run, project, cameras)
+    own = source.own_depth(project_dir, kind)
+    indoor, count, made_photos = source.is_indoor(project), len(cameras.photos), []
+
+    def the_photos() -> scene.Photos:
+        if identity is None:
+            raise SplatError("splat.error.no_photos", "The photos of the project are not there; is their disk connected?")
+        if not made_photos:
+            folder = _photo_folder(project_dir, project, cameras, run.work, meta.current_source(project_dir), identity)
+            made_photos.append(scene.Photos(cameras, folder, run.work, indoor))
+        return made_photos[0]
+
+    def find_persons(photos: scene.Photos) -> None:
+        run.step("masks", [photos.label(i) for i in range(count)], lambda progress: scene.label_photos(photos, indoor, progress), indoor=indoor)
+
+    def stereo_points() -> np.ndarray:
+        xyz = source.read_stereo_points(project_dir, cameras)
+        return xyz[plan.within_scene(xyz)]
+
+    def own_points(stereo: Callable[[], np.ndarray], unit: float) -> Path | None:
+        """File with depth points of a model that allows commercial use, instead of those of the project."""
+        photos, path = the_photos(), run.work / "depth.npz"
+        # The first steps of such a run: their signature must not depend on the survey, which needs these points.
+        before, run.signature = run.signature, json.dumps([RECIPE, *_versions(kind), meta.current_source(project_dir), unit, photos.identity])
+        find_persons(photos)
+
+        def make(progress: Callable[[float], None]) -> dict[str, int]:
+            xyz = depth_points.depth_points(photos, stereo(), unit, plan.SPACING_M, progress)
+            with path.open("wb") as file:
+                np.savez(file, xyz=xyz)
+            return {"points": len(xyz)}
+
+        if reason := depth_points.available():
+            print(f"WARNING: The splat starts from the stereo points alone: {reason}", flush=True)
+        else:
+            run.step("depth", [path], make, version=plan.OWN_DEPTH)
+        run.signature = before
+        return None if reason else path
+
+    def with_own_points(stereo: np.ndarray, path: Path | None) -> np.ndarray:
+        if path is None:
+            return stereo
+        with np.load(path) as stored:
+            return np.concatenate([stereo, stored["xyz"]])
+
+    run.weights = {"masks": 0.3 * count, "depth": 60 + 0.25 * count, "later": 1.5 * count}  # until the sizes are known
+    facts = plan.survey(project_dir, (lambda xyz, unit: with_own_points(xyz, own_points(lambda: xyz, unit))) if own else None)
+    inputs = _inputs(project_dir, facts, cameras, quality, kind)
     shown = meta.load_splat_meta(project_dir)
     known = (shown or {}).get("photos")
     if known and identity and known[0] == identity[0] and known != identity:  # it still shows what was replaced
         meta.write_json(meta.splat_directory(project_dir) / "splat_meta.json", {**shown, "photos_changed": True})
-    finished = _finished(run, inputs, identity, facts["source"], quality)
+    finished = _finished(run, inputs, identity, facts["source"], quality, kind)
     if finished is not None:
         return _finish(run, project, finished)
-    if identity is None:
-        raise SplatError("splat.error.no_photos", "The photos of the project are not there; is their disk connected?")
-    sizes = _sizes(run, facts, quality)
-    indoor, unit = source.is_indoor(project), facts["units_per_metre"]
-    count, compact = facts["photos"], sizes["compact"]
+    photos = the_photos()
+    sizes = _sizes(run, facts, quality, kind)
+    unit, compact = facts["units_per_metre"], sizes["compact"]
     pixels = facts["width"] * facts["height"]
-    small = plan.training_seconds(compact.splats, pixels / compact.downsample**2, compact.steps)
-    run.weights = {"masks": 0.3 * count, "points": 60 + 0.05 * count, "reference": small, "exposure": 20 + 0.06 * count,
+    small = plan.training_seconds(compact.splats, pixels / compact.downsample**2, compact.steps, kind)
+    run.done, run.timings = 0.0, {}
+    run.weights = {"depth": 60 + 0.25 * count} if own else {}
+    run.weights |= {"masks": 0.3 * count, "points": 60 + 0.05 * count, "reference": small, "exposure": 20 + 0.06 * count,
                    "start_points": 15 + 0.03 * count, "compact": small, f"evaluate_{quality}": 30 + 0.03 * count, f"publish_{quality}": 40}
     if quality != "compact":
         whole = sizes[quality]
         run.weights[f"start_points_{quality}"] = 30 + 0.05 * count
-        run.weights["train"] = plan.training_seconds(whole.splats, pixels / whole.downsample**2, whole.steps)
+        run.weights["train"] = plan.training_seconds(whole.splats, pixels / whole.downsample**2, whole.steps, kind)
 
     if np.abs(cameras.centres).max() > 1000:
         raise SplatError("splat.error.too_large", "The coordinates are too large; the project needs a local origin")
-    photos = scene.Photos(cameras, _photo_folder(project_dir, project, cameras, run.work, facts["source"], identity), run.work, indoor)
-    run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity])
+    run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity, *_versions(kind)])
 
     clouds: list[tuple] = []  # read once, and only if a step needs it
 
     def cloud() -> tuple[np.ndarray, np.ndarray]:
         if not clouds:
-            xyz = source.read_dense_points(project_dir)
-            xyz = xyz[plan.within_scene(xyz)]
+            if own:
+                xyz = with_own_points(stereo_points(), own_path)
+            else:
+                xyz = source.read_dense_points(project_dir)
+                xyz = xyz[plan.within_scene(xyz)]
             clouds.append((xyz, cKDTree(cameras.centres).query(xyz, workers=-1)[0]))
         return clouds[0]
 
-    run.step("masks", [photos.label(i) for i in range(count)], lambda progress: scene.label_photos(photos, indoor, progress), indoor=indoor)
-
+    own_path = own_points(stereo_points, unit) if own else None
+    if not own:
+        find_persons(photos)
     base_path, coarse = run.work / "base.npz", run.work / "start_reference.npz"
     away = np.linalg.norm(cameras.points - np.median(cameras.centres, axis=0), axis=1)
     # background shell: far enough that it does not shift while walking; the browser format ends at 2048
@@ -369,7 +433,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     def reference(progress: Callable[[float], None]) -> dict[str, Any]:
         photos.write_scene(plain, photos.train, even=False)
         return trainer.train(plain, coarse, "reference", cwd=run.work, steps=compact.steps, splats=max(compact.splats, 500_000),
-                             downsample=compact.downsample, free_gb=plan.free_memory_gb(), on_progress=progress, exposure=True)[1]
+                             downsample=compact.downsample, free_gb=plan.free_memory_gb(), on_progress=progress, exposure=True, trainer=kind)[1]
 
     trained = run.work / "outputs" / "train"
     run.step("reference", [trained / "reference" / "output.ply"], reference, steps=compact.steps, downsample=compact.downsample)
@@ -377,7 +441,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     def exposure(progress: Callable[[float], None]) -> dict[str, float]:
         gains = _worker_job(run, "gains", {"ply": str(trained / "reference" / "output.ply"), "size": _render_size(photos, 308),
                                            "photos": [photos.job(i, photos.original(i)) for i in photos.train]},
-                            lambda p: progress(0.4 * p))
+                            lambda p: progress(0.4 * p), kind)
         scene.write_even_photos(photos, gains, lambda p: progress(0.4 + 0.6 * p))
         spread = np.percentile(list(gains.values()), [5, 95])
         return {"gain_p5": round(float(spread[0]), 3), "gain_p95": round(float(spread[1]), 3)}
@@ -407,7 +471,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
             with np.load(points_file) as stored:
                 splats = len(stored["xyz"])
             return trainer.train(even, points_file, name, cwd=run.work, steps=size.steps, splats=splats, downsample=size.downsample,
-                                 free_gb=plan.free_memory_gb(), on_progress=progress)[1]
+                                 free_gb=plan.free_memory_gb(), on_progress=progress, trainer=kind)[1]
 
         output = trained / name / "output.ply"
         run.step(step, [output], train, size=asdict(size))
@@ -421,22 +485,22 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     if quality == "fine":
         results["fine"] = train_whole("fine", "train", start, main)
     elif quality == "rooms":
-        results["rooms"] = _train_pieces(run, photos, even, start, compact_start, main, sizes["pieces"], unit)
+        results["rooms"] = _train_pieces(run, photos, even, start, compact_start, main, sizes["pieces"], unit, kind)
 
     folder, about = meta.splat_directory(project_dir), {}
 
     def describe() -> dict[str, Any]:
         if not about:
             about.update(views.describe(cameras.centres, np.array([photo.forward for photo in cameras.photos]),
-                                        source.read_xyz(source.viewer_cloud_file(project_dir)), unit=unit, indoor=indoor))
+                                        cloud()[0] if own else source.read_xyz(source.viewer_cloud_file(project_dir)), unit=unit, indoor=indoor))
         return about
 
-    metrics = run.step("evaluate", [], lambda progress: _score(run, photos, results[quality], describe(), quality, progress), part=quality)
+    metrics = run.step("evaluate", [], lambda progress: _score(run, photos, results[quality], describe(), quality, progress, kind), part=quality)
 
     def publish(progress: Callable[[float], None]) -> dict[str, Any]:
         files = {}
         old = meta.load_splat_meta(project_dir)
-        if old and old.get("source") == facts["source"] and old.get("photos") == identity:  # another quality made from the same photos stays
+        if _joins(old, facts["source"], identity, kind):  # another quality made from the same photos stays
             files = {name: entry for name, entry in old["files"].items() if name not in results}
         for n, (name, ply) in enumerate(results.items(), 1):
             files[name] = {"path": f"web/{name}.spz", **export.write_spz(ply, folder / "web" / f"{name}.spz")}
@@ -445,14 +509,18 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     files = run.step("publish", [folder / "web" / f"{name}.spz" for name in results], publish, part=quality)
     notes = ["Picture-like view, not survey data.",
-             f"Trained on {len(photos.train)} of {count} photos; the others were kept back to measure the quality.",
-             "Trained with PERF-GS; parts of it are for non-commercial use only."]
+             f"Trained on {len(photos.train)} of {count} photos; the others were kept back to measure the quality."]
+    if kind == "perf_gs":
+        notes.append("Trained with PERF-GS; parts of it are for non-commercial use only.")
+    if own:
+        notes.append(f"Start points from COLMAP{' and MoGe-2' if own_path else ' alone, MoGe-2 is not installed'}; "
+                     "the depth points of the project were not used (their model forbids commercial use).")
     if made["photos_with_persons"]:
         notes.append(f"Persons and pets were left out in {made['photos_with_persons']} photos.")
     data = {"schema": meta.SCHEMA, "quality": quality, "created_at": meta.now(), "environment": "indoor" if indoor else "outdoor",
             "files": files, "default_file": quality, "up": [0, 0, 1], "coordinates": "same local frame as the point cloud viewer",
             **describe(), "timings_s": run.timings, "total_s": round(sum(run.timings.values()), 1), "metrics": metrics,
-            "trainer": {"name": trainer.NAME, "version": trainer.VERSION}, "notes": notes, "source": facts["source"], "photos": identity,
+            "trainer": dict(zip(("name", "version"), trainer.VERSIONS[kind])), "licence": licence_status(project_dir, kind, own_path is not None), "notes": notes, "source": facts["source"], "photos": identity,
             "size": {name: asdict(sizes[name]) for name in results}, "start_points": counts}
     if not indoor:
         data["background_radius"] = round(radius, 3)

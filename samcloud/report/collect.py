@@ -766,11 +766,16 @@ def _runtimes(b: _Builder) -> Section:
     return b.finish()
 
 
-def _appendix(b: _Builder, alignment: Section) -> Section:
+def _appendix(b: _Builder, alignment: Section, language: str | None = None) -> Section:
     processing = _dict(b.processing())
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
     warnings = _list(processing.get("warnings"))
+    from samcloud.dxf.ai_review import cloud_unreadable
+    from samcloud.report.i18n_text import Translator
+
+    tr = Translator(language)
+
     reviews = []
     for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
         data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
@@ -779,9 +784,11 @@ def _appendix(b: _Builder, alignment: Section) -> Section:
         scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
         if latest.get("model") and latest.get("status") != "skipped":
             reviews.append({"scope": scope, "provider": latest.get("provider"), "model": latest["model"]})
+        if cloud_unreadable(latest):
+            warnings.append(tr("app.ai_cloud_unreadable", scope=scope))
         if latest.get("status") == "incomplete":
             reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
-            warnings.append(f"AI review incomplete ({scope}): {reason}")
+            warnings.append(tr("app.ai_incomplete", scope=scope, reason=reason))
     for path in sorted((b.project_dir / "reports").glob("ai_advisor_*.json")):
         advisor = _dict(b.json(str(path.relative_to(b.project_dir))))
         if advisor.get("model"):
@@ -916,7 +923,7 @@ def collect_protocol_data(project_dir: Any, language: str | None = None) -> Prot
     sections["refinement"] = photo("refinement", _refinement)
     sections["products"] = _guard("products", project_dir, cache, _products)
     sections["runtimes"] = _guard("runtimes", project_dir, cache, _runtimes)
-    sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"]))
+    sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"], language))
     sections["summary"] = _guard("summary", project_dir, cache, lambda b: _summary(b, sections))
     ordered = {key: sections[key] for key in SECTION_KEYS}
     return ProtocolData(

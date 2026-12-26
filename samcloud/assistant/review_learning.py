@@ -720,6 +720,8 @@ class ReviewLearning:
             before, after = comparison_scores(self.before, self.after)
             report.score_before, report.score_after = round(before, 2), round(after, 2)
             report.failing_after = check_rows(self.after)[:MAX_FAILING_REPORTED]
+            cut = sorted({*(getattr(self.before, "incomplete", None) or []), *(getattr(self.after, "incomplete", None) or [])})
+            report.score_incomplete = cut
             _set_headlines(report, self.after, "after")
             # realism / hygiene before + after on the same shared checks as the score (a check skipped in one run
             # counts in neither); a headline without shared checks keeps the scorecard value
@@ -728,7 +730,8 @@ class ReviewLearning:
                     setattr(report, key, value)
             delta = after - before
             self.log(f"quality score: {before:.1f} -> {after:.1f} "
-                     f"({delta:+.1f}), {len(check_rows(self.after))} checks still fail")
+                     f"({delta:+.1f}), {len(check_rows(self.after))} checks still fail"
+                     + (f"; incomplete: {len(cut)} checks not evaluated in time" if cut else ""))
             quality = _quality()
             if quality is not None and callable(getattr(quality, "record_scorecards", None)):
                 try:

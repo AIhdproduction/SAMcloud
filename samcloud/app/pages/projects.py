@@ -14,7 +14,13 @@ from samcloud.acquisition.recordings import RECORDING_CAPTURE_TYPES, is_combined
 from samcloud.acquisition.scan import SCAN
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import catalogue, current_language, t, translate_or
-from samcloud.app.components.assistant_settings import choice_options, claude_controls, provider_options
+from samcloud.app.components.assistant_settings import (
+    account_line,
+    choice_options,
+    claude_controls,
+    provider_options,
+    provider_question_card,
+)
 from samcloud.app.components.project_focus import FocusField
 from samcloud.app.components.model_picker import (
     bind_effort,
@@ -28,7 +34,7 @@ from samcloud.app.components.native_dialogs import (
 )
 from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
-from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note
+from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note, trainer_options
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
@@ -38,6 +44,7 @@ from samcloud.assistant.settings import (
     AUTO_OPUS,
     CLAUDE_PROVIDERS,
     CLOUD_PROVIDERS,
+    DEFAULT_PROVIDER,
     AssistantSettings,
     effective_model,
     load_settings,
@@ -54,7 +61,8 @@ from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
-from samcloud.splat.settings import DEFAULT_QUALITY, write_splat_settings
+from samcloud.splat.licence import licence_status
+from samcloud.splat.settings import DEFAULT_QUALITY, DEFAULT_TRAINER, write_splat_settings
 
 
 class TranslatedOptions(Mapping):
@@ -291,12 +299,12 @@ def creation_ai_defaults() -> dict[str, Any]:
     try:
         saved = load_settings()
         return {
-            "provider": str(saved.provider or "ollama"),
+            "provider": str(saved.provider or DEFAULT_PROVIDER),
             "model": (saved.model or AUTO_OPUS) if saved.provider in CLAUDE_PROVIDERS else effective_model(saved),
             "effort": normalize_effort(getattr(saved, "effort", "")),
         }
     except Exception:  # noqa: BLE001 - a broken settings file must not block the page
-        return {"provider": "ollama", "model": "", "effort": ""}
+        return {"provider": DEFAULT_PROVIDER, "model": AUTO_OPUS, "effort": ""}
 
 
 def create_project_with_ai(
@@ -492,14 +500,21 @@ def render() -> None:
 
             with ui.column().classes("w-full gap-1") as splat_box:
                 splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
-                with ui.column().classes("q-pl-md"):
-                    licence_note()
                 with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
                     splat_quality = ui.select(
                         quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
                     ).classes("w-full max-w-md").mark("create-splat-quality")
                     ui.label(t("splat.create.hint")).classes("sam-muted text-sm max-w-[52rem]")
-                    trainer_note()
+
+                    @ui.refreshable
+                    def splat_notes() -> None:
+                        licence_note(licence_status(None, splat_trainer.value))
+                        trainer_note(splat_trainer.value)
+
+                    splat_trainer = ui.select(
+                        trainer_options(), label=t("splat.trainer.label"), value=DEFAULT_TRAINER, on_change=splat_notes.refresh
+                    ).classes("w-full max-w-md").mark("create-splat-trainer")
+                    splat_notes()
 
             ai_defaults = creation_ai_defaults()
             try:
@@ -514,6 +529,7 @@ def render() -> None:
                 ui.label(t("projects.create.ai_title")).classes(
                     "text-base font-medium"
                 ).mark("create-ai-title")
+                ai_question = ui.column().classes("w-full")
                 create_ai_provider = (
                     ui.select(
                         provider_options(),
@@ -581,7 +597,10 @@ def render() -> None:
                         t("assistant.model_picker.provider_setup"), "/settings"
                     ).mark("create-ai-notice-setup")
                 create_ai_notice.set_visibility(False)
+                with ui.column().classes("w-full") as create_ai_account:
+                    refresh_account = account_line(lambda: ai_settings)
 
+                account_known: list[bool] = []  # asked once, not on every change of the model
                 update_effort = bind_effort(create_ai_effort, ai_defaults["provider"], ai_defaults["effort"])
 
                 def refresh_create_ai_effort() -> None:
@@ -602,6 +621,12 @@ def render() -> None:
 
                 def refresh_create_ai_notice() -> None:
                     provider = str(create_ai_provider.value or "")
+                    if provider != "claude_code":
+                        create_ai_account.set_visibility(False)
+                    elif not create_ai_account.visible or not account_known:
+                        account_known.append(True)
+                        create_ai_account.set_visibility(True)
+                        ui.timer(0.05, refresh_account, once=True)
                     key = provider_notice(provider, ai_settings, ai_credentials)
                     if not key:
                         create_ai_notice.set_visibility(False)
@@ -651,6 +676,16 @@ def render() -> None:
                 refresh_create_ai_effort()
                 refresh_create_ai_hint()
                 refresh_create_ai_notice()
+
+                def on_provider_switched(settings: Any) -> None:
+                    nonlocal ai_settings
+                    ai_settings = settings
+                    create_ai_provider.set_value(settings.provider)
+                    fill_claude_select(settings.model)
+                    on_create_ai_change()
+
+                with ai_question:
+                    provider_question_card(on_provider_switched)
 
                 focus_field = (
                     FocusField(class_set.value)
@@ -898,7 +933,8 @@ def render() -> None:
                     )
                     scan_form.cancel()
                     if splat_switch.value and not scan:
-                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value)
+                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value,
+                                             trainer=splat_trainer.value)
                     if focus_field is not None:
                         project_focus.save(project_directory, focus_field.value())
                     state.open_project(project_directory)

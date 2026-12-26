@@ -34,6 +34,8 @@ from samcloud.share.photos import estimate
 from samcloud.share.project import project_share_available
 from samcloud.share.providers import ProviderError
 from samcloud.share.splat import DEFAULT_FILE, file_sizes, splat_outdated, splat_share_available
+from samcloud.splat.licence import licence_of
+from samcloud.splat.meta import load_splat_meta
 
 LOGGER = logging.getLogger(__name__)
 FIELD_KEYS = creds.FIELDS
@@ -355,6 +357,11 @@ class ShareDialog:
             include = ui.checkbox(t("share.splat.include"), value=self.splat is not None, on_change=update).mark("share-splat")
         files = ui.select(options, value=chosen, label=t("share.splat.file"), on_change=update).props("outlined dense").classes("w-full").mark("share-splat-file")
         ui.label(t("share.splat.hint")).classes("text-xs sam-muted")
+        meta = load_splat_meta(self.project_dir)
+        if meta is not None:
+            from samcloud.app.components.splat_section import licence_note  # imports this module
+
+            licence_note(licence_of(self.project_dir, meta))
         update()
 
     def _render_choices(self) -> None:

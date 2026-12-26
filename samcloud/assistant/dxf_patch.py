@@ -638,6 +638,6 @@ def apply_dxf_patch(result: Any, base: BuildingPlan, edited: BuildingPlan, chang
         patch.rooms(by_kind["room"])
     if by_kind.get("furniture"):
         patch.furniture(by_kind["furniture"])
-    if not patch.touched:
-        return result
-    return patch.finish()
+    from samcloud.dxf.stair_symbols import redraw
+
+    return redraw(patch.finish() if patch.touched else result, edited) if by_kind.get("stair") else patch.finish() if patch.touched else result

@@ -78,6 +78,21 @@
         "error": "Fehler"
       }
     },
+    "account": {
+      "signed_in": "Die claude-CLI auf diesem Computer ist angemeldet als {who}. Anmeldung gültig bis {until}; sie wird bei Gebrauch von selbst verlängert.",
+      "none": "Die claude-CLI auf diesem Computer ist nicht angemeldet.",
+      "unknown": "Mit welchem Konto die claude-CLI angemeldet ist, liess sich nicht feststellen.",
+      "checking": "Konto der claude-CLI wird geprüft …",
+      "change": "Anderes Konto: im Terminal `claude auth login` ausführen. Das Konto wird nur hier angezeigt. Ein gespeichertes Abo-Token hat Vorrang vor dieser Anmeldung."
+    },
+    "provider_question": {
+      "title": "Claude-Abo ist jetzt der empfohlene Standard",
+      "body": "Bei dir ist Ollama gespeichert, der frühere Standard. Ollama rechnet auf diesem Computer; beim Claude-Abo gehen Elementlisten, Messwerte und Bilder an Anthropic. Bis du antwortest, bleibt alles bei Ollama.",
+      "switch": "Wechseln",
+      "stay": "Bei Ollama bleiben",
+      "switched": "Das Claude-Abo ist jetzt der Anbieter.",
+      "stayed": "Ollama bleibt der Anbieter."
+    },
     "privacy": {
       "title": "Daten an den Cloud-Anbieter",
       "body": "Gesendet werden die Elementliste, die Auswahl und Messwerte; Bilder nur, wenn «Nur Text» aus ist. Fotos und Panoramen werden nie gesendet.",
@@ -122,6 +137,14 @@
     "off_marking": "Das Element läge {distance} m neben der Markierung {id} (erlaubt sind {max} m).",
     "invalid_value": "{name} {value} liegt ausserhalb des erlaubten Bereichs {min} bis {max}.",
     "bad_params": "Fehlender oder ungültiger Wert: {param}.",
+    "visible": "{id} ist im Scan sichtbar ({points} Punkte, {cover} % Abdeckung) und verschwindet nicht: bitte umklassieren, umbenennen oder die Form an die Punkte anpassen.",
+    "stair_found": "Die neue Berechnung hat hier die ganze Treppe {id} erkannt; diese Änderung hatte nur einen Teil davon ergänzt.",
+    "visible_ground": "{id} liegt bündig am Boden, die Punkte können nicht zeigen, dass es falsch ist: automatisch werden nur Duplikate entfernt. Im Chat geht es auf deinen Wunsch.",
+    "stair_higher": "Die neue Berechnung hat die Treppe {id} hier selbst gefunden, und sie reicht höher als die Treppe dieser Änderung.",
+    "stair_no_cloud": "Die Punktwolke lässt sich nicht lesen, darum wurde die neu gefundene Treppe {id} nicht ersetzt.",
+    "stair_better": "Die neue Berechnung hat die Treppe {id} hier selbst gefunden, und die Punkte belegen sie besser als diese Änderung.",
+    "visible_hole": "{id} ist im Scan als Loch in der Wand sichtbar ({cover} % offen) und verschwindet nicht: bitte Art oder Grösse an den Scan anpassen.",
+    "visible_no_cloud": "Die Punktwolke lässt sich nicht lesen, darum wurde {id} nicht entfernt oder stark verkleinert.",
     "unknown_op": "Unbekannte Bearbeitung {op}.",
     "unknown_kind": "Unbekannter Objekttyp {kind}.",
     "opening_outside_wall": "Öffnung {id} würde {overhang_m} m über die Enden der Wand {wall} hinausragen.",
@@ -160,6 +183,7 @@
     "furniture": "{label} {id}",
     "ceiling_object": "{label} {id}",
     "room": "Raum {label}",
+    "stair": "Treppe {id}",
     "point": "Punkt x {x} / y {y}"
   },
   "agent": {
@@ -258,7 +282,8 @@
       "passage": "Durchgang",
       "furniture": "Möbel",
       "room": "Raum",
-      "ceiling_object": "Deckenobjekt"
+      "ceiling_object": "Deckenobjekt",
+      "stair": "Treppe"
     },
     "field": {
       "height": "Höhe",
@@ -452,6 +477,7 @@
     "unknown_cost": "Preis unbekannt. Die Kostengrenze greift für dieses Modell nicht.",
     "model_unknown": "Kein Modell bekannt – bitte „Modelle laden“ oder eine Modell-ID eintragen.",
     "failed": "Modelle konnten nicht geladen werden: {detail}",
+    "consent_missing": "Der gewählte KI-Anbieter ist ein Cloud-Dienst: In den KI-Einstellungen einmal speichern und der Übertragung zustimmen, sonst läuft SAMcloud ohne KI.",
     "provider_not_configured": "Der Anbieter {provider} ist nicht eingerichtet.",
     "provider_setup": "Einrichten"
   },

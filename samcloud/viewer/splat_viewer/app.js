@@ -70,12 +70,18 @@ function createStage(canvas) {
   const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 2000);
   const spark = new SparkRenderer({ renderer, originDistance: 0.5 });
   scene.add(spark);
-  // Two gaps in Spark 0.1.8 when the eye moves during a sort: the finished sort puts the older collection of the same splats
+  // Gaps in Spark 0.1.8 when the eye moves during a sort: the finished sort puts the older collection of the same splats
   // back on screen, and a collection of a new file waiting for its sort is forgotten.
   const view = spark.defaultView, { updateDisplay, autoPoll } = view;
   view.updateDisplay = sorted => updateDisplay.call(view, { ...sorted,
     displayed: sorted.displayed || sorted.accumulator.mappingVersion === view.display?.accumulator.mappingVersion });
-  view.autoPoll = ({ accumulator }) => autoPoll.call(view, { accumulator: accumulator ?? (view.pending?.displayed ? undefined : view.pending?.accumulator) });
+  view.autoPoll = ({ accumulator }) => {
+    const shown = view.display?.accumulator;
+    autoPoll.call(view, { accumulator: accumulator ?? (view.pending?.displayed ? undefined : view.pending?.accumulator) });
+    // A third gap: a new collection around a new origin is taken over here without rebinding its textures, so the
+    // old splats would be drawn with the new origin (a metre off, for one or more frames).
+    if (view.display && view.display.accumulator !== shown) spark.prepareViewpoint(view);
+  };
   // Most splats are nearly transparent: blending them in 8 bit rounds their colour away, so blend in half float.
   // Opacity is stored in 8 bit too: dividing by the remaining alpha restores the lost brightness.
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -345,7 +351,10 @@ async function main() {
   $("toolbar").addEventListener("click", event => {
     const button = event.target.closest("button");
     if (!button) return;
-    if (button.id === "start") goTo(0);
+    if (button.id === "full") {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    } else if (button.id === "start") goTo(0);
     else setMode(button.dataset.mode);
   });
   // A list opened with the mouse gives the keys back to the view; somebody using the keyboard keeps the place.
@@ -374,6 +383,7 @@ async function main() {
     button.addEventListener("contextmenu", event => event.preventDefault());
   }
 
+  $("full").hidden = !document.fullscreenEnabled;  // not on an iPhone
   goTo(0);
   // A phone has neither the memory nor the connection for the large file.
   const small = (touch && Math.min(window.screen.width, window.screen.height) < 900) || (navigator.deviceMemory || 8) <= 4;

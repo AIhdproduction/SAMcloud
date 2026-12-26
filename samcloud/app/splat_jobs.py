@@ -134,7 +134,7 @@ def request(project_dir: Path | str, quality: str | None = None) -> None:
     project = load_project(project_dir)
     if not cloud_ready(project):
         raise ValueError(t("splat.error.no_dense"))
-    available = trainer.availability()
+    available = trainer.availability(splat_settings(project)["trainer"])
     if not available["ok"]:
         raise ValueError(reason_text(available.get("reason_key")))
     if status(project_dir)["state"] in ("waiting", "running"):

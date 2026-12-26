@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from samcloud.splat.settings import QUALITIES
+from samcloud.core.configuration import load_yaml
+from samcloud.core.project_manager import PROJECT_FILENAME
+from samcloud.splat.settings import QUALITIES, chosen_trainer, read_splat_settings
 from samcloud.splat.source import SplatError, dense_model
 
 SCHEMA = 1
@@ -100,23 +102,47 @@ def _outdated(project_dir: Path | str, meta: dict[str, Any]) -> bool:
         changed = (dense_model(Path(project_dir)) / "images.bin").stat().st_mtime
         return changed > datetime.fromisoformat(meta["created_at"]).timestamp()
     except (SplatError, OSError):  # the cameras were removed to save space: what the last run noted
-        return bool(meta.get("outdated"))
+        return bool(meta.get("outdated")) and meta.get("outdated_reason") != "trainer"
     except (KeyError, TypeError, ValueError):
         return True
 
 
+def trainer_of(meta: dict[str, Any]) -> str:
+    """Key of the trainer a splat was made with; only PERF-GS existed before the choice."""
+    return "gsplat" if (meta.get("trainer") or {}).get("name") == "gsplat" else "perf_gs"
+
+
+def _other_trainer(project_dir: Path | str, meta: dict[str, Any]) -> bool:
+    """True when somebody picked another trainer in the settings than the one the splat was made with."""
+    try:
+        chosen = chosen_trainer(load_yaml(Path(project_dir) / PROJECT_FILENAME))
+    except Exception:  # noqa: BLE001 - an unreadable project file says nothing about the splat
+        return False
+    return chosen is not None and chosen != trainer_of(meta)
+
+
+def made_with_another_trainer(project_dir: Path | str) -> bool:
+    """True for a splat that still fits the cloud but not the trainer in use: only the user replaces it, no automatic run."""
+    made = load_splat_meta(project_dir)
+    return made is not None and made["outdated_reason"] != "source" and trainer_of(made) != read_splat_settings(project_dir)["trainer"]
+
+
 def load_splat_meta(project_dir: Path | str) -> dict[str, Any] | None:
     """The meta data of a complete splat, else None. ``outdated`` (always set) is True when the project got another dense
-    reconstruction since: such a splat has other coordinates and must not be offered as the current one."""
+    reconstruction since: such a splat has other coordinates and must not be offered as the current one. It is also True when
+    another trainer was picked since; ``outdated_reason`` is then ``trainer`` instead of ``source`` and the coordinates still fit."""
     folder = splat_directory(project_dir)
     meta = read_json(folder / "splat_meta.json")
-    return {**meta, "outdated": _outdated(project_dir, meta)} if meta is not None and valid_meta(meta, folder) else None
+    if meta is None or not valid_meta(meta, folder):
+        return None
+    reason = "source" if _outdated(project_dir, meta) else "trainer" if _other_trainer(project_dir, meta) else ""
+    return {**meta, "outdated": bool(reason), "outdated_reason": reason}
 
 
 def note_outdated(project_dir: Path | str) -> None:
     """Keep the answer in the file: storage compaction can remove the cameras it is found with."""
     meta = load_splat_meta(project_dir)
-    if meta is not None and meta["outdated"]:
+    if meta is not None and meta["outdated_reason"] == "source":
         write_json(splat_directory(project_dir) / "splat_meta.json", meta)
 
 

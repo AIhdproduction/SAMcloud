@@ -984,8 +984,11 @@ class DxfPageController:
     # Subprocess jobs (heavy work only through DxfJobRunner.start)
     # -------------------------------------------------------------------------
 
-    def start_job(self, action: str, level_id: str | None = None, *, force: bool = False, assistant: bool = False) -> Any:
+    def start_job(self, action: str, level_id: str | None = None, *, force: bool = False, assistant: bool = False,
+                  review_open: bool = False) -> Any:
         """Launch background subprocess job via the runner.
+
+        ``review_open`` (run_all only): continue the last AI review with the elements it left open.
 
         ``assistant`` (export only): the AI assistant's export after accept / undo - always the ortho plan, and a stale
         cached plan is exported as it is (``run_export(allow_stale_plan=True)``) instead of failing."""
@@ -1010,6 +1013,8 @@ class DxfPageController:
             options["source"] = self.state.segment_source
         if action == "run_all":
             options["variant"] = "ortho"
+            if review_open:
+                options["ai_review_fresh"] = "open"
             if self.mode == "indoor":
                 options["refresh_levels"] = True  # same storey decision as the automatic export
         elif action == "export" and assistant:
@@ -1115,7 +1120,7 @@ class DxfPageController:
             return "missing"
         return _ifc_export_status(self.project_dir, level_key)
 
-    def start_environment_job(self, rerun_all: bool = False) -> dict[str, Any]:
+    def start_environment_job(self, rerun_all: bool = False, *, review_open: bool = False) -> dict[str, Any]:
         """Start the outdoor environment chain in a background subprocess (one per project)."""
         from samcloud.drone.env_job import start_environment_job
 
@@ -1123,7 +1128,7 @@ class DxfPageController:
             raise ValueError(self.blocked_message)
         splat_jobs.require_idle()
         try:
-            return start_environment_job(self.project_dir, rerun_all)
+            return start_environment_job(self.project_dir, rerun_all, **({"ai_review_fresh": "open"} if review_open else {}))
         except RuntimeError as error:
             raise ValueError(t("dxf_ui.errors.environment_running")) from error
 

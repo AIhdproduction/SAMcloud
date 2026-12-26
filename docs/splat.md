@@ -4,7 +4,7 @@
 A Gaussian splat is a picture-like 3D view of a photo project: you can walk through it in the browser. It is a
 visualisation, not survey data; measure in the point cloud, the DXF or the IFC.
 
-The step is off by default (`settings.splat: {enabled: false, quality: fine}` in `project.samcloud.yml`). Switched on,
+The step is off by default (`settings.splat: {enabled: false, quality: fine, trainer: gsplat}` in `project.samcloud.yml`). Switched on,
 it runs right after the dense cloud (step key `splat`). It can also be started alone at any time:
 
 ```
@@ -16,15 +16,75 @@ step. Laser scan projects have no photos and are refused.
 
 ## Trainer
 
-Training needs the external program [PERF-GS](https://github.com/electronicarts/perf-gs) (commit `57daed2`) with its
-own Python environment (`.venv`) and an NVIDIA graphics card. It is not part of SAMcloud. SAMcloud looks for it in the
-environment variable `SAMCLOUD_PERF_GS`, then in `trainer_directory` of `config/splat.yaml`, then in `tools/perf-gs`.
+`settings.splat.trainer` chooses the training program; the splat section and the project form have the same choice.
+Both need an NVIDIA graphics card and an own Python environment, so the main environment of SAMcloud stays unchanged.
 
-SAMcloud never changes that folder. It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks,
-photos read from disk instead of kept in RAM, start from given points.
+| | `gsplat` (default) | `perf_gs` |
+|---|---|---|
+| what it is | SAMcloud's own training (`samcloud/splat/gsplat_trainer.py`) on the `rasterization` function of [gsplat](https://github.com/nerfstudio-project/gsplat) 1.5.3 | the program [PERF-GS](https://github.com/electronicarts/perf-gs), commit `57daed2` |
+| licence | Apache-2.0 | its NOTICE names parts under the Inria licence: research and evaluation only |
+| commercial use | allowed | not allowed (ask the rights holders) |
+| found in | `SAMCLOUD_GSPLAT`, `gsplat_directory` in `config/splat.yaml`, `tools/gsplat` | `SAMCLOUD_PERF_GS`, `trainer_directory`, `tools/perf-gs` |
 
-**Licence:** the NOTICE of PERF-GS names parts under the Inria licence, which allows research and evaluation only.
-Use splats made with it for non-commercial purposes only, or ask the rights holders.
+**Setting up gsplat (Windows):** install Python 3.10 (64-bit) next to your other Python, then run `setup_gsplat.bat` in the
+SAMcloud folder once. It makes `tools/gsplat/.venv` from `requirements-gsplat.txt` (about 3 GB to download). Python 3.10 is
+needed because the ready-made gsplat for Windows exists for it only. `setup.bat` offers the same step. On Linux make
+`tools/gsplat/.venv` yourself with the packages of `requirements-gsplat.txt`, gsplat 1.5.3 from PyPI instead of the
+Windows file; it then compiles its CUDA part on first use (not tested by us). Without a trainer everything else works,
+and finished splats can still be viewed and shared.
+
+**PERF-GS** is set up as its own documentation says, with its environment in `.venv`. SAMcloud never changes that folder.
+It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks, photos read from disk instead of kept in
+RAM, start from given points.
+
+**Quality of the two** (one 360 project of a flat, quality `fine`; photos that were not trained on, without persons; higher is better):
+
+| Drawn with | Photos | gsplat, 4.8 million splats | PERF-GS, 8.6 million splats |
+|---|---|---|---|
+| the browser viewer of SAMcloud | 20 | 24.06 dB, SSIM 0.886 | 24.42 dB, SSIM 0.891 |
+| the same, brightness of each photo matched | 20 | 27.26 dB | 27.21 dB |
+| the trainer's own evaluation, before the export for the browser | 319 | 24.11 dB | 25.15 dB |
+
+PERF-GS is about 1 dB ahead in its own evaluation, and about 0.4 dB in the browser. Close edges show somewhat more artefacts with gsplat.
+gsplat is the default because of its licence, not because of better pictures.
+
+Choosing another trainer marks the finished splat as outdated; it is still shown and can be shared, and nothing is computed
+until you ask for it. A project from before this choice keeps its PERF-GS splat, also when it is processed again.
+
+## Commercial use
+
+A splat may be used commercially only when all three parts allow it. SAMcloud checks this for every splat, writes it to
+`licence` in `splat_meta.json`, and shows it where a splat is created, viewed and shared.
+
+| Part | allows it | does not |
+|---|---|---|
+| Trainer | gsplat | PERF-GS |
+| Camera alignment | `products/sparse/features.json` says `"commercial": true` | SiftGPU; also every project without that file, because older versions always used SiftGPU |
+| Depths | COLMAP stereo, MoGe-2 (MIT), Depth Anything V2 Small (Apache-2.0) | Depth Anything V2 Large (CC-BY-NC-4.0) |
+
+If the depth step of the project used Depth Anything V2 Large, or nobody knows which model, gsplat does not touch those points:
+the run computes its own with MoGe-2 (step `depth`). Without MoGe-2 it starts from the COLMAP stereo points (`fused.ply`) alone; `licence` and `notes` in
+`splat_meta.json` name what was used. Whoever opens a shared splat that is not for commercial use sees a line that says so.
+
+What we read about the other software of this chain (technical check of 2026-12-26, no legal advice):
+
+- Packages in the gsplat environment: gsplat Apache-2.0; NumPy, PyTorch, Jinja2, networkx, sympy, psutil and others BSD; rich,
+  jaxtyping and others MIT; OpenCV, ninja, packaging Apache-2.0 or BSD; typing_extensions PSF-2.0 (Python licence, commercial use allowed). Source: the
+  `METADATA` files of the installed packages. The binary of gsplat contains GLM (MIT or "Happy Bunny", a modified MIT licence; the user
+  may choose): `gsplat/cuda/csrc/third_party/glm/copying.txt` in the installed package. gsplat's wrappers for the Inria rasterizer need a
+  package that is not installed, and SAMcloud does not call them. gsplat's densification strategies are not used either.
+- PyTorch for Windows contains NVIDIA's CUDA and cuDNN libraries. The PyTorch package brings no text of their licences.
+  NVIDIA's [CUDA EULA](https://docs.nvidia.com/cuda/eula/index.html) and
+  [cuDNN licence](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html) allow installing and using them,
+  for applications on NVIDIA graphics cards; we found no restriction on the results. Passing the libraries on is allowed only
+  inside an application with functions of its own and under matching terms. SAMcloud does not contain or pass on these
+  files: `pip` loads them from PyTorch to your computer. Whoever ships a ready-made package with them has to meet those terms.
+- PyTorch also contains Intel's OpenMP library (`libiomp5md.dll`); we did not check its terms. The same holds: not passed on by SAMcloud.
+- MoGe-2 ViT-L Normal: the weights are MIT by their model card (`license: mit` in `models/moge2/vitl-normal/README.md`, the card of
+  [Ruicheng/moge-2-vitl-normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal)); the `moge` package 3.0.0 is MIT
+  (`licenses/LICENSE` in the installed package). What the weights were trained on was not checked.
+- Persons and pets are masked with SAM 3 (SAM License: commercial use allowed, some purposes excluded, such as military).
+- Patents were not checked.
 
 ## What the step does
 
@@ -40,7 +100,19 @@ The size follows the project: one start point per 12 mm of captured surface, coa
 far away, and 45 training steps per photo. If that does not fit the graphics card, the points get coarser and `rooms`
 is recommended: one training per room of the project's IFC, or per area of equal size, joined afterwards.
 
-At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the training stops with a message.
+With gsplat a card with 8 GB should do for smaller projects (calculated, not tested). At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the training stops with a message.
+
+## Pictures from given cameras
+
+`samcloud.splat.render_views.render_views(project_dir, cameras, out_dir)` draws the finished splat with gsplat and returns the
+PNG files. A camera is `{"name": "a", "camera": [width, height, fx, fy, cx, cy], "pose": <3 x 4 camera-from-world>}` in the
+coordinates of the dense model. Without a current splat, or without gsplat, the list is empty and the log
+says why; an unusable camera raises `ValueError`. The same as a command, in the
+Python of the trainer:
+
+```
+tools/gsplat/.venv/Scripts/python.exe samcloud/splat/render_views.py --project <project folder> --cameras cameras.json --out <folder>
+```
 
 ## Files
 

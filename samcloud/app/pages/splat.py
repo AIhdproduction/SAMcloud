@@ -23,4 +23,4 @@ def render() -> None:
         else:
             render_splat_section(project_dir)
 
-    render_page(t("nav.splat"), content, current_path="/splat")
+    render_page(t("nav.splat"), content, current_path="/splat", wide=True)
