@@ -223,6 +223,7 @@ class History:
         self.data: dict[str, Any] = {"version": EDITS_VERSION, "edits": []}
         self.last_rebase: dict[str, str] = {}  # {old id: new id} of the last accept that was re-applied on a newer plan
         self.last_notes: list[str] = []
+        self._cloud: list[Any] = []  # the point cloud of the visibility check, read once
 
     # -------------------------------------------------------------------------------------------------------- files
     @property
@@ -351,8 +352,23 @@ class History:
                      and edit.get("status") in ("active", "stale")), None)
 
     # ----------------------------------------------------------------------------------------------------------- sync
+    def _visible_cloud(self) -> Any:
+        """The project's cloud for :mod:`samcloud.assistant.visible_guard`; None: not readable, removals are refused."""
+        if not self._cloud:
+            from samcloud.assistant.domains.indoor import IndoorDomain
+            from samcloud.assistant.domains.outdoor import OutdoorDomain
+
+            try:
+                domain = OutdoorDomain(self.project) if self.backend.kind == "outdoor" else IndoorDomain(self.project, self.level_id)
+                self._cloud.append(domain._visible_cloud())
+            except Exception as error:  # noqa: BLE001 - an unreadable cloud never stops the pipeline
+                LOGGER.warning("assistant: point cloud not readable (%s)", type(error).__name__)
+                self._cloud.append(None)
+        return self._cloud[0]
+
     def _expected(self, base: BuildingPlan) -> BuildingPlan | None:
-        """base + the active edits (statuses untouched); None when one of them does not apply."""
+        """base + the active edits (statuses untouched); None when one of them does not apply.  Not guarded: it only tells
+        whether the plan on the disk is the one written last."""
         plan = copy.deepcopy(base)
         try:
             for record in self.active_edits():
@@ -436,15 +452,21 @@ class History:
         return True
 
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
-        """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale."""
-        plan = copy.deepcopy(base)
+        """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale.
+
+        An automatic edit is measured again: it goes stale when it would take away what the scan shows now, also because the
+        edit that replaced the element was taken back.  What the user decided is no loss of a later automatic edit."""
+        plan = start = copy.deepcopy(base)
         applied: list[str] = []
         stale: list[dict[str, Any]] = []
         for record in self.data["edits"]:
             if record.get("status") not in ("active", "stale"):
                 continue
             try:
-                plan = reapply_edit(plan, record, cloud=cloud, backend=self.backend)
+                own = user_owned(record)
+                plan = reapply_edit(plan, record, cloud=cloud, backend=self.backend, visible=None if own else (self._visible_cloud, start))
+                if own:
+                    start = plan
             except EditError as error:
                 record["status"] = "stale"
                 record["stale_reason"] = error.message
@@ -497,10 +519,19 @@ class History:
             ops = [op.to_dict() for op in proposal.ops]
             plan, changes, signatures, notes = proposal.plan, proposal.changes, proposal.signatures, proposal.notes
             rebase: dict[str, str] = {}
-            if self.backend.semantic_hash(current) != self.backend.semantic_hash(proposal.base):
+            visible = (self._visible_cloud, current) if source else None  # an automatic edit is never stored unmeasured
+            changed = self.backend.semantic_hash(current) != self.backend.semantic_hash(proposal.base)
+            if not changed and visible and getattr(proposal, "visible_cloud", None) is None:
+                try:
+                    _replay(current, {"ops": ops, "signatures": proposal.signatures}, backend=self.backend, visible=visible)
+                except HistoryError:
+                    raise
+                except EditError as error:
+                    raise HistoryError(error.message, key=error.key, params=dict(error.params)) from error
+            if changed:
                 try:
                     rebased, mapping = _replay_with_mapping(current, {"ops": ops, "signatures": proposal.signatures},
-                                                            backend=self.backend)
+                                                            backend=self.backend, visible=visible)
                 except HistoryError:
                     raise
                 except EditError as error:
@@ -644,15 +675,25 @@ def map_ids(value: Any, mapping: dict[str, str]) -> Any:
     return value
 
 
+def user_owned(record: dict[str, Any]) -> bool:
+    """The user decided this edit: it comes from the chat or a request of the user (no ``source``), or the user confirmed an
+    automatic edit as better.  Everything else was accepted automatically and must stay backed by the scan."""
+    return not record.get("source") or (record.get("feedback") or {}).get("value") == "better"
+
+
 def _replay(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
-            backend: HistoryBackend | None = None) -> Proposal:
+            backend: HistoryBackend | None = None, visible: tuple[Any, Any] | None = None) -> Proposal:
     """A proposal with one stored edit replayed on ``plan`` (targets re-resolved by signature)."""
-    return _replay_with_mapping(plan, record, cloud=cloud, backend=backend)[0]
+    return _replay_with_mapping(plan, record, cloud=cloud, backend=backend, visible=visible)[0]
 
 
 def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
-                         backend: HistoryBackend | None = None) -> tuple[Proposal, dict[str, str]]:
+                         backend: HistoryBackend | None = None,
+                         visible: tuple[Any, Any] | None = None) -> tuple[Proposal, dict[str, str]]:
     """(proposal, {old id: new id}) of one stored edit replayed on ``plan``; targets re-resolved strictly by signature.
+
+    ``visible`` = (function that returns the cloud, model the losses are measured against): the edit is refused when it
+    takes away what the scan shows (:mod:`samcloud.assistant.visible_guard`).
 
     Raises :class:`HistoryError` ``assistant.history.ambiguous`` when a target matches two elements about equally well,
     ``EditError`` ``assistant.history.element_gone`` when it matches none.
@@ -680,6 +721,8 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
     if len(set(mapping.values())) != len(mapping):
         raise HistoryError("Two targets of this edit now match the same element.", key="assistant.history.ambiguous")
     proposal = backend.new_proposal(plan)
+    if visible is not None:
+        proposal.visible_cloud, proposal.visible_start = visible
     for data in record.get("ops") or []:
         if isinstance(data, dict) and data.get("target") in already_gone:
             continue
@@ -695,9 +738,10 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
 
 
 def reapply_edit(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
-                 backend: HistoryBackend | None = None) -> BuildingPlan:
-    """``plan`` with one stored edit applied; targets re-resolved by signature (raises EditError when it no longer applies)."""
-    return _replay(plan, record, cloud=cloud, backend=backend).plan
+                 backend: HistoryBackend | None = None, visible: tuple[Any, Any] | None = None) -> BuildingPlan:
+    """``plan`` with one stored edit applied; targets re-resolved by signature (raises EditError when it no longer applies).
+    ``visible``: see :func:`_replay_with_mapping`."""
+    return _replay(plan, record, cloud=cloud, backend=backend, visible=visible).plan
 
 
 # ------------------------------------------------------------------------------------------------------ indoor backend

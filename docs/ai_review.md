@@ -8,7 +8,8 @@ SAMcloud can use a language model to check and improve the DXF / IFC model of a 
 Both are on by default and use your Claude subscription unless you choose another provider. A cloud provider only gets
 pictures and plan data after you have saved the AI settings once and agreed. A missing or expired login is reported at the
 start of a run; the run then goes on without the AI review and never uses another provider instead. With the Claude
-subscription one very small request before a long run also shows a used-up usage limit and names its reset time. The AI
+subscription one very small request before a long run also shows a used-up usage limit and names its reset time (too many requests
+just now do not stop the review: it is asked again and then starts with a warning). The AI
 settings and the project form show which account the `claude` program is logged in with and until when (`claude auth login`
 changes it); the account is only shown on the screen and never written to a log, report or shared page.
 
@@ -225,6 +226,12 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   points on the element. When the scan shows it and nothing else in the model explains those points, the deletion is refused
   with the hint to change its class, name, size or shape instead. Allowed: a duplicate (the remaining element explains the
   points), and a measured reflection or a person / movable thing (`because`). The chat is not affected: there you decide.
+  Curbs, pavements, manholes and markings lie flush with the ground, so the points cannot judge them: only duplicates are
+  removed automatically. Without a readable point cloud nothing but a duplicate is removed; the result line, the log and the
+  processing protocol then say so.
+- **Automatic changes are checked again later.** After a new computation or an undo every change that the AI applied on its own
+  is measured again. One that would now take something visible away, or whose replacement you took back, is not applied and
+  is listed as no longer valid with the reason. Changes you asked for in the chat or marked as better are not affected.
 - **Names.** `rename_element` and `set_furniture_class` (`name_de`, `name_en`) name furniture and ceiling objects in both
   languages; the name appears in the IFC, as DXF text and in the viewer. `split_room` divides a large room; areas, stamps, IFC
   spaces and the DXF follow.
@@ -232,11 +239,12 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   and the viewer show it, and it finds its object again after a recompute.
 - **Stairs.** `add_stair`, `set_stair` and `delete_stair` model straight, round / spiral, winding and free stairs with (round)
   landings and curved railings. A stair is refused when the scan does not show its treads or when it ends in the air. It is
-  drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run.
+  drawn in the DXF, written to the IFC as `IfcStair` and applied again after a new run. When the new run finds the stair itself, the
+  AI's one replaces it only if the points back it at least as well.
 - **Bent and leaning bodies.** `add_custom_element` also takes `arc` (curved wall, counter, railing), `loft` (leaning wall,
   slope) and rising `sweep` parts; they are written as closed bodies.
 - **Splat pictures.** With a current Gaussian splat the AI may look at an element from any position (`splat_view`). The picture
-  passes the same privacy blur and photo consent as a photo. When the graphics card is busy, the review goes on without it.
+  passes the same privacy blur and photo consent as a photo; only the blurred picture is stored in the project. When the graphics card is busy, the review goes on without it.
 - **Measured shell findings first.** Findings such as a wall through a stair, a hole in a facade or a floating part come
   first in the work order when the check exists.
 

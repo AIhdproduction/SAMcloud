@@ -11,10 +11,15 @@ duplicate, a merge, a split and a conversion pass without any special case, and 
 table superfluous.  Two exceptions have to be named in ``because`` and are measured too: ``reflection`` (the points are the
 mirror image of points in front of a wall) and ``person_or_movable`` (the points carry such a class).
 
+Curbs, pavements, manholes and markings lie flush with the ground, points neither prove nor disprove them: an automatic edit
+only removes a duplicate of them and never moves or shrinks them beyond recognition (:func:`_check_ground`).
+
 Without a readable cloud nothing can be measured: edits that take away most of an element are then refused.
 
-The domains switch the check on for every proposal (``protect_visible``), also for stored ops that are applied again; only the
-chat, where the user decides, switches it off.  The edit history replays accepted edits on its own proposals.
+The domains switch the check on for every proposal (``protect_visible``); only the chat, where the user decides, switches it
+off.  The edit history measures every automatic edit again whenever it is applied again (a new computation, an undo, a plan
+that changed meanwhile) and marks it as no longer valid when the check refuses it (``history.user_owned``: the user's own
+edits are not measured).
 
 An edit that was only allowed because of another one (the better element that replaces the deleted one) is linked to it
 (``visible_links`` of the proposal): whoever sorts edits out afterwards keeps or drops both (:func:`bundles`), and
@@ -57,6 +62,8 @@ MIRROR_SHARE = 0.6
 MOVABLE_WORDS = ("person", "people", "vehicle", "car", "bicycle", "loose item")
 MOVABLE_SHARE = 0.5
 GROUND_KINDS = ("curb", "pavement", "manhole", "marking")  # flush with the ground: points there prove nothing
+KEY_GROUND = "assistant.edit.visible_ground"
+CURB_TWIN_M = 0.15  # two curbs this close are the same one
 
 
 def _inside(polygon: Any, xy: np.ndarray) -> np.ndarray:
@@ -300,7 +307,7 @@ State = dict[str, tuple[str, Any, tuple[Any, float, float]]]  # element id -> (k
 def _backed(scan: _Scan, kind: str, volume: tuple[Any, float, float], known: list[tuple[Any, float, float]]) -> bool:
     """A new shape has evidence of its own: its points (without those other elements explain) reach over its size."""
     if scan.cloud is None:
-        return True  # judged by the lost volume alone
+        return False
     grid = _grid(volume[0])
     low, high = scan.clip(kind, volume)
     if grid is None or high <= low:
@@ -542,7 +549,7 @@ def _check_opening(start: Any, after: Any, opening: Any, volume: tuple[Any, floa
 _VOLUMES: dict[int, tuple[Any, Any, float]] = {}  # outdoor elements are shared between the copies of a scene
 
 
-def _outdoor_state(scene: Any) -> State:
+def _outdoor_state(scene: Any, *, ground: bool = False) -> State:
     from samcloud.assistant.domains.outdoor_selection import kind_of, origin_offset
 
     dz = float(origin_offset(scene)[2])
@@ -551,7 +558,7 @@ def _outdoor_state(scene: Any) -> State:
     state: State = {}
     for element in scene.elements.values():
         kind = kind_of(element)
-        if kind in GROUND_KINDS:
+        if (kind in GROUND_KINDS) is not ground:
             continue
         hit = _VOLUMES.get(id(element))
         if hit is None or hit[0] is not element or hit[2] != dz:
@@ -561,17 +568,80 @@ def _outdoor_state(scene: Any) -> State:
     return state
 
 
+def _check_ground(start: State, before: State, after: State) -> set[str]:
+    """Refuse the step when an element flush with the ground is gone or no longer recognisable and no other one of its kind
+    stands for it.  Returns the elements it was only allowed for."""
+    from shapely.ops import unary_union
+
+    def others(state: State, element_id: str) -> tuple[Any, set[str]]:
+        """What stands for the element: unchanged ones of its kind, and changed ones that only take their former space."""
+        kind, _element, (shape, *_z) = start[element_id]
+        reach = CURB_TWIN_M if kind == "curb" else MARGIN_M
+        twins, partners = [], set()
+        for key, (other_kind, _other, volume) in state.items():
+            if key == element_id or other_kind != kind or not _meets(volume, shape.bounds, reach):
+                continue
+            if key not in start or not _same(start[key][2], volume):
+                former = unary_union([row[2][0] for row in start.values() if row[0] == kind and _meets(row[2], volume[0].bounds, reach)])
+                if volume[0].intersection(former.buffer(MARGIN_M, join_style=2)).area < CONTAINED * volume[0].area:
+                    continue
+                partners.add(key)
+            twins.append(volume[0].buffer(reach, join_style=2))
+        return unary_union(twins), partners
+
+    def lost(state: State, element_id: str) -> bool:
+        kind, _element, (shape, *_z) = start[element_id]
+        rest = shape.difference(others(state, element_id)[0])
+        if rest.area <= (1.0 - CONTAINED) * shape.area:
+            return False
+        if element_id not in state:
+            return True
+        own, grid = state[element_id][2][0], _grid(shape)
+        reach = SHIFT_M if kind == "curb" or grid is None else min(SHIFT_M, SHIFT_SHARE * grid[4])
+        return max(1.0 - own.area / shape.area, rest.difference(own.buffer(reach, join_style=2)).area / shape.area) > NO_CLOUD_LOST
+
+    links: set[str] = set()
+    touched = _changed(before, after)
+    boxes = [row[2][0].bounds for key in touched for state in (before, after) if (row := state.get(key)) is not None]
+    for element_id in _changed(start, after) if touched else []:
+        if start[element_id][2][0].area <= 0 or not any(_meets(start[element_id][2], box, 0.5) for box in boxes):
+            continue
+        if not lost(after, element_id):
+            if element_id in touched and element_id not in after:
+                links |= {element_id, *partners} if (partners := others(after, element_id)[1]) else set()
+        elif element_id in touched or not lost(before, element_id):
+            _refuse_ground(start[element_id][0], element_id)
+    return links
+
+
+def _refuse_ground(kind: str, element_id: str) -> None:
+    from samcloud.assistant.edits import EditError
+
+    raise EditError(f"{element_id} ({kind}) lies flush with the ground, so the points cannot show that it is wrong. Automatically only a "
+                    "duplicate is removed, and nothing is moved or shrunk beyond recognition. Report it instead; the user can do it in the chat.",
+                    key=KEY_GROUND, params={"id": element_id})
+
+
 def check_outdoor(before: Any, after: Any, changes: list[Any], params: dict[str, Any], cloud: Any, start: Any = None) -> set[str]:
     if all(change.change == "added" for change in changes):
         return set()
-    old = _outdoor_state(before if start is None else start)
+    start = before if start is None else start
+    unmeasured = {change.element_id for change in changes if change.kind in GROUND_KINDS and change.change != "added"}
+    links: set[str] = set()
+    if unmeasured:
+        first, now = _outdoor_state(start, ground=True), _outdoor_state(after, ground=True)
+        links = _check_ground(first, _outdoor_state(before, ground=True), now)
+        for change in changes:  # without a usable shape nothing can show that it is a duplicate
+            if change.element_id in unmeasured and change.change == "removed" and change.element_id in start.elements and change.element_id not in first:
+                _refuse_ground(change.kind, change.element_id)
+    old = _outdoor_state(start)
     last, new = _outdoor_state(before), _outdoor_state(after)
 
     def with_building(element_id: str) -> bool:  # judged with its building
         home = getattr(old[element_id][1], "building_id", None)
         return home is not None and home != element_id and home in old and home not in new
 
-    return _check(_OutdoorScan(cloud), old, last, new, params, trusted=lambda _element: True, skip=with_building)
+    return links | _check(_OutdoorScan(cloud), old, last, new, params, trusted=lambda _element: True, skip=with_building)
 
 
 def _op_field(op: Any, name: str) -> Any:
@@ -613,7 +683,7 @@ def unexplained_edits(proposal: Any, records: list[dict[str, Any]]) -> list[str]
             try:
                 proposal.apply(op, replay=True)
             except EditError as error:
-                if error.key in (KEY, KEY_HOLE, KEY_NO_CLOUD):
+                if error.key in (KEY, KEY_HOLE, KEY_NO_CLOUD, KEY_GROUND):
                     bad.append(str(record.get("id")))
                     break
             except Exception as error:  # noqa: BLE001 - an op that needs more than the model: not judged here
@@ -635,4 +705,4 @@ def _safe(function: Callable[..., Any], *arguments: Any) -> Any:
         return None
 
 
-__all__ = ["BECAUSE", "EXCEPTIONS", "KEY", "KEY_HOLE", "KEY_NO_CLOUD", "bundles", "check_indoor", "check_outdoor", "unexplained_edits"]
+__all__ = ["BECAUSE", "EXCEPTIONS", "KEY", "KEY_GROUND", "KEY_HOLE", "KEY_NO_CLOUD", "bundles", "check_indoor", "check_outdoor", "unexplained_edits"]
