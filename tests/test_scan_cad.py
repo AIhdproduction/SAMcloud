@@ -1534,6 +1534,24 @@ def test_attic_ends_on_a_straight_line_where_the_roof_meets_the_floor():
     assert find_eaves(scan, 0.0) == []  # knee walls close the room
 
 
+def test_narrow_slope_beside_a_dormer_is_an_eave_in_a_roof_storey_only():
+    from samcloud.scan_cad.eaves import find_eaves
+
+    roof = _attic()
+    strip = roof[(roof[:, 0] < 1.9) & (roof[:, 1] > 4)]
+    walls = _wall_surface(0, 0, 0, 7, (1, 4)), _wall_surface(2, 0, 2, 7, (1, 4), seed=1)
+    scan = _walls_of(*walls)
+    scan.ceiling = strip
+    (eave,) = find_eaves(scan, 0.0)
+    assert eave.gables == (True, True)
+    alone = _walls_of(walls[0])
+    alone.ceiling = strip
+    assert find_eaves(alone, 0.0) == []  # closed on one side only
+    flat = np.column_stack((np.random.default_rng(0).random((len(strip) * 4, 2)) * (8, 6) - (10, 0), np.full(len(strip) * 4, 2.4)))
+    scan.ceiling = np.vstack((strip, flat))
+    assert find_eaves(scan, 0.0) == []  # the underside of a stair between two walls
+
+
 def test_board_outside_a_gable_is_no_wall():
     from samcloud.scan_cad.eaves import Eave, without_verge_boards
     from samcloud.scan_cad.walls import ScanFace, ScanWall
