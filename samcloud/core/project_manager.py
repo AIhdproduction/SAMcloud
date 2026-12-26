@@ -287,7 +287,8 @@ class ProjectManager:
         if classification_engine not in {"sam3", "flurseg"}:
             raise ValueError("Select a supported classification model")
         # scene = the user's choice; class_set = the classes the project works with, settled by the run for "auto"
-        defaults["classification"]["scene"] = class_set
+        if capture_type != SCAN:  # a scan has its own choice per project and station (acquisition.scan)
+            defaults["classification"]["scene"] = class_set
         class_set = project_class_set(class_set, capture_type)
         defaults["classification"]["class_set"] = class_set
         # FlurSeg is an outdoor model; indoor projects always classify with SAM3.

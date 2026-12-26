@@ -137,8 +137,7 @@ In low light walk at 0.3 m/s everywhere.
    or the photos as 2:1 JPG. SAMcloud does not read `.insv` files.
 3. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-4. Set **Capture type** to **360 degree camera / Insta360** and **Semantic class
-   set** to **Indoor**. Leave **Detect AprilTags (scale)** on.
+4. Set **Capture type** to **360 degree camera / Insta360** and **Surroundings** to **Indoor**. Leave **Detect AprilTags (scale)** on.
 5. Select the MP4 in **360 degree MP4 video or folder of videos (optional)**, or the
    photo folder in **360 degree JPG panorama directory (optional)**. Use one
    project for video and another one for photos.
