@@ -512,6 +512,7 @@ def test_a_wall_below_two_ceilings_and_a_ceiling_with_a_step_are_closed_bodies(t
     plan = scene_tests.make_plan()
     room = max(plan.rooms, key=lambda item: item.area_m2)
     x0, y0, x1, y1 = Polygon(room.polygon["exterior"]).bounds
+    plan.walls[0].evidence = "two-sided"  # from a scan
     middle = (x0 + x1) / 2
     room.ceiling_steps = [{"outline": [[x0 - 1, y0 - 1], [middle, y0 - 1], [middle, y1 + 1], [x0 - 1, y1 + 1]], "z": FLOOR + 2.3},
                           {"outline": [[middle, y0 - 1], [x1 + 1, y0 - 1], [x1 + 1, y1 + 1], [middle, y1 + 1]], "z": FLOOR + 2.6}]
@@ -521,6 +522,20 @@ def test_a_wall_below_two_ceilings_and_a_ceiling_with_a_step_are_closed_bodies(t
     write_ifc(scene, tmp_path / "steps.ifc")
     model = ifcopenshell.open(str(tmp_path / "steps.ifc"))
     assert _open_bodies(model, "IfcCovering") == [] and _open_bodies(model, "IfcWall") == []
+
+
+def test_strips_that_touch_in_a_point_are_one_closed_body():
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from samcloud.bim.core.geometry.roof import prism_mesh, upstand_faces
+
+    slab = box(0, 0, 4, 4)
+    square = lambda x, y, z: (tuple(box(x, y, x + 1, y + 1).exterior.coords)[:-1], (0.0, 0.0, z))
+    ceiling = SimpleNamespace(upstands=(square(1, 1, 3.0), square(2, 2, 3.2)), thickness=0.1, polygon=lambda origin: slab, plane_normal=None, elevation=2.5)
+    faces = upstand_faces(ceiling, (0.0, 0.0))
+    _, triangles = prism_mesh(faces, 2.5)
+    assert set(Counter(tuple(sorted(edge)) for a, b, c in triangles for edge in ((a, b), (b, c), (c, a))).values()) == {2}
 
 
 def test_ceilings_of_two_heights_meet_in_a_step_and_not_in_a_ramp():

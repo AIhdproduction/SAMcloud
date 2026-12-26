@@ -7,7 +7,7 @@ closed mesh from the flat base to these top faces; where the ceiling comes down 
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -21,6 +21,7 @@ from samcloud.bim.core.geometry.slabs import CeilingGeometry
 from samcloud.bim.core.geometry.walls import WallGeometry
 
 GRID = 1e-5  # plan coordinates of the split (m)
+PIN_M = 2e-3
 SAME_Z = 2e-3  # heights this close at one plan point are one height (m)
 MIN_HEIGHT = 0.02  # a body lower than this ends (m)
 MIN_PART_M2 = 1e-5
@@ -362,6 +363,19 @@ def upstand_faces(ceiling: CeilingGeometry, origin: Vec2) -> list[TopFace]:
     regions = [(Polygon([(x - origin[0], y - origin[1]) for x, y in outline]).buffer(0), (plane[0], plane[1], plane[0] * origin[0] + plane[1] * origin[1] + plane[2]))
                for outline, plane in ceiling.upstands]
     regions.append((ceiling.polygon(origin).buffer(0), (a, b, c + ceiling.thickness)))
+    # parts that meet in a point only, at any height: a pin of the higher one joins them
+    regions = [(shapely.set_precision(region, GRID), plane) for region, plane in regions]
+    middles = [region.representative_point() for region, _ in regions]
+    height = [plane[0] * at.x + plane[1] * at.y + plane[2] if not at.is_empty else 0.0 for (_, plane), at in zip(regions, middles)]
+    corners = set()
+    for low in sorted(set(height)):
+        higher = shapely.union_all([region for (region, _), z in zip(regions, height) if z >= low], grid_size=GRID)
+        rings = [ring for part in getattr(higher, "geoms", [higher]) if isinstance(part, Polygon) for ring in (part.exterior, *part.interiors)]
+        corners |= {node for node, count in Counter(_node(*point[:2]) for ring in rings for point in list(ring.coords)[:-1]).items() if count > 1}
+    for corner in [shapely.Point(x * GRID, y * GRID) for x, y in sorted(corners)]:
+        near = [plane for region, plane in regions if region.distance(corner) < 2 * GRID]
+        if near:
+            regions.insert(0, (corner.buffer(PIN_M, cap_style=3), max(near, key=lambda plane: plane[0] * corner.x + plane[1] * corner.y + plane[2])))
     faces, taken = [], Polygon()
     for region, plane in regions:
         faces += [TopFace(part, plane) for part in _parts(shapely.set_precision(region.difference(taken), GRID))]

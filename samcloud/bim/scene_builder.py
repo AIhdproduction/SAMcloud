@@ -2927,6 +2927,8 @@ def build_scene(
                 cover = make_valid(
                     unary_union([shell, cover.difference(unary_union(piercing))])
                 )
+            if scanned:  # no hairline in the outline: the body would touch itself there
+                cover = make_valid(cover.buffer(-1e-3, join_style=2).buffer(1e-3, join_style=2))
             shells = [
                 piece
                 for part in _polygons(make_valid(cover))
