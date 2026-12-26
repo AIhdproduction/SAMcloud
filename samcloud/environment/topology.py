@@ -5,7 +5,6 @@ Functions accept shapely polygons or ``PavementPolygon`` objects (snapping keeps
 """
 from __future__ import annotations
 
-from dataclasses import replace
 import logging
 from collections.abc import Iterable, Sequence
 
@@ -253,81 +252,4 @@ def pairwise_report(named: dict[str, Iterable], *, tolerance: float = 0.05) -> d
             if ua.is_empty or ub.is_empty or ua.distance(ub) > tolerance:
                 continue
             out[(na, nb)] = gap_overlap_report(groups[na], groups[nb], tolerance=tolerance)
-    return out
-
-
-def _step_lines(curbs: Iterable, min_reveal: float, max_reveal: float, min_length: float) -> list[LineString]:
-    """Stretches of the curb axes where the measured reveal (top - foot) proves a step a TIN can carry."""
-    out: list[LineString] = []
-    for curb in curbs:
-        points, foot = getattr(curb, "points", None), getattr(curb, "foot_z", None)
-        if points is None or foot is None:
-            continue
-        points, foot = np.asarray(points, float), np.asarray(foot, float).reshape(-1)
-        if len(points) < 2 or len(foot) != len(points):
-            continue
-        reveal = points[:, 2] - foot
-        step = np.isfinite(reveal) & (reveal >= min_reveal) & (reveal <= max_reveal)
-        edges = np.flatnonzero(np.diff(np.r_[False, step, False].astype(int)))
-        for start, stop in zip(edges[::2], edges[1::2]):
-            if stop - start >= 2:
-                line = LineString(points[start:stop, :2])
-                if line.length >= min_length:
-                    out.append(line)
-    return out
-
-
-def pull_to_curb_steps(polygons: Sequence, curbs: Iterable, *, reach_m: float = 0.6, min_reveal_m: float = 0.03,
-                       max_reveal_m: float = 0.25, spacing_m: float = 0.25, report: dict | None = None) -> list:
-    """Move pavement outlines that run beside a measured curb step onto the curb axis.
-
-    The TIN puts a step only on an outline within a few centimetres of the curb axis: an outline 0.2 .. 0.6 m off left the
-    modelled curb flat.  Only outline vertices running along the axis (not polygon ends crossing it) and beside a stretch
-    with a measured reveal move; a polygon that would become invalid or lose much of its area stays as it is.
-    """
-    lines = _step_lines(curbs, min_reveal_m, max_reveal_m, 0.5)
-    stats = {"step_length_m": round(float(sum(line.length for line in lines)), 1), "moved_vertices": 0, "rejected_polygons": 0}
-    out = list(polygons)
-    if lines:
-        tree = shapely.STRtree(lines)
-        for index, item in enumerate(out):
-            poly = item.polygon
-            if poly is None or poly.is_empty:
-                continue
-            rings, moved = [], 0
-            for ring in (poly.exterior, *poly.interiors):
-                if not tree.query(ring, predicate="dwithin", distance=reach_m).size:
-                    rings.append(np.asarray(ring.coords)[:, :2])
-                    continue
-                xy = np.asarray(shapely.segmentize(ring, spacing_m).coords)[:-1, :2]
-                new = xy.copy()
-                tangent = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
-                for i, point in enumerate(shapely.points(xy)):
-                    near = tree.query(point, predicate="dwithin", distance=reach_m)
-                    if not near.size:
-                        continue
-                    line = min((lines[k] for k in near), key=point.distance)
-                    at = line.project(point)
-                    if at <= 0.02 or at >= line.length - 0.02 or point.distance(line) < 0.02:
-                        continue
-                    a, b = line.interpolate(max(at - 0.2, 0.0)), line.interpolate(min(at + 0.2, line.length))
-                    along = np.array([b.x - a.x, b.y - a.y])
-                    size = np.linalg.norm(along) * np.linalg.norm(tangent[i])
-                    if size < 1e-9 or abs(float(along @ tangent[i])) / size < 0.85:
-                        continue
-                    target = line.interpolate(at)
-                    new[i] = (target.x, target.y)
-                    moved += 1
-                keep = np.r_[True, np.linalg.norm(np.diff(new, axis=0), axis=1) > 0.02]
-                rings.append(new[keep])
-            if not moved:
-                continue
-            candidate = Polygon(rings[0], [r for r in rings[1:] if len(r) >= 3]) if len(rings[0]) >= 3 else None
-            if candidate is None or not candidate.is_valid or not 0.7 * poly.area <= candidate.area <= 1.3 * poly.area:
-                stats["rejected_polygons"] += 1
-                continue
-            out[index] = replace(item, polygon=candidate)
-            stats["moved_vertices"] += moved
-    if report is not None:
-        report.update(stats)
     return out
