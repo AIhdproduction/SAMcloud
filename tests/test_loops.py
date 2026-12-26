@@ -41,46 +41,37 @@ def test_candidates_are_the_most_similar_distant_panoramas(monkeypatch) -> None:
     assert (0, 42) not in loops.loop_candidates(scores)
 
 
-@pytest.mark.parametrize("inliers, faces, cells, safe", [
-    (100, (3, 3), (30, 30), True),
-    (99, (6, 6), (60, 60), False),
-    (400, (2, 5), (60, 60), False),  # one door seen from one side
-    (162, (4, 4), (29, 40), False),  # the same stairs one storey higher
+def test_a_single_similar_pair_is_not_a_return() -> None:
+    real = [(10, 80), (11, 81), (12, 81)]
+    assert loops.supported([*real, (25, 58)]) == real  # exactly one storey apart, 164 matches, seen in the stairwell
+    assert loops.supported([(10, 80), (11, 81), (12, 83)]) == []  # (12, 83) does not support (10, 80)
+    assert loops.supported([]) == []
+
+
+@pytest.mark.parametrize("faces, count, returns, safe", [
+    (2, 15, 3, True),
+    (2, 14, 3, False),  # too few matches
+    (1, 90, 3, False),  # one door, seen in one cube face
+    (2, 90, 2, False),  # too short for a real return
 ])
-def test_a_place_needs_matches_spread_over_both_panoramas(inliers, faces, cells, safe) -> None:
-    assert loops.is_safe(inliers, faces, cells) is safe
-
-
-def _database(path: Path, count: int = 4) -> list[list[int]]:
-    """Two panoramas with ``count`` faces each; 100 keypoints per face on a 10 x 10 grid."""
+def test_doubtful_places_lose_their_verified_matches(tmp_path, faces, count, returns, safe) -> None:
     import pycolmap
 
-    grid = np.array([(x * 60 + 30, y * 60 + 30) for x in range(10) for y in range(10)], dtype=np.float32)
-    with pycolmap.Database.open(path) as database:
+    matches = np.array([(row, row) for row in range(count)], dtype=np.uint32)
+    with pycolmap.Database.open(tmp_path / "database.db") as database:
         camera_id = database.write_camera(pycolmap.Camera.create_from_model_name(1, "PINHOLE", 300, 600, 600))
-        frames = [[database.write_image(pycolmap.Image(name=f"{face}/{number}.jpg", camera_id=camera_id))
-                   for face in range(count)] for number in range(2)]
-        for image_id in frames[0] + frames[1]:
-            database.write_keypoints(image_id, grid)
-    return frames
-
-
-@pytest.mark.parametrize("rows, safe", [(range(0, 100, 3), True), ([0, 1, 10, 11] * 9, False)])
-def test_doubtful_places_lose_their_verified_matches(tmp_path, rows, safe) -> None:
-    import pycolmap
-
-    path = tmp_path / "database.db"
-    frames = _database(path)
-    matches = np.array([(row, row) for row in rows], dtype=np.uint32)
-    with pycolmap.Database.open(path) as database:
-        for first, second in zip(*frames):
-            geometry = pycolmap.TwoViewGeometry()
-            geometry.config, geometry.inlier_matches = pycolmap.TwoViewGeometryConfiguration.CALIBRATED, matches
-            database.write_two_view_geometry(first, second, geometry)
-        assert loops.reject_doubtful(database, frames, [(0, 1)]) == ([(0, 1)] if safe else [])
-        kept = [len(database.read_two_view_geometry(first, second).inlier_matches) for first, second in zip(*frames)]
-        assert kept == [len(matches) if safe else 0] * 4
-        assert loops.reject_doubtful(database, frames, [(0, 1)]) == ([(0, 1)] if safe else [])  # a repeated run
+        frames = [[database.write_image(pycolmap.Image(name=f"{face}/{number}.jpg", camera_id=camera_id)) for face in range(3)]
+                  for number in range(2 * returns)]
+        candidates = [(number, number + returns) for number in range(returns)]
+        pairs = [(frames[a][face], frames[b][face]) for a, b in candidates for face in range(faces)]
+        geometry = pycolmap.TwoViewGeometry()
+        geometry.config, geometry.inlier_matches = pycolmap.TwoViewGeometryConfiguration.CALIBRATED, matches
+        for pair in pairs:
+            database.write_two_view_geometry(*pair, geometry)
+        for _ in range(2):  # the second time as in a repeated run
+            assert loops.reject_doubtful(database, frames, candidates) == (candidates if safe else [])
+            kept = {len(database.read_two_view_geometry(*pair).inlier_matches) for pair in pairs}
+            assert kept == {count if safe else 0}
 
 
 def test_a_run_matches_neighbours_and_similar_places_in_one_pass(tmp_path, monkeypatch, capsys) -> None:

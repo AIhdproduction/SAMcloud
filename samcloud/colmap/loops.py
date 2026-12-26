@@ -4,9 +4,8 @@
 Usage: ``python -m samcloud.colmap.loops <colmap> <database>``, in place of matching all cube faces with each other.
 
 Neighbouring panoramas are matched in full. Every panorama is also compared with every other one by its largest
-features; the most similar ones are matched in full and verified with the rig geometry, and a place only counts as
-recognised when the proof is spread over the panorama. Doubtful pairs are taken out again: the same stairs one storey
-higher or two equal doors match well, but only in a small part of the picture, and would fold the building.
+features; the most similar ones are matched in full and verified with the rig geometry. A place only counts as recognised
+when several cube faces agree and the panoramas beside it match too; other pairs are taken out again.
 """
 
 from __future__ import annotations
@@ -25,12 +24,14 @@ from samcloud.colmap.alignment import (
 COARSE_FEATURES = 3000  # largest features of a panorama, all six faces together
 MIN_COARSE_MATCHES = 15
 CANDIDATES = 10  # most similar distant panoramas of each panorama
-# Measured on a stairwell matched exhaustively (24 976 distant pairs): 52 wrong pairs with 60-182 verified matches,
-# none of them in 30 cells; 36 of the right pairs remain, enough to tie every storey.
-MIN_INLIERS = 100
-MIN_FACES = 3  # of each panorama
-MIN_CELLS = 30  # of each panorama, 6 x 6 cells per face
-CELLS = 6
+# A stairwell of 234 panoramas showed what the check may ask for. About every fourth similar pair is wrong there (same
+# stairs, exactly one storey apart). A strict check (150 matches, 3 faces, spread over the picture) kept 50 pairs with one
+# wrong among them: the model broke into four parts, one of them folded onto the wrong storey. With these limits the many
+# right pairs outvote the wrong ones, as they do when every image is compared with every other one.
+MIN_INLIERS = 30
+MIN_FACES = 2  # of each panorama
+MIN_SUPPORT = 2  # other safe pairs at most SUPPORT_FRAMES panoramas away on both sides: a real return lasts longer
+SUPPORT_FRAMES = 2
 
 
 def panoramas(images) -> list[list[int]]:
@@ -83,43 +84,33 @@ def loop_candidates(scores: np.ndarray) -> list[tuple[int, int]]:
     return sorted(pairs)
 
 
-def is_safe(inliers: int, faces: tuple[int, int], cells: tuple[int, int]) -> bool:
-    """Enough verified matches, from several faces and spread over both panoramas."""
-    return inliers >= MIN_INLIERS and min(faces) >= MIN_FACES and min(cells) >= MIN_CELLS
+def supported(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Pairs with enough other pairs beside them, repeated until nothing changes."""
+    while True:
+        kept = [(a, b) for a, b in pairs
+                if sum(abs(a - c) <= SUPPORT_FRAMES and abs(b - d) <= SUPPORT_FRAMES for c, d in pairs) > MIN_SUPPORT]
+        if len(kept) == len(pairs):
+            return kept
+        pairs = kept
 
 
 def reject_doubtful(database, frames: list[list[int]], candidates: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Empty the verified matches of doubtful candidates, so that the camera alignment ignores them; returns the safe pairs."""
     import pycolmap
 
-    size = {image.image_id: database.read_camera(image.camera_id) for image in database.read_all_images()}
-    keypoints: dict[int, np.ndarray] = {}
-
-    def cells(image_id: int, rows: np.ndarray) -> set[tuple[int, int, int]]:
-        if image_id not in keypoints:
-            camera = size[image_id]
-            grid = np.asarray(database.read_keypoints(image_id))[:, :2] * CELLS / (camera.width, camera.height)
-            keypoints[image_id] = grid.astype(int)
-        return {(image_id, int(x), int(y)) for x, y in keypoints[image_id][rows]}
-
-    safe = []
+    safe, verified = [], {}
     with pycolmap.DatabaseTransaction(database):
         for first, second in candidates:
-            inliers, found = 0, (set(), set())
-            verified = [(a, b) for a in frames[first] for b in frames[second]
-                        if database.exists_two_view_geometry(a, b)]
-            for a, b in verified:
-                matches = np.asarray(database.read_two_view_geometry(a, b).inlier_matches)
-                if len(matches):
-                    inliers += len(matches)
-                    found[0].update(cells(a, matches[:, 0]))
-                    found[1].update(cells(b, matches[:, 1]))
-            faces = tuple(len({image_id for image_id, _, _ in side}) for side in found)
-            if is_safe(inliers, faces, tuple(len(side) for side in found)):
+            matches = {(a, b): len(database.read_two_view_geometry(a, b).inlier_matches)
+                       for a in frames[first] for b in frames[second] if database.exists_two_view_geometry(a, b)}
+            verified[first, second] = found = [pair for pair, count in matches.items() if count]
+            faces = min(len({a for a, _ in found}), len({b for _, b in found}))
+            if sum(matches.values()) >= MIN_INLIERS and faces >= MIN_FACES:
                 safe.append((first, second))
-            else:
-                for a, b in verified:
-                    database.update_two_view_geometry(a, b, pycolmap.TwoViewGeometry())
+        safe = supported(safe)
+        for pair in set(candidates) - set(safe):
+            for a, b in verified[pair]:
+                database.update_two_view_geometry(a, b, pycolmap.TwoViewGeometry())
     return safe
 
 

@@ -117,6 +117,13 @@ licensed for education, research and non-profit use only; it never starts unless
 threads follows the free memory. The programs used are recorded in `products/sparse/features.json`. See
 [licences.md](licences.md).
 
+360 degree recordings with up to 2000 cube faces (333 panoramas) compare every image with every other one. Longer ones
+(`samcloud/colmap/loops.py`) match each panorama with the next 10 and with the panoramas that look most similar in the
+whole recording, so a room is recognised when the recording comes back to it. A recognised place only counts with at least
+30 verified matches from 2 cube faces and if the panoramas beside it match too; otherwise equal doors or stairs on another
+storey would pull the building together. The number of recognised places is in the log. Without a CUDA GPU and with
+`siftgpu` long recordings only match neighbouring panoramas.
+
 The `features` section controls COLMAP SIFT extraction. `max_num_features` remains
 the limit for every capture type. For `panorama_360` only,
 `panorama_peak_threshold` (default `0.003`) and `panorama_edge_threshold` (default

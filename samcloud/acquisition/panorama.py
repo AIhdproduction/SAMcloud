@@ -37,7 +37,7 @@ def expected_video_frame_count(video_path: Path, interval_seconds: float) -> int
 
 
 def max_panorama_frames() -> int:
-    """Panoramas whose cube faces still get exhaustive matching (no sequential matcher without loop closure)."""
+    """Panoramas whose cube faces still get exhaustive matching, the safest way to recognise places."""
     from samcloud.colmap.alignment import PANORAMA_EXHAUSTIVE_MAX_IMAGES
 
     return PANORAMA_EXHAUSTIVE_MAX_IMAGES // len(CUBEMAP_FACE_NAMES)
