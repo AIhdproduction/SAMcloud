@@ -392,18 +392,65 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     assert closed(tilt=0.1) == []  # a leaf that stands ajar
 
 
+def test_leaf_of_a_glass_door_needs_stiles_and_a_handle():
+    from samcloud.scan_cad.walls import _glass_leaves
+
+    def leaves(handle=True, sill=0.13, grip=1.0, stile=103):
+        x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 1.1, 0.01), np.arange(0.105, 2.4, 0.02)))
+        frames = np.column_stack((x, np.zeros(x.size), z, np.where((x < 0.1) | (x > 1.0), stile, 104)))
+        if handle:
+            frames = np.vstack((frames, [(0.05, 0.05, grip + step, 103) for step in np.arange(-0.05, 0.05, 0.004)]))
+        pane = SimpleNamespace(center=np.array((0.55, 0.0)), axis=np.array((1.0, 0.0)), width=1.0, thickness=0.1, sill=sill, head=2.4, window_frame=0.9, leaf=True)
+        scan = ScanWalls([], [], [pane], frames=frames)
+        gap = [(np.array((0.55, 0.0)), np.array((1.0, 0.0)), 1.0, 0.1)]
+        assert len(_glass_leaves(ScanWalls([], [], frames=frames), gap)) == len(_glass_leaves(scan, [])) or sill > 0.25
+        both = np.vstack((frames, frames[frames[:, 1] == 0] + (1.1, 0, 0, 0)))  # and a second leaf without a handle
+        assert len(_glass_leaves(ScanWalls([], [], frames=both), [gap[0], (gap[0][0] + (1.1, 0), *gap[0][1:])])) == 2 * len(_glass_leaves(scan, [])) or sill > 0.25
+        return len(_glass_leaves(scan, []))
+
+    assert leaves() == 1
+    assert leaves(handle=False) == 0  # a fixed pane beside the door
+    assert leaves(sill=0.9) == 0  # a window
+    assert leaves(grip=1.6) == 0  # a sign on the glass
+    assert leaves(stile=104) == 0  # a shop window
+
+
+def test_front_goes_on_behind_what_hides_a_pane_but_not_across_a_way_out():
+    from samcloud.scan_cad.glazing import _rows_to_next_wall
+    from samcloud.scan_cad.walls import ScanFace, ScanWall
+
+    def reach(parapet=True, gap=1.5, second="glazing", exterior=True, glass=False):
+        """End of a glazed wall of 3 m; ``gap`` metres on the next one begins, or a wall crosses."""
+        line = lambda a, b, facing: ScanFace(np.array(a, float), np.array(b, float), np.array(facing, float), False, np.ones(60, dtype=bool))
+        beside = line((3 + gap, 0), (6 + gap, 0), (0, 1)) if second == "glazing" else line((3 + gap, -2), (3 + gap, 1), (-1, 0))
+        scan = ScanWalls([line((0, 0), (3, 0), (0, 1)), beside], [ScanWall(0, 0.0, 3.0, 0.1, exterior, "glazing"), ScanWall(1, 0.0, 3.0, 0.1, True, "two-sided")])
+        x, z = (values.ravel() for values in np.meshgrid(np.arange(3, 3 + gap, 0.02), np.arange(0.72, 0.88, 0.02)))
+        points = np.column_stack((x, np.full(x.size, -0.05), z, np.full(x.size, 104)))
+        if glass:
+            points = np.vstack([points + (0, 0, step, 0) for step in np.arange(-0.6, 0.6, 0.05)])
+        scan = _rows_to_next_wall(scan, points if parapet else points[points[:, 0] < 3.6])
+        assert all(len(scan.faces[wall.face].solid) == pytest.approx((wall.end - wall.start) / 0.05, abs=1) for wall in scan.walls)
+        return scan.walls[0].end - scan.walls[0].start
+
+    assert reach() == pytest.approx(4.5) and reach(second="crossing") == pytest.approx(4.5, abs=0.06)
+    assert reach(parapet=False) == 3.0  # a passage in the front
+    assert reach(glass=True) == 3.0  # the leaf of a glass door
+    assert reach(gap=3.0) == 3.0 and reach(exterior=False) == 3.0
+
+
 def test_facing_and_structure_of_a_front_are_one_wall():
     from samcloud.scan_cad.walls import ScanFace, ScanWall, leaves_as_one_wall
 
-    def merged(*layers, exterior=True):
+    def merged(*layers, exterior=True, **limit):
         """Layers (x of the front face, thickness, y0, y1), solid towards -x."""
         faces = [ScanFace(np.array((x, y0)), np.array((x, y1)), np.array((1.0, 0.0))) for x, _, y0, y1 in layers]
-        scan = leaves_as_one_wall(ScanWalls(faces, [ScanWall(i, 0.0, y1 - y0, t, exterior, "two-sided") for i, (_, t, y0, y1) in enumerate(layers)]))
+        scan = leaves_as_one_wall(ScanWalls(faces, [ScanWall(i, 0.0, y1 - y0, t, exterior, "two-sided") for i, (_, t, y0, y1) in enumerate(layers)]), **limit)
         return sorted(tuple(round(value, 3) for value in wall_band(scan.faces[wall.face], wall).bounds) for wall in scan.walls)
 
     assert merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0.1, 3)) == [(-0.3, 0.0, 0.0, 3.0)]  # the shorter layer behind
     assert merged((-0.15, 0.15, 0, 3), (0.0, 0.10, 0.1, 3)) == [(-0.3, 0.0, 0.0, 3.0)]  # and before it
     assert len(merged((0.0, 0.10, 0, 3), (-0.4, 0.15, 0, 3))) == 2  # a corridor or a balcony between them
+    assert len(merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0.1, 3), widest_m=0.25)) == 2
     assert len(merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0, 1))) == 2  # a pier on a longer wall
     assert len(merged((0.0, 0.10, 0, 3), (-0.15, 0.15, 0, 3), exterior=False)) == 2
 
