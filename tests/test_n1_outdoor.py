@@ -73,14 +73,32 @@ def test_difficult_roof_takes_the_calmer_model_only_when_it_is_not_worse():
     assert not roof_choice.second_is_better(a, wide, settings)
 
 
-def test_wall_settling_never_lifts_measured_ground_but_fills_unmeasured_behind_the_wall():
-    x, y = np.meshgrid(np.arange(-2.0, 2.01, 0.25), np.arange(-1.0, 1.01, 0.25))
-    v = np.column_stack((x.ravel(), y.ravel(), 1.0 + 0.3 * x.ravel()))  # a slope (stair) crossed by a tall wall at x = 0
+def _settling(surface, *, evidence=None):
+    """Main settling, settling with the measured ground, and the input mesh; a 2 m wall at x = 0, foot 1.0, top 3.0."""
+    x, y = np.meshgrid(np.r_[-2.0:-0.01:0.25, -0.02, 0.02, 0.25:2.01:0.25], np.arange(-1.0, 1.01, 0.25))
+    v = np.column_stack((x.ravel(), y.ravel(), surface(x.ravel(), y.ravel())))
     t = Delaunay(v[:, :2]).simplices
-    wall = SimpleNamespace(evidence=None, params=SimpleNamespace(
+    wall = SimpleNamespace(evidence=evidence, params=SimpleNamespace(
         axis=[(0.0, -1.0), (0.0, 1.0)], footprint=[(-0.02, -1.0), (0.02, -1.0), (0.02, 1.0), (-0.02, 1.0)],
-        base_z=0.8, top_z=2.0, base_z_axis=None, top_z_axis=None))
-    measured, _ = settle_terrain_at_site_walls(v, t, [wall], hold=np.ones(len(v), bool))
-    assert (measured[:, 2] - v[:, 2]).max() <= 0.05 + 1e-9
-    free, report = settle_terrain_at_site_walls(v, t, [wall])
-    assert (free[:, 2] - v[:, 2]).max() > 0.2 and report["raised"] > 0
+        base_z=1.0, top_z=3.0, base_z_axis=None, top_z_axis=None))
+    free, _ = settle_terrain_at_site_walls(v, t, [wall])
+    held, _ = settle_terrain_at_site_walls(v, t, [wall], ground=lambda xy: surface(xy[:, 0], xy[:, 1]))
+    return v, free, held
+
+
+def test_wall_settling_continues_the_ground_up_to_a_real_retaining_wall():
+    # 1.0 m in front, 3.0 m behind; the raster cells at the wall edge blend both levels
+    v, free, held = _settling(lambda x, y: np.interp(x, [-0.3, 0.3], [1.0, 3.0]))
+    behind = (v[:, 0] > 0) & (np.abs(v[:, 1]) < 0.9)
+    front = (v[:, 0] < 0) & (np.abs(v[:, 1]) < 0.9)
+    assert v[behind, 2].min() < 2.1  # the blended edge
+    assert held[behind, 2].min() > 2.9 and held[front, 2].max() < 1.05
+    assert np.allclose(held, free, atol=0.1)
+
+
+def test_wall_settling_keeps_an_outside_stair_beside_its_flank_wall():
+    # a 35 degree stair climbing along and away from the wall; the site step measured the top of the flank wall beside it
+    v, free, held = _settling(lambda x, y: 1.4 + 0.5 * y + 0.7 * np.maximum(x, 0.0), evidence={"ground_right_z": [2.9, 2.9]})
+    inside = np.abs(v[:, 1]) < 0.9
+    assert (free - v)[inside, 2].max() > 1.0
+    assert (held - v)[inside, 2].max() <= 0.1 + 1e-9

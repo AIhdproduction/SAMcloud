@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
 import shapely
@@ -277,9 +277,9 @@ def build_terrain_elements(
         cut_v, cut_t, cut_l, cut_report = cut_footprints(terrain.vertices, terrain.triangles, [*footprints, *wall_polygons],
                                                          labels=np.asarray(terrain.labels))
         if walls:
-            protect = hold = None
+            protect = ground = None
             if bounds is not None and resolution is not None and (measured_ground is not None or validity is not None):
-                from samcloud.terrain.clean import points_in_mask
+                from samcloud.terrain.clean import _cell_flat, points_in_mask
 
                 mask = None
                 if validity is not None:  # the DTM holds where it was measured (+ 0.25 m gaps between measured cells)
@@ -287,11 +287,18 @@ def build_terrain_elements(
                                                    iterations=max(1, round(0.25 / float(resolution))))
                 if measured_ground is not None:  # dense measured ground is measured too
                     mask = np.asarray(measured_ground, dtype=bool) if mask is None else mask | np.asarray(measured_ground, dtype=bool)
-                hold = points_in_mask(cut_v, mask, bounds, float(resolution))
+                if dtm is not None:
+                    level = np.where(mask, np.asarray(dtm, dtype=float), np.nan).ravel()
+
+                    def ground(xy, _level=level, _shape=mask.shape):
+                        flat, inside = _cell_flat(xy, bounds, float(resolution), _shape)
+                        z = np.full(len(xy), np.nan)
+                        z[inside] = _level[flat[inside]]
+                        return z
                 if measured_ground is not None:
                     protect = points_in_mask(cut_v, np.asarray(measured_ground, dtype=bool), bounds, float(resolution))
             cut_v, wall_report = settle_terrain_at_site_walls(cut_v, cut_t, walls, band_m=float(
-                ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)), protect=protect, hold=hold)
+                ((cfg.get("terrain") or {}).get("ground_under_objects") or {}).get("site_wall_band_m", SITE_WALL_BAND_M)), protect=protect, ground=ground)
         terrain = c.LabeledTin(vertices=cut_v, triangles=cut_t, labels=cut_l)
     vertices = np.asarray(terrain.vertices, dtype=np.float64)
     triangles = np.asarray(terrain.triangles, dtype=np.int64)
@@ -466,7 +473,9 @@ def building_footprints(elements: Iterable) -> list:
 
 
 SITE_WALL_BAND_M = 1.5  # terrain within this of a site wall is re-levelled to the wall foot / the ground behind the wall
-SITE_WALL_PROTECT_DROP_M = 0.05  # the settling lowers ``protect`` ground and raises ``hold`` ground at most this much
+SITE_WALL_PROTECT_DROP_M = 0.05  # the settling lowers ``protect`` ground and raises the terrain at a wall edge at most this much above the measured ground
+SITE_WALL_GROUND_PROBE_M = 0.4  # the measured level beside a wall is read this far out, clear of the blended raster cells at its edge
+SITE_WALL_HOLD_RAISE_M = 0.1  # measured ground that is no wall edge (slope, stair) is raised at most this much
 
 
 def site_wall_footprints(elements: Iterable) -> list:
@@ -486,7 +495,7 @@ def site_wall_footprints(elements: Iterable) -> list:
 
 
 def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, walls: Sequence, *, band_m: float = SITE_WALL_BAND_M,
-                                 protect: np.ndarray | None = None, hold: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+                                 protect: np.ndarray | None = None, ground: Callable | None = None) -> tuple[np.ndarray, dict]:
     """Terrain vertices beside site walls (cut mesh: nothing under the walls) re-levelled: ``(vertices, report)``.
 
     A TIN built over the whole site runs as a ramp from the ground in front of a retaining wall up to the ground
@@ -498,8 +507,11 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
     axis vertex, from the ground points), the terrain meets the wall at that height (clipped to foot..top) instead.
     So the terrain ends at the wall foot, the wall rises, and the ground continues on top.
     ``protect`` (bool per vertex): measured, dense ground (a terrace the wall merely crosses) is lowered by at most
-    ``SITE_WALL_PROTECT_DROP_M``; only unmeasured terrain follows the wall foot. ``hold`` (bool per vertex): measured DTM
-    cells are raised by at most that much (an outside stair beside its flank wall stood up to 1 m high)."""
+    ``SITE_WALL_PROTECT_DROP_M``; only unmeasured terrain follows the wall foot. ``ground``
+    (``(N,2) xy -> z`` of the measured DTM, NaN = not measured): a measured vertex is raised at most
+    ``SITE_WALL_HOLD_RAISE_M`` (an outside stair beside its flank wall stood up to 1 m high), except where the ground
+    ``SITE_WALL_GROUND_PROBE_M`` further out is a step higher: the raster at the edge of a retaining wall blends both
+    levels, there the ground behind the wall continues up to it."""
     from shapely.geometry import LineString, Polygon
 
     v = np.asarray(vertices, dtype=float).copy()
@@ -513,6 +525,10 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
     tree = shapely.STRtree(points)
     best = np.full(len(v), np.inf)
     target = np.full(len(v), np.nan)
+    if ground is not None:
+        own = ground(v[:, :2])
+        level = np.fmax(v[:, 2], own)  # the TIN step line can lie below the raster
+        behind = np.full(len(v), np.nan)  # ground behind a wall edge, the highest of all walls at the vertex
     for wall in walls:
         p = wall.params
         axis = np.asarray(p.axis or [], dtype=float)
@@ -541,6 +557,10 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
         across = np.hypot(rel[:, 0], rel[:, 1])
         out = rel / np.maximum(across, 1e-9)[:, None]
         dist = shapely.distance(points[idx], footprint)
+        if ground is not None:
+            far = ground(v[idx, :2] + out * SITE_WALL_GROUND_PROBE_M)
+            far[~(far - level[idx] > SITE_WALL_GROUND_PROBE_M)] = np.nan  # up to 45 degrees: a slope or a stair, no wall edge
+            behind[idx] = np.fmax(behind[idx], far)
         probe = v[idx, :2] + out * np.maximum(band_m - dist, 0.0)[:, None]
         z_far = sampler.sample(probe)
         base, top = np.interp(s, cum, base_axis), np.interp(s, cum, top_axis)
@@ -563,10 +583,11 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
         if protect is not None:
             z, d = v[idx, 2], SITE_WALL_PROTECT_DROP_M
             new = np.where(np.asarray(protect, dtype=bool)[idx], np.maximum(new, z - d), new)
-        if hold is not None:  # measured ground is never lifted off the DTM
-            new = np.where(np.asarray(hold, dtype=bool)[idx], np.minimum(new, v[idx, 2] + SITE_WALL_PROTECT_DROP_M), new)
         best[idx[ok]] = dist[ok]
         target[idx[ok]] = new[ok]
+    if ground is not None:
+        cap = np.where(np.isfinite(behind), behind + SITE_WALL_PROTECT_DROP_M, level + SITE_WALL_HOLD_RAISE_M)
+        target = np.where(np.isfinite(own), np.minimum(target, cap), target)
     change = np.isfinite(target) & (np.abs(target - v[:, 2]) > 1e-6)
     if change.any():
         delta = target[change] - v[change, 2]
