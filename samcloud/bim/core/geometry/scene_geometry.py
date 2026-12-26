@@ -16,6 +16,7 @@ from samcloud.bim.core.geometry.openings import (
     compute_filling_geometry,
     compute_opening_geometry,
 )
+from samcloud.bim.core.geometry.roof import under_ceilings, under_stairs
 from samcloud.bim.core.geometry.slabs import (
     CeilingGeometry,
     SlabGeometry,
@@ -145,6 +146,17 @@ def compute_scene_geometry(scene: Scene, seeds: Mapping[str, Vec2] | None = None
     walls, join_issues = compute_wall_geometries(wall_elements, join_elements, elevations, origin)
     for join_id, messages in join_issues.items():
         report(join_id, messages)
+
+    following = [e.id for e in wall_elements if e.params.follows_ceiling]
+    if following:
+        above = [compute_ceiling_geometry(e, origin) for e in scene.elements.values() if isinstance(e, CeilingElement)]
+        for wall_id in following:
+            walls[wall_id] = under_ceilings(walls[wall_id], above, origin)
+    for element in wall_elements:
+        if element.params.stairs_over and walls[element.id].length > 0.0:
+            over = [(Polygon([(x - origin[0], y - origin[1]) for x, y in item.outline]), (item.plane[0], item.plane[1], item.plane[0] * origin[0] + item.plane[1] * origin[1] + item.plane[2]))
+                    for item in element.params.stairs_over]
+            walls[element.id] = under_stairs(walls[element.id], over, origin)
 
     openings: dict[str, OpeningGeometry] = {}
     for element in scene.elements.values():

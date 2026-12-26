@@ -148,6 +148,51 @@ def without_verge_boards(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
     return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if not is_board(index)]) if eaves else scan
 
 
+def gables_to_eaves(scan: ScanWalls, eaves: list[Eave]) -> ScanWalls:
+    """The gables reach as far down as the roof that lies on them: where it is low they were measured no further (stored things,
+    too little height).  Only the outermost end of a wall that already carries the slope is moved, never past the line where the
+    roof meets the floor."""
+    walls, faces = list(scan.walls), list(scan.faces)
+    for eave in eaves:
+        along = np.array([math.cos(eave.angle), math.sin(eave.angle)])
+        normal = np.array([-along[1], along[0]])
+        for closed, edge, outward in zip(eave.gables, (eave.low, eave.high), (-1.0, 1.0)):
+            ends = []  # how far down the slope, wall, which end
+            for index, wall in enumerate(walls if closed else ()):
+                face = faces[wall.face]
+                if abs(float(face.direction @ along)) < 0.95:
+                    continue
+                corners = _turned(np.asarray(wall_band(face, wall).exterior.coords), eave.angle)
+                if abs(float(((corners[:, 1] - edge) * outward).min())) > 0.05:
+                    continue
+                reach = [float((face.start + face.direction * at) @ along) for at in (wall.start, wall.end)]
+                ends.append((max(reach), index, int(np.argmax(reach))))
+            if not ends:
+                continue
+            down, index, end = max(ends)
+            if not eave.knee - RUN_M / 2 < down < eave.at - 0.02:
+                continue
+            wall, face = walls[index], faces[walls[index].face]
+            tip = face.start + face.direction * (wall.end if end else wall.start)
+            band = LineString([tip + along * 0.05, tip + along * (eave.at - down)]).buffer(0.02)
+            if any(wall_band(faces[other.face], other).intersects(band) for at, other in enumerate(walls) if at != index):
+                continue  # another wall stands there
+            more = eave.at - down
+            reached, ahead = (wall.end, face.length) if end else (wall.start, 0.0)
+            if abs(ahead - reached) < 0.05:  # the wall ends with its face: the face grows with it
+                step = face.direction * more
+                faces[walls[index].face] = replace(face, end=face.end + step) if end else replace(face, start=face.start - step)
+                if not end:  # everything on this face is measured from its start
+                    walls = [replace(other, start=other.start + more, end=other.end + more) if other.face == wall.face else other for other in walls]
+                    wall = walls[index]
+                solid = faces[wall.face].solid
+                if len(solid):
+                    extra = np.ones(int(round(more / max(face.length / len(solid), 1e-9))), dtype=bool)
+                    faces[wall.face] = replace(faces[wall.face], solid=np.concatenate((solid, extra) if end else (extra, solid)))
+            walls[index] = replace(wall, end=wall.end + more) if end else replace(wall, start=wall.start - more)
+    return replace(scan, walls=walls, faces=faces) if eaves else scan
+
+
 def rooms_to_eaves(rooms: list[Polygon], eaves: list[Eave], walls: list[Polygon], upm: float) -> list[Polygon]:
     """``rooms`` (plan units) with a straight edge at every eave they reach."""
     result, solid = list(rooms), unary_union(walls)

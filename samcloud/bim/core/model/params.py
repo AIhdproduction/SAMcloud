@@ -91,6 +91,8 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
         _typed("layers", "layers", "m", "Layer set (material, thickness); sum equals thickness."),
         _enum("function", WallFunction, "Interior or exterior wall."),
         _enum("load_bearing", Tristate, "Load bearing; unknown unless stated."),
+        _typed("follows_ceiling", "boolean", "", "The wall ends at the ceilings above it (sloped roof)."),
+        _typed("stairs_over", "plane_regions", "m", "Regions under a stair flight where the wall ends at its underside."),
     ),
     ElementKind.WALL_JOIN: (
         _typed("wall_a", "id", "", "Id of the first wall."),
@@ -119,6 +121,7 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
             value_type="boolean",
         ),
         _typed("region_seed", "point2", "m", "Point inside the piece taken when walls split it."),
+        _typed("rises_to", "vector3", "", "Upper plane (a, b, c) of a vertical closure between two ceilings."),
     ),
     ElementKind.OPENING: (
         _typed("host_wall_id", "id", "", "Id of the host wall."),

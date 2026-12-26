@@ -250,7 +250,7 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
     report: list[dict[str, Any]] = []
     for lower, upper in zip(storeys, storeys[1:]):
         layers = [(float(element.params.elevation), float(element.params.thickness)) for element in scene.elements.values()
-                  if isinstance(element, CeilingElement) and element.storey_id == lower.id
+                  if isinstance(element, CeilingElement) and element.storey_id == lower.id and element.params.rises_to is None
                   and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
         underside, layer = max(layers, default=(lower.elevation + (lower.height or 0.0), 0.0))
         gap = upper.elevation - underside
@@ -270,6 +270,42 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
             "residual_gap_m": None if used is None else round(upper.elevation - used - (underside + layer), 4),
         })
     return report
+
+
+EDGE_CLOSURE_M = 0.20  # width of the strip that closes the storey between a lower ceiling and the slab above it
+
+
+def close_storey_edges(scene: Scene) -> int:
+    """Close the slot between the ceilings of a storey and the floor slab above along the outline of the storey and its shafts: a
+    suspended ceiling or a slab of unknown thickness leaves the space above the ceiling open to the outside.  Returns the strips added."""
+    from shapely.ops import unary_union
+
+    from samcloud.bim.scene_builder import _polygons, _ring, _without_holes
+
+    storeys, added = sorted(scene.storeys.values(), key=lambda storey: storey.elevation), 0
+    for lower, upper in zip(storeys, storeys[1:]):
+        slabs = [(Polygon(slab.params.outline, slab.params.openings).buffer(0), slab.params.top_elevation - slab.params.thickness) for _, slab in _storey_slabs(scene, upper.id)]
+        flat = [(key, item, Polygon(item.params.outline).buffer(0)) for key, item in scene.elements.items()
+                if isinstance(item, CeilingElement) and item.storey_id == lower.id and item.params.rises_to is None and item.params.plane_normal is None]
+        if not slabs or not flat:
+            continue
+        storey = unary_union([outline.buffer(0.01, join_style=2) for *_, outline in flat]).buffer(-0.01, join_style=2)
+        edge = storey.difference(storey.buffer(-EDGE_CLOSURE_M, join_style=2))
+        for key, ceiling, outline in flat:
+            top = float(ceiling.params.elevation + ceiling.params.thickness)
+            for slab, underside in slabs:
+                if underside - top < 0.02:
+                    continue
+                strips = [piece for part in _polygons(outline.intersection(edge).intersection(slab)) if part.area > 0.01 for piece in _without_holes(part)]
+                for piece in strips:
+                    ring = _ring(piece)
+                    added += 1
+                    element_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/edge/{added}"))
+                    scene.elements[element_id] = ceiling.model_copy(update={
+                        "id": element_id, "name": f"Ceiling edge {added}", "tag": f"CE{added:02d}", "evidence": {"steps": True, "closure": True},
+                        "params": ceiling.params.model_copy(update={"outline": ring, "elevation": top, "thickness": min(underside - top, 2.0), "rises_to": (0.0, 0.0, underside), "trim_to_walls": False, "region_seed": None}),
+                    })
+    return added
 
 
 def _surface_share(void: Polygon, cells: np.ndarray, xyz: np.ndarray, hit: np.ndarray) -> float:
@@ -584,8 +620,10 @@ def add_scan_origin(scene: Scene, project_root: Path | str) -> None:
 
 def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     """Write the combined IFC (more than one level, or one with the outdoor zone of a scan) or the single-level building copy; None without any level IFC."""
+    from samcloud.bim.core.geometry.scene_geometry import compute_scene_geometry
     from samcloud.bim.core.ifc import write_ifc
     from samcloud.bim.scene_builder import build_scene
+    from samcloud.bim.shell_check import shell_findings, summary as shell_summary
 
     plans = level_plan_models(project_root)
     from samcloud.scan_cad.outdoor import has_site
@@ -624,6 +662,7 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     cloud = _analysis_cloud(project_root)
     voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes), scanned=scanned)
     cuts = slab_openings_at_stairs(combined)
+    edges_closed = close_storey_edges(combined) if scanned else 0
     site_elements: dict[str, int] = {}
     if scanned:
         from samcloud.scan_cad.outdoor import add_site_elements
@@ -634,11 +673,13 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
+    shell = shell_findings(combined, compute_scene_geometry(combined))
     summary = {
+        "shell": {**shell_summary(shell), "findings": shell},
         "written": True, "ifc": path.name, "levels": [plan.level_id for plan in plans],
         "storeys": [{"name": storey.name, "elevation_m": round(storey.elevation, 4)} for storey in sorted(combined.storeys.values(), key=lambda item: item.elevation)],
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",
-        "slab_openings_at_stairs": cuts, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
+        "slab_openings_at_stairs": cuts, "storey_edges_closed": edges_closed, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
     }
     if site_elements:
         summary["site_elements"] = site_elements

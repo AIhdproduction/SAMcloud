@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""The closed shell of a scan model: rooms under a roof, flush storeys, walls the points prove, no wall through a stair."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import ifcopenshell
+import ifcopenshell.geom
+import numpy as np
+import pytest
+from shapely.geometry import Polygon, box
+
+import test_bim_scene_builder as scene_tests
+from samcloud.bim.building_export import close_storey_edges, combine_level_scenes, stack_storey_slabs
+from samcloud.bim.core.geometry import compute_scene_geometry
+from samcloud.bim.core.geometry.roof import prism_mesh, top_faces, volume
+from samcloud.bim.core.ifc import write_ifc
+from samcloud.bim.core.model import CeilingElement, WallElement
+from samcloud.bim.plan_model import PlanRoom
+from samcloud.bim.scene_builder import build_scene
+from samcloud.bim.shell_check import shell_findings, summary
+from samcloud.scan_cad.ceilings import apply_ceilings
+from samcloud.scan_cad.evidence import unproven_walls, walls_end_below_stairs
+from samcloud.scan_cad.walls import ScanFace, ScanWall, ScanWalls
+
+FLOOR = scene_tests.FLOOR_Z
+
+
+def _plate(x0, y0, x1, y1, height, step=0.05):
+    x, y = np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step))
+    x, y = x.ravel(), y.ravel()
+    return np.column_stack((x, y, np.broadcast_to(height(x, y) if callable(height) else height, x.shape)))
+
+
+def _room_plan(outline, top=2.6):
+    return SimpleNamespace(units_per_metre=1.0, floor_z=0.0, rooms=[PlanRoom("R1", "Raum", {"exterior": list(outline.exterior.coords)}, outline.area, (1.0, 1.0))], ceiling_z=top)
+
+
+def _planes(plan):
+    return [step.get("plane") for step in plan.rooms[0].ceiling_steps or []]
+
+
+def test_gable_roof_gives_two_slopes_that_meet_at_the_ridge():
+    plan = _room_plan(box(0, 0, 8, 6))
+    apply_ceilings(plan, _plate(0, 0, 8, 6, lambda x, y: 3.6 - 0.8 * np.abs(y - 3)), 3.0)
+    planes = [plane for plane in _planes(plan) if plane]
+    assert sorted(round(plane[1], 1) for plane in planes) == [-0.8, 0.8]
+    for step in plan.rooms[0].ceiling_steps:
+        ys = [y for _, y in step["outline"]]
+        assert min(abs(y - 3) for y in ys) < 0.1  # both end at the ridge
+
+
+@pytest.mark.parametrize("ceiling", [
+    _plate(0, 0, 8, 6, 2.5),  # flat
+    np.vstack([_plate(0, 0, 8, 6, 2.5), _plate(0, 2, 8, 2.2, 2.3)]),  # a beam below it
+    _plate(0, 0, 8, 6, lambda x, y: 2.5 + 0.04 * x),  # a slab out of level
+])
+def test_flat_ceiling_stays_flat(ceiling):
+    plan = _room_plan(box(0, 0, 8, 6))
+    apply_ceilings(plan, ceiling, 3.0)
+    assert not any(_planes(plan))
+
+
+def test_body_under_slopes_is_closed_and_ends_where_the_roof_meets_the_floor():
+    trimesh = pytest.importorskip("trimesh")
+    roof = [(box(-1, -1, 11, 2), (0.0, 1.0, 0.0)), (box(-1, 2, 11, 6), (0.0, -1.0, 4.0))]
+    faces = top_faces(box(0, -1, 10, 5), roof, 0.0)  # the slopes reach the floor at y = 0 and y = 4
+    vertices, triangles = prism_mesh(faces, 0.0)
+    body = trimesh.Trimesh(vertices, triangles, process=False)
+    assert body.is_watertight and body.is_winding_consistent
+    assert body.volume == pytest.approx(40.0, rel=0.01) and volume(faces, 0.0) == pytest.approx(40.0, rel=0.01)
+
+
+def _attic():
+    """The two-room flat below a ridge along x at y = 2.5; the slopes start 1.0 m above the floor at the long walls."""
+    plan = scene_tests.make_plan()
+    plan.openings = [opening for opening in plan.openings if opening.kind == "door"]
+    for room in plan.rooms:
+        x0, _, x1, _ = Polygon(room.polygon["exterior"]).bounds
+        room.ceiling_z, room.ceiling_plane = FLOOR + 1.9, None
+        room.ceiling_steps = [
+            {"outline": [[x0 - 1, -1], [x1 + 1, -1], [x1 + 1, 2.5], [x0 - 1, 2.5]], "z": FLOOR + 1.9, "plane": [0.0, 0.8, FLOOR + 1.0]},
+            {"outline": [[x0 - 1, 2.5], [x1 + 1, 2.5], [x1 + 1, 6], [x0 - 1, 6]], "z": FLOOR + 1.9, "plane": [0.0, -0.8, FLOOR + 5.0]},
+        ]
+    return plan
+
+
+def test_walls_and_rooms_of_an_attic_follow_the_roof(tmp_path):
+    scene = build_scene(_attic())
+    geometry = compute_scene_geometry(scene)
+    tops = {scene.elements[key].tag: wall for key, wall in geometry.walls.items()}
+    gables = [wall for wall in tops.values() if abs(wall.direction[1]) > 0.9 and wall.thickness > 0.25]
+    eaves = [wall for wall in tops.values() if abs(wall.direction[0]) > 0.9 and wall.thickness > 0.25]
+    assert gables and eaves and all(wall.top_faces for wall in gables)
+    assert all(wall.top_z - FLOOR == pytest.approx(3.0, abs=0.05) for wall in gables)
+    assert all(wall.top_z - FLOOR < 1.4 for wall in eaves)
+    for space in geometry.spaces.values():  # 4.7 m deep, on average 2.06 m high
+        assert space.gross_area > 5 and len(space.top_faces) >= 2
+    path = tmp_path / "attic.ifc"
+    write_ifc(scene, path)
+    model = ifcopenshell.open(str(path))
+    settings = ifcopenshell.geom.settings()
+    highest = []
+    for wall in model.by_type("IfcWall"):
+        shape = ifcopenshell.geom.create_shape(settings, wall)
+        vertices = np.asarray(shape.geometry.verts).reshape(-1, 3)
+        assert len(vertices)
+        highest.append(float(np.ptp(vertices[:, 2])))
+    assert max(highest) == pytest.approx(3.0, abs=0.05) and min(highest) < 1.4
+
+
+def _scan(walls, frames=(), floor=None):
+    """``walls``: (start, end, facing, thickness, exterior, evidence)."""
+    faces = [ScanFace(np.asarray(a, dtype=float), np.asarray(b, dtype=float), np.asarray(f, dtype=float), solid=np.ones(1, dtype=bool)) for a, b, f, *_ in walls]
+    items = [ScanWall(index, 0.0, faces[index].length, wall[3], wall[4], wall[5]) for index, wall in enumerate(walls)]
+    return ScanWalls(faces, items, frames=np.vstack(frames), floor=np.zeros((0, 2)) if floor is None else floor[:, :2], ceiling=_plate(-1, -1, 11, 7, 2.6, 0.1))
+
+
+def _surface(x0, x1, y, low=0.0, high=2.5):
+    x, z = np.meshgrid(np.arange(x0, x1, 0.02), np.arange(low, high, 0.05))
+    return np.column_stack((x.ravel(), np.full(x.size, float(y)), z.ravel(), np.full(x.size, 100.0)))
+
+
+def test_beam_over_open_floor_is_no_wall_but_the_lintel_of_a_gate_is():
+    beam = ((0, 3), (5, 3), (0, -1), 0.2, False, "one-sided")
+    assert unproven_walls(_scan([beam], [_surface(0, 5, 3, 2.1)], _plate(0, 2, 5, 4, 0.0))) == {0: "hanging"}
+    beside = [((-3, 3), (0, 3), (0, -1), 0.2, True, "one-sided"), ((5, 3), (8, 3), (0, -1), 0.2, True, "one-sided")]
+    gate = _scan([(*beam[:4], True, "one-sided"), *beside], [_surface(0, 5, 3, 2.1), _surface(-3, 0, 3), _surface(5, 8, 3)], _plate(0, 2, 5, 4, 0.0))
+    assert unproven_walls(gate) == {}
+
+
+def test_wall_behind_a_cupboard_stays_and_a_sparse_front_goes():
+    wall = ((0, 0), (4, 0), (0, 1), 0.2, True, "one-sided")
+    assert unproven_walls(_scan([wall], [_surface(0, 4, 0, 1.0)])) == {}  # hidden up to 1 m, no floor seen in it
+    assert unproven_walls(_scan([wall], [_surface(0, 0.8, 0)])) == {0: "unseen"}
+    measured = (*wall[:5], "two-sided")
+    assert unproven_walls(_scan([measured], [_surface(0, 0.8, 0)])) == {}
+    glass = (*wall[:5], "glazing")
+    assert unproven_walls(_scan([glass], [_surface(0, 0.8, 0)])) == {}
+
+
+@pytest.mark.parametrize(("gap", "expected"), [(0.25, {1: "doubled"}), (0.60, {})])
+def test_cladding_right_before_a_wall_is_no_second_wall(gap, expected):
+    walls = [((0, 0), (5, 0), (0, 1), 0.2, True, "one-sided"), ((1, gap), (3, gap), (0, 1), 0.2, False, "one-sided")]
+    assert unproven_walls(_scan(walls, [_surface(0, 5, 0), _surface(1, 3, gap)])) == expected
+
+
+def _flight():
+    return {"id": "ST001", "start": [1.0, 1.0], "direction_deg": 0.0, "width_m": 1.2, "riser_count": 11, "riser_height_m": 0.2, "tread_depth_m": 0.28,
+            "from_z": FLOOR, "to_z": FLOOR + 2.2, "footprint": [[1.0, 0.4], [3.8, 0.4], [3.8, 1.6], [1.0, 1.6]], "waist_m": 0.18, "confidence": 1.0, "evidence": {}, "railings": []}
+
+
+def _with_wall_in_flight():
+    plan = scene_tests.make_plan()
+    plan.stairs = [_flight()]
+    plan.walls.append(scene_tests._wall("W9", (1.2, 1.3), (3.6, 1.3), 0.1, "interior"))
+    return plan
+
+
+def test_wall_under_a_flight_ends_at_its_underside_and_a_real_wall_stays():
+    under, x = _with_wall_in_flight(), np.arange(1.2, 3.6, 0.02)
+    low = np.vstack([np.column_stack((x, np.full(x.size, 1.3), np.full(x.size, z), np.full(x.size, 100.0))) for z in np.arange(0.05, 0.6, 0.05)])
+    assert walls_end_below_stairs(under, low) == 1
+    scene = build_scene(under)
+    geometry = compute_scene_geometry(scene)
+    wall = next(wall for key, wall in geometry.walls.items() if scene.elements[key].tag == "W9")
+    below = [face for face in wall.top_faces if face.plane[0] > 0.5]  # the rest reaches on into the partition behind the flight
+    assert sum(face.outline.length for face in below) > 0.9 * 2 * 2.4 and wall.net_volume < 0.7 * wall.length * 0.1 * 2.6
+    assert summary(shell_findings(scene, geometry))["wall_in_stair"] == 0
+
+    beside = _with_wall_in_flight()
+    walls_end_below_stairs(beside, _surface(1.2, 3.6, 1.3, 0.0, 2.6))
+    regions = [Polygon(ring) for ring in beside.stairs[0]["walls_end_below"]["outlines"]]
+    assert all(region.distance(Polygon([(1.3, 1.29), (3.5, 1.29), (3.5, 1.31), (1.3, 1.31)])) > 0 for region in regions)
+
+
+def test_shell_findings_name_what_is_open():
+    plan = scene_tests.make_plan()
+    scene = build_scene(plan)
+    assert summary(shell_findings(scene, compute_scene_geometry(scene))) == {"wall_in_stair": 0, "ceiling_hole": 0, "open_edge": 0, "in_the_air": 0}
+    broken = scene.model_copy(deep=True)
+    ceiling = next(key for key, element in broken.elements.items() if isinstance(element, CeilingElement))
+    outer = max((key for key, element in broken.elements.items() if isinstance(element, WallElement)), key=lambda key: compute_scene_geometry(broken).walls[key].length)
+    del broken.elements[ceiling], broken.elements[outer]
+    found = summary(shell_findings(broken, compute_scene_geometry(broken)))
+    assert found["ceiling_hole"] >= 1 and found["open_edge"] >= 1
+
+    crossed = _with_wall_in_flight()
+    scene = build_scene(crossed)
+    assert [item["element"] for item in shell_findings(scene, compute_scene_geometry(scene)) if item["kind"] == "wall_in_stair"] == ["W9"]
+
+
+def test_space_above_a_suspended_ceiling_is_closed_to_the_outside():
+    lower, upper = scene_tests.make_plan(), scene_tests.make_plan()
+    upper.level_id, upper.level_name = "level_2", "Upper"
+    upper.floor_z, upper.ceiling_z = lower.floor_z + 3.6, lower.ceiling_z + 3.6
+    for room in upper.rooms:
+        for name in ("floor_z", "ceiling_z"):
+            if getattr(room, name, None) is not None:
+                setattr(room, name, getattr(room, name) + 3.6)
+    scene = combine_level_scenes([build_scene(lower), build_scene(upper)])
+    stack_storey_slabs(scene, set(), 1.5)  # nothing measured: the slab keeps its assumed thickness and a slot stays
+    assert close_storey_edges(scene) > 0
+    geometry = compute_scene_geometry(scene)
+    strips = [ceiling for ceiling in geometry.ceilings.values() if ceiling.rises_to is not None]
+    underside = min(slab.bottom_z for slab in geometry.slabs.values() if slab.top_z > lower.floor_z + 1)
+    assert all(strip.rises_to[2] == pytest.approx(underside) for strip in strips)
+    assert sum(Polygon(strip.outline).area for strip in strips) == pytest.approx(2 * (8.3 + 5.3) * 0.2, rel=0.1)

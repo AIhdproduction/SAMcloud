@@ -44,6 +44,7 @@ from samcloud.bim.core.geometry import (
     SlabGeometry,
     WallGeometry,
 )
+from samcloud.bim.core.geometry.roof import TopFace, ceiling_plane, prism_mesh
 from samcloud.bim.core.ifc import identity, shapes
 from samcloud.bim.core.ifc.context import ExportContext, is_a
 from samcloud.bim.core.ifc.ids import set_guid
@@ -251,6 +252,19 @@ def write_walls(ctx: ExportContext) -> None:
             (geometry.axis_start[0], geometry.axis_start[1], geometry.base_z),
             x_axis=(dx, dy, 0.0),
         )
+        if geometry.top_faces:  # the top follows the ceilings above: one closed mesh in the wall frame
+            vertices, triangles = prism_mesh(geometry.top_faces, geometry.base_z)
+            ax, ay = geometry.axis_start[0] - geometry.origin[0], geometry.axis_start[1] - geometry.origin[1]
+            local_vertices = [((x - ax) * dx + (y - ay) * dy, -(x - ax) * dy + (y - ay) * dx, z - geometry.base_z) for x, y, z in vertices]
+            shapes.assign_representations(
+                ctx,
+                wall,
+                [
+                    shapes.axis_representation(ctx, geometry.length),
+                    shapes.tessellation_representation(ctx, shapes.triangulated_face_set(f, local_vertices, triangles)),
+                ],
+            )
+            continue
         local = _footprint_local(geometry)
         lo, hi = geometry.offset_right, geometry.offset_left
         if _is_rectangle(local, geometry.length, lo, hi):
@@ -449,6 +463,16 @@ def write_ceilings(ctx: ExportContext) -> None:
             ceiling.PredefinedType = "USERDEFINED"
             ceiling.ObjectType = "CEILING"
 
+        if geometry.rises_to is not None:
+            ox, oy = geometry.origin
+            a, b, c = geometry.rises_to
+            face = TopFace(geometry.polygon(geometry.origin), (a, b, a * ox + b * oy + c))
+            vertices, triangles = prism_mesh([face], ceiling_plane(geometry, geometry.origin))
+            low = min(z for *_, z in vertices)
+            shapes.place(ctx, ceiling, (ox, oy, low))
+            body = shapes.triangulated_face_set(f, [(x, y, z - low) for x, y, z in vertices], triangles)
+            shapes.assign_representations(ctx, ceiling, [shapes.tessellation_representation(ctx, body)])
+            continue
         origin, x_axis, z_axis, local, direction = _ceiling_frame(geometry)
         shapes.place(ctx, ceiling, origin, x_axis=x_axis, z_axis=z_axis)
         profile = shapes.polygon_profile(f, local)
