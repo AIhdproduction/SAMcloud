@@ -151,6 +151,12 @@ def dominant_directions(footprint: Polygon, *, min_edge_m: float = 4.0, min_delt
         cosine += length * math.cos(4.0 * angle)
         sine += length * math.sin(4.0 * angle)
     base = (0.25 * math.atan2(sine, cosine)) % (math.pi / 2.0) if abs(sine) + abs(cosine) > 1e-12 else 0.0
+    # a skewed plan pulls the mean off both of its directions: only the edges near it decide
+    near = [(angle, length) for angle, length in edges if abs(math.remainder(angle - base, math.pi / 2.0)) <= math.radians(min_delta_deg) / 2.0]
+    if near:
+        base += math.atan2(sum(length * math.sin(4.0 * (angle - base)) for angle, length in near),
+                           sum(length * math.cos(4.0 * (angle - base)) for angle, length in near)) / 4.0
+        base %= math.pi / 2.0
     directions = [base, (base + math.pi / 2.0) % math.pi]
     delta = math.radians(min_delta_deg)
     # long edges in further directions (a bevel or survey cut) add their direction, longest first
