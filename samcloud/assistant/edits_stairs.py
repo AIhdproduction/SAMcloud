@@ -355,9 +355,35 @@ def _finish(ctx: Any, params: dict[str, Any], own_id: str | None) -> dict[str, A
     return stair
 
 
+def _same_place(plan: Any, stair: dict[str, Any]) -> list[tuple[dict[str, Any], float, float]]:
+    """``(stair, share of it under the new one, share of the new one under it)`` of the automatic stairs at the same height."""
+    new = _polygon_of(stair.get("footprint"))
+    found = []
+    for other in plan.stairs:
+        old = _polygon_of(other.get("footprint"))
+        if new is None or old is None or (other.get("evidence") or {}).get("assistant"):
+            continue
+        low, high = max(float(stair["from_z"]), float(other["from_z"])), min(float(stair["to_z"]), float(other["to_z"]))
+        if high - low < 0.5 * min(float(item["to_z"]) - float(item["from_z"]) for item in (stair, other)):
+            continue  # another storey's flight above or below it
+        area = new.intersection(old).area
+        found.append((other, area / max(old.area, 1e-9), area / max(new.area, 1e-9)))
+    return found
+
+
 def _op_add_stair(ctx: Any, op: EditOp) -> list[Change]:
     stored = op.params.get("_stair")
     stair = copy.deepcopy(stored) if isinstance(stored, dict) else _finish(ctx, op.params, None)
+    same = _same_place(ctx.plan, stair)
+    if not isinstance(stored, dict):  # an automatic stair that was there already is a case for delete_stair
+        ctx.resolved["_beside"] = any(max(mine, its) >= 0.5 for _other, mine, its in same)
+    elif not op.params.get("_beside"):  # the computation has found this stair since: one stair, the edited one
+        for other, covered, inside in same:
+            if covered >= 0.5:
+                ctx.plan.stairs.remove(other)
+            elif inside >= 0.5:  # only a part of the larger stair that is there now
+                raise EditError(f"The new computation found the whole stair {other.get('id')} here: this edit added a part of it.",
+                                key="assistant.edit.stair_found", params={"id": str(other.get("id"))})
     numbers = [int(digits) for item in ctx.plan.stairs if (digits := "".join(filter(str.isdigit, str(item.get("id")))))]
     ctx.resolved["_stair"] = copy.deepcopy(stair)
     stair = {"id": f"S{max(numbers, default=0) + 1:03d}", **stair, "evidence": {"assistant": True}}
