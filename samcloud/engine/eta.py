@@ -103,6 +103,8 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "matching_block2": re.compile(r"Processing block \[(\d+)/(\d+), (\d+)/(\d+)\]"),
     "matching_block1": re.compile(r"Processing block \[(\d+)/(\d+)\]"),
     "matching_image": re.compile(r"Processing image \[(\d+)/(\d+)\]"),
+    "loop_compare": re.compile(r"Comparing panorama \[(\d+)/(\d+)\]"),
+    "loop_verify": re.compile(r"Processing batch \[(\d+)/(\d+)\]"),
     "mapping": re.compile(r"Registering image #\d+ \(num_reg_frames=(\d+)\)"),
     "dense_stereo": re.compile(r"Processing view (\d+) / (\d+)"),
     "dense_fusion": re.compile(r"Fusing image \[(\d+)/(\d+)\]"),
@@ -128,6 +130,9 @@ def stage_units(
             if faces_per_frame > 1:
                 pairs -= (images / faces_per_frame) * faces_per_frame * (faces_per_frame - 1) / 2.0
             return max(pairs, 1.0)
+        if matching == "loops":  # 10 neighbours and about 7 similar panoramas each, plus the quick comparison
+            panoramas = images / faces_per_frame
+            return panoramas * (10 + 7) * faces_per_frame**2 + panoramas**2 / 2 * 0.25
         if matching == "sequential":
             return float(images * min(sequential_overlap, images - 1))
         return images * min(spatial_neighbors, images - 1) / 2.0
@@ -146,9 +151,11 @@ class RateStore:
     """
 
     def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
-                 feature_engine: str = "commercial") -> None:
+                 feature_engine: str = "commercial", depth_provider: str | None = None) -> None:
         self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
                             for stage in ENGINE_STAGES}
+        if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
+            self._stored_key["depth_prior"] = f"depth_prior@{depth_provider}"
         self.path = path
         self.alpha = alpha
         self.profile = profile
@@ -212,6 +219,7 @@ class ProgressEstimator:
     stages: list[_Stage] = field(init=False)
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
+    _loops: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.stages = [_Stage(name, float(units)) for name, units in self.plan]
@@ -288,6 +296,13 @@ class ProgressEstimator:
             self.update(int(match.group(1)), int(match.group(2)))
             return True
         if stage.name == "matching":
+            self._loops = self._loops or bool(_PATTERNS["loop_compare"].search(line))
+            if self._loops:  # comparison, matching and verification take about 1 : 5 : 4 of the time
+                for key, begin, share in (("loop_compare", 0.0, 0.1), ("matching_block1", 0.1, 0.5), ("loop_verify", 0.6, 0.4)):
+                    if match := _PATTERNS[key].search(line):
+                        self.update(begin + share * int(match.group(1)) / int(match.group(2)), 1.0)
+                        return True
+                return False
             if match := _PATTERNS["matching_block2"].search(line):
                 row, rows, col, cols = (int(value) for value in match.groups())
                 self.update((row - 1) * cols + col, rows * cols)

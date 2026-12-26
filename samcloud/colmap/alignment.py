@@ -161,6 +161,8 @@ def panorama_matching_command(
 ) -> list[str]:
     """Build rig-aware matching for cubemap images across neighbouring panoramas."""
     strategy = select_panorama_matching_strategy(image_count)
+    if strategy == "sequential" and gpu and not siftgpu:  # neighbours, plus the places the recording comes back to
+        return [sys.executable, "-m", "samcloud.colmap.loops", colmap, str(database)]
     if strategy == "exhaustive":
         command = [colmap, "exhaustive_matcher", "--database_path", str(database)]
     else:
@@ -429,6 +431,11 @@ def patch_match_arguments(patch_match: dict[str, Any]) -> list[str]:
     return arguments
 
 
+def fusion_fits_memory(pixels: float, available_bytes: int) -> bool:
+    """Whether the dense fusion can hold depth (4), normal (12) and image (3 bytes per pixel) of all views at once."""
+    return pixels * 19 <= 0.8 * available_bytes
+
+
 def fusion_memory_arguments(dense_dir: Path, available_bytes: int) -> list[str]:
     """Let the dense fusion read its maps from disk when they do not fit into the free memory.
 
@@ -437,7 +444,7 @@ def fusion_memory_arguments(dense_dir: Path, available_bytes: int) -> list[str]:
     """
     maps = sum(path.stat().st_size for folder in ("depth_maps", "normal_maps")
                for path in (dense_dir / "stereo" / folder).rglob("*.geometric.bin"))
-    if maps * 19 / 16 <= 0.8 * available_bytes:  # 16 bytes per pixel in the maps, 3 in the image
+    if fusion_fits_memory(maps / 16, available_bytes):
         return []
     gigabytes = max(1, int(0.5 * available_bytes / 2**30))
     print(f"Dense fusion: the depth maps ({maps / 2**30:.0f} GB) do not fit into the free memory; "

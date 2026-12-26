@@ -326,9 +326,10 @@ def _render_depth_model_failure(project_directory: Path) -> None:
     """Say that the finished result was computed without the depth model, and why."""
     reason = depth_model_failure(project_directory)
     if reason:
+        cause = "weights" if "weights missing" in reason else "package" if "not installed" in reason else "error"
         with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("depth-model-missing"):
-            ui.icon("warning").classes("text-amber-4 text-sm")
-            ui.label(f"{t('home.depth_model_missing')} ({reason})").classes("text-sm text-amber-4")
+            ui.icon("warning").classes("text-amber-4 text-sm").tooltip(reason)
+            ui.label(f"{t('home.depth_model_missing')} {t('home.depth_model_cause.' + cause)}").classes("text-sm text-amber-4")
 
 
 def _render_licence_status(project_directory: Path, project: dict) -> None:

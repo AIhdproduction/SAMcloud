@@ -332,7 +332,7 @@ async def test_every_splat_option_says_what_the_licences_allow(tmp_path, monkeyp
             await user.should_see(marker="splat-licence-warning")
         else:  # aligned before the alignment noted its parts
             await user.should_see("Cameras aligned with COLMAP + SiftGPU, non-commercial only.")
-    write_json(project / "products/sparse/features.json", {"extractor": "SIFT", "matcher": "own", "commercial": True})
+    write_json(project / "products/dense/features.json", {"extractor": "SIFT", "matcher": "own", "commercial": True})
     if path != "/projects":
         async with _page(path, _projects_route, project, monkeypatch) as user:
             await user.should_see("The licences of all parts used allow commercial use.")

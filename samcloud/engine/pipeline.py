@@ -246,6 +246,19 @@ def _siftgpu_chosen(args, features_config: dict) -> bool:
     return getattr(args, "gpu", "1") == "1" and engine == "siftgpu"
 
 
+def _dense_fusion_units(images: int, size: int, capture_type: str) -> float:
+    """Images, more for large cube faces and when the maps must be read from disk (one thread, measured 1.8 x)."""
+    import psutil
+
+    from samcloud.acquisition.preflight import PANORAMA_FACE_MAP_FRACTION
+    from samcloud.colmap.alignment import fusion_fits_memory
+
+    panorama = capture_type == "panorama_360"
+    units = images * (size / 1232) ** 2 if panorama else float(images)  # 360 times were learned with 1232 px faces
+    pixels = images * size**2 * (PANORAMA_FACE_MAP_FRACTION if panorama else 0.75)  # photos are 4:3
+    return units if fusion_fits_memory(pixels, psutil.virtual_memory().available) else units * 1.8
+
+
 def _build_estimator(
     args, num_images: int, colmap_config: dict, *, resume: bool, dense_max_image_size: int | None = None,
     prepare_units: float | None = None,
@@ -268,6 +281,9 @@ def _build_estimator(
 
         faces = PANORAMA_FACES_PER_FRAME
         matching = select_panorama_matching_strategy(max(num_images, 1))
+        if (matching == "sequential" and getattr(args, "gpu", "1") == "1" and not getattr(args, "recording", None)
+                and not _siftgpu_chosen(args, colmap_config.get("features", {}))):
+            matching = "loops"
         overlap = PANORAMA_FACES_PER_FRAME * PANORAMA_NEIGHBORING_FRAMES
     else:
         matching = "exhaustive" if strategy == "exhaustive" or (strategy == "auto" and num_images <= 300) else "spatial"
@@ -290,7 +306,7 @@ def _build_estimator(
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
-                 ("dense_fusion", num_images)]
+                 ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
         plan.append(("classification", num_images))
@@ -310,7 +326,8 @@ def _build_estimator(
             plan.append(("geometry_refinement", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
-                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial"),
+                        feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
+                        depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
     )
 
 
@@ -3516,7 +3533,8 @@ def _refine_from_cache(
             plan.append(("geometry_refinement", views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
-                            profile=getattr(args, "capture_type", None)),
+                            profile=getattr(args, "capture_type", None),
+                            depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
         )
         global _ACTIVE_PROGRESS
         _ACTIVE_PROGRESS = progress
