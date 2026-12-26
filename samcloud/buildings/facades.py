@@ -14,7 +14,7 @@ from samcloud.drone.contracts import BuildingModel, FacadePlane
 
 
 GROUP_ANGLE_DEG = 3.0  # coplanar wall faces: normals within this angle
-GROUP_OFFSET_M = 0.10  # ... and plane offsets within this distance
+GROUP_OFFSET_M = 0.10  # ... and every corner within this distance of the group plane
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ def _canonical_plane(vertices: np.ndarray) -> tuple[np.ndarray, float]:
     return normal, -float(normal @ vertices[0, :2])
 
 
-def _match_plane(normal: np.ndarray, offset: float, facades: list[FacadePlane]) -> FacadePlane | None:
+def _match_plane(normal: np.ndarray, point: np.ndarray, facades: list[FacadePlane]) -> FacadePlane | None:
     best: tuple[float, FacadePlane] | None = None
     for facade in facades:
         candidate = np.asarray(facade.normal, dtype=float)[:2]
@@ -64,10 +64,7 @@ def _match_plane(normal: np.ndarray, offset: float, facades: list[FacadePlane]) 
         angle = degrees(acos(float(np.clip(dot, -1.0, 1.0))))
         if angle >= 5.0:
             continue
-        candidate_offset = float(facade.d)
-        if float(normal @ candidate) < 0.0:
-            candidate_offset = -candidate_offset
-        distance = abs(offset - candidate_offset)
+        distance = abs(float(candidate @ point) + float(facade.d))  # at the wall, not at the frame origin
         if distance >= 0.3:
             continue
         score = angle + distance / 0.3
@@ -98,7 +95,10 @@ def _group_wall_faces(model: BuildingModel, report: dict | None = None) -> list[
     faces = np.asarray(model.faces, dtype=int)
     roles = np.asarray(model.face_roles)
     groups: list[dict] = []
-    for index in np.flatnonzero(roles == 1):
+    wall = np.flatnonzero(roles == 1)
+    corners = vertices[faces[wall]]
+    areas = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    for index in wall[np.argsort(-areas, kind="stable")]:  # the largest triangle defines the group plane
         triangle = vertices[faces[index]]
         try:
             normal, offset = _canonical_plane(triangle)
@@ -109,8 +109,8 @@ def _group_wall_faces(model: BuildingModel, report: dict | None = None) -> list[
         for group in groups:
             if degrees(acos(float(np.clip(abs(group["normal"] @ normal), -1.0, 1.0)))) >= GROUP_ANGLE_DEG:
                 continue
-            aligned_offset = offset if float(group["normal"] @ normal) >= 0 else -offset
-            if abs(group["offset"] - aligned_offset) < GROUP_OFFSET_M:
+            # measured at the triangle itself: offsets compared at the frame origin differ by metres 70 m away from it
+            if np.abs(triangle[:, :2] @ group["normal"] + group["offset"]).max() < GROUP_OFFSET_M:
                 group["faces"].append(int(index))
                 group["vertices"].append(triangle)
                 raw = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])[:2]
@@ -120,7 +120,7 @@ def _group_wall_faces(model: BuildingModel, report: dict | None = None) -> list[
         else:
             raw = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])[:2]
             groups.append({"normal": normal, "offset": offset, "faces": [int(index)], "vertices": [triangle], "outward": [_unit(raw)]})
-    return groups
+    return sorted(groups, key=lambda group: min(group["faces"]))  # numbering follows the mesh, not the areas
 
 
 def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report: dict | None = None) -> list[FacadeSurface]:
@@ -130,7 +130,7 @@ def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report:
         report.setdefault("degenerate_wall_triangles", 0)
     for group in _group_wall_faces(model, report):
         vertices = np.concatenate(group["vertices"], axis=0)
-        plane = _match_plane(group["normal"], group["offset"], facades)
+        plane = _match_plane(group["normal"], vertices[:, :2].mean(axis=0), facades)
         direction = _direction(group["normal"], plane)
         projected = vertices[:, :2] @ direction
         start = float(projected.min())
