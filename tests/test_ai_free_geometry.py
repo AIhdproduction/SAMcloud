@@ -16,7 +16,7 @@ from assistant_synthetic import FLOOR_Z, LEVEL_ID, make_cloud_points, make_plan,
 from samcloud.assistant.domains.indoor import IndoorDomain
 from samcloud.assistant.dxf_patch import apply_dxf_patch
 from samcloud.assistant.edits import EditError, EditOp, Proposal, find_element
-from samcloud.assistant.edits_custom import body_mesh, compose
+from samcloud.assistant.edits_custom import body_mesh, compose, custom_triangles_of
 from samcloud.assistant.edits_stairs import sector
 from samcloud.assistant.history import History
 from samcloud.assistant.pointcloud import ProjectCloud
@@ -207,6 +207,10 @@ def test_a_leaning_wall_reaches_ifc_and_dxf(tmp_path: Path) -> None:
     assert _mesh_volume(model, product) == pytest.approx(1.5 * 0.2 * 2.4, rel=0.01)
     drawing = sync_result_with_plan(make_result(base), proposal.plan)[0]
     assert any(str(entity.get("text", "")).startswith("Schrägwand") for entity in drawing.layers["A-ANNO"])
+    before = custom_triangles_of(proposal.plan, item.id)
+    proposal.apply(EditOp("move_furniture", item.id, {"dx_m": -0.5, "dy_m": 0.0}))
+    after = custom_triangles_of(proposal.plan, item.id)
+    assert after == pytest.approx(before - (0.5, 0.0, 0.0))  # the body follows, not only its outline
 
 
 @pytest.mark.parametrize("part", [{"type": "loft", "outline": [[0, 0], [1, 1], [1, 0], [0, 1]], "top": [[0, 0], [1, 0], [1, 1], [0, 1]], "height": 1},

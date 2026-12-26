@@ -655,6 +655,7 @@ def test_outdoor_review_run_uses_the_outdoor_context_and_deletes_a_phantom(tmp_p
 
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(OutdoorDomain, "_visible_cloud", lambda _self: None)  # the synthetic scan shows this fence (test_ai_visible_guard)
     project = copy_project(tmp_path / "site")
     domain = OutdoorDomain(project, "site", mode="outdoor")
     base = domain.load_base()

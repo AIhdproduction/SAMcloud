@@ -60,6 +60,15 @@ def test_a_visible_element_is_not_removed(op: EditOp) -> None:
     _refused(make_plan(), _cloud(), op)
 
 
+def test_a_flat_spot_below_the_ceiling_stays() -> None:
+    plan = make_plan()
+    plan.ceiling_objects.append({"id": "C009", "label": "Spot", "footprint": _rect(5.0, 2.0, 5.3, 2.3), "z_min": 2.72, "z_max": 2.77})
+    rng = np.random.default_rng(1)
+    spot = np.column_stack((rng.uniform(5.0, 5.3, 300), rng.uniform(2.0, 2.3, 300), rng.uniform(2.72, 2.77, 300)))
+    _refused(plan, _cloud(spot), EditOp("delete_ceiling_object", "C009", {}))
+    _proposal(plan, _cloud()).apply(EditOp("delete_ceiling_object", "C009", {}))  # nothing there: a phantom
+
+
 def test_a_phantom_may_go() -> None:
     plan = make_plan()
     plan.walls.append(_wall("W006", (4.1, 3.4), (7.85, 3.4), 0.12, "interior"))  # through the empty east room

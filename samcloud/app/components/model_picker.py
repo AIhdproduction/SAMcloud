@@ -111,14 +111,12 @@ def provider_notice(
         name = str(provider or "").strip()
         base = settings if settings is not None else load_settings()
         candidate = replace(base, provider=name)
-        if candidate.consent_missing:
-            return "assistant.model_picker.consent_missing"
         from samcloud.assistant.settings import is_configured
 
         if creds is None:
             creds = ai_creds.load_ai_credentials()
         if is_configured(candidate, dict(creds)):
-            return None
+            return "assistant.model_picker.consent_missing" if candidate.consent_missing else None
         return "assistant.model_picker.provider_not_configured"
     except Exception:  # noqa: BLE001 - the notice is best effort and never breaks the dialog
         return None

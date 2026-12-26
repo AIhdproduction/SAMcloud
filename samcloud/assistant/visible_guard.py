@@ -206,8 +206,10 @@ def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, 
         if volume is None:
             continue
         polygon, low, high = volume
-        low, high = max(low, 0.08), min(high, storey - 0.05)  # without the floor and the ceiling themselves
-        if high - low < 0.05:
+        # without the floor and the ceiling themselves; a spot or grille hangs only centimetres below the ceiling
+        gap = 0.02 if kind == "ceiling_object" else 0.05
+        low, high = max(low, 0.08), min(high, storey - gap)
+        if high - low < min(gap, 0.02):
             continue
         grown = polygon.buffer(0.0 if kind == "furniture" else MARGIN_M, join_style=2)
         x0, y0, x1, y1 = grown.bounds

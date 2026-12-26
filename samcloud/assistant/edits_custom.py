@@ -391,7 +391,8 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
             id=_next_furniture_id(plan), instance_id=None, label=spec["name"], label_en=spec.get("name_en"), semantic_label=semantic,
             catalogue_kind=catalogue, layer=layer, footprint=footprint_of(native), z_min=min(s["z_min"] for s in native),
             z_max=max(s["z_max"] for s in native), z_source="assistant", default_height_m=round(high - low, 3),
-            solids=native, mesh=body_mesh(native), shape_source="mesh" if body_mesh(native) else "parametric",
+            solids=[{key: value for key, value in solid.items() if key != "rings"} for solid in native],  # later moves change the mesh
+            mesh=body_mesh(native), shape_source="mesh" if body_mesh(native) else "parametric",
             mounting=None if spec["mounting"] == "standing" else spec["mounting"],
             floor_contact=True if spec["mounting"] == "standing" else None,
             fit={"added": "assistant", CUSTOM_KEY: {**spec, "parts": len(local), "placement": [x, y, z, rotation],
@@ -450,6 +451,8 @@ def custom_triangles_of(model: Any, element_id: str) -> np.ndarray | None:
     for item in getattr(model, "furniture", None) or []:
         if str(getattr(item, "id", "")) == str(element_id):
             if CUSTOM_KEY in (getattr(item, "fit", None) or {}) and getattr(item, "solids", None):
+                if item.mesh:
+                    return np.asarray(item.mesh["vertices"], float)[np.asarray(item.mesh["faces"], int)]
                 return solid_triangles(item.solids)
             return None
     elements = getattr(model, "elements", None)

@@ -242,6 +242,11 @@ def test_provider_without_config_returns_the_notice_key(
         == "assistant.model_picker.provider_not_configured"
     )
     assert (
+        model_picker.provider_notice("anthropic", settings, {"anthropic_api_key": "sk-DUMMY"})
+        == "assistant.model_picker.consent_missing"
+    )
+    settings.privacy_ack_cloud = True
+    assert (
         model_picker.provider_notice(
             "anthropic", settings, {"anthropic_api_key": "sk-DUMMY"}
         )
@@ -276,7 +281,7 @@ def test_ifc_choice_line_uses_the_same_resolution(
     _clear_ai_env(monkeypatch)
     # Active review without a network request: an API-key provider with a key and an explicit model.
     ai_creds.save_ai_credentials({"anthropic_api_key": "sk-DUMMY"})
-    _save_global("anthropic", "global-model")
+    _save_global("anthropic", "global-model", privacy_ack_cloud=True)
     project = _write_project(tmp_path, "anthropic", "claude-sonnet-5-5")
 
     text, active = dxf_page.ai_choice_text(project)
