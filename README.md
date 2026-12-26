@@ -873,7 +873,8 @@ SAMcloud never switches to another provider on its own. Details:
 
 - **Chat** on the DXF and IFC pages: ask for a change ("make this door 80 cm
   wide"), mark a place where something is missing, or attach own photos.
-- **Project focus:** tell the review and the chat what matters most in a project.
+- **Project focus:** tell the review and the chat what matters most in a project, and give them tips on what is
+  special there (one per line).
 - **Automatic AI review** while DXF and IFC are generated: the AI goes through
   every element once (indoor: walls, doors, windows, furniture, ceiling objects,
   rooms; outdoor: buildings, fences, site walls, curbs, trees, manholes,
