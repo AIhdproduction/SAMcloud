@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from samcloud.dxf.las_source import Frame
-from samcloud.scan_cad.project import stations
+from samcloud.scan_cad.project import is_combined, stations
 
 STOREY_NAME = re.compile(r"(?<![A-Za-z0-9])(\d{1,2}\.?\s?(?:UG|OG)|(?:UG|OG)\d{1,2}|UG|OG|EG|DG|KG|ZG)(?![A-Za-z0-9])", re.IGNORECASE)
 SCANNER_HEIGHT_M = (0.8, 2.3)  # tripod range; outside it a station stands on another storey, a landing or a table
@@ -23,6 +23,7 @@ ROOF_CELL_M = 0.25
 CEILING_REACH_M = 9.0  # above a station: halls
 OPEN_AIR_SHARE = 0.15  # of the 2 x 2 m above a station; rooms measure 0.5 to 1, a porch 0.25, a terrace 0 to 0.02
 ROOFED_SHARE = 0.25  # of a storey's floor; storeys measure 0.56 (attic with sloped walls) to 1, a terrace 0.1
+LANDING_LIMIT_M2 = 3.0  # combined photo captures: the level part of a landing measures under 2 m2, the smallest storey of a narrow house 5
 STOREY_SHARE, SMALLEST_STOREY_M2 = 0.25, 2.0  # least floor of a storey against the largest one; a landing has less
 
 
@@ -146,10 +147,11 @@ def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.n
     settings = load_dxf_config().levels
     with np.load(Path(project) / "products" / "dxf" / "preview.npz") as data:
         voxel, origin = float(data["voxel_size"]), np.asarray(data["origin"], dtype=np.float64)
-    if settings.min_floor_area_m2 > 0:
+    smallest = settings.min_floor_area_m2 or (LANDING_LIMIT_M2 if is_combined(project) else 0.0)  # photo projects have no such limit
+    if smallest > 0:
         turned = np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64)
         floor_z = (np.asarray(xyz, dtype=np.float64) @ turned.T)[classes == 102, 2]
-        count = max(1, int(storey_area(floor_z, voxel, settings.bin_size, settings.min_floor_area_m2) / voxel**2))
+        count = max(1, int(storey_area(floor_z, voxel, settings.bin_size, smallest) / voxel**2))
         settings = replace(settings, min_point_count=count, min_prominence=count / 2.0)
     detected = _detect_state_levels(state, xyz, classes, config=settings, progress=progress, cancel=cancel)
     upright = np.asarray(xyz, dtype=np.float64) @ np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64).T
