@@ -1561,6 +1561,18 @@ def test_refined_window_counts_in_an_outer_wall_behind_its_face(case, count):
     assert len(refined_windows(scan, [opening], others, outside, _ground_grid(), 1.0)) == count
 
 
+def test_door_comes_back_when_the_window_read_in_its_place_is_none():
+    from samcloud.ortho.vector.indoor import Opening
+    from samcloud.scan_cad.glazing import doors_behind
+
+    door = Opening("DOOR", (2.4, 5.0), 1.5, 0.0, 0.12, evidence="scan-wall")
+    window = Opening("WINDOW", (1.65, 5.0), 0.9, 0.0, 0.12)
+    assert doors_behind([window], [door], [], 1.0) == [door]
+    assert doors_behind([], [door], [], 1.0) == []  # the refinement had another reason
+    assert doors_behind([window], [door], [Opening("PASSAGE", (2.5, 5.0), 1.4, 0.0, 0.12)], 1.0) == []
+    assert doors_behind([window], [Opening("DOOR", (2.4, 5.0), 1.5, 0.0, 0.12), Opening("DOOR", (1.65, 5.0), 0.9, np.pi / 2, 0.12, evidence="scan-wall")], [], 1.0) == []
+
+
 def test_strip_cut_off_along_a_wall_end_stays_with_its_room():
     from shapely.geometry import box
 

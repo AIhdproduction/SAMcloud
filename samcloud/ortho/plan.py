@@ -89,7 +89,7 @@ from samcloud.ortho.vector.wall_lines import (
     face_buffer_polygons,
     face_entities,
 )
-from samcloud.scan_cad.glazing import refined_windows, window_openings
+from samcloud.scan_cad.glazing import doors_behind, refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, walls_end_below_stairs
@@ -1088,6 +1088,7 @@ def _generate_indoor_clean_plan(
     openings = _deduplicate_plan_openings(openings, 0.15 * units_per_metre, across_limit=plan_settings.walls.max_thickness_m * units_per_metre)
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
+    measured_openings = openings
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
     if scan is not None:
         openings = without_free_standing_doors(scan, openings, units_per_metre)
@@ -1101,8 +1102,13 @@ def _generate_indoor_clean_plan(
         openings = [opening for opening in openings if opening.kind != "WINDOW"]
         openings += window_openings(scan, openings, units_per_metre)
         outside = seen_from_outside(project, frame, level.floor_z, grid)
-        openings = without_outdoor_doors(openings, faces, outside, (free_space > 0) | ceiling_mask(scan.ceiling, grid, units_per_metre), grid, units_per_metre)
-        openings += refined_windows(scan, refined, openings, outside, grid, units_per_metre)
+        inside = (free_space > 0) | ceiling_mask(scan.ceiling, grid, units_per_metre)
+        openings = without_outdoor_doors(openings, faces, outside, inside, grid, units_per_metre)
+        windows = refined_windows(scan, refined, openings, outside, grid, units_per_metre)
+        openings += windows
+        doors = doors_behind([window for window in refined if window not in windows], without_free_standing_doors(scan, measured_openings, units_per_metre), openings, units_per_metre)
+        if doors:
+            openings = without_outdoor_doors(openings + doors, faces, outside, inside, grid, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side

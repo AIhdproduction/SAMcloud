@@ -480,6 +480,19 @@ def window_openings(scan: ScanWalls, others: list[Any], upm: float) -> list[Any]
             for pane in scan.windows if not taken(pane)]
 
 
+def doors_behind(rejected: list[Any], measured: list[Any], openings: list[Any], upm: float) -> list[Any]:
+    """The doors and passages of ``measured`` (found in the walls before the 3D refinement) that gave way to a refined window which
+    is none (``rejected``): without them their place would stay open.  Not where one of ``openings`` stands now."""
+    def meet(door: Any, other: Any) -> bool:
+        axis = np.array([math.cos(door.axis_angle), math.sin(door.axis_angle)])
+        relative = (np.asarray(other.center, dtype=float) - np.asarray(door.center, dtype=float)) / upm
+        return (abs(math.cos(door.axis_angle - other.axis_angle)) > 0.9 and abs(float(relative @ (-axis[1], axis[0]))) <= WALL_DEPTH_M
+                and abs(float(relative @ axis)) < (float(door.width) + float(other.width)) / upm / 2 - 0.10)
+
+    return [door for door in measured if door.kind != "WINDOW" and door.evidence.startswith("scan-") and door.width >= SMALLEST_REFINED_M[0] * upm
+            and any(meet(door, window) for window in rejected) and not any(meet(door, other) for other in openings)]
+
+
 def refined_windows(scan: ScanWalls, refined: list[Any], others: list[Any], outside: np.ndarray, grid: Any, upm: float) -> list[Any]:
     """The windows of the 3D refinement in outer walls where no pane was read: plants or a curtain fill the glass, or half of
     the frame is called wall.  ``others`` are the openings already drawn, ``outside`` the ground of the outdoor scans."""
