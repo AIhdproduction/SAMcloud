@@ -81,6 +81,8 @@ REVIEW_LEAN_DROP = frozenset(
         "add_stair",  # Long schemas of free shapes: large windows only
         "set_stair",
         "delete_stair",
+        "rename_element",  # set_furniture_class takes a name too
+        "resize_ceiling_object",
         "add_custom_element",  # A small window uses place_object_type (library types) instead of the long schema
         "furniture_shape_probe",  # Slow optional TRELLIS probe and its structure op: large windows only
         "set_furniture_structure",
@@ -419,7 +421,7 @@ def tool_specs(
         if images_allowed and tool.image_note:
             description += tool.image_note
         parameters = copy.deepcopy(tool.parameters)
-        if lean and tool.name in LEAN_COMPACT_SCHEMAS:  # The long part schema of a custom element, compact
+        if lean and tool.name in LEAN_COMPACT_SCHEMAS:  # Long or often repeated descriptions, compact
             parameters = lean_schema(parameters)
             description = description.split(" Example:")[0]
         if review and tool.is_edit:
@@ -436,7 +438,9 @@ def tool_specs(
     return specs
 
 
-LEAN_COMPACT_SCHEMAS = frozenset({"add_custom_element"})
+LEAN_COMPACT_SCHEMAS = frozenset(
+    {"add_custom_element", "delete_wall", "delete_opening", "delete_furniture", "delete_ceiling_object", "set_furniture_class"}
+)
 
 
 def lean_schema(schema: Any) -> Any:

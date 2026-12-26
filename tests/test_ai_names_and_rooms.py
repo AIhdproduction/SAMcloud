@@ -54,6 +54,22 @@ def test_a_new_name_reaches_dxf_ifc_and_viewer(op: EditOp, source: str, tmp_path
     assert _ifc_names(proposal.plan, "F001", tmp_path)[:2] == ("Werkbank 01", "Workbench 01")
 
 
+def test_a_named_sanitary_symbol_gets_a_text_and_an_unnamed_one_does_not() -> None:
+    plan = make_plan()
+    item = find_element(plan, "F001")[1]
+    item.label, item.semantic_label, item.catalogue_kind, item.layer = "Lavabo", "Lavabo", "WASHBASIN", "P-SANI"
+    result = make_result(plan)
+    x, y = Polygon(item.footprint).centroid.coords[0]
+    result.layers["P-SANI"] = [{"type": "insert", "name": "WASHBASIN_600X480", "point": [x, y], "rotation": 0.0}]
+    proposal = Proposal(plan)
+    proposal.apply(EditOp("rename_element", "F001", {"name_de": "Waschtrog", "name_en": "Laundry sink"}))
+    for model, named in ((plan, False), (proposal.plan, True)):
+        layers = sync_result_with_plan(result, model)[0].layers
+        assert any(e.get("type") == "insert" for e in layers["P-SANI"])
+        texts = [str(e.get("text")) for entities in layers.values() for e in entities if e.get("type") == "text"]
+        assert any(t.startswith("Waschtrog") for t in texts) == named and not any(t.startswith("Lavabo") for t in texts)
+
+
 def test_a_ceiling_object_is_renamed_in_both_languages(tmp_path: Path) -> None:
     plan = make_plan()
     plan.ceiling_objects.append(copy.deepcopy(LAMP))

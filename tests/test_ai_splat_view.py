@@ -51,7 +51,8 @@ def _plan() -> Any:
 @pytest.fixture
 def ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, Renderer]:
     renderer, plan = Renderer(), _plan()
-    cameras = photos._Model(SimpleNamespace(root=str(tmp_path)), [look_at((0, 0, 1), (1, 0, 1))], np.zeros((1, 3)), {"frame": None})
+    cameras = photos._Model(SimpleNamespace(root=str(tmp_path)), [look_at((0, 0, 1), (1, 0, 1))],
+                            photos._frame(plan).to_original(np.asarray([[2.0, 2.0, 1.5 + float(plan.floor_z)]])), {"frame": None})
     monkeypatch.setattr(photos, "_model", lambda _project: cameras)
     monkeypatch.setattr(photos, "_ensure_privacy_masks", lambda *_a: {})
     monkeypatch.setattr(privacy_masks, "privacy_image", lambda _project, _path, image: image)
@@ -94,6 +95,22 @@ def test_a_free_position_and_a_picture_from_a_side(ready: tuple[Any, Renderer]) 
     assert np.allclose(centre, photos._frame(ctx.proposal.plan).to_original(np.asarray([[2.0, 2.0, 1.5 + float(ctx.proposal.plan.floor_z)]]))[0])
     answer, _images = _call(ctx, target=[4.0, 2.0, 1.0], from_deg=180.0, distance_m=3.0)
     assert answer["position"][:2] == [1.0, 2.0]
+
+
+def test_places_without_captured_data_are_refused_or_warned(ready: tuple[Any, Renderer], monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, renderer = ready
+    ceiling = splat_view._ceiling_m(ctx.proposal.plan)
+    for place, word in (([2.0, 2.0, ceiling + 1.0], "ceiling"), ([2.0, 2.0, -0.5], "floor"), ([60.0, 2.0, 1.5], "outside the building")):
+        answer, images = _call(ctx, target=[4.0, 2.0, 1.0], position=place)
+        assert word in answer["note"] and not images and not renderer.cameras
+    here = photos._frame(ctx.proposal.plan).to_original(np.asarray([[2.0, 2.0, 1.5 + float(ctx.proposal.plan.floor_z)]]))[0]
+    for away, warned, drawn in ((0.5, False, True), (5.0, True, True), (30.0, False, False)):
+        model = photos._Model(SimpleNamespace(root=str(ctx.project)), [], np.asarray([here + (0.0, 0.0, away)]), {"frame": None})
+        monkeypatch.setattr(photos, "_model", lambda _project, model=model: model)
+        answer, images = _call(ctx, target=[4.0, 2.0, 1.0], position=[2.0, 2.0, 1.5])
+        assert ("Warning" in answer["note"]) == warned and bool(images) == drawn, answer
+    assert "no photo was taken" in answer["note"]
+    _call(ctx, target=[4.0, 2.0, ceiling - 0.05], from_deg=180.0, distance_m=1.0)  # the default place stays under the ceiling
 
 
 @pytest.mark.parametrize("arguments, word", [({}, "element_id or target"), ({"element_id": "W999"}, "no element"),

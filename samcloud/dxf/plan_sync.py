@@ -995,7 +995,7 @@ class _Sync:
                 "symbol": symbol_owner.get(fid),
             }
             block = symbol_owner.get(fid, "").upper()
-            if block and (
+            if block and not item.label_en and (  # label_en = a name given by the AI or the user
                 str(item.layer) == "P-SANI" or block.startswith(SELF_NAMING_BLOCKS)
             ):
                 continue  # sanitary blocks carry their LABEL attribute; the sink / cooktop block in the worktop names itself

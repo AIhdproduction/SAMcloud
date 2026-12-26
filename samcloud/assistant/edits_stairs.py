@@ -240,16 +240,22 @@ def _storey_m(ctx: Any) -> float:
     return (float(ceiling) - float(ctx.plan.floor_z)) / ctx.upm if ceiling is not None and ceiling > ctx.plan.floor_z else 2.6
 
 
+def inside_share(ctx: Any, footprint: Any) -> float:
+    """Share of a footprint (plan metres) inside the building outline; 1 when the plan has neither rooms nor walls."""
+    from shapely import affinity
+
+    upm = ctx.upm
+    parts = [room for room in (_room_polygon(item) for item in ctx.plan.rooms) if room is not None] + [wall_band(wall, upm) for wall in ctx.plan.walls]
+    if not parts or footprint.area <= 0:
+        return 1.0
+    building = affinity.scale(unary_union(parts).convex_hull, 1.0 / upm, 1.0 / upm, origin=(0, 0)).buffer(0.1)
+    return float(footprint.intersection(building).area / footprint.area)
+
+
 def _check_in_plan(ctx: Any, stair: dict[str, Any], own_id: str | None) -> None:
     plan, upm = ctx.plan, ctx.upm
-    footprint = Polygon(stair["footprint"])
-    parts = [room for room in (_room_polygon(item) for item in plan.rooms) if room is not None] + [wall_band(wall, upm) for wall in plan.walls]
-    if parts:
-        from shapely import affinity
-
-        building = affinity.scale(unary_union(parts).convex_hull, 1.0 / upm, 1.0 / upm, origin=(0, 0)).buffer(0.1)
-        if footprint.intersection(building).area < 0.9 * footprint.area:
-            raise EditError("The stair lies outside the building.", key=BAD, params={"param": "start"})
+    if inside_share(ctx, Polygon(stair["footprint"])) < 0.9:
+        raise EditError("The stair lies outside the building.", key=BAD, params={"param": "start"})
     floor = float(plan.floor_z)
     levels = [0.0]
     storey = _storey_m(ctx)

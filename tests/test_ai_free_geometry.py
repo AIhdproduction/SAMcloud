@@ -211,6 +211,9 @@ def test_a_leaning_wall_reaches_ifc_and_dxf(tmp_path: Path) -> None:
     proposal.apply(EditOp("move_furniture", item.id, {"dx_m": -0.5, "dy_m": 0.0}))
     after = custom_triangles_of(proposal.plan, item.id)
     assert after == pytest.approx(before - (0.5, 0.0, 0.0))  # the body follows, not only its outline
+    with pytest.raises(EditError, match="outside the building"):
+        proposal.apply(EditOp("add_custom_element", None, {"name_de": "Kamin", "name_en": "Fireplace", "category": "fixture",
+                                                           "placement": {"x": 12.0, "y": 3.0}, "parts": [{"type": "box", "size": [1, 1, 1], "at": [0, 0, 0]}]}))
 
 
 @pytest.mark.parametrize("part", [{"type": "loft", "outline": [[0, 0], [1, 1], [1, 0], [0, 1]], "top": [[0, 0], [1, 0], [1, 1], [0, 1]], "height": 1},

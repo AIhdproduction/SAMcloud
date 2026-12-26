@@ -277,6 +277,9 @@ def test_net_gain_does_not_keep_a_stored_door_deletion(tmp_path, monkeypatch):
                 card.checks[1].element_ids = ["O001"]
             return card
 
+    from samcloud.assistant.domains.indoor import IndoorDomain
+
+    monkeypatch.setattr(IndoorDomain, "_visible_cloud", lambda _self: None)  # this test is about the score, not the scan points
     project = make_project(tmp_path, with_cloud=True)
     _use(monkeypatch, FakeProvider([call("delete_opening", target="O001", reason="suspected duplicate door"),
                                    verdict("O001"), verdict(), verdict(), verdict()]), DoorQuality())
@@ -445,6 +448,7 @@ def test_outdoor_a_deletion_that_lowers_a_check_is_taken_back(tmp_path: Path, mo
     from samcloud.assistant.domains.outdoor import OutdoorDomain
     from samcloud.assistant.domains.outdoor_edits import kind_of
 
+    monkeypatch.setattr(OutdoorDomain, "_visible_cloud", lambda _self: None)  # the synthetic scan shows this fence
     project = copy_project(tmp_path / "site")
     fence = next(e.id for e in OutdoorDomain(project, "site", mode="outdoor").load_base().elements.values()
                  if kind_of(e) == "fence")

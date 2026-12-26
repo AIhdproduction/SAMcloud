@@ -14,6 +14,7 @@ import logging
 import math
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -24,6 +25,7 @@ TOOL = "splat_view"
 MAX_VIEWS_PER_TURN = 6
 WIDTH, HEIGHT = 1024, 768
 FOV_DEG = 65.0
+FAR_FROM_PHOTOS_M = {"indoor": 3.0, "outdoor": 30.0}  # from the nearest photo camera: the splat gets poor there
 MIN_FREE_GB = 8.0  # the picture and, after it, the privacy masks
 BUSY_PERCENT = 40.0  # another job computes on the card
 DISTANCE_M = {"indoor": (0.5, 12.0), "outdoor": (2.0, 200.0)}
@@ -41,7 +43,9 @@ SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 DESCRIPTION = ("Picture of the 3D splat of this place from any position: use it when no photo shows an element from the "
-               "needed side. Drawn from the photos: blurred or missing parts are no evidence that nothing is there.")
+               "needed side. Stand where photos were taken: views inside rooms are clear, very near walls get soft. Indoors stay below "
+               "the ceiling (from above the building the picture is only fog); for a view from above stand just under it. A blurred "
+               "or empty splat picture is never evidence to delete or move something: the point cloud and the photos decide.")
 
 
 def _renderer() -> Any:
@@ -154,15 +158,42 @@ def camera_points(ctx: Any, arguments: dict[str, Any], outdoor: bool) -> tuple[n
             angle = math.radians(float(arguments.get("from_deg") if arguments.get("from_deg") is not None else 270.0))
             rise = 0.5 * distance if outdoor else max(0.0, 1.6 - target[2])
             eye = target + np.asarray([math.cos(angle) * distance, math.sin(angle) * distance, rise])
+            ceiling = None if outdoor else _ceiling_m(ctx.proposal.plan)
+            if ceiling is not None:
+                eye[2] = min(eye[2], ceiling - 0.2)
     if eye.shape != (3,) or target.shape != (3,) or not np.isfinite([*eye, *target]).all():
         raise ValueError("position and target need three numbers")
     if float(np.linalg.norm(eye - target)) < 0.2:
         raise ValueError("position and target are the same place")
+    if not outdoor:
+        from shapely.geometry import Point
+
+        from samcloud.assistant.edits_stairs import inside_share
+
+        ceiling = _ceiling_m(ctx.proposal.plan)
+        if ceiling is not None and not 0.0 < eye[2] < ceiling:
+            raise ValueError(f"the position must be between the floor and the ceiling (0 to {ceiling:.2f} m): through the ceiling the splat is only fog")
+        plan = ctx.proposal.plan
+        if inside_share(SimpleNamespace(plan=plan, upm=float(plan.units_per_metre or 1.0)), Point(eye[:2]).buffer(0.05)) < 0.5:
+            raise ValueError("the position is outside the building, nothing was captured there; choose a place in a room")
     return eye, target
 
 
-def camera_for(project: Path, model: Any, eye: np.ndarray, target: np.ndarray, fov_deg: float, *, outdoor: bool) -> Any:
-    """The camera (:class:`samcloud.tools.class_audit.cameras.View`) in the frame of the photo cameras = of the splat."""
+def _ceiling_m(plan: Any) -> float | None:
+    """Height of the ceiling above the floor."""
+    if plan.ceiling_z is None or plan.ceiling_z <= plan.floor_z:
+        return None
+    return (float(plan.ceiling_z) - float(plan.floor_z)) / float(plan.units_per_metre or 1.0)
+
+
+def photo_distance_m(cameras: Any, eye: np.ndarray, metre: float) -> float:
+    """Metres from ``eye`` (frame of the photo cameras, ``metre`` = its units per metre) to the nearest photo camera."""
+    return float(np.linalg.norm(np.asarray(cameras.centres) - eye, axis=1).min()) / metre if len(cameras.centres) else math.inf
+
+
+def camera_for(project: Path, model: Any, eye: np.ndarray, target: np.ndarray, fov_deg: float, *, outdoor: bool) -> tuple[Any, float]:
+    """(camera (:class:`samcloud.tools.class_audit.cameras.View`) in the frame of the photo cameras = of the splat, metres to
+    the nearest photo camera)."""
     from samcloud.assistant import photos
     from samcloud.tools.class_audit.cameras import look_at
 
@@ -175,7 +206,8 @@ def camera_for(project: Path, model: Any, eye: np.ndarray, target: np.ndarray, f
     else:
         upm = float(model.units_per_metre or 1.0)
         points = photos._to_camera_frame(cameras, Path(project), model, points * upm + (0.0, 0.0, float(model.floor_z)))
-    return look_at(points[0], points[1], points[2] - points[0], fov_deg, WIDTH, HEIGHT, "splat")
+    up = points[2] - points[0]
+    return look_at(points[0], points[1], up, fov_deg, WIDTH, HEIGHT, "splat"), photo_distance_m(cameras, points[0], float(np.linalg.norm(up)))
 
 
 def _private(project: Path, path: Path) -> np.ndarray | None:
@@ -210,9 +242,12 @@ def handler(ctx: Any, call: Any) -> Any:
     outdoor = str(getattr(getattr(ctx, "domain", None), "kind", "") or "indoor") == "outdoor"
     try:
         eye, target = camera_points(ctx, arguments, outdoor)
-        view = camera_for(project, ctx.proposal.plan, eye, target, min(100.0, max(20.0, float(arguments.get("fov_deg") or FOV_DEG))), outdoor=outdoor)
+        view, distance = camera_for(project, ctx.proposal.plan, eye, target, min(100.0, max(20.0, float(arguments.get("fov_deg") or FOV_DEG))), outdoor=outdoor)
     except (ValueError, TypeError) as error:
         return answer(str(error))
+    far = FAR_FROM_PHOTOS_M["outdoor" if outdoor else "indoor"]
+    if distance > 3.0 * far:
+        return answer(f"no photo was taken within {3.0 * far:.0f} m of this position, the splat shows nothing useful there; choose a nearer place")
     busy = _gpu_busy()
     if busy:
         return answer(f"no picture now, {busy}")
@@ -234,7 +269,10 @@ def handler(ctx: Any, call: Any) -> Any:
     data = photos._jpeg(np.ascontiguousarray(image))
     stats["images"] = stats.get("images", 0) + 1
     return ToolResult(to_json({"images": 1, "position": [round(float(v), 2) for v in eye], "target": [round(float(v), 2) for v in target],
-                               "note": "drawn from the splat, not a photo: measure before you change something"}), [data])
+                               "note": "drawn from the splat, not a photo; blurred or empty parts are no evidence to delete or move something: "
+                                       "the points and photos decide"
+                                       + (f". Warning: the nearest photo was taken {distance:.1f} m away, expect a poor picture" if distance > far else "")}),
+                      [data])
 
 
 def tool() -> Any:

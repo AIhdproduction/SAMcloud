@@ -377,6 +377,13 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
         if spec["mounting"] == "standing" and low > 0.05:
             raise EditError(f"A standing element must start on the floor (bottom {low:.2f} m); use mounting resting / "
                             "wall for a raised one.", key=BAD, params={"param": "mounting"})
+        if spec["mounting"] == "standing":
+            from shapely.geometry import Polygon
+
+            from samcloud.assistant.edits_stairs import inside_share
+
+            if inside_share(ctx, Polygon(footprint_of(solids))) < 0.5:
+                raise EditError("The element stands outside the building.", key=BAD, params={"param": "placement"})
         native = [{**solid, "outline": [[px * upm, py * upm] for px, py in solid["outline"]],
                    "z_min": floor + solid["z_min"] * upm, "z_max": floor + solid["z_max"] * upm,
                    **({"center": [solid["center"][0] * upm, solid["center"][1] * upm],
