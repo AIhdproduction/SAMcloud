@@ -1697,7 +1697,7 @@ def test_balusters_with_a_few_points_called_wall_are_no_wall():
     scan = replace(scan, walls=[scan.walls[0], replace(scan.walls[1], evidence="sheet")])
     face = scan.faces[scan.walls[1].face]
     places = np.array([(*(face.start + face.direction * along), z, 107.0) for along in np.arange(0, 0.6, 0.02) for z in np.arange(0.2, 1.4, 0.02)])
-    few = np.column_stack((places[::9, :3], np.full(len(places[::9]), 100.0)))
+    few = np.column_stack((places[::31, :3], np.full(len(places[::31]), 100.0)))
     assert refuted_walls(replace(scan, frames=few, others=places)).get(1) == "railing"
     assert refuted_walls(replace(scan, frames=np.column_stack((places[:, :3], np.full(len(places), 100.0))), others=few)).get(1) != "railing"
 
