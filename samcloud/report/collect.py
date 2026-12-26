@@ -73,6 +73,7 @@ from typing import Any, Callable
 
 from samcloud.acquisition.recordings import load_manifest
 from samcloud.colmap.capture_sources import load_report
+from samcloud.core.licence_status import licence_status
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
 from samcloud.splat.meta import load_splat_meta
@@ -840,7 +841,7 @@ def _appendix(b: _Builder, alignment: Section, language: str | None = None) -> S
     return b.finish("ok" if b.has else "no_data")
 
 
-def _summary(b: _Builder, sections: dict[str, Section]) -> Section:
+def _summary(b: _Builder, sections: dict[str, Section], config: dict[str, Any]) -> Section:
     run_metrics = _dict(b.run_metrics())
     alignment = sections["alignment"].data
     control = sections["control_points"].data
@@ -875,8 +876,9 @@ def _summary(b: _Builder, sections: dict[str, Section]) -> Section:
                 b.na[f"{prefix}_{axis}_m"] = control_na[block]
     if "apriltag" in control_na:
         b.na["apriltag_scale_factor"] = b.na["apriltag_max_deviation_pct"] = control_na["apriltag"]
-    b.data = data
     b.has = any(value is not None for value in data.values())
+    data["licence"] = licence_status(b.project_dir, config)
+    b.data = data
     return b.finish()
 
 
@@ -924,7 +926,7 @@ def collect_protocol_data(project_dir: Any, language: str | None = None) -> Prot
     sections["products"] = _guard("products", project_dir, cache, _products)
     sections["runtimes"] = _guard("runtimes", project_dir, cache, _runtimes)
     sections["appendix"] = _guard("appendix", project_dir, cache, lambda b: _appendix(b, sections["alignment"], language))
-    sections["summary"] = _guard("summary", project_dir, cache, lambda b: _summary(b, sections))
+    sections["summary"] = _guard("summary", project_dir, cache, lambda b: _summary(b, sections, config))
     ordered = {key: sections[key] for key in SECTION_KEYS}
     return ProtocolData(
         project={"name": project_block.get("name") or project_dir.name, "path": str(project_dir),

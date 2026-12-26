@@ -212,7 +212,7 @@ indoor-only ones are skipped for the outdoor class set:
    (`samcloud/colmap/mirror_filter.py`).
 3. **Depth fill or surface fusion (indoor only).** With the default
    `surface_fusion.mode: snap`, all depth maps go into one truncated signed
-   distance field on the GPU. COLMAP depth weighs more; Depth-Anything only adds
+   distance field on the GPU. COLMAP depth weighs more; the depth model only adds
    depth where it agrees with COLMAP. Space a camera looks through is carved
    empty, points are snapped onto the merged floor, ceiling and wall planes
    (one ceiling height, building axes only), and a GPU visibility check removes
@@ -220,7 +220,7 @@ indoor-only ones are skipped for the outdoor class set:
    view-count checks for wall planes and points remove walls behind walls
    (`samcloud/colmap/surface_fusion.py`); the optional hidden-point and
    behind-wall filters are off by default.
-   Surface fusion can be switched off per project; then the Depth-Anything
+   Surface fusion can be switched off per project; then the
    depth fill (`depth_fill.py`: confirmed by several views, local alignment
    against COLMAP and sparse points) runs instead. In `extract` mode the cloud
    is rebuilt from the fused surface.
@@ -956,7 +956,7 @@ class names are translated for display only. This documentation uses the
 English UI names. Details: [docs/i18n.md](docs/i18n.md).
 
 The sidebar footer lists the main components: COLMAP | SAM3 | FlurSeg |
-Depth Anything.
+MoGe-2.
 
 The classification settings per project are:
 
@@ -1282,18 +1282,17 @@ reconstruction requires CUDA.
    print `COLMAP 4.2.0 ... with CUDA` for `colmap\COLMAP.bat --help`.
 4. Request SAM3 model access at <https://huggingface.co/facebook/sam3>.
 5. Store the downloaded checkpoint as `models/sam3.pt`.
-6. **Indoor depth prior (step 6).** For Depth-Anything-V2, add the code and weights locally.
+6. **Indoor depth prior (step 6).** The default is MoGe-2 ViT-L Normal (MIT). `setup.bat` installs the pinned package
+   (`requirements-moge.txt`, needs git) and downloads the weights (1.3 GB) to `models/moge2/vitl-normal/model.pt`. For Depth-Anything-V2, add the code and weights locally:
    - Code: `git clone https://github.com/DepthAnything/Depth-Anything-V2 third_party/Depth-Anything-V2`
      (Apache-2.0; only `metric_depth/depth_anything_v2` is used, no extra packages).
    - Weights (metric indoor / Hypersim) into `models/depth_anything_v2/`:
-     `depth_anything_v2_metric_hypersim_vitl.pth` (Large, default, ~1.3 GB) from
+     `depth_anything_v2_metric_hypersim_vitl.pth` (Large, ~1.3 GB, non-commercial use only) from
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Large>
      and/or `depth_anything_v2_metric_hypersim_vits.pth` (Small, ~100 MB) from
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Small>.
-   - Non-commercial use selects V2 Large (CC-BY-NC-4.0). Commercial use selects
-     MoGe-2 ViT-L Normal (MIT) by default or V2 Small (Apache-2.0). Choose the
-     usage in Settings, where you can also switch off the prior. For MoGe-2,
-     provide the optional `moge` package and `models/moge2/vitl-normal/model.pt`.
+   - Choose another model in Settings, where you can also switch off the prior.
+     V2 Small is Apache-2.0; V2 Large (CC-BY-NC-4.0) must not be used commercially.
      Step 6 continues without a prior if code or weights are missing.
 7. **Potree viewer (optional, recommended).** Without it the viewers fall back to
    a downsampled canvas preview. Copy a Potree 1.8.x distribution (`build/` and
@@ -1430,15 +1429,16 @@ Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [A
   under AGPL-3.0 and include the source code.
 - **Network use:** anyone who lets other people use a modified version over a
   network must offer them its source code (AGPL section 13).
+- **Commercial use:** the default chain contains no part for non-commercial use only; see
+  [docs/licences.md](docs/licences.md). The project page shows the status per project.
 - **Third-party components:** COLMAP, Ultralytics, the SAM 3 model weights,
   the FlurSeg/DINOv3 weights, Depth-Anything-V2 (Apache-2.0 code and Small
   weights, CC-BY-NC-4.0 Large weights), MoGe-2 (MIT), Potree and PotreeConverter,
   the AprilTag `tag36h11` family, PyTorch, geodetic grids, and the other
   dependencies are not part of SAMcloud. [NOTICE.md](NOTICE.md) lists them with
   their licenses. The AGPL licence of SAMcloud does not change their
-  terms: the CC-BY-NC weights must not be used commercially. The default indoor
-  setting selects them; set `depth_prior.usage: commercial` in
-  `config/colmap.yml` (or in Settings) before processing for commercial use.
+  terms: the CC-BY-NC weights and SiftGPU (inside COLMAP) must not be used
+  commercially. Both run only when you select them.
   Each has its own license and terms, and every user is responsible for
   complying with them. The copyright holder accepts no responsibility for
   third-party licenses.

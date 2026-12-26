@@ -14,7 +14,7 @@ from typing import Callable
 # (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
 DEFAULT_RATES: dict[str, float] = {
     "prepare_images": 0.002,       # per image (listing/loading; 360: see PANORAMA_RATES)
-    "feature_extraction": 0.4,     # per image
+    "feature_extraction": 2.5,     # per image (CPU SIFT, 12 MP; SiftGPU took 0.2)
     "matching": 0.0077,            # per image pair
     "mapping": 1.9,                # per image
     "tiepoint_filtering": 0.64,    # per image
@@ -24,7 +24,7 @@ DEFAULT_RATES: dict[str, float] = {
     "dense_fusion": 1.45,          # per image
     "splat": 2.0,                  # per image (optional; masks and trainings)
     "classification": 4.6,         # per image
-    "depth_prior": 0.6,            # per image (Depth-Anything-V2, indoor only)
+    "depth_prior": 0.6,            # per image (depth model, indoor only)
     "point_cleaning": 0.4,         # per image (free-space check over all views)
     "plane_fill": 0.2,             # per image (indoor only)
     "depth_fill": 0.6,             # per image (indoor only, Depth-Anything multi-view fill)
@@ -40,15 +40,15 @@ DEFAULT_RATES: dict[str, float] = {
 PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
     "prepare_images": 1.0,         # per panorama source frame (video decode + 6 cubemap faces), first guess
-    "feature_extraction": 0.018,
-    "matching": 0.0019,            # per verified pair (exhaustive minus same-panorama pairs)
+    "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
+    "matching": 0.006,             # per verified pair (exhaustive minus same-panorama pairs), own matcher
     "mapping": 0.2,
     "tiepoint_filtering": 0.135,
     "undistortion": 0.004,
     "dense_stereo": 38.0,          # per unit; small faces have a high per-view overhead
     "dense_fusion": 0.17,
     "classification": 1.7,         # Nomivox prompts, one SAM pass per face (~2.1 s), ~78 % of faces carry points
-    "depth_prior": 0.15,
+    "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
     "point_cleaning": 0.1,
     "plane_fill": 0.05,
     "depth_fill": 0.4,
@@ -62,6 +62,10 @@ SCAN_RATES: dict[str, float] = {
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
     "scan_full": 0.7,              # per million points in the files
 }
+# Stages whose speed depends on the feature engine. Their plain keys in the file hold SiftGPU times, which are
+# up to 45 times shorter; every other engine learns under "<stage>@<engine>".
+ENGINE_STAGES = ("feature_extraction", "matching")
+
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
     "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
@@ -81,10 +85,10 @@ STAGE_LABELS: dict[str, str] = {
     "dense_fusion": "Dichte Punktwolke fusionieren",
     "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
-    "depth_prior": "Tiefenschätzung (Depth-Anything-V2)",
+    "depth_prior": "Tiefenschätzung",
     "point_cleaning": "Streupunkte entfernen",
     "plane_fill": "Flächen auffüllen",
-    "depth_fill": "Auffüllen mit Depth-Anything",
+    "depth_fill": "Auffüllen mit geschätzter Tiefe",
     "surface_fusion": "Oberflächen zusammenführen",
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",
@@ -141,7 +145,10 @@ class RateStore:
     ``rates`` block mixed drone and 360 runs and is not used for profiles.
     """
 
-    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None) -> None:
+    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
+                 feature_engine: str = "commercial") -> None:
+        self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
+                            for stage in ENGINE_STAGES}
         self.path = path
         self.alpha = alpha
         self.profile = profile
@@ -151,9 +158,10 @@ class RateStore:
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 learned = stored.get("profiles", {}).get(profile, {}) if profile else stored.get("rates", {})
-                for key, value in learned.items():
-                    if key in self.rates and float(value) > 0:
-                        self.rates[key] = float(value)
+                for key in self.rates:
+                    value = float(learned.get(self._stored_key.get(key, key), 0))
+                    if value > 0:
+                        self.rates[key] = value
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
 
@@ -170,14 +178,16 @@ class RateStore:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        rates = {self._stored_key.get(key, key): value for key, value in self.rates.items()}
         if self.profile is None:
-            self.path.write_text(json.dumps({"rates": self.rates}, indent=2), encoding="utf-8")
+            self.path.write_text(json.dumps({"rates": rates}, indent=2), encoding="utf-8")
             return
         try:
             stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         except (OSError, ValueError):
             stored = {}
-        stored.setdefault("profiles", {})[self.profile] = self.rates
+        profiles = stored.setdefault("profiles", {})
+        profiles[self.profile] = {**profiles.get(self.profile, {}), **rates}  # keeps the times of the other engine
         self.path.write_text(json.dumps(stored, indent=2), encoding="utf-8")
 
 

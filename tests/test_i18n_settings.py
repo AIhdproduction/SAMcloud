@@ -173,9 +173,9 @@ async def test_depth_settings_save_and_reload(tmp_path, monkeypatch, usage, mode
     project = _make_project(tmp_path)
     async with _settings_user(project, monkeypatch) as user:
         usage_select = _element(user, "depth-usage")
-        assert usage_select.value == "non_commercial"
+        assert usage_select.value == "commercial"
         assert "CC-BY-NC-4.0" in usage_select.options["non_commercial"]
-        await user.should_not_see(marker="depth-model")
+        await user.should_see(marker="depth-model")
         with user:
             usage_select.value = usage
             if usage == "commercial":
@@ -186,7 +186,8 @@ async def test_depth_settings_save_and_reload(tmp_path, monkeypatch, usage, mode
             _element(user, "depth-off").value = off
         user.find("Save settings").click()
         saved = _saved_project(project)["settings"]["refinement"]
-        assert (saved["depth_usage"], saved["depth_model"]) == (usage, saved_model)
+        if (usage, model, off) != ("commercial", "moge2", False):  # the unchanged default stays inherited
+            assert (saved["depth_usage"], saved["depth_model"]) == (usage, saved_model)
         await user.open("/settings")
         assert _element(user, "depth-usage").value == usage
         assert _element(user, "depth-off").value is off

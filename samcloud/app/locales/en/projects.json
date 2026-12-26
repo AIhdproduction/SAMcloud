@@ -3,7 +3,7 @@
     "keep_control_point_inputs": "Allow re-optimising the control points later",
     "keep_classification_inputs": "Allow re-running the classification later",
     "keep_refinement_inputs": "Allow re-running the geometry refinement later",
-    "keep_processing_cache": "Allow fast re-runs of step 6 (improve & filter) later – keeps depth maps, SAM images and Depth Anything (needs a lot of disk space)"
+    "keep_processing_cache": "Allow fast re-runs of step 6 (improve & filter) later – keeps depth maps, SAM images and estimated depth (needs a lot of disk space)"
   },
   "engine": {
     "sam3": "SAM3 – customisable and extensible classes (default)",
@@ -42,7 +42,7 @@
   },
   "create": {
     "depth_large": "V2 Large (non-commercial)",
-    "depth_moge2": "MoGe-2",
+    "depth_moge2": "MoGe-2 (recommended, commercial use allowed)",
     "depth_small": "V2 Small",
     "title": "Create project",
     "ai_title": "AI model",

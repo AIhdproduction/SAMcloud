@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Depth-Anything depth priors aligned to the COLMAP reconstruction (indoor).
+"""Monocular depth priors aligned to the COLMAP reconstruction (indoor).
 
 COLMAP measures depth only where there is texture; white walls, ceilings and
 floors stay empty. A monocular depth model predicts a dense depth for every
@@ -15,8 +15,8 @@ plane fill. They are temporary and removed with the other dense caches.
 Optional surface normals (only for providers that support them) are cached as
 float16 ``dense/depth_normals/<view>.npy`` when ``depth_prior.normals`` is true.
 
-Non-commercial use selects Depth-Anything V2 Large (CC-BY-NC-4.0).
-Commercial use selects MoGe-2 ViT-L Normal (MIT) or V2 Small (Apache-2.0).
+The default is MoGe-2 ViT-L Normal (MIT); V2 Small (Apache-2.0) is the light alternative.
+Depth-Anything V2 Large (CC-BY-NC-4.0) runs only when non-commercial use is chosen, never as a fallback.
 
 Nothing is downloaded or installed by SAMcloud. A missing weight folder or
 package raises a clear ``FileNotFoundError`` and the pipeline turns it into its
@@ -60,7 +60,7 @@ PROJECT_MODELS = ("large", "small", "moge2", "off")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    "usage": "non_commercial",
+    "usage": "commercial",
     "commercial_model": "moge2",
     "normals": False,
     "input_size": 518,
@@ -75,7 +75,13 @@ DEFAULTS: dict[str, Any] = {
     # least this many COLMAP pixels to check it against (MoGe-2's metric scale varies per image: 0.55-1.17
     # among well-aligned views). Depth-Anything keeps the old check (< 50 pixels = accepted unchecked).
     "moge2_global_check_min_pixels": 500,
+    # Providers with several candidates per view (MoGe-2): largest relative distance to the nearest other good one.
+    "candidate_agreement": 0.1,
 }
+
+# MoGe-2 is asked with these numbers of image tokens. Its own default for large images (3600) makes one side of many
+# 90-degree cube faces with plain walls collapse: 351 of 1839 views of test_home had no usable depth (2026-12-26).
+MOGE2_TOKENS = (1200, 400)
 
 
 def project_depth_model(value: str | None) -> str:
@@ -264,12 +270,12 @@ def availability(
     if not checkpoint.is_file():
         return (
             f"MoGe-2 weights missing: {moge2_directory(model)}/model.pt "
-            f"(download Hugging Face repo {MOGE2_REPO})"
+            f"(run setup.bat, or download model.pt of the Hugging Face repo Ruicheng/{MOGE2_REPO})"
         )
     if importlib.util.find_spec("moge") is None:
         return (
             "MoGe-2 python package 'moge' is not installed "
-            "(pip install git+https://github.com/microsoft/MoGe.git; not in requirements.txt)"
+            "(pip install --no-deps -r requirements-moge.txt)"
         )
     return None
 
@@ -389,14 +395,19 @@ class MoGe2Provider:
         self._last_key: int | None = None
         self._last_output: dict[str, Any] | None = None
 
-    def _infer(self, image_bgr: np.ndarray, fov_x: float | None = None) -> dict[str, Any]:
+    def _infer(
+        self, image_bgr: np.ndarray, fov_x: float | None = None, num_tokens: int = MOGE2_TOKENS[0],
+    ) -> dict[str, Any]:
         import torch
 
         image = np.asarray(image_bgr)[..., ::-1]  # OpenCV BGR -> model RGB
         tensor = torch.tensor(
             image / 255.0, dtype=torch.float32, device=self.device
         ).permute(2, 0, 1)
-        kwargs = {} if fov_x is None else {"fov_x": float(fov_x)}
+        # half precision fails on the CPU ("Input type (c10::Half) and bias type (float)")
+        kwargs: dict[str, Any] = {"num_tokens": num_tokens, "use_fp16": str(self.device).startswith("cuda")}
+        if fov_x is not None:
+            kwargs["fov_x"] = float(fov_x)
         with torch.no_grad():
             output = self.network.infer(tensor, **kwargs)
         self._last_key = (id(image_bgr), fov_x)
@@ -408,7 +419,20 @@ class MoGe2Provider:
 
         ``fov_x``: known horizontal field of view in degrees (else MoGe-2 estimates the focal length).
         """
-        output = self._infer(image_bgr, fov_x)
+        return self._masked_depth(self._infer(image_bgr, fov_x))
+
+    def predict_candidates(self, image_bgr: np.ndarray, fov_x: float | None = None) -> list[np.ndarray]:
+        """Several depth maps of one image: each token count, as taken and mirrored left-right (see MOGE2_TOKENS)."""
+        mirrored = np.ascontiguousarray(np.asarray(image_bgr)[:, ::-1])
+        found = []
+        for tokens in MOGE2_TOKENS:
+            found.append(self._masked_depth(self._infer(image_bgr, fov_x, tokens)))
+            found.append(self._masked_depth(self._infer(mirrored, fov_x, tokens))[:, ::-1])
+        self._last_key = None  # the normals are asked for the image as taken
+        return found
+
+    @staticmethod
+    def _masked_depth(output: dict[str, Any]) -> np.ndarray:
         depth = _to_numpy(output["depth"])
         valid = np.isfinite(depth) & (depth > 0)
         mask = output.get("mask") if isinstance(output, dict) else None
@@ -469,6 +493,8 @@ def prior_cache_matches(dense_dir: Path, settings: dict[str, Any]) -> bool:
         return False
     if str(report.get("model", "")).lower() != model:
         return False
+    if provider == "moge2" and report.get("tokens") != list(MOGE2_TOKENS):
+        return False  # priors made with 3600 tokens miss many views with plain walls
     reported_requested = bool(
         report.get("normals_requested", report.get("normals", False))
     )
@@ -532,6 +558,27 @@ def align_to_colmap(
     if error > float(settings["max_fit_error"]):
         return None, info
     return _affine(prediction, scale, shift, masked=masked), info
+
+
+def align_best_candidate(
+    predictions: list[np.ndarray], colmap_depth: np.ndarray, settings: dict[str, Any], *, masked: bool = False,
+) -> tuple[np.ndarray | None, dict[str, float]]:
+    """Fit every candidate to COLMAP, keep the one with the smallest error, drop where the other good ones disagree.
+
+    ``max_fit_error`` stays the limit for every candidate. COLMAP measures little on plain walls and ceilings, so a
+    candidate can fit and still be wrong there. A pixel stays only when at least one other candidate (with at most twice
+    the best error) confirms it. A single good candidate is used as it is.
+    """
+    fits = [align_to_colmap(prediction, colmap_depth, settings, masked=masked) for prediction in predictions]
+    good = sorted((fit for fit in fits if fit[0] is not None), key=lambda fit: fit[1]["median_error"])
+    if not good:
+        return fits[0]
+    aligned, info = good[0]
+    others = [other for other, found in good[1:] if found["median_error"] <= 2 * info["median_error"]]
+    if others:
+        distance = np.min([np.abs(other - aligned) for other in others], axis=0)
+        aligned = np.where(distance < float(settings["candidate_agreement"]) * aligned, aligned, 0.0).astype(np.float32)
+    return aligned, info
 
 
 def _resize_prediction(prediction: np.ndarray, shape: tuple[int, int], *, masked: bool = False) -> np.ndarray:
@@ -684,6 +731,12 @@ def compute_depth_priors(
             return estimator.predict(image, fov_x=view_fov_x(view))
         return estimator.predict(image)
 
+    def predict_candidates(image: np.ndarray, view: View) -> list[np.ndarray]:
+        several = getattr(estimator, "predict_candidates", None)
+        if several is None:
+            return [predict(image, view)]
+        return several(image, fov_x=view_fov_x(view) if known_fov else None)
+
     def predict_normals(image: np.ndarray, view: View) -> np.ndarray | None:
         if known_fov:
             return estimator.predict_normals(image, fov_x=view_fov_x(view))
@@ -707,8 +760,8 @@ def compute_depth_priors(
         if image is None or not geometric.is_file():
             skipped += 1
         else:
-            aligned, info = align_to_colmap(
-                predict(image, view), read_colmap_array(geometric), settings, masked=masked
+            aligned, info = align_best_candidate(
+                predict_candidates(image, view), read_colmap_array(geometric), settings, masked=masked
             )
             if aligned is None:
                 retry.append(view)
@@ -734,10 +787,12 @@ def compute_depth_priors(
                 dense_dir / "stereo" / "depth_maps" / f"{view.name}.geometric.bin"
             )
             image = reader(dense_dir / "images" / view.name)
-            aligned = _apply_fit(
-                predict(image, view), geometric.shape[:2], *global_fit, masked=masked
+            candidates = (
+                _apply_fit(prediction, geometric.shape[:2], *global_fit, masked=masked)
+                for prediction in predict_candidates(image, view)
             )
-            if _global_check(aligned, geometric, settings, global_min_pixels):
+            aligned = next((c for c in candidates if _global_check(c, geometric, settings, global_min_pixels)), None)
+            if aligned is not None:
                 save(view, aligned)
                 if want_normals:
                     normals = predict_normals(image, view)
@@ -765,6 +820,7 @@ def compute_depth_priors(
         "global_fit": global_fit,
         "median_fit_error": round(float(np.median(errors)), 4) if errors else None,
         "known_fov": known_fov,
+        "tokens": list(MOGE2_TOKENS) if provider == "moge2" else None,
         "stale_files_removed": stale_removed,
     }
     (dense_dir / "depth_prior.json").write_text(
