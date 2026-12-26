@@ -365,7 +365,7 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
     grid, empty = RasterGrid(min_x=-1, max_y=2, pixel_size=0.05, width=140, height=80), np.zeros((80, 140), dtype=bool)
     side = np.sign(scan.faces[scan.walls[0].face].facing[1])  # into the room
 
-    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0):
+    def closed(step=-0.02, handle=True, width=0.9, frame=False, wall_behind=False, tilt=0.0, known=()):
         x, z = (values.ravel() for values in np.meshgrid(np.arange(0.005, 5, 0.01), np.arange(0.105, 2.4, 0.02)))
         leaf = (x > 2) & (x < 2 + width) & (z < 2.1)
         parts = [np.column_stack((x, side * np.where(leaf, step + tilt * (x - 2), 0.0), z, np.where(leaf, 103, 100)))]
@@ -379,8 +379,12 @@ def test_closed_door_without_glass_needs_a_step_and_a_handle_or_a_frame():
             parts.append(np.column_stack((u, np.full(u.size, side * (step + 0.06)), np.full(u.size, 2.1), np.full(u.size, 100))))
         if wall_behind:
             parts.append(np.column_stack((x[leaf], np.full(leaf.sum(), side * (step - 0.3)), z[leaf], np.full(leaf.sum(), 100))))
-        return scan_openings(replace(scan, frames=np.vstack(parts)), [], empty, empty, empty, grid, 1.0)
+        return scan_openings(replace(scan, frames=np.vstack(parts)), list(known), empty, ~empty if known else empty, empty, grid, 1.0)
 
+    from samcloud.ortho.vector.indoor import Opening
+
+    (door,) = closed(known=[Opening("DOOR", (2.55, 0.1), 0.8, 0.0, 0.2, evidence="scan-wall")])
+    assert door.evidence == "scan-leaf" and door.width == pytest.approx(0.9, abs=0.08)  # found before by less, measured now
     for case in (dict(), dict(step=0.02), dict(width=1.8), dict(handle=False, frame=True)):  # set back, proud, double, a lift
         (door,) = closed(**case)
         width = case.get("width", 0.9)

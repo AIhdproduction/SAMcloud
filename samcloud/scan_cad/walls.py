@@ -1109,6 +1109,9 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
             exact = {"center": (float(middle[0] * upm), float(middle[1] * upm)), "width": width * upm}
             result = [replace(opening, evidence=RAY_DOOR, **(exact if opening.width <= 1.3 * width * upm else {}))
                       if opening.kind == "DOOR" and any(opening is other for other in beside) else opening for opening in result]
+        if solid <= index < leaves:
+            result = [replace(opening, evidence=LEAF_DOOR, center=(float(middle[0] * upm), float(middle[1] * upm)), width=width * upm)
+                      if opening.kind == "DOOR" and opening.width <= 1.3 * width * upm and any(opening is other for other in beside) else opening for opening in result]
         if any(opening.kind != "WINDOW" for opening in beside) or not glass <= index < leaves and in_pane(middle, axis, width):
             continue
         doors, free = share(door, middle, axis, width, thickness + 0.10), share(floor, middle, axis, width, thickness)
