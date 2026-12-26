@@ -188,7 +188,7 @@ def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterab
         _write_json(project / "reports" / REPORT, {"choice": choice, "scene": choice, "reason": "chosen"})
         return choice
     stored = read_report(project)
-    if images is None and stored.get("scene") and stored.get("choice") == choice:
+    if images is None and "samples" in stored:
         return str(stored["scene"])
     if images is None:
         return fallback

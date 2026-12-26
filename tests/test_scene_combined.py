@@ -149,7 +149,7 @@ def test_pipeline_settles_the_scene_before_the_model(tmp_path, monkeypatch):
     def run(command, **_):
         commands.append(command)
         (tmp_path / "reports").mkdir()
-        (tmp_path / "reports" / detect.REPORT).write_text(json.dumps({"choice": "auto", "scene": "both"}))
+        (tmp_path / "reports" / detect.REPORT).write_text(json.dumps({"choice": "auto", "scene": "both", "samples": 60}))
 
     monkeypatch.setattr(pipeline, "run", run)
     args = SimpleNamespace(class_set="auto", capture_type="camera")
@@ -158,6 +158,25 @@ def test_pipeline_settles_the_scene_before_the_model(tmp_path, monkeypatch):
     args = SimpleNamespace(class_set="outdoor", capture_type="camera")
     pipeline._use_scene(args, tmp_path, None, tmp_path, tmp_path / "list.txt")
     assert (args.class_set, args.combined, len(commands)) == ("outdoor", False, 1)
+
+
+def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, monkeypatch):
+    from samcloud.engine import pipeline
+
+    (tmp_path / "products").mkdir()
+    (tmp_path / "products" / "image_list.txt").write_text("a.jpg")
+    detect.resolve_scene(tmp_path, "indoor", None, ())
+    commands = []
+
+    def run(command, **_):
+        commands.append(command)
+        (tmp_path / "reports" / detect.REPORT).write_text(json.dumps({"scene": "both", "samples": 60}))
+
+    monkeypatch.setattr(pipeline, "run", run)
+    for _ in range(2):  # the second time the decision is known
+        args = SimpleNamespace(class_set="both", capture_type="camera", outdir=str(tmp_path / "products"), images=str(tmp_path), panorama_workdir=None)
+        pipeline._use_scene(args, tmp_path)
+        assert args.combined and len(commands) == 1
 
 
 def plan(name="EG", floor=0.0, units=1.0):
