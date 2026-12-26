@@ -3062,6 +3062,8 @@ def build_scene(
     )
     scene.derived["samcloud_structure"] = structure_counts
     report.walls_under_stairs = _end_walls_below_stairs(scene, plan, footprints)
+    if scanned:
+        report.wall_overlaps = _cut_wall_overlaps(scene, footprints, report.wall_overlaps)
 
     scene.derived["samcloud_frame"] = {
         "UnitsPerMetre": float(plan.units_per_metre),
@@ -3361,6 +3363,38 @@ def _close_ceiling_steps(
                     param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.MEASURED},
                 ))
     return count
+
+
+def _cut_wall_overlaps(scene: Scene, footprints: dict[str, BaseGeometry], overlaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give the region two walls share to one of them, the higher and then the larger; returns the overlaps that stay (a wall that ends
+    at a roof or under a stair has no one height to compare).  A wall inside another one is removed unless it hosts an opening."""
+    hosts = {element.params.host_wall_id for element in scene.elements.values() if isinstance(element, OpeningElement)}
+    left, keys = [], sorted(key for key in footprints if key in scene.elements)
+    by_name = {scene.elements[key].name: key for key in keys}
+    for item in overlaps:
+        pair = [by_name.get(item["a"]), by_name.get(item["b"])]
+        if None in pair or any(scene.elements[key].params.follows_ceiling or scene.elements[key].params.stairs_over for key in pair):
+            left.append(item)
+            continue
+        cut, keep = sorted(pair, key=lambda key: (round(scene.elements[key].params.height + scene.elements[key].params.base_offset, 2), footprints[key].area))
+        wall = scene.elements[cut]
+        if wall.params.base_offset < scene.elements[keep].params.base_offset - 0.01:
+            left.append(item)
+            continue
+        regions = [part for part in _polygons(footprints[cut].intersection(footprints[keep])) if part.area > 1e-6]
+        rest = footprints[cut].difference(footprints[keep])
+        if rest.area < 0.05 * footprints[cut].area:
+            if cut in hosts:
+                left.append(item)
+                continue
+            for other, element in list(scene.elements.items()):
+                if other == cut or cut in (getattr(element.params, "wall_a", None), getattr(element.params, "wall_b", None)):
+                    del scene.elements[other]
+            by_name.pop(wall.name)
+            continue
+        scene.elements[cut] = wall.model_copy(update={"params": wall.params.model_copy(update={"cut_out": [*wall.params.cut_out, *(_ring(part) for part in regions)]})})
+        footprints[cut] = rest
+    return left
 
 
 def _end_walls_below_stairs(scene: Scene, plan: BuildingPlan, footprints: dict[str, BaseGeometry]) -> list[str]:

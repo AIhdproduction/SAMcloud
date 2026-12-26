@@ -252,6 +252,13 @@ def under_stairs(wall: WallGeometry, over: Sequence[tuple[Polygon, Plane]], orig
     return _with_top(wall, faces)
 
 
+def without_regions(wall: WallGeometry, regions: Sequence[Polygon], origin: Vec2) -> WallGeometry:
+    """``wall`` without its body in ``regions`` (local frame), which another wall fills."""
+    faces = list(wall.top_faces) or [TopFace(Polygon(wall.footprint_relative_to(origin)), (0.0, 0.0, wall.top_z))]
+    rest = [replace(face, outline=part) for face in faces for part in _parts(face.outline.difference(shapely.union_all(list(regions))))]
+    return _with_top(wall, rest) if rest else replace(wall, length=0.0, issues=(*wall.issues, "another wall stands where the whole wall is"))
+
+
 def _with_top(wall: WallGeometry, faces: Sequence[TopFace]) -> WallGeometry:
     body, top = volume(faces, wall.base_z), top_z(faces)
     side = body / wall.thickness
@@ -279,4 +286,4 @@ def touches_slope(ceilings: Sequence[tuple[Polygon, Plane]], region: Polygon) ->
     return any(abs(a) + abs(b) > 1e-6 for a, b, _ in over) or (bool(over) and max(c for *_, c in over) - min(c for *_, c in over) > SAME_Z)
 
 
-__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "volume"]
+__all__ = ["Plane", "TopFace", "ceiling_plane", "closures", "prism_mesh", "top_faces", "top_z", "touches_slope", "under_ceilings", "under_stairs", "volume", "without_regions"]

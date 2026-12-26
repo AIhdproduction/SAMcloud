@@ -22,6 +22,7 @@ PROVEN = 0.45  # share of the height and length of a wall seen from one side onl
 HANGING = 0.25  # less than this share below LOW_M ...
 FLOOR_SEEN = 0.5  # ... while the floor goes on under the wall: it hangs, nothing stands there
 GOES_ON_M = 0.80  # the wall goes on in line beyond its end: a gate or a wide passage below a lintel, or a part that was hidden
+DOUBLED = 0.8  # share of an object inside a column that makes it the same thing
 PASSAGE_M = 4.0
 BEHIND_M = 0.30  # a front this close before a wall is its cladding or its second reading
 RAILING_M = 1.3  # above the treads: higher than any railing
@@ -126,6 +127,25 @@ def without_unproven_walls(scan: ScanWalls) -> ScanWalls:
 
     unproven = unproven_walls(scan)
     return replace(scan, walls=[wall for index, wall in enumerate(scan.walls) if index not in unproven]) if unproven else scan
+
+
+def columns_once(plan: Any) -> int:
+    """Remove from ``plan`` the columns that stand in a larger column and the furniture (a pier or a chimney recognised as an object)
+    that is one of the columns; returns how many."""
+    def outline(ring: Any) -> Polygon:
+        return Polygon(np.asarray(ring, dtype=float)).buffer(0) if ring is not None and len(ring) >= 3 else Polygon()
+
+    kept: list[tuple[Any, Polygon]] = []
+    for column in sorted(plan.columns, key=lambda item: -outline(item.get("footprint")).area):
+        body = outline(column.get("footprint"))
+        if body.is_empty or all(body.intersection(other).area < DOUBLED * body.area for _, other in kept):
+            kept.append((column, body))
+    bodies = [body for _, body in kept if not body.is_empty]
+    chosen = {id(column) for column, _ in kept}
+    before = len(plan.columns) + len(plan.furniture)
+    plan.columns = [column for column in plan.columns if id(column) in chosen]
+    plan.furniture = [item for item in plan.furniture if (shape := outline(item.footprint)).is_empty or all(shape.intersection(body).area < DOUBLED * shape.area for body in bodies)]
+    return before - len(plan.columns) - len(plan.furniture)
 
 
 def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:

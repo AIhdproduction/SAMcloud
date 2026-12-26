@@ -116,6 +116,8 @@ class WallParams(ParamsBase):
     """The wall ends at the ceilings above it (sloped roof, ceiling in steps); ``height`` counts where there is none."""
     stairs_over: list[StairOver] = Field(default_factory=list)
     """Flights that lead over a part of the wall: it ends below them there."""
+    cut_out: list[list[Point2]] = Field(default_factory=list)
+    """Plan regions another wall fills already: no body there."""
 
     @model_validator(mode="after")
     def _validate(self) -> WallParams:

@@ -92,6 +92,7 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
         _enum("function", WallFunction, "Interior or exterior wall."),
         _enum("load_bearing", Tristate, "Load bearing; unknown unless stated."),
         _typed("follows_ceiling", "boolean", "", "The wall ends at the ceilings above it (sloped roof)."),
+        _typed("cut_out", "polygon_list", "m", "Plan regions that belong to another wall."),
         _typed("stairs_over", "plane_regions", "m", "Regions under a stair flight where the wall ends at its underside."),
     ),
     ElementKind.WALL_JOIN: (

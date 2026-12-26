@@ -91,7 +91,7 @@ from samcloud.ortho.vector.wall_lines import (
 from samcloud.scan_cad.glazing import refined_windows, window_openings
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
-from samcloud.scan_cad.evidence import walls_end_below_stairs
+from samcloud.scan_cad.evidence import columns_once, walls_end_below_stairs
 from samcloud.scan_cad.project import is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
@@ -1773,6 +1773,7 @@ def _generate_indoor_clean_plan(
         apply_plan_structure(plan_model, structure)  # wall heights, room floor / ceiling, columns, beams, stairs (never fatal)
         if scan is not None:
             columns_in_walls(plan_model)
+            columns_once(plan_model)
             walls_end_below_stairs(plan_model, scan.frames)
             apply_ceilings(plan_model, scan.ceiling, height_to_next_floor(project, level) / units_per_metre)
         # Optional room-level plane shell (config/plane_shell.yml, off by default): one floor / ceiling per room, wall faces and

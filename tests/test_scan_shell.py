@@ -216,3 +216,26 @@ def test_two_roofs_that_meet_only_beside_a_chimney_are_cut_there():
     apply_ceilings(plan, roof[~((roof[:, 0] > 5) & (roof[:, 0] < 6) & (roof[:, 1] < 4))], 5.0)
     areas = sorted(round(plane[2] + plane[1] * 2.0, 1) for plane in _planes(plan) if plane and plane[1] > 0)
     assert areas == [1.6, 2.8]  # both lower slopes keep their own height
+
+
+def test_walls_share_no_volume_and_a_chimney_is_there_once():
+    from samcloud.bim.scene_builder import _cut_wall_overlaps
+    from samcloud.scan_cad.evidence import columns_once
+
+    scene = build_scene(scene_tests.make_plan())
+    walls = [element for element in scene.elements.values() if isinstance(element, WallElement)]
+    host = next(wall for wall in walls if wall.name == "W001")
+    middle = host.params.start[1]
+    extra = host.model_copy(update={"id": "extra", "name": "X", "tag": "X", "params": host.params.model_copy(update={"start": (1.0, middle), "end": (1.0, middle + 1.0), "thickness": 0.2})})
+    inside = host.model_copy(update={"id": "inside", "name": "Y", "tag": "Y", "params": host.params.model_copy(update={"start": (2.0, middle), "end": (3.0, middle), "thickness": 0.1})})
+    scene.add(extra)
+    scene.add(inside)
+    footprints = {key: Polygon(wall.footprint) for key, wall in compute_scene_geometry(scene).walls.items()}
+    assert _cut_wall_overlaps(scene, footprints, [{"a": "W001", "b": "X"}, {"a": "W001", "b": "Y"}]) == []
+    assert "inside" not in scene.elements
+    cut, whole = (compute_scene_geometry(scene).walls[key] for key in ("extra", host.id))
+    assert cut.net_volume == pytest.approx(0.2 * 0.85 * cut.height, rel=0.01) and not whole.top_faces
+
+    pier = [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5]]
+    plan = SimpleNamespace(columns=[{"id": "C1", "footprint": pier}], furniture=[SimpleNamespace(footprint=[[0.05, 0.05], [0.5, 0.05], [0.5, 0.5], [0.05, 0.5]]), SimpleNamespace(footprint=[[0, 0], [2, 0], [2, 0.5], [0, 0.5]])])
+    assert columns_once(plan) == 1 and len(plan.furniture) == 1  # the counter that reaches past the pier stays
