@@ -282,8 +282,8 @@ def prepare_recordings(
     """Create the common image root of a combined project at full resolution and write the image -> recording manifest."""
     checked = check_recordings(capture_type, recordings, interval_seconds)
     root = Path(inputs_directory) / PurePosixPath(combined_directory(capture_type)).name
-    total = sum(int(item["count"] or 0) * (5 if item["projection"] == EQUIRECTANGULAR and item["type"] == VIDEO else 1)
-                for item in checked)
+    total = sum(int(item["count"] or 0) * (1 if item["projection"] != EQUIRECTANGULAR else 5 if item["type"] == VIDEO else 2)
+                for item in checked)  # see prepare_panorama_inputs
     done = 0.0
 
     def progress(detail: str, work: float = 1) -> None:

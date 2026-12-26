@@ -39,7 +39,7 @@ DEFAULT_RATES: dict[str, float] = {
 # panorama_360 measured on test_home (1350 faces, RTX 4090, 2026-11-06/07).
 PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
-    "prepare_images": 1.0,         # per panorama source frame (video decode + 6 cubemap faces), first guess
+    "prepare_images": 1.0,         # per second expected by samcloud.acquisition.panorama.panorama_prepare_seconds
     "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
     "matching": 0.006,             # per verified pair (exhaustive minus same-panorama pairs), own matcher
     "mapping": 0.2,
@@ -156,6 +156,8 @@ class RateStore:
                             for stage in ENGINE_STAGES}
         if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
             self._stored_key["depth_prior"] = f"depth_prior@{depth_provider}"
+        if profile == "panorama_360":  # its plain key holds times per panorama, whatever the length of the video
+            self._stored_key["prepare_images"] = "prepare_images@size"
         self.path = path
         self.alpha = alpha
         self.profile = profile

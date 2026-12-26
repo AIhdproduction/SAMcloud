@@ -1334,8 +1334,9 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
 
     Returns the model to continue with and the image count of the adopted recordings.
     """
+    own = {model0.name, model0.name.removesuffix("_repaired")}  # the model before a repair is no other part
     others = [path for path in sparse_dir.iterdir()
-              if path.is_dir() and path.name.isdigit() and path != model0 and (path / "images.bin").is_file()]
+              if path.is_dir() and path.name.isdigit() and path.name not in own and (path / "images.bin").is_file()]
     report = capture_sources.registration_report(manifest, model0, others)
     capture_sources.save_report(report_dir, report)
     capture_sources.print_report(report)
@@ -1350,8 +1351,12 @@ def _check_recordings_aligned(sparse_dir: Path, model0: Path, manifest: dict, re
     return model0, len(names)
 
 
-def _estimate_prepare_work(args) -> tuple[int, int]:
-    """Expected (prepare-stage units, COLMAP image count) before the images are prepared."""
+def _estimate_prepare_work(args, panorama_count: int | None = None) -> tuple[float, int]:
+    """Expected (prepare-stage units, COLMAP image count) before the images are prepared.
+
+    360 degree media count in expected seconds (length and resolution of the videos), ``panorama_count`` is their real number
+    once it is known. Other images count one by one.
+    """
     sources = 0
     if getattr(args, "recording", None):
         from samcloud.acquisition.recordings import check_recordings
@@ -1360,12 +1365,22 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
             checked = check_recordings(args.capture_type, args.recording, args.frame_interval)
         except CaptureValidationError:  # reported with its reason when the inputs are prepared
             return 1, 1
-        panoramas = sum(item["count"] or 0 for item in checked if item["projection"] == EQUIRECTANGULAR)
-        sources = max(sum(item["count"] or 0 for item in checked), 1)
-        return sources, max(sources + 5 * panoramas, 1)
-    if args.capture_type == "panorama_360":
-        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images
+        from samcloud.acquisition.panorama import panorama_prepare_seconds
+        from samcloud.acquisition.recordings import VIDEO, recording_files
+        from samcloud.acquisition.video import video_frame_total
 
+        spherical = [item for item in checked if item["projection"] == EQUIRECTANGULAR]
+        panoramas = sum(item["count"] or 0 for item in spherical)
+        sources = max(sum(item["count"] or 0 for item in checked), 1)
+        units = sources - panoramas + sum(
+            panorama_prepare_seconds(item["width"], video_frame_total(recording_files(item)) if item["type"] == VIDEO else 0,
+                                     item["count"] or 0) for item in spherical)
+        return max(units, 1), max(sources + 5 * panoramas, 1)
+    if args.capture_type == "panorama_360":
+        from samcloud.acquisition.panorama import expected_video_frame_count, find_panorama_images, panorama_prepare_seconds
+        from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos, video_frame_total
+
+        video_frames = 0
         if args.panorama_images:
             try:
                 sources += len(find_panorama_images(Path(args.panorama_images)))
@@ -1374,16 +1389,17 @@ def _estimate_prepare_work(args) -> tuple[int, int]:
         if args.panorama_video:
             try:
                 if Path(args.panorama_video).is_dir():
-                    from samcloud.acquisition.video import PANORAMA_VIDEO_EXTENSIONS, find_videos
-
-                    for video in find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS):
+                    videos = find_videos(args.panorama_video, PANORAMA_VIDEO_EXTENSIONS)
+                    for video in videos:
                         sources += expected_video_frame_count(video, args.frame_interval) or 0
                 else:
-                    sources += expected_video_frame_count(Path(args.panorama_video), args.frame_interval) or 0
+                    videos = [Path(args.panorama_video)]
+                    sources += expected_video_frame_count(videos[0], args.frame_interval) or 0
+                video_frames = video_frame_total(videos)
             except (OSError, ValueError, TypeError):
                 pass
-        sources = max(sources, 1)
-        return sources, 6 * sources
+        sources = max(sources if panorama_count is None else panorama_count, 1)
+        return max(panorama_prepare_seconds(_panorama_source_width(args), video_frames, sources), 1), 6 * sources
     if getattr(args, "video", None):
         try:
             from samcloud.acquisition.video import expected_frame_count, find_videos, video_extensions
@@ -4156,8 +4172,9 @@ def main():
     if progress:
         if progress.estimator is not None and progress.estimator.current is not None:
             # Learn the preparation rate from the real source count, then plan the rest with real image counts.
-            progress.estimator.set_units("prepare_images", sum(source["count"] for source in manifest["sources"])
-                                         if manifest is not None else num_images / 6 if is_panorama else num_images)
+            progress.estimator.set_units("prepare_images", _estimate_prepare_work(args, num_images // 6)[0]
+                                         if is_panorama else sum(source["count"] for source in manifest["sources"])
+                                         if manifest is not None else num_images)
             progress.finish()
             progress.estimator.replan(_build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,

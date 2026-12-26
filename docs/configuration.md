@@ -125,7 +125,8 @@ recordings only match neighbouring panoramas.
 Equal doors or stairs on another storey can move a part of a recording. After the camera alignment of every 360 degree video,
 long or short, such a part is found because the path jumps there (more than 4 times the usual step while walking). It is
 placed again without its distant pairs. The new model `sparse/0_repaired` is only used when the jumps are gone, no images are
-lost and the reprojection error has not grown; `sparse/0` and `database.db` stay as they are. If more than 30 percent of a
+lost and the reprojection error has not grown; `sparse/0` and `database.db` stay as they are
+until the run has finished; the cleanup at its end then only keeps the final model. If more than 30 percent of a
 video stands out, nothing is changed. The project page warns when something could not be corrected, and
 `alignment_quality.wrong_places` in the run summary has the numbers. Photos and the step from one video to the next are not
 checked: those jumps are real.

@@ -105,11 +105,25 @@ def _number(name: str) -> int | None:
     return int(found[1]) if found else None
 
 
-def _usual_step(steps: np.ndarray) -> float:
-    """Step length that covers half of the way. A camera that stands still adds no way, so it does not count."""
-    ordered = np.sort(steps)[:len(steps) - math.ceil(0.02 * len(steps))]  # a single wild position must not count either
-    way = np.cumsum(ordered)
-    return float(ordered[np.searchsorted(way, way[-1] / 2)]) if len(way) else 0.0
+def _usual_step(path: np.ndarray, steps: np.ndarray) -> float:
+    """Usual step while the camera moves. ``steps[i]`` leads from ``path[i]`` to ``path[i + 1]``.
+
+    A camera that stands still trembles a little. A step therefore only counts once the camera is half a usual step away
+    from the last place that counted. The two largest steps (there and back) or 2 percent do not set the first guess.
+    """
+    ordered = np.sort(steps)
+    usual = float(ordered[max(0, len(steps) - 1 - max(2, math.ceil(0.02 * len(steps))))])
+    for _ in range(20):
+        place, counted = path[0], []
+        for position, step in zip(path[1:], steps):
+            if step > 0 and np.linalg.norm(position - place) >= usual / 2:
+                place = position
+                counted.append(step)
+        found = float(np.median(counted)) if counted else usual
+        if found >= usual:
+            break
+        usual = found
+    return usual
 
 
 def folded(positions: dict[int, np.ndarray]) -> set[int]:
@@ -122,7 +136,7 @@ def folded(positions: dict[int, np.ndarray]) -> set[int]:
     if len(numbers) < 3:
         return set()
     steps = {(a, b): float(np.linalg.norm(positions[b] - positions[a])) / (b - a) for a, b in zip(numbers, numbers[1:])}
-    limit = MAX_STEP * _usual_step(np.array(list(steps.values())))
+    limit = MAX_STEP * _usual_step(np.array([positions[number] for number in numbers]), np.array(list(steps.values())))
     parts = [[numbers[0]]]
     for pair, step in steps.items():
         parts.append([pair[1]]) if step > limit else parts[-1].append(pair[1])

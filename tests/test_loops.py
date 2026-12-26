@@ -128,6 +128,25 @@ def test_standing_still_is_not_mistaken_for_the_usual_step() -> None:
         assert loops.folded(path) == moved
 
 
+def test_trembling_while_standing_still_is_no_movement() -> None:
+    noise = np.random.default_rng(2)
+    for still, tremble in ((85, 0.07), (90, 0.04), (90, 0.1), (95, 0.07)):  # percent, share of a walking step (0.4 m)
+        path, moved, at = {}, set(), 0
+        for number, position in _path({number: 3.2 for number in range(150, 160)}, 200).items():
+            for _ in range(1 + round(still / (100 - still)) * 10 * (number % 10 == 0)):
+                path[at] = position + noise.normal(0, 0.4 * tremble, 3)
+                moved |= {at} if 150 <= number < 160 else set()
+                at += 1
+        assert loops.folded(path) == moved, (still, tremble)
+
+
+@pytest.mark.parametrize("length", [10, 15, 20, 40])
+def test_moved_part_of_a_short_video_is_found(length) -> None:
+    moved = set(range(length // 2, length // 2 + max(1, length // 5)))
+    assert loops.folded(_path({number: 3.2 for number in moved}, length)) == moved
+    assert loops.folded(_path({}, length)) == set()
+
+
 def test_a_single_wild_position_does_not_hide_a_moved_part() -> None:
     path = _path({number: 3.2 for number in range(50, 56)}, 120)
     path[100] = np.array([1e6, 0, 0])
