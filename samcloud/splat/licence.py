@@ -31,10 +31,10 @@ def _cameras(project_dir: Path) -> dict[str, Any]:
     if made is None:
         if not (products / "dense" / "sparse").is_dir():
             return _part("cameras", "COLMAP", "", None)  # not aligned yet
-        return _part("cameras", "COLMAP + SiftGPU", "SiftGPU: non-commercial", False)
+        return _part("cameras", "COLMAP + SiftGPU", "", False)
     names = dict.fromkeys(str(made[key]) for key in ("extractor", "matcher") if made.get(key))
     clean = made.get("commercial") is True
-    return _part("cameras", " + ".join(names) or "?", "BSD-3-Clause" if clean else "non-commercial", clean)
+    return _part("cameras", " + ".join(names) or "?", "BSD-3-Clause" if clean else "", clean)
 
 
 def licence_status(project_dir: Path | str | None, trainer: str) -> dict[str, Any]:

@@ -235,8 +235,6 @@ def train(arguments):
     names, poses, cameras = read_scene(a.scene, a.downsample)
     views = torch.tensor(poses, device=DEVICE)
     centres = -(views[:, :3, :3].transpose(1, 2) @ views[:, :3, 3:])[..., 0]
-    with ThreadPoolExecutor(12) as pool:
-        photos = list(pool.map(lambda item: load_photo(a.scene, item[0], item[1][:2]), zip(names, cameras)))
     focal = float(np.median([camera[2] for camera in cameras]))
     table, floor, largest, near = start_table(a.start, a.sh_degree, a.opacity, centres, focal)
     a.clip = 0.03 * float(near.median())  # 2 cm in a room
@@ -252,16 +250,15 @@ def train(arguments):
     seeds, light = len(error), torch.zeros(len(names), 3, device=DEVICE)
     rates = torch.tensor([0.0] * 3 + [5e-3] * 3 + [1e-3] * 4 + [0.05] + [2.5e-3] * 3 + [2.5e-3 / 8] * view_dependent(a.sh_degree), device=DEVICE)
     similarity, steps = Similarity(), a.iters
-    ready: queue.Queue = queue.Queue(12)
+    ready: queue.Queue = queue.Queue(24)
+    readers = ThreadPoolExecutor(12)  # from the disk every time: all photos of a large project do not fit the main memory
 
     def feed():
-        sent = 0
-        while sent < steps:
-            for i in rng.permutation(len(names)):
-                ready.put((int(i), torch.from_numpy(photos[i]).pin_memory()))
-                sent += 1
-                if sent == steps:
-                    return
+        for step in range(steps):
+            if step % len(names) == 0:
+                order = rng.permutation(len(names))
+            i = int(order[step % len(names)])
+            ready.put((i, readers.submit(load_photo, a.scene, names[i], cameras[i][:2])))
 
     threading.Thread(target=feed, daemon=True).start()
     halves, short = np.random.default_rng(7), 0
@@ -269,7 +266,7 @@ def train(arguments):
     started, losses = time.time(), []
     for step in range(1, steps + 1):
         i, photo = ready.get()
-        target = photo.to(DEVICE, non_blocking=True).permute(2, 0, 1).float() / 255
+        target = torch.from_numpy(photo.result()).to(DEVICE).permute(2, 0, 1).float() / 255
         camera, share = cameras[i], step / steps
         if halves.random() < a.half and min(camera[:2]) >= 64:
             target = F.avg_pool2d(target[None], 2)[0]
@@ -317,8 +314,8 @@ def train(arguments):
 def _step(state, error, view, camera, real, valid, light, similarity, a, rates, share, surface, step):
     """One photo: draw, compare, train the splats in view. Returns the loss and the picture before the brightness."""
     table, floor = state["table"], state["floor"]
-    if torch.cuda.memory_reserved() > 0.7 * torch.cuda.get_device_properties(0).total_memory:
-        torch.cuda.empty_cache()  # the table sizes change with every view: join split-up blocks before a large one
+    if torch.cuda.memory_reserved() > max(4 * 2**30, 2.5 * torch.cuda.max_memory_allocated()):
+        torch.cuda.empty_cache()  # every view has other sizes, so unused blocks pile up
     rows = in_view(table[:, :3], 3 * torch.exp(table[:, 3:6].amax(1)) + 3 * floor, view, camera)
     if not len(rows):
         return torch.zeros((), device=DEVICE), torch.zeros_like(real)
