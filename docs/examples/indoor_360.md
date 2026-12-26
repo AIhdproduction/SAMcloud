@@ -101,8 +101,8 @@ walls and floor, noise, and see-through areas are visible.
 
 <img src="../../assets/dense_cloud_after_refinement.png" alt="Dense cloud after step 6" width="800">
 
-The depth prior (Depth-Anything V2 Large with the default `depth_prior.usage:
-non_commercial`; MoGe-2 or V2 Small with `commercial`, `config/colmap.yml`) and
+The depth prior (Depth-Anything V2 Large in this run; the default is now
+MoGe-2, `depth_prior` in `config/colmap.yml`) and
 depth fill add 15,622,631 points. Surface fusion
 snaps the points onto one fused surface, merges duplicates and removes mirror
 phantoms, see-through and hidden points, leaving 3,638,080 points. Step 6 took

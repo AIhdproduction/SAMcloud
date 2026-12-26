@@ -4,6 +4,10 @@ camera:
   max_image_size: 4000
 
 features:
+  # commercial: COLMAP's CPU SIFT (VLFeat, BSD-2-Clause) and SAMcloud's own GPU matcher in PyTorch.
+  # siftgpu: SiftGPU inside COLMAP, faster extraction, but licensed for education, research and non-profit use only.
+  # Never chosen automatically. products/sparse/features.json records what a run used.
+  engine: commercial
   max_num_features: 16384
   estimate_affine_shape: false
   domain_size_pooling: false
@@ -60,10 +64,10 @@ georeferencing:
   input_height: ellipsoidal
 
 # Indoor mono depth/normal prior of workflow step 6 (samcloud/colmap/depth_prior.py).
-# Non-commercial use selects V2 Large (CC-BY-NC-4.0). For commercial use,
-# choose MoGe-2 ViT-L Normal (MIT) or V2 Small (Apache-2.0).
+# Default since 2026-12-26: MoGe-2 ViT-L Normal (MIT), or V2 Small (Apache-2.0) through commercial_model.
+# usage non_commercial selects V2 Large (CC-BY-NC-4.0): only by explicit choice, never as a fallback.
 depth_prior:
-  usage: non_commercial         # non_commercial | commercial
+  usage: commercial             # non_commercial | commercial
   commercial_model: moge2       # moge2 | v2_small
   normals: false                # write dense/depth_normals/<view>.npy when the provider has a normal head
   # MoGe-2 only (2026-12-05, test_home): Depth-Anything ignores these keys. Code defaults in brackets.

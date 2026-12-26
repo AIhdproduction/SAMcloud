@@ -92,9 +92,9 @@ STORAGE_OPTIONS = TranslatedOptions(
 
 CREATION_DEPTH_MODELS = TranslatedOptions(
     {
-        "large": "projects.create.depth_large",
         "moge2": "projects.create.depth_moge2",
         "small": "projects.create.depth_small",
+        "large": "projects.create.depth_large",
     }
 )
 
@@ -305,7 +305,7 @@ def create_project_with_ai(
     image_directory: str,
     *,
     ai_choice: dict[str, Any] | None = None,
-    depth_model: str = "large",
+    depth_model: str = "moge2",
     **kwargs: Any,
 ) -> Path:
     """Create the project with its depth model and optional AI preferences."""
@@ -487,7 +487,7 @@ def render() -> None:
             depth_model = ui.select(
                 dict(CREATION_DEPTH_MODELS),
                 label=t("settings.refinement.depth_model"),
-                value="large",
+                value="moge2",
             ).mark("create-depth-model")
 
             with ui.column().classes("w-full gap-1") as splat_box:

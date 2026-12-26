@@ -96,7 +96,16 @@
   "tag_dev": "AprilTag max. deviation (%)",
   "dense": "Dense points (pts)",
   "filtered": "Filtered points (pts)",
-  "total_time": "Total duration"
+  "total_time": "Total duration",
+  "licence": "Licence of the chain",
+  "licence_commercial": "commercial use allowed",
+  "licence_not_commercial": "no commercial use",
+  "licence_reason": {
+   "siftgpu": "SiftGPU for the alignment (education and research only)",
+   "features_unrecorded": "older run: alignment with SiftGPU (education and research only)",
+   "depth_large": "depth model Depth Anything V2 Large (CC-BY-NC-4.0)",
+   "splat": "splat made with a program for non-commercial use only"
+  }
  },
  "import": {
   "source": "Source",

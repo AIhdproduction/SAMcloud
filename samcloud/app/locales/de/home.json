@@ -1,4 +1,15 @@
 {
+  "licence": {
+    "commercial": "Lizenz der Kette: kommerziell nutzbar",
+    "not_commercial": "Lizenz der Kette: nicht kommerziell nutzbar",
+    "commercial_hint": "Alle verwendeten Programme und Modelle erlauben die kommerzielle Nutzung (Pflichten siehe docs/licences.md).",
+    "reason": {
+      "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",
+      "features_unrecorded": "älterer Lauf: Ausrichtung mit SiftGPU (nur Ausbildung und Forschung)",
+      "depth_large": "Tiefenmodell Depth Anything V2 Large (CC-BY-NC-4.0)",
+      "splat": "Splat mit einem Programm nur für nicht kommerzielle Nutzung"
+    }
+  },
   "title_empty": "Bereit für die nächste Rekonstruktion?",
   "workspace": {
     "drop_title": "Drohnenbilder oder eine 360°-Quelle hier ablegen",

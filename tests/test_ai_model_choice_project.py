@@ -178,7 +178,7 @@ def test_projects_depth_model_round_trip(
     tmp_path: Path, model: str, usage: str
 ) -> None:
     manager = ProjectManager(tmp_path)
-    options = {} if model == "large" else {"depth_model": model}
+    options = {} if model == "moge2" else {"depth_model": model}
     directory = projects_page.create_project_with_ai(
         manager, "depth", str(tmp_path), **options
     )
@@ -345,10 +345,10 @@ async def test_create_dialog_title_and_provider_change_model_default(
         await asyncio.sleep(0.3)
         assert _element(user, "create-ai-title").text == "AI model"
         depth = _element(user, "create-depth-model")
-        assert depth.value == "large"
+        assert depth.value == "moge2"
         assert depth.options == {
             "large": "V2 Large (non-commercial)",
-            "moge2": "MoGe-2",
+            "moge2": "MoGe-2 (recommended, commercial use allowed)",
             "small": "V2 Small",
         }
 

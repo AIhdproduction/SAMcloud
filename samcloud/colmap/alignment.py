@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import struct
+import sys
 import json
 import math
 from pathlib import Path
@@ -20,6 +21,31 @@ VALID_CAMERA_MODELS = {"SIMPLE_RADIAL", "RADIAL", "PINHOLE", "OPENCV", "FULL_OPE
 PANORAMA_EXHAUSTIVE_MAX_IMAGES = 2000
 PANORAMA_FACES_PER_FRAME = 6
 PANORAMA_NEIGHBORING_FRAMES = 10
+# commercial: COLMAP's CPU SIFT (VLFeat, BSD) and SAMcloud's own GPU matcher (matching.py).
+# siftgpu: SiftGPU inside COLMAP, licensed for education, research and non-profit use only.
+FEATURE_ENGINES = ("commercial", "siftgpu")
+# Peak memory of the CPU extractor per image pixel and thread (measured 238-297 bytes at 12 MP, 2026-12-26).
+_SIFT_BYTES_PER_PIXEL = 320
+
+
+def extraction_threads(pixels: int, available_bytes: int, cpu_count: int) -> int:
+    """CPU SIFT threads that fit into 60 % of the free memory for images of ``pixels`` pixels."""
+    return max(1, min(cpu_count, int(0.6 * available_bytes / (max(pixels, 1) * _SIFT_BYTES_PER_PIXEL))))
+
+
+def feature_report(*, gpu: bool, siftgpu: bool, cuda: bool = True) -> dict[str, Any]:
+    """Content of ``products/sparse/features.json``: what found and matched the image features."""
+    if gpu and siftgpu:
+        return {"extractor": "SiftGPU (COLMAP)", "matcher": "SiftGPU (COLMAP)", "commercial": False}
+    matcher = "SAMcloud PyTorch (GPU)" if gpu and cuda else "COLMAP (CPU)"
+    return {"extractor": "COLMAP SIFT (VLFeat, CPU)", "matcher": matcher, "commercial": True}
+
+
+def _matcher(command: list[str], *, gpu: bool, siftgpu: bool) -> list[str]:
+    """Finish a COLMAP matcher call: own GPU matcher, COLMAP's CPU matcher without GPU, SiftGPU only when chosen."""
+    chosen = gpu and siftgpu
+    command = [*command, "--FeatureMatching.use_gpu", "1" if chosen else "0"]
+    return command if chosen or not gpu else [sys.executable, "-m", "samcloud.colmap.matching", *command]
 
 
 def adaptive_dense_size(
@@ -64,7 +90,8 @@ def feature_extractor_command(
     images: Path,
     image_list: Path,
     *,
-    gpu: bool,
+    siftgpu: bool = False,
+    num_threads: int = -1,
     camera_model: str,
     max_image_size: int,
     max_num_features: int,
@@ -87,7 +114,8 @@ def feature_extractor_command(
         "--ImageReader.single_camera", "1" if single_camera else "0",
         "--ImageReader.single_camera_per_folder", "1" if single_camera_per_folder else "0",
         "--FeatureExtraction.max_image_size", str(max_image_size),
-        "--FeatureExtraction.use_gpu", "1" if gpu else "0",
+        "--FeatureExtraction.use_gpu", "1" if siftgpu else "0",
+        "--FeatureExtraction.num_threads", str(num_threads),
         "--SiftExtraction.max_num_features", str(max_num_features),
         "--SiftExtraction.estimate_affine_shape", "1" if estimate_affine_shape else "0",
         "--SiftExtraction.domain_size_pooling", "1" if domain_size_pooling else "0",
@@ -126,19 +154,16 @@ def panorama_matching_command(
     *,
     gpu: bool,
     image_count: int,
+    siftgpu: bool = False,
 ) -> list[str]:
     """Build rig-aware matching for cubemap images across neighbouring panoramas."""
     strategy = select_panorama_matching_strategy(image_count)
     if strategy == "exhaustive":
-        command = matching_command(
-            colmap, database, gpu=gpu, strategy="exhaustive",
-            max_num_neighbors=0, max_distance=0,
-        )
+        command = [colmap, "exhaustive_matcher", "--database_path", str(database)]
     else:
         command = [
             colmap, "sequential_matcher",
             "--database_path", str(database),
-            "--FeatureMatching.use_gpu", "1" if gpu else "0",
             "--SequentialMatching.overlap",
             str(PANORAMA_FACES_PER_FRAME * PANORAMA_NEIGHBORING_FRAMES),
         ]
@@ -148,7 +173,19 @@ def panorama_matching_command(
         "--FeatureMatching.rig_verification", "1",
         "--FeatureMatching.skip_image_pairs_in_same_frame", "1",
     ])
-    return command
+    return _matcher(command, gpu=gpu, siftgpu=siftgpu)
+
+
+def pairs_matching_command(
+    colmap: str, database: Path, pairs: Path, *, gpu: bool, rig: bool, siftgpu: bool = False,
+) -> list[str]:
+    """Match exactly the image pairs listed in ``pairs`` (several recordings)."""
+    command = [
+        colmap, "matches_importer", "--database_path", str(database),
+        "--match_list_path", str(pairs), "--match_type", "pairs",
+        *(["--FeatureMatching.rig_verification", "1"] if rig else []),
+    ]
+    return _matcher(command, gpu=gpu, siftgpu=siftgpu)
 
 
 def _axis_angle_wxyz(axis: tuple[float, float, float], degrees: float) -> list[float]:
@@ -218,13 +255,13 @@ def matching_command(
     strategy: str,
     max_num_neighbors: int,
     max_distance: float,
+    siftgpu: bool = False,
 ) -> list[str]:
     """Build either exhaustive matching or GPS spatial matching."""
     command = [
         colmap,
         "spatial_matcher" if strategy == "spatial" else "exhaustive_matcher",
         "--database_path", str(database),
-        "--FeatureMatching.use_gpu", "1" if gpu else "0",
     ]
     if strategy == "spatial":
         command.extend([
@@ -232,7 +269,7 @@ def matching_command(
             "--SpatialMatching.max_distance", str(max_distance),
             "--SpatialMatching.ignore_z", "1",
         ])
-    return command
+    return _matcher(command, gpu=gpu, siftgpu=siftgpu)
 
 
 def mapper_command(
@@ -532,7 +569,6 @@ def extract_features_by_group(
     target_dir = Path(list_directory)
     target_dir.mkdir(parents=True, exist_ok=True)
     defaults = {
-        "gpu": False,
         "camera_model": "OPENCV",
         "max_image_size": 4000,
         "max_num_features": 16384,

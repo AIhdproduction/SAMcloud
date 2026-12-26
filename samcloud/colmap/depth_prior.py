@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Depth-Anything depth priors aligned to the COLMAP reconstruction (indoor).
+"""Monocular depth priors aligned to the COLMAP reconstruction (indoor).
 
 COLMAP measures depth only where there is texture; white walls, ceilings and
 floors stay empty. A monocular depth model predicts a dense depth for every
@@ -15,8 +15,8 @@ plane fill. They are temporary and removed with the other dense caches.
 Optional surface normals (only for providers that support them) are cached as
 float16 ``dense/depth_normals/<view>.npy`` when ``depth_prior.normals`` is true.
 
-Non-commercial use selects Depth-Anything V2 Large (CC-BY-NC-4.0).
-Commercial use selects MoGe-2 ViT-L Normal (MIT) or V2 Small (Apache-2.0).
+The default is MoGe-2 ViT-L Normal (MIT); V2 Small (Apache-2.0) is the light alternative.
+Depth-Anything V2 Large (CC-BY-NC-4.0) runs only when non-commercial use is chosen, never as a fallback.
 
 Nothing is downloaded or installed by SAMcloud. A missing weight folder or
 package raises a clear ``FileNotFoundError`` and the pipeline turns it into its
@@ -60,7 +60,7 @@ PROJECT_MODELS = ("large", "small", "moge2", "off")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    "usage": "non_commercial",
+    "usage": "commercial",
     "commercial_model": "moge2",
     "normals": False,
     "input_size": 518,

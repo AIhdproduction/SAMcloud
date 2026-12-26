@@ -109,6 +109,14 @@ sections.
 | `georeferencing` | RTK and standard GPS accuracy limits and prior standard deviations; `control_point_minimum_observations` is two because a point must be marked in at least two images. |
 | `dense_reconstruction` | PatchMatch and fusion settings plus the step 6 blocks below. |
 
+`features.engine` selects the programs for features and matching. `commercial` (default) extracts SIFT features on the CPU
+with COLMAP (VLFeat, BSD) and compares the image pairs with SAMcloud's own exact matcher on the GPU
+(`samcloud/colmap/matching.py`; without a CUDA GPU COLMAP's CPU matcher runs). `siftgpu` uses SiftGPU on the GPU, which is
+licensed for education, research and non-profit use only; it never starts unless it is chosen. The project setting
+`workflow.feature_engine` (Settings) and the CLI option `--feature-engine` override it. The number of parallel extraction
+threads follows the free memory. The programs used are recorded in `products/sparse/features.json`. See
+[licences.md](licences.md).
+
 The `features` section controls COLMAP SIFT extraction. `max_num_features` remains
 the limit for every capture type. For `panorama_360` only,
 `panorama_peak_threshold` (default `0.003`) and `panorama_edge_threshold` (default
@@ -162,10 +170,9 @@ Inline comments in `config/colmap.yml` record why individual values were chosen.
 ### Depth/normal prior
 
 Step 6 uses `depth_prior.usage` to select the indoor depth model. MoGe-2 only: `moge2_known_fov` (default `true`) passes the camera field of view instead of letting MoGe-2 guess the focal length, and `moge2_global_check_min_pixels` (500) is the number of COLMAP pixels a view needs for the median-fit fallback.
-The default, `usage: non_commercial`, selects Depth Anything V2 Large, which is licensed CC-BY-NC-4.0 (non-commercial use only).
-For commercial use set `usage: commercial` (or choose it in Settings) before processing.
-With `commercial`, the default `commercial_model: moge2` selects MoGe-2 ViT-L
-Normal (MIT). Set `commercial_model: v2_small` for V2 Small (Apache-2.0).
+The default, `usage: commercial` with `commercial_model: moge2`, selects MoGe-2 ViT-L Normal (MIT). Set
+`commercial_model: v2_small` for V2 Small (Apache-2.0). `usage: non_commercial` selects Depth Anything V2 Large, which is
+licensed CC-BY-NC-4.0 (non-commercial use only); SAMcloud never falls back to it.
 
 In Settings, choose the usage, select the model for commercial use, or turn
 the prior off. The project stores these choices under `settings.refinement`.

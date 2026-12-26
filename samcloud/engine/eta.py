@@ -24,7 +24,7 @@ DEFAULT_RATES: dict[str, float] = {
     "dense_fusion": 1.45,          # per image
     "splat": 2.0,                  # per image (optional; masks and trainings)
     "classification": 4.6,         # per image
-    "depth_prior": 0.6,            # per image (Depth-Anything-V2, indoor only)
+    "depth_prior": 0.6,            # per image (depth model, indoor only)
     "point_cleaning": 0.4,         # per image (free-space check over all views)
     "plane_fill": 0.2,             # per image (indoor only)
     "depth_fill": 0.6,             # per image (indoor only, Depth-Anything multi-view fill)
@@ -81,10 +81,10 @@ STAGE_LABELS: dict[str, str] = {
     "dense_fusion": "Dichte Punktwolke fusionieren",
     "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
-    "depth_prior": "Tiefenschätzung (Depth-Anything-V2)",
+    "depth_prior": "Tiefenschätzung",
     "point_cleaning": "Streupunkte entfernen",
     "plane_fill": "Flächen auffüllen",
-    "depth_fill": "Auffüllen mit Depth-Anything",
+    "depth_fill": "Auffüllen mit geschätzter Tiefe",
     "surface_fusion": "Oberflächen zusammenführen",
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",

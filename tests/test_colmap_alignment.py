@@ -90,7 +90,7 @@ def test_auto_matching_uses_exhaustive_then_spatial() -> None:
 
 def test_panorama_matching_uses_exhaustive_through_2000_images() -> None:
     assert select_panorama_matching_strategy(1350) == "exhaustive"
-    command = panorama_matching_command("colmap", Path("database.db"), gpu=True, image_count=1350)
+    command = panorama_matching_command("colmap", Path("database.db"), gpu=False, image_count=1350)
     assert command[1] == "exhaustive_matcher"
 
 
@@ -152,7 +152,6 @@ def test_auto_camera_model_uses_fixed_pinhole_for_cubemaps() -> None:
 
 def test_panorama_feature_extraction_uses_configured_sift_thresholds_only_for_panorama() -> None:
     common = {
-        "gpu": True,
         "camera_model": "PINHOLE",
         "max_image_size": 1024,
         "max_num_features": 16384,

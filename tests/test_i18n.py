@@ -347,7 +347,7 @@ async def test_sidebar_german(monkeypatch: pytest.MonkeyPatch) -> None:
         await user.should_see("Projekte", marker="nav-projects")
         await user.should_not_see("Overview")
         footer = _tech_footer_content(user)
-        for name in ("COLMAP", "SAM3", "FlurSeg", "Depth Anything"):
+        for name in ("COLMAP", "SAM3", "FlurSeg", "MoGe-2"):
             assert f'<span class="sam-tech">{name}</span>' in footer
         assert footer.count('<span class="sam-tech-sep">|</span>') == 3
 
@@ -363,7 +363,7 @@ async def test_sidebar_english(monkeypatch: pytest.MonkeyPatch) -> None:
         await user.open("/i18n-shell")
         await user.should_see("Overview", marker="nav-overview")
         await user.should_not_see("Übersicht")
-        assert "Depth Anything" in _tech_footer_content(user)
+        assert "MoGe-2" in _tech_footer_content(user)
 
 
 # --------------------------------------------------------------------------- display-time translation of stored texts

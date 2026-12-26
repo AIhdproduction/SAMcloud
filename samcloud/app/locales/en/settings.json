@@ -35,6 +35,9 @@
   "processing": {
     "title": "Processing settings",
     "use_gpu": "Use GPU",
+    "feature_engine": "Image features for the alignment",
+    "feature_commercial": "CPU SIFT and own GPU matcher (default, commercial use allowed)",
+    "feature_siftgpu": "SiftGPU (faster, non-commercial: education and research only)",
     "control_points": "Ground control points",
     "auto_dxf": "Create DXF/IFC automatically after processing"
   },
@@ -79,6 +82,7 @@
     "surface_fusion": "Merge surfaces: fuse all depth maps into one point layer (one plane each for wall, ceiling and floor)"
   },
   "errors": {
+    "unsupported_feature_engine": "Select a supported method for the image features",
     "unsupported_engine": "Select a supported classification model",
     "unsupported_depth_usage": "Select a supported depth usage",
     "unsupported_depth_model": "Select a supported depth model",
