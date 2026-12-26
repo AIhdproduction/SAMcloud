@@ -312,7 +312,7 @@ def test_both_drawings_show_house_and_surroundings_once(tmp_path, monkeypatch, u
 
 def test_surroundings_never_cover_the_ground_floor_plan():
     import ezdxf
-    from shapely.geometry import box
+    from shapely.geometry import Polygon, box
 
     from samcloud.scan_cad import drawing
 
@@ -324,11 +324,12 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     symbol.add_circle((0, 0), 2)
     space.add_blockref("TREE", (11, 5), dxfattribs={"layer": "S-TREE"})  # its crown reaches over the house
     space.add_line((-5, 5), (15, 5), dxfattribs={"layer": "S-FENC", "true_color": 0x8B4513})  # through the house
+    space.add_line((-40, 6), (-12, 6), dxfattribs={"layer": "S-FENC"})  # beyond the acute corner
     space.add_line((-5, 12), (100, 12), dxfattribs={"layer": "S-FENC"})  # leaves the neighbourhood of the house
     space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((5, 5))
     space.add_text("Baum", height=0.2, dxfattribs={"layer": "S-TREE-TEXT"}).set_placement((12, 12))
     space.add_line((0, 12), (1, 12), dxfattribs={"layer": "S-TOPO-TIN"})
-    house = box(0, 0, 10, 10)
+    house = box(0, 0, 10, 10).union(Polygon([(4, 0), (5, -0.5), (6, 0)]).buffer(0)).union(Polygon([(-1, 5), (0, 4.9), (0, 5.1)]))  # with an acute corner
     drawing._around_the_house(document, house)
 
     from ezdxf import path
@@ -337,8 +338,9 @@ def test_surroundings_never_cover_the_ground_floor_plan():
     assert len(space.query("TEXT")) == 1 and not space.query('*[layer=="S-TOPO-TIN"]') and space.query('*[layer=="S-TREE"]')
     curves = [LineString([(p.x, p.y) for p in path.make_path(e).flattening(0.02)]) for e in space if e.dxftype() != "TEXT"]
     assert all(curve.intersection(house.buffer(-1e-6)).is_empty for curve in curves)
+    assert min(curve.bounds[0] for curve in curves) >= -1 - drawing.SURROUNDINGS_M - 1e-6
     assert max(curve.bounds[2] for curve in curves) <= 10 + drawing.SURROUNDINGS_M + 1e-6
-    assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(10)  # both sides stay
+    assert sum(curve.length for curve in curves if curve.bounds[1] == curve.bounds[3] == 5) == pytest.approx(9)  # both sides stay
     assert document.layers.get("S-FENC").color == drawing.QUIET_COLOUR
     assert all(entity.dxf.color == 256 and not entity.dxf.hasattr("true_color") for entity in space)
 
@@ -355,6 +357,18 @@ def test_a_strip_in_the_air_is_no_fence(bottom, over_house, floats):
     assert _floats(fence, terrain, box(0, 0, 10, 10)) is floats
     wall = SimpleNamespace(params=SimpleNamespace(axis=[(0, y), (8, y)], footprint=None, base_z=bottom, top_z=bottom + 1))
     assert _floats(wall, terrain, box(0, 0, 10, 10)) is floats
+
+
+@pytest.mark.parametrize("size, height, place, front", [
+    ((10, 9), 9.0, (20, 0), False), ((3, 6), 2.6, (20, 0), False),  # a house, a garage
+    ((3, 12), 9.0, (20, 0), True), ((8, 8), 7.0, (-1, 0), True), ((8, 8), 7.0, (9.5, 0), False)])  # a front, the own house, a wall-to-wall neighbour
+def test_a_front_seen_from_the_street_is_no_building(size, height, place, front):
+    from shapely.geometry import box
+
+    from samcloud.scan_cad.outdoor import _only_a_front
+
+    corners = [(place[0] + x * size[0], place[1] + y * size[1], z * height) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+    assert _only_a_front(SimpleNamespace(params=SimpleNamespace(vertices=corners)), box(0, 0, 10, 10)) is front
 
 
 def roofed_house(top=6.0, slope=0.7, seen=1.0):

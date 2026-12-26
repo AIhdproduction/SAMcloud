@@ -29,6 +29,8 @@ the outdoor zone would duplicate it; a roof the scanner never saw is left out.""
 OUTSIDE_KINDS = ("furniture", "stair")  # merged when they stand outside the house
 FLOATING_M = 1.0  # a neighbouring building whose base is higher above the ground around it was not seen completely
 GROUND_REACH_M = 3.0
+FRONT_RATIO = 2.5  # height to depth: a garage has 1, a detached house up to 2
+OWN_FRONT_SHARE = 0.25  # of a building of the outside that lies on the house of the storeys
 CARRIER_M = 1.0  # a railing stands at the edge of what carries it, a balcony reaches a little further
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
@@ -289,6 +291,20 @@ def _on_ground(building: Any, terrain: np.ndarray) -> bool:
     return bool(len(around) and vertices[:, 2].min() <= np.median(around) + FLOATING_M)
 
 
+def _only_a_front(building: Any, house: Any) -> bool:
+    """A tall thin slab is the front of a building whose depth nobody saw; one that covers the own house is its front."""
+    from shapely.geometry import MultiPoint
+
+    vertices = np.asarray(building.params.vertices, dtype=float)
+    if len(vertices) < 3:
+        return True
+    outline = MultiPoint(vertices[:, :2]).minimum_rotated_rectangle
+    if outline.geom_type != "Polygon":
+        return True
+    sides = np.linalg.norm(np.diff(np.asarray(outline.exterior.coords)[:3], axis=0), axis=1)
+    return bool(np.ptp(vertices[:, 2]) > FRONT_RATIO * sides.min() or outline.intersection(house).area > OWN_FRONT_SHARE * outline.area)
+
+
 def _floats(element: Any, terrain: np.ndarray, carriers: Any) -> bool:
     """Does a fence or wall hang in the air?  What stands on a building (``carriers``: their outlines) may be high."""
     from shapely.geometry import LineString, Polygon
@@ -336,9 +352,9 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     others = {key for key, element in outdoor.elements.items() if isinstance(element, BuildingElement) and _outside(element, house)}
     points = np.concatenate([np.asarray(e.params.vertices, dtype=float) for e in outdoor.elements.values()
                              if isinstance(e, TerrainElement) and e.params.vertices] or [np.empty((0, 3))])
-    neighbours = {key for key in others if _on_ground(outdoor.elements[key], points)}
+    neighbours = {key for key in others if _on_ground(outdoor.elements[key], points) and not _only_a_front(outdoor.elements[key], house)}
     if others - neighbours:
-        print(f"{len(others - neighbours)} neighbouring building(s) left out: only their upper part was seen", flush=True)
+        print(f"{len(others - neighbours)} neighbouring building(s) left out: only their front or upper part was seen", flush=True)
     from samcloud.assistant.domains.outdoor_edits import mesh_footprint
 
     carriers = unary_union([house, *(outline for key in neighbours if (outline := mesh_footprint(outdoor.elements[key])) is not None)]).buffer(CARRIER_M)

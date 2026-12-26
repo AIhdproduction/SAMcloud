@@ -44,7 +44,7 @@ def _around_the_house(site: Any, house: Any) -> None:
     from ezdxf import bbox, path
     from shapely.geometry import LineString, box
 
-    space, window = site.modelspace(), house.buffer(SURROUNDINGS_M, join_style=2).difference(house)
+    space, window = site.modelspace(), house.buffer(SURROUNDINGS_M).difference(house)
     for tree in [entity for entity in space.query("INSERT") if entity.dxf.layer == "S-TREE"]:
         for part in tree.explode():
             part.dxf.layer = "S-TREE"
@@ -75,7 +75,11 @@ def _around_the_house(site: Any, house: Any) -> None:
             if part.geom_type == "LineString" and part.length > FLATTEN_M:
                 space.add_lwpolyline(list(part.coords), dxfattribs={"layer": entity.dxf.layer})
         space.delete_entity(entity)
-    for layer in site.layers:
+    _quiet(site)
+
+
+def _quiet(document: Any) -> None:
+    for layer in document.layers:
         if layer.dxf.name.startswith(SITE_PREFIX):
             layer.color = QUIET_COLOUR
             layer.dxf.discard("true_color")
@@ -126,7 +130,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
     roof = own_roof(project)
     if roof is not None:
         _draw_roof(site, roof)
-    _around_the_house(around, _house([ground], -np.inf).buffer(OUTER_WALL_M, join_style=2))
+    _around_the_house(around, _house([ground], -np.inf).buffer(OUTER_WALL_M))
     frame, units = plan_frame_of(plans[0]), plans[0].units_per_metre
     matrix = np.eye(4)
     matrix[:3, :3] *= units  # the site is drawn in metres
@@ -152,6 +156,7 @@ def write_site_drawings(project: Path | str) -> Path | None:
         plan = ezdxf.readfile(storey)
         for entity in [entity for entity in plan.modelspace() if entity.dxf.layer.startswith(SITE_PREFIX)]:
             plan.modelspace().delete_entity(entity)  # of an earlier run
+        _quiet(plan)  # an earlier run may have left the layers in full colour
         _import(plan, site, lambda layer: layer in BUILDING_LAYERS)
         _import(around, plan, lambda layer: layer.startswith(SITE_PREFIX))
         save(plan, storey)
