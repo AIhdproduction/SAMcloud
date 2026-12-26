@@ -518,8 +518,12 @@ def _clean_chair(outline: Polygon, seat: _Seat | None, back: np.ndarray | None, 
     if back is None and seat is not None:
         radius = min(max(math.sqrt(seat.area / math.pi), 0.17), 0.23)
         return Found("chair", Point(centre).buffer(radius, quad_segs=4), top, points, "round", seat.level)
-    if back is None:  # at a table without a seen seat: the chair faces the table
-        away = centre - np.asarray(table.polygon.centroid.coords[0]) if table is not None else np.array((0.0, 1.0))
+    if back is None:  # at a table without a seen seat: the chair faces the nearest table edge
+        away = np.array((0.0, 1.0))
+        if table is not None:
+            edge = table.polygon.exterior
+            foot = np.asarray(edge.interpolate(edge.project(Point(centre))).coords[0])
+            away = foot - centre if table.polygon.contains(Point(centre)) else centre - foot
         back = away / max(float(np.hypot(*away)), 1e-9)
     angle = math.atan2(back[1], back[0])
     if table is not None:  # square to the table when it nearly is
@@ -813,7 +817,7 @@ def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_met
             top = seat
             solids = [cylinder("seat", cx, cy, radius, seat - 0.05, seat), *pedestal(seat - 0.05, 0.8 * radius)]
         else:
-            top = min(max(top, seat + 0.30), 1.30)
+            top = min(max(top, seat + 0.30), 1.20)
             corners = [(x, y) for x in (x0 + 0.04, x1 - 0.04) for y in (y0 + 0.04, y1 - 0.04)]
             solids = [box("seat", x0, x1, y0, y1, seat - 0.05, seat), box("back", x0, x1, y1 - 0.04, y1, seat, top),
                       *legs(corners, 0.035, seat - 0.05)]
