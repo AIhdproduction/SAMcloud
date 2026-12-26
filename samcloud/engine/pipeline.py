@@ -4214,6 +4214,8 @@ def main():
             max_num_features=int(features_config.get("max_num_features", 16384)),
             estimate_affine_shape=bool(features_config.get("estimate_affine_shape", False)),
             domain_size_pooling=bool(features_config.get("domain_size_pooling", True)),
+            capture_type=args.capture_type,
+            camera_peak_threshold=float(features_config.get("camera_peak_threshold", 0.004)),
         )
         for group, count in sorted(group_counts.items()):
             print(f"Camera group {group + 1:02d}: {count} images")

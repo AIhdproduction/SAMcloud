@@ -176,8 +176,10 @@ def test_panorama_feature_extraction_uses_configured_sift_thresholds_only_for_pa
     assert panorama_command[panorama_command.index("--SiftExtraction.edge_threshold") + 1] == "20"
     assert "--SiftExtraction.max_num_features" in panorama_command
     assert panorama_command[panorama_command.index("--SiftExtraction.max_num_features") + 1] == "16384"
+    drone_command, camera_command = non_panorama_commands
+    assert "--SiftExtraction.peak_threshold" not in drone_command
+    assert camera_command[camera_command.index("--SiftExtraction.peak_threshold") + 1] == "0.004"
     for command in non_panorama_commands:
-        assert "--SiftExtraction.peak_threshold" not in command
         assert "--SiftExtraction.edge_threshold" not in command
 
 

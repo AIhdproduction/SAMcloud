@@ -121,7 +121,8 @@ The `features` section controls COLMAP SIFT extraction. `max_num_features` remai
 the limit for every capture type. For `panorama_360` only,
 `panorama_peak_threshold` (default `0.003`) and `panorama_edge_threshold` (default
 `20`) are passed to COLMAP to retain sufficient cubemap-face features; they do not
-affect `drone_gps` or `camera` projects.
+affect `drone_gps` or `camera` projects. For `camera` projects (photos, phone video)
+`camera_peak_threshold` (default `0.004`) keeps weak features, so that blurred frames still align.
 
 `alignment.gravity_align_panorama` defaults to `true`. For horizon-levelled
 `panorama_360` inputs, SAMcloud derives gravity from the calibrated cubemap rig,

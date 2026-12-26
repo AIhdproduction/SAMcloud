@@ -13,6 +13,8 @@ features:
   domain_size_pooling: false
   panorama_peak_threshold: 0.003
   panorama_edge_threshold: 20
+  # Photos and phone video: COLMAP's 0.0067 lost 8 of 275 blurred frames against SiftGPU, 0.004 keeps them (2026-12-26).
+  camera_peak_threshold: 0.004
 
 alignment:
   gravity_align_panorama: true

@@ -100,6 +100,7 @@ def feature_extractor_command(
     capture_type: str = "drone_gps",
     panorama_peak_threshold: float = 0.003,
     panorama_edge_threshold: int = 20,
+    camera_peak_threshold: float = 0.004,
     single_camera: bool = False,
     single_camera_per_folder: bool = False,
     camera_params: str | None = None,
@@ -125,6 +126,8 @@ def feature_extractor_command(
             "--SiftExtraction.peak_threshold", str(panorama_peak_threshold),
             "--SiftExtraction.edge_threshold", str(panorama_edge_threshold),
         ])
+    elif capture_type == "camera" and not siftgpu:  # tuned for the CPU extractor
+        command.extend(["--SiftExtraction.peak_threshold", str(camera_peak_threshold)])
     if camera_params:
         command.extend(["--ImageReader.camera_params", camera_params])
     return command
