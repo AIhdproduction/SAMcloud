@@ -346,6 +346,8 @@ def clean_plan_fingerprint(
     metric = metric_scale_decision(project)
     if metric.known_scale:  # metric / explicitly scaled clouds plan with their known unit; unscaled projects keep their fingerprint
         payload["metric_scale"] = metric.fingerprint_key()
+    elif level is not None:
+        payload["storey_scale"] = _indoor_plan_scale(project, level, plan_settings).units_per_metre
     from samcloud.cad_snap.config import cad_snap_fingerprint
 
     snap_key = cad_snap_fingerprint(project)
@@ -936,6 +938,8 @@ def _generate_indoor_clean_plan(
     report_progress(progress, 0.18, "Building indoor section occupancy")
     plan_scale_info = _indoor_plan_scale(project, level, plan_settings)
     metric_units_per_metre, bands = _indoor_scale_and_bands(level, plan_settings, plan_scale_info.metric)
+    if level.ceiling_z is not None or plan_scale_info.scale_source == "storey_height":
+        metric_units_per_metre = plan_scale_info.units_per_metre  # one scale for all storeys, the bands follow this storey
     # The plan detectors (faces, openings, double walls, rooms, names, furniture) run in storey-normalised units: their
     # binning and thresholds follow the measured storey height, so a plan never depends on the (possibly uncertain)
     # metric scale; ``metric_units_per_metre`` converts the results to metres (plan_model, IFC, area / height texts).
@@ -2114,7 +2118,17 @@ def _indoor_plan_scale(project: Path, level: Level, settings: CleanPlanSettings)
     from samcloud.core.metric_scale import metric_scale_decision, plan_scale
 
     height = None if level.ceiling_z is None else float(level.ceiling_z - level.floor_z)
-    return plan_scale(metric_scale_decision(project), height, settings.nominal_storey_height)
+    return plan_scale(metric_scale_decision(project), _typical_storey_height(project, height), settings.nominal_storey_height)
+
+
+def _typical_storey_height(project: Path, height: float | None) -> float | None:
+    """Median height of the stored storeys: an unscaled building has one scale, not one per storey (they are one IFC)."""
+    from samcloud.dxf.state import load_state
+
+    heights = [float(item["ceiling_z"]) - float(item["floor_z"]) for item in load_state(project).levels
+               if isinstance(item, dict) and item.get("floor_z") is not None and item.get("ceiling_z") is not None]
+    heights = [value for value in heights if value > 0.0]
+    return float(np.median(heights)) if len(heights) > 1 else height
 
 
 def _indoor_scale_and_bands(level: Level, settings: CleanPlanSettings, metric: Any = None) -> tuple[float, dict[str, tuple[float, float]]]:

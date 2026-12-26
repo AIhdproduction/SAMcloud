@@ -79,6 +79,9 @@ def detect_levels(
     for index, (floor, _peak_count, prominence) in enumerate(floor_peaks):
         check_cancel(cancel)
         ceiling = ceilings[floor]
+        above = next((z for z, _, _ in floor_peaks if z - floor >= settings.min_floor_to_ceiling), None)
+        if ceiling is not None and above is not None and ceiling > above:  # own ceiling not seen: this is the one of the storey above
+            ceiling = above
         confidence = min(1.0, prominence / max(settings.min_prominence * 4.0, 1.0))
         if ceiling is not None:
             confidence = min(1.0, confidence + 0.2)

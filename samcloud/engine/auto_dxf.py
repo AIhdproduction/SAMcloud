@@ -219,7 +219,9 @@ def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None
         result["ai_review"] = (steps.get("ai_review") or {}).get("outputs") or {}
         if failed:
             result["reason"] = "; ".join(f"{name}: {error}" for name, error in failed.items())
-        export_building_ifc(project_dir)
+        building = export_building_ifc(project_dir) or {}
+        if not building.get("written"):  # the storeys do not fit together: say so instead of a silent "completed"
+            result.update(status="failed", reason=str(building.get("reason") or "no building IFC"))
         write_site_drawings(project_dir)
     except Exception as error:  # noqa: BLE001 - the storeys are finished and stay
         result.update(status="failed", reason=f"{type(error).__name__}: {error}")
