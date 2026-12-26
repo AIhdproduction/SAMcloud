@@ -457,6 +457,14 @@ def test_pipeline_keeps_the_footprint_body_without_evidence() -> None:
     assert items[0].fit["reason"]
 
 
+def test_pipeline_does_not_take_the_height_of_a_chair_from_its_legs_alone() -> None:
+    rng = np.random.default_rng(17)
+    legs = [box_points(rng, x, x + 0.04, y, y + 0.04, 0.0, 0.25) for x in (0.02, 0.39) for y in (0.02, 0.39)]
+    items = [_item("F031", "Stuhl", "chair", shapely_box(0.0, 0.0, 0.45, 0.45))]
+    reconstruct_items(items, _cloud((scan(rng, *legs), "chair")), units_per_metre=1.0, floor_z=0.0, ceiling_z=2.5, settings=SETTINGS)
+    assert items[0].z_max is None and items[0].z_source == "default"
+
+
 def test_projected_outline_of_a_table_is_its_top() -> None:
     points = table_with_legs(np.random.default_rng(17))
     solids = fit_table(points, FOOTPRINT_TABLE, SETTINGS, (0.0, 1.3))

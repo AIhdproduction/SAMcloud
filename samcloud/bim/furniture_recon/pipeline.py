@@ -202,6 +202,9 @@ def _run_top_for(work: _Work, works: list[_Work], tops: dict[tuple, float]) -> f
     return None if best is None else best[1]
 
 
+_CHAIR_MIN_TOP_M = 0.45
+
+
 def _apply(work: _Work, model: str, solids: list[Solid], mesh: Mesh | None, fit: dict[str, Any]) -> None:
     item = work.item
     frame = work.frame
@@ -417,6 +420,10 @@ def reconstruct_items(
                         fit["before"] = before.as_dict()
         else:
             fit["reason"] = "too few points" if len(points) < settings.min_points else "footprint poorly covered"
+        # the floor-anchored cleaning can cut a sparse chair down to its legs: that is no measured height
+        lowest_top = _CHAIR_MIN_TOP_M if work.family == "chair" else 0.10
+        if accepted and work.family == "chair" and max([s.z1 for s in solids] + ([float(mesh.vertices[:, 2].max())] if mesh is not None else [])) < lowest_top:
+            accepted, fit["reason"] = False, "lower than a seat"
         if accepted:
             fit["model"] = model
             if after is not None:
@@ -439,7 +446,7 @@ def reconstruct_items(
         item.shape_source = "footprint"
         if was_default and len(points) >= 30 and work.family not in ("kitchen_base", "worktop", "kitchen_insert"):
             z_low, z_high = (float(v) for v in np.percentile(points[:, 2], [2, 98]))
-            if z_high >= 0.10:
+            if z_high >= lowest_top:
                 item.z_min = work.frame.z_to_local(z_low if work.hanging and z_low > 0.15 else 0.0)
                 item.z_max = work.frame.z_to_local(z_high)
                 item.z_source = "points"
