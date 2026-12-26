@@ -252,6 +252,34 @@ def columns_once(plan: Any) -> int:
     return before - len(plan.columns) - len(plan.furniture)
 
 
+IN_FLIGHT = 0.7  # share of a piece of furniture over the outline of a flight that puts it in the flight
+UNDER_FLIGHT = 0.4  # of its height that must fit below the flight at its middle: a wedge-shaped cupboard under a stair fills about half
+
+
+def furniture_off_the_flights(plan: Any) -> int:
+    """Remove from ``plan`` the furniture that stands in a flight (its steps were taken for an object); returns how many.
+
+    What has room below the flight, a cupboard under the stair, stays."""
+    upm, kept = float(plan.units_per_metre), []
+    for item in plan.furniture:
+        shape = Polygon(np.asarray(item.footprint, dtype=float)).buffer(0) if item.footprint is not None and len(item.footprint) >= 3 else Polygon()
+        in_flight = False
+        for stair in plan.stairs or []:
+            if shape.is_empty or not stair.get("tread_depth_m") or shape.intersection(Polygon(np.asarray(stair["footprint"], dtype=float)).buffer(0)).area < IN_FLIGHT * shape.area:
+                continue
+            turn, slope = math.radians(float(stair["direction_deg"])), float(stair["riser_height_m"]) / float(stair["tread_depth_m"])
+            run = float((np.asarray((shape.centroid.x, shape.centroid.y)) - np.asarray(stair["start"], dtype=float)) @ (math.cos(turn), math.sin(turn))) / upm
+            bottom = float(item.z_min) if item.z_min is not None else float(plan.floor_z)
+            height = (float(item.z_max) - bottom) / upm if item.z_max is not None else float(item.default_height_m or 0.8)
+            underside = (float(stair["from_z"]) - bottom) / upm + run * slope - float(stair.get("waist_m") or 0.18) * math.hypot(1.0, slope)
+            in_flight |= underside < UNDER_FLIGHT * height
+        if not in_flight:
+            kept.append(item)
+    removed = len(plan.furniture) - len(kept)
+    plan.furniture = kept
+    return removed
+
+
 def walls_end_below_stairs(plan: Any, frames: np.ndarray) -> int:
     """Mark on every flight of ``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) where walls end at its underside
     (``stair["walls_end_below"]``: outlines and plane in plan units); returns the number of flights with such walls.

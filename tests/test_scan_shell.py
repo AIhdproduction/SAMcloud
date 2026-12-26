@@ -584,6 +584,21 @@ def test_openings_take_no_more_from_a_wall_than_stands_there():
     assert apply_openings(short, [SimpleNamespace(**{**vars(hole), "s_min": wall.s_start, "z_min": base})]).net_side_area == pytest.approx(0.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("item, stays", [
+    ({"footprint": [[1.0, 0.1], [2.0, 0.1], [2.0, 0.8], [1.0, 0.8]]}, False),  # on the lowest steps, nothing measured
+    ({"footprint": [[2.6, 0.1], [3.6, 0.1], [3.6, 0.8], [2.6, 0.8]], "z_min": 5.0, "z_max": 6.6}, True),  # a cupboard under the high end
+    ({"footprint": [[2.6, 0.1], [3.6, 0.1], [3.6, 0.8], [2.6, 0.8]], "z_min": 5.0, "z_max": 9.0}, False),  # reaches far through the flight
+    ({"footprint": [[1.0, -0.6], [2.0, -0.6], [2.0, 0.2], [1.0, 0.2]]}, True),  # beside the stair
+])
+def test_no_furniture_stands_in_a_flight(item, stays):
+    from samcloud.scan_cad.evidence import furniture_off_the_flights
+
+    stair = {"footprint": [[1, 0], [4, 0], [4, 0.9], [1, 0.9]], "start": [1.0, 0.45], "direction_deg": 0.0, "riser_height_m": 0.18, "tread_depth_m": 0.25, "from_z": 5.0, "waist_m": 0.2}
+    piece = SimpleNamespace(**{"z_min": None, "z_max": None, "default_height_m": 0.8, **item})
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=5.0, stairs=[stair], furniture=[piece])
+    assert furniture_off_the_flights(plan) == (0 if stays else 1) and bool(plan.furniture) is stays
+
+
 def test_class_points_come_from_the_storey_cloud_of_a_scan_and_from_the_ply_of_a_photo_project(tmp_path):
     import laspy
 
