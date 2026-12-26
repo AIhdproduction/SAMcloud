@@ -221,6 +221,15 @@ def _private(project: Path, path: Path) -> np.ndarray | None:
     return None if pixels is None else privacy_image(project, path, pixels[..., ::-1].copy())
 
 
+def _store(path: Path, image: np.ndarray | None) -> None:
+    """Only the masked picture stays on the disk; without a mask an empty one takes the place of the drawing."""
+    import cv2
+
+    if image is None:
+        image = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+    path.write_bytes(cv2.imencode(".png", np.ascontiguousarray(image[..., ::-1]))[1].tobytes())
+
+
 def handler(ctx: Any, call: Any) -> Any:
     from samcloud.assistant import photos
     from samcloud.assistant.tools import ToolResult, to_json
@@ -255,6 +264,7 @@ def handler(ctx: Any, call: Any) -> Any:
     out = project / "processing_cache" / "splat_views"
     name = f"view_{time.time_ns()}"
     pose = np.column_stack((view.rotation, view.translation)).tolist()
+    image = None
     try:
         drawn = _renderer().render_views(project, [{"name": name, "camera": [view.width, view.height, view.fx, view.fy, view.cx, view.cy],
                                                     "pose": pose}], out)
@@ -262,6 +272,9 @@ def handler(ctx: Any, call: Any) -> Any:
     except Exception as error:  # noqa: BLE001 - optional evidence, the review goes on
         LOGGER.warning("assistant: splat view failed (%s: %s)", type(error).__name__, error)
         return answer(f"the splat could not be drawn ({type(error).__name__})")
+    finally:
+        if (out / f"{name}.png").exists():
+            _store(out / f"{name}.png", image)
     if not drawn:
         return answer("the splat could not be drawn")
     if image is None:
