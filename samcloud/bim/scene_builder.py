@@ -28,7 +28,7 @@ from typing import Any
 
 import numpy as np
 import yaml
-from shapely import STRtree, intersects_xy, make_valid, union_all
+from shapely import STRtree, difference, intersection, intersects_xy, make_valid, union_all
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
@@ -364,6 +364,14 @@ def _safe_union(geometries: list[BaseGeometry]) -> BaseGeometry:
         return union_all(geometries, grid_size=1e-6)
     except GEOSException:
         return unary_union([geometry.buffer(0) for geometry in geometries])
+
+
+def _safe_overlay(operation: Any, one: BaseGeometry, other: BaseGeometry) -> BaseGeometry:
+    """``operation`` (``shapely.difference`` or ``intersection``) with the retry on a precision grid of :func:`_safe_union`."""
+    try:
+        return operation(one, other)
+    except GEOSException:
+        return operation(make_valid(one), make_valid(other), grid_size=1e-6)  # one of them came invalid out of the step before
 
 
 def _clean_polygon(geometry: BaseGeometry) -> Polygon | None:
@@ -3411,22 +3419,22 @@ def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms
             gap = body.distance(bodies[other]) if other > index else 0.0
             if gap > 1e-3 and (gap <= FACADE_SLIT_M or _in_one_line(body, bodies[other])):  # what lies between the two ends
                 ends = [one.intersection(two.buffer(gap + 0.03)) for one, two in ((body, bodies[other]), (bodies[other], body))]
-                bridges += polygons_of(_safe_union(ends).convex_hull.difference(solid))
+                bridges += polygons_of(_safe_overlay(difference, _safe_union(ends).convex_hull, solid))
     if not bridges:
         return []
     closed = _safe_union([solid, *bridges])
     inside = _safe_union([*rooms, closed])
     frame = inside.envelope.buffer(2.0, join_style=2)
-    outdoors = max(polygons_of(frame.difference(inside.buffer(0.02))), key=lambda part: part.area)  # courts and shafts are none
+    outdoors = max(polygons_of(_safe_overlay(difference, frame, inside.buffer(0.02))), key=lambda part: part.area)  # courts and shafts are none
     floor = _safe_union(list(rooms))  # up to the walls, also where its outline keeps away from them
-    floor = _safe_union([floor, *(part for part in polygons_of(floor.buffer(0.3).difference(closed)) if part.intersection(floor).area > 1e-3)])
-    outdoors = outdoors.difference(floor)
+    floor = _safe_union([floor, *(part for part in polygons_of(_safe_overlay(difference, floor.buffer(0.3), closed)) if _safe_overlay(intersection, part, floor).area > 1e-3)])
+    outdoors = _safe_overlay(difference, outdoors, floor)
     added: list[str] = []
     for piece in polygons_of(_safe_union(bridges).buffer(-2e-3).buffer(2e-3)):
         near = piece.buffer(0.05)
         # past the strip the grown floor takes outside where another slit is open, never through a wall
-        open_to = [part for part in polygons_of(piece.buffer(0.15).difference(solid)) if part.intersects(piece)]
-        if piece.area < 0.004 or sum(part.intersection(outdoors).area for part in open_to) < 1e-4 or near.intersection(floor).area < 1e-4:
+        open_to = [part for part in polygons_of(_safe_overlay(difference, piece.buffer(0.15), solid)) if part.intersects(piece)]
+        if piece.area < 0.004 or sum(_safe_overlay(intersection, part, outdoors).area for part in open_to) < 1e-4 or _safe_overlay(intersection, near, floor).area < 1e-4:
             continue
         beside = max(footprints, key=lambda key: near.intersection(footprints[key]).area)
         wall = scene.elements.get(beside)

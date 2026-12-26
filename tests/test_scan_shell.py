@@ -112,6 +112,22 @@ def test_walls_and_rooms_of_an_attic_follow_the_roof(tmp_path):
     assert max(highest) == pytest.approx(3.0, abs=0.05) and min(highest) < 1.4
 
 
+def test_an_overlay_goes_on_when_geos_fails_on_an_invalid_shape():
+    import shapely
+    from shapely.errors import GEOSException
+
+    from samcloud.bim.scene_builder import _safe_overlay
+
+    def difference(one, other, **grid):
+        if not grid or not other.is_valid:
+            raise GEOSException("TopologyException")
+        return shapely.difference(one, other, **grid)
+
+    bow_tie = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
+    assert _safe_overlay(difference, box(0, 0, 2, 2), bow_tie).area == pytest.approx(2.0)
+    assert _safe_overlay(shapely.difference, box(0, 0, 2, 2), box(1, 0, 2, 2)).equals(box(0, 0, 1, 2))
+
+
 def test_the_front_of_rooms_nobody_scanned_keeps_its_height():
     from copy import deepcopy
 
