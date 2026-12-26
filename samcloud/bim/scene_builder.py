@@ -27,7 +27,7 @@ from typing import Any
 
 import numpy as np
 import yaml
-from shapely import make_valid, union_all
+from shapely import STRtree, make_valid, union_all
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
@@ -284,6 +284,7 @@ class SceneBuildReport:
     )  # samcloud.bim.wall_closure.wall_gaps of the built scene (count, max gap, list)
     walls_capped_to_ceiling: int = 0  # walls ending inside the ceiling layer cut to the ceiling underside (no pit in the ceiling)
     ceiling_closures: int = 0  # vertical closures between two ceilings of different height
+    facade_slits_closed: list[str] = field(default_factory=list)  # tags of the wall pieces added between two ends of an outer wall
     walls_under_stairs: list[str] = field(default_factory=list)  # tags of the walls that end at the underside of a flight
     walls_under_roof: list[dict[str, Any]] = field(default_factory=list)  # walls cut at the roof slopes above them (or removed where the roof lies on the floor)
     wall_gaps_closed: list[dict[str, Any]] = field(
@@ -3063,6 +3064,7 @@ def build_scene(
     scene.derived["samcloud_structure"] = structure_counts
     report.walls_under_stairs = _end_walls_below_stairs(scene, plan, footprints)
     if scanned:
+        report.facade_slits_closed = _close_facade_slits(scene, footprints, _room_polygons_m(plan), [Polygon(np.asarray(column["footprint"], dtype=float) / upm) for column in plan.columns if len(column.get("footprint") or []) >= 3], lambda key: _uid(plan, "wall", key))
         report.wall_overlaps = _cut_wall_overlaps(scene, footprints, report.wall_overlaps)
 
     scene.derived["samcloud_frame"] = {
@@ -3363,6 +3365,58 @@ def _close_ceiling_steps(
                     param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.MEASURED},
                 ))
     return count
+
+
+FACADE_SLIT_M = 0.40  # narrower than any door, too narrow for a window without a frame in the points
+
+
+def _close_facade_slits(scene: Scene, footprints: dict[str, BaseGeometry], rooms: list[Polygon], columns: list[Polygon], uid: Any) -> list[str]:
+    """Fill the slits (up to FACADE_SLIT_M) through which a room opens outdoors between two walls or a wall and a column: a tall
+    unit hid the wall there or its two sides were measured apart.  Slits between rooms stay, a door may be planned there."""
+    from samcloud.bim.wall_closure import _polygons as polygons_of
+
+    if not rooms or not footprints:
+        return []
+    bodies = [*footprints.values(), *(shape.buffer(0) for shape in columns)]
+    solid, tree, bridges = _safe_union(bodies), STRtree(bodies), []
+    for index, body in enumerate(bodies):
+        for other in tree.query(body, predicate="dwithin", distance=FACADE_SLIT_M):
+            gap = body.distance(bodies[other]) if other > index else 0.0
+            if gap > 1e-3:  # what lies between the two ends
+                ends = [one.intersection(two.buffer(gap + 0.03)) for one, two in ((body, bodies[other]), (bodies[other], body))]
+                bridges += polygons_of(_safe_union(ends).convex_hull.difference(solid))
+    if not bridges:
+        return []
+    closed = _safe_union([solid, *bridges])
+    inside = _safe_union([*rooms, closed])
+    frame = inside.envelope.buffer(2.0, join_style=2)
+    outdoors = max(polygons_of(frame.difference(inside.buffer(0.02))), key=lambda part: part.area)  # courts and shafts are none
+    floor = _safe_union(list(rooms))  # up to the walls, also where its outline keeps away from them
+    floor = _safe_union([floor, *(part for part in polygons_of(floor.buffer(0.3).difference(closed)) if part.intersection(floor).area > 1e-3)])
+    outdoors = outdoors.difference(floor)
+    added: list[str] = []
+    for piece in polygons_of(_safe_union(bridges).buffer(-2e-3).buffer(2e-3)):
+        near = piece.buffer(0.05)
+        if piece.area < 0.004 or near.intersection(outdoors).area < 1e-4 or near.intersection(floor).area < 1e-4:
+            continue
+        beside = max(footprints, key=lambda key: near.intersection(footprints[key]).area)
+        wall = scene.elements.get(beside)
+        if wall is None or near.intersection(footprints[beside]).is_empty:
+            continue
+        corners = list(piece.minimum_rotated_rectangle.exterior.coords)[:4]
+        sides = [math.dist(corners[0], corners[1]), math.dist(corners[1], corners[2])]
+        if min(sides) < 0.01:
+            continue
+        ends = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in ((corners[0], corners[3]), (corners[1], corners[2]))]
+        if sides[0] < sides[1]:
+            ends, sides = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in ((corners[0], corners[1]), (corners[2], corners[3]))], sides[::-1]
+        tag = f"{wall.name}-{len(added) + 1}s"
+        key = uid(tag)
+        others = [_ring(part) for part in _polygons(piece.minimum_rotated_rectangle.intersection(solid)) if part.area > 1e-6]
+        scene.add(wall.model_copy(update={"id": key, "name": tag, "tag": tag, "params": wall.params.model_copy(update={"start": ends[0], "end": ends[1], "thickness": sides[1], "cut_out": others})}))
+        footprints[key] = piece
+        added.append(tag)
+    return added
 
 
 def _cut_wall_overlaps(scene: Scene, footprints: dict[str, BaseGeometry], overlaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
