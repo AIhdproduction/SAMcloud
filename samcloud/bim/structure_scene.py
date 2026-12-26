@@ -213,13 +213,15 @@ def add_structure_elements(
         for railing in stair.get("railings") or []:
             try:
                 if railing.get("axis"):  # along a curve: the top edge as drawn
+                    bar = railing.get("kind") == "handrail"  # only the bar at the wall
                     scene.add(FenceElement(
-                        id=uid("railing", f"{stair['id']}/{railing['side']}"), name=f"Railing {railing['side']}", storey_id=storey.id,
-                        building_id=building_id, predefined_type="GUARDRAIL",
+                        id=uid("railing", f"{stair['id']}/{railing['side']}"), name=f"{'Handrail' if bar else 'Railing'} {railing['side']}", storey_id=storey.id,
+                        building_id=building_id, predefined_type="HANDRAIL" if bar else "GUARDRAIL",
                         params=FenceParams(axis=[(float(x) / upm, float(y) / upm, float(z) / upm) for x, y, z in railing["axis"]],
-                                           height=float(railing["height_m"]), thickness=0.05),
+                                           height=HANDRAIL_M if bar else float(railing["height_m"]), thickness=0.05),
                         param_origin={"height": ParamOrigin.MEASURED if railing.get("measured") else ParamOrigin.ASSUMED, "axis": ParamOrigin.FITTED},
-                        evidence={"stair_id": uid("stair", str(stair["id"])), "side": str(railing["side"]), "height_measured": bool(railing.get("measured"))}))
+                        evidence={"landing_of" if str(railing["side"]).startswith("landing") else "stair_id": uid("stair", str(stair["id"])), "side": str(railing["side"]),
+                                  "height_measured": bool(railing.get("measured")), "own_axis": float(railing["height_m"])}))
                     counts["railings"] = counts.get("railings", 0) + 1
                     continue
                 scene.add(flight_railing(uid("railing", f"{stair['id']}/{railing['side']}"), params, elevation, str(railing["side"]),
@@ -231,6 +233,7 @@ def add_structure_elements(
     return counts
 
 
+HANDRAIL_M = 0.05  # depth of the bar of a handrail
 FLIGHT_SNAP_RISERS = 1.5  # a flight end this many risers from a floor / landing meets it (the end treads are often unseen)
 
 

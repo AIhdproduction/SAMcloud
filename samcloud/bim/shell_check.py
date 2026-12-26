@@ -61,6 +61,9 @@ def _flights(geometry: Any) -> list[tuple[str, str | None, Polygon, tuple[float,
     for key, stair in geometry.stairs.items():
         (dx, dy), (nx, ny), half = stair.direction, stair.normal, stair.width / 2
         for flight in stair.flights:
+            if getattr(flight, "treads", ()):  # curved or winding: step by step
+                found += [(key, stair.storey_id, Polygon(tread.outline).buffer(0), (0.0, 0.0, tread.top_z), flight.origin[2]) for tread in flight.treads]
+                continue
             x, y, z = flight.origin
             run = max(flight.tread_count, 1) * flight.tread_length
             slope = flight.riser_height / max(flight.tread_length, 1e-6)

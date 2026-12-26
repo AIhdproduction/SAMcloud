@@ -3472,7 +3472,7 @@ def _end_walls_below_stairs(scene: Scene, plan: BuildingPlan, footprints: dict[s
     """Let the walls in a flight end at its underside (``stair["walls_end_below"]``, set where the scan shows no wall above it)."""
     upm, changed = float(plan.units_per_metre), []
     over = [(Polygon([(x / upm, y / upm) for x, y in ring]).buffer(0), (item["plane"][0], item["plane"][1], item["plane"][2] / upm))
-            for stair in plan.stairs or [] for item in [stair.get("walls_end_below") or {}] for ring in item.get("outlines", [])]
+            for stair in plan.stairs or [] for found in [stair.get("walls_end_below") or []] for item in (found if isinstance(found, list) else [found]) for ring in item.get("outlines", [])]
     for key, footprint in footprints.items():
         wall = scene.elements.get(key)
         regions = [(region, plane) for region, plane in over if region.intersection(footprint).area > 1e-4]

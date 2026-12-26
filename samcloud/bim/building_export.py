@@ -450,13 +450,13 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
         new = snap_flight(base, base + params.step_count * params.riser_height, params.step_count, params.riser_height, levels)
         if abs(new[0] - base) < 1e-6 and new[2] == params.step_count and abs(new[3] - params.riser_height) < 1e-9:
             continue
+        for railing_key, railing in list(scene.elements.items()):  # along their own axis: they rise with the flight
+            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key and (params.treads or railing.evidence.get("own_axis")):
+                height, grown = float(railing.evidence.get("own_axis") or railing.params.height), (new[1] - new[0]) / (params.step_count * params.riser_height)
+                axis = [(x, y, new[0] + (z - height - base) * grown + height) for x, y, z in railing.params.axis]
+                scene.elements[railing_key] = railing.model_copy(update={"params": railing.params.model_copy(update={"axis": axis})})
         if params.treads:  # as many risers as treads were drawn: only their height adapts
             riser = (new[1] - new[0]) / params.step_count
-            for railing_key, railing in list(scene.elements.items()):
-                if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key:
-                    height = float(railing.params.height)
-                    axis = [(x, y, new[0] + (z - height - base) * riser / params.riser_height + height) for x, y, z in railing.params.axis]
-                    scene.elements[railing_key] = railing.model_copy(update={"params": railing.params.model_copy(update={"axis": axis})})
             scene.elements[key] = stair.model_copy(update={"params": params.model_copy(update={"base_offset": new[0] - own.elevation, "riser_height": riser})})
             changed += 1
             continue
@@ -465,7 +465,7 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
         scene.elements[key] = stair.model_copy(update={"params": params})
         changed += 1
         for railing_key, railing in list(scene.elements.items()):
-            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key:
+            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key and not railing.evidence.get("own_axis"):
                 scene.elements[railing_key] = flight_railing(
                     railing_key, params, own.elevation, str(railing.evidence.get("side")), float(railing.params.height),
                     bool(railing.evidence.get("height_measured")), railing.storey_id or own.id, railing.building_id, key)
@@ -570,9 +570,41 @@ def _stair_shaft(scene: Scene, stair: StairElement, elevation: float) -> Polygon
             parts += [_stair_footprint(other) for other in scene.elements.values() if isinstance(other, StairElement) and other is not stair and other.storey_id == stair.storey_id
                       and abs(elevation + other.params.base_offset + other.params.step_count * other.params.riser_height - base) <= stair.params.riser_height
                       and _stair_footprint(other).distance(parts[-1]) <= 0.3]
-    if len(parts) == 1:
-        return footprint
-    return unary_union(parts).minimum_rotated_rectangle
+    from samcloud.scan_cad.stair_parts import stair_shaft
+
+    return stair_shaft(parts)
+
+
+def _stair_hole_railings(scene: Scene, xyz: np.ndarray, classes: np.ndarray) -> None:
+    """The railings at the edge of the openings over measured stairs, on the floor the stair arrives at; only where points show them."""
+    from samcloud.ortho.vector.structure.common import LevelPoints
+    from samcloud.scan_cad.stair_parts import rails_along
+
+    seen = np.isin(classes, (RAILING_CLASS,))
+    points = LevelPoints(np.asarray(xyz[seen], dtype=float), np.asarray(classes[seen]), 0.0)
+    for key, stair in list(scene.elements.items()):
+        own = scene.storeys.get(stair.storey_id or "") if isinstance(stair, StairElement) and stair.evidence.get("shaft") else None
+        if own is None:
+            continue
+        top = own.elevation + stair.params.base_offset + stair.params.step_count * stair.params.riser_height
+        upper = next((storey for storey in scene.storeys.values() if storey.elevation > own.elevation + 0.5 and abs(storey.elevation - top) <= STAIR_ARRIVAL_TOLERANCE_M), None)
+        if upper is None:
+            continue
+        # not where the next flight goes on over this one: its railing is there already
+        above = [_stair_footprint(other, sides=RAILING_FLIGHT_SIDE_M) for other in scene.elements.values() if isinstance(other, StairElement) and other.storey_id == upper.id]
+        edge = LineString(_stair_shaft(scene, stair, own.elevation).exterior.coords).difference(unary_union(above))
+        from shapely.ops import linemerge
+
+        edge = linemerge(edge) if edge.geom_type == "MultiLineString" else edge
+        for part in getattr(edge, "geoms", [edge]):
+            path = np.asarray(part.coords)
+            for index, rail in enumerate(rails_along(np.column_stack((path, np.full(len(path), upper.elevation))), points) if len(path) > 1 else []):
+                if rail["kind"] != "railing":
+                    continue
+                scene.add(FenceElement(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/hole/{path[0][0]:.2f}/{path[0][1]:.2f}/{index}")), name="Railing stair opening", storey_id=upper.id,
+                    building_id=stair.building_id, predefined_type="GUARDRAIL", params=FenceParams(axis=rail["axis"], height=rail["height_m"], thickness=0.05),
+                    param_origin={"height": ParamOrigin.MEASURED, "axis": ParamOrigin.FITTED}, evidence={"void_edge": True, "height_measured": True}))
 
 
 def slab_openings_at_stairs(scene: Scene, margin_m: float = 0.05) -> int:
@@ -675,6 +707,8 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     cloud = _analysis_cloud(project_root)
     voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes), scanned=scanned)
     cuts = slab_openings_at_stairs(combined)
+    if scanned and cloud is not None:
+        _stair_hole_railings(combined, *cloud)
     edges_closed = close_storey_edges(combined) if scanned else 0
     site_elements: dict[str, int] = {}
     if scanned:
