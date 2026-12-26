@@ -259,6 +259,7 @@ def claude_code_ready(
     return False, ""
 
 
+RETRY_AFTER_S = 10.0
 _LOGIN_CHECKS: dict[tuple[str, bool], tuple[float, str]] = {}
 LOGIN_CHECK_KEEP_S = 300.0
 
@@ -291,11 +292,13 @@ def cli_account(settings: Any = None) -> dict[str, Any]:
         return {}
 
 
-def login_problem(settings: Any = None, creds: dict[str, Any] | None = None, *, probe: bool = False) -> str:
+def login_problem(settings: Any = None, creds: dict[str, Any] | None = None, *, probe: bool = False,
+                  warn: Callable[[str], None] = LOGGER.warning) -> str:
     """Why the subscription cannot be used now ("" = usable or unknown): asks the CLI for its login state, which needs no
     request to the model.  An expired date is confirmed by one very short request, because the CLI renews a login on its
     own.  ``probe`` (once before a long run) always sends that request: only it shows a used-up limit, which is then
-    named with its reset time.  Never raises; kept for five minutes."""
+    named with its reset time.  Too many requests just now are no used-up limit: asked again after a moment, and the run starts
+with a warning (``warn``) when that did not help.  Never raises; kept for five minutes."""
     token = str((creds or {}).get("claude_oauth_token") or "").strip()
     cli = find_cli(str(getattr(settings, "claude_cli_path", "") or "").strip() or None)
     if cli is None:
@@ -321,9 +324,15 @@ def login_problem(settings: Any = None, creds: dict[str, Any] | None = None, *, 
 
             adapter = get_provider("claude_code", settings, dict(creds or {}))
             adapter.timeout = 60.0
-            answer = adapter.test_connection(str(getattr(settings, "model", "") or "") or None)
+            model = str(getattr(settings, "model", "") or "") or None
+            answer = adapter.test_connection(model)
+            if probe and answer.kind == RateLimited.kind and not answer.quota:
+                time.sleep(RETRY_AFTER_S)
+                answer = adapter.test_connection(model)
             if answer.kind == AuthError.kind:
                 problem = _text("login_expired")
+            elif probe and answer.kind == RateLimited.kind and not answer.quota:
+                warn(f"WARNING: Claude answers with too many requests just now ({answer.message}); the AI review is tried anyway.")
             elif probe and answer.kind == RateLimited.kind:
                 problem = _text("limit_reached").format(detail=answer.message)
         except Exception as error:  # noqa: BLE001 - no network or a limit is no missing login
@@ -406,11 +415,12 @@ def _result_error(message: Any, secrets: tuple[str, ...], resets_at: float | Non
                 detail=f"{_text('not_logged_in')} ({detail})",
             )
         )
-    if status == 429 or re.search(r"rate limit|usage limit|hit your .*limit", lowered):
+    quota = bool(resets_at) or re.search(r"usage limit|hit your .*limit|(weekly|5-hour|session) limit", lowered) is not None
+    if status == 429 or quota or "rate limit" in lowered:
         if resets_at:  # the CLI's own text often names only the time of day
             detail += datetime.fromtimestamp(resets_at).strftime(" - reset: %Y-%m-%d %H:%M")
         return RateLimited(t("assistant.settings.error.rate_limited", detail=detail),
-                           max(0.0, resets_at - time.time()) if resets_at else None)
+                           max(0.0, resets_at - time.time()) if resets_at else None, quota=quota)
     if (
         status == 404
         or "model" in lowered

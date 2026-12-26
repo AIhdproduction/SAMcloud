@@ -57,7 +57,7 @@ def test_the_account_is_read_and_stays_out_of_logs_and_messages(monkeypatch: pyt
     secretfile.write_private_yaml(ai_settings.user_settings_path(), {
         "enabled": True, "auto_review": True, "provider": "claude_code", "model": "claude-x", "privacy_ack_cloud": True})
     lines: list[str] = []
-    _cli(monkeypatch, STATE, ConnectionResult(False, RateLimited.kind, "resets 12am"))
+    _cli(monkeypatch, STATE, ConnectionResult(False, RateLimited.kind, "resets 12am", quota=True))
     assert ai_review.announce(None, lines.append, ai_review=True)
     text = " ".join(lines) + caplog.text
     assert MAIL not in text and ORG not in text
@@ -69,11 +69,23 @@ def test_the_account_is_read_and_stays_out_of_logs_and_messages(monkeypatch: pyt
 
 def test_a_used_up_limit_is_named_with_its_reset_before_the_long_run(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = SimpleNamespace(model="claude-x", claude_cli_path="")
-    asked = _cli(monkeypatch, STATE, ConnectionResult(False, RateLimited.kind, "weekly limit - reset: 2099-01-02 00:00"))
+    asked = _cli(monkeypatch, STATE, ConnectionResult(False, RateLimited.kind, "weekly limit - reset: 2099-01-02 00:00", quota=True))
     problem = claude_code.login_problem(settings, {}, probe=True)
     assert "limit" in problem and "2099-01-02 00:00" in problem and asked == ["claude-x"]
     asked = _cli(monkeypatch, STATE, ConnectionResult(True, "ok", ""))
     assert claude_code.login_problem(settings, {}, probe=True) == "" and len(asked) == 1
+
+
+def test_too_many_requests_just_now_do_not_stop_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings, busy, warnings = SimpleNamespace(model="claude-x", claude_cli_path=""), ConnectionResult(False, RateLimited.kind, "429 rate limit"), []
+    monkeypatch.setattr(claude_code, "RETRY_AFTER_S", 0.0)
+    asked = _cli(monkeypatch, STATE, busy)
+    assert claude_code.login_problem(settings, {}, probe=True, warn=warnings.append) == ""
+    assert len(asked) == 2 and "too many requests" in warnings[0]  # asked again once, then started with a warning
+    for text, status, resets, quota in (("API Error: rate limit exceeded", 429, None, False), ("Too many requests", 429, None, False),
+                                        ("You've hit your weekly limit", None, None, True), ("rejected", 429, time.time() + 60, True)):
+        error = claude_code._result_error(SimpleNamespace(result=text, errors=None, api_error_status=status, subtype="x"), (), resets)
+        assert isinstance(error, RateLimited) and error.quota is quota, text
 
 
 def test_the_reset_time_of_the_program_reaches_the_error() -> None:
