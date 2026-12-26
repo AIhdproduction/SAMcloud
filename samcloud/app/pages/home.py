@@ -439,6 +439,11 @@ def _render_project_workspace(project: dict | None) -> None:
             ).props("outline").classes("sam-button-secondary q-mt-md q-ml-sm").tooltip(
                 t("home.workspace.reclassify_tooltip")
             )
+        if workflow.get("classification") == "completed":  # an automatic decision the user can change in the settings
+            from samcloud.app.pages.settings import scene_text
+
+            if found := scene_text(state.active_project_directory):
+                ui.label(found).classes("text-sm sam-muted q-mt-md").mark("scene-found")
         if project.get("processing", {}).get("last_error"):
             ui.label(str(display_progress_text(project["processing"]["last_error"]))).classes("text-red-4 text-sm q-mt-md")
 

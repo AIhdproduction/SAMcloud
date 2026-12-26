@@ -942,6 +942,7 @@ def _title_page(ctx: _Ctx) -> list[Any]:
             (tr("title.version"), version or ctx.missing(data, "samcloud_version"), None),
             (tr("title.capture"), ctx.lookup("capture", data["capture_type"]) if data.get("capture_type") else ctx.missing(data, "capture_type"), None),
             (tr("title.class_set"), ctx.lookup("classset", data["class_set"]) if data.get("class_set") else ctx.missing(data, "class_set"), None),
+            *([(tr("title.scene_decision"), tr.scene_reason(found), None)] if (found := _d(data.get("scene_decision"))) else []),
             (tr("title.crs"), tr("title.crs_local") if str(crs).upper() == "LOCAL" else str(crs or ctx.missing(data, "crs")), None),
             (tr("title.control_mode"), tr("title.mode_with") if data.get("control_points_mode") == "with" else tr("title.mode_without")
              if data.get("control_points_mode") == "without" else "–", None),

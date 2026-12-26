@@ -58,7 +58,9 @@
     "outdoor": "Die Kamera stand immer im Freien ({outside} von {samples} geprüften Bildern).",
     "only_indoor": "Die Bilder zeigen nur den Innenbereich: Es gibt nichts zu verbinden.",
     "only_outdoor": "Die Bilder zeigen nur den Aussenbereich: Es gibt nichts zu verbinden.",
-    "unclear": "Weder Himmel noch Decke sind zu sehen. Wähle die Umgebung selbst, wenn das nicht stimmt."
+    "balcony": "Kurzer Aufenthalt auf einem Balkon oder einer Terrasse ({outside} von {samples} geprüften Bildern): Das gehört zur Wohnung. Wähle «Innen und aussen», wenn auch Fassade und Umgebung ins Modell sollen.",
+    "drone": "Eine Drohne mit GPS fliegt im Freien. Wähle «Innen und aussen», wenn auch Innenräume dabei sind.",
+    "unclear": "Weder ein Raum (Decke mit Innenwänden oder Möbeln) noch das Freie ist klar zu sehen; darum gilt aussen. Wähle die Umgebung selbst, wenn das nicht stimmt."
   },
   "classification": {
     "title": "Klassifizierung",

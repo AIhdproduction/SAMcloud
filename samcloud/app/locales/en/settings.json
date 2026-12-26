@@ -58,7 +58,9 @@
     "outdoor": "The camera was always outdoors ({outside} of {samples} checked pictures).",
     "only_indoor": "The pictures show only the inside: there is nothing to combine.",
     "only_outdoor": "The pictures show only the outside: there is nothing to combine.",
-    "unclear": "Neither sky nor ceiling is visible. Choose the surroundings yourself if this is wrong."
+    "balcony": "Short stay on a balcony or terrace ({outside} of {samples} checked pictures): that belongs to the flat. Choose \"Indoor and outdoor\" if the facade and the surroundings should be modelled too.",
+    "drone": "A drone with GPS flies outdoors. Choose \"Indoor and outdoor\" if rooms were captured too.",
+    "unclear": "Neither a room (ceiling with interior walls or furniture) nor the open is clearly visible, so it counts as outdoors. Choose the surroundings yourself if this is wrong."
   },
   "classification": {
     "title": "Classification",

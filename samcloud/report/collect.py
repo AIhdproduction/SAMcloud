@@ -224,6 +224,7 @@ def _title(b: _Builder, config: dict[str, Any], config_error: str | None) -> Sec
     software = _dict(_dict(processing).get("software"))
     if processing and software:
         b.run = True
+    from samcloud.engine.scene_detect import read_report
     from samcloud.scan_cad.project import is_combined
 
     crs = settings.get("export_crs")
@@ -240,6 +241,7 @@ def _title(b: _Builder, config: dict[str, Any], config_error: str | None) -> Sec
         "samcloud_version": software.get("version"), "git_hash": software.get("git_hash"),
         "capture_type": settings.get("capture_type") or acquisition.get("type"),
         "class_set": "both" if is_combined(b.project_dir) else settings.get("class_set"), "crs": crs or None,
+        "scene_decision": found if (found := read_report(b.project_dir)).get("choice") in ("auto", "both") else None,
         "overview_image": overview, "control_points_mode": mode,
     }
     b.derived = True

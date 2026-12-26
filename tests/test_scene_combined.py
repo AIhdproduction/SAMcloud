@@ -13,24 +13,29 @@ from samcloud.engine import scene_detect as detect
 from samcloud.engine import scene_zones as zones
 
 
-def view(sky=0.0, ceiling=0.0, window=0.0, sky_in_window=0.0):
-    return {"sky": sky, "ceiling": ceiling, "window": window, "sky_in_window": sky_in_window}
+def view(sky=0.0, ceiling=0.0, window=0.0, sky_in_window=0.0, room=0.0, open=0.0, terrace=0.0):  # noqa: A002 - names of the evidence
+    return {"sky": sky, "ceiling": ceiling, "window": window, "sky_in_window": sky_in_window, "room": room, "open": open, "terrace": terrace}
 
 
-ROOM = {"image": view(ceiling=0.25)}
-GARDEN = {"image": view(sky=0.3)}
-GLASS_FRONT = {"image": view(ceiling=0.2, window=0.4, sky_in_window=0.15)}
-OPEN_DOOR = {"image": view(ceiling=0.15, sky=0.1)}
+ROOM = {"image": view(ceiling=0.25, room=0.4)}
+GARDEN = {"image": view(sky=0.3, open=0.4)}
+GLASS_FRONT = {"image": view(ceiling=0.2, window=0.4, sky_in_window=0.15, room=0.2)}
+OPEN_DOOR = {"image": view(ceiling=0.15, sky=0.1, room=0.3)}
 WALL = {"image": view()}
+FACES = ("front", "right", "back", "left")
 
 
-def pano(sky_up=0.0, ceiling_up=0.0, sky_around=(0.0, 0.0, 0.0, 0.0)):
-    return {"up": view(sky=sky_up, ceiling=ceiling_up), **{name: view(sky=value) for name, value in zip(("front", "right", "back", "left"), sky_around)}}
+def pano(sky_up=0.0, ceiling_up=0.0, sky=(0.0,) * 4, ceiling=(0.0,) * 4, room=(0.0,) * 4, open=(0.0,) * 4, terrace=(0.0,) * 4):  # noqa: A002
+    return {"up": view(sky=sky_up, ceiling=ceiling_up),
+            **{face: view(sky=s, ceiling=c, room=r, open=o, terrace=t) for face, s, c, r, o, t in zip(FACES, sky, ceiling, room, open, terrace)}}
 
 
-SHELTER = pano(ceiling_up=0.9, sky_around=(0.3, 0.25, 0.2, 0.0))
-HALL = pano(ceiling_up=0.9)
-SQUARE = pano(sky_up=0.9, sky_around=(0.4, 0.4, 0.4, 0.4))
+LIVING = pano(ceiling_up=0.8, ceiling=(0.15,) * 4, room=(0.5,) * 4)
+SHELTER = pano(ceiling_up=0.9, sky=(0.3, 0.25, 0.2, 0.0), open=(0.3, 0.3, 0.3, 0.3))
+SQUARE = pano(sky_up=0.9, sky=(0.4,) * 4, open=(0.4,) * 4)
+BALCONY = pano(sky_up=0.7, sky=(0.13, 0.16, 0.44, 0.41), open=(0.45, 0.03, 0.16, 0.3), terrace=(0.07, 0.05, 0.12, 0.09))  # as measured on one
+TERRACE = pano(ceiling_up=0.8, sky=(0.17, 0.0, 0.0, 0.13), ceiling=(0.0, 0.15, 0.0, 0.06), room=(0.03, 0.11, 0.05, 0.05),
+               open=(0.3, 0.0, 0.2, 0.01), terrace=(0.43, 0.0, 0.36, 0.45))  # roofed, open on two sides, as measured
 
 
 def scene(*parts):
@@ -45,8 +50,8 @@ def scene(*parts):
     ([(ROOM, 30), (GARDEN, 2), (ROOM, 30)], "indoor"),  # a wrong single picture
     ([(GARDEN, 40)], "outdoor"),
     ([(SQUARE, 30), (SHELTER, 12), (SQUARE, 30)], "outdoor"),  # a shelter has a roof, but open sides
-    ([(ROOM, 40), (GARDEN, 8), (ROOM, 40)], "both"),  # stepping out on the balcony with the camera
-    ([(SQUARE, 30), (HALL, 30)], "both"),
+    ([(ROOM, 40), (GARDEN, 8), (ROOM, 40)], "both"),  # a walk on the lawn
+    ([(SQUARE, 30), (LIVING, 30)], "both"),
     ([(ROOM, 20), (WALL, 10), (GARDEN, 20)], "both"),
 ])
 def test_scene_of_a_capture(parts, expected):
@@ -56,7 +61,7 @@ def test_scene_of_a_capture(parts, expected):
 def test_reason_names_the_window_and_the_unclear_case():
     assert scene((GLASS_FRONT, 20))["reason"] == "window_view"
     assert detect.decide({"a": WALL}, fallback="indoor") | {"sides": {}} == {
-        "scene": "indoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
+        "scene": "outdoor", "reason": "unclear", "samples": 1, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
 
 
 def test_a_short_visit_outside_counts_when_the_user_says_both():
@@ -288,45 +293,100 @@ def test_pipeline_settles_the_scene_before_the_model(tmp_path, monkeypatch):
     assert (args.class_set, args.combined, len(commands)) == ("outdoor", False, 1)
 
 
-def test_plain_white_ceiling_taken_for_sky_is_inside():
-    def views(up_sky, sky, ceiling):
-        view = lambda sky, ceiling: {"sky": sky, "sky_in_window": 0.0, "ceiling": ceiling, "window": 0.0}  # noqa: E731
-        return {"up": view(up_sky, 0.0), **{face: view(value, ceiling) for face, value in zip(("front", "right", "back", "left"), sky)}}
-
-    assert detect.frame_score(views(1.0, (0, 0, 0, 0), 0.4)) == -1  # measured in a flat with white ceilings
-    assert detect.frame_score(views(0.9, (0, 0, 0, 0.97), 0.12)) == -1  # one white wall in front of the camera
-    assert detect.frame_score(views(1.0, (0, 0, 0, 0), 0.0)) == 0  # nothing around confirms either
-    assert detect.frame_score(views(0.6, (0.2, 0.0, 0.03, 0.1), 0.0)) == 1
+def test_a_white_ceiling_or_wall_taken_for_sky_is_inside():
+    assert detect.frame_score(pano(sky_up=1.0, ceiling=(0.4,) * 4, room=(0.4,) * 4)) == -1
+    white_wall = pano(sky_up=0.9, sky=(0.0, 0.0, 0.0, 0.97), ceiling=(0.12,) * 4, room=(0.6, 0.6, 0.5, 0.0))  # one side, measured in a flat
+    assert detect.frame_score(white_wall) <= -detect.CLEAR
+    assert detect.frame_score(pano(sky_up=1.0)) == 0  # nothing around confirms either
 
 
 def test_a_flat_with_an_open_balcony_door_and_windows_stays_inside():
-    """The view through glass and an open door is no outside, however long the camera stands before it; only a camera out in the open is."""
-    def room(up, sky, ceiling):
-        return {"up": up, **{face: view(sky=s, ceiling=c) for face, s, c in zip(("front", "right", "back", "left"), sky, ceiling)}}
-
-    ceiling, white = view(ceiling=0.9), view(sky=0.95)  # a white ceiling is taken for sky
-    around = (0.05, 0.15, 0.4, 0.4)  # little ceiling beside the open door, much behind the camera
-    door = (0.3, 0.12, 0.0, 0.0)  # the open door, and a window whose frame was not found
-    corner = (0.3, 0.12, 0.08, 0.0)  # windows on three sides
-    plain = room(ceiling, (0, 0, 0, 0), around)
-    for views in (room(ceiling, door, around), room(white, door, around), room(ceiling, corner, around), room(white, corner, around)):
-        assert detect.frame_score(views) == -1
-        assert scene((plain, 20), (views, 30), (plain, 10))["scene"] == scene((views, 60))["scene"] == "indoor"
-    bare = room(white, door, (0, 0, 0, 0))  # nothing tells whether that is a ceiling or the sky: the pictures around it decide
-    assert detect.frame_score(bare) == 0 and scene((plain, 20), (bare, 20), (plain, 20))["scene"] == "indoor"
-    assert scene((plain, 40), (SQUARE, 10), (bare, 5), (plain, 5))["scene"] == "both"  # really out in the open
-    under_trees = room(view(sky=0.34, ceiling=0.34), (0.135, 0.074, 0.125, 0.316), (0.017, 0.118, 0.059, 0.015))  # measured on a playground
-    assert detect.frame_score(under_trees) >= detect.CLEAR
+    """The view through glass and an open door is no outside, however long the camera stands before it."""
+    around, room = (0.05, 0.15, 0.4, 0.4), (0.2, 0.3, 0.5, 0.5)  # little of the room beside the open door, much behind the camera
+    for up in ({"ceiling_up": 0.9}, {"sky_up": 0.95}):  # a white ceiling is taken for sky
+        for sky in ((0.3, 0.12, 0.0, 0.0), (0.3, 0.12, 0.08, 0.0)):  # the open door and a window, or windows on three sides
+            door = pano(**up, sky=sky, ceiling=around, room=room)
+            assert detect.frame_score(door) <= -detect.CLEAR
+            assert scene((LIVING, 20), (door, 30), (LIVING, 10))["scene"] == scene((door, 60))["scene"] == "indoor"
 
 
-def test_roofs_seen_by_a_drone_are_no_ceilings():
-    roof = {"image": {"sky": 0.0, "sky_in_window": 0.0, "ceiling": 0.15, "window": 0.0}}
-    samples = {str(index): roof for index in range(20)}
-    assert detect.decide(samples, "outdoor")["scene"] == "outdoor"
-    assert detect.decide(samples, "indoor")["scene"] == "indoor"
+@pytest.mark.parametrize("place", [BALCONY, TERRACE, pano(sky_up=0.7, sky=(0.2,) * 4)])  # the last: only the sky was recognised
+@pytest.mark.parametrize("stay", [1, 4, 5, 12, 19])
+def test_a_visit_to_the_balcony_belongs_to_the_flat(stay, place):
+    result = scene((LIVING, 30), (place, stay), (LIVING, 30 - stay))
+    assert result["scene"] == "indoor" and (stay < detect.MIN_STAY or result["reason"] == "balcony" and result["outside"] == stay)
+    garden = scene((LIVING, 30), (SQUARE, stay), (LIVING, 30 - stay))  # the same time on the lawn
+    assert garden["scene"] == ("indoor" if stay < detect.MIN_STAY else "both")
+    samples = {f"{index:02d}": place if index >= 60 - stay else LIVING for index in range(60)}
+    assert detect.decide(samples, wanted="both")["scene"] == "both"  # the user decides
 
 
-def test_a_drone_capture_with_pictures_taken_inside_is_both(tmp_path, monkeypatch):
+def test_a_garden_beside_the_terrace_counts():
+    assert scene((LIVING, 45), (TERRACE, 3), (SQUARE, 6), (LIVING, 10))["scene"] == "both"  # out over the terrace into the garden
+    assert scene((LIVING, 20), (BALCONY, 7), (LIVING, 20), (SQUARE, 6), (LIVING, 10))["scene"] == "both"  # the balcony first, later around the house
+
+
+def test_a_long_stay_outside_is_no_visit():
+    assert scene((LIVING, 40), (BALCONY, 20))["scene"] == "both"
+
+
+COVERED_TERRACE = pano(ceiling_up=0.8, sky=(0.08, 0.08, 0.08, 0.0), ceiling=(0.15,) * 4, open=(0.3, 0.3, 0.3, 0.1))
+ARCADE = pano(ceiling_up=0.8, sky=(0.15, 0.0, 0.15, 0.0), ceiling=(0.2,) * 4, open=(0.2, 0.4, 0.2, 0.1))
+CARPORT = pano(ceiling_up=0.8, sky=(0.1, 0.1, 0.1, 0.0), ceiling=(0.1,) * 4, open=(0.3, 0.3, 0.3, 0.0), room=(0.0, 0.0, 0.0, 0.1))
+
+
+@pytest.mark.parametrize("parts, expected", [
+    ([(pano(open=(0.8,) * 4), 60)], "outdoor"),  # a forest: no sky
+    ([(pano(sky_up=0.08, sky=(0.02, 0.02, 0.0, 0.0), open=(0.6, 0.5, 0.4, 0.4)), 60)], "outdoor"),  # a yard under trees
+    ([({"image": view(open=0.7, window=0.2)}, 60)], "outdoor"),  # a facade from near by
+    ([(COVERED_TERRACE, 60)], "outdoor"),
+    ([(ARCADE, 60)], "outdoor"),
+    ([(LIVING, 30), (CARPORT, 30)], "both"),  # a house with a large open carport
+])
+def test_the_open_without_sky_is_not_inside(parts, expected):
+    assert scene(*parts)["scene"] == expected
+
+
+@pytest.mark.parametrize("roofed", [COVERED_TERRACE, ARCADE, CARPORT])
+def test_a_roof_without_a_room_is_never_inside(roofed):
+    bare = {face: {**seen, "open": 0.0} for face, seen in roofed.items()}  # not even the surroundings were recognised
+    assert scene((bare, 60))["scene"] == scene((WALL, 60))["scene"] == "outdoor"
+    boards = {"image": view(room=0.5)}  # a wall of boards taken for a room
+    assert scene((boards, 60))["scene"] == "outdoor" and scene((boards, 60))["reason"] == "unclear"
+
+
+def test_shares_of_a_picture():
+    import numpy
+
+    def mask(rows, columns=slice(None)):
+        found = numpy.zeros((60, 60), dtype=bool)
+        found[rows, columns] = True
+        return found
+
+    nothing = mask(slice(0))
+    found = {**dict.fromkeys(detect.SceneEvidence.PROMPTS, nothing), "sky": mask(slice(0, 30)), "window": mask(slice(None), slice(0, 30)),
+             "land": mask(slice(30, 60)), "trees": mask(slice(20, 40)), "railing": mask(slice(0, 30)), "terrace": mask(slice(15, 45))}
+    shares = detect.view_shares(found)
+    assert shares["sky"] == shares["sky_in_window"] == 0.25 and shares["terrace"] == 0.375 and shares["open"] == 0.25 and shares["room"] == 0
+    both = detect.view_shares({**dict.fromkeys(found, nothing), "wall": mask(slice(0, 30)), "facade": mask(slice(0, 40))})
+    assert both["room"] == 0 and both["open"] == round(10 / 60, 3)  # taken for both: tells nothing
+
+
+def test_an_automatic_drone_capture_is_outside_without_a_look(tmp_path, monkeypatch):
+    from samcloud.engine import pipeline
+
+    monkeypatch.setattr(detect, "DroneEvidence", lambda: pytest.fail("no picture is looked at"))
+    monkeypatch.setattr(pipeline, "run", lambda *_, **__: pytest.fail("no process is started"))
+    room = {"image": {"room": 0.45, "open": 0.15}}
+    assert detect.decide({str(index): room for index in range(60)}, "outdoor")["scene"] == "outdoor"
+    args = SimpleNamespace(class_set="auto", capture_type="drone_gps", outdir=str(tmp_path / "products"), images=str(tmp_path), panorama_workdir=None, refine_from_cache=False)
+    for images in (tmp_path, None):  # a new capture, and a later step
+        args.class_set = "auto"
+        pipeline._use_scene(args, tmp_path, None, images, tmp_path / "list.txt")
+        assert (args.class_set, args.combined) == ("outdoor", False) and detect.read_report(tmp_path)["reason"] == "drone" and detect.is_current(tmp_path)
+
+
+def test_rooms_in_a_drone_capture_count_when_the_user_says_both(tmp_path, monkeypatch):
     names = [f"{index:03d}.jpg" for index in range(60)]
     monkeypatch.setattr(detect, "_read_image", lambda path: int(path.stem))
     flight, room = {"room": 0.0, "open": 0.8}, {"room": 0.45, "open": 0.15}  # with a window
@@ -335,14 +395,26 @@ def test_a_drone_capture_with_pictures_taken_inside_is_both(tmp_path, monkeypatc
 
     def found(*parts):
         views[:] = [picture for picture, count in parts for _ in range(count)]
-        return detect.detect(tmp_path, names, fallback="outdoor")
+        return detect.detect(tmp_path, names, fallback="outdoor", wanted="both")
 
     views = []
     report, sides = found((flight, 45), (room, 15))
     assert report["scene"] == "both" and sides["010.jpg"] == "outdoor" and sides["050.jpg"] == "indoor"
     assert found((flight, 60))[0]["scene"] == "outdoor"
     assert found((flight, 30), (facade, 30))[0]["scene"] == "outdoor"
-    assert found((flight, 30), (room, 3), (flight, 27))[0]["scene"] == "outdoor"  # single wrong pictures
+    monkeypatch.setattr(detect, "DroneEvidence", lambda: pytest.fail("no picture is looked at"))
+    assert detect.detect(tmp_path, names, fallback="outdoor")[0]["scene"] == "outdoor"  # automatic
+
+
+@pytest.mark.parametrize("scene_found, said", [("outdoor", False), ("indoor", True), ("both", True)])
+def test_flurseg_note_follows_the_settled_scene(tmp_path, monkeypatch, capsys, scene_found, said):
+    from samcloud.engine import pipeline
+
+    monkeypatch.setattr(detect, "resolve_scene", lambda *_: scene_found)
+    monkeypatch.setattr(pipeline, "run", lambda *_, **__: None)
+    args = SimpleNamespace(class_set="auto", capture_type="camera", classification_engine="flurseg")
+    pipeline._use_scene(args, tmp_path, None, tmp_path, tmp_path / "list.txt")
+    assert ("FlurSeg is outdoor only" in capsys.readouterr().out) is said
 
 
 def test_reclassifying_after_a_changed_setting_looks_at_the_pictures(tmp_path, monkeypatch):
@@ -494,6 +566,36 @@ def test_a_strip_in_the_air_is_no_fence(bottom, over_house, floats):
     assert _floats(fence, terrain, box(0, 0, 10, 10)) is floats
     wall = SimpleNamespace(params=SimpleNamespace(axis=[(0, y), (8, y)], footprint=None, base_z=bottom, top_z=bottom + 1))
     assert _floats(wall, terrain, box(0, 0, 10, 10)) is floats
+
+
+@pytest.mark.parametrize("scanned", [True, False])
+def test_a_scan_keeps_what_it_measured_in_the_air_and_on_far_ground(scanned):
+    """The railing of a footbridge 4 m above the road, and a wall whose yard is hidden from the scanner: both were measured."""
+    from shapely.geometry import Point, box
+
+    from samcloud.scan_cad.outdoor import _site_ground, _sorted_out
+
+    def ground(key, x0, y0, x1, y1):
+        corners = [(x, y, 0.0) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        return SimpleNamespace(id=key, kind="terrain", building_id=None, params=SimpleNamespace(vertices=corners, triangles=[(0, 1, 2), (0, 2, 3)]))
+
+    def fence(key, x, bottom):
+        return SimpleNamespace(id=key, kind="fence", building_id=None, params=SimpleNamespace(
+            axis=[(x, -3, bottom + 1), (x + 4, -3, bottom + 1)], height=1.0, bottom_z=[bottom, bottom]))
+
+    elements = [ground("road", -20, -5, 10, 15), ground("yard", 40, -4, 44, 0), fence("garden", 0, 0.0), fence("bridge", 0, 4.4), fence("wall", 40, 0.0)]
+    outdoor, house = SimpleNamespace(elements={item.id: item for item in elements}), box(11.5, 0, 20, 10)
+    area, _, _, alone = _site_ground(outdoor, house, scanned)
+    assert area.intersects(Point(42, -2)) is scanned and alone == (set() if scanned else {"wall"})
+    from samcloud.scan_cad.outdoor import _floats
+
+    terrain = np.array([[x, y, 0.0] for x in range(-20, 11) for y in range(-5, 16)], dtype=float)
+    assert _floats(elements[3], terrain, box(11.5, 0, 20, 10)) and not _floats(elements[2], terrain, box(11.5, 0, 20, 10))
+    from samcloud.bim.core.model import TerrainElement
+
+    mesh = TerrainElement.model_construct(id="mesh", kind="terrain", building_id=None, params=SimpleNamespace(vertices=terrain.tolist(), triangles=[]))
+    outdoor.elements["mesh"] = mesh
+    assert _sorted_out(outdoor, house, scanned)[1] == (set() if scanned else {"bridge"})
 
 
 @pytest.mark.parametrize("size, height, place, front", [
@@ -786,3 +888,21 @@ def test_a_ceiling_seen_by_few_pictures_still_closes_the_storey_of_a_combined_ca
         return [(round(level["floor_z"], 1), round(level["ceiling_z"], 1)) for level in levels.detect_scan_levels(tmp_path, DxfProjectState(), xyz, codes)]
 
     assert heights(True) == heights(False) == [(0.0, 2.5)]
+
+
+@pytest.mark.parametrize("language, words", [("de", ("Balkon", "Innen und aussen")), ("en", ("balcony", "Indoor and outdoor"))])
+def test_the_reason_is_shown_where_the_user_can_change_it(tmp_path, monkeypatch, language, words):
+    from samcloud.app import i18n
+    from samcloud.app.pages.settings import CLASS_SET_OPTIONS, scene_text
+    from samcloud.report.collect import collect_protocol_data
+    from samcloud.report.i18n_text import Translator
+
+    monkeypatch.setattr(i18n, "current_language", lambda: language)
+    (tmp_path / "project.samcloud.yml").write_text("project: {name: flat}\n", encoding="utf-8")
+    monkeypatch.setattr(detect, "detect", lambda *_: (scene((LIVING, 55), (BALCONY, 5)), {}))
+    assert detect.resolve_scene(tmp_path, "auto", tmp_path, ()) == "indoor"
+    shown = scene_text(tmp_path)
+    reason = Translator(language).scene_reason(collect_protocol_data(tmp_path).section("title").data["scene_decision"])
+    assert reason in shown and "5" in reason and "60" in reason and all(word in reason for word in words) and CLASS_SET_OPTIONS["both"] in reason
+    for key in ("both", "indoor", "window_view", "outdoor", "only_indoor", "only_outdoor", "balcony", "drone", "unclear"):
+        assert Translator(language).scene_reason({"reason": key})

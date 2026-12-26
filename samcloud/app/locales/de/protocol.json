@@ -70,6 +70,7 @@
   "version": "SAMcloud-Version",
   "capture": "Aufnahmeart",
   "class_set": "Klassensatz",
+  "scene_decision": "Innen oder aussen",
   "crs": "Koordinatensystem",
   "control_mode": "Passpunkte",
   "overview": "Übersichtsbild",

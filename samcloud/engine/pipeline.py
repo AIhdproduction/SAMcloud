@@ -3748,20 +3748,22 @@ def _use_scene(args, project: Path, summary: RunSummary | None = None, images_di
     from samcloud.engine.scene_detect import is_current, read_report, resolve_scene
 
     choice, fallback = args.class_set, "outdoor" if args.capture_type == "drone_gps" else "indoor"
-    if choice in ("auto", "both") and images_dir is None and not (
+    look = choice == "both" or choice == "auto" and fallback == "indoor"  # a drone flies outside
+    if look and images_dir is None and not (
             "samples" in read_report(project) if args.refine_from_cache else is_current(project)):  # cached scores keep their classes
         # classified again after the setting or the rules changed: look at the pictures of the finished model
         image_list = Path(args.outdir).resolve() / "image_list.txt"
         images_dir = next((folder for folder in (Path(args.images) if args.images else None, Path(args.panorama_workdir) / "cubemap" if args.panorama_workdir else None)
                            if folder is not None and folder.is_dir()), None) if image_list.is_file() else None
-    if choice in ("auto", "both") and images_dir is not None:  # in its own process: SAM3 leaves the graphics card before COLMAP
+    if look and images_dir is not None:  # in its own process: SAM3 leaves the graphics card before COLMAP
         run([sys.executable, "-m", "samcloud.engine.scene_detect", "--project", str(project), "--choice", choice, "--fallback", fallback,
              "--images", str(images_dir), "--image-list", str(image_list)], summary=summary, stage="Inside or outside")
     scene = resolve_scene(project, choice, None, (), fallback)
-    if choice in ("indoor", "outdoor"):
-        args.combined = False
-        return
     args.class_set, args.combined = ("indoor", True) if scene == "both" else (scene, False)
+    if getattr(args, "classification_engine", None) == "flurseg" and args.class_set != "outdoor":  # only now "auto" is settled
+        print("FlurSeg is outdoor only; the indoor class set is classified with SAM3.")
+    if choice in ("indoor", "outdoor"):
+        return
     print(f"Capture shows: {scene} (setting: {choice}; reports/scene_detection.json)")
     _store_class_set(project, args.class_set)
     if _AUTO_DXF_REQUEST:
@@ -4060,8 +4062,6 @@ def main():
         ap.error("--resume-classification cannot be combined with --resume-dense-stereo")
     if args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification or args.resume_dense_stereo:
         _use_scene(args, Path(args.outdir).resolve().parent)
-    if args.classification_engine == "flurseg" and args.class_set != "outdoor":
-        print("FlurSeg is outdoor only; the indoor class set is classified with SAM3.")
 
     progress = ProgressTracker(Path(args.progress_file)) if args.progress_file else None
     if progress:

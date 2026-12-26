@@ -2,9 +2,14 @@
 """Does a photo capture show the inside of a building, the outside, or both?
 
 The capture setting "Automatic" asks this module once, before the camera model is built.  Every sampled picture is
-judged by where its CAMERA stands, not by what it sees: sky counts only outside of windows and glazed doors, a ceiling
-only without open sky at eye level (a shelter has a roof and open sides).  Unclear pictures follow their neighbours in
-the recording.  "Both" needs a longer stay on each side.
+judged by where its CAMERA stands, not by what it sees: sky, trees, land and facades count only outside of windows and
+glazed doors, and against the walls, floors and furniture of a room.  A roof alone is no room: a covered terrace, an
+arcade and a carport have one.  Unclear pictures follow their neighbours in the recording.
+
+"Both" needs a longer stay on each side.  A visit to the balcony or terrace belongs to the flat: a stay outside counts
+when its pictures show the garden, the street or fronts without a railing or terrace floor around the camera, or when it
+is a large part of the recording.  A GPS drone flies outside; only the user's own
+choice "both" looks for rooms in its pictures.
 
 ``reports/scene_detection.json`` keeps the decision with its reasons; ``products/camera_scenes.json`` the side of every
 picture (cameras between two samples follow the nearer one)."""
@@ -22,14 +27,16 @@ import numpy as np
 CHOICES = ("auto", "indoor", "outdoor", "both")  # project setting classification.scene, "auto" is the default
 REPORT = "scene_detection.json"
 CAMERAS = "camera_scenes.json"
-RULES_VERSION = 3  # raise when the same pictures can be decided differently: automatic decisions are then made again
+RULES_VERSION = 4  # raise when the same pictures can be decided differently: automatic decisions are then made again
 SAMPLES = 60  # pictures (or panoramas) looked at
 FACES = ("up", "front", "right", "back", "left")
 MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
 MIN_SHARE = 0.04  # of the samples on the smaller side
 CLEAR = 0.25  # |score| from here on a picture speaks for itself
-ROOM_AROUND = 0.05  # mean share of ceiling in the pictures around; measured: rooms 0.07 to 0.26 (median), outside 0.01
-OPEN_SIDES = 3  # of the four pictures around show sky outside; an open balcony door and a window make two
+OUTSIDE_SHARE = 1 / 3  # of the samples: so much outside is no visit to the balcony any more
+CEILING_SEEN = 0.03  # share of a picture; a room has a ceiling, a wall of boards or a garden sofa has none
+SEEN = 0.1  # mean share of the pictures around that shows a room, or the open
+TERRACE = 0.03  # mean share of railing and terrace floor around; measured: balcony 0.09, terrace 0.05 to 0.31
 ROOM_SHARE = 0.2  # of a drone picture taken inside; measured: rooms 0.13 to 0.8, flights at most 0.01
 ROOM_TO_OPEN = 1.5  # a room outweighs what is seen of the open (through a window)
 _VIEW = 644  # px, the canvas of SAM3
@@ -79,43 +86,53 @@ def _small(image: np.ndarray) -> np.ndarray:
 
 
 class SceneEvidence:
-    """Shares of open sky and ceiling in a picture, found by SAM3 (no extra model)."""
+    """What tells a room from the open in a picture, found by SAM3 (no extra model), as shares of the picture."""
+
+    PROMPTS = {"sky": "sky", "ceiling": ["ceiling", "roof underside"], "window": ["window", "glass door", "window frame"],
+               "wall": "interior wall", "floor": ["indoor floor", "parquet floor"], "furniture": ["cabinet", "bed", "sofa", "desk"],
+               "trees": ["tree", "bush"], "land": ["grass", "road"], "facade": "building facade",
+               "railing": "balcony railing", "terrace": ["balcony floor", "patio floor"]}
 
     def __init__(self) -> None:
         from samcloud.engine.sam_labeler import HeadFusionLabeler
 
-        self.labeler = HeadFusionLabeler(["sky", "ceiling", "window"], prompts=[
-            "sky", ["ceiling", "roof underside"], ["window", "glass door", "window frame"]])
+        self.labeler = HeadFusionLabeler(list(self.PROMPTS), prompts=list(self.PROMPTS.values()))
 
     def __call__(self, image: np.ndarray) -> dict[str, float]:
-        sky, ceiling, window = self.labeler._score_tile(_small(image)).float().cpu().numpy() >= 0.5
-        return {"sky": round(float((sky & ~window).mean()), 3), "sky_in_window": round(float((sky & window).mean()), 3),
-                "ceiling": round(float((ceiling & ~sky).mean()), 3), "window": round(float(window.mean()), 3)}
+        return view_shares(dict(zip(self.PROMPTS, self.labeler._score_tile(_small(image)).float().cpu().numpy() >= 0.5)))
 
 
-def _ramp(value: float, low: float, high: float) -> float:
-    return float(np.clip((value - low) / (high - low), 0.0, 1.0))
+def view_shares(found: dict[str, np.ndarray]) -> dict[str, float]:
+    """The evidence of one picture from the masks of :class:`SceneEvidence`; what is both room and open tells nothing."""
+    sky, window = found["sky"], found["window"]
+    room = found["wall"] | found["floor"] | found["furniture"]
+    open_ = found["trees"] | found["land"] | found["facade"]
+    shares = {"sky": sky & ~window, "sky_in_window": sky & window, "ceiling": found["ceiling"] & ~sky, "window": window,
+              "room": room & ~open_ & ~sky, "open": open_ & ~room & ~window & ~sky, "terrace": (found["railing"] | found["terrace"]) & ~window}
+    return {name: round(float(mask.mean()), 3) for name, mask in shares.items()}
+
+
+def _around(views: dict[str, dict[str, float]], *names: str) -> float:
+    """Mean share in the pictures around the camera: above it a roof looks like a ceiling and a white ceiling like the sky."""
+    around = [views[face] for face in FACES[1:] if face in views] or list(views.values())
+    return float(np.mean([sum(view.get(name, 0.0) for name in names) for view in around]))
 
 
 def frame_score(views: dict[str, dict[str, float]]) -> float:
     """-1 (the camera stands inside) .. 1 (outside); 0 when the picture says nothing."""
-    level = [views[name] for name in FACES[1:] if name in views]
-    if "up" in views and level:
-        up = views["up"]
-        around, room = (float(np.mean([view[name] for view in level])) for name in ("sky", "ceiling"))
-        sides = sum(view["sky"] > 0.01 for view in level)
-        if sides < min(2, len(level)) or room > max(ROOM_AROUND, around):
-            # open sky reaches down into the pictures around it; a plain white ceiling (or one white wall) only looks like sky.
-            # A room shows more of its ceiling around the camera than sky through open doors and windows
-            return -_ramp(up["ceiling"] + (up["sky"] if room > ROOM_AROUND else 0.0), 0.1, 0.5)
-        if sides < min(OPEN_SIDES, len(level)):  # a balcony, or a white ceiling between an open door and a window: the neighbours decide
-            return -_ramp(up["ceiling"], 0.1, 0.5)
-        open_sides = sum(view["sky"] > 0.05 for view in level) / len(level)
-        outside = max(_ramp(up["sky"], 0.05, 0.4), _ramp(around, 0.03, 0.15) * _ramp(open_sides, 0.25, 0.75))
-        inside = _ramp(up["ceiling"], 0.1, 0.5)
-        return outside if outside >= 0.5 else outside - inside
-    picture = next(iter(views.values()))
-    return _ramp(picture["sky"], 0.02, 0.12) - _ramp(picture["ceiling"], 0.03, 0.15)
+    room, open_ = _around(views, "room"), _around(views, "open", "sky")
+    return (open_ - room) / (open_ + room) if max(room, open_) >= SEEN else 0.0
+
+
+def _walked(samples: list[dict[str, dict[str, float]]], sides: np.ndarray) -> int:
+    """Outside samples without the visits to a balcony or terrace: the stays that mostly show land, trees or fronts instead."""
+    count = 0
+    for stay in np.split(np.arange(len(sides)), np.flatnonzero(np.diff(sides)) + 1):
+        if len(stay) and sides[stay[0]] > 0:
+            terrace = np.array([_around(samples[index], "terrace") >= TERRACE for index in stay])
+            ground = ~terrace & np.array([_around(samples[index], "open") >= SEEN / 2 for index in stay])
+            count += len(stay) if ground.sum() > terrace.sum() else 0
+    return count
 
 
 def drone_score(view: dict[str, float]) -> float:
@@ -151,7 +168,9 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
     """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording).
 
     ``wanted`` "both": the user knows that both sides were captured, so when the usual rule finds only one, even a single
-    clear picture is a stay."""
+    clear picture is a stay.  ``fallback`` "outdoor": a GPS drone, whose pictures are only asked for the user's "both"."""
+    if fallback == "outdoor" and wanted == "auto":
+        return {"scene": "outdoor", "reason": "drone", "samples": 0, "inside": 0, "outside": 0, "clear": 0, "sides": {}}
     scores = {key: drone_score(next(iter(views.values()))) if fallback == "outdoor" and "up" not in views else frame_score(views)
               for key, views in samples.items()}
     sides = _sides(scores)
@@ -160,14 +179,17 @@ def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "ind
         sides, enough = _sides(scores, 1), 1
     inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
     clear = sum(abs(score) >= CLEAR for score in scores.values())
-    if not clear:
-        scene, reason = fallback, "unclear"
-    elif inside >= enough and outside >= enough:
-        scene, reason = "both", "both"
-    else:
+    room = any(side < 0 and max(view.get("ceiling", 0.0) for view in views.values()) >= CEILING_SEEN for side, views in zip(sides, samples.values()))
+    if not clear or fallback == "indoor" and inside and not room and inside >= outside:  # no room was seen: never call it one
+        scene, reason = "outdoor", "unclear"
+    elif inside < enough or outside < enough or fallback == "indoor" and not room:
         scene = "indoor" if inside > outside else "outdoor"
         windows = [view.get("sky_in_window", 0.0) for views in samples.values() for view in views.values()]
         reason = "window_view" if scene == "indoor" and max(windows, default=0.0) > 0.02 else scene
+    elif wanted == "auto" and _walked(list(samples.values()), sides) < enough and outside < OUTSIDE_SHARE * len(sides):
+        scene, reason = "indoor", "balcony"
+    else:
+        scene, reason = "both", "both"
     return {"scene": scene, "reason": reason, "samples": len(sides), "inside": inside, "outside": outside, "clear": clear,
             "sides": dict(zip(scores, ("outdoor" if side > 0 else "indoor" for side in sides))) if scene == "both" else {}}
 
@@ -193,6 +215,9 @@ def _all_faces(views: dict[str, str]) -> list[str]:
 def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: str = "indoor",
            wanted: str = "auto") -> tuple[dict[str, Any], dict[str, str]]:
     """Look at the pictures of a capture: (report, side of every picture when it shows both)."""
+    if fallback == "outdoor" and wanted == "auto":
+        result = decide({}, fallback, wanted)
+        return result, result.pop("sides")
     frames = group_frames(names)
     keys = list(frames)
     chosen = [keys[index] for index in sorted(set(np.linspace(0, len(keys) - 1, min(SAMPLES, len(keys))).round().astype(int).tolist()))] if keys else []
@@ -247,10 +272,8 @@ def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterab
         _write_json(project / "reports" / REPORT, {"choice": choice, "scene": choice, "reason": "chosen"})
         return choice
     stored = read_report(project)
-    if images is None and "samples" in stored:
-        return str(stored["scene"])
-    if images is None:
-        return fallback
+    if images is None and not (fallback == "outdoor" and choice == "auto"):  # a drone flies outside: nothing to look at
+        return str(stored["scene"]) if "samples" in stored else fallback
     report, sides = detect(images, names, evidence, fallback, choice)
     if choice == "both" and report["scene"] != "both":  # the pictures show only one side: there is nothing to combine
         report["reason"] = f"only_{report['scene']}" if report["reason"] != "unclear" else "unclear"
