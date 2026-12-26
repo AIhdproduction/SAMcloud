@@ -139,6 +139,8 @@
     "bad_params": "Missing or invalid value: {param}.",
     "visible": "{id} is visible in the scan ({points} points, {cover} % covered) and does not disappear: change its class or name or fit its shape to the points.",
     "stair_found": "The new computation found the whole stair {id} here; this edit had only added a part of it.",
+    "visible_ground": "{id} lies flush with the ground, the points cannot show that it is wrong: only duplicates are removed automatically. You can ask for it in the chat.",
+    "stair_better": "The new computation found stair {id} here itself, and the points back it better than this change.",
     "visible_hole": "{id} is visible in the scan as a hole in the wall ({cover} % open) and does not disappear: fit its kind or size to the scan.",
     "visible_no_cloud": "The point cloud cannot be read, so {id} was not removed or shrunk to a small part.",
     "unknown_op": "Unknown edit operation {op}.",

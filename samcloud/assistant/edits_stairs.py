@@ -39,6 +39,7 @@ CONNECT_M = 0.35  # first and last riser meet a floor or landing within this
 SLAB_M = 0.70  # largest thickness of the floor above
 TREAD_BAND_M = 0.07
 MIN_TREAD_POINTS = 3
+SAME_RISE = 0.8  # an edited stair takes the place of a found one only when it rises at least this share of its height
 MIN_SEEN_TREADS = 0.35  # share of the treads that need points in the scan
 _POINT = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
 _RING = {"type": "array", "items": _POINT, "minItems": 3, "maxItems": 96}
@@ -371,16 +372,36 @@ def _same_place(plan: Any, stair: dict[str, Any]) -> list[tuple[dict[str, Any], 
     return found
 
 
+def _replace_found(ctx: Any, stair: dict[str, Any], other: dict[str, Any]) -> Change:
+    """The computation has found this stair itself since the edit was made: one stair stays.  The edited one takes its place
+    only when it rises as far and, for an automatic edit, the points back it at least as well; else the edit is refused."""
+    def height(item: dict[str, Any]) -> float:
+        return float(item["to_z"]) - float(item["from_z"])
+
+    good = height(stair) >= SAME_RISE * height(other)
+    if good and ctx.scan is not None:
+        cloud = ctx.scan()
+        new, old = ((0, 1), (1, 1)) if cloud is None else (tread_support(cloud, item, ctx.upm, float(ctx.plan.floor_z)) for item in (stair, other))
+        good = new[0] / max(new[1], 1) * height(stair) >= old[0] / max(old[1], 1) * height(other) - 1e-6
+    if not good:
+        raise EditError(f"The new computation found stair {other.get('id')} here itself and the scan backs it better than this edit.",
+                        key="assistant.edit.stair_better", params={"id": str(other.get("id"))})
+    change = Change(str(other.get("id")), "stair", "removed", snapshot(ctx.plan, "stair", other), None, "replaced by the edited stair")
+    ctx.plan.stairs.remove(other)
+    return change
+
+
 def _op_add_stair(ctx: Any, op: EditOp) -> list[Change]:
     stored = op.params.get("_stair")
     stair = copy.deepcopy(stored) if isinstance(stored, dict) else _finish(ctx, op.params, None)
     same = _same_place(ctx.plan, stair)
+    replaced: list[Change] = []
     if not isinstance(stored, dict):  # an automatic stair that was there already is a case for delete_stair
         ctx.resolved["_beside"] = any(max(mine, its) >= 0.5 for _other, mine, its in same)
     elif not op.params.get("_beside"):  # the computation has found this stair since: one stair, the edited one
         for other, covered, inside in same:
             if covered >= 0.5:
-                ctx.plan.stairs.remove(other)
+                replaced.append(_replace_found(ctx, stair, other))
             elif inside >= 0.5:  # only a part of the larger stair that is there now
                 raise EditError(f"The new computation found the whole stair {other.get('id')} here: this edit added a part of it.",
                                 key="assistant.edit.stair_found", params={"id": str(other.get("id"))})
@@ -389,7 +410,7 @@ def _op_add_stair(ctx: Any, op: EditOp) -> list[Change]:
     stair = {"id": f"S{max(numbers, default=0) + 1:03d}", **stair, "evidence": {"assistant": True}}
     ctx.plan.stairs.append(stair)
     ctx.plan.source["stairs_edited"] = True
-    return [Change(stair["id"], "stair", "added", None, snapshot(ctx.plan, "stair", stair), f"{stair.get('shape') or 'straight'} stair")]
+    return [*replaced, Change(stair["id"], "stair", "added", None, snapshot(ctx.plan, "stair", stair), f"{stair.get('shape') or 'straight'} stair")]
 
 
 def _op_set_stair(ctx: Any, op: EditOp) -> list[Change]:

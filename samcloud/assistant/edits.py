@@ -523,6 +523,7 @@ class _Context:
     notes: list[str] = field(default_factory=list)
     resolved: dict[str, Any] = field(default_factory=dict)  # parameters stored with the op for a deterministic re-apply
     confirm: list[str] = field(default_factory=list)  # reasons why the proposal needs an explicit confirmation
+    scan: Any = None  # () -> cloud when the edit is an automatic one (Proposal.visible_cloud)
 
     @property
     def upm(self) -> float:
@@ -1617,7 +1618,7 @@ class Proposal:
         if not replay:
             check_element_name_policy(op)
         work = copy.deepcopy(self.plan)
-        ctx = _Context(work, cloud)
+        ctx = _Context(work, cloud, scan=self.visible_cloud)
         signature = None
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
