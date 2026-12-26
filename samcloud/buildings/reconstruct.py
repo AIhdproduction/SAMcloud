@@ -30,10 +30,11 @@ from samcloud.buildings.regularize import regularize_footprint, regularize_roof_
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
+from samcloud.buildings.roof_plan import plan_partition
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
 from samcloud.assistant.advisor import resolve as resolve_advisor
-from samcloud.drone.contracts import BUILDING, BuildingModel, PointSet, ROOF_FLAT, ROOF_INCLINED, RoofPlane, WINDOW, load_drone_config
+from samcloud.drone.contracts import BUILDING, DOOR, BuildingModel, PointSet, ROOF_FLAT, ROOF_INCLINED, RoofPlane, WINDOW, load_drone_config
 
 
 logger = logging.getLogger(__name__)
@@ -259,6 +260,13 @@ def _lod2_candidate_planes(
         # 2.5D path: every DSM cell is labelled with its best-fitting plane, so
         # cell heights always come from planes and never from footprint corners.
         partition, cell_labels = partition_from_raster(footprint, roof_xyz, label_planes, resolution=raster_resolution, low_xyz=low_xyz, **_partition_options(settings), **(outline_options or {}))
+        if (settings.get("roof") or {}).get("line_plan"):  # the roof drawn with lines (second build of buildings.roof_choice)
+            try:
+                partition, cell_labels, label_planes = plan_partition(footprint, roof_xyz, label_planes, resolution=raster_resolution, low_xyz=low_xyz,
+                                                                      keep_outline=bool((outline_options or {}).get("keep_outline")), roof_outline=partition.footprint,
+                                                                      options=_partition_options(settings))
+            except ValueError as exc:
+                logger.info("roof line plan not used: %s", exc)
         footprint = partition.footprint or footprint
         # A cell whose plane misses its own DSM points (offset / steps) gets the plane its points lie in
         cell_labels, label_planes = refit_off_cells(partition, cell_labels, label_planes, roof_xyz, settings.get("roof") or {})
@@ -1319,7 +1327,11 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
             first.heights["roof_choice"] = {"chosen": "first", "reason": f"second build {second.status}: {second.reason}", "first": before}
             return first
         region = unary_union([outline, roof_footprint(second.vertices, second.faces, second.face_roles)])
-        before, after = roof_choice.measure(first, reference, region), roof_choice.measure(second, reference, region)
+        source = kwargs.get("context_points")
+        source = instance_points if source is None or not len(source) else source
+        openings = np.asarray(source.xyz, float)[np.isin(source.classes, (WINDOW, DOOR)), :2]
+        openings = openings[shapely_contains(region.buffer(1.0), openings[:, 0], openings[:, 1])]
+        before, after = (roof_choice.measure(model, reference, region, openings) for model in (first, second))
         chosen = second if roof_choice.second_is_better(before, after, settings) else first
         if chosen is second and "footprint_choice" in first.heights:
             second.heights["footprint_choice"] = first.heights["footprint_choice"]
