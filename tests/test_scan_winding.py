@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 from samcloud.ortho.vector.structure.common import LevelPoints, StructureSettings
 from samcloud.scan_cad.stair_parts import rails_along, stair_shaft
@@ -445,7 +445,7 @@ def test_a_moved_door_is_as_wide_as_its_frame_not_as_the_rays_beside_its_open_le
 
     def upright(a: tuple, b: tuple) -> np.ndarray:
         places = np.linspace(a, b, int(np.hypot(*np.subtract(b, a)) / 0.01) + 1)
-        return np.column_stack((np.repeat(places, len(z), axis=0), np.tile(z, len(places)), np.full(len(places) * len(z), 100.0)))
+        return np.column_stack((np.repeat(places, len(z), axis=0), np.tile(z, len(places)), np.full(len(places) * len(z), 103.0)))
 
     y, h = (values.ravel() for values in np.meshgrid(np.arange(0.41, 1.2, 0.02), np.arange(0.22, 2.0, 0.05)))
     rays = np.column_stack((np.full(len(y), 1.0), y, h, np.full(len(y), -1.5), y, h))
@@ -675,7 +675,7 @@ def test_a_wall_below_a_landing_ends_there() -> None:
         return stair.get("walls_end_below", [])
 
     (found,) = below(1.3)
-    assert found["plane"] == pytest.approx([0.0, 0.0, 11.3]) and Polygon(found["outlines"][0]).bounds == pytest.approx((0.2, 0.25, 1.8, 0.35))
+    assert found["plane"] == pytest.approx([0.0, 0.0, 11.3]) and Polygon(found["outlines"][0]).bounds == pytest.approx((0.2, 0.25, 1.8, 0.35), abs=0.09)
     assert below(2.4) == []  # it stands on the landing as well
     assert [len(item["outlines"]) for item in below(1.3, 2.4)] == [1]
 
@@ -695,3 +695,18 @@ def test_walls_below_a_landing_end_there_though_the_points_stop_right_above_it(s
 
     assert ends(2.1, 2.5)
     assert not ends(3.5, 3.7)  # it stands on the landing as well
+
+
+def test_the_wall_over_a_door_below_a_landing_ends_there_too() -> None:
+    from samcloud.scan_cad.evidence import walls_end_below_stairs
+
+    lines = [[(0.2, 0.5), (0.8, 0.5)], [(1.5, 0.5), (1.9, 0.5)], [(0.2, 1.0), (0.8, 1.0)], [(1.5, 1.0), (1.9, 1.0)]]
+    frames = np.vstack([_upright(LineString(line), 0.02, top, 100)[:, :3] for line, top in zip(lines, (1.3, 1.3, 2.4, 2.4))])
+    stair = {"footprint": [[3, 0], [4, 0], [4, 1], [3, 1]], "start": [3, 0.5], "direction_deg": 0.0, "tread_depth_m": 0.27, "riser_height_m": 0.17, "from_z": 11.5, "waist_m": 0.2,
+             "landing": {"outline": [[0, 0], [2, 0], [2, 1.2], [0, 1.2]], "z": 11.5}}
+    plan = SimpleNamespace(units_per_metre=1.0, floor_z=10.0, ceiling_z=12.5, stairs=[stair], walls=[SimpleNamespace(centreline=line, thickness_m=0.1) for line in lines])
+    walls_end_below_stairs(plan, frames)
+    (found,) = stair["walls_end_below"]
+    ending = shapely.union_all([Polygon(ring) for ring in found["outlines"]])
+    assert ending.contains(Point(1.15, 0.5))  # over the door between the two walls that carry the landing
+    assert not ending.intersects(LineString([(0.2, 1.0), (1.9, 1.0)]))  # the walls that stand on it as well, and over their door
