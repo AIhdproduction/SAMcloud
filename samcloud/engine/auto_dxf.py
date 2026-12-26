@@ -193,6 +193,39 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
     return tick
 
 
+def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
+    """Outside of a capture with both sides: site model in the frame of the storeys, its review, then one IFC and the
+    drawings with both.  None for every other project; ``status`` "failed" keeps the storeys."""
+    from samcloud.scan_cad.project import is_combined
+
+    if not is_combined(project_dir):
+        return None
+    from samcloud.bim.building_export import export_building_ifc, level_plan_models
+    from samcloud.scan_cad.drawing import write_site_drawings
+    from samcloud.scan_cad.outdoor import plan_frame_of, run_site, site_project, write_site_project
+
+    started, clock = datetime.now(timezone.utc), time.monotonic()
+    result: dict[str, Any] = {"level": "site", "status": "completed", "started_at": started.isoformat(), "ai_review": {}}
+    try:
+        plans = level_plan_models(project_dir)
+        if not plans:
+            raise RuntimeError("no storey plan to place the outside at")
+        if write_site_project(project_dir, plan_frame_of(plans[0]), plans[0].units_per_metre) is None:
+            return {**result, "reason": "too few points outside"}
+        from samcloud.dxf.ai_review import run_override
+
+        failed = run_site(project_dir, review={**review, "ai_review": run_override(review.get("ai_review"), project_dir)})["failed_steps"]
+        steps = _read_json(site_project(project_dir) / "products" / "environment" / "state.json").get("steps", {})
+        result["ai_review"] = (steps.get("ai_review") or {}).get("outputs") or {}
+        if failed:
+            result["reason"] = "; ".join(f"{name}: {error}" for name, error in failed.items())
+        export_building_ifc(project_dir)
+        write_site_drawings(project_dir)
+    except Exception as error:  # noqa: BLE001 - the storeys are finished and stay
+        result.update(status="failed", reason=f"{type(error).__name__}: {error}")
+    return {**result, "finished_at": datetime.now(timezone.utc).isoformat(), "total_seconds": round(time.monotonic() - clock, 1)}
+
+
 def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project_dir: Path) -> None:
     """Copy the AI review report of every run into the result and run_summary.txt (one line per storey)."""
     reviews: list[dict[str, Any]] = []
@@ -303,7 +336,14 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                         result["failed_levels"].append(level)
                 if reruns:
                     result["levels_updated"] = reruns
-                _combine_metrics(project_dir, runs, [*levels, *reruns])
+                _write_progress(progress_path, STAGE_TEXT, "outside")
+                outside = _outside(project_dir, review)
+                if outside is not None:
+                    result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
+                    runs.append(outside)
+                    if outside["status"] == "failed":
+                        result["failed_levels"].append("site")
+                _combine_metrics(project_dir, runs, [*levels, *reruns, *(["site"] if outside is not None else [])])
                 try:
                     _collect_reviews(result, runs, project_dir)
                 except Exception as error:  # noqa: BLE001 - the summary never fails the stage

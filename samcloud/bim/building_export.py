@@ -626,10 +626,12 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     cuts = slab_openings_at_stairs(combined)
     site_elements: dict[str, int] = {}
     if scanned:
-        from samcloud.scan_cad.outdoor import add_site_elements
         from samcloud.scan_cad.project import set_map_reference
 
         set_map_reference(combined, project_root, plans[0].frame)
+    if has_site(project_root):
+        from samcloud.scan_cad.outdoor import add_site_elements
+
         site_elements = add_site_elements(combined, project_root, plans)
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)

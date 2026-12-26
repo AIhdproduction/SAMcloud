@@ -3658,6 +3658,7 @@ def _classify_and_finish(
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
     run(classify_command, summary=summary, stage="SAM3 classification")
+    _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
     if cache_after_sam:
         _cache_after_sam(args, dense_dir, classified_raw, classified_scores)
@@ -3670,6 +3671,87 @@ def _classify_and_finish(
                                  report_dir=report_dir, keep_caches=keep_caches)
     _finish_classification(args, outdir, report_dir, summary, progress, classified_raw, classified_scores,
                            classified_output, georeferenced)
+
+
+OUTSIDE_CLOUD = "classified_outside.ply"  # the outdoor classes of a capture with inside and outside
+
+
+def _use_scene(args, project: Path, summary: RunSummary | None = None, images_dir: Path | None = None, image_list: Path | None = None) -> None:
+    """Settle ``--class-set auto|both`` once the pictures are there; later steps of a project reuse the decision.
+
+    A capture with both sides is processed with the indoor classes, its outside gets the outdoor classes on top."""
+    from samcloud.engine.scene_detect import resolve_scene
+
+    choice, fallback = args.class_set, "outdoor" if args.capture_type == "drone_gps" else "indoor"
+    if choice in ("auto", "both") and images_dir is not None:  # in its own process: SAM3 leaves the graphics card before COLMAP
+        run([sys.executable, "-m", "samcloud.engine.scene_detect", "--project", str(project), "--choice", choice, "--fallback", fallback,
+             "--images", str(images_dir), "--image-list", str(image_list)], summary=summary, stage="Inside or outside")
+    scene = resolve_scene(project, choice, None, (), fallback)
+    if choice in ("indoor", "outdoor"):
+        args.combined = False
+        return
+    args.class_set, args.combined = ("indoor", True) if scene == "both" else (scene, False)
+    print(f"Capture shows: {scene} (setting: {choice}; reports/scene_detection.json)")
+    _store_class_set(project, args.class_set)
+    if _AUTO_DXF_REQUEST:
+        _AUTO_DXF_REQUEST.update(class_set=args.class_set, scene=scene)
+
+
+def _store_class_set(project: Path, class_set: str) -> None:
+    """The class set every later step of the project reads."""
+    from samcloud.core.project_manager import ProjectManager
+
+    if not (project / "project.samcloud.yml").is_file():
+        return
+    manager = ProjectManager(project.parent)
+    config = manager.load(project)
+    classification = config.setdefault("settings", {}).setdefault("classification", {})
+    if classification.get("class_set") != class_set:
+        classification["class_set"] = class_set
+        manager.save(project, config)
+
+
+def _classify_outside(args, dense_dir: Path, sparse: Path, classified_output: Path, summary: RunSummary) -> None:
+    """Classify the same dense cloud with the outdoor classes (capture with inside and outside)."""
+    if not getattr(args, "combined", False):
+        return
+    run([sys.executable, str(Path(__file__).resolve().parent / "classify.py"), "--dense-dir", str(dense_dir),
+         "--images-dir", str(dense_dir / "images"), "--model-dir", str(sparse), "--classes-json", str(args.classes_json),
+         "--class-set", "outdoor", "--min-votes", str(args.min_votes), "--tile-size", str(args.sam_tile_size),
+         "--tile-min-overlap", str(args.sam_tile_min_overlap), "--mode", args.classification_mode, "--engine", "sam3",
+         "--background-threshold", str(args.background_threshold), "--query-threshold", str(args.query_threshold),
+         "--out", str(classified_output.with_name(OUTSIDE_CLOUD)), *_depth_check_arguments(args)],
+        summary=summary, stage="SAM3 classification (outside)")
+
+
+def _join_outside(args, outdir: Path, classified_output: Path, summary: RunSummary) -> str:
+    """Join inside and outside in the classified cloud; returns the class list its ids belong to."""
+    from samcloud.engine.scene_detect import read_camera_sides
+    from samcloud.engine.scene_zones import forget_zones, join_zones
+
+    project = outdir.parent
+    if not getattr(args, "combined", False):
+        forget_zones(project)
+        return str(args.classes_json)
+    from samcloud.classification.custom import cloud_classes
+    from samcloud.core.sparse_model import resolve_sparse_model
+    from samcloud.drone.frames import unreferenced_frame
+
+    started_at = time.perf_counter()
+    model = next((path for path in (outdir / "dense" / "sparse", outdir.parent / "processing_cache" / "dense" / "sparse")
+                  if path.is_dir()), None) or resolve_sparse_model(outdir / "sparse")
+    outside = classified_output.with_name(OUTSIDE_CLOUD)
+    if model is None or not outside.is_file():
+        raise ValueError("Inside and outside cannot be joined: the camera model or the outdoor classes are missing. "
+                         "Start the classification again.")
+    units = 1.0 if _is_georeferenced(outdir) else unreferenced_frame(project).units_per_metre
+    counts = join_zones(project, classified_output, outside, model, read_camera_sides(project), units)
+    summary.settings["scene"] = {"scene": "both", **counts}
+    summary.record_stage("Inside and outside", time.perf_counter() - started_at)
+    print(f"Inside and outside joined: {counts}")
+    classes = project / "products" / "scan_cad" / "classes.json"
+    classes.write_text(json.dumps(cloud_classes(project), ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(classes)
 
 
 def _finish_classification(
@@ -3703,6 +3785,7 @@ def _finish_classification(
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    export_classes = _join_outside(args, outdir, classified_output, summary)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -3711,7 +3794,7 @@ def _finish_classification(
         summary.write("Completed")
         return
     run([sys.executable, str(Path(__file__).resolve().parent / "export_las.py"), "--input", str(classified_output),
-         "--output", str(outdir / "classified.las"), "--classes-json", str(args.classes_json),
+         "--output", str(outdir / "classified.las"), "--classes-json", export_classes,
          "--class-set", args.class_set, "--engine", _classification_engine(args), "--source-crs", args.source_crs, "--target-crs", args.export_crs,
          "--georeference", str(outdir / "georeference.json")], summary=summary, stage="LAS export")
     if progress:
@@ -3770,8 +3853,9 @@ def _argument_parser() -> argparse.ArgumentParser:
                     help="optional comma-separated SegEarth-OV3 background thresholds")
     ap.add_argument("--classes-json", default=str(PROJECT_ROOT / "config" / "classes.json"),
                     help="class configuration (a project's own config/classes.json when its classes are customised)")
-    ap.add_argument("--class-set", choices=("outdoor", "indoor"), default="outdoor",
-                    help="semantic class set used for SAM3 classification")
+    ap.add_argument("--class-set", choices=("outdoor", "indoor", "both", "auto"), default="outdoor",
+                    help="semantic class set used for SAM3 classification; auto = decided from the pictures, "
+                         "both = inside and outside in one model")
     ap.add_argument("--keep-processing-cache", choices=("0", "1"), default="0",
                     help="keep SAM result and dense workspace so step 6 can be re-run quickly")
     ap.add_argument("--keep-label-rasters", choices=("0", "1"), default="1",
@@ -3893,6 +3977,8 @@ def main():
         ap.error("--resume-classification cannot be combined with --resume-after-control-points")
     if args.resume_classification and args.resume_dense_stereo:
         ap.error("--resume-classification cannot be combined with --resume-dense-stereo")
+    if args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification or args.resume_dense_stereo:
+        _use_scene(args, Path(args.outdir).resolve().parent)
     if args.classification_engine == "flurseg" and args.class_set != "outdoor":
         print("FlurSeg is outdoor only; the indoor class set is classified with SAM3.")
 
@@ -4055,6 +4141,8 @@ def main():
     summary.settings["dense_size_reason"] = dense_reason
     summary.settings["image_count"] = num_images
     print(f"Using {num_images} supported images from {images_dir}")
+    _use_scene(args, outdir.parent, summary, images_dir, image_list_path)
+    summary.settings.update(class_set=args.class_set, classification_engine=_classification_engine(args))
     if progress:
         if progress.estimator is not None and progress.estimator.current is not None:
             # Learn the preparation rate from the real source count, then plan the rest with real image counts.
@@ -4543,6 +4631,7 @@ def main():
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
     run(classify_command, summary=summary, stage="SAM3 classification")
+    _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
     _cache_after_sam(args, dense_dir, classified_raw, classified_scores)
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
@@ -4589,6 +4678,7 @@ def main():
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
+    export_classes = _join_outside(args, outdir, classified_output, summary)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -4605,7 +4695,7 @@ def main():
     run([sys.executable, str(las_script),
          "--input", str(classified_output),
          "--output", str(outdir / "classified.las"),
-         "--classes-json", str(args.classes_json),
+         "--classes-json", export_classes,
          "--class-set", args.class_set,
          "--source-crs", args.source_crs,
          "--target-crs", args.export_crs,

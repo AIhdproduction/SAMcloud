@@ -461,7 +461,8 @@
  },
  "classset": {
   "indoor": "Innenraum",
-  "outdoor": "Aussenraum"
+  "outdoor": "Aussenraum",
+  "both": "Innen und aussen"
  },
  "na": {
   "no_control_points": "keine Kontrollpunkte",

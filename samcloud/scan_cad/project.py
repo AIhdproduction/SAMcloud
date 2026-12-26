@@ -96,6 +96,21 @@ def read_manifest(project: Path | str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def is_combined(project: Path | str) -> bool:
+    """A photo capture with an inside and an outside zone (:mod:`samcloud.engine.scene_zones`)."""
+    return bool(read_manifest(project).get("interior"))
+
+
+def interior_cloud(project: Path | str) -> Path | None:
+    """The inside of a combined photo capture: what its storeys are measured from.  None for every other project, and when
+    the classified cloud is newer than the split."""
+    manifest = read_manifest(project)
+    if not manifest.get("interior") or not manifest.get("source_stamp"):
+        return None
+    source, path = Path(project) / "products" / "classified" / "classified.ply", clouds_dir(project) / manifest["interior"]
+    return path if path.is_file() and source.is_file() and file_stamp(source) == manifest["source_stamp"] else None
+
+
 def storey_cloud(project: Path | str, level_id: str | None) -> Path | None:
     """The cloud of one storey, None without one (photo projects, or storeys that were not split yet).
 

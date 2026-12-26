@@ -115,8 +115,10 @@ CAPTURE_TYPE_OPTIONS = TranslatedOptions(
 )
 CLASS_SET_OPTIONS = TranslatedOptions(
     {
-        "outdoor": "projects.class_set.outdoor",
+        "auto": "projects.class_set.auto",
         "indoor": "projects.class_set.indoor",
+        "outdoor": "projects.class_set.outdoor",
+        "both": "projects.class_set.both",
     }
 )
 CONTROL_POINTS_MODE_OPTIONS = TranslatedOptions(
@@ -365,8 +367,10 @@ def render() -> None:
             class_set = ui.select(
                 dict(CLASS_SET_OPTIONS),
                 label=t("projects.create.class_set"),
-                value="outdoor",
+                value="auto",
             )
+            ui.label(t("projects.create.scene_auto_hint")).classes("sam-muted text-sm").mark("scene-auto-hint").bind_visibility_from(
+                class_set, "value", lambda value: value == "auto" and capture_type.value != SCAN)
             classification_engine = (
                 ui.select(
                     dict(ENGINE_OPTIONS),
@@ -383,11 +387,6 @@ def render() -> None:
             apriltag_switch = ui.switch(
                 t("projects.create.apriltags"), value=default_apriltags(capture_type.value)
             ).mark("apriltag-switch")
-            capture_type.on_value_change(
-                lambda event: setattr(class_set, "value", "indoor")
-                if event.value == "panorama_360"
-                else None
-            )
             _bind_tag_default(capture_type, class_set, apriltag_switch)
             camera_outdoor_hint = (
                 ui.label(t("projects.create.camera_outdoor_hint"))
@@ -455,8 +454,10 @@ def render() -> None:
                 class_editor = _ClassEditor()
 
             def update_class_editor() -> None:
+                """The class lists differ inside and outside: own classes need a chosen scene ("both" uses the inside list)."""
+                class_box.set_visibility(class_set.value != "auto")
                 class_editor.update(
-                    class_set.value or "outdoor", classification_engine.value or "sam3"
+                    "outdoor" if class_set.value == "outdoor" else "indoor", classification_engine.value or "sam3"
                 )
 
             class_set.on_value_change(lambda _: update_class_editor())
@@ -653,13 +654,13 @@ def render() -> None:
                 refresh_create_ai_notice()
 
                 focus_field = (
-                    FocusField(class_set.value)
+                    FocusField({"auto": None, "both": "indoor"}.get(class_set.value, class_set.value))
                     if getattr(ai_settings, "enabled", False)
                     else None
                 )
                 if focus_field is not None:
                     class_set.on_value_change(
-                        lambda event: focus_field.set_class_set(event.value)
+                        lambda event: focus_field.set_class_set({"auto": None, "both": "indoor"}.get(event.value, event.value))
                     )
 
             with ui.card().classes("w-full") as storage_card:
@@ -823,7 +824,7 @@ def render() -> None:
                     element.set_visibility(not scan)
                 classification_engine.set_visibility(not scan and class_set.value == "outdoor")
                 # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
-                class_box.set_visibility(not scan or scan_form.scene != "auto")
+                class_box.set_visibility(scan_form.scene != "auto" if scan else class_set.value != "auto")
                 if scan and scan_form.scene != "auto":
                     class_set.value = scan_form.scene
                     classification_engine.value = "sam3"

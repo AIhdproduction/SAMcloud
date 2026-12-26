@@ -99,7 +99,12 @@ def chosen_las_path(project_dir: Path | str) -> Path | None:
 def project_point_source(project_dir: Path | str) -> Path | None:
     """Return the project's classified point cloud for DXF: the classified LAS when it exists and is not older than
     classified.ply, otherwise classified.ply (read directly, no LAS export needed). Existence and mtime checks only.
+    The storeys of a capture with inside and outside are measured from its inside.
     """
+    from samcloud.scan_cad.project import interior_cloud
+
+    if (inside := interior_cloud(project_dir)) is not None:
+        return inside
     las = classified_las_path(project_dir)
     ply = classified_ply_path(project_dir)
     if las is not None and ply is not None:

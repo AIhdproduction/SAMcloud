@@ -25,7 +25,6 @@ import threading
 import time
 import traceback
 
-import numpy as np
 
 from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
 from samcloud.engine.eta import ProgressEstimator, RateStore
@@ -502,32 +501,10 @@ class ScanRun:
         _add_warning(self.project, "; ".join(problems))
 
     def _site_drawing(self) -> None:
-        """The site plan of the outdoor zone beside the storey plans. It is made in the turned frame of the storeys."""
-        import ezdxf
-        from ezdxf import transform
-        from ezdxf.math import Matrix44
+        """The site plan with the building beside the storey plans, the surroundings on the ground floor plan."""
+        from samcloud.scan_cad.drawing import write_site_drawings
 
-        from samcloud.dxf.state import load_state
-        from samcloud.dxf.writer import sanitize_dxf_name
-        from samcloud.pointcloud.georeference import local_scan_origin
-        from samcloud.scan_cad.run import plan_frame
-
-        sources = sorted((self.products / "scan_cad" / "outdoor" / "products" / "dxf" / "export").glob("*_clean.dxf"))
-        if not sources:
-            return
-        document = ezdxf.readfile(sources[0])
-        if load_state(self.project).view.get("coordinates") == "original":
-            frame, origin = plan_frame(self.project, self.classified.with_suffix(".las")), local_scan_origin(self.project)
-            shift = frame.origin + (0. if origin is None else origin)
-            matrix = np.eye(4)
-            matrix[:3, :3], matrix[3, :3] = frame.rotation, shift  # ezdxf multiplies row vectors, like Frame.to_original
-            log = transform.inplace(document.modelspace(), Matrix44(matrix.ravel()))
-            if len(log):
-                print(f"WARNING: {len(log)} elements of the site plan could not be moved to real coordinates: "
-                      f"{log.messages()[0]}", flush=True)
-        target = self.products / "dxf" / "export" / f"{sanitize_dxf_name(self.project.name)}_Site_clean.dxf"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        document.saveas(target)
+        write_site_drawings(self.project)
 
     def _ai_review(self) -> bool:
         """The review step of the normal storey job; its finished steps are not repeated. False: switched off."""

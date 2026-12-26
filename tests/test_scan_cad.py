@@ -115,8 +115,10 @@ def test_one_storey_with_an_outdoor_zone_gets_the_combined_building(tmp_path, mo
     scene = site_project(tmp_path) / "products" / "environment" / "cache" / "scene.pkl"
     scene.parent.mkdir(parents=True)
     scene.write_bytes(b"")
+    building_export.export_building_ifc(tmp_path)  # left over from a capture that no longer shows both sides
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}')
     building_export.export_building_ifc(tmp_path)
-    assert seen == ["single", "combined"]
+    assert seen == ["single", "single", "combined"]
 
 
 @pytest.mark.parametrize("language", ["de", "en", None])

@@ -461,7 +461,8 @@
  },
  "classset": {
   "indoor": "Indoor",
-  "outdoor": "Outdoor"
+  "outdoor": "Outdoor",
+  "both": "Indoor and outdoor"
  },
  "na": {
   "no_control_points": "no control points",

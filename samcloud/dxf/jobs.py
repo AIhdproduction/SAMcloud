@@ -755,6 +755,13 @@ def run_export(
         else:
             write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
                                   variant=variant, level=level_id, **assistant_kwargs)
+        if variant == "ortho" and level_id and not os.environ.get("SAMCLOUD_SCAN_RUN"):
+            from samcloud.scan_cad.drawing import write_site_drawings
+
+            try:  # a plan drawn again has lost its surroundings
+                write_site_drawings(project_dir)
+            except Exception as error:  # noqa: BLE001 - the storey plan itself is exported
+                logger.warning(f"The surroundings could not be added to the plans: {type(error).__name__}: {error}")
 
         progress(1.0, f"Exported {len(exported_files)} DXF file(s)")
 

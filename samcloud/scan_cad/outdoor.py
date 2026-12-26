@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Outdoor zone of a scan: a nested site project in the frame of the storey plans, and its elements for the building IFC.
+"""Outdoor zone of a scan or combined photo capture: a nested site project in the frame of the storey plans, and its elements for the building IFC.
 
 The site project (``products/scan_cad/outdoor``) holds the outdoor cloud in metres in the rotated plan frame, so the site
 plan DXF, the storey plans and the one IFC share their coordinates without any later fit."""
@@ -14,17 +14,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import laspy
 import numpy as np
 
 from samcloud.core.paths import CONFIG_DIRECTORY
-from samcloud.dxf.las_source import Frame
+from samcloud.dxf.las_source import Frame, iter_source_chunks
 from samcloud.scan_cad.levels import terrain_height
-from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, clouds_dir
+from samcloud.scan_cad.project import MANIFEST, OUTDOOR, SCAN_VIEWS, clouds_dir, is_combined, is_scan_project
 
 SITE_KINDS = ("terrain", "tree", "shrub", "site_wall", "fence", "pavement", "curb", "marking", "manhole", "vegetation_area")
 """Site elements merged into the building.  The facade is the outer face of the storey walls, a second building shell from
 the outdoor zone would duplicate it; a roof the scanner never saw is left out."""
+OUTSIDE_KINDS = ("furniture", "stair")  # merged when they stand outside the house
 GRID_M = 0.03  # outdoor working cloud
 MIN_POINTS = 50_000
 FACADE_GREEN_M = 0.5  # climbing plants and scan noise on the outer face
@@ -35,24 +35,36 @@ def site_project(project: Path | str) -> Path:
 
 
 def has_site(project: Path | str) -> bool:
-    """The outdoor chain has a result."""
-    return (site_project(project) / "products" / "environment" / "cache" / "scene.pkl").is_file()
+    """The outdoor chain has a result, and the capture still shows both sides."""
+    return (is_scan_project(project) or is_combined(project)) and (site_project(project) / "products" / "environment" / "cache" / "scene.pkl").is_file()
 
 
-def write_site_project(project: Path, frame: Frame) -> Path | None:
-    """Write the nested site project from ``outdoor.las``; None without an outdoor zone."""
+def _outdoor_cloud(project: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Coordinates, LAS codes and 8 bit colours of the outdoor zone; None when it is too small to model."""
+    source = clouds_dir(project) / f"{OUTDOOR}.{'ply' if is_combined(project) else 'las'}"
+    if not source.is_file():
+        raise FileNotFoundError(f"{source}: split the scan into storeys first ({MANIFEST})")
+    chunks = list(iter_source_chunks(source, 2_000_000))
+    if sum(map(len, chunks)) < MIN_POINTS:
+        return None
+    colour = np.concatenate([np.column_stack((part.red, part.green, part.blue)) for part in chunks])
+    return (np.concatenate([np.column_stack((part.x, part.y, part.z)) for part in chunks]),
+            np.concatenate([np.asarray(part.classification) for part in chunks]),
+            (colour >> 8 if colour.max(initial=0) > 255 else colour).astype(np.uint8))
+
+
+def write_site_project(project: Path, frame: Frame, units_per_metre: float = 1.0) -> Path | None:
+    """Write the nested site project from the outdoor cloud; None without an outdoor zone."""
     from shapely import contains_xy, prepare
 
     from samcloud.bim.building_export import level_plan_models
     from samcloud.engine.ply_io import write_classified_ply
 
-    source = clouds_dir(project) / f"{OUTDOOR}.las"
-    if not source.is_file():
-        raise FileNotFoundError(f"{source}: split the scan into storeys first ({MANIFEST})")
-    cloud = laspy.read(source)
-    if len(cloud) < MIN_POINTS:
+    cloud = _outdoor_cloud(project)
+    if cloud is None:
         return None
-    xyz = frame.to_local(np.column_stack((cloud.x, cloud.y, cloud.z)))
+    xyz, classes, colour = cloud
+    xyz = frame.to_local(xyz) / units_per_metre
     cells = np.floor((xyz - xyz.min(axis=0)) / GRID_M).astype(np.int64)
     size = cells.max(axis=0) + 1
     _, keep = np.unique((cells[:, 0] * size[1] + cells[:, 1]) * size[2] + cells[:, 2], return_index=True)
@@ -60,21 +72,21 @@ def write_site_project(project: Path, frame: Frame) -> Path | None:
     internal = np.full(256, codes.index(1) if 1 in codes else 0, dtype=np.uint8)
     for index in range(len(codes) - 1, 0, -1):
         internal[codes[index]] = index
-    internal[[6, 100, 103, 104]] = 0  # the facade belongs to the storeys: no second building shell from its outer face
-    ground = terrain_height(xyz, np.asarray(cloud.classification))
+    facade = (6, 100, 103, 104)  # belongs to the storeys: no second building shell from its outer face
+    if not is_combined(project):
+        internal[list(facade)] = 0
+    ground = terrain_height(xyz, classes)
     house = _house(level_plan_models(project), -math.inf if ground is None else ground)
     if not house.is_empty:  # the storeys model everything inside the house; a green facade is no row of trees
         near = house.buffer(FACADE_GREEN_M)
         prepare([house, near])
-        plants = np.isin(np.asarray(cloud.classification)[keep], (3, 4, 5))
+        own = np.isin(classes[keep], (3, 4, 5, *facade))  # a photo capture keeps the buildings next door
         x, y = xyz[keep, 0], xyz[keep, 1]
-        keep = keep[~(contains_xy(house, x, y) | plants & contains_xy(near, x, y))]
-    colour = np.column_stack((cloud.red, cloud.green, cloud.blue))[keep]
+        keep = keep[~(contains_xy(house, x, y) | own & contains_xy(near, x, y))]
     target = site_project(project)
     (target / "products" / "classified").mkdir(parents=True, exist_ok=True)
     target.joinpath(*SCAN_VIEWS).write_text(json.dumps({"stations": []}), encoding="utf-8")  # scan marker: real metres
-    write_classified_ply(target / "products" / "classified" / "classified.ply", xyz[keep],
-                         (colour >> 8 if colour.max(initial=0) > 255 else colour).astype(np.uint8), internal[np.asarray(cloud.classification)[keep]])
+    write_classified_ply(target / "products" / "classified" / "classified.ply", xyz[keep], colour[keep], internal[classes[keep]])
     return target
 
 
@@ -87,13 +99,22 @@ def _house(plans: list[Any], ground: float) -> Any:
                         if plan.floor_z / plan.units_per_metre > ground - 2.0 for room in plan.rooms if len(room.polygon["exterior"]) >= 3])
 
 
-def run_site(project: Path, *, resume: bool = False) -> dict[str, Any]:
+def plan_frame_of(plan: Any) -> Frame:
+    """Frame from the project coordinates to the units of a storey plan."""
+    return Frame(np.asarray(plan.frame["origin"]), float(plan.frame["scale_factor"]), np.asarray(plan.frame["rotation"]))
+
+
+def run_site(project: Path, *, resume: bool = False, review: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the outdoor chain on the site project in its own process (its memory is returned before the merge)."""
     from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 
     target = site_project(project)
     environment = {**os.environ, CONFIG_OVERLAY_ENV: str(CONFIG_DIRECTORY / "scan_profile.yaml")}
-    subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), "--ai-review", "0", *(() if resume else ("--no-resume",))],
+    options = ["--ai-review", "0"]
+    if review is not None and review.get("ai_review") is not False:  # the settings of the run decide, as for the storeys
+        options = [part for key in ("ai_review", "ai_provider", "ai_model") if (value := review.get(key)) not in (None, "")
+                   for part in (f"--{key.replace('_', '-')}", str(int(value)) if isinstance(value, bool) else str(value))]
+    subprocess.run([sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(target), *options, *(() if resume else ("--no-resume",))],
                    check=True, env=environment)
     steps = json.loads((target / "products" / "environment" / "state.json").read_text(encoding="utf-8"))["steps"]
     failed = {name: step.get("error") for name, step in steps.items() if step.get("status") == "failed"}
@@ -102,12 +123,23 @@ def run_site(project: Path, *, resume: bool = False) -> dict[str, Any]:
     return {"failed_steps": failed}
 
 
+def _outside(element: Any, house: Any) -> bool:
+    """Does the element stand outside the house?"""
+    from shapely.geometry import Point
+
+    params = element.params
+    vertices = getattr(params, "vertices", None)
+    place = np.asarray(vertices, dtype=float).mean(axis=0) if vertices else next(
+        (value for name in ("center", "position", "start") if (value := getattr(params, name, None)) is not None), None)
+    return place is not None and not house.contains(Point(float(place[0]), float(place[1])))
+
+
 def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict[str, int]:
     """Add the site elements of the outdoor zone to the combined building ``scene``; {} without an outdoor result."""
     from shapely import contains_xy, prepare
 
     from samcloud.assistant.domains.outdoor_scene import load_pipeline_scene
-    from samcloud.bim.core.model import ElementKind, TerrainElement
+    from samcloud.bim.core.model import BuildingElement, ElementKind, TerrainElement
 
     if not has_site(project):
         return {}
@@ -119,9 +151,16 @@ def add_site_elements(scene: Any, project: Path | str, plans: list[Any]) -> dict
     house = _house(plans, ground)
     prepare(house)
     counts: dict[str, int] = {}
+    neighbours = {key for key, element in outdoor.elements.items() if isinstance(element, BuildingElement) and _outside(element, house)}
     for element in outdoor.elements.values():
         kind = ElementKind(element.kind).value
-        if kind not in SITE_KINDS:
+        if element.id in neighbours or element.building_id in neighbours:  # another building of the capture, complete
+            if element.building_id in outdoor.buildings and element.building_id not in scene.buildings:
+                scene.buildings[element.building_id] = outdoor.buildings[element.building_id].model_copy(update={"site_id": site.id})
+            scene.add(element.model_copy(update={"site_id": site.id, "storey_id": None}))
+            counts[kind] = counts.get(kind, 0) + 1
+            continue
+        if kind not in SITE_KINDS and not (kind in OUTSIDE_KINDS and _outside(element, house)):
             continue
         if kind in ("terrain", "pavement") and element.params.triangles:
             vertices, triangles = np.asarray(element.params.vertices, dtype=float), np.asarray(element.params.triangles, dtype=np.int64)

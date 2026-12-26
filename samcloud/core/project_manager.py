@@ -43,6 +43,11 @@ PROJECT_SUBDIRECTORIES = (
 )
 
 
+def project_class_set(scene: str, capture_type: str) -> str:
+    """Class set a project starts with; an automatic choice is settled by the run."""
+    return scene if scene in ("indoor", "outdoor") else "outdoor" if scene == "auto" and capture_type == "drone_gps" else "indoor"
+
+
 class ProjectManager:
     """Create, find, load, and save reusable local projects."""
 
@@ -142,7 +147,7 @@ class ProjectManager:
             from samcloud.scan.inspector import write_inspection
 
             write_inspection(project_directory, scan_inspection)
-        write_project_classes(project_directory, class_set,
+        write_project_classes(project_directory, project_class_set(class_set, capture_type),
                               project["settings"]["classification"].get("custom_classes"))
         if tag_points is not None:
             set_apriltag_coordinates(project_directory, project, tag_points, apriltag_crs)
@@ -265,8 +270,8 @@ class ProjectManager:
                     "frame_interval_seconds", 1.0
                 )
             )
-        if class_set not in {"outdoor", "indoor"}:
-            raise ValueError("Select the indoor or outdoor semantic class set")
+        if class_set not in {"outdoor", "indoor", "both", "auto"}:
+            raise ValueError("Select whether the capture shows the inside, the outside or both")
         if control_points_mode not in {"none", "after_alignment", "automatic", "auto"}:
             raise ValueError("Select whether control points should be used after alignment")
         if capture_type != SCAN and (
@@ -281,6 +286,9 @@ class ProjectManager:
             )
         if classification_engine not in {"sam3", "flurseg"}:
             raise ValueError("Select a supported classification model")
+        # scene = the user's choice; class_set = the classes the project works with, settled by the run for "auto"
+        defaults["classification"]["scene"] = class_set
+        class_set = project_class_set(class_set, capture_type)
         defaults["classification"]["class_set"] = class_set
         # FlurSeg is an outdoor model; indoor projects always classify with SAM3.
         defaults["classification"]["engine"] = classification_engine if class_set == "outdoor" else "sam3"

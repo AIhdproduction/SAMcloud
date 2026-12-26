@@ -47,10 +47,20 @@
   "storage": {
     "title": "Storage"
   },
+  "scene_found": {
+    "text": "Detected: {scene}. {reason}",
+    "both": "Of {samples} checked pictures, {inside} were taken indoors and {outside} outdoors.",
+    "indoor": "The camera was always indoors ({inside} of {samples} checked pictures).",
+    "window_view": "The camera was always indoors; the sky is only visible through windows.",
+    "outdoor": "The camera was always outdoors ({outside} of {samples} checked pictures).",
+    "only_indoor": "The pictures show only the inside: there is nothing to combine.",
+    "only_outdoor": "The pictures show only the outside: there is nothing to combine.",
+    "unclear": "Neither sky nor ceiling is visible. Choose the surroundings yourself if this is wrong."
+  },
   "classification": {
     "title": "Classification",
     "hint": "These values apply to the next classification run.",
-    "class_set": "Semantic class set",
+    "class_set": "Surroundings",
     "min_votes": "Minimum agreeing images per point",
     "engine": "Classification model (outdoor)",
     "engine_hint": "Indoor scenes are always classified with SAM3.",

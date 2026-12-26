@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Does a photo capture show the inside of a building, the outside, or both?
+
+The capture setting "Automatic" asks this module once, before the camera model is built.  Every sampled picture is
+judged by where its CAMERA stands, not by what it sees: sky counts only outside of windows and glazed doors, a ceiling
+only without open sky at eye level (a shelter has a roof and open sides).  Unclear pictures follow their neighbours in
+the recording.  "Both" needs a longer stay on each side.
+
+``reports/scene_detection.json`` keeps the decision with its reasons; ``products/camera_scenes.json`` the side of every
+picture (cameras between two samples follow the nearer one)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Iterable
+
+import numpy as np
+
+CHOICES = ("auto", "indoor", "outdoor", "both")  # project setting classification.scene, "auto" is the default
+REPORT = "scene_detection.json"
+CAMERAS = "camera_scenes.json"
+SAMPLES = 60  # pictures (or panoramas) looked at
+FACES = ("up", "front", "right", "back", "left")
+MIN_STAY = 5  # pictures in a row (samples); a shorter stay is a doorway, a shelter or a wrong single picture
+MIN_SHARE = 0.04  # of the samples on the smaller side
+CLEAR = 0.25  # |score| from here on a picture speaks for itself
+_VIEW = 644  # px, the canvas of SAM3
+
+
+def group_frames(names: Iterable[str]) -> dict[str, dict[str, str]]:
+    """Frame key -> {view: image name}: the cube faces ``up/x.jpg``, ``front/x.jpg`` ... of a panorama are one frame."""
+    frames: dict[str, dict[str, str]] = {}
+    for name in sorted(names):
+        parts = name.replace("\\", "/").split("/")
+        face = next((part for part in parts[:-1] if part in (*FACES, "down")), None)
+        if face is None:
+            frames[name] = {"image": name}
+        else:
+            key = "/".join(part for part in parts if part != face)
+            if face != "down":
+                frames.setdefault(key, {})[face] = name
+    return {key: frames[key] for key in sorted(frames)}
+
+
+class SceneEvidence:
+    """Shares of open sky and ceiling in a picture, found by SAM3 (no extra model)."""
+
+    def __init__(self) -> None:
+        from samcloud.engine.sam_labeler import HeadFusionLabeler
+
+        self.labeler = HeadFusionLabeler(["sky", "ceiling", "window"], prompts=[
+            "sky", ["ceiling", "roof underside"], ["window", "glass door", "window frame"]])
+
+    def __call__(self, image: np.ndarray) -> dict[str, float]:
+        import cv2
+
+        height, width = image.shape[:2]
+        scale = _VIEW / max(height, width)
+        small = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
+        sky, ceiling, window = self.labeler._score_tile(small).float().cpu().numpy() >= 0.5
+        return {"sky": round(float((sky & ~window).mean()), 3), "sky_in_window": round(float((sky & window).mean()), 3),
+                "ceiling": round(float((ceiling & ~sky).mean()), 3), "window": round(float(window.mean()), 3)}
+
+
+def _ramp(value: float, low: float, high: float) -> float:
+    return float(np.clip((value - low) / (high - low), 0.0, 1.0))
+
+
+def frame_score(views: dict[str, dict[str, float]]) -> float:
+    """-1 (the camera stands inside) .. 1 (outside); 0 when the picture says nothing."""
+    level = [views[name] for name in FACES[1:] if name in views]
+    if "up" in views and level:
+        up = views["up"]
+        around = float(np.mean([view["sky"] for view in level]))
+        open_sides = sum(view["sky"] > 0.05 for view in level) / len(level)
+        outside = max(_ramp(up["sky"], 0.05, 0.4), _ramp(around, 0.03, 0.15) * _ramp(open_sides, 0.25, 0.75))
+        inside = _ramp(up["ceiling"], 0.1, 0.5)
+        return outside if outside >= 0.5 else outside - inside
+    picture = next(iter(views.values()))
+    return _ramp(picture["sky"], 0.02, 0.12) - _ramp(picture["ceiling"], 0.03, 0.15)
+
+
+def _sides(scores: list[float]) -> np.ndarray:
+    """-1 / 1 per sample: unclear pictures follow the nearest clear one, stays shorter than ``MIN_STAY`` their surroundings."""
+    values = np.asarray(scores, dtype=float)
+    clear = np.flatnonzero(np.abs(values) >= CLEAR)
+    if not len(clear):
+        return np.zeros(len(values), dtype=int)
+    nearest = clear[np.abs(np.arange(len(values))[:, None] - clear[None, :]).argmin(axis=1)]
+    sides = np.sign(values[nearest]).astype(int)
+    while True:
+        starts = np.append(0, np.flatnonzero(np.diff(sides)) + 1)
+        lengths = np.diff(np.append(starts, len(sides)))
+        short = int(lengths.argmin())
+        if len(starts) == 1 or lengths[short] >= MIN_STAY:
+            return sides
+        sides[starts[short]:starts[short] + lengths[short]] *= -1
+
+
+def decide(samples: dict[str, dict[str, dict[str, float]]], fallback: str = "indoor") -> dict[str, Any]:
+    """The scene of a capture from its samples (frame key -> view -> evidence, in the order of the recording)."""
+    scores = {key: frame_score(views) for key, views in samples.items()}
+    sides = _sides(list(scores.values()))
+    inside, outside = int((sides < 0).sum()), int((sides > 0).sum())
+    clear = sum(abs(score) >= CLEAR for score in scores.values())
+    enough = max(MIN_STAY, MIN_SHARE * len(sides))
+    if not clear:
+        scene, reason = fallback, "unclear"
+    elif inside >= enough and outside >= enough:
+        scene, reason = "both", "both"
+    else:
+        scene = "indoor" if inside > outside else "outdoor"
+        windows = [view.get("sky_in_window", 0.0) for views in samples.values() for view in views.values()]
+        reason = "window_view" if scene == "indoor" and max(windows, default=0.0) > 0.02 else scene
+    return {"scene": scene, "reason": reason, "samples": len(sides), "inside": inside, "outside": outside, "clear": clear,
+            "sides": dict(zip(scores, ("outdoor" if side > 0 else "indoor" for side in sides))) if scene == "both" else {}}
+
+
+def camera_sides(frames: dict[str, dict[str, str]], sides: dict[str, str]) -> dict[str, str]:
+    """Side of every image name; frames between two samples follow the nearer one."""
+    keys = list(frames)
+    known = [index for index, key in enumerate(keys) if key in sides]
+    if not known:
+        return {}
+    nearest = np.abs(np.arange(len(keys))[:, None] - np.asarray(known)[None, :]).argmin(axis=1)
+    return {name: sides[keys[known[nearest[index]]]] for index, key in enumerate(keys) for name in _all_faces(frames[key])}
+
+
+def _all_faces(views: dict[str, str]) -> list[str]:
+    names = [name.replace("\\", "/") for name in views.values()]
+    first, name = next(iter(views)), names[0]
+    return names if first == "image" else [*names, "/".join("down" if part == first else part for part in name.split("/"))]
+
+
+def detect(images: Path, names: Iterable[str], evidence: Any = None, fallback: str = "indoor") -> tuple[dict[str, Any], dict[str, str]]:
+    """Look at the pictures of a capture: (report, side of every picture when it shows both)."""
+    frames = group_frames(names)
+    keys = list(frames)
+    chosen = [keys[index] for index in sorted(set(np.linspace(0, len(keys) - 1, min(SAMPLES, len(keys))).round().astype(int).tolist()))] if keys else []
+    evidence = evidence or SceneEvidence()
+    samples: dict[str, dict[str, dict[str, float]]] = {}
+    for key in chosen:
+        views = {view: evidence(image) for view, name in frames[key].items() if (image := _read_image(Path(images) / name)) is not None}
+        if views:
+            samples[key] = views
+    result = decide(samples, fallback)
+    return result, camera_sides(frames, result.pop("sides"))
+
+
+def _read_image(path: Path) -> np.ndarray | None:
+    import cv2
+
+    try:  # imread cannot open paths with umlauts on Windows
+        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except OSError:
+        return None
+    return None if image is None else cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def read_report(project: Path | str) -> dict[str, Any]:
+    try:
+        data = json.loads((Path(project) / "reports" / REPORT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_camera_sides(project: Path | str) -> dict[str, str]:
+    try:
+        return json.loads((Path(project) / "products" / CAMERAS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def resolve_scene(project: Path, choice: str, images: Path | None, names: Iterable[str], fallback: str = "indoor", evidence: Any = None) -> str:
+    """indoor | outdoor | both for the setting ``choice``; writes the report.  The user's choice of inside or outside wins.
+
+    Without pictures to look at (``images`` None: a later step of the same project) the stored decision stays."""
+    project = Path(project)
+    if choice in ("indoor", "outdoor"):
+        _write_json(project / "reports" / REPORT, {"choice": choice, "scene": choice, "reason": "chosen"})
+        return choice
+    stored = read_report(project)
+    if images is None and stored.get("scene") and stored.get("choice") == choice:
+        return str(stored["scene"])
+    if images is None:
+        return fallback
+    report, sides = detect(images, names, evidence, fallback)
+    if choice == "both" and report["scene"] != "both":  # the pictures show only one side: there is nothing to combine
+        report["reason"] = f"only_{report['scene']}" if report["reason"] != "unclear" else "unclear"
+    _write_json(project / "products" / CAMERAS, sides)
+    _write_json(project / "reports" / REPORT, {"choice": choice, **report})
+    return str(report["scene"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Decide whether a capture shows inside, outside or both")
+    parser.add_argument("--project", required=True, type=Path)
+    parser.add_argument("--choice", choices=("auto", "both"), default="auto")
+    parser.add_argument("--fallback", choices=("indoor", "outdoor"), default="indoor", help="when no picture tells")
+    parser.add_argument("--images", required=True, type=Path)
+    parser.add_argument("--image-list", required=True, type=Path, help="one image name per line, relative to --images")
+    args = parser.parse_args(argv)
+    names = args.image_list.read_text(encoding="utf-8").splitlines()
+    print(resolve_scene(args.project, args.choice, args.images, [name for name in names if name], args.fallback))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
