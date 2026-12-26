@@ -17,6 +17,7 @@ from samcloud.buildings.roof_plan import _tidy, plan_partition
 from samcloud.buildings.roof_planes import detect_raster_roof_planes
 from samcloud.buildings.straighten import _plane_heights
 from samcloud.drone.contracts import BUILDING, WINDOW, load_drone_config
+from samcloud.outdoor_model.buildings import _wall_elements
 
 
 def _walls(*segments, z=6.0):
@@ -25,7 +26,7 @@ def _walls(*segments, z=6.0):
         n = len(vertices)
         vertices += [(*a, 0.0), (*b, 0.0), (*b, z), (*a, z)]
         faces += [(n, n + 1, n + 2), (n, n + 2, n + 3)]
-    return SimpleNamespace(building_id=1, vertices=np.array(vertices), faces=np.array(faces), face_roles=np.ones(len(faces), int))
+    return SimpleNamespace(building_id=1, status="ok", vertices=np.array(vertices), faces=np.array(faces), face_roles=np.ones(len(faces), int))
 
 
 def test_walls_far_from_the_origin_are_hosts_only_on_their_own_plane():
@@ -54,6 +55,17 @@ def test_two_wings_in_one_plane_are_two_facades():
     assert sorted(round(surface.length, 3) for surface in surfaces) == [5.0, 5.0, 8.0]
     assert sorted(index for surface in surfaces for index in surface.face_indices) == list(range(6))
     assert all(abs(surface.polygon.bounds[2] - surface.length) < 1e-6 and surface.polygon.bounds[0] == pytest.approx(0.0, abs=1e-6) for surface in surfaces)
+
+
+def test_walls_keep_their_ids_when_facades_are_grouped_differently():
+    # stored edits name a wall by its id: a detached part is appended, a wall joined to another one leaves its number free
+    front, back, side, wing = ((70.0, 5.0), (78.0, 5.0)), ((78.0, 8.0), (83.0, 8.0)), ((78.0, 5.0), (78.0, 8.0)), ((83.0, 5.0), (88.0, 5.0))
+    walls, _ = _wall_elements(_walls(front, wing, side, back), [])
+    assert {wall.id[-1]: round(float(np.hypot(*np.subtract(wall.params.end, wall.params.start))), 3) for wall in walls} == {"0": 8.0, "1": 3.0, "2": 5.0, "3": 5.0}
+    slope = np.radians(1.0)  # 70 m from the origin a direction 1 degree off has another plane offset: two numbers, one wall
+    bent = (76.0 + 5 * np.cos(slope), 5.0 + 5 * np.sin(slope))
+    walls, _ = _wall_elements(_walls(((70.0, 5.0), (76.0, 5.0)), ((76.0, 5.0), bent), side), [])
+    assert [wall.id[-1] for wall in walls] == ["0", "2"]
 
 
 def _roof(*polygons):

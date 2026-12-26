@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import acos, degrees
+from types import SimpleNamespace
 
 import numpy as np
 from shapely.geometry import Point, Polygon
@@ -148,6 +149,27 @@ def _detached_parts(groups: list[dict]) -> list[dict]:
             if members:
                 result.append({**group, **{key: [group[key][index] for index in members] for key in ("faces", "vertices", "outward")}})
     return result
+
+
+def numbering_surfaces(model: BuildingModel) -> list[SimpleNamespace]:
+    """Wall faces (``face_indices``, ``length``) grouped as the wall ids were first given out: in mesh order, by the plane
+    offsets at the frame origin.  Only for the numbers of the walls (stored edits name them), not for their geometry."""
+    vertices, faces = np.asarray(model.vertices, dtype=float), np.asarray(model.faces, dtype=int)
+    planes: list[tuple[np.ndarray, float, list[int]]] = []
+    for index in np.flatnonzero(np.asarray(model.face_roles) == 1):
+        try:
+            normal, offset = _canonical_plane(vertices[faces[index]])
+        except ValueError:
+            continue
+        for other, distance, members in planes:
+            cosine = float(np.clip(other @ normal, -1.0, 1.0))
+            if degrees(acos(abs(cosine))) < GROUP_ANGLE_DEG and abs(distance - (offset if cosine >= 0 else -offset)) < GROUP_OFFSET_M:
+                members.append(int(index))
+                break
+        else:
+            planes.append((normal, offset, [int(index)]))
+    return [SimpleNamespace(face_indices=tuple(members), length=float(np.ptp(vertices[faces[members]].reshape(-1, 3)[:, :2] @ (-normal[1], normal[0]))))
+            for normal, _, members in planes]
 
 
 def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report: dict | None = None) -> list[FacadeSurface]:

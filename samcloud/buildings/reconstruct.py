@@ -1265,23 +1265,24 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
     where columns are measured, never a closed box to the ground).  ``buildings.canopies.open_parts: false`` = off."""
     cfg = kwargs.get("config") or load_drone_config()
     mesh = _building_mesh(instance_points, cfg, kwargs.get("context_points"))
-    first = _closed_best(instance_points, building_id, kwargs, mesh)
-    model = _with_roof_form_fit(first, mesh)  # the open parts are found on the first build, whichever roof is kept in the end
+    first = _with_roof_form_fit(_closed_best(instance_points, building_id, kwargs, mesh), mesh)
 
     def best(note: dict) -> BuildingModel:
-        result = _with_roof_form_fit(_best_roof(first, instance_points, building_id, kwargs, mesh, cfg), mesh)
+        chosen = _best_roof(first, instance_points, building_id, kwargs, mesh, cfg)
+        result = first if chosen is first else _with_roof_form_fit(chosen, mesh)
         result.heights.update(note)
         return result
 
     canopy_cfg = (cfg.get("buildings") or {}).get("canopies") or {}
     context = kwargs.get("context_points")
-    if (model.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
+    if (first.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
             or context is None or getattr(context, "classes", None) is None or kwargs.get("dtm_sampler") is None):
         return best({})
     try:
         from samcloud.buildings.canopies import open_parts
 
-        parts = open_parts(model, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
+        # found on the first build, whichever roof is kept in the end
+        parts = open_parts(first, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
         if not parts:
             return best({})
         region = unary_union([Polygon(part["outline"]) for part in parts]).buffer(0.05, join_style=2)
