@@ -112,8 +112,9 @@ def shell_findings(scene: Any, geometry: Any) -> list[dict[str, Any]]:
         shafts = _union([outline.buffer(0.5, join_style=2) for *_, outline, _, _ in flights])
         floor = _union(rooms)
         if covers:  # the void over a hall or a stair is open on purpose
-            open_above = floor.difference(_union(covers)).difference(shafts)
-            for part in _polygons(open_above):
+            voids = _polygons(floor.difference(_union(covers)))
+            # a stairwell is open over the flights and as much again: landings and the well between them
+            for part in [part for void in voids if void.area > 2 * void.intersection(shafts).area for part in _polygons(void.difference(shafts))]:
                 core = part.buffer(-MIN_HOLE_WIDTH_M / 2, join_style=2)
                 if part.area >= MIN_HOLE_M2 and not core.is_empty:
                     findings.append({"kind": "ceiling_hole", "element": "", "storey": storey_name, "at": _place(part), "size": round(part.area, 2)})

@@ -352,3 +352,18 @@ def test_a_wall_cut_in_two_by_another_wall_keeps_its_body_and_openings(tmp_path)
     corners = np.asarray(shape.verts).reshape(-1, 3)[np.asarray(shape.faces).reshape(-1, 3)]
     made = float(np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6)
     assert made == pytest.approx(wall.net_volume - 0.2 * wall.thickness * wall.height, rel=0.01)
+
+
+@pytest.mark.parametrize(("landing", "holes"), [(0.8, 0), (6.0, 1)])
+def test_a_stairwell_with_its_landing_is_no_hole_in_the_ceiling(landing, holes):
+    square = box(0, 0, 6, 12)
+    well = box(0, 0, 2, 3 + landing + 1)  # flight 1 m wide and 3 m long along y, open beside it and over the landing
+    scene = SimpleNamespace(elements={}, storeys={"1": SimpleNamespace(name="EG", elevation=0.0)})
+    flight = SimpleNamespace(origin=(1.0, 0.5, 0.0), tread_count=12, tread_length=0.25, riser_height=0.18)
+    geometry = SimpleNamespace(
+        walls={}, slabs={}, columns={}, openings={}, windows={}, doors={},
+        stairs={"s": SimpleNamespace(direction=(0.0, 1.0), normal=(-1.0, 0.0), width=1.0, storey_id="1", flights=[flight])},
+        spaces={"r": SimpleNamespace(exterior=list(square.exterior.coords), holes=[], storey_id="1", floor_z=0.0)},
+        ceilings={"c": SimpleNamespace(outline=list(square.difference(well).exterior.coords), storey_id="1", plane_normal=None, rises_to=None, elevation=2.5)},
+    )
+    assert holes == sum(item["kind"] == "ceiling_hole" for item in shell_findings(scene, geometry))
