@@ -541,7 +541,7 @@ def test_missing_worker_module_skips_with_the_unavailable_text(
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setitem(sys.modules, "samcloud.assistant.review", None)  # import fails
     report = ai_review.run_review_step(
-        tmp_path, LEVEL, "indoor", logger=lambda _t: None
+        tmp_path, LEVEL, "indoor", logger=lambda _t: None, provider="ollama"
     )
     assert (
         report["status"] == "skipped" and ai_review.UNAVAILABLE_TEXT in report["reason"]

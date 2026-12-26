@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 import struct
+import threading
 from typing import Any, AsyncIterator
 
 import pytest
@@ -25,6 +26,8 @@ from samcloud.assistant import agent as agent_module
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant import settings as ai_settings
 from samcloud.assistant.agent import TurnResult
+from samcloud.assistant.edits import EditOp, Proposal
+from samcloud.assistant.history import History
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.selection import global_id_for
 from samcloud.assistant.service import AssistantService
@@ -508,6 +511,7 @@ async def test_prompt_preview_accept_undo_and_reexport(
         await user.should_see(marker="assistant-accept")
         canvas = _element(user, "result-canvas")
         user.find(marker="assistant-accept").click()
+        await _eventually(lambda: bool(jobs))
         edits = service.edits()
         assert [edit["status"] for edit in edits] == ["active"]
         assert jobs[0] == ("export", LEVEL_ID)
@@ -534,7 +538,7 @@ async def test_prompt_preview_accept_undo_and_reexport(
 
         before = len(jobs)
         user.find(marker=f"assistant-undo-{edits[0]['id']}").click()
-        assert [edit["status"] for edit in service.edits()] == ["undone"]
+        await _eventually(lambda: [edit["status"] for edit in service.edits()] == ["undone"])
         await _eventually(lambda: len(jobs) >= before + 1)
         assert jobs[before] == ("export", LEVEL_ID)
         await user.should_see("undone")
@@ -571,8 +575,9 @@ async def test_confirmation_dialog_cancel_and_confirm(
         assert service.edits() == [] and service.pending() is not None and jobs == []
         user.find(marker="assistant-accept").click()
         user.find(marker="assistant-confirm-ok").click()
+        await _eventually(lambda: bool(jobs))
         assert [edit["status"] for edit in service.edits()] == ["active"]
-        assert jobs and jobs[0] == ("export", LEVEL_ID)
+        assert jobs[0] == ("export", LEVEL_ID)
 
 
 @pytest.mark.anyio
@@ -765,7 +770,7 @@ async def test_stale_edit_is_listed_with_reason_and_removable(
         )
         assert _element(user, f"assistant-undo-{edit_id}").text == "Remove"
         user.find(marker=f"assistant-undo-{edit_id}").click()
-        assert [edit["status"] for edit in service.edits()] == ["undone"]
+        await _eventually(lambda: [edit["status"] for edit in service.edits()] == ["undone"])
 
 
 @pytest.mark.anyio
@@ -1044,7 +1049,7 @@ async def test_export_start_error_clears_the_queue(
     async with _dxf_user(project, monkeypatch) as user:
         await _ask(user, "Raum umbenennen", "Raum heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
-        await user.should_see("The export could not be started: runner refused")
+        await user.should_see("The export could not be started: runner refused", retries=60)
         await asyncio.sleep(1.3)  # a poll later nothing else is started
         assert calls == []
         await user.should_not_see(
@@ -1074,7 +1079,7 @@ async def test_export_job_not_done_clears_the_queue(
     async with _dxf_user(project, monkeypatch) as user:
         await _ask(user, "Raum umbenennen", "Raum heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
-        assert calls == [("export", LEVEL_ID)]
+        await _eventually(lambda: calls == [("export", LEVEL_ID)])
         await _eventually(lambda: user.notify.contains("did not finish"))
         await asyncio.sleep(1.3)
         assert calls == [
@@ -1119,7 +1124,7 @@ async def test_outdated_or_ambiguous_accept_discards_the_proposal(
     async with _dxf_user(project, monkeypatch) as user:
         await _ask(user, "Raum umbenennen", "Raum heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
-        await user.should_see(text, marker="assistant-accept-notes")
+        await user.should_see(text, marker="assistant-accept-notes", retries=60)
         await user.should_see("Please ask again.", marker="assistant-accept-notes")
         await user.should_not_see(marker="assistant-accept")
         assert service.pending() is None and jobs == [] and service.edits() == []
@@ -1156,7 +1161,7 @@ async def test_rebase_notes_are_shown_after_accept(
         await _ask(user, "Raum umbenennen", "Raum heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
         await user.should_see(
-            "recomputed plan (R002 → R001)", marker="assistant-accept-notes"
+            "recomputed plan (R002 → R001)", marker="assistant-accept-notes", retries=60
         )
         await user.should_see(
             "Applied to the recomputed plan.", marker="assistant-accept-notes"
@@ -1324,7 +1329,7 @@ async def test_pending_proposal_is_labelled_as_not_accepted(
             "Proposal – not accepted yet", marker="assistant-pending-chat"
         )
         user.find(marker="assistant-accept").click()
-        await user.should_not_see(marker="assistant-pending")
+        await _eventually(lambda: not _has(user, "assistant-pending"))
         await user.should_not_see(marker="assistant-pending-chat")
 
 
@@ -1424,3 +1429,69 @@ def test_claims_change_detects_de_and_en_claims() -> None:
         "Der Raum ist ein Büro."
     ) and not panel_module.claims_change("Which door do you mean?")
     assert not panel_module.claims_change(None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["undo", "feedback", "accept"])
+async def test_a_slow_change_keeps_the_page_alive_and_runs_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list, action: str
+) -> None:
+    """Undo, "not better" and accept measure the scan again: seconds in a worker thread, with the buttons locked."""
+    _enable_assistant()
+    project = _project(tmp_path, ifc=False)
+    service = AssistantService(project, LEVEL_ID)
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
+    history = History.load(project, LEVEL_ID)
+    if action != "accept":
+        edit_id = history.accept(proposal, prompt="x", provider="p", model="m")
+    _use(monkeypatch, FakeProvider([call("rename_room", target="R002", name="Gast", name_en="Guest room"), say("Bitte.")]))
+    entered, release, threads = threading.Event(), threading.Event(), []
+    real = getattr(AssistantService, action)
+
+    def slow(self: AssistantService, *args: object, **kwargs: object) -> object:
+        threads.append(threading.current_thread())
+        entered.set()
+        assert release.wait(20)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AssistantService, action, slow)
+    async with _dxf_user(project, monkeypatch) as user:
+        if action == "accept":
+            await _ask(user, "Raum umbenennen", "Bitte.")
+        marker = {"undo": "assistant-undo-{id}", "feedback": "assistant-edit-{id}-feedback-not-better", "accept": "assistant-accept"}[action]
+        marker = marker.format(id=None if action == "accept" else edit_id)
+        await user.should_see(marker=marker)
+        button = _element(user, marker)
+        user.find(marker=marker).click()
+        await _eventually(entered.is_set)
+        assert not button.enabled  # reached while the change still runs: the page is not blocked
+        for listener in list(button._event_listeners.values()):  # a second click that was already on its way
+            button._handle_event({"listener_id": listener.id, "args": {}})
+        await asyncio.sleep(0.3)
+        assert len(threads) == 1 and threads[0] is not threading.main_thread()
+        release.set()
+        wanted = "active" if action == "accept" else "undone"
+        await _eventually(lambda: [edit["status"] for edit in service.edits()] == [wanted] and not _has(user, marker))
+        assert len(threads) == 1
+
+
+@pytest.mark.anyio
+async def test_a_failed_undo_says_so_and_can_be_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list) -> None:
+    _enable_assistant()
+    project = _project(tmp_path, ifc=False)
+    proposal = Proposal(make_plan())
+    proposal.apply(EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
+    edit_id = History.load(project, LEVEL_ID).accept(proposal, prompt="x", provider="p", model="m")
+
+    def broken(_self: AssistantService, _edit_id: str) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AssistantService, "undo", broken)
+        async with _dxf_user(project, monkeypatch) as user:
+            await user.should_see(marker=f"assistant-undo-{edit_id}")
+            user.find(marker=f"assistant-undo-{edit_id}").click()
+            await user.should_see("The assistant stopped unexpectedly (OSError). The plan was not changed.", retries=60)
+            await _eventually(lambda: _element(user, f"assistant-undo-{edit_id}").enabled)
+    assert jobs == [] and AssistantService(project, LEVEL_ID).edits()[0]["status"] == "active"

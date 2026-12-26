@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+# Environment of the splat trainer (tools/gsplat/.venv), installed by setup_gsplat.bat. Not for the main venv: the
+# ready-made gsplat for Windows needs Python 3.10 and PyTorch 2.4.1 with CUDA 12.4.
+--extra-index-url https://download.pytorch.org/whl/cu124
+torch==2.4.1+cu124
+numpy==1.26.4
+opencv-python==4.11.0.86
+psutil==7.2.2
+jaxtyping==0.3.7
+ninja==1.13.2
+rich==15.0.0
+gsplat @ https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/gsplat-1.5.3+pt24cu124-cp310-cp310-win_amd64.whl#sha256=62fae62e2cf233233527ba890fd322825476118edd4bd27a4e6cb36b1723003e

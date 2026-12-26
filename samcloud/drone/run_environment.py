@@ -923,7 +923,7 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
             report["line"] = format_summary_line(report)
         else:
             report = run_review_step(project, "site", "outdoor", ai_review=ai_review, provider=provider, model=model, logger=log,
-                                     fresh=bool(fresh))
+                                     fresh=fresh)
             record_in_run_summary(project, [str(report.get("line") or "")])
         if (int(report.get("applied_edits") or 0) > 0 or int(report.get("undone_edits") or 0) > 0
                 or int(report.get("auto_applied_edits") or 0) > 0):  # auto-stage edits reach the scene too
@@ -1568,7 +1568,7 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         try:
             if name == "ai_review":
                 outputs=_step_ai_review(project,out,cfg,cache,ai_review=ai_review,cad_only=cad_only,provider=ai_provider,model=ai_model,
-                                        fresh=bool(ai_review_fresh))
+                                        fresh=ai_review_fresh)
             else:
                 outputs=_step_report(project,out,cfg,cache,state) if name=="report" else (_step_export(project,out,cfg,cache,cad_only=True) if name=="export" and cad_only else HANDLERS[name](project,out,cfg,cache))
             if name in ("terrain", "pavement", "tin", "vegetation", "site"):
@@ -1596,12 +1596,13 @@ def main(argv=None):
     parser.add_argument("--ai-review",choices=["0","1"],default=None,help="automatic AI review off (0) / on (1) for this run (default: AI settings)")
     parser.add_argument("--ai-provider",default=None,help="AI provider of the review for this run only")
     parser.add_argument("--ai-model",default=None,help="AI model of the review for this run only")
-    parser.add_argument("--ai-review-fresh",choices=["0","1"],default=None,
-                        help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and rerun the review step")
+    parser.add_argument("--ai-review-fresh",choices=["0","1","open"],default=None,
+                        help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and rerun the review step; "
+                             "open = continue the last review with the elements it left open")
     args=parser.parse_args(argv)
     review=None if args.ai_review is None else args.ai_review=="1"
     print(json.dumps(run_environment(args.project,steps=args.steps,resume=not args.no_resume,cad_only=args.cad_only,ai_review=review,
-                                     ai_provider=args.ai_provider,ai_model=args.ai_model,ai_review_fresh=args.ai_review_fresh=="1"),
+                                     ai_provider=args.ai_provider,ai_model=args.ai_model,ai_review_fresh="open" if args.ai_review_fresh=="open" else args.ai_review_fresh=="1"),
                      indent=2,default=str))
 
 if __name__ == "__main__": main()

@@ -143,6 +143,17 @@ def test_outdoor_frame_goes_through_map_conversion_and_georeference(tmp_path: Pa
     assert np.allclose(out, [0.8 * 3 - 0.6 * 4 + 100.0, 0.6 * 3 + 0.8 * 4 + 200.0, 1.5 - 400.0])
 
 
+@pytest.mark.parametrize("crs", ["LOCAL", "EPSG:2056"])
+def test_scan_ifc_is_moved_into_the_reduced_cloud(tmp_path: Path, crs: str) -> None:
+    _write_model(tmp_path, "level_1", INDOOR_IFC, INDOOR_ELEMENTS)
+    before = ifc_overlay.glb_to_cloud_matrix(tmp_path, "level_1")[0]
+    shift = [2693980.0, 1272950.0, 380.0]
+    (tmp_path / "products" / "georeference.json").write_text(json.dumps(
+        {"method": "scan_translation", "crs": crs, "translation": shift}), encoding="utf-8")
+    after = ifc_overlay.glb_to_cloud_matrix(tmp_path, "level_1")[0]
+    assert np.allclose(before[:3, 3] - after[:3, 3], shift) and np.allclose(before[:3, :3], after[:3, :3])
+
+
 def test_no_frame_and_no_georeference_fall_back_to_identity(tmp_path: Path) -> None:
     _write_model(tmp_path, "site", OUTDOOR_IFC, OUTDOOR_ELEMENTS)  # georeferenced IFC, project without georeference
     assert ifc_overlay.glb_to_cloud_matrix(tmp_path, "site")[1] == "identity"

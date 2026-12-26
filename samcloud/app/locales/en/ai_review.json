@@ -7,6 +7,7 @@
     "openrouter": "OpenRouter"
   },
   "line": {
+    "no_cloud": "Point cloud not readable: the AI removed nothing that it could not check",
     "focus": "Focus: {focus}",
     "ok": "AI review ({provider}, {model}): {counts} · {tail}",
     "counts": "{turns} turns, {applied} changes applied, {rejected} rejected",
@@ -56,6 +57,8 @@
     "choice": "AI: {provider} · {model}",
     "choice_off": "AI review: off",
     "choice_unavailable": "AI review: not available",
+    "continue_open": "Continue with the open objects ({count})",
+    "continue": "Continue the AI review",
     "change": "change in settings",
     "choose_model": "Choose model",
     "model_recommended": "recommended model",
@@ -70,6 +73,7 @@
     "suggestions": "AI suggestions (not applied automatically) ({count})",
     "level": "Storey {name}",
     "score": "Quality score: {before} → {after} of 100",
+    "score_incomplete": "(incomplete: {count} checks not evaluated in time, not compared)",
     "score_only": "Quality score: {score} of 100",
     "failing": "Not passed yet ({count})",
     "failing_row": "{title} ({percent} %)",

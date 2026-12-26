@@ -57,7 +57,7 @@ Further documentation in [`docs/`](docs/):
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
-- [Splat](docs/splat.md): optional picture-like 3D view from an external, non-commercial trainer
+- [Splat](docs/splat.md): optional picture-like 3D view; trainers, licences and setup
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
 - [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
 - [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6
@@ -863,9 +863,12 @@ Details, outputs and the command line are in [docs/ifc_export.md](docs/ifc_expor
 ## AI assistant and AI review
 
 An optional language model can check and improve the DXF and IFC model. It is on
-by default (`enabled` and `auto_review` in `config/ai_assistant.yaml`) and uses a
-local Ollama server unless you choose another provider; if the AI is off,
-unreachable or fails, DXF and IFC are written exactly as without it. Details:
+by default (`enabled` and `auto_review` in `config/ai_assistant.yaml`) and uses
+your Claude subscription (no API key) unless you choose another provider, for
+example a local Ollama server. Nothing is sent to a cloud service before you have
+agreed once in the AI settings. If the AI is off, not logged in, unreachable or
+fails, the run says so, DXF and IFC are written exactly as without it, and
+SAMcloud never switches to another provider on its own. Details:
 [docs/ai_review.md](docs/ai_review.md).
 
 - **Chat** on the DXF and IFC pages: ask for a change ("make this door 80 cm
@@ -876,9 +879,9 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
   rooms; outdoor: buildings, fences, site walls, curbs, trees, manholes,
   pavement), compares it with the point cloud and crops of the source photos,
   and fixes what is wrong. Indoor and outdoor use separate contexts.
-- **Providers** (Settings, AI assistant): Ollama (default model
-  `smtek/Qwen3.8-27B:Q3_K_XL`, sees images), Claude subscription (through the
-  optional `claude-agent-sdk` package in `requirements.txt`), Claude API key,
+- **Providers** (Settings, AI assistant): Claude subscription (default, through
+  the `claude-agent-sdk` package in `requirements.txt`), Ollama (local, model
+  `smtek/Qwen3.8-27B:Q3_K_XL`, sees images), Claude API key,
   OpenAI, OpenRouter, and **Other**: the base URL of any running OpenAI- or
   Anthropic-compatible endpoint, for example a local server. Every provider
   gets the same review profile (`review_provider_profiles.default`).
@@ -890,7 +893,7 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
   the chat yourself are sent as they are, only without metadata.
 - **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
   final turn of `review_final_turn_s` (1800 s); with the automatic setting,
-  failing checks add time and the limit is at most 8 hours
+  failing checks add time and the limit is at most 8 hours (24 for very large projects)
   (`review_timeout_s: 0`). Changes made before the limit stay.
 - **Safety:** every change needs a reason, passes the SAMcloud QA gate, is
   stored in the edit history (undo in the DXF page) and is re-applied after a
@@ -924,7 +927,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
-| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. The licence of the external trainer (PERF-GS) is not yet confirmed for commercial use |
+| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
 | DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
@@ -1298,10 +1301,11 @@ reconstruction requires CUDA.
    (<https://github.com/potree/PotreeConverter/releases>) into
    `tools/PotreeConverter/` so that `PotreeConverter.exe` exists. Both folders are
    excluded from Git; keep their `LICENSE` files next to them.
-8. **AI assistant (optional).** The default provider is a local
-   [Ollama](https://ollama.com/download) server with a vision model, for example
-   `ollama pull smtek/Qwen3.8-27B:Q3_K_XL`. Alternatively choose the Claude
-   subscription (needs a Claude login or token), an API key, or the
+8. **AI assistant (optional).** The default provider is the Claude
+   subscription: start `claude` once and log in (or enter a token from
+   `claude setup-token`), then save the AI settings once and agree to the
+   transfer. Alternatively choose a local [Ollama](https://ollama.com/download)
+   server with a vision model (`ollama pull smtek/Qwen3.8-27B:Q3_K_XL`), an API key, or the
    provider **Other** with the URL of a local OpenAI- or Anthropic-compatible
    server, in Settings, AI assistant. Without any provider DXF and IFC are
    written without AI changes, see [AI assistant and AI review](#ai-assistant-and-ai-review).

@@ -165,10 +165,13 @@ def add_structure_elements(
         try:
             base, top, risers, riser = snap_flight(float(stair["from_z"]) / upm, float(stair["to_z"]) / upm,
                                                    int(stair["riser_count"]), float(stair["riser_height_m"]), levels)
+            treads = [[(float(x) / upm, float(y) / upm) for x, y in tread] for tread in stair.get("treads") or []]
+            if treads:  # curved / winding: the drawn treads keep their number
+                risers, riser = len(treads) + 1, (top - base) / (len(treads) + 1)
             params = StairParams(
                 start=(float(stair["start"][0]) / upm, float(stair["start"][1]) / upm), direction=float(stair["direction_deg"]),
                 base_offset=base - elevation, width=float(stair["width_m"]), step_count=risers,
-                riser_height=riser, tread_length=float(stair["tread_depth_m"]),
+                riser_height=riser, tread_length=float(stair["tread_depth_m"]), treads=treads,
             )
         except (KeyError, TypeError, ValueError) as error:
             warnings.append(f"stair {stair.get('id')}: invalid parameters ({error}), skipped")
@@ -177,6 +180,7 @@ def add_structure_elements(
         measured_waist = bool(stair.get("waist_measured"))
         scene.add(StairElement(
             id=uid("stair", str(stair["id"])), name=f"Stair {stair['id']}", tag=str(stair["id"]), storey_id=storey.id, building_id=building_id,
+            predefined_type=str(stair["predefined_type"]) if stair.get("predefined_type") else None,
             params=params, evidence={**({"waist_m": waist} if waist > 0 else {}),
                                      # one flight of a stair with landings: it rises part of the storey only
                                      **({"split_flight": True} if "split_from_cluster" in (stair.get("evidence") or {}) else {}),
@@ -203,6 +207,16 @@ def add_structure_elements(
                 warnings.append(f"landing of stair {stair.get('id')}: invalid outline ({error}), skipped")
         for railing in stair.get("railings") or []:
             try:
+                if railing.get("axis"):  # along a curve: the top edge as drawn
+                    scene.add(FenceElement(
+                        id=uid("railing", f"{stair['id']}/{railing['side']}"), name=f"Railing {railing['side']}", storey_id=storey.id,
+                        building_id=building_id, predefined_type="GUARDRAIL",
+                        params=FenceParams(axis=[(float(x) / upm, float(y) / upm, float(z) / upm) for x, y, z in railing["axis"]],
+                                           height=float(railing["height_m"]), thickness=0.05),
+                        param_origin={"height": ParamOrigin.MEASURED if railing.get("measured") else ParamOrigin.ASSUMED, "axis": ParamOrigin.FITTED},
+                        evidence={"stair_id": uid("stair", str(stair["id"])), "side": str(railing["side"]), "height_measured": bool(railing.get("measured"))}))
+                    counts["railings"] = counts.get("railings", 0) + 1
+                    continue
                 scene.add(flight_railing(uid("railing", f"{stair['id']}/{railing['side']}"), params, elevation, str(railing["side"]),
                                          float(railing["height_m"]), bool(railing.get("measured")), storey.id, building_id,
                                          uid("stair", str(stair["id"]))))

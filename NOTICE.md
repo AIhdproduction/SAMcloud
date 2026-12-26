@@ -170,9 +170,15 @@ SAMcloud's own code. It does not use LIMAP (which links the GPL-2.0 JLinkage lib
 SuperGlue, LineTR, L2D2, SOLD2, HAWP or the DeepLSD wireframe weights; with Depth-Anything-V2 Small it adds no
 non-commercial component. LIMAP's BSD-3-Clause sources were only read for ideas; no code was copied.
 
-The optional splat step (`samcloud/splat`) starts PERF-GS as an external program that the user installs. PERF-GS is not
-part of SAMcloud and no code of it is included. Its own NOTICE names parts under the Inria licence for research and
-evaluation; splats made with it are for non-commercial use only (see `docs/splat.md`).
+The optional splat step (`samcloud/splat`) trains with SAMcloud's own code on gsplat 1.5.3 (`rasterization` only; Apache-2.0,
+<https://github.com/nerfstudio-project/gsplat>; its binary contains GLM, MIT by
+`third_party/glm/copying.txt` in the package). The user installs gsplat, PyTorch 2.4.1
+(BSD-3-Clause) and their dependencies (MIT, BSD, Apache-2.0, PSF-2.0) into a separate environment with `setup_gsplat.bat`; none of it
+is part of SAMcloud. The PyTorch package for Windows brings NVIDIA's CUDA and cuDNN libraries (NVIDIA CUDA Toolkit EULA, cuDNN
+licence) and Intel's OpenMP runtime; SAMcloud does not redistribute them. As an alternative the user can install PERF-GS as
+an external program. No code of it is included in SAMcloud. Its own NOTICE names parts under the Inria licence for research
+and evaluation; splats made with it are for non-commercial use only. Whether a splat may be used commercially also depends
+on the camera alignment and the depths (see `docs/splat.md`).
 
 Cyclone 3DR is a trademark of Leica Geosystems. SAMcloud only writes
 classification codes and layer names that Cyclone 3DR can read and is not

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-# The external trainer is found in this order: environment variable SAMCLOUD_PERF_GS, this setting, tools/perf-gs.
+# gsplat (default trainer, Apache-2.0): folder with its Python environment ".venv", made by
+# setup_gsplat.bat (Windows). Order: environment variable SAMCLOUD_GSPLAT, this setting, tools/gsplat.
+gsplat_directory: ""
+# PERF-GS (optional) is found in this order: environment variable SAMCLOUD_PERF_GS, this setting, tools/perf-gs.
 # It is not part of SAMcloud; parts of it are for non-commercial use only (see docs/splat.md).
 trainer_directory: ""

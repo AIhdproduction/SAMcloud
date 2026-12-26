@@ -592,11 +592,11 @@ def test_bad_tool_calls_become_error_results(project: Path) -> None:
 
 def test_cost_limit_inside_the_loop_after_the_first_response(project: Path) -> None:
     ledger = CostLedger(project)
-    ledger.add(4.979)
+    ledger.add(4.9775)
     settings = settings_for(
         "openai", cost_limit_request_usd=1.0, cost_limit_project_day_usd=5.0
     )
-    # the first request fits (about 0.0203 USD estimated with the furniture structure op, 0.021 left); its real cost
+    # the first request fits (about 0.022 USD estimated with the stair ops, 0.0225 left); its real cost
     # (0.023 USD) crosses the daily limit
     provider = FakeProvider(
         [call("set_opening", target="O001", width_m=1.0), say("ok")],
@@ -611,7 +611,7 @@ def test_cost_limit_inside_the_loop_after_the_first_response(project: Path) -> N
         and result.summary == []
     )
     assert result.cost_usd == pytest.approx(0.023)
-    assert CostLedger(project).spent_today() == pytest.approx(5.002)
+    assert CostLedger(project).spent_today() == pytest.approx(5.0005)
     assert [entry["tool"] for entry in result.tool_log] == ["set_opening"]
 
 

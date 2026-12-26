@@ -199,6 +199,9 @@ async def test_choice_line_model_picker_saves_per_project(
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     _settings(monkeypatch, active=True, provider="ollama", model="")
+    from samcloud.assistant.settings import AssistantSettings, save_settings
+
+    save_settings(AssistantSettings(provider="ollama"))
     async with _page_user(
         "/dxf_ai_picker", _route_for(project), project, monkeypatch
     ) as user:

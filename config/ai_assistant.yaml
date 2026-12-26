@@ -1,10 +1,12 @@
-# Defaults of the AI assistant (samcloud/assistant): on by default, with the local Ollama server.
+# Defaults of the AI assistant (samcloud/assistant): on by default, with the Claude subscription (no API key).
 # The app never writes this file: user choices go to <user config dir>/ai_settings.yaml and API keys / the Claude
 # subscription token to <user config dir>/ai_credentials.yaml (both outside the repository). No secrets belong in this file.
 enabled: true
-provider: ollama              # ollama | claude_code (Claude subscription) | anthropic (Claude API key) | openai | openrouter | other
-model: smtek/Qwen3.8-27B:Q3_K_XL  # model id of the selected provider ("" = its recommended model); sees images (vision).
-                              # Install: ollama pull smtek/Qwen3.8-27B:Q3_K_XL (13.4 GB). Also listed: qwen3.5:27b (vision)
+provider: claude_code         # claude_code (Claude subscription) | ollama (local) | anthropic (Claude API key) | openai | openrouter | other
+                              # Not logged in: a clear message before the run, which goes on without the AI review;
+                              # SAMcloud never switches to another provider on its own
+model: auto-opus              # model id of the selected provider ("" = its recommended model); auto-opus = the newest Opus.
+                              # Local instead: provider ollama, model smtek/Qwen3.8-27B:Q3_K_XL (ollama pull, 13.4 GB, vision)
 text_only: auto               # auto = photos go to every model that sees images (vision), never to a text model;
                               # true = never send images to the model (respected); always through the privacy blur
 privacy_blur: true            # ALWAYS ON (binding safety rule, not a UI switch): persons, faces and screens are

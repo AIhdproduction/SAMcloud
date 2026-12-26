@@ -218,6 +218,11 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
     try:
         if not _splat_requested(args):
             return
+        from samcloud.splat.meta import made_with_another_trainer
+
+        if made_with_another_trainer(Path(args.outdir).resolve().parent):
+            print("The existing splat stays: it was made with another trainer. Compute it again in the app to replace it.")
+            return
         if progress:
             progress.begin("splat")
             progress.update(84, "Creating splat")
@@ -3942,6 +3947,12 @@ def main():
     if args.recording and args.capture_type == "drone_gps":
         ap.error("--recording cannot be used with --capture-type drone_gps")
     _request_auto_dxf(args)
+    if _AUTO_DXF_REQUEST["enabled"]:  # hours before the review: say now when it cannot run
+        from samcloud.dxf.ai_review import announce
+
+        choice = getattr(args, "ai_review", None)
+        announce(_AUTO_DXF_REQUEST["project_dir"], lambda text: print(text, flush=True), provider=getattr(args, "ai_provider", None),
+                 model=getattr(args, "ai_model", None), ai_review=None if choice is None else choice == "1")
 
     if args.control_points_mode == "after_alignment":
         args.stop_after_alignment = True

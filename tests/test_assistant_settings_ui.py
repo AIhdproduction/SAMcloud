@@ -85,7 +85,7 @@ class FakeProvider:
 
 
 @pytest.mark.anyio
-async def test_card_defaults_to_ollama_and_opening_writes_nothing(
+async def test_card_defaults_to_the_subscription_and_opening_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = _config_home(tmp_path, monkeypatch)
@@ -96,10 +96,10 @@ async def test_card_defaults_to_ollama_and_opening_writes_nothing(
             _element(user, "assistant-enabled").value is True
         )  # on by default (config/ai_assistant.yaml)
         provider = _element(user, "assistant-provider")
-        assert provider.value == "ollama" and list(provider.options)[0] == "ollama"
+        assert provider.value == "claude_code" and list(provider.options)[0] == "claude_code"
         assert list(provider.options) == [
-            "ollama",
             "claude_code",
+            "ollama",
             "anthropic",
             "openai",
             "openrouter",
@@ -109,6 +109,9 @@ async def test_card_defaults_to_ollama_and_opening_writes_nothing(
             provider.options["claude_code"] == "Claude (subscription)"
             and provider.options["anthropic"] == "Claude (API key)"
         )
+        assert _hidden(user, "assistant-ollama-url") and _shown(_element(user, "assistant-oauth-token"))
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         assert _element(user, "assistant-ollama-url").value == "http://localhost:11434"
         assert _shown(_element(user, "assistant-ollama-url")) and _shown(
             _element(user, "assistant-ollama-hint")
@@ -166,6 +169,8 @@ async def test_saving_ollama_writes_only_user_files(
     defaults_before = _sha(ai_settings.DEFAULTS_PATH)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         _set(user, "assistant-enabled", True)
         _set(user, "assistant-ollama-url", "http://192.168.1.20:11434/")
         _set(user, "assistant-model", "local-model:7b")
@@ -249,6 +254,8 @@ async def test_load_models_fills_select_and_forces_text_only(
     monkeypatch.setattr(card, "get_provider", lambda name, settings, creds: fake)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         user.find(marker="assistant-load-models").click()
         select = _element(user, "assistant-model-select")
         await _wait_for(lambda: "text-model" in select.options)
@@ -298,6 +305,8 @@ async def test_auto_review_switch_and_limits_are_saved(
     home = _config_home(tmp_path, monkeypatch)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         switch = _element(user, "assistant-auto-review")
         assert switch.value is True and _shown(switch)  # on by default
         assert _shown(_element(user, "assistant-auto-review-hint"))
@@ -324,6 +333,8 @@ async def test_claude_subscription_has_token_field_instead_of_api_key(
     token = "sk-ant-oat01-DUMMYTOKEN-123456"
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         assert _hidden(user, "assistant-oauth-token")
         _set(user, "assistant-provider", "claude_code")
         await asyncio.sleep(0.2)
@@ -444,6 +455,9 @@ async def test_setup_hint_box_shows_what_is_missing(
         else None,
     )
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
+        await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         await _wait_for(
             lambda: _markers_present(user, "assistant-setup-hint") == 1
         )  # hidden until the check says so
@@ -460,6 +474,8 @@ async def test_time_per_object_is_shown_and_saved(
     home = _config_home(tmp_path, monkeypatch)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         field = _element(user, "assistant-review-per-object")
         assert _shown(field) and field.value == 0  # 0 = the provider default
         assert (
@@ -564,6 +580,8 @@ async def test_blind_then_vision_model_does_not_save_text_only(
     monkeypatch.setattr(card, "get_provider", lambda name, settings, creds: fake)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.2)
         user.find(marker="assistant-load-models").click()
         select = _element(user, "assistant-model-select")
         await _wait_for(lambda: "text-model" in select.options)

@@ -70,6 +70,11 @@ class Scorecard:
             heads = headline_scores(self.checks)
             self.realism, self.hygiene = heads["realism"], heads["hygiene"]
 
+    @property
+    def incomplete(self) -> list[str]:
+        """The checks the time budget cut off: unknown, neither good nor a loss."""
+        return [item.id for item in self.checks if item.skipped and item.metrics.get("unfinished")]
+
     def headlines(self) -> dict[str, float | None]:
         return {"realism": self.realism, "hygiene": self.hygiene}
 
@@ -81,6 +86,7 @@ class Scorecard:
             "version": self.version, "passed": sum(1 for item in self.checks if item.passed and not item.skipped),
             "failed": sum(1 for item in self.checks if not item.passed and not item.skipped),
             "skipped": sum(1 for item in self.checks if item.skipped), "notes": list(self.notes),
+            "incomplete": self.incomplete,
             "checks": [item.to_dict() for item in self.checks],
         }
 

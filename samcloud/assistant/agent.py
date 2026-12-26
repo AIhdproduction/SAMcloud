@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -945,6 +946,7 @@ def _run(
         from samcloud.assistant.domains.indoor import IndoorDomain
 
         domain = IndoorDomain(project, level_id)
+        domain.protect_visible = bool(review)
     tier = normalize_tier(tier) if tier is not None else _resolve_tier(domain, settings)
     result.tier = tier
     if plan is None:
@@ -1719,7 +1721,8 @@ def not_correctable_note(findings: Any) -> str:
 SALVAGE_MAX_OPS = (
     30  # a rejected review turn with more edit calls than this is salvaged in groups (bisection), not one by one
 )
-SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may spend (the rest is dropped)
+SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may always spend ...
+SALVAGE_MORE_S = 1800.0  # ... and beyond them as long as it took less than this (fast QA: every group is judged)
 
 
 def _salvage(
@@ -1729,6 +1732,8 @@ def _salvage(
     every change of the batch because of one bad edit, the edit calls are applied again one by one on the base and each
     is kept when the proposal still passes the QA with it.  True when at least one edit survives: ``ctx.proposal`` is
     then the passing proposal, ``result.qa`` its QA and ``result.rejected_changes`` the element changes that were dropped."""
+    from samcloud.assistant.visible_guard import bundles
+
     ops = list(getattr(ctx.proposal, "ops", None) or [])
     if len(ops) < 2:
         return False
@@ -1738,21 +1743,23 @@ def _salvage(
     cloud = ctx.cloud_or_none()
     kept: list[Any] = []
     proposal, passed = None, None
-    for op in ops:
+    place = {id(op): index for index, op in enumerate(ops)}
+    for bundle in bundles(ops, getattr(ctx.proposal, "visible_links", None)):  # a deletion and its replacement: both or none
+        group = [ops[index] for index in bundle]
         trial = domain.new_proposal(base)
         try:
-            for item in (*kept, op):
+            for item in sorted((*kept, *group), key=lambda op: place[id(op)]):
                 trial.apply(item, cloud=cloud, replay=True)
             check = _domain_qa(domain, trial, base, work_dir)
         except Exception as error:  # noqa: BLE001 - an edit that no longer applies alone is dropped
             LOGGER.info(
                 "assistant: salvage dropped %s (%s)",
-                getattr(op, "op", "?"),
+                ", ".join(str(getattr(op, "op", "?")) for op in group),
                 type(error).__name__,
             )
             continue
         if check.ok:
-            kept.append(op)
+            kept.extend(group)
             proposal, passed = trial, check
         elif len(result.rejected_findings) < 12:  # Why this edit call was dropped
             result.rejected_findings.extend(list(check.new_findings or [])[:2])
@@ -1761,7 +1768,7 @@ def _salvage(
     dropped = len(ops) - len(kept)
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
-        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass",
+        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = passed
@@ -1769,29 +1776,35 @@ def _salvage(
     return True
 
 
+def _dropped_text(ops: list[Any], kept: list[Any]) -> str:
+    """": dropped move_wall W003, ..." for the note of a salvage ("" when nothing was dropped)."""
+    left = {id(op) for op in kept}
+    names = [f"{getattr(op, 'op', '?')} {getattr(op, 'target', None) or ''}".strip() for op in ops if id(op) not in left]
+    return f"; dropped: {', '.join(names[:12])}{' ...' if len(names) > 12 else ''}" if names else ""
+
+
 def _salvage_groups(
     result: TurnResult, ctx: Any, domain: Any, base: Any, work_dir: Path, ops: list[Any]
 ) -> bool:
-    """The salvage of a large rejected turn.  The edit calls are grouped by target (in their order) and the
+    """The salvage of a large rejected turn.  The edit calls are grouped by target and by what they depend on (in their order) and the
     groups are tried by bisection: a chunk that passes the QA together with the kept ones is kept, a failing chunk is
     split until single groups fail; at most :data:`SALVAGE_MAX_QA_RUNS` QA runs, the rest is dropped.  Same result
     fields as :func:`_salvage`; the findings of the dropped groups go to ``result.rejected_findings``."""
-    groups: list[list[Any]] = []
-    index_of: dict[str, int] = {}
-    for op in ops:
-        target = getattr(op, "target", None)
-        key = f"t:{target}" if target not in (None, "") else f"o:{id(op)}"
-        if key not in index_of:
-            index_of[key] = len(groups)
-            groups.append([])
-        groups[index_of[key]].append(op)
+    from samcloud.assistant.visible_guard import bundles
+
+    keys = [f"t:{op.target}" if getattr(op, "target", None) not in (None, "") else f"o:{id(op)}" for op in ops]
+    groups = [[ops[index] for index in bundle] for bundle in bundles(ops, getattr(ctx.proposal, "visible_links", None), keys)]
     before = len(ctx.proposal.summary())
     cloud = ctx.cloud_or_none()
     kept: list[Any] = []
     state: dict[str, Any] = {"runs": 0, "proposal": None, "qa": None, "findings": []}
+    began = time.monotonic()
+
+    def spent() -> bool:
+        return state["runs"] >= SALVAGE_MAX_QA_RUNS and time.monotonic() - began > SALVAGE_MORE_S
 
     def trial(chunk: list[list[Any]]) -> bool:
-        if state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if spent():
             return False
         state["runs"] += 1
         proposal = domain.new_proposal(base)
@@ -1811,7 +1824,7 @@ def _salvage_groups(
         return False
 
     def walk(chunk: list[list[Any]]) -> None:
-        if not chunk or trial(chunk) or len(chunk) == 1 or state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if not chunk or trial(chunk) or len(chunk) == 1 or spent():
             return
         middle = len(chunk) // 2
         walk(chunk[:middle])
@@ -1826,7 +1839,7 @@ def _salvage_groups(
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
         f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped (group salvage, {state['runs']} QA runs), "
-        "the others pass",
+        "the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = state["qa"]

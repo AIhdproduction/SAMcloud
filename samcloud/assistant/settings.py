@@ -19,16 +19,17 @@ from samcloud.core.paths import CONFIG_DIRECTORY
 
 LOGGER = logging.getLogger(__name__)
 
-# UI order; Ollama first and default.  ``claude_code`` = Claude subscription through the claude-agent-sdk (the installed
-# ``claude`` CLI login or a ``claude setup-token`` token), ``anthropic`` = Claude with an API key.
+# UI order; the Claude subscription first and default.  ``claude_code`` = Claude subscription through the claude-agent-sdk
+# (the installed ``claude`` CLI login or a ``claude setup-token`` token), ``anthropic`` = Claude with an API key.
 PROVIDERS: tuple[str, ...] = (
-    "ollama",
     "claude_code",
+    "ollama",
     "anthropic",
     "openai",
     "openrouter",
     "other",
 )
+DEFAULT_PROVIDER = PROVIDERS[0]
 CLOUD_PROVIDERS: tuple[str, ...] = tuple(name for name in PROVIDERS if name != "ollama")
 PROVIDER_LABELS: dict[str, str] = {
     "ollama": "Ollama",
@@ -129,6 +130,7 @@ USER_FIELDS: tuple[str, ...] = (
 OLLAMA_NUM_CTX_AUTO = "auto"
 TEXT_ONLY_AUTO = "auto"
 TEXT_ONLY_MARKER = "text_only_set_by_user"  # written with text_only: true when the user switched "text only" on
+PROVIDER_MARKER = "provider_set_by_user"  # written with every save since the default provider is the Claude subscription
 
 
 @dataclass
@@ -136,7 +138,7 @@ class AssistantSettings:
     """Effective assistant settings (defaults merged with the user file)."""
 
     enabled: bool = True
-    provider: str = "ollama"
+    provider: str = DEFAULT_PROVIDER
     model: str = ""
     effort: str = ""  # provider effort / thinking level ("" = provider default)
     # never send images to the model.  Default ``text_only: auto`` (False here): images go to every model that can see
@@ -359,6 +361,11 @@ class AssistantSettings:
     # P5 provider profiles of the review: {provider: {images_per_turn, images_per_call, image_long_side, image_detail,
     # parallel_tool_calls, review_effort, max_output_tokens, request_timeout_s, caching, compact, models: {prefix: {..}}}}
     review_provider_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @property
+    def consent_missing(self) -> bool:
+        """A cloud provider nobody has agreed to yet (it is the default, so it can be selected without a choice)."""
+        return self.is_cloud and not self.privacy_ack_cloud
 
     @property
     def is_cloud(self) -> bool:
@@ -627,6 +634,27 @@ def _apply(settings: AssistantSettings, data: dict[str, Any]) -> None:
             setattr(settings, item.name, text)
 
 
+def provider_question(user: dict[str, Any] | None = None) -> bool:
+    """True while the user has to be asked once: Ollama is stored from the time when it was the default, and nobody said
+    whether that was a choice (:data:`PROVIDER_MARKER`).  Until the answer the stored setting applies: a new default never
+    moves anybody from this computer to a cloud service."""
+    user = (secretfile.read_yaml(user_settings_path()) or {}) if user is None else user
+    return str(user.get("provider") or "").strip().lower() == "ollama" and not _as_bool(user.get(PROVIDER_MARKER), False)
+
+
+def answer_provider_question(switch: bool, *, consent: bool = False) -> AssistantSettings:
+    """Store the answer as a choice: ``switch`` = the Claude subscription with its automatic model, else Ollama stays as it is.
+    ``consent``: the user has just agreed to a cloud service (an earlier consent stays); without one the switch is refused."""
+    data = dict(secretfile.read_yaml(user_settings_path()) or {})
+    if switch:
+        if not (consent or _as_bool(data.get("privacy_ack_cloud"), False)):
+            raise ValueError("a cloud provider needs the consent of the user")
+        data.update(provider=DEFAULT_PROVIDER, model=default_model(DEFAULT_PROVIDER), privacy_ack_cloud=True)
+    data[PROVIDER_MARKER] = True
+    secretfile.write_private_yaml(user_settings_path(), data)
+    return load_settings()
+
+
 def load_settings() -> AssistantSettings:
     """Defaults from ``config/ai_assistant.yaml`` merged with the user file; never raises for broken files."""
     settings = AssistantSettings()
@@ -636,8 +664,8 @@ def load_settings() -> AssistantSettings:
     user = secretfile.read_yaml(user_settings_path())
     if user:
         _apply(settings, user)
-        if settings.provider in CLAUDE_PROVIDERS and "model" not in user:
-            settings.model = AUTO_OPUS
+        if "model" not in user:  # the model of the default file belongs to its provider
+            settings.model = default_model(settings.provider)
         if settings.provider == "other":
             settings.model = str(user.get("model") or settings.other_model).strip()
     if automatic_opus(settings.provider, settings.model):
@@ -653,6 +681,7 @@ def save_settings(settings: AssistantSettings) -> Path:
         endpoint_url(settings.other_base_url)
     path = user_settings_path()
     data = dict(secretfile.read_yaml(path) or {})
+    asked = provider_question(data)
     values = asdict(settings)
     for name in USER_FIELDS:
         data[name] = values[name]
@@ -664,6 +693,8 @@ def save_settings(settings: AssistantSettings) -> Path:
     else:  # off = the automatic choice (images whenever the model sees them); the marker goes away
         data["text_only"] = TEXT_ONLY_AUTO
         data.pop(TEXT_ONLY_MARKER, None)
+    if not (asked and settings.provider == "ollama"):  # saving something else does not answer the open question
+        data[PROVIDER_MARKER] = True
     return secretfile.write_private_yaml(path, data)
 
 
