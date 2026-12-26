@@ -191,8 +191,9 @@ def facade_grid_candidates(points: np.ndarray, classes: np.ndarray, views: np.nd
         inside_ok = True
         if polygon is not None and not polygon.is_empty:
             clipped = rect.intersection(polygon)
-            # a small overhang (frame points, grid rounding) is clipped; a window reaching well past the facade is not this facade's
-            inside_ok = not clipped.is_empty and polygon.buffer(0.15).covers(rect)
+            # a small overhang (frame points, grid rounding) is clipped; a window reaching well past the facade is not this
+            # facade's.  The share decides at a wall corner: a few centimetres of wall more or less must not drop a window
+            inside_ok = not clipped.is_empty and (polygon.buffer(0.15).covers(rect) or clipped.area >= 0.8 * rect.area)
             if inside_ok:
                 rect = box(*clipped.bounds)
         elif rect.bounds[0] < -0.15 or rect.bounds[2] > length + 0.15:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from math import acos, degrees
 
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from samcloud.drone.contracts import BuildingModel, FacadePlane
@@ -15,6 +15,7 @@ from samcloud.drone.contracts import BuildingModel, FacadePlane
 
 GROUP_ANGLE_DEG = 3.0  # coplanar wall faces: normals within this angle
 GROUP_OFFSET_M = 0.10  # ... and every corner within this distance of the group plane
+MIN_PART_M2 = 1.0  # detached wall parts of one plane smaller than this are no facade of their own
 
 
 @dataclass(frozen=True)
@@ -123,22 +124,45 @@ def _group_wall_faces(model: BuildingModel, report: dict | None = None) -> list[
     return sorted(groups, key=lambda group: min(group["faces"]))  # numbering follows the mesh, not the areas
 
 
+def _wall_polygon(triangles: list[np.ndarray], origin: np.ndarray, direction: np.ndarray):
+    """The wall triangles as one shape in facade coordinates (u along the wall, z)."""
+    return unary_union([Polygon(np.column_stack(((triangle[:, :2] - origin) @ direction, triangle[:, 2]))) for triangle in triangles])
+
+
+def _detached_parts(groups: list[dict]) -> list[dict]:
+    """Coplanar walls that do not touch (both sides of a bay or a lower wing) are facades of their own: one surface has one
+    polygon, and the windows of all but the largest part were lost with it."""
+    result = []
+    for group in groups:
+        direction = np.array((-group["normal"][1], group["normal"][0]))
+        merged = _wall_polygon(group["vertices"], np.zeros(2), direction)
+        parts = [item for item in getattr(merged, "geoms", [merged]) if isinstance(item, Polygon)]
+        largest = max(parts, key=lambda item: item.area) if parts else None
+        parts = [item for item in parts if item is largest or item.area >= MIN_PART_M2]
+        if len(parts) < 2:
+            result.append(group)
+            continue
+        middles = [Point(float(triangle[:, :2].mean(axis=0) @ direction), float(triangle[:, 2].mean())) for triangle in group["vertices"]]
+        for part in parts:
+            members = [index for index, middle in enumerate(middles) if part.distance(middle) <= 1e-6]
+            if members:
+                result.append({**group, **{key: [group[key][index] for index in members] for key in ("faces", "vertices", "outward")}})
+    return result
+
+
 def facade_surfaces(model: BuildingModel, facades: list[FacadePlane], *, report: dict | None = None) -> list[FacadeSurface]:
     """Return one mesh-exact surface for each coplanar LoD2 wall face group."""
     surfaces: list[FacadeSurface] = []
     if report is not None:
         report.setdefault("degenerate_wall_triangles", 0)
-    for group in _group_wall_faces(model, report):
+    for group in _detached_parts(_group_wall_faces(model, report)):
         vertices = np.concatenate(group["vertices"], axis=0)
         plane = _match_plane(group["normal"], vertices[:, :2].mean(axis=0), facades)
         direction = _direction(group["normal"], plane)
         projected = vertices[:, :2] @ direction
         start = float(projected.min())
         origin = direction * start - group["normal"] * group["offset"]
-        uv_triangles = []
-        for triangle in group["vertices"]:
-            uv_triangles.append(Polygon(np.column_stack(((triangle[:, :2] - origin) @ direction, triangle[:, 2]))))
-        merged = unary_union(uv_triangles)
+        merged = _wall_polygon(group["vertices"], origin, direction)
         if not isinstance(merged, Polygon):
             polygons = [item for item in getattr(merged, "geoms", []) if isinstance(item, Polygon)]
             if not polygons:
