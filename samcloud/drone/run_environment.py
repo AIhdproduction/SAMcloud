@@ -678,7 +678,7 @@ def _step_buildings(project, out, cfg, cache):
             seam = seam_of([built.get(other) for other in higher[number]], source_footprint, separation_cfg) if number in higher and source_footprint is not None else None
             original = next((item for item in originals if getattr(item, "building_id", None) == bid), None) if separated else None
             model = build_settled(build, inst, original, cfg, separation_report["strips"], seam, points=building_points, context=ps, sampler=sample,
-                                  dsm=building_dsm) if separated else build(inst, cfg, None)
+                                  dsm=building_dsm, freed=bool(far_below(number, higher))) if separated else build(inst, cfg, None)
             if model.status == "failed":
                 if model.reason.startswith("plausibility rejected:"):
                     plausibility = model.heights.get("plausibility", {})

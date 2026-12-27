@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 
 ANNEX_LIMITS = {"min_width_m": 1.0, "min_area_m2": MIN_ANNEX_M2}  # of a building that was one before the overhang above it went to its house
 MAX_FIT_LOSS = 0.04   # share of the wall length that may lie worse on the facade points (noise of the comparison)
-MAX_ROOF_LOSS_M = 0.05  # the roof may miss the measured roof by this much more (90th percentile)
+MAX_ROOF_LOSS_M = 0.05  # the roof may miss the measured roof by this much more (90th percentile) ...
+MAX_ROOF_LOSS_SHARE = 0.1  # ... or by this share of a distance that is large already (a tree over the roof)
 ON_FACADE_M, OFF_FACADE_M = 0.25, 0.7
 
 
@@ -83,12 +84,13 @@ def _openings(before, model, points: PointSet, context: PointSet, sampler, cfg: 
 
 
 def build_settled(build: Callable, item, original, cfg: dict, strips: list[dict], seam, *, points: PointSet, context: PointSet,
-                  sampler, dsm: np.ndarray):
+                  sampler, dsm: np.ndarray, freed: bool = False):
     """The model of ``item``; ``build(instance, config, seam, before=False)`` reconstructs one (``before``: beside
-    the instances as they were).  ``original``: the same building before the separation (the same object when nothing moved)."""
+    the instances as they were).  ``original``: the same building before the separation (the same object when nothing moved);
+    ``freed``: a lower neighbour does not limit its outline any more."""
     config = with_overhang(cfg, strips, item.building_id, item.footprint)
     model = build(item, config, seam)
-    if original is None or (original is item and seam is None):
+    if original is None or (original is item and seam is None and not freed):
         return model
     before = build(original, cfg, None, before=True)
     if model.status == "failed":
@@ -148,8 +150,12 @@ def _loss(rating: dict, reference: dict) -> float:
     if rating["on_facade"] is not None and reference["on_facade"] is not None:
         loss += max(0.0, reference["on_facade"] - rating["on_facade"]) / MAX_FIT_LOSS + max(0.0, rating["off_facade"] - reference["off_facade"]) / MAX_FIT_LOSS
     if rating["roof_p90_m"] is not None and reference["roof_p90_m"] is not None:
-        loss += max(0.0, rating["roof_p90_m"] - reference["roof_p90_m"]) / MAX_ROOF_LOSS_M
+        loss += max(0.0, rating["roof_p90_m"] - reference["roof_p90_m"]) / _roof_room(reference)
     return loss
+
+
+def _roof_room(reference: dict) -> float:
+    return max(MAX_ROOF_LOSS_M, MAX_ROOF_LOSS_SHARE * reference["roof_p90_m"])
 
 
 def _as_good(rating: dict, reference: dict) -> bool:
@@ -158,7 +164,7 @@ def _as_good(rating: dict, reference: dict) -> bool:
     if rating["on_facade"] is not None and reference["on_facade"] is not None and (
             rating["on_facade"] < reference["on_facade"] - MAX_FIT_LOSS or rating["off_facade"] > reference["off_facade"] + MAX_FIT_LOSS):
         return False
-    return rating["roof_p90_m"] is None or reference["roof_p90_m"] is None or rating["roof_p90_m"] <= reference["roof_p90_m"] + MAX_ROOF_LOSS_M
+    return rating["roof_p90_m"] is None or reference["roof_p90_m"] is None or rating["roof_p90_m"] <= reference["roof_p90_m"] + _roof_room(reference)
 
 
 def _shared(first, second) -> bool:

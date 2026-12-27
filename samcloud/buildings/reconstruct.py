@@ -1999,7 +1999,7 @@ def _reconstruct_building(
             pipes, pipe_report = detect_facade_pipes(pipe_source.xyz, pipe_source.classes, footprint, dtm_sampler, raster_xyz,
                                                      chimney_settings(settings.get("chimneys")))
             chimneys = chimneys + pipes
-            if seam is not None or (settings.get("separation") or {}).get("to_roof_edge"):  # new outline edges run along roof steps
+            if seam is not None or "to_roof_edge" in (settings.get("separation") or {}):  # new outline edges run along roof steps
                 found = len(chimneys)
                 chimneys = own_chimneys(chimneys, dsm_window, seam, float(chimney_settings(settings.get("chimneys"))["pipe_above_roof_m"]))
                 chimney_report["beside_step_dropped"] = found - len(chimneys)
