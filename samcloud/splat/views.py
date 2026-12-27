@@ -30,6 +30,7 @@ CONTENT = 0.025      # difference of neighbouring 5 degree cells (colours 0..1):
 WORTH = 0.7          # share of the best score: rather two good places than three with a poor one
 PLACES_TRIED = 120   # about half a second each
 ROOM_M = 12.0        # farther away than this is outside of a flat
+ENCLOSED = 0.9       # share of the look around that ends within ROOM_M: rooms have more, balconies less
 _SPLATS = 1_000_000  # small ones looked at per place, the others count through them
 _CELL = np.pi / 36
 _AROUND, _HIGH = 72, 14  # cells of the look around: 360 x 70 degrees
@@ -168,6 +169,44 @@ def best_look(distance: np.ndarray, colour: np.ndarray, indoor: bool = False) ->
     return score, good, yaw, ahead
 
 
+def sees(distance: np.ndarray, eye: np.ndarray, places: np.ndarray, unit: float = 1.0) -> np.ndarray:
+    """Which ``places`` are in free sight of ``eye``, from the distances of its :class:`Around` picture."""
+    away = (places - eye) / unit
+    far = np.maximum(np.linalg.norm(away, axis=1), 1e-9)
+    row = np.floor(np.arcsin(np.clip(away[:, 2] / far, -1, 1)) / _CELL + _HIGH / 2).astype(int)
+    column = (np.arctan2(away[:, 1], away[:, 0]) % (2 * np.pi) / _CELL).astype(int) % _AROUND
+    inside = (row >= 0) & (row < _HIGH)
+    return (far < 0.5) | (inside & (distance[np.clip(row, 0, _HIGH - 1), column] > 0.95 * far))
+
+
+def choose(eyes: np.ndarray, distances: np.ndarray, scores: np.ndarray, good: np.ndarray, spacing: float, unit: float = 1.0,
+           indoor: bool = False) -> list[int]:
+    """The places to start from, best first: one view of every area, then the best others.
+
+    Indoors the first one stands in a room, where the most of it is in free sight; balconies follow after the rooms."""
+    if not good.any():
+        return [int(np.argmax(scores))]
+    seen = np.array([sees(distance, eye, eyes, unit) for distance, eye in zip(distances, eyes)])
+    seen |= seen.T
+    worth = good & (scores >= WORTH * scores[good].max())
+    first, order = int(np.argmax(np.where(good, scores, -1))), np.argsort(-scores, kind="stable")
+    if indoor:
+        enclosed = (distances < ROOM_M).mean((1, 2)) >= ENCLOSED
+        order, inside = np.lexsort((-scores, ~enclosed)), good & enclosed
+        if inside.any():
+            level = distances[:, _HIGH // 2 - 2:_HIGH // 2 + 2]
+            area = np.where(level < ROOM_M, level, 0.0) ** 2
+            inside &= scores >= WORTH * scores[inside].max()
+            first = int(np.argmax(np.where(inside, area.mean((1, 2)), -1)))
+    chosen = [first]
+    for wanted, new_area in ((good, True), (worth, False)):
+        for i in order:
+            if len(chosen) < PLACES and wanted[i] and not (new_area and seen[i, chosen].any()) and (
+                    np.linalg.norm(eyes[chosen] - eyes[i], axis=1) > spacing).all():
+                chosen.append(int(i))
+    return chosen
+
+
 def storeys(floors: np.ndarray, unit: float = 1.0) -> list[float]:
     """Heights of the distinct floors the captures stand on, lowest first; stairs in between are left out."""
     left, levels = np.sort(floors), []
@@ -206,11 +245,13 @@ def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, uni
     around = Around(splat, unit) if splat is not None and not aerial else None
     limit = min(limit, PLACES_TRIED) if around else limit
     pool = pool[np.unique(np.linspace(0, len(pool) - 1, min(limit, len(pool))).astype(int))]
-    coarse, found = cloud[:: max(1, len(cloud) // 200_000)], []
+    coarse, found, pictures = cloud[:: max(1, len(cloud) // 200_000)], [], []
     for i in pool:
         if around:
-            score, good, yaw, ahead = best_look(*around(eyes[i]), indoor)
+            distance, colour = around(eyes[i])
+            score, good, yaw, ahead = best_look(distance, colour, indoor)
             found.append((score, i, eyes[i] + ahead * unit * np.array([np.cos(yaw), np.sin(yaw), 0.0]), good))
+            pictures.append(distance)
             continue
         if aerial:
             heading = looks[i].mean(axis=0)
@@ -220,12 +261,16 @@ def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, uni
             pitch, yaws = 0.0, np.arange(0, 360, 30) * np.pi / 180
         score, distance, yaw = max((*view_score(eyes[i], yaw, pitch, coarse, unit), float(yaw)) for yaw in yaws)
         look = eyes[i] + distance * np.array([np.cos(yaw) * np.cos(pitch), np.sin(yaw) * np.cos(pitch), np.sin(pitch)])
-        found.append((score, i, look, True))
-    found.sort(key=lambda item: (not item[3], -item[0]))
+        found.append((score, i, look))
     spacing = max(2.0 * unit, 0.12 * float(np.linalg.norm(np.ptp(stations[:, :2], axis=0))))
     chosen: list[tuple[int, np.ndarray]] = []
-    for score, i, look, good in found:
-        if chosen and (not good or score < (WORTH if around else 0.3) * found[0][0] or len(chosen) == PLACES):  # one view is always needed
+    if around:
+        order = choose(eyes[pool], np.array(pictures), np.array([item[0] for item in found]), np.array([item[3] for item in found]),
+                       spacing, unit, indoor)
+        chosen, found = [found[k][1:3] for k in order], []
+    found.sort(key=lambda item: -item[0])
+    for score, i, look in found:
+        if chosen and (score < 0.3 * found[0][0] or len(chosen) == PLACES):
             break
         if all(np.linalg.norm(eyes[i] - eyes[j]) > spacing for j, _ in chosen):
             chosen.append((i, look))

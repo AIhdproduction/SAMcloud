@@ -523,3 +523,64 @@ def test_start_views_can_be_chosen_again_without_a_training(fake_run, monkeypatc
     assert json.loads(path.read_text(encoding="utf-8")) == {**before, "start_views": new}
     assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained  # an unchanged run keeps them
     assert meta.load_splat_meta(project)["start_views"] == new
+
+
+def _box(rng, low, high, contrast, faces="xXyYzZ", count=9000):
+    """Painted room of the given faces (lower case: the low side)."""
+    parts = []
+    for face in faces:
+        axis, start, end = "xyz".index(face.lower()), np.array(low, float), np.array(high, float)
+        start[axis] = end[axis] = end[axis] if face.isupper() else start[axis]
+        parts.append(_surface(rng, count, start, end))
+        parts[-1]["colour"] *= contrast
+    return parts
+
+
+def _home():
+    """Living room 8 x 6 m, a pale bedroom behind its wall and a colourful balcony that looks in through an open door."""
+    rng = np.random.default_rng(2)
+    parts = _box(rng, (0, 0, 0), (8, 6, 2.5), 0.7, "xyYzZ") + _box(rng, (0, 6.2, 0), (4, 10, 2.5), 0.45)
+    house = _surface(rng, 14000, (8, 0, 0), (8, 6, 2.5))
+    door = (house["xyz"][:, 1] > 2.4) & (house["xyz"][:, 1] < 3.6)
+    parts += [{key: value[~door] for key, value in house.items()}] + _box(rng, (8, 0, 0), (12, 6, 2.5), 1.0, "yYzZ")
+    return {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+
+
+def test_a_flat_starts_in_a_room_and_shows_the_other_rooms():
+    splat = _home()
+    places = np.array([[11.0, 1.5, 1.5], [3.0, 3.0, 1.5], [2.0, 8.0, 1.5]])  # balcony, living room, bedroom
+    looks, around = np.tile([1.0, 0, 0], (3, 1)), views.Around(splat)
+    balcony, living, bedroom = (views.best_look(*around(place), True) for place in places)
+    assert balcony[1] and living[1] and bedroom[1] and balcony[0] > living[0] and bedroom[0] < views.WORTH * living[0]
+    found = views.describe(places, looks, splat["xyz"], indoor=True, splat=splat)["start_views"]
+    assert [view["position"][0] for view in found] == [3.0, 2.0, 11.0]
+    assert [view["label_en"] for view in found] == ["Viewpoint 1", "Viewpoint 2", "Viewpoint 3"]
+    outdoors = views.describe(places, looks, splat["xyz"], indoor=False, splat=splat)["start_views"]
+    assert outdoors[0]["position"][0] == 11.0  # outside the best view stays the first
+
+
+def _rooms(count, size=4.0):
+    """Eyes in the middle of closed round rooms in a row, and what is seen from them."""
+    eyes = np.array([[10.0 * i, 0, 1.6] for i in range(count)])
+    return eyes, np.full((count, views._HIGH, views._AROUND), size)
+
+
+def test_every_area_has_a_view_before_a_second_one_and_never_more_than_eight():
+    eyes, distances = _rooms(3)
+    eyes = np.r_[eyes, [[3.0, 0, 1.6]]]  # the second place of the first room scores high
+    distances = np.r_[distances, distances[:1]]
+    scores, good = np.array([1.0, 0.3, 0.05, 0.9]), np.array([True, True, True, True])
+    assert views.choose(eyes, distances, scores, good, 2.0, indoor=True) == [0, 1, 2, 3]
+    assert views.choose(eyes, distances, scores, good & (scores > 0.1), 2.0, indoor=True) == [0, 1, 3]  # below the rules: left out
+    eyes, distances = _rooms(12)
+    assert len(views.choose(eyes, distances, np.linspace(1, 0.2, 12), np.ones(12, bool), 2.0, indoor=True)) == views.PLACES
+
+
+def test_the_first_view_has_the_most_free_sight_of_the_rooms():
+    eyes, distances = _rooms(3)
+    distances[1] = 6.0
+    assert views.choose(eyes, distances, np.array([1.0, 0.8, 0.9]), np.ones(3, bool), 2.0, indoor=True)[0] == 1
+    assert views.choose(eyes, distances, np.array([1.0, 0.5, 0.9]), np.ones(3, bool), 2.0, indoor=True)[0] == 0  # too little to see
+    assert views.choose(eyes, distances, np.array([1.0, 0.8, 0.9]), np.zeros(3, bool), 2.0, indoor=True) == [0]
+    distances[:] = np.inf  # nothing around anywhere: by the score
+    assert views.choose(eyes, distances, np.array([0.8, 1.0, 0.9]), np.ones(3, bool), 2.0, indoor=True)[0] == 1
