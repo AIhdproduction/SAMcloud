@@ -1278,6 +1278,7 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
 
 PARAPET_M = 0.60  # below it a window has its wall, a door its leaf or nothing
 ONE_WAY_M = 0.60  # between two door leaves there is room to stand
+REVEAL = "; in front of the door of this way"  # evidence of the wider of two such openings
 NO_LEAF = dict.fromkeys(("leaf_angle_deg", "leaf_direction_deg", "leaf_mode", "hinge_side", "swing_side", "leaf_detected", "leaf_hinge", "leaf_free"))
 
 
@@ -1308,6 +1309,11 @@ def without_doors_above_parapets(scan: ScanWalls, openings: list[Any], upm: floa
         return float(np.mean(floor.query(line, distance_upper_bound=0.06)[0] < np.inf)) < 0.2
 
     return [opening for opening in openings if opening.kind != "DOOR" or not above_parapet(opening)]
+
+
+def room_edges(openings: list[Any]) -> list[Any]:
+    """``openings`` as they part rooms: the reveal in front of a door parts them like the door, or a room would run into the next one."""
+    return [replace(opening, kind="DOOR") if opening.evidence.endswith(REVEAL) else opening for opening in openings]
 
 
 def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
@@ -1347,7 +1353,7 @@ def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
             if between <= 0:
                 first, last = max(((first, along - half), (along + half, last)), key=lambda part: part[1] - part[0])
             elif between < ONE_WAY_M and opening.kind == other.kind == "DOOR" and min(last, along + half) - max(first, along - half) >= min(half, float(opening.width) / upm / 2):
-                opening = replace(opening, kind="passage", **NO_LEAF)
+                opening = replace(opening, kind="passage", evidence=opening.evidence + REVEAL, **NO_LEAF)
         if last - first < 0.60 - 1e-6:
             continue
         if last - first < float(opening.width) / upm - 1e-6:

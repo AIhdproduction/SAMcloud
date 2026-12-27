@@ -1894,11 +1894,13 @@ def test_an_open_stretch_without_a_frame_is_a_passage():
 
 
 def test_one_way_has_one_door_and_openings_never_overlap():
-    from samcloud.scan_cad.walls import settle_doors
+    from samcloud.scan_cad.walls import room_edges, settle_doors
 
     scan = ScanWalls([], [])
     door, niche, far = _door(0, 0, 0.8), _door(0.2, 0.5, 1.5), _door(0, 1.4, 1.5)
-    assert [(item.kind, item.width) for item in settle_doors(scan, [niche, door, far], 1.0)] == [("passage", 1.5), ("DOOR", 0.8), ("DOOR", 1.5)]
+    settled = settle_doors(scan, [niche, door, far], 1.0)
+    assert [(item.kind, item.width) for item in settled] == [("passage", 1.5), ("DOOR", 0.8), ("DOOR", 1.5)]
+    assert [item.kind for item in room_edges(settled)] == ["DOOR"] * 3  # the rooms stay apart there
     measured, shown = _door(0, 0, 1.05), _door(0, 0.6, 0.98, "scan-photo-door")
     assert [item.kind for item in settle_doors(scan, [measured, shown], 1.0)] == ["DOOR", "passage"]
     left, right = settle_doors(scan, [_door(0, 0, 0.65), _door(0.9, 0.08, 1.45)], 1.0)  # measured twice in one wall

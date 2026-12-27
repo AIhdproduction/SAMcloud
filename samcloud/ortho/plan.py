@@ -97,7 +97,7 @@ from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
 from samcloud.scan_cad.photo_openings import fingerprint_key as photo_openings_key, photo_openings, photo_report
 from samcloud.scan_cad.project import is_combined, is_scan_project
-from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, settle_doors, without_doors_above_parapets, without_free_standing_doors
+from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, room_edges, scan_openings, scan_plan_faces, scan_walls, settle_doors, without_doors_above_parapets, without_free_standing_doors
 from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -1620,15 +1620,15 @@ def _generate_indoor_clean_plan(
                 # Rooms go from door to door: the floor no wall cell encloses (hall, strips, pockets behind furniture) is
                 # handed to the room it is open to; only walls and door lines split the interior.
                 door_rooms, door_stats = _plan_stage(plan_stage_failures, "door_bounded_rooms", lambda: door_bounded_rooms(
-                    list(sorted_rooms), double.closed_polygons, openings, room_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
+                    list(sorted_rooms), double.closed_polygons, room_edges(openings), room_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
                     furniture=ceiling_furniture_mask | tall_mask, support=support, wall_pieces=double.pieces, theta=theta,
-                    passage_reveals=passage_reveals(openings, double.opening_slabs, double.opening_hosted),
+                    passage_reveals=passage_reveals(room_edges(openings), double.opening_slabs, double.opening_hosted),
                 ), default=([], {}))
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
                 sorted_rooms = sorted(split_rooms_at_walls(
-                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in openings if str(opening.kind).upper() == "DOOR"], units_per_metre, polish,
+                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in room_edges(openings) if str(opening.kind).upper() == "DOOR"], units_per_metre, polish,
                     windows=[opening_slab(opening) for opening in openings if str(opening.kind).upper() == "WINDOW"],
                 ), key=lambda item: (-item.representative_point().y, item.representative_point().x))
             if scan is not None and eaves:
