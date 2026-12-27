@@ -33,6 +33,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -112,6 +113,16 @@ _TEXTS = {
         "'claude setup-token' eintragen.",
         "en": "Claude (subscription): not logged in. Start 'claude' once and log in, or enter a token "
         "from 'claude setup-token'.",
+    },
+    "login_expired": {
+        "de": "Claude (Abo): Anmeldung abgelaufen. 'claude' einmal starten und neu anmelden oder ein neues Token aus "
+        "'claude setup-token' eintragen.",
+        "en": "Claude (subscription): the login has expired. Start 'claude' once and log in again, or enter a new token "
+        "from 'claude setup-token'.",
+    },
+    "limit_reached": {
+        "de": "Claude (Abo): das Nutzungslimit ist erreicht ({detail}).",
+        "en": "Claude (subscription): the usage limit is reached ({detail}).",
     },
     "tools_unsupported": {
         "de": "Claude (Abo) führt Werkzeuge nur über run_agent aus.",
@@ -248,6 +259,88 @@ def claude_code_ready(
     return False, ""
 
 
+RETRY_AFTER_S = 10.0
+_LOGIN_CHECKS: dict[tuple[str, bool], tuple[float, str]] = {}
+LOGIN_CHECK_KEEP_S = 300.0
+
+
+def _auth_status(cli: str, token: str = "") -> dict[str, Any]:
+    """The JSON of ``claude auth status``.  It names the account: never log or store it."""
+    done = subprocess.run([cli, "auth", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=20, stdin=subprocess.DEVNULL, env={**os.environ, **subprocess_env(token)},
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    state = json.loads(done.stdout)
+    if not isinstance(state, dict):
+        raise ValueError("no login state")
+    return state
+
+
+def cli_account(settings: Any = None) -> dict[str, Any]:
+    """Who the claude program is logged in as: ``{"logged_in", "email", "organisation", "plan", "until"}`` ({} = unknown).
+    Only for the screen of the user on this computer: it goes into no log, report, protocol or shared page.  Never raises."""
+    cli = find_cli(str(getattr(settings, "claude_cli_path", "") or "").strip() or None)
+    if cli is None:
+        return {}
+    try:
+        state = _auth_status(cli)
+        until = state.get("loginExpiresAt")
+        return {"logged_in": bool(state.get("loggedIn")), "email": str(state.get("email") or ""),
+                "organisation": str(state.get("orgName") or ""), "plan": str(state.get("subscriptionType") or ""),
+                "until": datetime.fromisoformat(str(until).replace("Z", "+00:00")).astimezone() if until else None}
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        LOGGER.info("claude account unknown (%s)", type(error).__name__)
+        return {}
+
+
+def login_problem(settings: Any = None, creds: dict[str, Any] | None = None, *, probe: bool = False,
+                  warn: Callable[[str], None] = LOGGER.warning) -> str:
+    """Why the subscription cannot be used now ("" = usable or unknown): asks the CLI for its login state, which needs no
+    request to the model.  An expired date is confirmed by one very short request, because the CLI renews a login on its
+    own.  ``probe`` (once before a long run) always sends that request: only it shows a used-up limit, which is then
+    named with its reset time.  Too many requests just now are no used-up limit: asked again after a moment, and the run starts
+with a warning (``warn``) when that did not help.  Never raises; kept for five minutes."""
+    token = str((creds or {}).get("claude_oauth_token") or "").strip()
+    cli = find_cli(str(getattr(settings, "claude_cli_path", "") or "").strip() or None)
+    if cli is None:
+        return ""  # another hint covers it
+    key = (f"{cli}|{hash(token)}", probe)
+    known = _LOGIN_CHECKS.get(key)
+    if known and time.monotonic() - known[0] < LOGIN_CHECK_KEEP_S:
+        return known[1]
+    problem, ask = "", probe
+    if not token:
+        try:
+            state = _auth_status(cli)
+            if state.get("loggedIn") is False:
+                problem, ask = _text("not_logged_in"), False
+            elif state.get("loginExpiresAt"):
+                ends = datetime.fromisoformat(str(state["loginExpiresAt"]).replace("Z", "+00:00"))
+                ask = ask or ends <= datetime.now(timezone.utc)
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as error:  # an older CLI: the run itself tells
+            LOGGER.info("claude login state unknown (%s)", type(error).__name__)
+    if ask:
+        try:
+            from samcloud.assistant.providers.base import get_provider
+
+            adapter = get_provider("claude_code", settings, dict(creds or {}))
+            adapter.timeout = 60.0
+            model = str(getattr(settings, "model", "") or "") or None
+            answer = adapter.test_connection(model)
+            if probe and answer.kind == RateLimited.kind and not answer.quota:
+                time.sleep(RETRY_AFTER_S)
+                answer = adapter.test_connection(model)
+            if answer.kind == AuthError.kind:
+                problem = _text("login_expired")
+            elif probe and answer.kind == RateLimited.kind and not answer.quota:
+                warn(f"WARNING: Claude answers with too many requests just now ({answer.message}); the AI review is tried anyway.")
+            elif probe and answer.kind == RateLimited.kind:
+                problem = _text("limit_reached").format(detail=answer.message)
+        except Exception as error:  # noqa: BLE001 - no network or a limit is no missing login
+            LOGGER.info("claude login not confirmed (%s)", type(error).__name__)
+    _LOGIN_CHECKS[key] = (time.monotonic(), problem)
+    return problem
+
+
 def subprocess_env(token: str) -> dict[str, str]:
     """Environment overrides of the CLI subprocess: API keys blanked, the subscription token when one is stored."""
     env = {name: "" for name in BLANKED_ENV}
@@ -298,7 +391,7 @@ def _add_usage(total: Usage, part: Usage) -> None:
         total.cost_usd = max(float(total.cost_usd or 0.0), float(part.cost_usd))
 
 
-def _result_error(message: Any, secrets: tuple[str, ...]) -> ProviderError:
+def _result_error(message: Any, secrets: tuple[str, ...], resets_at: float | None = None) -> ProviderError:
     """The ProviderError of a ResultMessage with ``is_error``."""
     parts = [str(getattr(message, "result", "") or "")]
     parts.extend(str(item) for item in (getattr(message, "errors", None) or []))
@@ -322,8 +415,12 @@ def _result_error(message: Any, secrets: tuple[str, ...]) -> ProviderError:
                 detail=f"{_text('not_logged_in')} ({detail})",
             )
         )
-    if status == 429 or "rate limit" in lowered or "usage limit" in lowered:
-        return RateLimited(t("assistant.settings.error.rate_limited", detail=detail))
+    quota = bool(resets_at) or re.search(r"usage limit|hit your .*limit|(weekly|5-hour|session) limit", lowered) is not None
+    if status == 429 or quota or "rate limit" in lowered:
+        if resets_at:  # the CLI's own text often names only the time of day
+            detail += datetime.fromtimestamp(resets_at).strftime(" - reset: %Y-%m-%d %H:%M")
+        return RateLimited(t("assistant.settings.error.rate_limited", detail=detail),
+                           max(0.0, resets_at - time.time()) if resets_at else None, quota=quota)
     if (
         status == 404
         or "model" in lowered
@@ -873,7 +970,7 @@ class ClaudeCodeProvider(BaseProvider):
                 while message is not None:
                     await client.query(_with_images(message, images) if images and message is prompt else message)
                     texts: list[str] = []
-                    result = None
+                    result = resets_at = None
                     async for item in client.receive_response():
                         kind = type(item).__name__
                         if kind == "AssistantMessage":
@@ -885,6 +982,9 @@ class ClaudeCodeProvider(BaseProvider):
                             ]
                             if parts:
                                 texts = parts  # the last assistant text is the answer
+                        elif kind == "RateLimitEvent":
+                            limit = item.rate_limit_info
+                            resets_at = limit.resets_at if limit.status == "rejected" else None
                         elif kind == "ResultMessage":
                             result = item
                     if result is None:
@@ -904,7 +1004,7 @@ class ClaudeCodeProvider(BaseProvider):
                     if subtype == "error_max_turns":
                         run.stop_reason = "max_turns"
                     elif getattr(result, "is_error", False):
-                        raise _result_error(result, secrets)
+                        raise _result_error(result, secrets, resets_at)
                     else:
                         run.stop_reason = "end_turn"
                     final = (
@@ -1085,6 +1185,7 @@ __all__ = [
     "ClaudeCodeProvider",
     "claude_code_ready",
     "find_cli",
+    "login_problem",
     "sdk_available",
     "sdk_effort_levels",
     "sdk_supports_resume",

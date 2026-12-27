@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from samcloud.assistant.quality.common import DEFAULT_BUDGET_S, knowledge_dir, project_hash, run_checks
+from samcloud.assistant.quality.common import budget_for, knowledge_dir, project_hash, run_checks
 from samcloud.assistant.quality.goal import goal_spec
 from samcloud.assistant.quality.ledger import ledger_path, read_runs, record_scorecards
 from samcloud.assistant.quality.model import SCORECARD_VERSION, Check, Scorecard, headline_scores, weighted_score
@@ -31,9 +31,10 @@ def _kind(kind: str) -> str:
 
 
 def compute_scorecard(project_dir: Path | str | None, scope: str, *, kind: str, plan: object | None = None,
-                      budget_s: float = DEFAULT_BUDGET_S, photos: bool | None = None) -> Scorecard:
+                      budget_s: float | None = None, photos: bool | None = None) -> Scorecard:
     """Score one level (indoor, ``plan`` = ``BuildingPlan`` / its dict, default ``plan_model.json``) or the site
-    (outdoor, ``plan`` = ``Scene``, default the current scene of the project).  Read-only, bounded by ``budget_s``,
+    (outdoor, ``plan`` = ``Scene``, default the current scene of the project).  Read-only, bounded by ``budget_s``
+    (default: by the number of objects, without the loading time; checks it cuts off make the card ``incomplete``),
     never raises: a broken check scores 0 with details ``"error: ..."``; a missing model gives score 0 and one note.
 
     ``photos``: the photo realism checks use the in-memory realism state of the project (re-measured incrementally
@@ -58,8 +59,14 @@ def compute_scorecard(project_dir: Path | str | None, scope: str, *, kind: str, 
             model, model_file = module.load_scene(project, scope, plan)
             ctx = module.OutdoorContext(scene=model, project=project, scope=str(scope), scene_file=model_file,
                                         photos=photos)
-        checks = run_checks(ids, module.FUNCTIONS, ctx, budget_s=budget_s, started=started)
+        if budget_s is None:
+            checks = run_checks(ids, module.FUNCTIONS, ctx, budget_s=budget_for(model))
+        else:
+            checks = run_checks(ids, module.FUNCTIONS, ctx, budget_s=budget_s, started=started)
         notes.extend(ctx.notes)
+        cut = [item.id for item in checks if item.metrics.get("unfinished")]
+        if cut:
+            notes.append(f"incomplete: {len(cut)} of {len(checks)} checks not evaluated (time): {', '.join(cut)}")
     except Exception as error:  # noqa: BLE001 - never raise: an unreadable model is a zero score with a reason
         LOGGER.debug("scorecard failed", exc_info=True)
         from samcloud.assistant.quality.common import result

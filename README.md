@@ -57,7 +57,7 @@ Further documentation in [`docs/`](docs/):
 - [IFC export](docs/ifc_export.md): IFC4 model, 3D opening refinement, IFC viewer
 - [Cyclone 3DR classes](docs/cyclone_classes.md): LAS codes and DXF layers
 - [UI language](docs/i18n.md): German/English interface, translation files
-- [Splat](docs/splat.md): optional picture-like 3D view from an external, non-commercial trainer
+- [Splat](docs/splat.md): optional picture-like 3D view; trainers, licences and setup
 - [Processing report](docs/protocol.md): per-project PDF with key figures, control-point accuracy and runtimes
 - [AI assistant and automatic AI review](docs/ai_review.md): providers (Ollama, Claude subscription / API key, OpenAI, OpenRouter, "Other" endpoint), what the review checks, time, tokens, privacy blur, undo
 - [Class refinement](docs/class_refine.md): relabel-only rules at the end of step 6
@@ -212,7 +212,7 @@ indoor-only ones are skipped for the outdoor class set:
    (`samcloud/colmap/mirror_filter.py`).
 3. **Depth fill or surface fusion (indoor only).** With the default
    `surface_fusion.mode: snap`, all depth maps go into one truncated signed
-   distance field on the GPU. COLMAP depth weighs more; Depth-Anything only adds
+   distance field on the GPU. COLMAP depth weighs more; the depth model only adds
    depth where it agrees with COLMAP. Space a camera looks through is carved
    empty, points are snapped onto the merged floor, ceiling and wall planes
    (one ceiling height, building axes only), and a GPU visibility check removes
@@ -220,7 +220,7 @@ indoor-only ones are skipped for the outdoor class set:
    view-count checks for wall planes and points remove walls behind walls
    (`samcloud/colmap/surface_fusion.py`); the optional hidden-point and
    behind-wall filters are off by default.
-   Surface fusion can be switched off per project; then the Depth-Anything
+   Surface fusion can be switched off per project; then the
    depth fill (`depth_fill.py`: confirmed by several views, local alignment
    against COLMAP and sparse points) runs instead. In `extract` mode the cloud
    is rebuilt from the fused surface.
@@ -863,22 +863,26 @@ Details, outputs and the command line are in [docs/ifc_export.md](docs/ifc_expor
 ## AI assistant and AI review
 
 An optional language model can check and improve the DXF and IFC model. It is on
-by default (`enabled` and `auto_review` in `config/ai_assistant.yaml`) and uses a
-local Ollama server unless you choose another provider; if the AI is off,
-unreachable or fails, DXF and IFC are written exactly as without it. Details:
+by default (`enabled` and `auto_review` in `config/ai_assistant.yaml`) and uses
+your Claude subscription (no API key) unless you choose another provider, for
+example a local Ollama server. Nothing is sent to a cloud service before you have
+agreed once in the AI settings. If the AI is off, not logged in, unreachable or
+fails, the run says so, DXF and IFC are written exactly as without it, and
+SAMcloud never switches to another provider on its own. Details:
 [docs/ai_review.md](docs/ai_review.md).
 
 - **Chat** on the DXF and IFC pages: ask for a change ("make this door 80 cm
   wide"), mark a place where something is missing, or attach own photos.
-- **Project focus:** tell the review and the chat what matters most in a project.
+- **Project focus:** tell the review and the chat what matters most in a project, and give them tips on what is
+  special there (one per line).
 - **Automatic AI review** while DXF and IFC are generated: the AI goes through
   every element once (indoor: walls, doors, windows, furniture, ceiling objects,
   rooms; outdoor: buildings, fences, site walls, curbs, trees, manholes,
   pavement), compares it with the point cloud and crops of the source photos,
   and fixes what is wrong. Indoor and outdoor use separate contexts.
-- **Providers** (Settings, AI assistant): Ollama (default model
-  `smtek/Qwen3.8-27B:Q3_K_XL`, sees images), Claude subscription (through the
-  optional `claude-agent-sdk` package in `requirements.txt`), Claude API key,
+- **Providers** (Settings, AI assistant): Claude subscription (default, through
+  the `claude-agent-sdk` package in `requirements.txt`), Ollama (local, model
+  `smtek/Qwen3.8-27B:Q3_K_XL`, sees images), Claude API key,
   OpenAI, OpenRouter, and **Other**: the base URL of any running OpenAI- or
   Anthropic-compatible endpoint, for example a local server. Every provider
   gets the same review profile (`review_provider_profiles.default`).
@@ -890,7 +894,7 @@ unreachable or fails, DXF and IFC are written exactly as without it. Details:
   the chat yourself are sent as they are, only without metadata.
 - **Time budget:** objects x `review_seconds_per_object` (0 = 180 s) plus a
   final turn of `review_final_turn_s` (1800 s); with the automatic setting,
-  failing checks add time and the limit is at most 8 hours
+  failing checks add time and the limit is at most 8 hours (24 for very large projects)
   (`review_timeout_s: 0`). Changes made before the limit stay.
 - **Safety:** every change needs a reason, passes the SAMcloud QA gate, is
   stored in the edit history (undo in the DXF page) and is re-applied after a
@@ -924,7 +928,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
-| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. The licence of the external trainer (PERF-GS) is not yet confirmed for commercial use |
+| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
 | DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
@@ -953,7 +957,7 @@ class names are translated for display only. This documentation uses the
 English UI names. Details: [docs/i18n.md](docs/i18n.md).
 
 The sidebar footer lists the main components: COLMAP | SAM3 | FlurSeg |
-Depth Anything.
+MoGe-2.
 
 The classification settings per project are:
 
@@ -1279,18 +1283,17 @@ reconstruction requires CUDA.
    print `COLMAP 4.2.0 ... with CUDA` for `colmap\COLMAP.bat --help`.
 4. Request SAM3 model access at <https://huggingface.co/facebook/sam3>.
 5. Store the downloaded checkpoint as `models/sam3.pt`.
-6. **Indoor depth prior (step 6).** For Depth-Anything-V2, add the code and weights locally.
+6. **Indoor depth prior (step 6).** The default is MoGe-2 ViT-L Normal (MIT). `setup.bat` installs the pinned package
+   (`requirements-moge.txt`, needs git) and downloads the weights (1.3 GB) to `models/moge2/vitl-normal/model.pt`. For Depth-Anything-V2, add the code and weights locally:
    - Code: `git clone https://github.com/DepthAnything/Depth-Anything-V2 third_party/Depth-Anything-V2`
      (Apache-2.0; only `metric_depth/depth_anything_v2` is used, no extra packages).
    - Weights (metric indoor / Hypersim) into `models/depth_anything_v2/`:
-     `depth_anything_v2_metric_hypersim_vitl.pth` (Large, default, ~1.3 GB) from
+     `depth_anything_v2_metric_hypersim_vitl.pth` (Large, ~1.3 GB, non-commercial use only) from
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Large>
      and/or `depth_anything_v2_metric_hypersim_vits.pth` (Small, ~100 MB) from
      <https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Small>.
-   - Non-commercial use selects V2 Large (CC-BY-NC-4.0). Commercial use selects
-     MoGe-2 ViT-L Normal (MIT) by default or V2 Small (Apache-2.0). Choose the
-     usage in Settings, where you can also switch off the prior. For MoGe-2,
-     provide the optional `moge` package and `models/moge2/vitl-normal/model.pt`.
+   - Choose another model in Settings, where you can also switch off the prior.
+     V2 Small is Apache-2.0; V2 Large (CC-BY-NC-4.0) must not be used commercially.
      Step 6 continues without a prior if code or weights are missing.
 7. **Potree viewer (optional, recommended).** Without it the viewers fall back to
    a downsampled canvas preview. Copy a Potree 1.8.x distribution (`build/` and
@@ -1299,10 +1302,11 @@ reconstruction requires CUDA.
    (<https://github.com/potree/PotreeConverter/releases>) into
    `tools/PotreeConverter/` so that `PotreeConverter.exe` exists. Both folders are
    excluded from Git; keep their `LICENSE` files next to them.
-8. **AI assistant (optional).** The default provider is a local
-   [Ollama](https://ollama.com/download) server with a vision model, for example
-   `ollama pull smtek/Qwen3.8-27B:Q3_K_XL`. Alternatively choose the Claude
-   subscription (needs a Claude login or token), an API key, or the
+8. **AI assistant (optional).** The default provider is the Claude
+   subscription: start `claude` once and log in (or enter a token from
+   `claude setup-token`), then save the AI settings once and agree to the
+   transfer. Alternatively choose a local [Ollama](https://ollama.com/download)
+   server with a vision model (`ollama pull smtek/Qwen3.8-27B:Q3_K_XL`), an API key, or the
    provider **Other** with the URL of a local OpenAI- or Anthropic-compatible
    server, in Settings, AI assistant. Without any provider DXF and IFC are
    written without AI changes, see [AI assistant and AI review](#ai-assistant-and-ai-review).
@@ -1426,15 +1430,16 @@ Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [A
   under AGPL-3.0 and include the source code.
 - **Network use:** anyone who lets other people use a modified version over a
   network must offer them its source code (AGPL section 13).
+- **Commercial use:** the default chain contains no part for non-commercial use only; see
+  [docs/licences.md](docs/licences.md). The project page shows the status per project.
 - **Third-party components:** COLMAP, Ultralytics, the SAM 3 model weights,
   the FlurSeg/DINOv3 weights, Depth-Anything-V2 (Apache-2.0 code and Small
   weights, CC-BY-NC-4.0 Large weights), MoGe-2 (MIT), Potree and PotreeConverter,
   the AprilTag `tag36h11` family, PyTorch, geodetic grids, and the other
   dependencies are not part of SAMcloud. [NOTICE.md](NOTICE.md) lists them with
   their licenses. The AGPL licence of SAMcloud does not change their
-  terms: the CC-BY-NC weights must not be used commercially. The default indoor
-  setting selects them; set `depth_prior.usage: commercial` in
-  `config/colmap.yml` (or in Settings) before processing for commercial use.
+  terms: the CC-BY-NC weights and SiftGPU (inside COLMAP) must not be used
+  commercially. Both run only when you select them.
   Each has its own license and terms, and every user is responsible for
   complying with them. The copyright holder accepts no responsibility for
   third-party licenses.

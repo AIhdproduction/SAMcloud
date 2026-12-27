@@ -15,6 +15,7 @@ from plyfile import PlyData
 from samcloud.colmap.gravity import GravityAlignmentError, align_sparse_model
 from samcloud.core.sparse_model import resolve_sparse_model
 from samcloud.core.storage import ensure_available
+from samcloud.engine.scene_zones import refresh_zones
 
 
 def _backup_path(path: Path) -> Path:
@@ -83,6 +84,7 @@ def align_project(project: Path) -> dict[str, object]:
         if _rotate_ply(path, rotation, translation)
     ]
     report["rotated_point_clouds"] = rotated
+    refresh_zones(project)  # the two sides of a combined capture are turned with it
     report_path = project / "reports" / "gravity_alignment.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

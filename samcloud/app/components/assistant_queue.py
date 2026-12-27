@@ -366,13 +366,13 @@ class QueueBox:
             self._notify(t("assistant.queue.ui.rejected_too", numbers=", ".join(map(str, dropped))))
         await self.sync()
 
-    def undo(self, item: dict[str, Any]) -> None:
+    async def undo(self, item: dict[str, Any]) -> None:
         if self.working or self.queue.sending is not None:
             self._notify(t("assistant.agent.busy"))
             return
         record = self.panel._edit_record(str(item["edit_id"]))
         if record is not None:
-            self.panel.undo_clicked(record)
+            await self.panel.undo_clicked(record)
 
     def _plan_changed(self, panels: list[Any]) -> None:
         """Stored edits changed: refresh the cards and start the automatic DXF / IFC update once."""
@@ -390,7 +390,7 @@ class QueueBox:
 
     def send(self) -> None:
         """Send the chosen requests in an app-level task: it goes on when the page is left."""
-        if self.panel.busy or self.working or self.queue.sending is not None:
+        if self.panel.busy or self.panel.storing or self.working or self.queue.sending is not None:
             self._notify(t("assistant.agent.busy"))
             return
         self.working, self.note, self.editing = True, "", None

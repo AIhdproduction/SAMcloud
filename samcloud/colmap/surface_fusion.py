@@ -1018,7 +1018,8 @@ def closed_body_columns(points: np.ndarray, labels: np.ndarray, class_ids: dict[
 
 def raymarch_mask(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, int], views: list[View], stereo_dir: Path,
                   settings: dict[str, Any], evidence: dict[str, np.ndarray], device: str = "cpu",
-                  prior_reader: Callable[[str], np.ndarray | None] | None = None):
+                  prior_reader: Callable[[str], np.ndarray | None] | None = None,
+                  progress: Callable[[int, int], None] | None = None):
     """Remove points whose every sampled supporting view looks through a solid surface (``raymarch_filter``).
 
     Occupancy is built from the cloud itself: points of the ``structure_classes`` (walls, doors, ceiling, floor)
@@ -1081,6 +1082,8 @@ def raymarch_mask(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, i
     margin_rel = float(settings["visibility_margin_rel"])
     chunk = int(config["chunk"])
     for number, view in enumerate(views):
+        if progress is not None:
+            progress(number + 1, len(views))
         path = Path(stereo_dir) / "depth_maps" / f"{view.name}.geometric.bin"
         if not path.is_file():
             continue
@@ -1656,6 +1659,12 @@ def consolidate_classified_cloud(
     import torch
     from plyfile import PlyData, PlyElement
 
+    def pass_progress(number: int):
+        """Progress of one of the five passes over all views, as a share of the whole stage."""
+        if progress is None:
+            return None
+        return lambda done, total: progress(number * total + done, 5 * total)
+
     settings = {**DEFAULTS, **(settings or {})}
     dense_dir, classified_ply = Path(dense_dir), Path(classified_ply)
     if not bool(settings.get("enabled", True)):
@@ -1705,7 +1714,7 @@ def consolidate_classified_cloud(
                 mirror_planes.setdefault(name, mirror)
         if mirrors:
             removed_by_mirror = phantom_mask(points, mirrors, views, stereo_dir, mirror_settings,
-                                             masks_dir=dense_dir / "sam_mirror")
+                                             masks_dir=dense_dir / "sam_mirror", progress=pass_progress(0))
             if band_configured and bool(mirror_settings.get("protect_phantom", False)):
                 # the mirror surface itself is never a reflection: band points survive the phantom removal
                 spared = removed_by_mirror & mirror_band_mask(points, mirrors, mirror_settings)
@@ -1793,7 +1802,7 @@ def consolidate_classified_cloud(
     depth_filter_report: dict[str, int] = {}
     used = fuse_views(views, stereo_dir, prior_reader, tsdf, settings, label_reader=read_labels,
                       image_reader=read_image, excluded=excluded, mirror_masks=mirror_masks,
-                      mirror_planes=mirror_planes, progress=progress, depth_filter_report=depth_filter_report,
+                      mirror_planes=mirror_planes, progress=pass_progress(1), depth_filter_report=depth_filter_report,
                       mirror_mask_provider=mirror_mask_provider)
     report: dict[str, Any] = {
         "enabled": True, "mode": mode,
@@ -1868,7 +1877,7 @@ def consolidate_classified_cloud(
     lap('snap')
     stages.record("snap", selected, lab)
     if settings.get("visibility_check", True):
-        visible, vis_stats = visibility_mask(xyz, views, stereo_dir, settings, device=device,
+        visible, vis_stats = visibility_mask(xyz, views, stereo_dir, settings, device=device, progress=pass_progress(2),
                                              mirror_mask_reader=mirror_reader)
         visible |= mirror_protected("visibility", xyz, ~visible, selected)
         report.update(vis_stats)
@@ -1900,7 +1909,7 @@ def consolidate_classified_cloud(
         # again at the final positions: a plane in front of the real wall is seen through as well,
         # and a plane behind it is seen by (almost) no camera at all
         evidence: dict[str, np.ndarray] = {}
-        visible, vis_stats, seen = visibility_mask(xyz, views, stereo_dir, settings, device=device,
+        visible, vis_stats, seen = visibility_mask(xyz, views, stereo_dir, settings, device=device, progress=pass_progress(3),
                                                    prior_reader=prior_reader, count_seen=True, evidence=evidence,
                                                    mirror_mask_reader=mirror_reader)
         visible |= mirror_protected("visibility_pass2", xyz, ~visible, selected)
@@ -1915,7 +1924,7 @@ def consolidate_classified_cloud(
         evidence = {name: values[visible] for name, values in evidence.items()}
         stages.record("visibility_pass2", selected, lab)
         marched, march_stats = raymarch_mask(xyz, lab, ids, views, stereo_dir, settings, evidence, device=device,
-                                             prior_reader=prior_reader)
+                                             prior_reader=prior_reader, progress=pass_progress(4))
         marched = marched & ~mirror_protected("raymarch", xyz, marched, selected)
         report.update(march_stats)
         if marched.any():

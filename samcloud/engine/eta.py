@@ -14,7 +14,7 @@ from typing import Callable
 # (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
 DEFAULT_RATES: dict[str, float] = {
     "prepare_images": 0.002,       # per image (listing/loading; 360: see PANORAMA_RATES)
-    "feature_extraction": 0.4,     # per image
+    "feature_extraction": 2.5,     # per image (CPU SIFT, 12 MP; SiftGPU took 0.2)
     "matching": 0.0077,            # per image pair
     "mapping": 1.9,                # per image
     "tiepoint_filtering": 0.64,    # per image
@@ -24,7 +24,7 @@ DEFAULT_RATES: dict[str, float] = {
     "dense_fusion": 1.45,          # per image
     "splat": 2.0,                  # per image (optional; masks and trainings)
     "classification": 4.6,         # per image
-    "depth_prior": 0.6,            # per image (Depth-Anything-V2, indoor only)
+    "depth_prior": 0.6,            # per image (depth model, indoor only)
     "point_cleaning": 0.4,         # per image (free-space check over all views)
     "plane_fill": 0.2,             # per image (indoor only)
     "depth_fill": 0.6,             # per image (indoor only, Depth-Anything multi-view fill)
@@ -39,16 +39,16 @@ DEFAULT_RATES: dict[str, float] = {
 # panorama_360 measured on test_home (1350 faces, RTX 4090, 2026-11-06/07).
 PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
-    "prepare_images": 1.0,         # per panorama source frame (video decode + 6 cubemap faces), first guess
-    "feature_extraction": 0.018,
-    "matching": 0.0019,            # per verified pair (exhaustive minus same-panorama pairs)
+    "prepare_images": 1.0,         # per second expected by samcloud.acquisition.panorama.panorama_prepare_seconds
+    "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
+    "matching": 0.006,             # per verified pair (exhaustive minus same-panorama pairs), own matcher
     "mapping": 0.2,
     "tiepoint_filtering": 0.135,
     "undistortion": 0.004,
     "dense_stereo": 38.0,          # per unit; small faces have a high per-view overhead
     "dense_fusion": 0.17,
     "classification": 1.7,         # Nomivox prompts, one SAM pass per face (~2.1 s), ~78 % of faces carry points
-    "depth_prior": 0.15,
+    "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
     "point_cleaning": 0.1,
     "plane_fill": 0.05,
     "depth_fill": 0.4,
@@ -62,6 +62,10 @@ SCAN_RATES: dict[str, float] = {
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
     "scan_full": 0.7,              # per million points in the files
 }
+# Stages whose speed depends on the feature engine. Their plain keys in the file hold SiftGPU times, which are
+# up to 45 times shorter; every other engine learns under "<stage>@<engine>".
+ENGINE_STAGES = ("feature_extraction", "matching")
+
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
     "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
@@ -81,10 +85,10 @@ STAGE_LABELS: dict[str, str] = {
     "dense_fusion": "Dichte Punktwolke fusionieren",
     "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
-    "depth_prior": "Tiefenschätzung (Depth-Anything-V2)",
+    "depth_prior": "Tiefenschätzung",
     "point_cleaning": "Streupunkte entfernen",
     "plane_fill": "Flächen auffüllen",
-    "depth_fill": "Auffüllen mit Depth-Anything",
+    "depth_fill": "Auffüllen mit geschätzter Tiefe",
     "surface_fusion": "Oberflächen zusammenführen",
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",
@@ -99,6 +103,8 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "matching_block2": re.compile(r"Processing block \[(\d+)/(\d+), (\d+)/(\d+)\]"),
     "matching_block1": re.compile(r"Processing block \[(\d+)/(\d+)\]"),
     "matching_image": re.compile(r"Processing image \[(\d+)/(\d+)\]"),
+    "loop_compare": re.compile(r"Comparing panorama \[(\d+)/(\d+)\]"),
+    "loop_verify": re.compile(r"Processing batch \[(\d+)/(\d+)\]"),
     "mapping": re.compile(r"Registering image #\d+ \(num_reg_frames=(\d+)\)"),
     "dense_stereo": re.compile(r"Processing view (\d+) / (\d+)"),
     "dense_fusion": re.compile(r"Fusing image \[(\d+)/(\d+)\]"),
@@ -124,6 +130,9 @@ def stage_units(
             if faces_per_frame > 1:
                 pairs -= (images / faces_per_frame) * faces_per_frame * (faces_per_frame - 1) / 2.0
             return max(pairs, 1.0)
+        if matching == "loops":  # 10 neighbours and about 7 similar panoramas each, plus the quick comparison
+            panoramas = images / faces_per_frame
+            return panoramas * (10 + 7) * faces_per_frame**2 + panoramas**2 / 2 * 0.25
         if matching == "sequential":
             return float(images * min(sequential_overlap, images - 1))
         return images * min(spatial_neighbors, images - 1) / 2.0
@@ -141,7 +150,14 @@ class RateStore:
     ``rates`` block mixed drone and 360 runs and is not used for profiles.
     """
 
-    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None) -> None:
+    def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
+                 feature_engine: str = "commercial", depth_provider: str | None = None) -> None:
+        self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
+                            for stage in ENGINE_STAGES}
+        if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
+            self._stored_key["depth_prior"] = f"depth_prior@{depth_provider}"
+        if profile == "panorama_360":  # its plain key holds times per panorama, whatever the length of the video
+            self._stored_key["prepare_images"] = "prepare_images@size"
         self.path = path
         self.alpha = alpha
         self.profile = profile
@@ -151,9 +167,10 @@ class RateStore:
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 learned = stored.get("profiles", {}).get(profile, {}) if profile else stored.get("rates", {})
-                for key, value in learned.items():
-                    if key in self.rates and float(value) > 0:
-                        self.rates[key] = float(value)
+                for key in self.rates:
+                    value = float(learned.get(self._stored_key.get(key, key), 0))
+                    if value > 0:
+                        self.rates[key] = value
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
 
@@ -170,14 +187,16 @@ class RateStore:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        rates = {self._stored_key.get(key, key): value for key, value in self.rates.items()}
         if self.profile is None:
-            self.path.write_text(json.dumps({"rates": self.rates}, indent=2), encoding="utf-8")
+            self.path.write_text(json.dumps({"rates": rates}, indent=2), encoding="utf-8")
             return
         try:
             stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         except (OSError, ValueError):
             stored = {}
-        stored.setdefault("profiles", {})[self.profile] = self.rates
+        profiles = stored.setdefault("profiles", {})
+        profiles[self.profile] = {**profiles.get(self.profile, {}), **rates}  # keeps the times of the other engine
         self.path.write_text(json.dumps(stored, indent=2), encoding="utf-8")
 
 
@@ -202,6 +221,7 @@ class ProgressEstimator:
     stages: list[_Stage] = field(init=False)
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
+    _loops: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.stages = [_Stage(name, float(units)) for name, units in self.plan]
@@ -278,6 +298,13 @@ class ProgressEstimator:
             self.update(int(match.group(1)), int(match.group(2)))
             return True
         if stage.name == "matching":
+            self._loops = self._loops or bool(_PATTERNS["loop_compare"].search(line))
+            if self._loops:  # comparison, matching and verification take about 1 : 5 : 4 of the time
+                for key, begin, share in (("loop_compare", 0.0, 0.1), ("matching_block1", 0.1, 0.5), ("loop_verify", 0.6, 0.4)):
+                    if match := _PATTERNS[key].search(line):
+                        self.update(begin + share * int(match.group(1)) / int(match.group(2)), 1.0)
+                        return True
+                return False
             if match := _PATTERNS["matching_block2"].search(line):
                 row, rows, col, cols = (int(value) for value in match.groups())
                 self.update((row - 1) * cols + col, rows * cols)

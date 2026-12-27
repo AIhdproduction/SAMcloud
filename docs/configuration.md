@@ -109,11 +109,37 @@ sections.
 | `georeferencing` | RTK and standard GPS accuracy limits and prior standard deviations; `control_point_minimum_observations` is two because a point must be marked in at least two images. |
 | `dense_reconstruction` | PatchMatch and fusion settings plus the step 6 blocks below. |
 
+`features.engine` selects the programs for features and matching. `commercial` (default) extracts SIFT features on the CPU
+with COLMAP (VLFeat, BSD) and compares the image pairs with SAMcloud's own exact matcher on the GPU
+(`samcloud/colmap/matching.py`; without a CUDA GPU COLMAP's CPU matcher runs). `siftgpu` uses SiftGPU on the GPU, which is
+licensed for education, research and non-profit use only; it never starts unless it is chosen. The project setting
+`workflow.feature_engine` (Settings) and the CLI option `--feature-engine` override it. The number of parallel extraction
+threads follows the free memory. The programs used are recorded in `products/sparse/features.json`. See
+[licences.md](licences.md).
+
+360 degree recordings with up to 2000 cube faces (333 panoramas) compare every image with every other one. Longer ones
+(`samcloud/colmap/loops.py`) match each panorama with the next 10 and with the panoramas that look most similar in the
+whole recording, so a room is recognised when the recording comes back to it. Without a CUDA GPU and with `siftgpu` long
+recordings only match neighbouring panoramas.
+
+Equal doors or stairs on another storey can move a part of a recording. After the camera alignment of every 360 degree video,
+long or short, such a part is found because the path jumps there (more than 4 times the usual step while walking). It is
+placed again without its distant pairs. The new model `sparse/0_repaired` is only used when the jumps are gone, at least 80 percent
+of the images of the moved part have a place again (all of them if some panoramas came back to their old place) and the
+reprojection error has grown by 10 percent at most. Panoramas that come back to the same place are taken to be right: if this
+is true for all of them, the old model stays. They are only reported if a large jump still leads there. `sparse/0` and `database.db` stay as they are
+until the run has finished; the cleanup at its end then only keeps the final model. If more than 30 percent of a
+video stands out, nothing is changed. The project page warns when something could not be corrected, and
+`alignment_quality.wrong_places` in the run summary has the numbers. Photos and the step from one video to the next are not
+checked: those jumps are real. In a short video (up to about 40 panoramas) with several separate moved parts the usual step
+cannot be told reliably, so such parts can stay undetected.
+
 The `features` section controls COLMAP SIFT extraction. `max_num_features` remains
 the limit for every capture type. For `panorama_360` only,
 `panorama_peak_threshold` (default `0.003`) and `panorama_edge_threshold` (default
 `20`) are passed to COLMAP to retain sufficient cubemap-face features; they do not
-affect `drone_gps` or `camera` projects.
+affect `drone_gps` or `camera` projects. For `camera` projects (photos, phone video)
+`camera_peak_threshold` (default `0.004`) keeps weak features, so that blurred frames still align.
 
 `alignment.gravity_align_panorama` defaults to `true`. For horizon-levelled
 `panorama_360` inputs, SAMcloud derives gravity from the calibrated cubemap rig,
@@ -161,11 +187,10 @@ Inline comments in `config/colmap.yml` record why individual values were chosen.
 
 ### Depth/normal prior
 
-Step 6 uses `depth_prior.usage` to select the indoor depth model. MoGe-2 only: `moge2_known_fov` (default `true`) passes the camera field of view instead of letting MoGe-2 guess the focal length, and `moge2_global_check_min_pixels` (500) is the number of COLMAP pixels a view needs for the median-fit fallback.
-The default, `usage: non_commercial`, selects Depth Anything V2 Large, which is licensed CC-BY-NC-4.0 (non-commercial use only).
-For commercial use set `usage: commercial` (or choose it in Settings) before processing.
-With `commercial`, the default `commercial_model: moge2` selects MoGe-2 ViT-L
-Normal (MIT). Set `commercial_model: v2_small` for V2 Small (Apache-2.0).
+Step 6 uses `depth_prior.usage` to select the indoor depth model. MoGe-2 only: `moge2_known_fov` (default `true`) passes the camera field of view instead of letting MoGe-2 guess the focal length, and `moge2_global_check_min_pixels` (500) is the number of COLMAP pixels a view needs for the median-fit fallback. MoGe-2 predicts every view four times (1200 and 400 image tokens, as taken and mirrored); step 6 keeps the prediction that fits the COLMAP depth best and keeps a pixel only when another good prediction lies within `candidate_agreement` (default 0.1 = 10 %).
+The default, `usage: commercial` with `commercial_model: moge2`, selects MoGe-2 ViT-L Normal (MIT). Set
+`commercial_model: v2_small` for V2 Small (Apache-2.0). `usage: non_commercial` selects Depth Anything V2 Large, which is
+licensed CC-BY-NC-4.0 (non-commercial use only); SAMcloud never falls back to it.
 
 In Settings, choose the usage, select the model for commercial use, or turn
 the prior off. The project stores these choices under `settings.refinement`.
@@ -181,7 +206,7 @@ through `--depth-usage` and `--depth-model`. Omit the latter for automatic selec
 |---|---|---|
 | Depth Anything V2 Large | `models/depth_anything_v2/depth_anything_v2_metric_hypersim_vitl.pth` | `third_party/Depth-Anything-V2` |
 | Depth Anything V2 Small | `models/depth_anything_v2/depth_anything_v2_metric_hypersim_vits.pth` | `third_party/Depth-Anything-V2` |
-| MoGe-2 ViT-L Normal | `models/moge2/vitl-normal/model.pt` (also accepts the legacy folder `moge-2-vitl-normal`) | Optional Python package `moge` |
+| MoGe-2 ViT-L Normal | `models/moge2/vitl-normal/model.pt` (also accepts the legacy folder `moge-2-vitl-normal`) | Python package `moge` (`requirements-moge.txt`, installed by `setup.bat`) |
 
 SAMcloud uses local weights. If the selected weights or package are missing,
 step 6 reports the reason and continues without a prior. With MoGe-2,

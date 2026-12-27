@@ -111,6 +111,12 @@ class Advisor:
         self.cost_usd: float | None = None
         self.spent_s = 0.0
         self.stopped = ""  # why no further question is sent (budget / cost limit)
+        from samcloud.assistant import focus
+
+        # the project focus and the user's notes go with every question ('' without them)
+        self.user_block, self.notes_left_out = focus.advisor_block(focus.load(self.project_dir), CONTEXT_CHARS)
+        if self.notes_left_out:
+            LOGGER.info("advisor: project notes %s do not fit a question", self.notes_left_out)
         self._cache: dict[tuple, str | None] = {}
         self._images: bool | None = None
         self._price: Any = None
@@ -195,6 +201,8 @@ class Advisor:
                       f"Script's own choice without AI: {default or '-'}\nMeasured: {context_text}")
             if images:
                 prompt += f"\n{len(images)} photo(s) of the place are attached (persons / screens are blurred)."
+            if self.user_block:
+                prompt += f"\n{self.user_block}"
             reason = self._cost_block(prompt, images)
             if reason:
                 self.stopped = f"cost limit: {reason}"
@@ -321,7 +329,8 @@ class Advisor:
         path = self.project_dir / "reports" / f"ai_advisor_{name}.json"
         data = {"scope": self.scope, "provider": getattr(self.provider, "name", None), "model": self.model,
                 "finished_at": datetime.now(timezone.utc).isoformat(), **self.counts(), "cost_usd": self.cost_usd,
-                "seconds": round(self.spent_s, 2), "stopped": self.stopped, "summary": self.summary_line(), "entries": self.entries}
+                "seconds": round(self.spent_s, 2), "stopped": self.stopped, "summary": self.summary_line(), "entries": self.entries,
+                **({"notes_left_out": self.notes_left_out} if self.notes_left_out else {})}
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str), encoding="utf-8")

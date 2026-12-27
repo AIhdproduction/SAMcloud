@@ -139,6 +139,12 @@ def test_measured_hole_keeps_the_plan_door_seed(upm):
     assert len(doors) == 1 and doors[0].plan_seed == "O007"
     assert doors[0].height_source == "points"  # the measured hole, not a copy of the plan gap
 
+    config = load_openings_config(overrides={"dedupe": {"plan_doors_yield_on_their_wall": True}})
+    for centre, count in ((2.65, 1), (3.13, 2)):  # the hole beside a plan door reaches only 0.1 m into it: another one
+        seed.center = [centre * upm, 0.0]
+        found = points_only_detection({"L1": build_line_evidence(line, _finish(grids), None, config)}, [seed], plan, config).openings
+        assert len([record for record in found if record.kind in ("door", "passage")]) == count
+
 
 @UNITS
 def test_one_window_on_two_collinear_wall_lines_is_kept_once(upm):

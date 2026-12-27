@@ -4,7 +4,7 @@
 Only names the splat step writes itself are removed; everything else there stays, and links are neither followed nor
 removed. The project setting ``storage.keep_processing_cache`` keeps all of it.
 
-Kept: ``labels`` (the SAM result, small and slow to make), ``survey.json`` (the estimate in the app), ``plan_*.json``,
+Kept: ``labels`` (the SAM result, small and slow to make), ``survey*.json`` (the estimate in the app), ``plan_*.json``,
 ``steps.json``, the small job files and ``logs``. Another quality makes the rest again."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _OWN = re.compile("|".join((
     r"outputs/train/(reference|compact|fine|joint|area_\d+)/.+",
     r"pictures_(fine|compact|rooms)/(\d+|view_\d+)\.jpg",
     r"undistorted/((images|sparse|stereo)/.+|run-colmap-\w+\.sh|source\.json)",
-    r"(base|start|start_(reference|compact|fine|rooms|\d+))\.npz",
+    r"(base|depth|start|start_(reference|compact|fine|rooms|\d+))\.npz",
     r"merged\.ply",
 )))
 

@@ -34,7 +34,7 @@ SCORE_GAIN = 0.01  # points the point-cloud realism must rise to count as better
 PHOTO_TOLERANCE = 0.05  # points (0..100) of the photo realism (rounded to 2 digits by the re-measurement)
 PHOTO_GAIN = 0.05
 
-RENAME_OPS = frozenset({"rename_room", "rename_rooms_bulk", "set_label", "set_room_name", "set_name"})
+RENAME_OPS = frozenset({"rename_room", "rename_rooms_bulk", "set_label", "rename_element", "set_room_name", "set_name"})
 TYPE_OPS = frozenset({"set_furniture_class", "set_opening_kind", "set_pavement_kind", "convert_tree_to_shrub",
                       "convert_fence_to_site_wall", "convert_site_wall_to_fence", "set_type", "set_class"})
 TEXT_OPS = frozenset({"set_text", "set_note"})

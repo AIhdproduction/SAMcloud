@@ -81,6 +81,12 @@ class Translator:
                 return text
         return text
 
+    def scene_reason(self, report: dict[str, Any]) -> str:
+        """Why the capture counts as inside, outside or both: the sentence of the settings page."""
+        key = f"scene_found.{report.get('reason')}"
+        text = _catalogue(self.language, "settings").get(key) or _catalogue(FALLBACK, "settings").get(key) or ""
+        return text.format(**{name: report.get(name, 0) for name in ("inside", "outside", "samples")})
+
     def has(self, key: str) -> bool:
         return key in _catalogue(self.language, "protocol") or key in _catalogue(FALLBACK, "protocol")
 

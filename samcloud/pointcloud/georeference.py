@@ -348,6 +348,19 @@ def local_scan_origin(project_directory: Path | str) -> np.ndarray | None:
     return _scan_to_target(np.zeros((1, 3)), georeference, "LOCAL")[0]
 
 
+def scan_shift(project_directory: Path | str) -> np.ndarray | None:
+    """What the scan import subtracted from every laser scan, in a known or unknown system; None for other projects.
+
+    ``classified.ply`` and the viewers keep these reduced coordinates."""
+    path = Path(project_directory) / "products" / "georeference.json"
+    if not path.is_file():
+        return None
+    georeference = json.loads(path.read_text(encoding="utf-8"))
+    if georeference.get("method") != SCAN_TRANSLATION:
+        return None
+    return _scan_to_target(np.zeros((1, 3)), georeference, georeference.get("crs"))[0]
+
+
 def enu_to_target(points_enu: np.ndarray, georeference: dict[str, Any], target_crs: str) -> np.ndarray:
     """Transform one ENU chunk to a target CRS, applying its optional target-height offset.
 

@@ -172,6 +172,13 @@ def test_openings_do_not_change_the_fingerprint(project: Path, patched) -> None:
 
     save_plan_model(make_plan(4.0, openings=[seed_door("O001", 3.2, 0.9)]), project / "products" / "dxf" / LEVEL / "ortho")
     assert pipeline.refine_status(project, LEVEL) == "fresh"
+    from dataclasses import replace
+
+    for evidence in ("scan-wall", "scan-leaf", "scan-ray"):
+        save_plan_model(make_plan(4.0, openings=[replace(seed_door("O001", 3.2, 0.9), evidence=evidence)]), project / "products" / "dxf" / LEVEL / "ortho")
+        assert pipeline.refine_status(project, LEVEL) == "stale"  # a door read from the scan: a hole refined before may have to give way to it
+        _refine(project, scorer=_fake_scorer)
+        assert pipeline.refine_status(project, LEVEL) == "fresh"
 
 
 def test_without_cuda_falls_back_to_points_only(project: Path, patched, monkeypatch: pytest.MonkeyPatch) -> None:

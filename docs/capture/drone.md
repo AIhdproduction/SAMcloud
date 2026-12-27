@@ -128,7 +128,7 @@ RTK. Video uses standard GPS only. If you can only record video:
    `DJI_0001.SRT`).
 3. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-4. Set **Capture type** to **Drone with GPS / RTK** and **Semantic class set** to
+4. Set **Capture type** to **Drone with GPS / RTK** and **Surroundings** to
    **Outdoor**.
 5. Photos: choose **Photos**, select the folder in **Image directory** and leave
    **Images use RTK GPS** on if you flew with RTK.

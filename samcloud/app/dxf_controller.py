@@ -99,7 +99,15 @@ def chosen_las_path(project_dir: Path | str) -> Path | None:
 def project_point_source(project_dir: Path | str) -> Path | None:
     """Return the project's classified point cloud for DXF: the classified LAS when it exists and is not older than
     classified.ply, otherwise classified.ply (read directly, no LAS export needed). Existence and mtime checks only.
+    The storeys of a capture with inside and outside are measured from its inside; the jobs split a changed cloud again
+    first, and one that lost its sides is no source.
     """
+    from samcloud.engine.scene_zones import can_refresh_zones
+    from samcloud.scan_cad.project import clouds_dir, is_combined, read_manifest, zones_current
+
+    if is_combined(project_dir):
+        usable = zones_current(project_dir) or can_refresh_zones(Path(project_dir))
+        return clouds_dir(project_dir) / read_manifest(project_dir)["interior"] if usable else None
     las = classified_las_path(project_dir)
     ply = classified_ply_path(project_dir)
     if las is not None and ply is not None:
@@ -125,7 +133,9 @@ def dxf_unavailable_reason(project_dir: Path | str | None) -> str | None:
         return None
     if project_point_source(project_dir) is not None:
         return None
-    return t("dxf_ui.unavailable.not_classified")
+    from samcloud.scan_cad.project import is_combined
+
+    return t("dxf_ui.unavailable.zones_outdated" if is_combined(project_dir) else "dxf_ui.unavailable.not_classified")
 
 
 def _environment_detail(item: dict[str, Any]) -> str:
@@ -984,8 +994,11 @@ class DxfPageController:
     # Subprocess jobs (heavy work only through DxfJobRunner.start)
     # -------------------------------------------------------------------------
 
-    def start_job(self, action: str, level_id: str | None = None, *, force: bool = False, assistant: bool = False) -> Any:
+    def start_job(self, action: str, level_id: str | None = None, *, force: bool = False, assistant: bool = False,
+                  review_open: bool = False) -> Any:
         """Launch background subprocess job via the runner.
+
+        ``review_open`` (run_all only): continue the last AI review with the elements it left open.
 
         ``assistant`` (export only): the AI assistant's export after accept / undo - always the ortho plan, and a stale
         cached plan is exported as it is (``run_export(allow_stale_plan=True)``) instead of failing."""
@@ -1010,6 +1023,8 @@ class DxfPageController:
             options["source"] = self.state.segment_source
         if action == "run_all":
             options["variant"] = "ortho"
+            if review_open:
+                options["ai_review_fresh"] = "open"
             if self.mode == "indoor":
                 options["refresh_levels"] = True  # same storey decision as the automatic export
         elif action == "export" and assistant:
@@ -1115,7 +1130,7 @@ class DxfPageController:
             return "missing"
         return _ifc_export_status(self.project_dir, level_key)
 
-    def start_environment_job(self, rerun_all: bool = False) -> dict[str, Any]:
+    def start_environment_job(self, rerun_all: bool = False, *, review_open: bool = False) -> dict[str, Any]:
         """Start the outdoor environment chain in a background subprocess (one per project)."""
         from samcloud.drone.env_job import start_environment_job
 
@@ -1123,7 +1138,7 @@ class DxfPageController:
             raise ValueError(self.blocked_message)
         splat_jobs.require_idle()
         try:
-            return start_environment_job(self.project_dir, rerun_all)
+            return start_environment_job(self.project_dir, rerun_all, **({"ai_review_fresh": "open"} if review_open else {}))
         except RuntimeError as error:
             raise ValueError(t("dxf_ui.errors.environment_running")) from error
 

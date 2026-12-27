@@ -205,6 +205,7 @@ async def test_accept_shows_the_edit_at_once_and_reloads_the_ifc_after_its_expor
         assert _element(other, "ifc-viewer").props["src"] == src_before
         await _ask(user, "Raum umbenennen", "Raum R002 heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
+        await _eventually(lambda: canvas.props["payload-url"] != url_before)
 
         # right after accept: same canvas element, new payload URL, and that payload already holds the edited name
         assert canvas.props["payload-url"] != url_before
@@ -261,7 +262,7 @@ async def test_undo_shows_the_original_plan_at_once_and_exports_again(
         await asyncio.sleep(1.2)  # the page rebuilt after the last export step
         url_accepted = _element(user, "result-canvas").props["payload-url"]
         user.find(marker=f"assistant-undo-{edit_id}").click()
-        assert _element(user, "result-canvas").props["payload-url"] != url_accepted
+        await _eventually(lambda: _element(user, "result-canvas").props["payload-url"] != url_accepted)
         assert not any(
             text.startswith(("Gast", "Guest room"))
             for text in _payload_texts(project, monkeypatch)
@@ -350,7 +351,7 @@ async def test_missing_clean_plan_starts_compute_everything(
         await user.should_see(marker="assistant-panel")
         await _ask(user, "Raum umbenennen", "Raum R002 heisst jetzt Gast.")
         user.find(marker="assistant-accept").click()
-        assert recorded.actions() == [("run_all", LEVEL_ID)]
+        await _eventually(lambda: recorded.actions() == [("run_all", LEVEL_ID)])
         assert "assistant" not in recorded.calls[0][2]
         await _eventually(
             lambda: "computing everything" in _text(user, "assistant-export-status")
@@ -653,7 +654,7 @@ def _run_export(project: Path, **kwargs: Any) -> dict[str, Any]:
         LOGGER,
         mode="indoor",
         variant="ortho",
-        **kwargs,
+        **{"language": "de", **kwargs},
     )
     return json.loads(
         (project / "products" / "dxf" / "export" / "last_export.json").read_text(

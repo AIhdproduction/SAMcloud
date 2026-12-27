@@ -34,7 +34,7 @@ def _private_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.anyio
 async def test_settings_switch_follows_the_provider_until_chosen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = _config_home(tmp_path, monkeypatch)
-    __import__('samcloud.assistant.settings', fromlist=['x']).save_settings(__import__('samcloud.assistant.settings', fromlist=['x']).AssistantSettings(enabled=False))  # AI is on by default now
+    __import__('samcloud.assistant.settings', fromlist=['x']).save_settings(__import__('samcloud.assistant.settings', fromlist=['x']).AssistantSettings(enabled=False, provider='ollama'))  # AI is on by default now
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
         switch = _element(user, "assistant-full-control")

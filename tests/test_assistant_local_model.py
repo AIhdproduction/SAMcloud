@@ -822,9 +822,9 @@ async def _wait_for(predicate: Any, timeout: float = 5.0) -> None:
 
 
 def ai_default_model() -> str:
-    from samcloud.assistant.settings import load_settings as _load
+    from samcloud.assistant.settings import OLLAMA_DEFAULT_MODEL
 
-    return _load().model
+    return OLLAMA_DEFAULT_MODEL
 
 
 @pytest.mark.anyio
@@ -839,6 +839,8 @@ async def test_card_lists_tool_models_preselects_the_recommendation_and_warns(
     monkeypatch.setattr(card, "get_provider", lambda name, settings, creds: fake)
     async with _page_user("/settings", _settings_route, None, monkeypatch) as user:
         await asyncio.sleep(0.3)
+        _set(user, "assistant-provider", "ollama")
+        await asyncio.sleep(0.1)
         assert _element(user, "assistant-ollama-num-ctx").value == "auto"
         user.find(marker="assistant-load-models").click()
         select = _element(user, "assistant-model-select")

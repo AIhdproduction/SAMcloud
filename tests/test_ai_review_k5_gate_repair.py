@@ -420,6 +420,7 @@ def test_outdoor_the_gate_repair_asks_before_the_site_turn_is_taken_back(tmp_pat
     from samcloud.assistant.domains.outdoor import OutdoorDomain
     from samcloud.assistant.domains.outdoor_edits import kind_of
 
+    monkeypatch.setattr("samcloud.assistant.visible_guard.check_outdoor", lambda *_a: set())  # the synthetic scan shows this fence
     project = copy_project(tmp_path / "site")
     elements = OutdoorDomain(project, "site", mode="outdoor").load_base().elements
     fence = next(e.id for e in elements.values() if kind_of(e) == "fence")

@@ -35,6 +35,9 @@
   "processing": {
     "title": "Processing settings",
     "use_gpu": "Use GPU",
+    "feature_engine": "Image features for the alignment",
+    "feature_commercial": "CPU SIFT and own GPU matcher (default, commercial use allowed)",
+    "feature_siftgpu": "SiftGPU (faster, non-commercial: education and research only)",
     "control_points": "Ground control points",
     "auto_dxf": "Create DXF/IFC automatically after processing"
   },
@@ -47,10 +50,23 @@
   "storage": {
     "title": "Storage"
   },
+  "scene_found": {
+    "text": "Detected: {scene}. {reason}",
+    "both": "Of {samples} checked pictures, {inside} were taken indoors and {outside} outdoors.",
+    "indoor": "The camera was always indoors ({inside} of {samples} checked pictures).",
+    "window_view": "The camera was always indoors; the sky is only visible through windows.",
+    "outdoor": "The camera was always outdoors ({outside} of {samples} checked pictures).",
+    "only_indoor": "The pictures show only the inside: there is nothing to combine.",
+    "only_outdoor": "The pictures show only the outside: there is nothing to combine.",
+    "balcony": "Short stay on a balcony or terrace ({outside} of {samples} checked pictures): that belongs to the flat. Choose \"Indoor and outdoor\" if the facade and the surroundings should be modelled too.",
+    "drone": "A drone with GPS flies outdoors. Choose \"Indoor and outdoor\" if rooms were captured too.",
+    "unclear": "Neither a room nor the open is clearly visible. In doubt it counts as indoors, for a drone as outdoors. Choose the surroundings yourself if this is wrong.",
+    "no_ceiling": "The sky is visible beside surfaces that look like a room, but hardly any ceiling, so it counts as outdoors. Choose the surroundings yourself if this is wrong."
+  },
   "classification": {
     "title": "Classification",
     "hint": "These values apply to the next classification run.",
-    "class_set": "Semantic class set",
+    "class_set": "Surroundings",
     "min_votes": "Minimum agreeing images per point",
     "engine": "Classification model (outdoor)",
     "engine_hint": "Indoor scenes are always classified with SAM3.",
@@ -79,6 +95,7 @@
     "surface_fusion": "Merge surfaces: fuse all depth maps into one point layer (one plane each for wall, ceiling and floor)"
   },
   "errors": {
+    "unsupported_feature_engine": "Select a supported method for the image features",
     "unsupported_engine": "Select a supported classification model",
     "unsupported_depth_usage": "Select a supported depth usage",
     "unsupported_depth_model": "Select a supported depth model",

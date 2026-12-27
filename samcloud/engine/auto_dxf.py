@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ REVIEW_DETAIL = "AI review"
 
 WARNING_MARKER = "[auto DXF/IFC]"
 REPORT_NAME = "auto_dxf.json"
+SITE_LATER_ENV = "SAMCLOUD_SITE_LATER"
 
 
 def auto_dxf_enabled(settings: dict[str, Any] | None) -> bool:
@@ -156,7 +158,11 @@ def _run_job(runner: Any, action: str, las: Path, mode: str, source: str, level:
     options: dict[str, Any] = {"source": source, "variant": "ortho"} if action == "run_all" else {}
     if action == "run_all" and review:
         options.update({key: value for key, value in review.items() if value is not None})
-    process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    os.environ[SITE_LATER_ENV] = "1"  # the surroundings follow once after all storeys, not with each of them
+    try:
+        process = runner.start(action, las=las, level=level, mode=mode, force=force, **options)
+    finally:
+        os.environ.pop(SITE_LATER_ENV, None)
     if on_tick is None:
         return int(process.wait())
     while True:
@@ -193,6 +199,17 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
     return tick
 
 
+def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
+    """The surroundings of a capture with both sides (:func:`samcloud.scan_cad.outdoor.build_site`); None for every other project."""
+    from samcloud.scan_cad.project import is_combined
+
+    if not is_combined(project_dir):
+        return None
+    from samcloud.scan_cad.outdoor import build_site
+
+    return build_site(project_dir, review)
+
+
 def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project_dir: Path) -> None:
     """Copy the AI review report of every run into the result and run_summary.txt (one line per storey)."""
     reviews: list[dict[str, Any]] = []
@@ -217,7 +234,7 @@ def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project
 
 
 def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = None, ai_review: bool | None = None,
-                 ai_provider: str | None = None, ai_model: str | None = None, ai_review_fresh: bool = False) -> dict[str, Any]:
+                 ai_provider: str | None = None, ai_model: str | None = None, ai_review_fresh: bool | str = False) -> dict[str, Any]:
     """Run the final DXF/IFC stage for a finished project and return the recorded result (never raises).
 
     ``ai_review`` / ``ai_provider`` / ``ai_model`` fix the AI review of every run_all job (CLI ``--ai-review 0|1``,
@@ -226,7 +243,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     afresh: earlier automatic-review edits are undone through the History first (user edits stay), the review stamp
     is ignored."""
     review = {"ai_review": ai_review, "ai_provider": ai_provider, "ai_model": ai_model,
-              "ai_review_fresh": True if ai_review_fresh else None}
+              "ai_review_fresh": ai_review_fresh or None}
     project_dir = Path(project_dir).resolve()
     progress_path = Path(progress_file) if progress_file else project_dir / "reports" / "progress.json"
     started = time.monotonic()
@@ -303,7 +320,15 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                         result["failed_levels"].append(level)
                 if reruns:
                     result["levels_updated"] = reruns
-                _combine_metrics(project_dir, runs, [*levels, *reruns])
+                _write_progress(progress_path, STAGE_TEXT, "outside")
+                outside = _outside(project_dir, review)
+                if outside is not None:
+                    result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
+                    result["warnings"] = outside["warnings"]
+                    runs.append(outside)
+                    if outside["status"] == "failed":
+                        result["failed_levels"].append("site")
+                _combine_metrics(project_dir, runs, [*levels, *reruns, *(["site"] if outside is not None else [])])
                 try:
                     _collect_reviews(result, runs, project_dir)
                 except Exception as error:  # noqa: BLE001 - the summary never fails the stage
@@ -322,7 +347,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
     except OSError:
         pass
     if result["status"] == "completed":
-        _add_warning(project_dir, "")
+        _add_warning(project_dir, "; ".join(result.get("warnings") or []))
     else:
         verb = "skipped" if result["status"] == "skipped" else "failed"
         _add_warning(project_dir, f"DXF/IFC export {verb}: {result['reason']}. See products/dxf/job.log.")
@@ -353,12 +378,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ai-review", choices=["0", "1"], default=None, help="automatic AI review off (0) / on (1) for this run")
     parser.add_argument("--ai-provider", default=None, help="AI provider of the review for this run only (e.g. ollama, claude_code)")
     parser.add_argument("--ai-model", default=None, help="AI model of the review for this run only (empty = recommended)")
-    parser.add_argument("--ai-review-fresh", choices=["0", "1"], default=None,
+    parser.add_argument("--ai-review-fresh", choices=["0", "1", "open"], default=None,
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and "
-                             "ignore the review stamp")
+                             "ignore the review stamp; open = continue the last reviews with the elements they left open")
     args = parser.parse_args(argv)
     result = run_auto_dxf(args.project, ai_review=None if args.ai_review is None else args.ai_review == "1",
-                          ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh=args.ai_review_fresh == "1")
+                          ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh="open" if args.ai_review_fresh == "open" else args.ai_review_fresh == "1")
     print(json.dumps(result, indent=2))
     return 0 if result["status"] in {"completed", "skipped"} else 1
 

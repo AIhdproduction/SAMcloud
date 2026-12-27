@@ -110,7 +110,7 @@ def test_incomplete_review_is_visible_in_summary_and_processing_report(tmp_path:
     (reports / "ai_review_EG.json").write_text(json.dumps([report]), encoding="utf-8")
 
     assert "incomplete" in format_summary_line(report, language="en").lower()
-    appendix = collect_protocol_data(tmp_path).sections["appendix"]
+    appendix = collect_protocol_data(tmp_path, "en").sections["appendix"]
     assert "AI review incomplete (EG): connection refused" in appendix.data["warnings"]
 
 

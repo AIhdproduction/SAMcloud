@@ -49,7 +49,14 @@ class _CountingCapture:
             return self.fps
         return 0.0
 
-    def read(self) -> tuple[bool, np.ndarray | None]:
+    def grab(self) -> bool:
+        success, self.frame = self.read()
+        return success
+
+    def retrieve(self) -> tuple[bool, np.ndarray | None]:
+        return True, self.frame
+
+    def read(self, _image: np.ndarray | None = None) -> tuple[bool, np.ndarray | None]:
         if self.remaining <= 0:
             return False, None
         self.remaining -= 1
@@ -91,16 +98,30 @@ def test_expected_video_frame_count(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_prepare_panorama_reports_monotonic_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[int, int, str]] = []
-    # 6 frames at 2 fps, 1 s interval -> 3 kept frames, plus 1 photo = 4 sources, total 8
+    # 6 frames at 2 fps, 1 s interval -> 3 kept frames of work 5 (analysis 2, extraction 1, faces 2), plus 1 photo of 2
     prepared = _prepare_with_video(tmp_path, monkeypatch, 6, lambda d, t, s: calls.append((d, t, s)))
 
     assert prepared.panorama_count == 4
     dones = [done for done, _, _ in calls]
     assert dones and dones == sorted(dones)
-    assert calls[-1][0] == calls[-1][1] == 8
+    assert calls[-1][0] == calls[-1][1] == 17
+    analysis = [call for call in calls if call[2].startswith("Video analysis")]
+    assert calls[:len(analysis)] == analysis and analysis[0][2] == "Video analysis 1/6"  # shown before the first frame is written
+    assert 0 < analysis[-1][0] <= 6
     assert any("Frames" in detail for _, _, detail in calls)
     assert any("Würfelflächen" in detail for _, _, detail in calls)
-    assert all(total == 8 for _, total, _ in calls)
+    assert all(total == 17 for _, total, _ in calls)
+    entries = json.loads(prepared.manifest_path.read_text(encoding="utf-8"))["panoramas"]
+    assert ["video" in entry for entry in entries] == [False, True, True, True]
+    assert entries[1]["video"].endswith("tour.mp4")
+
+
+@pytest.mark.parametrize("language, text", [("de", "Video wird analysiert: Bild 900/23130"), ("en", "Analysing the video: frame 900/23130")])
+def test_video_analysis_is_shown_in_the_chosen_language(monkeypatch: pytest.MonkeyPatch, language: str, text: str) -> None:
+    from samcloud.app.processing import display_progress_text
+
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+    assert display_progress_text("Video analysis 900/23130") == text
 
 
 def test_prepare_panorama_progress_with_unknown_frame_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,9 +130,9 @@ def test_prepare_panorama_progress_with_unknown_frame_count(tmp_path: Path, monk
 
     extraction = [call for call in calls if "Frames" in call[2]]
     # Round 7: 360 frames are picked by motion, which reads the video once before extracting, so the selected count
-    # (3 frames + 1 photo -> total 8) is exact even when the container reports no frame count.
-    assert extraction and all(total == 8 for _, total, _ in extraction)
-    assert calls[-1][0] == calls[-1][1] == 8
+    # (3 frames + 1 photo -> total 17) is exact even when the container reports no frame count.
+    assert extraction and all(total == 17 for _, total, _ in extraction)
+    assert calls[-1][0] == calls[-1][1] == 17
     dones = [done for done, _, _ in calls]
     assert dones == sorted(dones)
 
@@ -317,4 +338,16 @@ def test_estimate_prepare_work_survives_photo_listing_error(monkeypatch: pytest.
     args = argparse.Namespace(
         capture_type="panorama_360", panorama_images="D:/missing", panorama_video="tour.mp4", frame_interval=1.0,
     )
-    assert pipeline._estimate_prepare_work(args) == (7, 42)
+    units, images = pipeline._estimate_prepare_work(args)
+    assert images == 42 and units == pytest.approx(panorama.panorama_prepare_seconds(None, 0, 7))
+
+
+def test_preparation_time_follows_the_length_and_the_resolution(tmp_path: Path) -> None:
+    seconds = panorama.panorama_prepare_seconds
+    assert seconds(7680, 23106, 771) == pytest.approx(3498, abs=1)  # was 771 for every resolution and length
+    assert seconds(3840, 23106, 771) == pytest.approx(seconds(7680, 23106, 771) / 4)
+    from samcloud.engine import eta
+
+    stored = tmp_path / "rates.json"
+    stored.write_text('{"profiles": {"panorama_360": {"prepare_images": 0.39}}}', encoding="utf-8")  # per panorama
+    assert eta.RateStore(stored, profile="panorama_360").rate("prepare_images") == 1.0

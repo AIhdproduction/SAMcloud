@@ -58,7 +58,7 @@ def test_real_outdoor_props_map_every_element_to_a_known_category() -> None:
     assert ui_data.is_outdoor("site", data)
     by_node, counts = ui_data.category_index(data)
     assert sum(counts.values()) == len(data["elements"])
-    assert set(counts) <= set(ui_data.OUTDOOR_CATEGORY_ORDER)
+    assert set(counts) <= set(ui_data.VIEWER_CATEGORY_ORDER)
     assert counts.get("other", 0) == 0
 
 
@@ -72,6 +72,58 @@ def test_indoor_props_keep_indoor_categories_and_hidden_defaults() -> None:
     assert not config["outdoor"] and config["colors"] == {}
     assert list(config["counts"]) == ["walls", "ceilings", "doors", "spaces", "openings"]
     assert config["hidden"] == {"ceilings", "spaces", "openings"}
+
+
+# Every IFC class (with its types / scan layer) the exporters write, and the category it must get inside a storey.
+KNOWN_INDOOR = [
+    ("IfcWall", None, None, "walls"), ("IfcSlab", "FLOOR", None, "floors"), ("IfcSlab", "BASESLAB", None, "floors"),
+    ("IfcSlab", "LANDING", None, "structure"), ("IfcSlab", "ROOF", None, "ceilings"), ("IfcRoof", None, None, "ceilings"),
+    ("IfcCovering", "CEILING", None, "ceilings"), ("IfcCovering", "FLOORING", None, "floors"),
+    ("IfcDoor", "DOOR", None, "doors"), ("IfcWindow", "WINDOW", None, "windows"), ("IfcWindow", "SKYLIGHT", None, "windows"),
+    ("IfcSpace", None, None, "spaces"), ("IfcOpeningElement", "OPENING", None, "openings"),
+    ("IfcColumn", None, None, "structure"), ("IfcBeam", None, None, "structure"), ("IfcStair", None, None, "structure"),
+    ("IfcStairFlight", None, None, "structure"), ("IfcRailing", "GUARDRAIL", None, "structure"), ("IfcChimney", None, None, "structure"),
+    ("IfcFurniture", "TABLE", "A-FURN", "furniture"), ("IfcSanitaryTerminal", None, None, "sanitary"),
+    ("IfcElectricAppliance", None, None, "appliances"), ("IfcLightFixture", None, None, "appliances"),
+    ("IfcAudioVisualAppliance", None, None, "appliances"), ("IfcSpaceHeater", None, None, "appliances"),
+    ("IfcSystemFurnitureElement", None, None, "builtins"), ("IfcSensor", None, None, "ceiling_objects"),
+    ("IfcAirTerminal", None, None, "ceiling_objects"), ("IfcFireSuppressionTerminal", None, None, "ceiling_objects"),
+    ("IfcBuildingElementProxy", "NOTDEFINED", "A-FURN", "furniture"), ("IfcBuildingElementProxy", "USERDEFINED", "A-CLNG-OBJ", "ceiling_objects"),
+    ("IfcBuildingElementProxy", "NOTDEFINED", "A-EINB", "builtins"),
+]
+
+
+def _storey_props() -> dict:
+    return {f"i{n}": {**_el(cls, f"{cls} {n}", None, kind), "storey": "EG", "psets": {"SAMcloud_Scan": {"Layer": layer}} if layer else {}}
+            for n, (cls, kind, layer, _) in enumerate(KNOWN_INDOOR)}
+
+
+def test_storeys_keep_their_categories_next_to_outdoor_elements() -> None:
+    storeys = _storey_props()
+    alone = ui_data.viewer_config("1", {"elements": storeys})
+    assert not alone["outdoor"]  # the railing of a staircase does not make a storey outdoor
+    both = ui_data.viewer_config("building", {"elements": {**storeys, **_outdoor_props()["elements"]}})
+    assert both["outdoor"]
+    for config in (alone, both):
+        assert {name: config["by_node"][name] for name in storeys} == {f"i{n}": row[3] for n, row in enumerate(KNOWN_INDOOR)}
+    assert both["counts"]["other"] == 1  # the proxy without any class information of the outdoor fixture
+    assert both["counts"]["trees"] == 4 and both["counts"]["buildings"] == 6
+    assert both["hidden"] == {"spaces", "openings", "ceilings"}
+    assert list(both["counts"]) == [name for name in ui_data.VIEWER_CATEGORY_ORDER if name in both["counts"]]
+    assert "furniture" not in both["colors"] and "terrain" in both["colors"]
+
+
+def test_outdoor_elements_without_a_site_class_get_a_known_category() -> None:
+    def category(cls: str, kind: str | None = None, layer: str | None = None, custom: str | None = None) -> str:
+        psets = {"SAMcloud_Scan": {"Layer": layer}} if layer else {}
+        if custom:
+            psets["SAMcloud_SiteFurniture"] = {"Benutzerdefiniert": str({"category": custom})}
+        return ui_data.outdoor_category_of({**_el(cls, "x", None, kind), "storey": None, "psets": psets})
+
+    assert category("IfcWindow", "SKYLIGHT") == "windows" and category("IfcDoor") == "doors"
+    assert category("IfcStairFlight") == "structure" and category("IfcChimney") == "roofs" and category("IfcSlab", "BASESLAB") == "floors"
+    assert category("IfcFurniture", None, "A-FURN") == category("IfcBuildingElementProxy", None, "SITE-CUSTOM", "site") == "site_furniture"
+    assert category("IfcBuildingElementProxy", None, "A-FURN", "building_part") == "buildings"
 
 
 def test_outdoor_categories_all_visible_by_default_including_roofs() -> None:
@@ -104,7 +156,7 @@ def test_viewer_component_carries_category_colours_and_js_supports_them() -> Non
 
 
 def test_category_labels_are_translated_in_both_languages() -> None:
-    for name in ui_data.OUTDOOR_CATEGORY_ORDER:
+    for name in ui_data.VIEWER_CATEGORY_ORDER:
         label = ifc_category_label(name, True)
         assert label and not label.startswith("dxf.ifc_outdoor.") and not label.startswith("ifc.category.")
     assert ifc_category_label("walls", False) == t("ifc.category.walls")
@@ -113,3 +165,6 @@ def test_category_labels_are_translated_in_both_languages() -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         keys = set(data["ifc_outdoor"])
         assert keys == set(ui_data.OUTDOOR_CATEGORY_ORDER) - {"other"}
+        shared = json.loads(path.with_name("ifc.json").read_text(encoding="utf-8"))["category"]  # the share pages use one table
+        names = [shared[name] for name in ui_data.VIEWER_CATEGORY_ORDER]
+        assert len(set(names)) == len(names)

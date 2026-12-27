@@ -621,6 +621,9 @@ def _build_scan_walls(
         if wall.exterior or float(np.mean(_lookup(roomish, grid, np.asarray(behind)))) < 0.2:  # seen from outdoors, or no room behind it
             run.kind = "exterior"
         runs.append(run)
+    from samcloud.scan_cad.evidence import without_open_floor
+
+    close_spans = without_open_floor(scan, close_spans, upm)
     keep_open = [opening for opening in openings if str(getattr(opening, "kind", "")).upper() in {"DOOR", "PASSAGE", "WINDOW"}]
     windows = [{"center": tuple(opening.center), "axis_angle": float(opening.axis_angle), "width": float(opening.width), "bridge": True}
                for opening in keep_open if opening.kind == "WINDOW" and not is_facade_window(opening)]

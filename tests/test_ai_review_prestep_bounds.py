@@ -22,6 +22,7 @@ import pytest
 from samcloud.assistant import review
 from samcloud.assistant.visual import privacy_masks as pm
 from samcloud.core.images import read_stored
+from fake_clock import FakeClock
 from test_privacy_blur import FakeLabeler, _make_project, _write_image
 
 
@@ -31,14 +32,20 @@ _NAMES: dict[bytes, str] = {}  # pixels -> file name of the test images
 class SlowLabeler(FakeLabeler):
     """Fake labeler that takes ``delay`` seconds per image and records the images it saw."""
 
-    def __init__(self, delay: float = 0.0) -> None:
+    def __init__(self, delay: float = 0.0, clock: FakeClock | None = None, hold_at: int = 0) -> None:
         super().__init__(np.zeros((120, 160), dtype=np.uint8))
         self.delay = delay
+        self.clock = clock  # each image costs ``delay`` on this clock too
+        self.hold_at, self.release = hold_at, threading.Event()  # image number ``hold_at`` waits for ``release``
         self.seen: list[str] = []
 
     def label_image_scores(self, image: Any, *, progress: Any = None, cancel: Any = None):
         if self.delay:
             time.sleep(self.delay)
+        if self.clock is not None:
+            self.clock.now += self.delay
+        if len(self.seen) + 1 == self.hold_at:
+            self.release.wait(60)
         self.seen.append(_NAMES.get(image.tobytes(), ""))
         return super().label_image_scores(image)
 
@@ -222,11 +229,21 @@ def _mask_review(project: Path, names: list[str]):
     return run
 
 
+def _controlled_time(monkeypatch: pytest.MonkeyPatch, guard: Any) -> FakeClock:
+    """The guard and the pre-step see only the time the labeler spends on images: the start of the thread, imports, the
+    index and nvidia-smi after the last image (0.3 s of the 0.4 s guard on an idle machine) do not count."""
+    clock = FakeClock()
+    monkeypatch.setattr(guard, "time", clock)
+    monkeypatch.setattr(review, "time", clock)
+    return clock
+
+
 def test_hang_guard_sees_progress_during_a_long_mask_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard_env: Any
 ) -> None:
     project, names = _project_with_images(tmp_path, 12)
-    _inject(monkeypatch, SlowLabeler(delay=0.1))  # 1.2 s of masks, 3x the (patched) 0.4 s hang guard
+    clock = _controlled_time(monkeypatch, guard_env)
+    _inject(monkeypatch, SlowLabeler(delay=0.1, clock=clock))  # 1.2 s of masks, 3x the (patched) 0.4 s hang guard
     monkeypatch.setattr(review, "PRIVACY_HEARTBEAT_S", 0.05)
     monkeypatch.setattr(review, "run_review", _mask_review(project, names))
     lines: list[str] = []
@@ -242,7 +259,9 @@ def test_without_heartbeats_the_same_build_trips_the_guard_and_names_the_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard_env: Any
 ) -> None:
     project, names = _project_with_images(tmp_path, 12)
-    _inject(monkeypatch, SlowLabeler(delay=0.1))
+    clock = _controlled_time(monkeypatch, guard_env)
+    labeler = SlowLabeler(delay=0.1, clock=clock, hold_at=12)  # the build cannot end before the guard has decided
+    _inject(monkeypatch, labeler)
     monkeypatch.setattr(review, "PRIVACY_HEARTBEAT_S", 1000.0)  # heartbeat switched off: the old silent pre-step
     monkeypatch.setattr(review, "run_review", _mask_review(project, names))
     lines: list[str] = []
@@ -252,7 +271,10 @@ def test_without_heartbeats_the_same_build_trips_the_guard_and_names_the_step(
     assert report["status"] == "failed" and "hang guard" in report["reason"]
     assert report["last_activity"].startswith("privacy masks: preparing 12 measured photos")
     assert any("last activity" in line for line in lines)
-    time.sleep(1.5)  # let the abandoned build finish before tmp_path is removed
+    labeler.release.set()  # let the abandoned build finish before tmp_path is removed
+    for thread in threading.enumerate():
+        if thread.name == "ai-review-level_1":
+            thread.join(60)
 
 
 # ------------------------------------------------------------------------------------------- timings in the report

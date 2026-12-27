@@ -74,8 +74,14 @@ TILE_SIZE_OPTIONS = TranslatedOptions(
 )
 DEPTH_USAGE_OPTIONS = TranslatedOptions(
     {
-        "non_commercial": "settings.refinement.non_commercial",
         "commercial": "settings.refinement.commercial",
+        "non_commercial": "settings.refinement.non_commercial",
+    }
+)
+FEATURE_ENGINE_OPTIONS = TranslatedOptions(
+    {
+        "commercial": "settings.processing.feature_commercial",
+        "siftgpu": "settings.processing.feature_siftgpu",
     }
 )
 DEPTH_MODEL_OPTIONS = TranslatedOptions(
@@ -87,6 +93,17 @@ DEPTH_MODEL_OPTIONS = TranslatedOptions(
 
 # Unsaved form values survive the page reload that applies a new UI language.
 DRAFT_STORAGE_KEY = "settings_draft"
+
+
+def scene_text(project_directory: Path) -> str:
+    """What the last run found in the pictures (inside, outside, both) and why; empty before the first run."""
+    from samcloud.engine.scene_detect import read_report
+
+    report = read_report(project_directory)
+    if report.get("choice") not in ("auto", "both"):
+        return ""
+    return t("settings.scene_found.text", scene=CLASS_SET_OPTIONS[report["scene"]],
+             reason=t(f"settings.scene_found.{report['reason']}", inside=report["inside"], outside=report["outside"], samples=report["samples"]))
 
 
 def _depth_form_values(config: dict, refinement: dict) -> tuple[str, str, bool]:
@@ -408,6 +425,15 @@ def render() -> None:
             use_gpu = ui.switch(
                 t("settings.processing.use_gpu"), value=workflow["use_gpu"]
             )
+            feature_engine = (
+                ui.select(
+                    dict(FEATURE_ENGINE_OPTIONS),
+                    label=t("settings.processing.feature_engine"),
+                    value="siftgpu" if workflow.get("feature_engine") == "siftgpu" else "commercial",
+                )
+                .classes("w-full")
+                .mark("feature-engine")
+            )
             auto_dxf = ui.switch(
                 t("settings.processing.auto_dxf"),
                 value=bool(workflow.get("auto_dxf", True)),
@@ -431,9 +457,11 @@ def render() -> None:
             ui.label(t("settings.classification.hint")).classes("text-sm")
             class_set = ui.select(
                 dict(CLASS_SET_OPTIONS),
-                value=classification["class_set"],
+                value=classification.get("scene") or classification["class_set"],
                 label=t("settings.classification.class_set"),
             )
+            if found := scene_text(project_directory):
+                ui.label(found).classes("text-sm").mark("scene-found")
             min_votes = ui.number(
                 t("settings.classification.min_votes"),
                 value=int(classification["min_votes"]),
@@ -551,6 +579,7 @@ def render() -> None:
                 "working_crs": working_crs,
                 "export_crs": export_crs,
                 "use_gpu": use_gpu,
+                "feature_engine": feature_engine,
                 "auto_dxf": auto_dxf,
                 "control_points": control_points,
                 "class_set": class_set,
@@ -638,6 +667,9 @@ def render() -> None:
                 coordinates["working_crs"] = working_crs.value
                 coordinates["export_crs"] = export_crs.value
                 workflow["use_gpu"] = use_gpu.value
+                if feature_engine.value not in FEATURE_ENGINE_OPTIONS:
+                    raise ValueError(t("settings.errors.unsupported_feature_engine"))
+                workflow["feature_engine"] = feature_engine.value
                 workflow["auto_dxf"] = creation_engine_and_auto_dxf(
                     class_set.value, engine.value, bool(auto_dxf.value)
                 )[1]
@@ -649,7 +681,12 @@ def render() -> None:
                 project.setdefault("workflow", {})["control_points_mode"] = (
                     control_points.value
                 )
-                classification["class_set"] = class_set.value
+                if class_set.value in ("indoor", "outdoor"):
+                    classification["class_set"] = class_set.value
+                elif class_set.value == "both":
+                    classification["class_set"] = "indoor"
+                if scan_form is None:
+                    classification["scene"] = class_set.value
                 classification["min_votes"] = int(min_votes.value or 0)
                 classification["mode"] = classification_mode.value
                 classification["engine"] = (

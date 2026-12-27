@@ -183,11 +183,13 @@ def load_project_classes(project_directory: Path | str | None) -> dict:
 def cloud_classes(project_directory: Path | str | None) -> dict:
     """Classes of the ``scalar_class`` ids in the project's classified cloud.
 
-    One laser scan can hold indoor and outdoor points. Its cloud uses the ids of the project's class set, followed by the
+    One laser scan or combined photo capture can hold indoor and outdoor points. Its cloud uses the ids of the project's class set, followed by the
     classes only the other set has. The classifier keeps using ``load_project_classes``: more prompts would change it.
     """
     config = load_project_classes(project_directory)
-    if not project_directory or not (Path(project_directory) / "products" / "scan_views.json").is_file():
+    from samcloud.scan_cad.project import is_combined, is_scan_project
+
+    if not project_directory or not (is_scan_project(project_directory) or is_combined(project_directory)):
         return config
     own = {name: list(config["las_codes"][name]) for name in ("indoor", "outdoor")}
     source = deepcopy(config)

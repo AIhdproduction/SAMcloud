@@ -242,7 +242,7 @@ buildings:
     axis_snap_deg: 5.0       # roof parts this close to the building axis are snapped parallel to it (each part: faces exactly opposite / square)
     symmetry_deg: 5.0        # opposite faces this close in pitch share one pitch
     fit_tolerance_m: 0.02    # the form roof is kept only when roof RMSE and p90 against the points are at most this much worse
-  roof_choice:               # difficult roofs (zigzag edges, far off the DSM) are built twice, the measurably better one is kept
+  roof_choice:               # difficult roofs (zigzag edges, far off the DSM) are built a second time drawn with straight lines and arcs, the measurably better one is kept
     enabled: true            # off = one build; thresholds and the second build's settings: samcloud/buildings/roof_choice.py
   dxf:
     coplanar_deg: 2.0        # roof edges between faces closer than this are not drawn in the DXF
@@ -282,6 +282,7 @@ buildings:
     ridge_part_min_m: 6.0    # longer chains (curved building): a straight run this long on the line is the ridge part, the bent ends follow their course
     direction_min_edge_m: 4.0     # outline edges this long in another direction add a snapping direction ...
     direction_min_delta_deg: 10   # ... when they differ this much from the main axes
+    refine_direction: false       # true: the main axis comes from the edges near it only (skewed plans); the second build of roof_choice always does so
     max_rmse_increase_m: 0.05     # DSM residual guard: chains that cost more accuracy fall back to finer fits
     straighten_outline: true # false: only roof steps and ridges are straightened, the outline stays as it is
   chimneys:                  # chimneys / flue pipes on the roof DSM and outside facades (samcloud/buildings/chimneys.py; key meanings there)

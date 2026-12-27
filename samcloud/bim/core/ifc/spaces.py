@@ -28,6 +28,7 @@ from shapely.geometry import LineString
 from shapely.geometry.base import BaseGeometry
 
 from samcloud.bim.core.geometry import SpaceGeometry, WallGeometry
+from samcloud.bim.core.geometry.roof import prism_mesh
 from samcloud.bim.core.ifc import identity, shapes
 from samcloud.bim.core.ifc.context import ExportContext
 from samcloud.bim.core.ifc.ids import set_guid
@@ -80,6 +81,12 @@ def write_spaces(ctx: ExportContext) -> None:
         shapes.place(ctx, space, origin)
         if geometry.height <= 0.0:
             ctx.flag(element.id, "space height is not positive: space exported without body")
+            continue
+        if geometry.top_faces:
+            shift = (geometry.origin[0] - origin[0], geometry.origin[1] - origin[1])
+            vertices, triangles = prism_mesh(geometry.top_faces, geometry.floor_z)
+            body = shapes.triangulated_face_set(f, [(x + shift[0], y + shift[1], z - origin[2]) for x, y, z in vertices], triangles)
+            shapes.assign_representations(ctx, space, [shapes.tessellation_representation(ctx, body)])
             continue
         ring = [(x - origin[0], y - origin[1]) for x, y in geometry.exterior]
         holes = [[(x - origin[0], y - origin[1]) for x, y in hole] for hole in geometry.holes]
@@ -178,14 +185,35 @@ def _wall_boundary(
     p1 = (start[0] + t1 * direction[0], start[1] + t1 * direction[1])
     anchor = p0 if p0[0] * ref[0] + p0[1] * ref[1] <= p1[0] * ref[0] + p1[1] * ref[1] else p1
     length = t1 - t0
+    outline = [(0.0, 0.0), (length, 0.0), (length, z1 - z0), (0.0, z1 - z0)]
+    if wall_geometry.top_faces:
+        tops = _tops_along(wall_geometry, anchor, ref, length)
+        if tops:
+            outline = [(tops[0][0], 0.0), (tops[-1][0], 0.0), *((s, z - z0) for s, z in reversed(tops))]
     ifcopenshell.api.boundary.assign_connection_geometry(
         ctx.file,
         rel_space_boundary=relation,
-        outer_boundary=[(0.0, 0.0), (length, 0.0), (length, z1 - z0), (0.0, z1 - z0)],
+        outer_boundary=outline,
         location=(anchor[0] - space_origin[0], anchor[1] - space_origin[1], z0 - space_origin[2]),
         axis=(into[0], into[1], 0.0),
         ref_direction=(ref[0], ref[1], 0.0),
     )
+
+
+def _tops_along(
+    wall: WallGeometry, anchor: tuple[float, float], along: tuple[float, float], length: float
+) -> list[tuple[float, float]]:
+    """``(distance from the anchor, z)`` of the top edge of a wall under a sloped ceiling along one of its faces."""
+    ax, ay = anchor[0] - wall.origin[0], anchor[1] - wall.origin[1]
+    line = LineString([(ax, ay), (ax + along[0] * length, ay + along[1] * length)])
+    tops: list[tuple[float, float]] = []
+    for face in wall.top_faces:
+        shared = line.intersection(face.outline.buffer(TOUCH_TOLERANCE))
+        for part in getattr(shared, "geoms", [shared]):
+            if part.geom_type == "LineString" and part.length > 0.01:
+                ends = sorted((x - ax) * along[0] + (y - ay) * along[1] for x, y in part.coords)
+                tops += [(s, face.z(ax + along[0] * s, ay + along[1] * s)) for s in (ends[0], ends[-1])]
+    return sorted(tops, key=lambda item: round(item[0], 3)) if len(tops) >= 2 and max(s for s, _ in tops) - min(s for s, _ in tops) > 0.01 else []
 
 
 def _horizontal_boundary(

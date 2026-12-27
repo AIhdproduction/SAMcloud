@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from samcloud.bim.core.geometry._math import Vec2, left_normal, signed_area
 from samcloud.bim.core.model import StairElement
@@ -43,6 +44,20 @@ class StepGeometry:
 
 
 @dataclass(frozen=True)
+class TreadGeometry:
+    """One tread of a curved flight: the block below its outline."""
+
+    outline: tuple[Vec2, ...]
+    """Plan outline, counter-clockwise, project coordinates."""
+    bottom_z: float
+    top_z: float
+
+    @property
+    def volume(self) -> float:
+        return abs(signed_area(self.outline)) * (self.top_z - self.bottom_z)
+
+
+@dataclass(frozen=True)
 class FlightGeometry:
     """One straight flight."""
 
@@ -63,6 +78,8 @@ class FlightGeometry:
     """Side profile polygon in (s, z) relative to the flight foot (counter-clockwise)."""
     steps: tuple[StepGeometry, ...]
     gross_volume: float
+    treads: tuple[TreadGeometry, ...] = ()
+    """Bodies of a curved / winding flight; ``profile`` and ``steps`` are empty then."""
 
     @property
     def quantities(self) -> dict[str, float]:
@@ -171,6 +188,16 @@ def _flight_profile(riser_count: int, riser: float, tread: float, waist: float =
     return tuple(_clean([*bottom, *reversed(surface[1:])]))
 
 
+def _tread_blocks(outlines: list[Any], base_z: float, riser: float, slab: float) -> tuple[TreadGeometry, ...]:
+    """Tread ``k`` lies ``k`` risers above the base; its block reaches one riser and the slab down, so neighbours share a face."""
+    blocks = []
+    for k, outline in enumerate(outlines, start=1):
+        ring = tuple((float(x), float(y)) for x, y in outline)
+        top = base_z + k * riser
+        blocks.append(TreadGeometry(ring if signed_area(ring) > 0 else tuple(reversed(ring)), max(base_z, top - riser - slab), top))
+    return tuple(blocks)
+
+
 def _clean(points: list[Vec2]) -> list[Vec2]:
     """Remove consecutive duplicates and collinear points."""
     unique: list[Vec2] = []
@@ -236,8 +263,11 @@ def compute_stair_geometry(
             )
             for k in range(1, n)
         )
-        profile = _flight_profile(n, riser, tread, float(stair.evidence.get("waist_m") or 0.0))
-        area = abs(signed_area(profile))
+        waist = float(stair.evidence.get("waist_m") or 0.0)
+        blocks = _tread_blocks(params.treads, z_cursor, riser, waist or params.landing_thickness)
+        profile = () if blocks else _flight_profile(n, riser, tread, waist)
+        area = abs(signed_area(profile)) if profile else 0.0
+        steps = () if blocks else steps
         flights.append(
             FlightGeometry(
                 index=number,
@@ -252,7 +282,8 @@ def compute_stair_geometry(
                 top_z=z_cursor + rise,
                 profile=profile,
                 steps=steps,
-                gross_volume=area * width,
+                gross_volume=math.fsum(block.volume for block in blocks) if blocks else area * width,
+                treads=blocks,
             )
         )
         s_cursor += run
@@ -335,6 +366,13 @@ def _landing_outline(
 
 def plan_corners(geometry: StairGeometry) -> tuple[Vec2, Vec2, Vec2, Vec2]:
     """Plan rectangle around all flights and landings (start-left to start-right order)."""
+    points = [point for flight in geometry.flights for block in flight.treads for point in block.outline]
+    if points:
+        s = [(x - geometry.start[0]) * geometry.direction[0] + (y - geometry.start[1]) * geometry.direction[1] for x, y in points]
+        t = [(x - geometry.start[0]) * geometry.normal[0] + (y - geometry.start[1]) * geometry.normal[1] for x, y in points]
+        return tuple(  # type: ignore[return-value]
+            (geometry.start[0] + geometry.direction[0] * a + geometry.normal[0] * b, geometry.start[1] + geometry.direction[1] * a + geometry.normal[1] * b)
+            for a, b in ((min(s), min(t)), (max(s), min(t)), (max(s), max(t)), (min(s), max(t))))
     half = geometry.width / 2.0
     s_end = geometry.total_length
     corners = []

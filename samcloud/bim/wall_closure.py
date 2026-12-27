@@ -130,8 +130,8 @@ def _vertical_gaps(
         if base_z > floor_z + tolerance_m:
             found.append((wall, WallGap("base", centre.x, centre.y, base_z - floor_z, float(geometry.length), names,
                                         f"wall starts {base_z - floor_z:.2f} m above the floor")))
-        if float(geometry.height) < low_wall_share * float(getattr(storey, "height", 0.0) or 0.0):
-            continue  # a deliberately low wall
+        if wall.params.follows_ceiling or float(geometry.height) < low_wall_share * float(getattr(storey, "height", 0.0) or 0.0):
+            continue  # ends at the ceiling anyway, or a deliberately low wall
         probe = footprint.buffer(0.05)
         required = max((
             elevation for storey_id, outline, elevation in ceilings

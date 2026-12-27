@@ -395,7 +395,7 @@ type **Standard camera** (`camera`).
 | Level | Camera up vectors plus floor plane, automatic | control points |
 | Scale / georeference | AprilTags or control points | control points (or AprilTags when switched on) |
 | Classification | SAM3, multi-view voting | SAM3 or FlurSeg, multi-view voting |
-| Improve & filter (step 6) | Depth prior (`depth_prior.usage` in `config/colmap.yml`: Depth-Anything V2 Large non-commercial, MoGe-2 or V2 Small commercial), mirror filter, surface fusion, superpoint vote | floating-point removal; an optional depth model (`outdoor_depth`) is off by default and can be switched on per project |
+| Improve & filter (step 6) | Depth prior (`depth_prior.usage` in `config/colmap.yml`: MoGe-2 by default, V2 Small, or V2 Large for non-commercial use), mirror filter, surface fusion, superpoint vote | floating-point removal; an optional depth model (`outdoor_depth`) is off by default and can be switched on per project |
 | Geometric refinement | not applied | only when georeferenced |
 | LAS export | `LOCAL`, or the georeferenced CRS | `LOCAL`, or the georeferenced CRS |
 | DXF / IFC export | one plan and one IFC model per storey | one site plan (SAM3 only); the site IFC of drone projects comes from the outdoor environment chain, see [IFC export](../ifc_export.md) |

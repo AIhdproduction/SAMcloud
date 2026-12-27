@@ -467,6 +467,10 @@ def _history_message(error: Any) -> str:
     return str(error)
 
 
+def _change_error(error: Exception) -> str:
+    return _history_message(error) if getattr(error, "key", "") else t("assistant.agent.unexpected", detail=type(error).__name__)
+
+
 def _history_item(change: dict[str, Any]) -> str:
     """'Door O001 (changed)' for one change of an edit in the change list; outdoor elements with their short label and the
     changed values ('Tree B9 (changed): Height 5.80 → 7.80 m')."""
@@ -660,6 +664,7 @@ class AssistantPanel:
         self.selection: list[dict[str, Any]] = []
         self.draft = ""
         self.busy = False
+        self.storing = False  # an accept / undo runs in a worker thread (it measures the scan again, which takes seconds)
         self.result: Any = None  # TurnResult of the last question of this panel
         self.manual_dismissed = False
         self.last_prompt = ""
@@ -1221,6 +1226,8 @@ class AssistantPanel:
     # ------------------------------------------------------------------------------------------ jobs / locks
     def is_locked(self) -> bool:
         """True while a DXF/IFC job runs or another writer holds the edit history lock (accept / undo disabled)."""
+        if self.storing:
+            return True
         try:
             if self.jobs_running():
                 return True
@@ -1821,29 +1828,37 @@ class AssistantPanel:
             )
             self._lock_buttons.extend([better, worse])
 
-    def feedback_clicked(self, edit_id: str, better: bool) -> None:
+    async def _store(self, action: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[Any, Exception | None]:
+        """(result, error) of a change of the plan, made in a worker thread with accept / undo locked meanwhile."""
+        self.storing = True
+        self.update_jobs(self._jobs_running_safe())
+        try:
+            return await run.io_bound(action, *args, **kwargs), None
+        except Exception as error:  # noqa: BLE001 - shown as a message, never a stack trace in the UI
+            LOGGER.info("assistant panel: change refused (%s)", type(error).__name__)
+            return None, error
+        finally:
+            self.storing = False
+
+    async def feedback_clicked(self, edit_id: str, better: bool) -> None:
         """ "Better": the change stays and the AI learns it helped; "not better": the change is undone (exports run
         again) and the AI learns not to repeat it."""
-        from samcloud.assistant.history import HistoryError
-
         if self.is_locked():
             ui.notify(t("assistant.panel.locked_hint"), type="warning")
             return
-        try:
-            outcome = self.service.feedback(edit_id, better)
-        except HistoryError as error:
-            ui.notify(_history_message(error), type="warning")
+        outcome, error = await self._store(self.service.feedback, edit_id, better)
+        with self._context():
+            if error is not None:
+                self.queue._notify(_change_error(error))
+            elif (outcome or {}).get("undone"):
+                self.result = None
+                self.accept_notes = []
+                self._after_plan_change()
+                self.queue._notify(t("assistant.feedback.saved_not_better", id=edit_id), "positive")
+                self.request_exports()
+            else:
+                self.queue._notify(t("assistant.feedback.saved_better", id=edit_id), "positive")
             self.refresh_all()
-            return
-        if outcome.get("undone"):
-            self.result = None
-            self.accept_notes = []
-            self._after_plan_change()
-            ui.notify(t("assistant.feedback.saved_not_better", id=edit_id), type="positive")
-            self.request_exports()
-        else:
-            ui.notify(t("assistant.feedback.saved_better", id=edit_id), type="positive")
-        self.refresh_all()
 
     def _edit_active(self, edit_id: str) -> bool:
         try:
@@ -1854,7 +1869,7 @@ class AssistantPanel:
         except Exception:  # noqa: BLE001
             return False
 
-    def undo_applied(self, edit_id: str) -> None:
+    async def undo_applied(self, edit_id: str) -> None:
         """Undo of a directly applied change (same confirmation rules as the change list)."""
         record = None
         try:
@@ -1868,7 +1883,7 @@ class AssistantPanel:
             )
         except Exception:  # noqa: BLE001
             record = None
-        self.undo_clicked(record or {"id": edit_id, "summary": []})
+        await self.undo_clicked(record or {"id": edit_id, "summary": []})
 
     # ------------------------------------------------------------------------------------------ question
     def _question_box(self) -> None:
@@ -2278,8 +2293,9 @@ class AssistantPanel:
                     f"assistant-edit-auto-{edit_id}"
                 )
             self._feedback_row(edit, prefix=f"assistant-edit-{edit_id}")
-            if status == "stale":
-                reason = str(edit.get("stale_reason") or "")
+            left_out = edit.get("refused_ops") if status == "active" else None
+            if status == "stale" or left_out:
+                reason = " ".join(str(item.get("reason") or "") for item in left_out) if left_out else str(edit.get("stale_reason") or "")
                 ui.label(t("assistant.panel.stale_reason", reason=reason)).classes(
                     "text-xs"
                 ).style("color:#ffb74d").mark(f"assistant-stale-{edit_id}")
@@ -2332,7 +2348,7 @@ class AssistantPanel:
         extra: dict[str, Any] | None = None,
     ) -> None:
         """Ask the assistant (blocking call in a worker thread); shows the answer and the preview afterwards."""
-        if self.busy or self.service.queue.sending is not None:
+        if self.busy or self.storing or self.service.queue.sending is not None:
             ui.notify(t("assistant.agent.busy"), type="warning")
             return
         if not prompt.strip():
@@ -2441,13 +2457,15 @@ class AssistantPanel:
         self.render.refresh()
 
     def discard_clicked(self) -> None:
+        if self.storing:  # it is being accepted
+            return
         self.service.discard()
         self.result = None
         self.sync_preview()
         self.refresh_all()
         ui.notify(t("assistant.panel.discarded"))
 
-    def accept_clicked(self) -> None:
+    async def accept_clicked(self) -> None:
         pending = self.service.pending()
         if pending is None:
             ui.notify(t("assistant.agent.no_pending"), type="warning")
@@ -2459,7 +2477,7 @@ class AssistantPanel:
         if pending.needs_confirmation:
             self.confirm_dialog(pending)
             return
-        self.accept(confirmed=False)
+        await self.accept(confirmed=False)
 
     def confirm_dialog(self, pending: Any) -> None:
         removed = [
@@ -2483,9 +2501,9 @@ class AssistantPanel:
                     t("assistant.panel.confirm_deletions", items=", ".join(removed))
                 ).classes("text-sm").style("color:#ef6b73")
 
-            def confirm() -> None:
+            async def confirm() -> None:
                 dialog.close()
-                self.accept(confirmed=True)
+                await self.accept(confirmed=True)
 
             with ui.row().classes("justify-end w-full gap-2"):
                 ui.button(
@@ -2498,14 +2516,17 @@ class AssistantPanel:
                 )
         dialog.open()
 
-    def accept(self, *, confirmed: bool) -> None:
-        from samcloud.assistant.history import HistoryError
+    async def accept(self, *, confirmed: bool) -> None:
+        if self.storing:  # a second click before the first one is stored
+            return
+        edit_id, error = await self._store(self.service.accept, confirmed=confirmed)
+        with self._context():
+            self._accepted(edit_id, error)
 
-        try:
-            edit_id = self.service.accept(confirmed=confirmed)
-        except HistoryError as error:
-            message = _history_message(error)
-            if error.key in (
+    def _accepted(self, edit_id: Any, error: Exception | None) -> None:
+        if error is not None:
+            message = _change_error(error)
+            if getattr(error, "key", "") in (
                 "assistant.history.outdated",
                 "assistant.history.ambiguous",
             ):
@@ -2514,7 +2535,7 @@ class AssistantPanel:
                 message = f"{message} {t('assistant.panel.ask_again')}"
                 self.sync_preview()
             self.accept_notes = [message]
-            ui.notify(message, type="warning")
+            self.queue._notify(message)
             self.refresh_all()
             return
         report = getattr(self.service, "last_accept_report", None)
@@ -2531,19 +2552,19 @@ class AssistantPanel:
         self.accept_notes = notes
         self.result = None
         self._after_plan_change()
-        ui.notify(
+        self.queue._notify(
             t(
                 "assistant.panel.accepted"
                 if self.ifc_export
                 else "assistant.panel.accepted_dxf",
                 id=edit_id,
             ),
-            type="positive",
+            "positive",
         )
         self.request_exports()
         self.refresh_all()
 
-    def undo_clicked(self, edit: dict[str, Any]) -> None:
+    async def undo_clicked(self, edit: dict[str, Any]) -> None:
         if self.is_locked():
             ui.notify(t("assistant.panel.locked_hint"), type="warning")
             return
@@ -2566,9 +2587,9 @@ class AssistantPanel:
                     t("assistant.panel.undo_confirm_body", count=len(summary))
                 ).classes("text-sm")
 
-                def confirm() -> None:
+                async def confirm() -> None:
                     dialog.close()
-                    self.undo(edit_id)
+                    await self.undo(edit_id)
 
                 with ui.row().classes("justify-end w-full gap-2"):
                     ui.button(
@@ -2581,23 +2602,22 @@ class AssistantPanel:
                     )
             dialog.open()
             return
-        self.undo(str(edit.get("id") or ""))
+        await self.undo(str(edit.get("id") or ""))
 
-    def undo(self, edit_id: str) -> None:
-        from samcloud.assistant.history import HistoryError
-
-        try:
-            self.service.undo(edit_id)
-        except HistoryError as error:
-            ui.notify(_history_message(error), type="warning")
-            self.refresh_all()
+    async def undo(self, edit_id: str) -> None:
+        if self.storing:  # a second click before the first one is stored
             return
-        self.result = None
-        self.accept_notes = []
-        self._after_plan_change()
-        ui.notify(t("assistant.panel.undone", id=edit_id), type="positive")
-        self.request_exports()
-        self.refresh_all()
+        _report, error = await self._store(self.service.undo, edit_id)
+        with self._context():
+            if error is not None:
+                self.queue._notify(_change_error(error))
+            else:
+                self.result = None
+                self.accept_notes = []
+                self._after_plan_change()
+                self.queue._notify(t("assistant.panel.undone", id=edit_id), "positive")
+                self.request_exports()
+            self.refresh_all()
 
     def retry_exports(self) -> None:
         """'Export again' after a failed automatic update: run the DXF / IFC update queue once more (the edit is kept)."""

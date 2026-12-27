@@ -626,7 +626,10 @@ def building_props(element: BuildingElement, offset: Offset) -> tuple[Props, Pro
         pset.update(green)
     if isinstance(element.evidence.get("rmse"), (int, float)):
         pset["RMSE_Dach_m"] = _r3(element.evidence["rmse"])
-    building_q = {k: pset[k] for k in ("Grundflaeche_m2", "Fassadenflaeche_m2", "Dachflaeche_m2", "Volumen_m3", "Gebaeudehoehe_m")}
+    if not ground.any() and not wall.any():  # only the roof was measured, the storeys bring the rest: nothing is known about the body
+        for key in ("Fassadenflaeche_m2", "Volumen_m3", "Gelaendehoehe_LN02", "Gebaeudehoehe_m"):
+            del pset[key]
+    building_q = {k: pset[k] for k in ("Grundflaeche_m2", "Fassadenflaeche_m2", "Dachflaeche_m2", "Volumen_m3", "Gebaeudehoehe_m") if k in pset}
     roof_pset = _common(element, "roof", offset, (float(xy[0]), float(xy[1])), roof_z)
     roof_pset.update({"Dachflaeche_m2": _r3(roof_area), "Traufhoehe_LN02": pset["Traufhoehe_LN02"], "Firsthoehe_LN02": pset["Firsthoehe_LN02"],
                       "Dachflaechen_Anzahl": pset["Dachflaechen_Anzahl"], "Grundflaeche_m2": _r3(float(plan[roof].sum()))})

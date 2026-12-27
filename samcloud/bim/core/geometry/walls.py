@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from samcloud.bim.core.geometry._math import (
     Vec2,
@@ -94,6 +95,8 @@ class WallGeometry:
     """Local origin used for the computation."""
     local_footprint: tuple[Vec2, ...] = ()
     """Footprint relative to ``origin`` (exact, without the rounding of adding the origin)."""
+    top_faces: tuple[Any, ...] = ()
+    """``roof.TopFace`` parts of a wall that ends at the ceilings above it; () for a flat top."""
 
     def footprint_relative_to(self, origin: Vec2) -> list[Vec2]:
         """Footprint shifted by ``origin`` (uses the exact local values when origins match)."""

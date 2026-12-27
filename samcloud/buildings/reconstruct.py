@@ -30,6 +30,7 @@ from samcloud.buildings.regularize import regularize_footprint, regularize_roof_
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
 from samcloud.buildings.skylights import detect_roof_window_holes, detect_roof_windows, skylight_settings
 from samcloud.buildings.roof_beams import beam_settings, detect_roof_beams
+from samcloud.buildings.roof_plan import cuts_deep, edges_on_walls, plan_partition, without_slivers
 from samcloud.buildings.roof_planes import detect_raster_roof_planes, detect_roof_planes
 from samcloud.buildings.validate import validate_model
 from samcloud.assistant.advisor import resolve as resolve_advisor
@@ -259,6 +260,13 @@ def _lod2_candidate_planes(
         # 2.5D path: every DSM cell is labelled with its best-fitting plane, so
         # cell heights always come from planes and never from footprint corners.
         partition, cell_labels = partition_from_raster(footprint, roof_xyz, label_planes, resolution=raster_resolution, low_xyz=low_xyz, **_partition_options(settings), **(outline_options or {}))
+        if (settings.get("roof") or {}).get("line_plan"):  # the roof drawn with lines (second build of buildings.roof_choice)
+            try:
+                partition, cell_labels, label_planes = plan_partition(footprint, roof_xyz, label_planes, resolution=raster_resolution, low_xyz=low_xyz,
+                                                                      keep_outline=bool((outline_options or {}).get("keep_outline")), roof_outline=partition.footprint,
+                                                                      own_bodies=settings["roof"].get("own_bodies") or (), options=_partition_options(settings))
+            except ValueError as exc:
+                logger.info("roof line plan not used: %s", exc)
         footprint = partition.footprint or footprint
         # A cell whose plane misses its own DSM points (offset / steps) gets the plane its points lie in
         cell_labels, label_planes = refit_off_cells(partition, cell_labels, label_planes, roof_xyz, settings.get("roof") or {})
@@ -871,16 +879,23 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
         if report.get("facade_rectangle"):  # the rectangle first, the measured facade as the fallback
             attempts = [(facade, strips), unsquared] + [item for item in attempts if item[0] is not facade and item[0] is not unsquared[0]]
         failure = ""
-        for attempt, (facade_try, strips_try) in enumerate(attempts):
-            vertices, faces, roles = extrude_overhang(cells, top, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]),
+        tries = [(cells, top, footprint, *item) for item in attempts]
+        aligned = edges_on_walls(cells, attempts[0][0]) if (partition.straighten or {}).get("method") == "line_plan" else None
+        if aligned is not None:  # first: roof edges without a measurable overhang exactly on the wall
+            outline = unary_union(aligned)
+            band = outline.difference(attempts[0][0])
+            tries.insert(0, (aligned, roof_top_function(Partition(aligned, partition.adjacency), labels, planes, ground_z, ridge_weld_m), outline,
+                             attempts[0][0], [part for part in getattr(band, "geoms", [band]) if isinstance(part, Polygon) and part.area > 1e-4]))
+        for attempt, (cells_try, top_try, outline_try, facade_try, strips_try) in enumerate(tries):
+            vertices, faces, roles = extrude_overhang(cells_try, top_try, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]),
                                                       max_edge_m=max_edge_m, raised=raised)
             if raised:
-                check = validate_model(vertices, faces, check_xyz, footprint, vertical=True)
+                check = validate_model(vertices, faces, check_xyz, outline_try, vertical=True)
                 if check["status"] != "ok":  # the raised edges broke the shell: plane heights everywhere
                     report.setdefault("eaves", {})["reason"] = f"raised mesh invalid: {check['reason']}"
                     report["eaves"]["raised_edges"] = 0
-                    vertices, faces, roles = extrude_overhang(cells, top, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]), max_edge_m=max_edge_m)
-            check = validate_model(vertices, faces, check_xyz, footprint, vertical=True)
+                    vertices, faces, roles = extrude_overhang(cells_try, top_try, facade_try, strips_try, ground_z, thickness=float(settings["soffit_thickness_m"]), max_edge_m=max_edge_m)
+            check = validate_model(vertices, faces, check_xyz, outline_try, vertical=True)
             if check["status"] == "ok":
                 facade = facade_try
                 if facade_try is raw_facade and attempt:
@@ -1250,18 +1265,26 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
     where columns are measured, never a closed box to the ground).  ``buildings.canopies.open_parts: false`` = off."""
     cfg = kwargs.get("config") or load_drone_config()
     mesh = _building_mesh(instance_points, cfg, kwargs.get("context_points"))
-    model = _with_roof_form_fit(_best_roof(instance_points, building_id, kwargs, mesh, cfg), mesh)
+    first = _with_roof_form_fit(_closed_best(instance_points, building_id, kwargs, mesh), mesh)
+
+    def best(note: dict) -> BuildingModel:
+        chosen = _best_roof(first, instance_points, building_id, kwargs, mesh, cfg)
+        result = first if chosen is first else _with_roof_form_fit(chosen, mesh)
+        result.heights.update(note)
+        return result
+
     canopy_cfg = (cfg.get("buildings") or {}).get("canopies") or {}
     context = kwargs.get("context_points")
-    if (model.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
+    if (first.status != "ok" or not canopy_cfg.get("enabled", True) or not canopy_cfg.get("open_parts", True)
             or context is None or getattr(context, "classes", None) is None or kwargs.get("dtm_sampler") is None):
-        return model
+        return best({})
     try:
         from samcloud.buildings.canopies import open_parts
 
-        parts = open_parts(model, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
+        # found on the first build, whichever roof is kept in the end
+        parts = open_parts(first, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
         if not parts:
-            return model
+            return best({})
         region = unary_union([Polygon(part["outline"]) for part in parts]).buffer(0.05, join_style=2)
         xyz = np.asarray(instance_points.xyz, float)
         keep = ~np.asarray(shapely_contains(region, xyz[:, 0], xyz[:, 1]), dtype=bool)
@@ -1273,10 +1296,10 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
         existing = kwargs.get("exclude_footprints")  # a geometry (the union of the other buildings) or None
         again["exclude_footprints"] = region if existing is None or existing.is_empty else unary_union([existing, region])
         again["cut_footprint"] = region
-        rebuilt = _with_roof_form_fit(_best_roof(instance_points.subset(np.flatnonzero(keep)), building_id, again, mesh, cfg), mesh)
+        rest = instance_points.subset(np.flatnonzero(keep))
+        rebuilt = _with_roof_form_fit(_best_roof(_closed_best(rest, building_id, again, mesh), rest, building_id, again, mesh, cfg), mesh)
         if rebuilt.status != "ok":
-            model.heights["open_parts_reverted"] = f"rebuilt without the open parts: {rebuilt.status} {rebuilt.reason}"
-            return model
+            return best({"open_parts_reverted": f"rebuilt without the open parts: {rebuilt.status} {rebuilt.reason}"})
         from samcloud.buildings.canopies import roof_footprint
 
         outline = roof_footprint(rebuilt.vertices, rebuilt.faces, rebuilt.face_roles)
@@ -1289,16 +1312,14 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
         rebuilt.heights["open_parts"] = records
         return rebuilt
     except Exception as exc:  # noqa: BLE001 - the closed building stays
-        model.heights["open_parts_error"] = f"{type(exc).__name__}: {exc}"
-        return model
+        return best({"open_parts_error": f"{type(exc).__name__}: {exc}"})
 
 
-def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
-    """A difficult roof is built a second time, generalised harder; the measurably better one is kept and logged in
+def _best_roof(first: BuildingModel, instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: dict) -> BuildingModel:
+    """A difficult roof (``first``: its build) is built a second time, generalised harder; the measurably better one is kept and logged in
     ``model.heights["roof_choice"]`` (:mod:`samcloud.buildings.roof_choice`)."""
     from samcloud.buildings import roof_choice
 
-    first = _closed_best(instance_points, building_id, kwargs, mesh)
     settings = roof_choice.settings_of((cfg.get("buildings") or {}).get("roof_choice"))
     dsm = kwargs.get("dsm_roof_points")
     if not settings["enabled"] or first.status != "ok" or dsm is None or not len(dsm):
@@ -1307,7 +1328,9 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
         from samcloud.buildings.canopies import roof_footprint
 
         dsm = np.asarray(dsm, float)
-        reference = dsm[dsm[:, 2] >= first.heights["ground"] + 1.5]
+        source = kwargs.get("context_points")
+        source = instance_points if source is None or not len(source) else source
+        reference, is_roof = roof_choice.measured_roof(dsm[dsm[:, 2] >= first.heights["ground"] + 1.5], source.xyz, source.classes)
         outline = roof_footprint(first.vertices, first.faces, first.face_roles)
         before = roof_choice.measure(first, reference, outline)
         if not roof_choice.difficult(before, settings):
@@ -1318,9 +1341,21 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
         if second.status != "ok":
             first.heights["roof_choice"] = {"chosen": "first", "reason": f"second build {second.status}: {second.reason}", "first": before}
             return first
+        second.faces = without_slivers(second.vertices, second.faces, second.face_roles)
         region = unary_union([outline, roof_footprint(second.vertices, second.faces, second.face_roles)])
-        before, after = roof_choice.measure(first, reference, region), roof_choice.measure(second, reference, region)
-        chosen = second if roof_choice.second_is_better(before, after, settings) else first
+        cell = float(kwargs.get("dsm_cell_area_m2", 0.01))
+        roof = reference[is_roof]
+        before, after = (roof_choice.measure(model, reference, region, roof, cell) for model in (first, second))
+        after["gain"] = roof_choice.gain(before, after, settings) if None not in (before["p90_m"], after["p90_m"]) else None
+        chosen = first
+        if roof_choice.second_is_better(before, after, settings):
+            after["lost_patch_m2"] = roof_choice.lost_patch(first, second, roof, cell)
+            if after["lost_patch_m2"] <= settings["max_lost_patch_m2"]:
+                records, lost = _openings_of_first(first, second, instance_points, kwargs, cfg)
+                after["openings_lost"] = len(lost)
+                if not lost:
+                    chosen = second
+                    second.heights["first_openings"] = records
         if chosen is second and "footprint_choice" in first.heights:
             second.heights["footprint_choice"] = first.heights["footprint_choice"]
         chosen.heights["roof_choice"] = {"chosen": "second" if chosen is second else "first", "first": before, "second": after}
@@ -1329,6 +1364,23 @@ def _best_roof(instance_points: PointSet, building_id, kwargs: dict, mesh, cfg: 
     except Exception as exc:  # noqa: BLE001 - the first model stays
         first.heights["roof_choice"] = {"chosen": "first", "reason": f"choice failed: {type(exc).__name__}: {exc}"}
         return first
+
+
+def _openings_of_first(first: BuildingModel, second: BuildingModel, instance_points: PointSet, kwargs: dict, cfg: dict) -> tuple[list[dict], list[dict]]:
+    """The windows and doors measured on the ``first`` model and those of them no wall of ``second`` can carry."""
+    from samcloud.buildings.facades import facade_surfaces
+    from samcloud.buildings.openings import carry_openings, detect_building_openings, opening_records
+
+    def found(model: BuildingModel, walls: list) -> list:
+        return detect_building_openings(instance_points, model, [], dtm_sampler=kwargs["dtm_sampler"], config=cfg,
+                                        context_points=kwargs.get("context_points"), surfaces=walls)[0]
+
+    records = []
+    for as_numbered in (False, True):  # two walls 10 cm apart joined into one surface can stand too far off the points of one of them
+        walls = facade_surfaces(first, [], as_numbered=as_numbered)
+        records += [record for record in opening_records(found(first, walls), walls) if record["points"]]  # a hole without window points is no evidence
+    walls = facade_surfaces(second, [])
+    return records, carry_openings(records, found(second, walls), walls)[1]
 
 
 def shapely_contains(polygon, x, y):
@@ -1843,6 +1895,8 @@ def _reconstruct_building(
                                                      chimney_settings(settings.get("chimneys")))
             chimneys = chimneys + pipes
             chimney_report["facade_pipes"] = pipe_report
+            if (settings.get("roof") or {}).get("line_plan"):  # modelled as chimneys, no roof boxes as well
+                settings = {**settings, "roof": {**settings["roof"], "own_bodies": [item["center"] for item in chimneys]}}
             timings["chimneys"] = time.perf_counter() - stage
         # Roof windows: window-class points facing up in the roof, own IfcWindow SKYLIGHT elements
         window_source = context_points if context_points is not None else instance_points
@@ -1922,6 +1976,8 @@ def _reconstruct_building(
             regular_footprint, footprint_report = footprint, {"vertices_before": vertex_count, "vertices_after": vertex_count, "iou": 1.0, "reason": "facade footprint kept"}
         else:
             regular_footprint, footprint_report = regularize_footprint(footprint, reg_settings)
+            if (settings.get("roof") or {}).get("line_plan") and cuts_deep(footprint, regular_footprint):
+                regular_footprint, footprint_report = footprint, {**footprint_report, "vertices_after": footprint_report["vertices_before"], "iou": 1.0, "reason": "regular outline cuts a strip off the roof"}
         on_raster = raster_res is not None
         # DSM planes are already exact: ridges are intersections of fitted planes and
         # therefore horizontal.  Gradient snapping would only shift them off the DSM, so on

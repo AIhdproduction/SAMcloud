@@ -30,7 +30,7 @@ from shapely import contains_xy
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
-from samcloud.bim.core.model import CeilingElement, ParamOrigin, Scene, SlabElement, StairElement, WallElement
+from samcloud.bim.core.model import CeilingElement, ParamOrigin, Scene, SlabElement, SpaceElement, StairElement, WallElement
 from samcloud.bim.core.model.elements import FenceElement, FenceParams
 from samcloud.bim.plan_model import BuildingPlan, load_plan_model
 
@@ -78,15 +78,22 @@ def level_plan_models(project_root: Path | str) -> list[BuildingPlan]:
 def stale_level_reasons(project_root: Path | str, level_keys: Iterable[str]) -> dict[str, str]:
     """The ``level_keys`` whose products (plan, DXF, IFC) show no stored storey of the project, each with the reason: left
     over from an earlier storey detection.  The one rule for the building IFC, the viewer overlay and the project share;
-    nothing is stale in a project that never had stored storeys, and never ``site`` or the building."""
+    no storey is stale in a project that never had stored storeys.  ``site`` is stale when it belongs to no present run
+    (:func:`samcloud.scan_cad.outdoor.site_left_over`), the building never."""
     from samcloud.dxf.jobs import LEVEL_RENUMBERED_M
     from samcloud.dxf.state import load_state
 
     state = load_state(project_root)
     stored = {str(level.get("id")): level for level in state.levels if isinstance(level, dict)}
-    if not stored and state.levels_meta is None:
-        return {}
     reasons: dict[str, str] = {}
+    level_keys = list(level_keys)
+    if "site" in level_keys:
+        from samcloud.scan_cad.outdoor import site_left_over
+
+        if site_left_over(project_root):
+            reasons["site"] = "the present calculation has no surroundings"
+    if not stored and state.levels_meta is None:
+        return reasons
     for key in level_keys:
         if key in ("site", BUILDING_DIRECTORY[-1]):
             continue
@@ -182,6 +189,9 @@ def _compatible(plans: list[BuildingPlan]) -> str | None:
 def _stair_footprint(stair: StairElement, ends: float = 0.0, sides: float = 0.0) -> Polygon:
     """Plan rectangle of the stair, optionally grown by ``ends`` before / after the run and by ``sides`` beside it (metres)."""
     params = stair.params
+    if params.treads:  # curved: the treads themselves
+        whole = unary_union([Polygon(ring).buffer(0.01, join_style=2) for ring in params.treads]).buffer(max(ends, sides), join_style=2)
+        return whole if whole.geom_type == "Polygon" else whole.convex_hull
     angle = math.radians(params.direction)
     d = np.asarray((math.cos(angle), math.sin(angle)))
     n = np.asarray((-d[1], d[0]))
@@ -213,7 +223,8 @@ def _cut_ceilings(scene: Scene, storey_id: str, hole: Polygon) -> bool:
     hole-free pieces (extra pieces get derived ids). False when no ceiling touches the hole."""
     from shapely.validation import make_valid
 
-    from samcloud.bim.scene_builder import _polygons, _without_holes
+    from samcloud.bim.core.model.elements import StairOver
+    from samcloud.bim.scene_builder import _polygons, _ring, _without_holes
 
     cut = False
     for key, ceiling in [(key, item) for key, item in scene.elements.items() if isinstance(item, CeilingElement) and item.storey_id == storey_id]:
@@ -225,7 +236,9 @@ def _cut_ceilings(scene: Scene, storey_id: str, hole: Polygon) -> bool:
         for index, piece in enumerate(pieces):
             ring = [(float(x), float(y)) for x, y in list(piece.exterior.coords)[:-1]]
             element_id = key if index == 0 else str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/void/{index}"))
-            scene.elements[element_id] = ceiling.model_copy(update={"id": element_id, "params": ceiling.params.model_copy(update={"outline": ring})})
+            upstands = [StairOver(outline=_ring(part), plane=item.plane) for item in ceiling.params.upstands if (strip := Polygon(item.outline).buffer(0)).distance(piece) < 1e-3
+                        for part in _polygons(strip.difference(hole)) if part.area >= 0.005 and part.distance(piece) < 1e-3]
+            scene.elements[element_id] = ceiling.model_copy(update={"id": element_id, "params": ceiling.params.model_copy(update={"outline": ring, "upstands": upstands})})
         cut = True
     return cut
 
@@ -250,8 +263,8 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
     report: list[dict[str, Any]] = []
     for lower, upper in zip(storeys, storeys[1:]):
         layers = [(float(element.params.elevation), float(element.params.thickness)) for element in scene.elements.values()
-                  if isinstance(element, CeilingElement) and element.storey_id == lower.id
-                  and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
+                  if isinstance(element, CeilingElement) and element.storey_id == lower.id and element.params.rises_to is None
+                  and not element.evidence.get("terrace") and not (element.evidence.get("steps") and element.params.elevation > upper.elevation)]  # a hall reaches past the floor above
         underside, layer = max(layers, default=(lower.elevation + (lower.height or 0.0), 0.0))
         gap = upper.elevation - underside
         thickness = gap - layer
@@ -270,6 +283,76 @@ def stack_storey_slabs(scene: Scene, measured_ceilings: set[str], max_thickness_
             "residual_gap_m": None if used is None else round(upper.elevation - used - (underside + layer), 4),
         })
     return report
+
+
+EDGE_CLOSURE_M = 0.20  # width of the strip that closes the storey between a lower ceiling and the slab above it
+
+
+def close_storey_edges(scene: Scene) -> int:
+    """Close the slot between the ceilings of a storey and the floor slab above along the outline of the storey and its shafts: a
+    suspended ceiling or a slab of unknown thickness leaves the space above the ceiling open to the outside.  The edge of the ceiling
+    itself reaches up to the slab (``upstands``).  Returns the number of ceilings changed."""
+    from shapely.ops import unary_union
+
+    from samcloud.bim.core.model.elements import StairOver
+
+    from samcloud.bim.scene_builder import _polygons, _ring, _without_holes
+
+    storeys, added = sorted(scene.storeys.values(), key=lambda storey: storey.elevation), 0
+    for lower, upper in zip(storeys, storeys[1:]):
+        slabs = [(Polygon(slab.params.outline, slab.params.openings).buffer(0), slab.params.top_elevation - slab.params.thickness) for _, slab in _storey_slabs(scene, upper.id)]
+        flat = [(key, item, Polygon(item.params.outline).buffer(0)) for key, item in scene.elements.items()
+                if isinstance(item, CeilingElement) and item.storey_id == lower.id and item.params.rises_to is None and item.params.plane_normal is None]
+        if not slabs or not flat:
+            continue
+        storey = unary_union([outline.buffer(0.01, join_style=2) for *_, outline in flat]).buffer(-0.01, join_style=2)
+        edge = storey.difference(storey.buffer(-EDGE_CLOSURE_M, join_style=2))
+        for key, ceiling, outline in flat:
+            top = float(ceiling.params.elevation + ceiling.params.thickness)
+            strips = [StairOver(outline=_ring(piece), plane=(0.0, 0.0, underside)) for slab, underside in slabs if underside - top >= 0.02
+                      for part in _polygons(outline.intersection(edge).intersection(slab)) if part.area > 0.01 for piece in _without_holes(part)]
+            if strips:
+                added += 1
+                scene.elements[key] = ceiling.model_copy(update={"params": ceiling.params.model_copy(update={"upstands": [*ceiling.params.upstands, *strips]})})
+    return added
+
+
+FLAT_ROOF_STEP_M = 1.0  # ceilings of one roof differ by suspended panels, beams and ducts; more is a roof of its own
+
+
+def level_flat_roofs(scene: Scene) -> int:
+    """Give the level ceilings under one flat roof one common top: what hangs below it shapes the underside only.
+
+    Only ceilings with no floor slab above them; pieces that touch and differ by less than ``FLAT_ROOF_STEP_M`` lie under one roof.
+    Returns the number of ceilings changed."""
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    storeys, changed = sorted(scene.storeys.values(), key=lambda storey: storey.elevation), 0
+    for number, storey in enumerate(storeys):
+        above = unary_union([Polygon(slab.params.outline, slab.params.openings).buffer(0) for upper in storeys[number + 1:] for _, slab in _storey_slabs(scene, upper.id)])
+        pieces = [(key, item, outline) for key, item in scene.elements.items()
+                  if isinstance(item, CeilingElement) and item.storey_id == storey.id and item.params.rises_to is None and item.params.plane_normal is None
+                  and (outline := Polygon(item.params.outline).buffer(0)).area > 0 and outline.intersection(above).area < 0.5 * outline.area]
+        if len(pieces) < 2:
+            continue
+        tree, tops = STRtree([outline for *_, outline in pieces]), [float(item.params.elevation + item.params.thickness) for _, item, _ in pieces]
+        left = set(range(len(pieces)))
+        while left:
+            group = [max(left, key=lambda index: tops[index])]
+            left -= set(group)
+            for index in group:  # grows while it is read
+                for other in tree.query(pieces[index][2], predicate="dwithin", distance=0.05).tolist():
+                    if other in left and tops[group[0]] - tops[other] < FLAT_ROOF_STEP_M:
+                        group.append(other)
+                        left.discard(other)
+            for index in group:
+                key, item, _outline = pieces[index]
+                strips = [strip for strip in item.params.upstands if strip.plane[0] or strip.plane[1] or strip.plane[2] > tops[group[0]] + 1e-3]
+                if tops[group[0]] - tops[index] > 1e-3:
+                    changed += 1
+                    scene.elements[key] = item.model_copy(update={"params": item.params.model_copy(update={"thickness": tops[group[0]] - float(item.params.elevation), "upstands": strips})})
+    return changed
 
 
 def _surface_share(void: Polygon, cells: np.ndarray, xyz: np.ndarray, hit: np.ndarray) -> float:
@@ -393,6 +476,45 @@ def _void_railings(scene: Scene, void: Polygon, storey: Any, xyz: np.ndarray, cl
     return railings
 
 
+UNSEEN_RISERS = 3  # the first steps of a flight are often hidden or turn: up to here a foot in the air is a wrong reading
+STEP_M, MIN_TREAD_M = 0.63, 0.15  # twice the riser and the tread together make one step of a person
+
+
+def _foot_on_the_floor(scene: Scene, stair: StairElement, floor: float, flight: tuple[float, float, int, float]) -> tuple[tuple[float, float, int, float], float, float]:
+    """``(flight, run added in front of it, tread)``: a flight whose foot hangs above the ``floor`` of its storey is led down to it unless
+    something carries it (another flight, a raised room).  The missing steps lie within its run or in front of it, where no wall
+    stands, whichever is the better stair to walk on."""
+    from samcloud.bim.structure_scene import FLIGHT_SNAP_RISERS
+
+    base, top, count, riser = flight
+    params = stair.params
+    unchanged = flight, 0.0, params.tread_length
+    added = int(round((base - floor) / riser))
+    if not FLIGHT_SNAP_RISERS * riser < base - floor or added > UNSEEN_RISERS:
+        return unchanged
+    along = np.array([math.cos(math.radians(params.direction)), math.sin(math.radians(params.direction))])
+    foot = np.asarray(params.start, dtype=float)
+    near = shapely.Point(foot).buffer(0.5)
+    for element in scene.elements.values():
+        if isinstance(element, StairElement) and element is not stair and element.storey_id in scene.storeys:
+            other = scene.storeys[element.storey_id].elevation + element.params.base_offset + element.params.step_count * element.params.riser_height
+            if abs(other - base) <= FLIGHT_SNAP_RISERS * riser:
+                return unchanged
+        elif isinstance(element, SpaceElement) and element.storey_id == stair.storey_id and "MeasuredFloorOffset" in element.properties:
+            raised = abs(floor + float(element.properties["MeasuredFloorOffset"].value) - base) <= FLIGHT_SNAP_RISERS * riser
+            if raised and element.params.outline and Polygon(element.params.outline).intersects(near):
+                return unchanged
+    steps = LineString([foot, foot - along * added * params.tread_length]).buffer(params.width / 2.0, cap_style=2)
+    walls = [LineString([wall.params.start, wall.params.end]).buffer(wall.params.thickness / 2.0, cap_style=2)
+             for wall in scene.elements.values() if isinstance(wall, WallElement) and wall.storey_id == stair.storey_id]
+    lowered = floor, top, count + added, (top - floor) / (count + added)
+    within = lowered, 0.0, params.tread_length * (count - 1) / (count + added - 1)
+    choices = [within] if within[2] >= MIN_TREAD_M else []
+    if steps.intersection(unary_union(walls)).area <= 0.1 * steps.area:
+        choices.append((lowered, added * params.tread_length, params.tread_length))
+    return min(choices, key=lambda choice: abs(2 * lowered[3] + choice[2] - STEP_M), default=unchanged)
+
+
 def connect_stairs_to_storeys(scene: Scene) -> int:
     """Stair flights of the combined building meet the floors and landings they start / arrive at
     (:func:`samcloud.bim.structure_scene.snap_flight`); their railings follow.  Returns the flights changed."""
@@ -409,14 +531,28 @@ def connect_stairs_to_storeys(scene: Scene) -> int:
         params = stair.params
         base = own.elevation + params.base_offset
         new = snap_flight(base, base + params.step_count * params.riser_height, params.step_count, params.riser_height, levels)
+        back, tread = 0.0, params.tread_length
+        if not params.treads and not any(abs(level - new[0]) < 1e-6 for level in levels):  # drawn treads keep their place
+            new, back, tread = _foot_on_the_floor(scene, stair, own.elevation, new)
         if abs(new[0] - base) < 1e-6 and new[2] == params.step_count and abs(new[3] - params.riser_height) < 1e-9:
             continue
-        params = params.model_copy(update={"base_offset": new[0] - own.elevation, "step_count": new[2], "riser_height": new[3],
+        for railing_key, railing in list(scene.elements.items()):  # along their own axis: they rise with the flight
+            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key and (params.treads or railing.evidence.get("own_axis")):
+                height, grown = float(railing.evidence.get("own_axis") or railing.params.height), (new[1] - new[0]) / (params.step_count * params.riser_height)
+                axis = [(x, y, new[0] + (z - height - base) * grown + height) for x, y, z in railing.params.axis]
+                scene.elements[railing_key] = railing.model_copy(update={"params": railing.params.model_copy(update={"axis": axis})})
+        if params.treads:  # as many risers as treads were drawn: only their height adapts
+            riser = (new[1] - new[0]) / params.step_count
+            scene.elements[key] = stair.model_copy(update={"params": params.model_copy(update={"base_offset": new[0] - own.elevation, "riser_height": riser})})
+            changed += 1
+            continue
+        start = (params.start[0] - back * math.cos(math.radians(params.direction)), params.start[1] - back * math.sin(math.radians(params.direction)))
+        params = params.model_copy(update={"start": start, "tread_length": tread, "base_offset": new[0] - own.elevation, "step_count": new[2], "riser_height": new[3],
                                            "flights": [StairFlight(riser_count=new[2])]})
         scene.elements[key] = stair.model_copy(update={"params": params})
         changed += 1
         for railing_key, railing in list(scene.elements.items()):
-            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key:
+            if isinstance(railing, FenceElement) and railing.evidence.get("stair_id") == key and not railing.evidence.get("own_axis"):
                 scene.elements[railing_key] = flight_railing(
                     railing_key, params, own.elevation, str(railing.evidence.get("side")), float(railing.params.height),
                     bool(railing.evidence.get("height_measured")), railing.storey_id or own.id, railing.building_id, key)
@@ -521,9 +657,41 @@ def _stair_shaft(scene: Scene, stair: StairElement, elevation: float) -> Polygon
             parts += [_stair_footprint(other) for other in scene.elements.values() if isinstance(other, StairElement) and other is not stair and other.storey_id == stair.storey_id
                       and abs(elevation + other.params.base_offset + other.params.step_count * other.params.riser_height - base) <= stair.params.riser_height
                       and _stair_footprint(other).distance(parts[-1]) <= 0.3]
-    if len(parts) == 1:
-        return footprint
-    return unary_union(parts).minimum_rotated_rectangle
+    from samcloud.scan_cad.stair_parts import stair_shaft
+
+    return stair_shaft(parts)
+
+
+def _stair_hole_railings(scene: Scene, xyz: np.ndarray, classes: np.ndarray) -> None:
+    """The railings at the edge of the openings over measured stairs, on the floor the stair arrives at; only where points show them."""
+    from samcloud.ortho.vector.structure.common import LevelPoints
+    from samcloud.scan_cad.stair_parts import rails_along
+
+    seen = np.isin(classes, (RAILING_CLASS,))
+    points = LevelPoints(np.asarray(xyz[seen], dtype=float), np.asarray(classes[seen]), 0.0)
+    for key, stair in list(scene.elements.items()):
+        own = scene.storeys.get(stair.storey_id or "") if isinstance(stair, StairElement) and stair.evidence.get("shaft") else None
+        if own is None:
+            continue
+        top = own.elevation + stair.params.base_offset + stair.params.step_count * stair.params.riser_height
+        upper = next((storey for storey in scene.storeys.values() if storey.elevation > own.elevation + 0.5 and abs(storey.elevation - top) <= STAIR_ARRIVAL_TOLERANCE_M), None)
+        if upper is None:
+            continue
+        # not where the next flight goes on over this one: its railing is there already
+        above = [_stair_footprint(other, sides=RAILING_FLIGHT_SIDE_M) for other in scene.elements.values() if isinstance(other, StairElement) and other.storey_id == upper.id]
+        edge = LineString(_stair_shaft(scene, stair, own.elevation).exterior.coords).difference(unary_union(above))
+        from shapely.ops import linemerge
+
+        edge = linemerge(edge) if edge.geom_type == "MultiLineString" else edge
+        for part in getattr(edge, "geoms", [edge]):
+            path = np.asarray(part.coords)
+            for index, rail in enumerate(rails_along(np.column_stack((path, np.full(len(path), upper.elevation))), points) if len(path) > 1 else []):
+                if rail["kind"] != "railing":
+                    continue
+                scene.add(FenceElement(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}/hole/{path[0][0]:.2f}/{path[0][1]:.2f}/{index}")), name="Railing stair opening", storey_id=upper.id,
+                    building_id=stair.building_id, predefined_type="GUARDRAIL", params=FenceParams(axis=rail["axis"], height=rail["height_m"], thickness=0.05),
+                    param_origin={"height": ParamOrigin.MEASURED, "axis": ParamOrigin.FITTED}, evidence={"void_edge": True, "height_measured": True}))
 
 
 def slab_openings_at_stairs(scene: Scene, margin_m: float = 0.05) -> int:
@@ -584,13 +752,15 @@ def add_scan_origin(scene: Scene, project_root: Path | str) -> None:
 
 def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     """Write the combined IFC (more than one level, or one with the outdoor zone of a scan) or the single-level building copy; None without any level IFC."""
+    from samcloud.bim.core.geometry.scene_geometry import compute_scene_geometry
     from samcloud.bim.core.ifc import write_ifc
     from samcloud.bim.scene_builder import build_scene
+    from samcloud.bim.shell_check import shell_report
 
     plans = level_plan_models(project_root)
     from samcloud.scan_cad.outdoor import has_site
 
-    if not plans or len(plans) == 1 and not has_site(project_root):
+    if not plans or len(plans) == 1 and not has_site(project_root, plans):
         return export_single_level_building(project_root)
     out_dir = building_output_dir(project_root)
     reason = _compatible(plans)
@@ -624,21 +794,29 @@ def export_building_ifc(project_root: Path | str) -> dict[str, Any] | None:
     cloud = _analysis_cloud(project_root)
     voids = [] if cloud is None else align_void_openings(combined, *cloud, (FLOOR_CLASS, *levels_config.slab_floor_classes), scanned=scanned)
     cuts = slab_openings_at_stairs(combined)
+    if scanned and cloud is not None:
+        _stair_hole_railings(combined, *cloud)
+    edges_closed = close_storey_edges(combined) if scanned else 0
+    if scanned:
+        level_flat_roofs(combined)
     site_elements: dict[str, int] = {}
     if scanned:
-        from samcloud.scan_cad.outdoor import add_site_elements
         from samcloud.scan_cad.project import set_map_reference
 
         set_map_reference(combined, project_root, plans[0].frame)
+    if has_site(project_root, plans):
+        from samcloud.scan_cad.outdoor import add_site_elements
+
         site_elements = add_site_elements(combined, project_root, plans)
     path = out_dir / f"{Path(project_root).name}.ifc"
     add_scan_origin(combined, project_root)
     result = write_ifc(combined, path)
     summary = {
+        "shell": shell_report(combined, compute_scene_geometry(combined)) if scanned else {},
         "written": True, "ifc": path.name, "levels": [plan.level_id for plan in plans],
         "storeys": [{"name": storey.name, "elevation_m": round(storey.elevation, 4)} for storey in sorted(combined.storeys.values(), key=lambda item: item.elevation)],
         "slabs": slabs, "stairs_connected": stairs_connected, "windows_merged": windows_merged, "void_openings": voids if cloud is not None else "no analysis cloud (products/dxf/preview.npz)",
-        "slab_openings_at_stairs": cuts, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
+        "slab_openings_at_stairs": cuts, "storey_edges_closed": edges_closed, "counts": dict(result.counts), "warnings": list(result.warnings)[:50], "incomplete": bool(result.incomplete),
     }
     if site_elements:
         summary["site_elements"] = site_elements
