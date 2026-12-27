@@ -26,7 +26,7 @@ import psutil
 from scipy.spatial import cKDTree
 
 from samcloud.assistant.history import _try_lock, _unlock
-from samcloud.splat import areas, cleanup, depth_points, export, meta, plan, scene, source, trainer, views
+from samcloud.splat import areas, cleanup, depth_points, export, finished_cloud, meta, plan, scene, source, trainer, views
 from samcloud.splat.licence import licence_status
 from samcloud.splat.settings import QUALITIES, read_splat_settings
 from samcloud.splat.source import SplatError
@@ -327,6 +327,11 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     cameras = source.read_cameras(source.dense_model(project_dir))
     identity = _photo_identity(run, project, cameras)
     own = source.own_depth(project_dir, kind)
+    # experiment: start from the finished cloud, with the sizes of the splat it is compared with
+    trial = ((project.get("settings") or {}).get("splat") or {}).get("start_cloud") == "finished"
+    fixed = ((project.get("settings") or {}).get("splat") or {}).get("sizes")
+    if trial and own:
+        raise SplatError("splat.error.failed", "The finished cloud holds depth points of a model that forbids commercial use")
     indoor, count, made_photos = source.is_indoor(project), len(cameras.photos), []
 
     def the_photos() -> scene.Photos:
@@ -387,7 +392,9 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     if finished is not None:
         return _finish(run, project, finished)
     photos = the_photos()
-    sizes = _sizes(run, facts, quality, kind)
+    sizes = {name: plan.Size(**value) for name, value in fixed.items()} if trial and fixed else _sizes(run, facts, quality, kind)
+    if trial and sizes[quality].splats > plan.capacity(plan.free_memory_gb(), kind):
+        raise SplatError("splat.error.gpu_memory", f"The comparison needs memory for {sizes[quality].splats} splats on the card")
     unit, compact = facts["units_per_metre"], sizes["compact"]
     pixels = facts["width"] * facts["height"]
     small = plan.training_seconds(compact.splats, pixels / compact.downsample**2, compact.steps, kind)
@@ -402,13 +409,16 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     if np.abs(cameras.centres).max() > 1000:
         raise SplatError("splat.error.too_large", "The coordinates are too large; the project needs a local origin")
-    run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity, *_versions(kind)])
+    run.signature = json.dumps([RECIPE, facts["signature"], unit, photos.identity, *_versions(kind), *(["finished", fixed] if trial else [])])
 
     clouds: list[tuple] = []  # read once, and only if a step needs it
 
     def cloud() -> tuple[np.ndarray, np.ndarray]:
         if not clouds:
-            if own:
+            if trial:
+                with np.load(finished_path) as stored:
+                    xyz = stored["xyz"]
+            elif own:
                 xyz = with_own_points(stereo_points(), own_path)
             else:
                 xyz = source.read_dense_points(project_dir)
@@ -419,6 +429,16 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     own_path = own_points(stereo_points, unit) if own else None
     if not own:
         find_persons(photos)
+    finished_path = run.work / "finished.npz"
+
+    def finish_cloud(progress: Callable[[float], None]) -> dict[str, Any]:
+        xyz, report = finished_cloud.finished_cloud(project_dir, photos, unit, progress)
+        with finished_path.open("wb") as file:
+            np.savez(file, xyz=xyz)
+        return report
+
+    if trial:
+        run.step("finished", [finished_path], finish_cloud)
     base_path, coarse = run.work / "base.npz", run.work / "start_reference.npz"
     away = np.linalg.norm(cameras.points - np.median(cameras.centres, axis=0), axis=1)
     # background shell: far enough that it does not shift while walking; the browser format ends at 2048
@@ -427,7 +447,13 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
 
     def points(progress: Callable[[float], None]) -> dict[str, int]:
         xyz = np.concatenate([scene.base_points(*cloud(), facts["focal"], compact.spacing), ties])
-        with_persons = scene.write_masks(photos, xyz, unit, lambda p: progress(0.4 * p))
+        judged = xyz
+        if trial:  # the same masks as the splat it is compared with
+            dense = source.read_xyz(source.cloud_file(project_dir))
+            dense = dense[plan.within_scene(dense)]
+            near = cKDTree(cameras.centres).query(dense, workers=-1)[0]
+            judged = np.concatenate([scene.base_points(dense, near, facts["focal"], compact.spacing), ties])
+        with_persons = scene.write_masks(photos, judged, unit, lambda p: progress(0.4 * p))
         filled = np.empty((0, 3), np.float32)
         if not indoor:
             xyz = xyz[scene.drop_sky_fringe(photos, xyz, unit, lambda p: progress(0.4 + 0.1 * p))]
