@@ -1858,6 +1858,54 @@ def test_corner_door_is_known_by_its_leaf_and_frame():
     assert [item.kind for item in scan_openings(scan, [], floor, leaf, empty, grid, 1.0)] == ["DOOR"]
 
 
+def _door(x, y, width, evidence="gap", thickness=0.2):
+    from samcloud.ortho.vector.indoor import Opening
+
+    return Opening("DOOR", (x, y), width, 0.0, thickness, evidence=evidence, hinge_side="left")
+
+
+def _frame_points(x, width, heights, code):
+    along, height = (part.ravel() for part in np.meshgrid(np.arange(x - width / 2 + 0.06, x + width / 2 - 0.05, 0.02), heights))
+    return np.column_stack((along, np.zeros(len(along)), height, np.full(len(along), code)))
+
+
+def test_a_window_above_its_parapet_is_no_door():
+    from samcloud.scan_cad.walls import without_doors_above_parapets
+
+    chest, low, floor = np.arange(0.9, 2.0, 0.05), np.arange(0.05, 0.6, 0.05), np.column_stack((np.arange(0, 9, 0.02), np.zeros(450)))
+    window = np.vstack((_frame_points(1, 0.8, chest, 104), _frame_points(1, 0.8, low, 100)))  # the wall goes on below it
+    closed, glazed = _frame_points(4, 0.8, np.concatenate((low, chest)), 103), np.vstack((_frame_points(7, 0.8, chest, 104), _frame_points(7, 0.8, low[:2], 103)))
+    scan = ScanWalls([], [], frames=np.vstack((window, closed, glazed)), floor=floor)
+    doors = [_door(1, 0, 0.8), _door(4, 0, 0.8), _door(7, 0, 0.8), _door(8.4, 0, 0.8)]  # the last one stands open: nothing in it
+    assert without_doors_above_parapets(scan, doors, 1.0) == doors[1:]
+
+
+def test_an_open_stretch_without_a_frame_is_a_passage():
+    from samcloud.scan_cad.walls import settle_doors
+
+    height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
+    rays = np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height))
+    frame = np.column_stack((np.arange(-1.2, 1.2, 0.02), np.zeros(120)))
+    door = _door(0, 0, 2.3)
+    (passage,) = settle_doors(ScanWalls([], [], rays=rays), [door], 1.0)
+    assert (passage.kind, passage.width, passage.hinge_side) == ("passage", 2.3, None)
+    assert settle_doors(ScanWalls([], [], rays=rays, frame_heads=frame), [door], 1.0) == [door]  # a frame runs across it
+    assert settle_doors(ScanWalls([], [], rays=rays[along < 0.5]), [door], 1.0) == [door]  # something stands in it
+
+
+def test_one_way_has_one_door_and_openings_never_overlap():
+    from samcloud.scan_cad.walls import settle_doors
+
+    scan = ScanWalls([], [])
+    door, niche, far = _door(0, 0, 0.8), _door(0.2, 0.5, 1.5), _door(0, 1.4, 1.5)
+    assert [(item.kind, item.width) for item in settle_doors(scan, [niche, door, far], 1.0)] == [("passage", 1.5), ("DOOR", 0.8), ("DOOR", 1.5)]
+    measured, shown = _door(0, 0, 1.05), _door(0, 0.6, 0.98, "scan-photo-door")
+    assert [item.kind for item in settle_doors(scan, [measured, shown], 1.0)] == ["DOOR", "passage"]
+    left, right = settle_doors(scan, [_door(0, 0, 0.65), _door(0.9, 0.08, 1.45)], 1.0)  # measured twice in one wall
+    assert left.width == 0.65 and right.center[0] - right.width / 2 == pytest.approx(0.325) and right.center[0] + right.width / 2 == pytest.approx(1.625)
+    assert len(settle_doors(scan, [_door(0, 0, 0.8), _door(0.1, 0, 1.2)], 1.0)) == 1  # what is left beside it is no opening
+
+
 @pytest.mark.parametrize("evidence,origin", [("two-sided", "MEASURED"), ("one-sided", "ASSUMED"), ("sheet", "ASSUMED"), ("glazing-assumed", "ASSUMED")])
 def test_thickness_nobody_measured_is_marked_as_assumed(evidence, origin):
     from samcloud.bim.plan_model import BuildingPlan, PlanWall

@@ -1276,6 +1276,88 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
     return result
 
 
+PARAPET_M = 0.60  # below it a window has its wall, a door its leaf or nothing
+ONE_WAY_M = 0.60  # between two door leaves there is room to stand
+NO_LEAF = dict.fromkeys(("leaf_angle_deg", "leaf_direction_deg", "leaf_mode", "hinge_side", "swing_side", "leaf_detected", "leaf_hinge", "leaf_free"))
+
+
+def _in_opening(points: np.ndarray, opening: Any, upm: float) -> np.ndarray:
+    """The points (x, y, height, class) in the wall within the width of an opening."""
+    axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+    relative = points[:, :2] - np.asarray(opening.center, dtype=float) / upm
+    inside = (np.abs(relative @ axis) < float(opening.width) / upm / 2 - 0.05) & (np.abs(relative @ (-axis[1], axis[0])) < float(opening.wall_thickness) / upm / 2 + 0.10)
+    return points[inside]
+
+
+def without_doors_above_parapets(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
+    """``openings`` without the doors that are the window or the hatch above a parapet: frame and leaf points at chest height and none
+    below, where the wall goes on or no floor runs through."""
+    from samcloud.scan_cad.glazing import DOOR_CODE, WINDOW_CODE
+
+    floor = cKDTree(scan.floor) if len(scan.floor) else None
+
+    def above_parapet(opening: Any) -> bool:
+        points = _in_opening(scan.frames, opening, upm)
+        leaf, low, chest = np.isin(points[:, 3], (DOOR_CODE, WINDOW_CODE)), points[:, 2] < PARAPET_M, (points[:, 2] >= 0.9) & (points[:, 2] < 1.8)
+        if (leaf & chest).sum() < 100 or (leaf & low).sum() > 0.01 * (leaf & chest).sum():
+            return False
+        if ((points[:, 3] == WALL_CODE) & low).sum() >= 100 or floor is None:
+            return True
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        line = np.asarray(opening.center, dtype=float) / upm + np.linspace(-0.4, 0.4, 9)[:, None] * float(opening.width) / upm * axis
+        return float(np.mean(floor.query(line, distance_upper_bound=0.06)[0] < np.inf)) < 0.2
+
+    return [opening for opening in openings if opening.kind != "DOOR" or not above_parapet(opening)]
+
+
+def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
+    """The final doors and passages: an open stretch without a frame is a passage, one way has one door, no two openings overlap.
+
+    Of two doors closer behind each other than a person stands, the wider one is the reveal or the mouth of the niche in front of the
+    other.  Where two of them share a stretch of one wall, the wider one ends at the narrower one."""
+    heads = cKDTree(scan.frame_heads) if len(scan.frame_heads) else None
+
+    def open_way(opening: Any) -> bool:
+        """Laser rays pass over the whole width and no frame head runs across."""
+        middle, width, thickness = np.asarray(opening.center, dtype=float) / upm, float(opening.width) / upm, float(opening.wall_thickness) / upm
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        hits = _ray_hits(scan, middle - axis * width / 2, axis, np.array([-axis[1], axis[0]]), thickness, int(round(width / ALONG_M)))
+        if not any((b - a) * ALONG_M >= 0.8 * width for a, b in _doorways(hits)):
+            return False
+        line = middle + np.arange(-width / 2 + 0.05, width / 2 - 0.04, 0.05)[:, None] * axis
+        return heads is None or float(np.mean(heads.query(line, distance_upper_bound=thickness / 2 + 0.05)[0] < np.inf)) < 0.5
+
+    from samcloud.scan_cad.photo_openings import PHOTO_DOOR
+
+    result: dict[int, Any] = {index: opening for index, opening in enumerate(openings) if opening.kind == "WINDOW"}
+    settled: list[Any] = []
+    ways = [index for index in range(len(openings)) if index not in result]
+    for index in sorted(ways, key=lambda index: (openings[index].evidence == PHOTO_DOOR, openings[index].width)):  # a photo tells no depth
+        opening = openings[index]
+        if opening.kind == "DOOR" and len(scan.rays) and open_way(opening):
+            opening = replace(opening, kind="passage", **NO_LEAF)
+        axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
+        centre, first, last = np.asarray(opening.center, dtype=float) / upm, -float(opening.width) / upm / 2, float(opening.width) / upm / 2
+        for other in settled:  # better known or narrower than this one
+            relative = np.asarray(other.center, dtype=float) / upm - centre
+            along, across, half = float(relative @ axis), abs(float(relative @ (-axis[1], axis[0]))), float(other.width) / upm / 2
+            if abs(math.cos(other.axis_angle - opening.axis_angle)) < 0.98 or min(last, along + half) - max(first, along - half) <= 0.02:
+                continue
+            between = across - (float(opening.wall_thickness) + float(other.wall_thickness)) / upm / 2
+            if between <= 0:
+                first, last = max(((first, along - half), (along + half, last)), key=lambda part: part[1] - part[0])
+            elif between < ONE_WAY_M and opening.kind == other.kind == "DOOR" and min(last, along + half) - max(first, along - half) >= min(half, float(opening.width) / upm / 2):
+                opening = replace(opening, kind="passage", **NO_LEAF)
+        if last - first < 0.60 - 1e-6:
+            continue
+        if last - first < float(opening.width) / upm - 1e-6:
+            middle = centre + axis * (first + last) / 2
+            opening = replace(opening, center=(float(middle[0] * upm), float(middle[1] * upm)), width=(last - first) * upm)
+        settled.append(opening)
+        result[index] = opening
+    return [result[index] for index in sorted(result)]
+
+
 def end_at_next_floor(plan: Any, above: Any) -> Any:
     """``plan`` (:class:`samcloud.bim.plan_model.BuildingPlan`) with no wall reaching into the rooms and walls of the storey
     ``above``.  Where a hall goes on beside that floor the wall keeps its height: it is split at the edge of the floor."""

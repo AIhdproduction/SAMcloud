@@ -97,7 +97,7 @@ from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
 from samcloud.scan_cad.photo_openings import fingerprint_key as photo_openings_key, photo_openings, photo_report
 from samcloud.scan_cad.project import is_combined, is_scan_project
-from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
+from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, settle_doors, without_doors_above_parapets, without_free_standing_doors
 from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -1098,7 +1098,7 @@ def _generate_indoor_clean_plan(
     openings = _snap_openings_to_faces(openings, faces, 0.30 * units_per_metre)
     openings = _normalise_door_openings(openings, door_mask, high, window_mask, free_space | closed_floor, grid, units_per_metre)
     if scan is not None:
-        openings = scan_openings(scan, openings, free_space, door_mask, window_mask, grid, units_per_metre)
+        openings = without_doors_above_parapets(scan, scan_openings(scan, openings, free_space, door_mask, window_mask, grid, units_per_metre), units_per_metre)
     opening_candidate_count = len(openings)
     openings = _deduplicate_plan_openings(openings, 0.15 * units_per_metre, across_limit=plan_settings.walls.max_thickness_m * units_per_metre)
     doors_deduplicated = opening_candidate_count - len(openings)
@@ -1106,7 +1106,7 @@ def _generate_indoor_clean_plan(
     measured_openings = openings
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
     if scan is not None:
-        openings = without_free_standing_doors(scan, openings, units_per_metre)
+        openings = without_doors_above_parapets(scan, without_free_standing_doors(scan, openings, units_per_metre), units_per_metre)
     if opening_points and scan is None:
         recovered = facade_windows(np.vstack(opening_points), faces, openings, free_space, grid, units_per_metre)
         opening_points.clear()
@@ -1125,7 +1125,7 @@ def _generate_indoor_clean_plan(
         if doors:
             openings = without_outdoor_doors(openings + doors, faces, outside, inside, grid, units_per_metre)
         shown = photo_openings(project, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, scan, openings, units_per_metre)
-        openings += shown
+        openings = settle_doors(scan, openings + shown, units_per_metre)
         openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
