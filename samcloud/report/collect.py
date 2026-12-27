@@ -21,7 +21,8 @@ Units stay in key suffixes (``_m``, ``_px``, ``_s``, ``_pct``, ``_mm``, ``_m2``)
 Section data keys
 -----------------
 title: project_name, date (ISO date of the run), samcloud_version, git_hash, capture_type (drone_gps,
-    panorama_360, camera, ...), class_set, crs, overview_image (project-relative path or None),
+    panorama_360, camera, ...), class_set, crs, overview_image (project-relative path or None: drawn from
+    the classified cloud), overview_images (all shown: storeys, surroundings),
     control_points_mode ("with" | "without").
 summary: images_registered, images_total, reprojection_error_px, rms_pass_x_m, rms_pass_y_m, rms_pass_z_m,
     rms_pass_3d_m, rms_control_x_m, rms_control_y_m, rms_control_z_m, rms_control_3d_m, apriltag_scale_factor,
@@ -233,16 +234,18 @@ def _title(b: _Builder, config: dict[str, Any], config_error: str | None) -> Sec
         crs = _dict(terrain.get("crs")).get("epsg")
         crs = f"EPSG:{crs}" if isinstance(crs, int) else crs
     finished = _dict(run).get("finished_at") or _dict(config.get("processing")).get("completed_at")
-    overview = _overview_image(b.project_dir)
+    class_set = "both" if is_combined(b.project_dir) else settings.get("class_set") or _dict(
+        _dict(config.get("settings")).get("classification")).get("class_set")
+    overview = _overview_images(b.project_dir, class_set)
     mode = _control_points_mode(b.project_dir, config, b)
     b.data = {
         "project_name": project.get("name") or b.project_dir.name,
         "date": str(finished)[:10] if finished else None,
         "samcloud_version": software.get("version"), "git_hash": software.get("git_hash"),
         "capture_type": settings.get("capture_type") or acquisition.get("type"),
-        "class_set": "both" if is_combined(b.project_dir) else settings.get("class_set"), "crs": crs or None,
+        "class_set": class_set, "crs": crs or None,
         "scene_decision": found if (found := read_report(b.project_dir)).get("choice") in ("auto", "both") else None,
-        "overview_image": overview, "control_points_mode": mode,
+        "overview_image": overview[0] if overview else None, "overview_images": overview, "control_points_mode": mode,
     }
     b.derived = True
     b.has = bool(config) or bool(run)
@@ -262,19 +265,16 @@ def _control_points_mode(project_dir: Path, config: dict[str, Any], b: _Builder)
     return "without"
 
 
-def _overview_image(project_dir: Path) -> str | None:
-    candidates = [project_dir / "products" / "environment" / "ortho_rgb.tif"]
-    ortho = project_dir / "products" / "ortho"
-    if ortho.is_dir():
-        # Real photos first; colour_source.png is a label mask (values 0..2, almost black), only a last resort.
-        for name in ("ortho.png", "preview.jpg", "ortho_4096.jpg"):
-            candidates += sorted(ortho.glob(f"*/{name}"))
-        candidates += sorted(ortho.glob("**/*.tif"))
-    candidates.append(project_dir / "products" / "environment" / "hillshade.png")
-    if ortho.is_dir():
-        candidates += sorted(ortho.glob("*/colour_source.png"))
-    found = next((path for path in candidates if path.is_file()), None)
-    return _rel(project_dir, found) if found else None
+def _overview_images(project_dir: Path, class_set: str | None) -> list[str]:
+    """Orthophotos with content that show the project best (``samcloud.report.overview``)."""
+    try:
+        from samcloud.report.overview import captured_scene, select_pictures
+
+        return [_rel(project_dir, picture.path) for picture in
+                select_pictures(project_dir, captured_scene(project_dir, class_set)) if picture.path]
+    except Exception as error:  # noqa: BLE001 - the picture never costs the title page
+        LOGGER.warning("overview images not readable: %s", error)
+        return []
 
 
 def _is_scan(project_dir: Path) -> bool:
@@ -852,7 +852,7 @@ def _summary(b: _Builder, sections: dict[str, Section], config: dict[str, Any]) 
     densify = sections["densify"].data
     april = _dict(control.get("apriltag"))
     deviations = [abs(_num(t.get("deviation_pct"))) for t in map(_dict, _list(april.get("tags")))
-                  if _num(t.get("deviation_pct")) is not None]
+                  if _num(t.get("deviation_pct")) is not None and t.get("status") != "outlier"]  # those do not set the scale
     rms_pass = _dict(control.get("rms_pass"))
     rms_control = _dict(control.get("rms_control"))
     data: dict[str, Any] = {

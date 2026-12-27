@@ -75,6 +75,8 @@
   "control_mode": "Passpunkte",
   "overview": "Übersichtsbild",
   "mode_with": "mit Passpunkten",
+  "scale": "Massstab",
+  "scale_tags": "aus AprilTags (Faktor {factor}, {used} von {total} Tags verwendet)",
   "mode_without": "ohne Passpunkte",
   "crs_local": "lokal (ohne Georeferenz)"
  },
@@ -196,7 +198,7 @@
   "recording_note_parts": "Die Ausrichtung ist in {parts} getrennte Teile zerfallen. Verwendet wird nur der grösste Teil."
  },
  "cp": {
-  "without": "Dieses Projekt wurde ohne Passpunkte verarbeitet (ohne Passpunkte). Die Georeferenz beruht nicht auf Passpunkten.",
+  "without": "Dieses Projekt wurde ohne Passpunkte verarbeitet. Die Georeferenz beruht nicht auf Passpunkten.",
   "points": "Passpunkte und Kontrollpunkte",
   "type": "Typ",
   "target": "Zielmarke",
@@ -244,6 +246,7 @@
   "tag_before": "Kantenlänge vorher (mm)",
   "tag_after": "Kantenlänge nachher (mm)",
   "tag_dev": "Abweichung (%)",
+  "tag_ignored": "ignoriert",
   "tag_warnings": "Warnungen AprilTag",
   "vectors": "Fehlervektoren (Aufsicht)",
   "excluded": "Ausgeschlossene Punkte",
@@ -369,6 +372,8 @@
   "y_m": "Y (m)",
   "cameras": "Kameras",
   "footprint": "Überlappung",
+  "level": "Geschoss {name}",
+  "surroundings": "Umgebung",
   "pass": "Passpunkt",
   "control": "Kontrollpunkt",
   "scale": "{value} cm",

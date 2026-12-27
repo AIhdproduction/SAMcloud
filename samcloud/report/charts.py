@@ -33,7 +33,7 @@ CHART_FILES = {
 BLUE, ORANGE, GREEN = "#2a78d6", "#eb6834", "#1baf7a"
 TEXT, MUTED, GRID = "#0b0b0b", "#52514e", "#e1e0dc"
 RAMP = ["#cde2fb", "#86b6ef", "#3987e5", "#1c5cab", "#0d366b"]
-OVERVIEW_MAX_PX = 1600
+OVERVIEW_HEIGHT_CM = 12.5
 DPI = 150
 WIDTH_CM = 17.0
 
@@ -201,68 +201,23 @@ def _overlap_array(alignment: dict[str, Any], raw: bool = False) -> tuple[np.nda
 # ---------------------------------------------------------------------------------- overview image
 
 
-def _load_overview(path: Path) -> Any | None:
-    """Downscaled RGB PIL image of a TIFF/PNG/JPG (large GeoTIFFs are read through rasterio overviews)."""
-    from PIL import Image
-
-    if path.suffix.lower() in (".tif", ".tiff"):
-        try:
-            import rasterio
-            from rasterio.enums import Resampling
-
-            with rasterio.open(path) as dataset:
-                scale = max(dataset.width, dataset.height) / OVERVIEW_MAX_PX
-                width = max(1, int(round(dataset.width / max(scale, 1.0))))
-                height = max(1, int(round(dataset.height / max(scale, 1.0))))
-                bands = min(dataset.count, 4)
-                data = dataset.read(list(range(1, bands + 1)), out_shape=(bands, height, width),
-                                    resampling=Resampling.average).astype(float)
-            if bands == 1:
-                data = np.repeat(data, 3, axis=0)
-                bands = 3
-            alpha = data[3] / 255.0 if bands == 4 else None
-            rgb = data[:3]
-            if rgb.max() > 255 or rgb.min() < 0:
-                low, high = np.percentile(rgb, 1), np.percentile(rgb, 99)
-                rgb = np.clip((rgb - low) / max(high - low, 1e-9) * 255.0, 0, 255)
-            if alpha is not None:
-                rgb = rgb * alpha + 255.0 * (1 - alpha)
-            image = Image.fromarray(np.clip(np.moveaxis(rgb, 0, -1), 0, 255).astype("uint8"), "RGB")
-            return image
-        except Exception as error:  # noqa: BLE001 - fall through to PIL
-            LOGGER.info("overview %s not readable with rasterio (%s), trying PIL", path.name, error)
-    with Image.open(path) as source:
-        source.draft("RGB", (OVERVIEW_MAX_PX * 2, OVERVIEW_MAX_PX * 2))
-        image = source.convert("RGBA")
-    background = Image.new("RGBA", image.size, (255, 255, 255, 255))
-    image = Image.alpha_composite(background, image).convert("RGB")
-    image.thumbnail((OVERVIEW_MAX_PX, OVERVIEW_MAX_PX))
-    return image
-
-
 @_safe
 def overview_chart(title: dict[str, Any], alignment: dict[str, Any], project_dir: Any, out_dir: Path,
                    tr: Translator) -> Path | None:
-    """Project overview: the ortho/hillshade image when present, else a top view of cameras and overlap footprint."""
-    relative = _d(title).get("overview_image")
-    if relative and project_dir:
-        path = Path(project_dir) / str(relative)
-        # colour_source.png is a label mask (values 0..2, almost black); fall back to the real ortho previews next to it.
-        candidates = [path] + [path.with_name(name) for name in ("preview.jpg", "ortho_4096.jpg", "ortho.png")
-                               if path.name == "colour_source.png"]
-        for candidate in candidates:
-            if not candidate.is_file():
-                continue
-            try:
-                image = _load_overview(candidate)
-                if image is None or (np.asarray(image.convert("L").resize((64, 64))).max() < 24 and candidate is not candidates[-1]):
-                    continue  # nearly black: not a photo
+    """Project overview: orthophotos or a top view of the cloud, else a top view of cameras and overlap footprint."""
+    if project_dir:
+        try:
+            from samcloud.report.overview import overview_image
+
+            image = overview_image(Path(project_dir), _d(title).get("class_set"), lambda name: tr("chart.level", name=name),
+                                   tr("chart.surroundings"), WIDTH_CM / OVERVIEW_HEIGHT_CM)
+            if image is not None:
                 target = Path(out_dir) / CHART_FILES["overview"]
                 target.parent.mkdir(parents=True, exist_ok=True)
                 image.save(target, format="PNG")
                 return target
-            except Exception as error:  # noqa: BLE001
-                LOGGER.warning("overview image %s not usable: %s", candidate, error)
+        except Exception as error:  # noqa: BLE001 - the camera map is left
+            LOGGER.warning("overview image not usable: %s", error, exc_info=True)
     xs, ys, _rms = _camera_xy(_d(alignment))
     grid = _overlap_array(_d(alignment))
     if not xs and grid is None:
@@ -322,11 +277,21 @@ def overlap_chart(alignment: dict[str, Any], out_dir: Path, tr: Translator) -> P
         return None
     cmap = sequential_cmap().copy()
     cmap.set_bad(alpha=0.0)
-    aspect = array.shape[0] / max(array.shape[1], 1)
+    x1, y1 = x0 + array.shape[1] * cell, y0 + array.shape[0] * cell
+    left, right, bottom, top = x0, x1, y0, y1
+    xs, ys, _rms = _camera_xy(_d(alignment))
+    if xs:  # points far outside (seen through a window) do not shrink the captured place to a dot
+        reach = 0.5 * max(max(xs) - min(xs), max(ys) - min(ys), 4 * cell)
+        near = (max(x0, min(xs) - reach), min(x1, max(xs) + reach), max(y0, min(ys) - reach), min(y1, max(ys) + reach))
+        size = max(near[1] - near[0], near[3] - near[2])
+        if near[0] < near[1] and near[2] < near[3] and max(x1 - x0, y1 - y0) > 2.0 * size:
+            left, right, bottom, top = near
+    aspect = (top - bottom) / (right - left)
     figure = _figure(9.5, width_cm=max(8.0, min(WIDTH_CM, 9.5 / max(aspect, 0.05) + 3.5)))
     ax = figure.add_subplot(111)
-    mappable = ax.imshow(masked, origin="lower", cmap=cmap, vmin=1, interpolation="nearest",
-                         extent=[x0, x0 + array.shape[1] * cell, y0, y0 + array.shape[0] * cell])
+    mappable = ax.imshow(masked, origin="lower", cmap=cmap, vmin=1, interpolation="nearest", extent=[x0, x1, y0, y1])
+    ax.set_xlim(left, right)
+    ax.set_ylim(bottom, top)
     _colourbar(figure, mappable, ax, tr("chart.images"))
     _axis_labels(ax, alignment, tr)
     _style(ax)
