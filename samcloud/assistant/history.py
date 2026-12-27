@@ -360,7 +360,7 @@ class History:
             from samcloud.assistant.domains.outdoor import OutdoorDomain
 
             try:
-                domain = OutdoorDomain(self.project) if self.backend.kind == "outdoor" else IndoorDomain(self.project, self.level_id)
+                domain = OutdoorDomain(self.project, self.level_id) if self.backend.kind == "outdoor" else IndoorDomain(self.project, self.level_id)
                 self._cloud.append(domain._visible_cloud())
             except Exception as error:  # noqa: BLE001 - an unreadable cloud never stops the pipeline
                 LOGGER.warning("assistant: point cloud not readable (%s)", type(error).__name__)

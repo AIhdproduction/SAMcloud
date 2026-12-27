@@ -53,6 +53,14 @@ class _Strict(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        """Unpickling does not validate: a checkpoint written before a field existed gets the default of that field, as
+        a stored JSON scene does. Every pickled model (samcloud/drone checkpoints, assistant, cad_snap) passes here."""
+        super().__setstate__(state)
+        for name, field in type(self).model_fields.items():
+            if name not in self.__dict__ and not field.is_required():
+                self.__dict__[name] = field.get_default(call_default_factory=True)
+
 
 class MaterialLayer(_Strict):
     """One layer of a layer set."""
@@ -561,10 +569,6 @@ class TreeParams(ParamsBase):
     # Measured crown profile, rows (height fraction above the crown base, rx, ry, dx, dy) in m, bottom to top; the IFC crown
     # follows it (a pole row has rx = ry = 0); None = stylised crown_shape.
     crown_profile: list[tuple[float, float, float, float, float]] | None = None
-
-    def __setstate__(self, state: dict) -> None:
-        super().__setstate__(state)
-        self.__dict__.setdefault("crown_profile", None)       # pickle written before this field existed (resumed run)
 
 
 class ShrubParams(ParamsBase):
