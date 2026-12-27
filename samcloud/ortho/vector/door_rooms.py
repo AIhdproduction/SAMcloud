@@ -563,16 +563,18 @@ def door_bounded_rooms(
         for other_index, other in enumerate(final):
             if (other.area, other_index) < (room.area, index) and cleaned.intersection(other).area > 1e-6 * upm * upm:
                 cleaned = cleaned.difference(other)
-        polygon = _largest_polygon(cleaned)
-        if polygon is not None and polygon.area > 0.0 and settings.clean_spikes:
-            from samcloud.bim.outline_guard import clean_outline
+        # Two rooms joined only by a slit at the end of a wall come apart here: the measured smaller one is a room as well.
+        parts = sorted(_polygons(cleaned), key=lambda item: -item.area)
+        for polygon in parts[:1] + [part for part in parts[1:] if part.area >= settings.min_room_m2 * upm * upm and part.intersection(evidenced).area >= 0.5 * part.area]:
+            if polygon.area > 0.0 and settings.clean_spikes:
+                from samcloud.bim.outline_guard import clean_outline
 
-            repaired, fixes = clean_outline(polygon, None, units_per_metre=upm)
-            if fixes and repaired is not None and abs(repaired.area - polygon.area) <= 0.02 * polygon.area:
-                polygon = repaired
-                stats["door_room_spikes_removed"] = stats.get("door_room_spikes_removed", 0) + 1
-        if polygon is not None and polygon.area > 0.0:
-            result.append(polygon)
+                repaired, fixes = clean_outline(polygon, None, units_per_metre=upm)
+                if fixes and repaired is not None and abs(repaired.area - polygon.area) <= 0.02 * polygon.area:
+                    polygon = repaired
+                    stats["door_room_spikes_removed"] = stats.get("door_room_spikes_removed", 0) + 1
+            if polygon.area > 0.0:
+                result.append(polygon)
     stats["door_room_area_added_m2"] = float(sum(polygon.area for polygon in result) - sum(core.area for core in cores)) / (upm * upm)
     return result, stats
 
