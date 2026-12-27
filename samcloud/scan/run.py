@@ -488,14 +488,16 @@ class ScanRun:
                                  finished=[name for name, done in parts.items() if done],
                                  failed=[name for name, done in parts.items() if not done])
 
+        # What an earlier try finished is not done again, and a review of only some storeys is short: neither teaches anything.
+        first = {name for name in ("DXF/IFC", "AI review") if name not in self.state["stages"]}
         ran = self._stage("DXF/IFC", DRAWINGS_VERSION if class_set != "outdoor" else None, [], cad, optional=True)
         drawn = self.state["stages"]["DXF/IFC"]
-        if ran and drawn["done"] and class_set == "indoor":  # outdoors the AI review is part of it
+        if ran and drawn["done"] and "DXF/IFC" in first and class_set == "indoor":  # outdoors the AI review is part of it
             self.estimator.learn_export({"dxf_ifc": drawn["seconds"]})
         if class_set == "indoor" and (drawn["done"] or drawn.get("finished")):  # never review only old drawings
             if self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True):
                 reviewed = self.state["stages"]["AI review"]
-                self.estimator.learn_export({"ai_review": reviewed["seconds"] if reviewed["done"] else 0.0})
+                self.estimator.learn_export({"ai_review": reviewed["seconds"] if reviewed["done"] and drawn["done"] and "AI review" in first else 0.0})
 
     def _parts(self, report: dict) -> dict[str, bool]:
         """Storeys by name, the outdoor zone and, if it failed, the building IFC of ``scan_cad.json``: finished or not."""

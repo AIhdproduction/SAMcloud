@@ -80,7 +80,7 @@ from samcloud.pointcloud.georeference import (
     georeference_is_control_point_based, load_georeference, save_georeference,
 )
 from samcloud.engine import alignment_switch
-from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, stage_units, stereo_units, time_range
+from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, review_units, stage_units, time_range
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
 
@@ -292,14 +292,14 @@ def _siftgpu_chosen(args, features_config: dict) -> bool:
 
 
 def _dense_fusion_units(images: int, size: int, capture_type: str) -> float:
-    """Images by the size of their maps, more when the maps must be read from disk (one thread, measured 1.8 x)."""
+    """Images, more for large cube faces and when the maps must be read from disk (one thread, measured 1.8 x)."""
     import psutil
 
     from samcloud.acquisition.preflight import PANORAMA_FACE_MAP_FRACTION
     from samcloud.colmap.alignment import fusion_fits_memory
 
     panorama = capture_type == "panorama_360"
-    units = images * (size / (1232 if panorama else 2900)) ** 2  # the sizes most times were learned with
+    units = images * (size / 1232) ** 2 if panorama else float(images)  # 360 times were learned with 1232 px faces
     pixels = images * size**2 * (PANORAMA_FACE_MAP_FRACTION if panorama else 0.75)  # photos are 4:3
     return units if fusion_fits_memory(pixels, psutil.virtual_memory().available) else units * 1.8
 
@@ -316,7 +316,7 @@ def _export_plan(args, num_images: int, capture_type: str) -> list[tuple[str, fl
         chosen, project = getattr(args, "ai_review", None), request.get("project_dir")
         override = run_override(None if chosen is None else chosen == "1", project)
         if check_active(override, resolve_settings(ai_review=override, project_dir=project))[0]:
-            plan.append(("ai_review", 1.0))
+            plan.append(("ai_review", review_units(num_images, capture_type)))
     except Exception as error:  # noqa: BLE001 - only an estimate
         print(f"WARNING: The time of the AI review is not planned: {error}")
     return plan
@@ -333,11 +333,24 @@ def expected_run_time(
     args = argparse.Namespace(
         capture_type=capture_type, class_set="indoor" if class_set == "both" else class_set, combined=class_set == "both",
         control_points_mode="none", stop_after_alignment=False, geometry_refinement="1" if capture_type == "drone_gps" else "0",
-        splat=splat, auto_dxf_time=auto_dxf and engine != "flurseg",
+        splat=splat, auto_dxf_time=auto_dxf and engine != "flurseg", classification_engine=engine,
         **{"images": None, "video": None, "recording": None, "panorama_images": None, "panorama_video": None, **sources})
     estimator = _build_estimator(args, image_count, load_global_config("colmap.yml"), resume=False, dense_max_image_size=size,
                                  prepare_units=_estimate_prepare_work(args)[0])
-    return time_range([*estimator.plan, *estimator.export], estimator.rates)
+    spread = {"classification": 2.0} if _classification_engine(args) == "flurseg" else None  # only one measurement
+    return time_range([*estimator.plan, *estimator.export], estimator.rates, spread)
+
+
+def _photo_size(args, size: int) -> int:
+    """Long side of the undistorted photos of a continued run, whose depth maps can be smaller; ``size`` without photos."""
+    from PIL import Image
+
+    try:
+        folder = Path(args.outdir).resolve() / "dense" / "images"
+        with Image.open(next(path for path in folder.rglob("*") if path.is_file())) as photo:
+            return max(photo.size)
+    except (AttributeError, OSError, TypeError, StopIteration):
+        return size
 
 
 def _build_estimator(
@@ -386,15 +399,17 @@ def _build_estimator(
         plan.append(("control_points", num_images))
     plan.append(("undistortion", num_images))
     if not args.stop_after_alignment:
-        plan += [("dense_stereo", stereo_units(num_images, size, capture_type, num_iterations=iterations,
-                                               geometric_consistency=geometric)),
+        plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
+                                              num_iterations=iterations, geometric_consistency=geometric)),
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
-        plan.append(("classification", classification_units(num_images, size, capture_type,
-                                                            "both" if combined else getattr(args, "class_set", None),
-                                                            int(getattr(args, "sam_tile_size", 1008)),
-                                                            float(getattr(args, "sam_tile_min_overlap", 0.2)))))
+        flurseg = _classification_engine(args) == "flurseg"
+        plan.append(("classification", num_images if flurseg else
+                     classification_units(num_images, _photo_size(args, size) if resume else size, capture_type,
+                                          "both" if combined else getattr(args, "class_set", None),
+                                          int(getattr(args, "sam_tile_size", 1008)),
+                                          float(getattr(args, "sam_tile_min_overlap", 0.2)))))
         if _depth_prior_settings(args) is not None:
             plan.append(("depth_prior", num_images))
         if _depth_fill_settings(args) is not None:
@@ -411,6 +426,7 @@ def _build_estimator(
             plan.append(("geometry_refinement", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
+                        classifier=_classification_engine(args),
                         feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
                         depth_provider=(_depth_prior_settings(args) or {}).get("provider"),
                         video=bool(getattr(args, "video", None)) or any(
@@ -3900,7 +3916,7 @@ def _refine_from_cache(
 def _classification_engine(args) -> str:
     """2D model for classify.py: FlurSeg only for the outdoor class set, SAM3 otherwise."""
     engine = getattr(args, "classification_engine", "sam3") or "sam3"
-    return engine if engine == "flurseg" and args.class_set == "outdoor" else "sam3"
+    return engine if engine == "flurseg" and getattr(args, "class_set", None) == "outdoor" else "sam3"
 
 
 def _writes_scores(args) -> bool:

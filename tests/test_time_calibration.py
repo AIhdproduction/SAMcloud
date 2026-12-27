@@ -21,12 +21,113 @@ def _estimator(plan, profile="drone_gps", path=None, **options):
     return now, eta.ProgressEstimator(plan, eta.RateStore(path, alpha=.5, profile=profile), clock=lambda: now[0], **options)
 
 
-def test_a_larger_cube_face_does_not_cost_as_much_more_as_it_has_pixels() -> None:
-    options = {"num_iterations": 3, "geometric_consistency": True}
-    small, large = (eta.stereo_units(100, size, "panorama_360", **options) for size in (1232, 1920))
-    assert small == pytest.approx(eta.stage_units("dense_stereo", images=100, max_image_size=1232, **options))  # learned rates stay valid
-    assert 1.8 < large / small < 2.0
-    assert eta.stereo_units(100, 1600, "drone_gps", **options) == eta.stage_units("dense_stereo", images=100, max_image_size=1600, **options)
+def _args(capture="drone_gps", **options):
+    return Namespace(**{"capture_type": capture, "class_set": "outdoor" if capture == "drone_gps" else "indoor", "control_points_mode": "none",
+                        "stop_after_alignment": False, "geometry_refinement": "0", **options})
+
+
+def _report(folder, name, started, size, reason="", engine="sam3", capture="drone_gps", **seconds):
+    (folder / name / "reports").mkdir(parents=True)
+    (folder / name / "reports" / "run_metrics_1.json").write_text(json.dumps({
+        "status": "Completed", "started_at": started, "stage_seconds": {"Feature extraction": 1, "SAM3 classification": 9, **seconds},
+        "settings": {"capture_type": capture, "class_set": "outdoor", "classification_engine": engine, "sam_tile_size": 1008,
+                     "dense_max_image_size": size, "dense_size_reason": reason}}), encoding="utf-8")
+
+
+def _learned(folder, **rates):
+    path = folder / ".samcloud_stage_rates.json"
+    path.write_text(json.dumps({"profiles": {"drone_gps": rates}}), encoding="utf-8")
+    return path
+
+
+def test_a_rate_per_photo_is_converted_with_the_sizes_of_its_runs(tmp_path) -> None:
+    path = _learned(tmp_path, classification=30.0)
+    start = eta.CAPTURE_DEFAULT_RATES["drone_gps"]["classification"]
+    assert eta.RateStore(path, profile="drone_gps").rate("classification") == start  # sizes unknown: never the other unit
+    _report(tmp_path, "video", "2026-01-02", 2300)
+    assert eta.classification_units(100, 2300, "drone_gps", "outdoor") * eta.RateStore(path, profile="drone_gps").rate(
+        "classification") == pytest.approx(3000)  # the same size takes as long as before
+    _report(tmp_path, "fast", "2026-01-04", 4000, engine="flurseg")
+    _report(tmp_path, "other", "2026-01-05", 4000, capture="camera")
+    _report(tmp_path, "photos", "2026-01-01", 2900)
+    mixed = eta.RateStore(path, alpha=1.0, profile="drone_gps")
+    assert mixed.rate("classification") == pytest.approx(30 / ((.5 + .6 * 1) / 1.6))  # the latest run counts most
+    mixed.save()
+    stored = json.loads(path.read_text(encoding="utf-8"))["profiles"]["drone_gps"]
+    assert stored["classification"] == 30 and stored["classification@12tiles"] == pytest.approx(mixed.rate("classification"))
+    _report(tmp_path, "later", "2026-01-06", 2300)
+    assert eta.RateStore(path, profile="drone_gps").rate("classification") == pytest.approx(mixed.rate("classification"))  # converted once
+
+
+def test_a_continued_run_classified_the_large_photos(tmp_path) -> None:
+    path = _learned(tmp_path, classification=30.0)
+    _report(tmp_path, "gcp", "2026-01-01", 2000, "Dense size 2000px from 2900px input", **{"Feature extraction": 0})
+    report = tmp_path / "gcp" / "reports" / "run_metrics_1.json"
+    content = json.loads(report.read_text(encoding="utf-8"))
+    del content["stage_seconds"]["Feature extraction"]
+    report.write_text(json.dumps(content), encoding="utf-8")
+    assert eta.RateStore(path, profile="drone_gps").rate("classification") == pytest.approx(30)  # 12 tiles
+    from PIL import Image
+
+    (tmp_path / "products" / "dense" / "images").mkdir(parents=True)
+    Image.new("RGB", (2900, 2175)).save(tmp_path / "products" / "dense" / "images" / "a.jpg")
+    args = _args(outdir=tmp_path / "products")
+    plan = [dict(pipeline._build_estimator(args, 10, {}, resume=resume, dense_max_image_size=2000).plan) for resume in (True, False)]
+    assert [part["classification"] for part in plan] == [10, 5]
+
+
+def test_depth_maps_and_fusion_keep_the_unit_of_their_learned_rates(monkeypatch) -> None:
+    monkeypatch.setattr("psutil.virtual_memory", lambda: SimpleNamespace(available=100 * 2**30))
+    panorama = dict(pipeline._build_estimator(_args("panorama_360"), 100, {}, resume=True, dense_max_image_size=960).plan)
+    assert panorama["dense_stereo"] == pytest.approx(200 * (960 / 3200) ** 2)
+    assert dict(pipeline._build_estimator(_args(), 100, {}, resume=True, dense_max_image_size=2000).plan)["dense_fusion"] == 100
+
+
+def test_a_small_project_has_a_short_review(monkeypatch) -> None:
+    monkeypatch.setattr(pipeline, "PROJECT_ROOT", pipeline.Path("X:/none"))
+    monkeypatch.setattr("samcloud.dxf.ai_review.check_active", lambda *_: (True, ""))
+    review = lambda count, profile: eta.review_units(count, profile) * eta.CAPTURE_DEFAULT_RATES[profile]["ai_review"]  # noqa: E731
+    assert review(3, "drone_gps") < 300 and review(200, "drone_gps") == review(5000, "drone_gps") == 13000
+    assert review(5000, "panorama_360") <= 7000 and review(60, "panorama_360") < 600
+    options = {"class_set": "outdoor", "frame_interval": 1.0}
+    assert pipeline.expected_run_time("drone_gps", 3, 4000, **options)[1] < 3600
+    low, high = pipeline.expected_run_time("drone_gps", 42, 2900, **options)
+    assert low < 5400 < high
+
+
+def test_flurseg_is_not_counted_and_not_learned_as_sam3(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(pipeline, "PROJECT_ROOT", tmp_path)
+    sam, flurseg = (pipeline.expected_run_time("drone_gps", 300, 2900, class_set="outdoor", auto_dxf=False, frame_interval=1.0,
+                                               engine=engine) for engine in ("sam3", "flurseg"))
+    assert sam[1] - flurseg[1] > 300 * 30
+    estimator = pipeline._build_estimator(_args(classification_engine="flurseg"), 300, {}, resume=True, dense_max_image_size=2900)
+    assert dict(estimator.plan)["classification"] == 300 and estimator.rates.rate("classification") == eta.FLURSEG_RATE
+    estimator.rates.update("classification", 900, 300)
+    path = tmp_path / "rates.json"
+    estimator.rates.path = path
+    estimator.rates.save()
+    stored = json.loads(path.read_text(encoding="utf-8"))["profiles"]["drone_gps"]
+    assert stored["classification@flurseg"] > 2 and "classification@12tiles" not in stored
+
+
+@pytest.mark.parametrize("earlier, first_drawn, learned", [(False, True, {"dxf_ifc": 1, "ai_review": 1}), (True, True, {}), (False, False, {})])
+def test_a_repeated_or_partial_scan_export_teaches_nothing(tmp_path, monkeypatch, earlier, first_drawn, learned) -> None:
+    from samcloud.scan import run as scan_run
+
+    seconds, scan = {}, object.__new__(scan_run.ScanRun)
+    scan.reports, scan.project = tmp_path, tmp_path
+    scan.state = {"stages": {"DXF/IFC": {"done": False}, "AI review": {"done": False}} if earlier else {}}
+    scan.estimator = SimpleNamespace(learn_export=lambda new: seconds.update({key: 1 for key, value in new.items() if value}))
+
+    def stage(name, *_args, **_options):
+        done = first_drawn or name == "AI review"
+        scan.state["stages"][name] = {"done": done, "seconds": 5.0, "finished": ["level_1"]}
+        return True
+
+    monkeypatch.setattr(scan, "_stage", stage, raising=False)
+    monkeypatch.setattr(scan, "_workflow", dict, raising=False)
+    scan._drawings("indoor")
+    assert seconds == learned
 
 
 def test_both_scenes_are_classified_twice() -> None:

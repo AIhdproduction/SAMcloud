@@ -40,7 +40,6 @@ DEFAULT_RATES: dict[str, float] = {
 PHOTO_RATES: dict[str, float] = {
     **DEFAULT_RATES,
     "dense_stereo": 18.5,
-    "dense_fusion": 1.4,           # per image of 2900 px
     "splat": 2.8,
     "classification": 37.0,        # per photo of 12 SAM tiles (3.1 s per tile)
     "point_cleaning": 1.6,
@@ -48,7 +47,7 @@ PHOTO_RATES: dict[str, float] = {
     "superpoint_vote": 0.75,
     "geometry_refinement": 3.2,
     "dxf_ifc": 5.0,                # per image: outdoor model, DXF and IFC
-    "ai_review": 13000.0,          # per project
+    "ai_review": 65.0,             # per image up to 200, see review_units: at most 13000 s
 }
 
 # Separate starting rates and separately learned rates per capture type: a
@@ -62,7 +61,7 @@ PANORAMA_RATES: dict[str, float] = {
     "mapping": 0.2,                # 0.07 to 1, more in large buildings
     "tiepoint_filtering": 0.135,
     "undistortion": 0.004,
-    "dense_stereo": 13.0,          # per unit, see stereo_units
+    "dense_stereo": 14.7,
     "dense_fusion": 0.31,          # per face of 1232 px
     "splat": 2.8,                  # one run
     "classification": 2.4,         # per SAM tile; a face up to 2016 px is one tile
@@ -74,7 +73,7 @@ PANORAMA_RATES: dict[str, float] = {
     "superpoint_vote": 0.75,
     "geometry_refinement": 0.8,
     "dxf_ifc": 0.5,                # per face
-    "ai_review": 7000.0,           # per project
+    "ai_review": 5.8,              # per face up to 1200, see review_units: at most 7000 s
 }
 # Laser scans: measured on parts of two buildings (RTX 4090, 2026-12); panorama = six cube faces of 3-4k pixels.
 SCAN_RATES: dict[str, float] = {
@@ -86,6 +85,7 @@ SCAN_RATES: dict[str, float] = {
     "dxf_ifc": 5.0,                # per panorama
     "ai_review": 290.0,            # per panorama (all storeys and the surroundings)
 }
+FLURSEG_RATE = 2.0  # classification of a photo with FlurSeg (measured in one project, see README)
 VIDEO_PREPARE_RATE = 0.9  # per frame taken from a normal video; photos need no preparation
 # Stages whose speed depends on the feature engine. Their plain keys in the file hold SiftGPU times, which are
 # up to 45 times shorter; every other engine learns under "<stage>@<engine>".
@@ -94,8 +94,8 @@ ENGINE_STAGES = ("feature_extraction", "matching")
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
     "drone_gps": {**PHOTO_RATES, "mapping": 4.0, "tiepoint_filtering": 1.3},
-    "camera": {**PHOTO_RATES, "mapping": 0.75, "tiepoint_filtering": 0.1, "undistortion": 0.01, "dense_fusion": 1.0,
-               "dxf_ifc": 0.5, "ai_review": 7000.0},  # two phone videos
+    "camera": {**PHOTO_RATES, "mapping": 0.75, "tiepoint_filtering": 0.1, "undistortion": 0.01, "dense_fusion": 0.54,
+               "dxf_ifc": 0.5, "ai_review": 35.0},  # two phone videos
     "panorama_360": PANORAMA_RATES,
 }
 
@@ -103,7 +103,7 @@ CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
 UNSTEADY = frozenset({"mapping", "tiepoint_filtering", "control_points", "splat"})
 # How far the projects lie from the estimate (four of five within this factor), 1.5 where nothing is listed.
 SPREAD: dict[str, float] = {
-    "dense_stereo": 1.35, "classification": 1.35, "matching": 1.8, "mapping": 4.0, "tiepoint_filtering": 2.5, "dense_fusion": 1.7,
+    "dense_stereo": 1.35, "classification": 1.35, "matching": 1.8, "mapping": 4.0, "tiepoint_filtering": 2.5, "dense_fusion": 2.2,
     "splat": 1.8, "point_cleaning": 2.0, "surface_fusion": 2.5, "superpoint_vote": 2.0, "scan_import": 2.0, "scan_images": 2.5,
     "dxf_ifc": 5.0, "ai_review": 2.5,
 }
@@ -179,12 +179,10 @@ def stage_units(
     return float(images)
 
 
-def stereo_units(images: int, size: int, capture_type: str | None, **options) -> float:
-    """``stage_units`` of the depth maps. A cube face needs a fixed part of its time whatever its size: 1920 px take 1.9
-    times as long as 1232 px, not 2.4 times. Units of 1232 px stay the same, so learned rates stay valid."""
-    if capture_type != "panorama_360":
-        return stage_units("dense_stereo", images=images, max_image_size=size, **options)
-    return stage_units("dense_stereo", images=images, max_image_size=1232, **options) * (0.4 + 0.6 * (size / 1232) ** 2)
+def review_units(images: int, capture_type: str | None) -> float:
+    """Photos the AI review counts: a small project takes less, from about 200 photos (1200 cube faces) on the time no
+    longer grows with their number (finished projects of 122 to 812 photos: 1.5 to 6 hours)."""
+    return float(min(images, 1200 if capture_type == "panorama_360" else 200))
 
 
 def scan_plan(points: float, panoramas: int, tiles: float) -> list[tuple[str, float]]:
@@ -221,6 +219,30 @@ def classification_units(images: int, size: int, capture_type: str | None, class
     return images * tiles / (1 if square else 12)
 
 
+def _photo_share(path: Path, capture_type: str) -> float | None:
+    """How many images of 12 tiles a photo of the runs counts that taught the classification rate of ``path``, the
+    latest run most. The sizes stand in the reports of the projects beside the file; None when there is none."""
+    runs = {}
+    for file in path.parent.glob("*/reports/run_metrics_*.json"):
+        try:
+            report = json.loads(file.read_text(encoding="utf-8"))
+            settings, seconds = report["settings"], report["stage_seconds"]
+            if (report["status"] != "Completed" or settings["capture_type"] != capture_type or not seconds.get("SAM3 classification")
+                    or settings.get("classification_engine", "sam3") != "sam3"):
+                continue
+            size = int(settings["dense_max_image_size"])
+            source = re.search(r"from (\d+)px input", settings.get("dense_size_reason") or "")
+            if source and "Feature extraction" not in seconds:  # continued: smaller depth maps of the same photos
+                size = int(source[1])
+            share = classification_units(1, size, capture_type, settings.get("class_set"), int(settings.get("sam_tile_size", 1008)))
+            if share > 1 / 12:  # photos of a single tile had another unit
+                runs[report["started_at"]] = share
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    weights = [(0.6 ** age, runs[start]) for age, start in enumerate(sorted(runs, reverse=True))]
+    return sum(weight * share for weight, share in weights) / sum(weight for weight, _ in weights) if weights else None
+
+
 class RateStore:
     """Self-learning seconds-per-unit rates, persisted as JSON (exponential moving average).
 
@@ -230,7 +252,8 @@ class RateStore:
     """
 
     def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
-                 feature_engine: str = "commercial", depth_provider: str | None = None, video: bool = False) -> None:
+                 feature_engine: str = "commercial", depth_provider: str | None = None, video: bool = False,
+                 classifier: str = "sam3") -> None:
         self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
                             for stage in ENGINE_STAGES}
         if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
@@ -240,6 +263,9 @@ class RateStore:
             self._stored_key["classification"] = "classification@tile"  # plain key: per face, also of faces cut into 9 tiles
         elif profile in ("drone_gps", "camera"):  # the plain key mixes photos (nothing to do) and frames of videos
             self._stored_key["prepare_images"] = f"prepare_images@{'video' if video else 'photos'}"
+            self._stored_key["classification"] = "classification@12tiles"  # plain key: per photo, whatever its size
+        if classifier == "flurseg":
+            self._stored_key["classification"] = "classification@flurseg"
         self.path = path
         self.alpha = alpha
         self.profile = profile
@@ -247,6 +273,8 @@ class RateStore:
         self.rates: dict[str, float] = dict(defaults)
         if video and profile in ("drone_gps", "camera"):
             self.rates["prepare_images"] = VIDEO_PREPARE_RATE
+        if classifier == "flurseg":
+            self.rates["classification"] = FLURSEG_RATE
         if path is not None and path.is_file():
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
@@ -255,6 +283,11 @@ class RateStore:
                     value = float(learned.get(self._stored_key.get(key, key), 0))
                     if value > 0:
                         self.rates[key] = value
+                earlier = float(learned.get("classification", 0))  # per photo: needs the photo sizes of its runs
+                if self._stored_key.get("classification") == "classification@12tiles" not in learned and earlier > 0:
+                    share = _photo_share(path, profile)
+                    if share:
+                        self.rates["classification"] = earlier / share
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
 

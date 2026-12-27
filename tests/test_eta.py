@@ -257,8 +257,7 @@ def test_fusion_from_disk_is_planned_longer(monkeypatch) -> None:
     monkeypatch.setattr("psutil.virtual_memory", lambda: SimpleNamespace(available=100 * 2**30))
     assert _dense_fusion_units(2778, 1232, "panorama_360") == 2778
     assert _dense_fusion_units(4626, 1920, "panorama_360") == pytest.approx(4626 * (1920 / 1232) ** 2 * 1.8)
-    assert _dense_fusion_units(300, 2900, "drone_gps") == 300
-    assert _dense_fusion_units(300, 1450, "drone_gps") == 75  # a quarter of the pixels
+    assert _dense_fusion_units(300, 3200, "drone_gps") == 300
 
 
 def test_long_360_recordings_plan_and_follow_the_loop_matching() -> None:
