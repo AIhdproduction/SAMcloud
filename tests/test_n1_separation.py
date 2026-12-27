@@ -280,6 +280,8 @@ def test_the_outline_keeps_inner_corners_and_loses_raster_steps():
     outline = inner_corners(cells)
     assert outline.symmetric_difference(cross).area < 0.06 * cross.area and len(outline.exterior.coords) - 1 <= 16  # 12 corners
     assert inner_corners(box(0, 0, 14, 10)) is None  # nearly convex: the hull of the points as before
+    frayed = unary_union([box(0, 0, 40, 6), *(box(x, -2 - x % 3, x + 1.5, 7 + x % 2) for x in range(0, 40, 3))])
+    assert inner_corners(frayed) is None  # gaps in the measured roof are no corners
 
 
 def test_no_wedge_along_a_wall_that_runs_away():

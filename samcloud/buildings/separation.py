@@ -38,6 +38,7 @@ DEFAULT_SEPARATION: dict[str, object] = {
     "seam_gap_m": 2.0,             # touching buildings: the lower one is drawn on to the wall of the higher one over at most this distance
 }
 
+MIN_STRAIGHT_SHARE = 0.6  # of the outline of a completely measured roof
 OVERHANG_REACH_M = 1.5  # a roof running on further than this beyond the wall is no overhang
 
 
@@ -277,13 +278,17 @@ def with_overhang(config: dict, report: list[dict], building_id: int, outline: P
 
 
 def inner_corners(cells: Polygon | None, convex_share: float = 0.9, jog_m: float = 0.5) -> Polygon | None:
-    """The outline of an area of roof cells without its raster steps; None for an area that is nearly convex: there the
-    hull of the points is as good and straighter."""
+    """The outline of an area of roof cells without its raster steps; None for an area that is nearly convex (the hull of
+    the points is as good there and straighter) or frayed: less than ``MIN_STRAIGHT_SHARE`` of its outline in edges of
+    3 m or more means gaps in the measured roof, no walls."""
     if cells is None or cells.is_empty or cells.area > convex_share * cells.convex_hull.area:
         return None
     straight = cells.simplify(0.35)  # first the raster steps, so that the corners stay sharp
     smooth = _largest(straight.buffer(jog_m, join_style=2).buffer(-2.0 * jog_m, join_style=2).buffer(jog_m, join_style=2)).simplify(0.4)
-    return Polygon(smooth.exterior) if smooth.is_valid and abs(smooth.area - cells.area) < 0.1 * cells.area else None
+    if smooth.is_empty or not smooth.is_valid or abs(smooth.area - cells.area) >= 0.1 * cells.area:
+        return None
+    lengths = np.linalg.norm(np.diff(np.asarray(smooth.exterior.coords)[:, :2], axis=0), axis=1)
+    return Polygon(smooth.exterior) if lengths[lengths >= 3.0].sum() >= MIN_STRAIGHT_SHARE * lengths.sum() else None
 
 
 def out_to_roof_edge(footprint: Polygon, dsm_xyz: np.ndarray, exclude=None, reach_m: float = OVERHANG_REACH_M, min_m: float = 0.15) -> Polygon:
