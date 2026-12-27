@@ -86,6 +86,14 @@
     "ready": "Bereit",
     "not_needed_scan": "Nicht nötig (Scan)"
   },
+  "count": {
+    "cameras_one": "1 Kamera",
+    "cameras_many": "{count} Kameras",
+    "stations_one": "1 Station",
+    "stations_many": "{count} Stationen",
+    "approximate": "ca. {text}",
+    "aligned": "{registered}/{total} abgeschlossen"
+  },
   "apriltag": {
     "pending": "AprilTag-Suche folgt",
     "found_one": "1 AprilTag gefunden",

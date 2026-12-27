@@ -19,6 +19,7 @@ from samcloud.app.components.splat_section import render_splat_step
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
     apriltag_step_display,
+    camera_step_display,
 )
 from samcloud.app.dxf_time import dxf_ifc_created, dxf_ifc_seconds
 from samcloud.app.layout import render_page
@@ -620,6 +621,19 @@ def _step_text(project: dict | None, key: str | None, status: str) -> str:
     return t("home.status.not_needed_scan") if key in _SCAN_SKIPPED and is_scan(project) else _status_text(status)
 
 
+def _set_step_text(label: ui.label, project: dict | None, key: str | None, status: str, text: str) -> None:
+    """Show the status text of a step; steps 1 and 2 with the number of cameras when it is known."""
+    counted = camera_step_display(project, state.active_project_directory, key or "", status, text)
+    label.set_text(counted[0] if counted else text)
+    # CSS capitalize would capitalize every word; translated statuses and texts with a number are cased already.
+    if counted or current_language() != "en":
+        label.style("text-transform:none")
+    else:
+        label.style(remove="text-transform:none")
+    label.classes(add="text-amber-4" if counted and counted[1] else "",
+                  remove="" if counted and counted[1] else "text-amber-4")
+
+
 def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -> dict:
     """Overlay live pipeline progress onto persisted workflow statuses."""
     if project is None:
@@ -1006,10 +1020,8 @@ def _render_workflow(project: dict | None) -> None:
                     else _dxf_status_display(dxf_step) if key == "dxf"
                     else _step_text(project, key, status)
                 )
-                status_label = ui.label(status_text).classes("sam-step-status")
-                if current_language() != "en":
-                    # Translated statuses are already cased correctly; CSS capitalize would capitalize every word.
-                    status_label.style("text-transform:none")
+                status_label = ui.label().classes("sam-step-status")
+                _set_step_text(status_label, project, key, status, status_text)
                 status_labels[key] = status_label
                 if key == "dxf":
                     status_label.mark("home-dxf-step-status")
@@ -1141,7 +1153,7 @@ def _render_workflow(project: dict | None) -> None:
                         text, kind = _control_points_display(current_project, value, current_progress)
                     else:
                         text = _step_text(current_project, stage, value)
-                    label.set_text(text)
+                    _set_step_text(label, current_project, stage, value, text)
                     if stage in step_elements:
                         step_elements[stage].classes(
                             replace=_step_class(_WORKFLOW_INDEX[stage], stage, value, current_project, kind)

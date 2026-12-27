@@ -86,6 +86,14 @@
     "ready": "ready",
     "not_needed_scan": "Not needed (scan)"
   },
+  "count": {
+    "cameras_one": "1 camera",
+    "cameras_many": "{count} cameras",
+    "stations_one": "1 station",
+    "stations_many": "{count} stations",
+    "approximate": "approx. {text}",
+    "aligned": "{registered}/{total} completed"
+  },
   "apriltag": {
     "pending": "AprilTag search pending",
     "found_one": "1 AprilTag found",
