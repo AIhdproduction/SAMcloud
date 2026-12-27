@@ -16,7 +16,7 @@ from shapely.ops import unary_union
 
 from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 from samcloud.dxf.las_source import Frame
-from samcloud.dxf.state import DxfProjectState, resolve_frame_origin, save_state
+from samcloud.dxf.state import DxfProjectState, load_state, resolve_frame_origin, save_state
 from samcloud.scan_cad.levels import complete_levels, detect_scan_levels, storey_area, storey_token, wall_yaw
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.scan_cad.project import activate_scan_profile, set_map_reference, storey_cloud
@@ -221,6 +221,69 @@ def test_outdated_storey_cloud_is_refused(tmp_path):
         file.write(b"x")
     with pytest.raises(RuntimeError, match="outdated"):
         storey_cloud(tmp_path, "level_1")
+
+
+def _older_split(project: Path) -> Path:
+    """The storey clouds as an older version left them."""
+    path = project / "products" / "scan_cad" / "clouds.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**manifest, "split_key": "older"}), encoding="utf-8")
+    return path
+
+
+def test_a_storey_drawn_again_never_uses_clouds_an_older_version_split(tmp_path, monkeypatch):
+    from samcloud.bim import building_export
+    from samcloud.dxf import jobs
+    from samcloud.scan_cad import run as scan_run
+    from samcloud.scan_cad.split import clouds_state
+
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(Path(__file__).resolve().parents[1] / "config" / "scan_profile.yaml"))
+    monkeypatch.delenv(scan_run.PART_OF_RUN_ENV, raising=False)
+    source, _ = _split_project(tmp_path)
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    splits, real = [], scan_run.split_project
+    monkeypatch.setattr(scan_run, "plan_frame", lambda *_: Frame(np.zeros(3)))
+    monkeypatch.setattr(scan_run, "split_project", lambda *given: (splits.append(1), real(*given))[1])
+    monkeypatch.setattr(scan_run, "_job", lambda *_: None)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda *_: {"written": True})
+    assert clouds_state(tmp_path, source) == "current"
+    scan_run.run(tmp_path, source, ["level_1"])
+    assert jobs._storey_source(tmp_path, source, "level_2").name == "level_2.las" and not splits  # the same clouds are kept
+    _older_split(tmp_path)
+    assert clouds_state(tmp_path, source) == "old"
+    scan_run.run(tmp_path, source, ["level_1"])  # --levels
+    assert len(splits) == 1 and clouds_state(tmp_path, source) == "current"
+    _older_split(tmp_path)
+    jobs._storey_source(tmp_path, source, "level_1")  # one storey on the DXF page
+    assert len(splits) == 2 and clouds_state(tmp_path, source) == "current"
+    state = load_state(tmp_path)
+    state.levels[1]["floor_z"] = 4.3
+    save_state(tmp_path, state)
+    assert clouds_state(tmp_path, source) == "other"  # refused as before, the storeys are to be detected again
+    with pytest.raises(RuntimeError, match="outdated"):
+        jobs._storey_source(tmp_path, source, "level_2")
+
+
+def test_a_full_run_splits_only_when_the_clouds_would_change(tmp_path, monkeypatch):
+    from samcloud.bim import building_export
+    from samcloud.scan_cad import outdoor
+    from samcloud.scan_cad import run as scan_run
+
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(Path(__file__).resolve().parents[1] / "config" / "scan_profile.yaml"))
+    source, _ = _split_project(tmp_path)
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    splits, real = [], scan_run.split_project
+    monkeypatch.setattr(scan_run, "plan_frame", lambda *_: Frame(np.zeros(3)))
+    monkeypatch.setattr(scan_run, "split_project", lambda *given: (splits.append(1), real(*given))[1])
+    monkeypatch.setattr(scan_run, "_job", lambda *_: None)
+    monkeypatch.setattr(outdoor, "write_site_project", lambda *_: None)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda *_: {"written": True})
+    scan_run.run(tmp_path, source)
+    assert not splits
+    (tmp_path / "reports" / "scan_cad.json").write_text("{}", encoding="utf-8")
+    _older_split(tmp_path)
+    scan_run.run(tmp_path, source)
+    assert len(splits) == 1
 
 
 def test_photo_projects_never_see_the_scan_profile(tmp_path, monkeypatch):
