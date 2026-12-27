@@ -16,6 +16,7 @@ from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
+from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
@@ -370,7 +371,10 @@ class ProcessingManager:
         minimum_points = int(settings.get("min_points", 3))
         minimum_observations = int(settings.get("min_observations_per_point", 2))
         control_points = project_directory / "control_points"
-        points = read_control_points(control_points / "control_points.csv")
+        try:
+            points = read_control_points(control_points / "control_points.csv")
+        except ValueError as error:
+            raise ValueError(control_point_error_text(error)) from error
         detections = load_detections(control_points / "detections.json")
         observations = load_observations(control_points / "observations.json")
         usable = sum(

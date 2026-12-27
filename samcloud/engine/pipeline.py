@@ -4421,6 +4421,11 @@ def main():
     if args.control_points_mode == "automatic" and not (control_points_dir / "control_points.csv").is_file():
         print("Automatic control points skipped: control_points/control_points.csv is missing.")
         args.control_points_mode = "none"
+    if args.control_points_mode == "automatic":  # an unusable file stops the run now, not after the alignment
+        try:
+            read_control_points(control_points_dir / "control_points.csv")
+        except ValueError as error:
+            raise SystemExit(f"control_points/control_points.csv: {error}") from error
     classified_output = (
         Path(args.classified_output).resolve()
         if args.classified_output

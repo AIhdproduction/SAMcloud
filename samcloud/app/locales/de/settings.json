@@ -122,8 +122,9 @@
       "present": "Vorhandene Datei {file} · Punkte: {count} ({names})",
       "read": "{file} · gelesene Punkte: {count}",
       "replaces": "Importieren ersetzt die vorhandene Datei.",
-      "no_points": "Die Datei enthält keine Punkte.",
-      "saved": "Passpunkte importiert. Der nächste Lauf wertet sie aus."
+      "not_lv95": "Diese Punkte liegen ausserhalb von LV95 (E 2'480'000–2'840'000, N 1'070'000–1'300'000): {names}. Das sieht nach WGS84 oder LV03 aus. Der Import ist trotzdem möglich.",
+      "saved": "Passpunkte importiert. Der nächste Lauf wertet sie aus.",
+      "saved_button": "Passpunkte importiert. Ausgewertet werden sie beim nächsten Lauf: in der Übersicht «{button}» wählen."
     }
   }
 }

@@ -18,7 +18,26 @@ OUTPUT_COLUMNS = (*REQUIRED_COLUMNS, "role")
 # images. Coordinates use image pixels with a top-left origin; pixel centres are
 # at (0.5, 0.5), matching COLMAP's camera projection convention.
 OBSERVATION_REQUIRED_KEYS = ("image", "u", "v")
+
+# English texts of ControlPointFileError; the app shows control_points.file_error.<key> in its language.
+FILE_ERRORS = {
+    "encoding": "The file cannot be read as text. Save it as CSV in UTF-8.",
+    "empty": "The file contains no points.",
+    "missing_columns": "Missing columns: {columns}. Expected are name, x, y and z.",
+    "duplicate_columns": "Columns that appear more than once: {columns}. Each of name, x, y, z and role may appear only once.",
+    "too_many_values": "Point “{point}”, line {line}: more values than columns.",
+    "coordinate": "Point “{point}”, line {line}: the coordinate {column} is missing or not a valid number (read: “{value}”).",
+    "role": "Point “{point}”, line {line}: unknown role “{value}”. Allowed are pass and control.",
+}
 DETECTION_STATUSES = {"accepted", "needs_review", "disabled", "not_found"}
+
+
+class ControlPointFileError(ValueError):
+    """A point file that cannot be used; ``key`` and ``params`` select the translated text."""
+
+    def __init__(self, key: str, **params: object) -> None:
+        super().__init__(FILE_ERRORS[key].format(**params))
+        self.key, self.params = key, params
 
 
 def read_control_points(csv_path: Path) -> pd.DataFrame:
@@ -26,18 +45,29 @@ def read_control_points(csv_path: Path) -> pd.DataFrame:
 
     The returned table always includes a normalised ``role`` column containing
     either ``pass`` (used for adjustment) or ``control`` (check point only).
+    A file with an unusable value is refused as a whole (:class:`ControlPointFileError`).
     """
-    text = csv_path.read_text(encoding="utf-8-sig")
-    points = _read_delimited_control_points(text)
-    missing_columns = set(REQUIRED_COLUMNS) - set(points.columns)
-    if missing_columns:
-        missing = ", ".join(sorted(missing_columns))
-        raise ValueError(f"Control point CSV is missing columns: {missing}")
+    try:
+        text = csv_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ControlPointFileError("encoding") from error
+    points, lines = _read_delimited_control_points(text)
     result = points.loc[:, list(REQUIRED_COLUMNS)].copy()
     for column in ("x", "y", "z"):
-        result[column] = pd.to_numeric(result[column], errors="raise")
+        cleaned = result[column].astype(str).str.replace("'", "", regex=False).str.replace(",", ".", regex=False)
+        numbers = pd.to_numeric(cleaned, errors="coerce")
+        for index in np.flatnonzero(~np.isfinite(numbers.to_numpy(dtype=float)))[:1]:
+            raise ControlPointFileError("coordinate", point=result["name"].iloc[index], line=lines[index], column=column,
+                                        value=result[column].iloc[index])
+        result[column] = numbers
     roles = points["role"] if "role" in points.columns else pd.Series("", index=points.index)
-    result["role"] = [_normalise_role(role, name) for role, name in zip(roles, result["name"], strict=True)]
+    normalised = []
+    for role, name, line in zip(roles, result["name"], lines, strict=True):
+        try:
+            normalised.append(_normalise_role(role, name))
+        except ValueError as error:
+            raise ControlPointFileError("role", point=name, line=line, value=role) from error
+    result["role"] = normalised
     return result.loc[:, list(OUTPUT_COLUMNS)]
 
 
@@ -66,32 +96,43 @@ def apply_roles(points: pd.DataFrame, roles: dict[str, object]) -> pd.DataFrame:
     return result
 
 
-def _read_delimited_control_points(text: str) -> pd.DataFrame:
-    """Read semicolon, tab, or whitespace point lists without locale surprises."""
-    rows = [line.strip() for line in text.splitlines() if line.strip()]
+def _read_delimited_control_points(text: str) -> tuple[pd.DataFrame, list[int]]:
+    """Read semicolon, tab, or whitespace point lists without locale surprises; also the line of every point."""
+    numbered = [(number, line.strip()) for number, line in enumerate(text.splitlines(), 1) if line.strip()]
+    rows, lines = [row for _, row in numbered], [number for number, _ in numbered]
     if not rows:
-        return pd.DataFrame(columns=list(REQUIRED_COLUMNS))
+        raise ControlPointFileError("empty")
     delimiter = _detect_delimiter(rows)
     split = (lambda line: [part.strip() for part in line.split(delimiter)]) if delimiter else (lambda line: re.split(r"\s+", line.strip()))
     values = [split(row) for row in rows]
     header = [value.strip().lower() for value in values[0]]
-    has_header = set(REQUIRED_COLUMNS).issubset(header)
-    if not has_header and len(values[0]) >= 4:
-        has_header = not _coordinates_are_numeric(values[0][1:4], decimal_comma=delimiter != ",")
+    has_header = set(REQUIRED_COLUMNS).issubset(header) or len(values[0]) < 4
+    if not has_header and not _coordinates_are_numeric(values[0][1:4], decimal_comma=delimiter != ","):
+        # One wrong or empty coordinate does not make the first point a header.
+        has_header = bool(set(REQUIRED_COLUMNS) & set(header)) or not any(
+            not value or _coordinates_are_numeric([value], decimal_comma=delimiter != ",") for value in values[0][1:4])
     if has_header:
         columns = header
-        data = values[1:]
+        duplicates = [column for column in OUTPUT_COLUMNS if header.count(column) > 1]
+        if duplicates:
+            raise ControlPointFileError("duplicate_columns", columns=", ".join(duplicates))
+        missing = [column for column in REQUIRED_COLUMNS if column not in header]
+        if missing:
+            raise ControlPointFileError("missing_columns", columns=", ".join(missing))
+        data, lines = values[1:], lines[1:]
+        if not data:
+            raise ControlPointFileError("empty")
+        for row, line in zip(data, lines, strict=True):
+            if any(row[len(columns):]):
+                raise ControlPointFileError("too_many_values", point=row[header.index("name")], line=line)
     else:
         # Agisoft exports may add accuracy columns. Only a recognised fifth
         # value is a role; later columns are intentionally ignored.
         include_role = len(values[0]) > 4 and _is_role(values[0][4])
         columns = list(REQUIRED_COLUMNS) + (["role"] if include_role else [])
         data = [row[:5] if include_role else row[:4] for row in values]
-    points = pd.DataFrame(data, columns=columns)
-    for column in ("x", "y", "z"):
-        if column in points:
-            points[column] = points[column].astype(str).str.replace("'", "", regex=False).str.replace(",", ".", regex=False)
-    return points
+    width = len(columns)
+    return pd.DataFrame([(row + [""] * width)[:width] for row in data], columns=columns), lines
 
 
 def _detect_delimiter(rows: list[str]) -> str | None:

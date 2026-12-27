@@ -122,8 +122,9 @@
       "present": "Existing file {file} · points: {count} ({names})",
       "read": "{file} · points read: {count}",
       "replaces": "Importing replaces the existing file.",
-      "no_points": "The file contains no points.",
-      "saved": "Control points imported. The next run evaluates them."
+      "not_lv95": "These points lie outside LV95 (E 2'480'000–2'840'000, N 1'070'000–1'300'000): {names}. This looks like WGS84 or LV03. They can be imported anyway.",
+      "saved": "Control points imported. The next run evaluates them.",
+      "saved_button": "Control points imported. The next run evaluates them: choose “{button}” on the overview."
     }
   }
 }

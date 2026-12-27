@@ -11,6 +11,7 @@ import pandas as pd
 from nicegui import events, ui
 
 from samcloud.app.components.protocol_panel import render_protocol_panel
+from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import t
 from samcloud.app.layout import render_page
 from samcloud.app.gcp_review import has_apriltag_review_data
@@ -84,7 +85,15 @@ def render() -> None:
         preview = {"report": None, "error": ""}
         pending_import: dict[str, object] = {"points": None}
 
-        def points(): return read_control_points(csv_path) if csv_path.exists() else None
+        file_problem = {"text": ""}
+
+        def points():
+            file_problem["text"] = ""
+            try:
+                return read_control_points(csv_path) if csv_path.exists() else None
+            except (OSError, ValueError) as error:  # the page stays usable, so a corrected file can be imported
+                file_problem["text"] = f"{csv_path.name}: {control_point_error_text(error)}"
+                return None
         def clicks(): return load_observations(observations_path)
         def save_crs(event: events.ValueChangeEventArguments) -> None:
             settings["crs"] = event.value; state.projects.save(project_directory, project)
@@ -107,7 +116,9 @@ def render() -> None:
                 await event.file.save(upload)
                 try:
                     pending_import["points"] = read_control_points(upload)
-                except ValueError as error: ui.notify(str(error), type="negative")
+                except ValueError as error:
+                    pending_import["points"] = None
+                    ui.notify(control_point_error_text(error), type="negative")
                 import_table.refresh()
             ui.upload(on_upload=import_csv, auto_upload=True, label=t("control_points.coordinates.import_upload")).props("accept=.csv,.txt,.dat").classes("q-mt-md")
         with ui.card().classes("w-full"):
@@ -278,7 +289,8 @@ def render() -> None:
                 return
             control_points = points()
             if control_points is None:
-                ui.label(t("control_points.table.empty")).classes("sam-muted q-mt-md"); return
+                ui.label(file_problem["text"] or t("control_points.table.empty")).classes(
+                    "text-red-4 q-mt-md" if file_problem["text"] else "sam-muted q-mt-md"); return
             current = clicks()
             report_path = project_directory / "reports" / "control_points_report.json"
             residuals = {}
@@ -344,7 +356,7 @@ def render() -> None:
                     )
                     preview["error"] = ""
                 except (OSError, ValueError) as error:
-                    preview["report"] = None; preview["error"] = str(error)
+                    preview["report"] = None; preview["error"] = control_point_error_text(error)
                 preview_panel.refresh()
             ui.button(t("control_points.mark.check"), icon="rule", on_click=check_control_points).props("outline").classes("sam-button-secondary q-mt-md q-ml-sm")
 
