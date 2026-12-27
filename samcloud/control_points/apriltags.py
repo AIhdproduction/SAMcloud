@@ -32,6 +32,7 @@ DETECTIONS_SCHEMA_VERSION = 1
 WARNING_NO_TAGS = "Keine AprilTags gefunden – Modell bleibt unskaliert"
 WARNING_NO_CONTROL = "Nur {n} AprilTag(s) gefunden – keine Kontrolle möglich"
 WARNING_GEOREF_UNAVAILABLE = "Weniger als 3 eingemessene AprilTags – nur Maßstab"
+WARNING_GEOREF_FAILED = "AprilTag-Georeferenzierung: Qualitätsprüfung nicht bestanden – Review nötig"
 MIN_COLLINEARITY_RATIO = 0.1
 MIN_GEOREF_TAGS = 3
 

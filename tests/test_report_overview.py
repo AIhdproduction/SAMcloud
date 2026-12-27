@@ -207,3 +207,171 @@ def test_scale_from_apriltags_is_on_the_title_page_and_ignored_tags_are_not_rate
     assert "from AprilTags (factor 1.2500, 1 of 2 tags used)" in text(_title_page(ctx))
     section = text(_render_section(ctx, "control_points", 5))
     assert "AprilTag outliers ignored: 9" in section and "9 (ignored)" in section and "✗" not in section and "not run" not in section
+
+
+# ---------------------------------------------------------------------------- findings of the review, 2026-12-27
+
+
+def _plain(flowables: list) -> str:
+    from reportlab.platypus import Paragraph, Table
+
+    out = [f.getPlainText() for f in flowables if isinstance(f, Paragraph)]
+    for table in (f for f in flowables if isinstance(f, Table)):
+        out += [c.getPlainText() for row in table._cellvalues for c in row if isinstance(c, Paragraph)]
+    return "\n".join(out)
+
+
+def _tag_project(project: Path, mode: str, applied: float | None, points: list[dict] | None = None, passed: bool = True) -> None:
+    _config(project, "indoor")
+    (project / "reports" / "apriltag_report.json").write_text(json.dumps({
+        "mode": mode, "scale_factor": 1.25, "scale_applied": applied, "warnings": [],
+        "tags": [{"id": 7, "images": 4, "deviation_pct": -0.8, "status": "ok"}, {"id": 9, "images": 4, "deviation_pct": 25.8, "status": "outlier"}]}),
+        encoding="utf-8")
+    if points:
+        (project / "reports" / "control_points_report.json").write_text(json.dumps(
+            {"gate": {"passed": passed, "reasons": [] if passed else ["pass-point 3D RMS exceeds the warning threshold"]}, "points": points}), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("mode", "applied", "names", "passed", "shown", "source"), [
+    ("scale", 1.25, [], True, "aus AprilTags (Faktor 1.2500, 1 von 2 Tags verwendet)", "tag_size"),
+    ("georef", 1.19, ["TAG1", "TAG2", "TAG3"], True, "aus der Georeferenzierung mit 3 eingemessenen AprilTags", "tag_survey"),
+    ("scale", 1.25, ["P1", "P2", "P3"], True, "aus den Passpunkten (ersetzt den Massstab der AprilTags)", "control_points"),
+    ("scale", 1.25, ["P1", "P2", "P3"], False, None, None),
+    ("none", None, ["TAG1", "TAG2", "TAG3"], False, None, None),
+])
+def test_the_title_page_names_what_really_set_the_scale(tmp_path: Path, mode, applied, names, passed, shown, source) -> None:
+    from samcloud.report.pdf import _Ctx, _render_section, _title_page
+
+    project = tmp_path / "tags"
+    _tag_project(project, mode, applied, [{"name": n, "role": "pass", "enabled": True, "status": "accepted"} for n in names], passed)
+    data = collect_protocol_data(project, language="de")
+    ctx = _Ctx(data, "de", {}, None)
+    title = _plain(_title_page(ctx))
+    assert ("Massstab" in title) is (shown is not None) and (shown or "") in title
+    assert ("Tags verwendet" in title) is (source == "tag_size")
+    assert ("mit AprilTags als Passpunkten" in title) is (bool(names) and names[0].startswith("TAG"))
+    summary = _plain(_render_section(ctx, "summary", 1))
+    assert ("bestimmt den Massstab nicht" in summary) is (source != "tag_size")
+    section = _plain(_render_section(ctx, "control_points", 5))
+    assert f"\n{mode}\n" not in section and "exceeds" not in section
+
+
+def _flat_cloud() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(3)
+    n = 200_000
+    floor = np.column_stack([rng.uniform(0, 8, n), rng.uniform(0, 5, n), rng.normal(0, 0.005, n)])
+    xyz = np.vstack([floor, floor + (0, 0, 2.5)])
+    return xyz, np.repeat(np.array([FLAT, (240, 240, 0)]), n, axis=0), np.repeat([102, 101], n)
+
+
+def test_points_twenty_kilometres_away_cost_no_memory_and_leave_the_picture_as_it_is(tmp_path: Path) -> None:
+    import tracemalloc
+
+    from samcloud.report.overview import render_cloud
+
+    xyz, rgb, codes = _flat_cloud()
+    pictures = []
+    for name, far in (("near", 0), ("far", len(xyz) // 50)):
+        project = tmp_path / name
+        _config(project, "indoor")
+        stray = np.random.default_rng(4).uniform(-20_000, 20_000, (far, 3))
+        _write_cloud(project, np.vstack([xyz, stray]), np.vstack([rgb, np.full((far, 3), 128)]), np.concatenate([codes, np.full(far, 102)]))
+        tracemalloc.start()
+        pictures.append(render_cloud(project, "indoor"))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 1e9
+    near, far = pictures
+    assert len(near) == len(far) == 1 and near[0].kind == far[0].kind == "level"
+    assert far[0].rgb.shape == pytest.approx(near[0].rgb.shape, rel=0.02)
+    assert far[0].area == pytest.approx(near[0].area, rel=0.03)
+
+
+def test_a_large_place_keeps_all_its_points() -> None:
+    from samcloud.report.overview import _near
+
+    rng = np.random.default_rng(5)
+    assert _near(np.column_stack([rng.uniform(0, 3000, 50_000), rng.uniform(0, 60, 50_000), rng.uniform(0, 5, 50_000)])).all()
+
+
+def test_storeys_of_one_building_have_the_same_scale_and_other_scales_are_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.report import overview
+
+    def picture(size: int, pixel: float | None, kind: str = "level") -> overview.Picture:
+        found = overview.Picture(np.full((size, size, 3), 90, np.uint8), np.ones((size, size), bool), kind=kind, pixel_m=pixel)
+        found.rgb[:] = FLAT if size == 1000 else GRASS
+        assert overview.measure(found)
+        return found
+
+    # 10 m x 10 m and 3 m x 3 m: the small storey has the finer pixels
+    image = np.asarray(overview.compose([picture(1000, 0.01), picture(600, 0.005)], ["EG", "UG"], 1.4)).astype(int)
+    large, small = _share(image, FLAT), _share(image, GRASS)
+    assert large / small == pytest.approx((10 / 3) ** 2, rel=0.05)
+
+    seen: list[str] = []
+    monkeypatch.setattr("PIL.ImageDraw.ImageDraw.text", lambda self, xy, text, **kw: seen.append(text))
+    overview.compose([picture(1000, 0.01), picture(600, 0.5, "site")], ["EG", "Umgebung"], 1.4, other_scale="(eigener Massstab)")
+    overview.compose([picture(1000, 0.01), picture(600, None)], ["EG", "OG"], 1.4, other_scale="(eigener Massstab)")
+    assert seen == ["EG", "Umgebung (eigener Massstab)", "EG (eigener Massstab)", "OG (eigener Massstab)"]
+
+
+def test_a_failing_choice_of_orthophotos_falls_back_to_the_cloud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.report import overview
+
+    project = tmp_path / "flat"
+    _config(project, "indoor")
+    _write_cloud(project, *_flat_cloud())
+
+    def broken(*_args):
+        raise RuntimeError("no state")
+
+    monkeypatch.setattr(overview, "select_pictures", broken)
+    image = overview.overview_image(project, "indoor", str, "site", 1.4)
+    assert image is not None and _share(np.asarray(image).astype(int), FLAT) > 0.8
+
+
+def test_the_steps_add_up_to_the_final_cloud_when_the_table_was_written_without_the_level_fill(tmp_path: Path) -> None:
+    recorded = [{"stage": "surface_fusion", "before": 900, "after": 400, "removed": 500, "added": None, "skipped": False}]
+    fusion = {"original_points": 900, "final_points": 400}
+    fill = {"mode": "apply", "points": 400, "added_points": 70, "final_points": 470}
+    window = {"mode": "apply", "removed_points": 20}
+
+    def stages(name: str, settings: dict, final: int, report: dict | None) -> tuple[list[tuple], int]:
+        project = tmp_path / name
+        _config(project, "indoor")
+        reports = project / "reports"
+        (reports / "processing_metrics.json").write_text(json.dumps({"refinement_stages": recorded}), encoding="utf-8")
+        (reports / "run_metrics.json").write_text(json.dumps({"classified_points": final, "settings": {
+            "class_set": "indoor", "surface_fusion": fusion, **settings}}), encoding="utf-8")
+        if report:
+            (reports / "level_fill.json").write_text(json.dumps(report), encoding="utf-8")
+        data = collect_protocol_data(project, language="de").sections["refinement"].data
+        return [(s["stage"], s["added"], s["removed"]) for s in data["stages"]], data["final_points"]
+
+    in_run, final = stages("run", {"level_fill": fill, "window_filter": window}, 450, None)
+    assert in_run == [("surface_fusion", None, 500), ("level_fill", 70, None), ("window_filter", None, 20)] and final == 450
+    later, final = stages("later", {}, 470, fill)
+    assert later[-1] == ("level_fill", 70, None) and final == 470
+    stale, final = stages("stale", {}, 400, fill)  # the report of another cloud
+    assert [s[0] for s in stale] == ["surface_fusion"] and final == 400
+
+
+def test_run_messages_are_in_the_report_language_and_unknown_ones_are_marked() -> None:
+    from samcloud.control_points.apriltags import WARNING_GEOREF_FAILED
+    from samcloud.report import log_messages
+
+    de, en = Translator("de"), Translator("en")
+    assert "quality check" in en.tag_warning(WARNING_GEOREF_FAILED) and "Qualitätsprüfung" in de.tag_warning(WARNING_GEOREF_FAILED)
+    assert "um 7.77 Grad" in de.message("WARNING: Sparse horizontal plane differs from gravity-aligned Z by 7.77 degrees.")
+    assert "470 bis 475" in de.message("WARNING: 5 panoramas jumped to another place (470-475). Placing them again.")
+    assert de.message("WARNING: Window filter was skipped: no space") == "Punkte hinter Fenstern filtern: Schritt übersprungen (no space)"
+    assert de.message("WARNING: Something new") == "Originalmeldung: WARNING: Something new"
+    assert en.message("WARNING: Umgebungsmodell konnte nicht erstellt werden: x") == "The environment model could not be created: x"
+    kept = "Dense size 1920px kept from the run that was started (13220 depth and normal maps are there, 0 are missing)."
+    assert de.reason(kept).startswith("Bildgrösse 1920 px vom begonnenen Lauf")
+    for raw in ("Indoor cleanup", "Window filter", "Class refinement", "Level fill"):
+        assert de.step(raw) != raw
+    assert de.name("qa_rule", "ezdxf_audit").startswith("Prüfung der DXF-Datei")
+    for key in log_messages.keys():
+        assert de.has(f"msg.{key}")
+        assert de(f"msg.{key}") != en(f"msg.{key}") or key == "environment_step", key

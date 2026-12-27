@@ -40,7 +40,7 @@ control_points: points[{id, type ("target" | "apriltag"), role ("pass" | "contro
     mean_reprojection_px, count}, rms_control{same}, height_shift_m, height_shift_applied, gcp_vs_shift{pre_gcp,
     post_gcp (checkpoint totals: rms_e_m, rms_n_m, rms_h_m, rms_2d_m, rms_3d_m, bias_h_m, n_points, name),
     height_shift_m}, checkpoints{name: {totals, points[{name, d_e_m, d_n_m, d_h_m, d_3d_m, status}]}},
-    apriltag{mode, scale_factor, scale_applied, warnings[], tags[{id, images, size_mm_before, size_mm_after,
+    apriltag{mode, scale_factor, scale_applied, scale_source ("tag_size" | "tag_survey" | "control_points" | None), warnings[], tags[{id, images, size_mm_before, size_mm_after,
     deviation_pct, status}]} or None, gate{passed, reasons[]}, local_points_xy[{name, role, x_m, y_m, err_x_m,
     err_y_m}] (positions relative to the centroid of the points, for the error-vector plot only), reason
     ("without_control_points" when status is "not_run").
@@ -472,6 +472,19 @@ def _rms_block(raw: Any) -> dict[str, Any] | None:
             "mean_reprojection_px": _num(raw.get("mean_reprojection_px")), "count": raw.get("count")}
 
 
+def _scale_source(mode: Any, applied: Any, report: dict[str, Any]) -> str | None:
+    """What set the scale of a project with AprilTags. Pipeline: surveyed tags place the model on their centres
+    ("tag_survey"), tag sizes only scale it ("tag_size"); control points adjusted later replace that scale
+    ("control_points"). None: nothing that is certain (tags found but not applied, control points that did not pass)."""
+    if mode == "georef":
+        return "tag_survey"
+    if mode != "scale" or not applied:
+        return None
+    if not _list(report.get("points")):
+        return "tag_size"
+    return None if _dict(report.get("gate")).get("passed") is False else "control_points"
+
+
 def _control_points(b: _Builder) -> Section:
     report = b.json("reports/control_points_report.json")
     tags = b.json("reports/apriltag_report.json")
@@ -482,7 +495,8 @@ def _control_points(b: _Builder) -> Section:
     apriltag = None
     if tags:
         apriltag = {"mode": tags.get("mode"), "scale_factor": _num(tags.get("scale_factor")),
-                    "scale_applied": _num(tags.get("scale_applied")), "warnings": _list(tags.get("warnings")),
+                    "scale_applied": _num(tags.get("scale_applied")),
+                    "scale_source": _scale_source(tags.get("mode"), _num(tags.get("scale_applied")), _dict(report)), "warnings": _list(tags.get("warnings")),
                     "tags": [{key: _dict(tag).get(key) for key in
                               ("id", "images", "size_mm_before", "size_mm_after", "deviation_pct", "status")}
                              for tag in _list(tags.get("tags"))]}
@@ -675,6 +689,22 @@ def _classification(b: _Builder) -> Section:
     return b.finish()
 
 
+def _later_stages(b: _Builder, stages: list[Any], final: Any) -> list[dict[str, Any]]:
+    """Steps that changed the number of points but are not in the recorded table: runs whose table was written without
+    them, and holes of floor and ceiling closed afterwards in a finished project (reports/level_fill.json)."""
+    known = {_dict(stage).get("stage") for stage in stages}
+    run_metrics = _dict(b.run_metrics())
+    rows = [row for row in metrics.refinement_stages(run_metrics)
+            if row["stage"] in ("indoor_cleanup", "level_fill", "window_filter") and row["stage"] not in known]
+    if "level_fill" in known or any(row["stage"] == "level_fill" for row in rows):
+        return rows
+    report = _dict(b.json("reports/level_fill.json"))
+    # only the report of this very cloud
+    if report.get("mode") == "apply" and _num(report.get("added_points")) and report.get("final_points") == final:
+        rows += [row for row in metrics.refinement_stages({"settings": {"level_fill": report}}) if row["stage"] == "level_fill"]
+    return rows
+
+
 def _refinement(b: _Builder) -> Section:
     processing = _dict(b.processing())
     run_metrics = b.run_metrics()
@@ -688,7 +718,8 @@ def _refinement(b: _Builder) -> Section:
     if not stages:
         return b.finish("not_run" if not b.corrupt else "error")
     fusion = _dict(_dict(_dict(run_metrics).get("settings")).get("surface_fusion"))
-    final = fusion.get("final_points") or _dict(run_metrics).get("classified_points")
+    final = _dict(run_metrics).get("classified_points") or fusion.get("final_points")
+    stages = [*stages, *_later_stages(b, stages, final)]
     b.has = True
     b.data = {"stages": stages, "final_points": final}
     status = "ok" if any(not _dict(s).get("skipped") for s in stages) else "not_run"
@@ -863,7 +894,7 @@ def _summary(b: _Builder, sections: dict[str, Section], config: dict[str, Any]) 
         for axis in ("x", "y", "z", "3d"):
             data[f"{prefix}_{axis}_m"] = block.get(f"{axis}_m")
     data.update({
-        "apriltag_scale_factor": april.get("scale_factor"),
+        "apriltag_scale_factor": april.get("scale_factor"), "scale_source": april.get("scale_source"),
         "apriltag_max_deviation_pct": max(deviations) if deviations else None,
         "dense_points": densify.get("points"),
         "filtered_points": run_metrics.get("classified_points") or sections["classification"].data.get("total_points"),

@@ -32,7 +32,7 @@ from samcloud.colmap.capture_sources import messages
 from samcloud.report.charts import CHART_FILES, OVERVIEW_HEIGHT_CM
 from samcloud.report.config import load_protocol_config
 from samcloud.report.i18n_text import Translator, fmt_duration, fmt_int, fmt_num
-from samcloud.report.textutil import scrub, short_name, summarize_value
+from samcloud.report.textutil import norm, scrub, short_name, summarize_value
 
 LOGGER = logging.getLogger(__name__)
 
@@ -327,7 +327,8 @@ def sec_summary(ctx: _Ctx, sec: Any) -> list[Any]:
                 text = ctx.value(data, key, lambda v: ctx.cm(v))
             level = ctx.level_upper(threshold, _num(raw) * 100.0 if _num(raw) is not None else None) if axis == "3d" else None
             rows.append((tr(f"summary.{prefix}", axis=axis.upper()), text, level))
-    rows.append((tr("summary.scale"), ctx.value(data, "apriltag_scale_factor", lambda v: ctx.n(v, 4)), None))
+    rows.append((tr("summary.scale"), ctx.value(data, "apriltag_scale_factor", lambda v: ctx.n(v, 4) if data.get(
+        "scale_source") == "tag_size" else tr("summary.scale_not_used", factor=ctx.n(v, 4))), None))
     rows.append((tr("summary.tag_dev"), ctx.value(data, "apriltag_max_deviation_pct", lambda v: ctx.n(v, 2)),
                  ctx.level_upper("apriltag_deviation_pct", data.get("apriltag_max_deviation_pct"))))
     rows.append((tr("summary.dense"), ctx.value(data, "dense_points", ctx.i), None))
@@ -597,9 +598,9 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
         if not april:
             return []
         out: list[Any] = [ctx.h2(tr("cp.tags")), ctx.kv([
-            (tr("cp.tag_mode"), str(april.get("mode") or "–"), None),
+            (tr("cp.tag_mode"), ctx.lookup("tag_mode", april.get("mode")) if april.get("mode") else "–", None),
             (tr("cp.tag_factor"), ctx.n(_num(april.get("scale_factor")), 4), None),
-            (tr("cp.tag_applied"), ctx.n(_num(april.get("scale_applied")), 4), None)])]
+            (tr("cp.tag_applied_georef" if april.get("mode") == "georef" else "cp.tag_applied"), ctx.n(_num(april.get("scale_applied")), 4), None)])]
         rows, lights = [], {}
         for tag in _l(april.get("tags")):
             tag = _d(tag)
@@ -634,7 +635,7 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
         if info.get("passed") is None:
             return []
         text = tr("cp.gate_passed") if info.get("passed") else tr("cp.gate_failed")
-        reasons = "; ".join(str(r) for r in _l(info.get("reasons")))
+        reasons = "; ".join(tr.reason(r) for r in _l(info.get("reasons")))
         return [ctx.kv([(tr("cp.gate"), ctx.lit(text, "good" if info.get("passed") else "bad") + (f" ({reasons})" if reasons else ""), None)])]
 
     for name, builder in (("points", point_table), ("rms", rms_table), ("shift", shift), ("checkpoints", checkpoints),
@@ -791,8 +792,8 @@ def sec_products(ctx: _Ctx, sec: Any) -> list[Any]:
             rule = _d(rule)
             level = "good" if rule.get("ok") is True else "bad" if rule.get("ok") is False else None
             rules.append([tr.name("qa_rule", rule.get("rule", "")), ctx.lit(tr("prod.ok") if rule.get("ok") else "–" if rule.get("ok") is None else tr("status.no"), level),
-                          summarize_value(rule.get("value"), ctx.n, lambda n: tr("qa.entries", n=ctx.i(n))),
-                          summarize_value(rule.get("threshold"), ctx.n, lambda n: tr("qa.entries", n=ctx.i(n)))])
+                          *(tr.lookup(f"qa_value.{norm(rule.get(key))}", summarize_value(rule.get(key), ctx.n, lambda n: tr("qa.entries", n=ctx.i(n))))
+                            for key in ("value", "threshold"))])
             if level:
                 lights[(len(rules) - 1, 1)] = level
         if rules:
@@ -887,7 +888,7 @@ def sec_appendix(ctx: _Ctx, sec: Any) -> list[Any]:
         story += [ctx.h2(tr("app.warnings")), ctx.p(tr("app.no_warnings"))]
     if warnings:
         story.append(ctx.h2(tr("app.warnings")))
-        story += [ctx.p(line, "tiny") for line in warnings[:MAX_WARNING_LINES]]
+        story += [ctx.p(tr.message(line) if "WARNING" in line else line, "tiny") for line in warnings[:MAX_WARNING_LINES]]
         if len(warnings) > MAX_WARNING_LINES:
             story.append(ctx.more(len(warnings) - MAX_WARNING_LINES))
     return story
@@ -925,18 +926,30 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
                     pass
             body.append(ctx.small(tr(f"status.{source}")))
         for warning in warnings[:10]:
-            body.append(ctx.small(warning))
+            body.append(ctx.small(tr.message(warning)))
         return [heading, *body]
     except Exception as error:  # noqa: BLE001 - the PDF is always produced
         LOGGER.warning("protocol section %s could not be rendered: %s", key, error, exc_info=True)
         return [heading, ctx.no_data()]
 
 
+def _only_tag_points(ctx: _Ctx) -> bool:
+    points = [_d(p) for p in _l(_d(getattr(ctx.sections.get("control_points"), "data", None)).get("points"))]
+    return bool(points) and all(p.get("type") == "apriltag" for p in points)
+
+
 def _tag_scale_row(ctx: _Ctx) -> list[tuple[str, str, str | None]]:
-    """"Scale: from AprilTags": a project without control points can still be true to scale."""
-    april = _d(_d(getattr(ctx.sections.get("control_points"), "data", None)).get("apriltag"))
-    factor = _num(april.get("scale_applied"))
-    if factor is None:
+    """What set the scale of a project with AprilTags; the size check of the tags counts only when it was their sizes."""
+    control = _d(getattr(ctx.sections.get("control_points"), "data", None))
+    april = _d(control.get("apriltag"))
+    source, factor = april.get("scale_source"), _num(april.get("scale_applied"))
+    if source == "tag_survey":
+        used = sum(1 for p in map(_d, _l(control.get("points")))
+                   if p.get("type") == "apriltag" and p.get("role") == "pass" and p.get("enabled") is not False and not p.get("excluded_reason"))
+        return [(ctx.tr("title.scale"), ctx.tr("title.scale_survey", count=used) if used else ctx.tr("title.scale_survey_plain"), None)]
+    if source == "control_points":
+        return [(ctx.tr("title.scale"), ctx.tr("title.scale_control_points"), None)]
+    if source != "tag_size" or factor is None:
         return []
     tags = [_d(tag) for tag in _l(april.get("tags"))]
     used = sum(1 for tag in tags if tag.get("status") != "outlier")
@@ -961,7 +974,7 @@ def _title_page(ctx: _Ctx) -> list[Any]:
             (tr("title.class_set"), ctx.lookup("classset", data["class_set"]) if data.get("class_set") else ctx.missing(data, "class_set"), None),
             *([(tr("title.scene_decision"), tr.scene_reason(found), None)] if (found := _d(data.get("scene_decision"))) else []),
             (tr("title.crs"), tr("title.crs_local") if str(crs).upper() == "LOCAL" else str(crs or ctx.missing(data, "crs")), None),
-            (tr("title.control_mode"), tr("title.mode_with") if data.get("control_points_mode") == "with" else tr("title.mode_without")
+            (tr("title.control_mode"), tr("title.mode_tags" if _only_tag_points(ctx) else "title.mode_with") if data.get("control_points_mode") == "with" else tr("title.mode_without")
              if data.get("control_points_mode") == "without" else "–", None),
             *_tag_scale_row(ctx),
         ]

@@ -19,7 +19,9 @@ from samcloud.app.pages.gcp_review import render_review_workspace
 from samcloud.app.state import state
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, apply_roles, read_apriltag_coordinates, load_observations, read_control_points, save_observations, write_control_points
 from samcloud.control_points.apriltag_print import build_apriltag_pdf
-from samcloud.control_points.apriltags import APRILTAG_ID_MAX, WARNING_GEOREF_UNAVAILABLE, WARNING_NO_CONTROL, WARNING_NO_TAGS
+from samcloud.control_points.apriltags import (
+    APRILTAG_ID_MAX, WARNING_GEOREF_FAILED, WARNING_GEOREF_UNAVAILABLE, WARNING_NO_CONTROL, WARNING_NO_TAGS,
+)
 from samcloud.control_points.georeference import georeference_from_control_points
 from samcloud.core.project_manager import set_apriltag_coordinates
 from samcloud.engine.pipeline import _create_pristine_gcp_backups
@@ -55,6 +57,8 @@ def apriltag_warning_text(warning: object) -> str:
         return t("control_points.apriltags.warning_no_tags")
     if text == WARNING_GEOREF_UNAVAILABLE:
         return t("control_points.apriltags.warning_georef_unavailable")
+    if text == WARNING_GEOREF_FAILED:
+        return t("control_points.apriltags.warning_georef_failed")
     prefix, _, suffix = WARNING_NO_CONTROL.partition("{n}")
     count = text[len(prefix):len(text) - len(suffix)] if text.startswith(prefix) and text.endswith(suffix) else ""
     if count.isdigit():

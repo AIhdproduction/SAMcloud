@@ -459,10 +459,15 @@ def refinement_stages(run_metrics: Mapping[str, Any], warnings: Iterable[str] | 
     rows.append(entry)
     evidence = block("depth_evidence")
     rows.append(row("depth_evidence", evidence, "Depth evidence", added=evidence.get("points") if evidence else None))
+    cleanup, window = block("indoor_cleanup"), block("window_filter")
+    if cleanup and _num(cleanup.get("deleted_points")):  # shown when points went, like the window filter below
+        rows.append(row("indoor_cleanup", cleanup, "Indoor cleanup", removed=cleanup.get("deleted_points")))
     levels = block("level_fill")
     if levels is not None:  # runs since this stage exists
         rows.append(row("level_fill", levels, "Level fill", before=levels.get("points"),
                         after=levels.get("final_points"), added=levels.get("added_points")))
+    if window and _num(window.get("removed_points")):
+        rows.append(row("window_filter", window, "Window filter", removed=window.get("removed_points")))
     marker = {"depth_fill": "Depth-Anything fill was skipped", "point_cleaning": "Point cleaning was skipped",
               "surface_fusion": "Surface fusion was skipped", "plane_fill": "Plane filling was skipped",
               "superpoint_vote": "Superpoint voting was skipped"}

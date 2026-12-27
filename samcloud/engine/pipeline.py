@@ -69,7 +69,7 @@ from samcloud.control_points.model_transform import transform_text_model
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, load_detections, load_observations, read_apriltag_coordinates, read_control_points, save_detections, save_observations
 from samcloud.control_points.apriltags import (
     GRAVITY_ALIGNED_FRAME,
-    MIN_GEOREF_TAGS, WARNING_GEOREF_UNAVAILABLE, TagGeorefUnavailable, apply_scale, build_tag_report, detect_apriltags,
+    MIN_GEOREF_TAGS, WARNING_GEOREF_FAILED, WARNING_GEOREF_UNAVAILABLE, TagGeorefUnavailable, apply_scale, build_tag_report, detect_apriltags,
     load_tag_detections, save_tag_detections, save_tag_report, tag_detection_entries, tag_edge_lengths, tag_scale,
     tags_are_non_collinear, transform_tag_report, triangulate_tags,
 )
@@ -884,9 +884,7 @@ def _apriltag_step(
                 print(f"AprilTags: mode=georef, {len(report['tags'])} tag(s)")
                 return TagStepResult(adjusted, report, True, False)
             gate_failed = True
-            result = dataclasses.replace(
-                result, warnings=[*result.warnings, "AprilTag-Georeferenzierung: Qualitätsprüfung nicht bestanden – Review nötig"],
-            )
+            result = dataclasses.replace(result, warnings=[*result.warnings, WARNING_GEOREF_FAILED])
     if gate_failed or result.scale_factor is None:
         report = build_tag_report(result, geometries, scale_applied=None, mode="none")
         new_model = model0

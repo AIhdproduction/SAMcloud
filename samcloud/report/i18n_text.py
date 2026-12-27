@@ -91,10 +91,11 @@ class Translator:
         """A warning of reports/apriltag_report.json (stored in German) in the report language; unknown text as it is."""
         import re
 
-        from samcloud.control_points.apriltags import WARNING_GEOREF_UNAVAILABLE, WARNING_NO_CONTROL, WARNING_NO_TAGS
+        from samcloud.control_points.apriltags import WARNING_GEOREF_FAILED, WARNING_GEOREF_UNAVAILABLE, WARNING_NO_CONTROL, WARNING_NO_TAGS
 
         text = str(raw)
         known = {re.escape(WARNING_NO_TAGS): "no_tags", re.escape(WARNING_GEOREF_UNAVAILABLE): "georef_unavailable",
+                 re.escape(WARNING_GEOREF_FAILED): "georef_failed",
                  re.escape(WARNING_NO_CONTROL).replace(re.escape("{n}"), r"(?P<count>\d+)"): "no_control",
                  r"AprilTag-Ausreißer ignoriert: (?P<ids>.*)": "outliers_ignored"}
         for pattern, name in known.items():
@@ -103,6 +104,27 @@ class Translator:
                 found = _catalogue(self.language, "control_points").get(key) or _catalogue(FALLBACK, "control_points").get(key)
                 return found.format(**match.groupdict()) if found else text
         return text
+
+    def known_message(self, raw: Any) -> str | None:
+        """A known message of the run (``log_messages``) in the report language, None for an unknown one."""
+        from samcloud.report import log_messages
+
+        found = log_messages.match(str(raw))
+        if found is None:
+            return None
+        key, params = found
+        if "step" in params:
+            params["step"] = self.step(log_messages.STEP_NAMES.get(params["step"], params["step"]))
+        if "env" in params:
+            params["env"] = self.step(f"environment: {params['env']}")
+        if str(params.get("error", "")).startswith("TopologyException"):
+            params["error"] = self("reason.topology_plain")
+        return self(f"msg.{key}", **params)
+
+    def message(self, raw: Any) -> str:
+        """Warning line for the reader: known ones translated, others word for word and marked as the original."""
+        text = str(raw)
+        return self.known_message(text) or self("msg.original", text=text)
 
     def has(self, key: str) -> bool:
         return key in _catalogue(self.language, "protocol") or key in _catalogue(FALLBACK, "protocol")
@@ -157,7 +179,7 @@ class Translator:
         if match:
             return self("reason.dense_size", size=match.group(1), input=match.group(2), base=match.group(3))
         key = f"reason.{norm(text)}"
-        return self(key) if self.has(key) else scrub(text)
+        return self(key) if self.has(key) else self.known_message(text) or scrub(text)
 
     def cls(self, name: Any) -> str:
         """Translated class name (from classes.json) or the raw name."""
