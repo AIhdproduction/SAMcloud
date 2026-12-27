@@ -154,13 +154,22 @@ def _remove(path: Path, products_dir: Path, deleted: list[str]) -> int:
     return freed
 
 
-def release_after_fusion(dense_dir: Path) -> int:
-    """Release COLMAP's regenerable depth, normal, and consistency caches."""
+def release_after_fusion(dense_dir: Path, *, keep_geometric_depth: bool = False) -> int:
+    """Release COLMAP's regenerable depth, normal, and consistency caches.
+
+    ``keep_geometric_depth`` leaves the ``*.geometric.bin`` depth maps for a later step (about an eighth of the cache).
+    """
     dense_dir = Path(dense_dir)
     products = dense_dir.parent
     freed = 0
     for name in ("depth_maps", "normal_maps", "consistency_graphs"):
         path = dense_dir / "stereo" / name
+        if keep_geometric_depth and name == "depth_maps" and path.is_dir():
+            _validated_generated_path(path, products)
+            for item in path.rglob("*"):
+                if item.is_file() and not item.name.endswith(".geometric.bin"):
+                    freed += remove_generated(item, products)
+            continue
         if path.exists() or path.is_symlink():
             freed += remove_generated(path, products)
     return freed

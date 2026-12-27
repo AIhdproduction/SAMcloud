@@ -706,9 +706,9 @@ def _ensure_if_compressed(path: Path) -> None:
         ensure_available(path)
 
 
-def _release_fusion_cache(dense_dir: Path, summary: RunSummary) -> None:
+def _release_fusion_cache(dense_dir: Path, summary: RunSummary, *, keep_geometric_depth: bool = False) -> None:
     products = dense_dir.parent
-    freed = release_after_fusion(dense_dir) if (products.parent / "project.samcloud.yml").is_file() else 0
+    freed = release_after_fusion(dense_dir, keep_geometric_depth=keep_geometric_depth) if (products.parent / "project.samcloud.yml").is_file() else 0
     if freed:
         print(f"Released {freed / 1024 ** 3:.2f} GB of dense stereo cache.")
     summary.settings["storage_freed_after_fusion_gb"] = round(
@@ -3290,7 +3290,8 @@ def _refine_after_classification(
        cameras, not only the fill's neighbouring views),
     4. optional plane grid fill (off by default),
     5. outdoor: remove weak ghost layers stacked parallel to a surface (layer_cleanup.py).
-    Afterwards the depth caches, SAM label rasters and priors are released.
+    Afterwards the depth caches, SAM label rasters and priors are released; the geometric depth maps follow after the
+    window filter (``_window_filter_stage``).
     """
     from samcloud.colmap.depth_prior import availability, compute_depth_priors, prior_cache_matches, prior_reader
     from samcloud.colmap.plane_fill import load_views
@@ -3536,7 +3537,11 @@ def _refine_after_classification(
                           dense_dir / "sam_mirror"):
             if generated.exists():
                 remove_generated(generated, dense_dir.parent)
-    _release_fusion_cache(dense_dir, summary)
+    if _window_filter_settings(args, summary, report_dir) is None:
+        _release_fusion_cache(dense_dir, summary)
+    else:  # the window filter at the end of step 6 reads the geometric depth maps and releases them
+        _release_fusion_cache(dense_dir, summary, keep_geometric_depth=True)
+        summary.window_filter_depth = dense_dir
 
 
 def _attach_fine_terms(args, classified_scores: Path, classified_output: Path, summary: RunSummary) -> None:
@@ -3754,9 +3759,35 @@ def _level_fill_stage(args, classified_scores: Path, classified_output: Path, su
 
 
 def _window_filter_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
-                         report_dir: Path | None, outdir: Path) -> None:
+                         report_dir: Path | None, outdir: Path, dense_dir: Path | None = None) -> None:
     """Optional removal of points seen through windows (config/class_profiles.yml section window_filter, on by
-    default; after the indoor cleanup). Rewrites the product PLY and the score NPZ in place; a failure keeps them."""
+    default; after the indoor cleanup). Rewrites the product PLY and the score NPZ in place; a failure keeps them.
+    Afterwards the depth maps step 6 kept for it are released, whatever happened here."""
+    try:
+        _run_window_filter(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
+    finally:
+        kept = getattr(summary, "window_filter_depth", None)
+        if kept is not None:
+            summary.window_filter_depth = None
+            _release_fusion_cache(kept, summary)
+
+
+def _window_filter_settings(args, summary: RunSummary, report_dir: Path | None) -> dict | None:
+    """Settings when the window filter will run in this project, else None."""
+    if getattr(args, "class_set", None) != "indoor":
+        return None
+    from samcloud.colmap.window_filter import load_settings
+
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    try:
+        settings = load_settings(_overlay_config_file("class_profiles.yml", report_dir))
+    except Exception:  # noqa: BLE001 - reported by the stage itself, which cannot run then
+        return None
+    return settings if settings["enabled"] else None
+
+
+def _run_window_filter(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
+                       report_dir: Path | None, outdir: Path, dense_dir: Path | None) -> None:
     if getattr(args, "class_set", None) != "indoor" or not Path(classified_output).is_file():
         return
     started_at = time.perf_counter()
@@ -3770,7 +3801,7 @@ def _window_filter_stage(args, classified_scores: Path, classified_output: Path,
         units = summary.settings.get("units_per_metre")
         units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
         outdir = Path(outdir)
-        dense_dir = find_dense_workspace([outdir / "dense", outdir.parent / "processing_cache" / "dense"])
+        dense_dir = find_dense_workspace([dense_dir, outdir / "dense", outdir.parent / "processing_cache" / "dense"])
         report = run_stage(classified_output, Path(classified_scores), dense_dir, settings, units_per_metre=units,
                            classes_json=getattr(args, "classes_json", None), report_dir=report_dir)
     except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
@@ -4299,7 +4330,7 @@ def _finish_classification(
     _attach_instances(args, classified_scores, classified_output, summary)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
     _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
-    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
+    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
@@ -5250,7 +5281,7 @@ def main():
     _attach_instances(args, classified_scores, classified_output, summary)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
     _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
-    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
+    _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
