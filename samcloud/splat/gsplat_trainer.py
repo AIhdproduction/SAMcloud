@@ -141,7 +141,9 @@ def nearest_surface(xyz, view, camera):
     local = local[local[:, 2] > 1e-6]
     u, v = local[:, 0] / local[:, 2] * fx + cx, local[:, 1] / local[:, 2] * fy + cy
     inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
-    cell = (v[inside] * lines / height).long() * DEPTH_CELLS + (u[inside] * DEPTH_CELLS / width).long()
+    # CUDA divides by a number as a product with its rounded inverse: 479.99997 * 205 / 480 becomes 205, one cell too far
+    line, column = (v[inside] * lines / height).long().clamp(max=lines - 1), (u[inside] * DEPTH_CELLS / width).long().clamp(max=DEPTH_CELLS - 1)
+    cell = line * DEPTH_CELLS + column
     image = torch.full((lines * DEPTH_CELLS,), torch.inf, device=xyz.device)
     image.scatter_reduce_(0, cell, local[inside, 2], "amin")
     return -F.max_pool2d(-image.view(1, 1, lines, DEPTH_CELLS), 3, 1, 1)[0, 0]

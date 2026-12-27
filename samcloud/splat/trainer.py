@@ -193,6 +193,29 @@ def patched_copy(root: Path) -> Path:
     return target
 
 
+_PLACE = re.compile(r'\s*File "(.+)", line (\d+), in (.+)')
+_ERROR = re.compile(r"(?:\w+\.)*\w*(?:Error|Exception)(?::|$)")
+_ASSERTION = re.compile(r"([^\\/]+:\d+): .*?(Assertion .*failed)")
+
+
+def _cause(log: Path) -> str:
+    """What broke a trainer: first failed assertion of the graphics card, first error with its place; else the last lines.
+
+    CUDA reports a failed assertion late and ends with general advice, so neither the end of the log nor the place alone helps."""
+    lines = [line.rstrip() for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    found = [f"{match[1]}: {match[2]}" for match in map(_ASSERTION.search, lines) if match][:1]
+    places: list[tuple[str, str]] = []
+    for line in lines:
+        if match := _PLACE.match(line):
+            places.append((match[1], f"{re.split(r'[\\/]', match[1])[-1]}:{match[2]} in {match[3]}"))
+        elif _ERROR.match(line):
+            own = [place for path, place in places if "samcloud" in re.split(r"[\\/]", path)]  # not inside a library
+            place = (own or [place for _, place in places] or [""])[-1]
+            found.append(line[:400] + (f" ({place})" if place else ""))
+            break
+    return " | ".join(found or lines[-4:])
+
+
 def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[str, str] | None = None,
                on_line: Callable[[str], None] | None = None, timeout_s: float = 12 * 3600, trainer: str = DEFAULT_TRAINER) -> dict:
     """Run ``trainer_worker.py`` with the trainer's Python; it ends when this process ends.
@@ -239,12 +262,10 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
 
     watcher = threading.Thread(target=guard, daemon=True)
     watcher.start()
-    tail: list[str] = []
     try:
         with log.open("w", encoding="utf-8", buffering=1) as output:
             for line in process.stdout:
                 output.write(line)
-                tail = [*tail[-14:], line.rstrip()]
                 if on_line is not None:
                     on_line(line)
         code = process.wait()
@@ -257,7 +278,7 @@ def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[
     if reason:
         raise SplatError(reason[0], f"Stopped, {reason[1]}; see {log}")
     if code != 0:
-        raise SplatError("splat.error.training", f"The trainer ended with code {code}, see {log}: " + " | ".join(tail[-4:]))
+        raise SplatError("splat.error.training", f"The trainer ended with code {code}: {_cause(log)}; see {log}")
     return {"seconds": round(time.perf_counter() - started, 1), **figures}
 
 

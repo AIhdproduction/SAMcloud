@@ -365,7 +365,8 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
         with np.load(path) as stored:
             return np.concatenate([stereo, stored["xyz"]])
 
-    run.weights = {"masks": 0.3 * count, "depth": 60 + 0.25 * count, "later": 1.5 * count}  # until the sizes are known
+    masks = sum(plan.mask_seconds(np.prod(cameras.table[photo.camera_id][:2], dtype=float)) for photo in cameras.photos)
+    run.weights = {"masks": masks, "depth": 60 + 0.25 * count, "later": 1.5 * count}  # until the sizes are known
     facts = plan.survey(project_dir, (lambda xyz, unit: with_own_points(xyz, own_points(lambda: xyz, unit))) if own else None)
     inputs = _inputs(project_dir, facts, cameras, quality, kind)
     shown = meta.load_splat_meta(project_dir)
@@ -382,7 +383,7 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     small = plan.training_seconds(compact.splats, pixels / compact.downsample**2, compact.steps, kind)
     run.done, run.timings = 0.0, {}
     run.weights = {"depth": 60 + 0.25 * count} if own else {}
-    run.weights |= {"masks": 0.3 * count, "points": 60 + 0.05 * count, "reference": small, "exposure": 20 + 0.06 * count,
+    run.weights |= {"masks": masks, "points": 60 + 0.05 * count, "reference": small, "exposure": 20 + 0.06 * count,
                    "start_points": 15 + 0.03 * count, "compact": small, f"evaluate_{quality}": 30 + 0.03 * count, f"publish_{quality}": 40}
     if quality != "compact":
         whole = sizes[quality]

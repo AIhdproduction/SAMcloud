@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Splat training of large projects: points on the picture edge, photos without points, readable errors, going on after one."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from torch.overrides import TorchFunctionMode
+
+from samcloud.splat import depth_points, meta, plan, run, scene, source, trainer, views
+from test_splat_staging import _facts, _keep_work, fake_run  # noqa: F401 - fixture
+
+
+class CardDivision(TorchFunctionMode):
+    """CUDA divides a tensor by a number as a product with the rounded inverse; the processor divides exactly."""
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func in (torch.Tensor.div, torch.Tensor.__truediv__, torch.true_divide) and isinstance(args[1], (int, float)):
+            return args[0] * float(np.float32(1) / np.float32(args[1]))
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.fixture
+def gsplat_trainer(monkeypatch):
+    """The training module on the processor; gsplat itself is only installed in the Python of the trainer."""
+    monkeypatch.setitem(sys.modules, "gsplat", SimpleNamespace(rasterization=None))
+    monkeypatch.delitem(sys.modules, "samcloud.splat.gsplat_trainer", raising=False)
+    module = importlib.import_module("samcloud.splat.gsplat_trainer")
+    monkeypatch.setattr(module, "DEVICE", "cpu")
+    yield module
+    sys.modules.pop("samcloud.splat.gsplat_trainer", None)
+
+
+def _edge(size):
+    return float(np.nextafter(np.float32(size), np.float32(0)))
+
+
+# ---- points on the picture edge ----
+
+
+@pytest.mark.parametrize("width, height", [(1920, 1920), (480, 480), (1232, 1232), (4000, 3000), (3000, 4000)])
+def test_points_on_the_last_pixel_stay_in_the_last_cell(gsplat_trainer, width, height):
+    camera, view = (width, height, 1.0, 1.0, 0.0, 0.0), torch.eye(4)
+    lines = round(gsplat_trainer.DEPTH_CELLS * height / width)
+    for u, v, line, column in ((_edge(width), 0.5, 0, -1), (0.5, _edge(height), lines - 1, 0), (_edge(width), _edge(height), lines - 1, -1)):
+        with CardDivision():
+            image = gsplat_trainer.nearest_surface(torch.tensor([[u, v, 1.0]]), view, camera)
+        assert image.shape == (lines, gsplat_trainer.DEPTH_CELLS) and image[line, column] == 1.0
+        assert int(torch.isfinite(image).sum()) == 4  # the corner cell and its neighbours, nothing on the other side
+
+
+def test_other_points_keep_their_cell(gsplat_trainer):
+    rng = np.random.default_rng(0)
+    xyz = torch.tensor(np.c_[rng.uniform(0, 480, (5000, 2)), np.ones(5000)] * rng.uniform(1, 130, (5000, 1)), dtype=torch.float32)
+    image = gsplat_trainer.nearest_surface(xyz, torch.eye(4), (480, 480, 1.0, 1.0, 0.0, 0.0))
+    u, v = xyz[:, 0] / xyz[:, 2], xyz[:, 1] / xyz[:, 2]
+    wanted = np.full((207, 207), np.inf)
+    for line, column, depth in zip((v * 205 / 480).long().tolist(), (u * 205 / 480).long().tolist(), xyz[:, 2].tolist()):
+        part = wanted[line:line + 3, column:column + 3]
+        np.minimum(part, depth, out=part)
+    assert np.array_equal(image.numpy(), wanted[1:-1, 1:-1].astype(np.float32))
+
+
+@pytest.mark.parametrize("lines, columns", [(616, 616), (510, 616), (616, 509), (462, 616)])
+def test_own_depth_points_on_the_edge_stay_in_the_image(lines, columns):
+    grid = (round(154 * lines / 616), round(154 * columns / 616))
+    one = SimpleNamespace(turn=torch.eye(3)[None], shift=torch.zeros(1, 3), lens=torch.tensor([[1.0, 1.0, 0.0, 0.0]]), shape=(lines, columns))
+    for shape in (grid, (lines, columns)):
+        with CardDivision():
+            rows, v, u, _ = depth_points._Agreement.project(one, 0, torch.tensor([[_edge(columns), _edge(lines), 1.0]]), shape)
+        assert (rows.tolist(), v.tolist(), u.tolist()) == ([0], [shape[0] - 1], [shape[1] - 1])
+
+
+@pytest.mark.parametrize("size", [480, 1232, 1920, 3000, 4000])
+def test_mask_and_colour_lookup_stay_in_the_photo(size):
+    """``scene._View`` keeps 0..1 and multiplies only: the largest number below 1 never reaches the size."""
+    photo = SimpleNamespace(pose=np.eye(4)[:3])
+    view = scene._View(torch.tensor([[_edge(1), _edge(1), 1.0]]), photo, (1, 1, 1.0, 1.0, 0.0, 0.0), 1.0)
+    _, u, v = view.visible((size, size))
+    assert u.tolist() == v.tolist() == [size - 1]
+
+
+def test_start_view_score_survives_a_point_on_the_edge():
+    edge = np.nextafter(1.0, 0)  # 1 + edge is rounded to 2
+    cloud = np.array([[1.0, -edge, 0.57699999]] * 40)
+    score, _ = views.view_score(np.zeros(3), 0.0, 0.0, cloud)
+    assert score == 0.0  # one cell only
+
+
+# ---- photos without points, far points, huge splats ----
+
+
+def test_photo_without_points_has_no_surface(gsplat_trainer):
+    camera = (480, 480, 240.0, 240.0, 240.0, 240.0)
+    for xyz in (torch.empty(0, 3), torch.tensor([[0.0, 0.0, -5.0]]), torch.tensor([[1e6, 0.0, 1.0]])):
+        image = gsplat_trainer.nearest_surface(xyz, torch.eye(4), camera)
+        assert image.shape == (205, 205) and torch.isinf(image).all()
+
+
+def _state(xyz, sigma, columns=14):
+    table = torch.zeros(len(xyz), columns)
+    table[:, :3], table[:, 3:6], table[:, 6], table[:, 10] = torch.tensor(xyz), float(np.log(sigma)), 1, 1
+    return {"table": table, "mean": torch.zeros_like(table, dtype=torch.bfloat16), "square": torch.zeros_like(table),
+            "count": torch.zeros(len(table)), "floor": torch.full((len(table),), 0.01), "largest": torch.full((len(table),), float(np.log(8 * sigma))),
+            "step": torch.full((len(table),), 0.001)}
+
+
+@pytest.mark.parametrize("xyz, seen", [([[0.0, 0.0, -500.0]], 0), ([[0.0, 0.0, 130.0], [3.0, 1.0, 0.5]], 2)])
+def test_training_step_without_splats_with_far_and_with_huge_ones(gsplat_trainer, monkeypatch, xyz, seen):
+    drawn = []
+
+    def rasterization(place, turn, size, opacity, colour, view, matrix, width, height, **options):
+        drawn.append(len(place))
+        value = (colour[:, 0].mean(0) + size.mean() + opacity.mean() + turn.mean() + place[:, :2].mean()) / 100
+        return torch.cat([value.expand(1, height, width, 3), place[:, 2].mean().expand(1, height, width, 1)], 3), torch.ones(1, height, width, 1), {}
+
+    monkeypatch.setattr(gsplat_trainer, "rasterization", rasterization)
+    state, camera = _state(xyz, 24.0), (64, 64, 32.0, 32.0, 32.0, 32.0)
+    options = SimpleNamespace(fine_tune=False, iters=100, sh_degree=0, clip=0.02, exposure=True, ssim=0.3, depth_until=0.4, move_until=0.6)
+    surface = gsplat_trainer.nearest_surface(torch.empty(0, 3), torch.eye(4), camera).half()
+    before = state["table"].clone()
+    loss, picture = gsplat_trainer._step(state, torch.zeros(len(xyz)), torch.eye(4), camera, torch.full((3, 64, 64), 0.5),
+                                         torch.ones(1, 64, 64, dtype=torch.bool), torch.zeros(3), gsplat_trainer.Similarity(), options,
+                                         torch.full((14,), 1e-3), 0.1, surface, 10)
+    assert drawn == ([seen] if seen else []) and picture.shape == (3, 64, 64)
+    assert torch.isfinite(loss) and torch.isfinite(state["table"]).all() and torch.equal(state["table"], before) == (not seen)
+
+
+# ---- readable errors ----
+
+_LOG = r"""C:\runner\_work\pytorch\aten\src\ATen\native\cuda\ScatterGatherKernel.cu:145: block: [20,0,0], thread: [123,0,0] Assertion `idx_dim >= 0 && idx_dim < index_size && "index out of bounds"` failed.
+C:\runner\_work\pytorch\aten\src\ATen\native\cuda\ScatterGatherKernel.cu:145: block: [21,0,0], thread: [1,0,0] Assertion `second` failed.
+Traceback (most recent call last):
+  File "D:\app\samcloud\splat\trainer_worker.py", line 184, in main
+    train(sys.argv[3:])
+  File "D:\app\samcloud\splat\gsplat_trainer.py", line 141, in nearest_surface
+    local = local[local[:, 2] > 1e-6]
+  File "D:\app\tools\gsplat\Lib\site-packages\torch\functional.py", line 9, in inner
+    return run()
+RuntimeError: CUDA error: device-side assert triggered
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+
+"""
+
+
+def _failing_worker(tmp_path, monkeypatch, text):
+    script = tmp_path / "worker.py"
+    script.write_text(f"import sys\nsys.stdout.reconfigure(encoding='utf-8')\nprint({text!r}, end='')\nsys.exit(1)\n", encoding="utf-8")
+    monkeypatch.setattr(trainer, "trainer_directory", lambda kind: tmp_path)
+    monkeypatch.setattr(trainer, "_python", lambda root: sys.executable)
+    monkeypatch.setattr(trainer, "WORKER", script)
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: [])
+    monkeypatch.setattr(trainer, "MIN_FREE_RAM_GB", 0.0)
+    with pytest.raises(source.SplatError) as error:
+        trainer.run_worker([], tmp_path / "worker.log", cwd=tmp_path)
+    assert error.value.key == "splat.error.training" and "worker.log" in str(error.value)
+    return str(error.value)
+
+
+def test_error_names_the_first_cause_and_its_place(tmp_path, monkeypatch):
+    text = _failing_worker(tmp_path, monkeypatch, "4000 photos, ready\n" + _LOG)
+    assert "ScatterGatherKernel.cu:145" in text and "index out of bounds" in text and "`second`" not in text
+    assert "RuntimeError: CUDA error: device-side assert triggered" in text and "gsplat_trainer.py:141 in nearest_surface" in text
+    assert "CUDA_LAUNCH_BLOCKING" not in text and "TORCH_USE_CUDA_DSA" not in text
+
+
+def test_error_of_a_plain_exception_and_of_a_silent_end(tmp_path, monkeypatch):
+    chained = _LOG[_LOG.index("Traceback"):].replace("RuntimeError: CUDA error: device-side assert triggered", "OSError: Unreadable: x.png")
+    text = _failing_worker(tmp_path, monkeypatch, chained + "During handling of the above exception, another exception occurred:\nValueError: later\n")
+    assert "OSError: Unreadable: x.png" in text and "later" not in text
+    assert "last words" in _failing_worker(tmp_path, monkeypatch, "iter 100: train step\nlast words\n")
+
+
+# ---- going on after an error, time of the masks ----
+
+
+def test_masks_and_points_are_kept_after_a_failed_reference(fake_run, monkeypatch):  # noqa: F811
+    project, state = fake_run
+    _keep_work(project)
+    state["stop"], state["error"] = "reference", source.SplatError("splat.error.training", "broken")
+    assert run.run_splat(project, "fine") == 1
+    record = meta.read_json(project / "products/splat/work/steps.json")
+    assert set(record) == {"masks", "points"}
+    # as in the runs made so far: another value would find the persons of thousands of photos again
+    facts = meta.read_json(project / "products/splat/work/survey.json")
+    identity = run._photo_identity(run.Run(project), source.load_project(project), source.read_cameras(source.dense_model(project)))[1]
+    first = json.dumps([1, facts["signature"], facts["units_per_metre"], identity, "gsplat", 1])
+    assert record["masks"]["signature"] == hashlib.sha256(json.dumps([first, "masks", {"indoor": True}], sort_keys=True).encode()).hexdigest()[:16]
+
+    def again(*args, **options):
+        raise AssertionError("a finished step ran again")
+
+    monkeypatch.setattr(scene, "label_photos", again)
+    monkeypatch.setattr(scene, "write_masks", again)
+    state["stop"] = None
+    assert run.run_splat(project, "fine") == 0
+    after = meta.read_json(project / "products/splat/work/steps.json")
+    assert after["masks"] == record["masks"] and after["points"] == record["points"]
+
+
+def test_time_of_the_masks_follows_the_photo_size(fake_run, monkeypatch):  # noqa: F811
+    assert 2550 * plan.mask_seconds(1232 * 1232) == pytest.approx(776, rel=0.03)  # measured
+    assert 4560 * plan.mask_seconds(1920 * 1920) == pytest.approx(7391, rel=0.03)
+    times = [plan.mask_seconds(size) for size in (64 * 48, 1e6, 2e6, 3e6, 4e6, 21e6)]
+    assert times == sorted(times) and times[0] > 0
+
+    def minutes(side):
+        facts = _facts(4560, width=side, height=side)
+        return plan.minutes_for(facts, {"compact": plan.Size(0.03, 1, 1, 1)}, "compact")
+
+    assert minutes(1920) - minutes(1232) == pytest.approx(4560 * (1.62 - 0.304) / 60, rel=0.05)
+    project, state = fake_run
+    seen, step = [], run.Run.step
+    monkeypatch.setattr(run.Run, "step", lambda self, name, *args, **options: (seen.append((name, self.weights.get("masks"))),
+                                                                               step(self, name, *args, **options))[1])
+    state["stop"] = "reference"
+    run.run_splat(project, "fine")
+    assert dict(seen)["masks"] == pytest.approx(48 * plan.mask_seconds(64 * 48))

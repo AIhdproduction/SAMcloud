@@ -38,6 +38,7 @@ MAX_PIXELS = 4_000_000     # training resolution of one photo
 RESERVE_GB = 3.0           # always left free on the card for other programs
 VRAM_GB = {"gsplat": (2.5, 1.0), "perf_gs": (4.9, 0.67)}  # fixed, per million splats; measured
 STEP_MS = {"gsplat": (10.0, 2.0, 3.7), "perf_gs": (2.2, 1.15, 1.6)}  # fixed, per million splats, per megapixel; measured
+MASK_S = ((1232**2, 0.20), (1920**2, 0.44))  # pixels of a photo, seconds per megapixel; measured (the second with other jobs running)
 OWN_DEPTH_S = (60.0, 0.25)  # fixed, per photo; measured
 OWN_DEPTH = 1               # raise when depth_points.py gives other points
 SPZ_BYTES = 16.0           # per splat, measured
@@ -221,6 +222,12 @@ def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ra
     return result
 
 
+def mask_seconds(pixels: float) -> float:
+    """Finding persons in one photo; SAM works in tiles, so outside the measured sizes the time follows the area."""
+    sizes, rates = zip(*MASK_S)
+    return pixels / 1e6 * float(np.interp(pixels, sizes, rates))
+
+
 def training_seconds(splats: float, pixels: float, steps: int, trainer: str = DEFAULT_TRAINER) -> float:
     """Fitted to the measured runs on an RTX 4090, loading and saving included."""
     fixed, per_million, per_megapixel = STEP_MS[trainer]
@@ -233,7 +240,7 @@ def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str, trai
     def seconds(size: Size) -> float:
         return training_seconds(size.splats, pixels / size.downsample**2, size.steps, trainer)
 
-    total = 0.4 * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
+    total = (mask_seconds(pixels) + 0.1) * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
     if quality == "fine":
         total += seconds(sizes["fine"])
     elif quality == "rooms":

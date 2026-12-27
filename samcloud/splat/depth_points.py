@@ -135,7 +135,10 @@ class _Agreement:
         local, (fx, fy, cx, cy) = local[rows], self.lens[i]
         u, v = local[:, 0] / local[:, 2] * fx + cx, local[:, 1] / local[:, 2] * fy + cy
         inside = (u >= 0) & (u < self.shape[1]) & (v >= 0) & (v < self.shape[0])
-        return (rows[inside], (v[inside] * shape[0] / self.shape[0]).long(), (u[inside] * shape[1] / self.shape[1]).long(), local[inside, 2])
+        # on the graphics card the last value below the size can be rounded up to it
+        line = (v[inside] * shape[0] / self.shape[0]).long().clamp(max=shape[0] - 1)
+        column = (u[inside] * shape[1] / self.shape[1]).long().clamp(max=shape[1] - 1)
+        return rows[inside], line, column, local[inside, 2]
 
     def ratios(self, i: int, xyz, own):
         """(cell of the correction field, log ratio) of points against the photo's own depth ``own`` (size of the grid)."""

@@ -52,7 +52,7 @@ def view_score(eye: np.ndarray, yaw: float, pitch: float, cloud: np.ndarray, uni
     away, depth = away[keep], depth[keep]
     u, v = away @ right / depth, away @ np.cross(right, forward) / depth
     keep = (np.abs(u) < 1) & (np.abs(v) < 0.577)
-    cell = ((u[keep] + 1) * 12).astype(int) * 14 + ((v[keep] + 0.577) / 1.1541 * 14).astype(int)
+    cell = np.minimum((u[keep] + 1) * 12, 23).astype(int) * 14 + ((v[keep] + 0.577) / 1.1541 * 14).astype(int)  # 1 + 0.99.. can be 2
     image = np.full(24 * 14, np.inf)
     np.minimum.at(image, cell, depth[keep])
     seen = image[np.isfinite(image)]
