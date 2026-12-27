@@ -94,6 +94,7 @@
     "masks_pets": "Removing animals",
     "masks_combine": "Combining masks",
     "depth": "Estimating missing surfaces from the photos",
+    "finished": "Checking start points from the finished cloud",
     "points": "Preparing points",
     "reference": "First pass for the brightness",
     "exposure": "Matching the brightness of the photos",

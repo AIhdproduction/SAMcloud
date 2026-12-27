@@ -94,6 +94,7 @@
     "masks_pets": "Tiere ausblenden",
     "masks_combine": "Masken zusammenführen",
     "depth": "Fehlende Flächen aus den Fotos schätzen",
+    "finished": "Startpunkte aus der fertigen Wolke prüfen",
     "points": "Punkte vorbereiten",
     "reference": "Erster Durchgang für die Helligkeit",
     "exposure": "Helligkeit der Fotos angleichen",
