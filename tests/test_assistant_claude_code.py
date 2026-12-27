@@ -125,6 +125,25 @@ def test_options_isolate_the_cli_and_pass_the_token_without_api_key(monkeypatch:
     assert run.text == "OK" and record["closed"]
 
 
+@pytest.mark.parametrize(("model", "own", "expected"), [
+    ("claude-opus-5-6", None, "128000"),  # unknown to the bundled CLI, which would send 32000
+    ("claude-sonnet-5-6", None, "128000"),
+    ("claude-opus-5-5-20260101", None, "128000"),
+    ("claude-opus-6-1", None, "128000"),  # a newer Opus inherits the limit of the newest shipped one
+    ("some-other-model", None, None),  # no documented limit: the CLI decides
+    ("claude-opus-5-6", "", "128000"),
+    ("claude-opus-5-6", "64000", None),  # set by the user: inherited from the process, never overridden
+])
+def test_the_cli_gets_the_output_limit_of_the_model(monkeypatch, model, own, expected) -> None:
+    if own is None:
+        monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", own)
+    provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}])
+    provider.run_agent("s", "q", [], None, model=model, timeout=30)
+    assert record["options"]["env"].get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") == expected
+
+
 def test_without_token_the_cli_login_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}], token="")
     provider.run_agent("s", "q", [], None, model="claude-opus-5-5", timeout=30)
@@ -373,7 +392,7 @@ def test_question_images_go_as_one_user_message(monkeypatch: pytest.MonkeyPatch)
     assert image["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "/9j/LWpwZWc="}
 
 
-def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch, caplog) -> None:
+def test_cli_alias_is_resolved_without_a_prompt_and_a_stale_cli_changes_nothing(monkeypatch, caplog) -> None:
     provider, record = _provider(monkeypatch, [])
     monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
     monkeypatch.setattr(claude_code, "find_cli", lambda path: "fake-cli")
@@ -390,7 +409,7 @@ def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch,
     assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
     alias.pop("resolvedModel")
     assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
-    assert "Update the Claude CLI" in caplog.text
+    assert not [entry for entry in caplog.records if entry.levelname == "WARNING"]
 
 
 @pytest.mark.parametrize(("rows", "expected"), [
