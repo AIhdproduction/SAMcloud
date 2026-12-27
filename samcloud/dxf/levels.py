@@ -18,7 +18,8 @@ from samcloud.dxf.config import DxfExportConfig, LevelsConfig, load_dxf_config
 # Raise when detect_levels can find other storeys in the same cloud: automatically detected storeys of an older version are
 # detected again at the next export (samcloud.dxf.jobs.levels_redetect_reason). 2: storeys on slabs without floor-class points.
 # 3: a gallery or a landing does not end a high room; stairs, landings and yards of a combined capture are no storeys.
-LEVELS_DETECTOR_VERSION = 3
+# 4: ground outdoors that is only seen through a window or from a balcony is no storey (_indoor_floor_peaks).
+LEVELS_DETECTOR_VERSION = 4
 HIGH_ROOM_CELL_M = 0.25
 HIGH_ROOM_SHARE = 0.5
 
@@ -42,12 +43,14 @@ def detect_levels(
     classification: np.ndarray,
     *,
     config: DxfExportConfig | LevelsConfig | None = None,
+    cameras: np.ndarray | None = None,
     progress: ProgressCallback | None = None,
     cancel: CancelToken | None = None,
 ) -> list[Level]:
     """Detect floors and ceilings; levels are named "1", "2", "3"... upward from the lowest floor.
 
-    Users can rename levels in the GUI.
+    ``cameras``: camera centres (N, 3) in the frame of ``xyz``; with them ground outdoors is told from a storey
+    (:func:`_indoor_floor_peaks`). Users can rename levels in the GUI.
     """
     points, classes = _validate_cloud(xyz, classification)
     settings = _levels_settings(config)
@@ -68,7 +71,14 @@ def detect_levels(
         floor_peaks = _surface_peaks(floor_z, settings, progress=progress, cancel=cancel)
         ceiling_peaks = _surface_peaks(ceiling_z, settings, progress=progress, cancel=cancel)
         reason = None
-    slab_floors = _slab_floor_peaks(points, classes, floor_peaks, ceiling_peaks, settings, cancel) if not fallback else []
+    slab_floors: list[tuple[float, int, float]] = []
+    if not fallback:
+        detected = floor_peaks
+        floor_peaks = _indoor_floor_peaks(points, classes, detected, cameras, settings)
+        slab_floors = _slab_floor_peaks(points, classes, floor_peaks, ceiling_peaks, settings, cancel)
+        if not floor_peaks and not slab_floors:  # nothing else is a storey: keep what was found
+            floor_peaks = detected
+            slab_floors = _slab_floor_peaks(points, classes, floor_peaks, ceiling_peaks, settings, cancel)
     floor_peaks = floor_peaks + slab_floors
     report_progress(progress, 0.65, "Matching floors and ceilings")
     floor_peaks.sort()
@@ -101,6 +111,75 @@ def detect_levels(
     result = _name_levels(levels)
     report_progress(progress, 1.0, "Level detection complete")
     return result
+
+
+GROUND_CELL_M = 0.25
+GROUND_COVERED_SHARE = 0.25  # of a floor; storeys measure 0.38 (few pictures look up) to 1, ground seen from a balcony 0
+GROUND_ENCLOSED_SHARE = 0.5  # of the edge of a floor along walls: a room, not a garden along a house or a fence
+GROUND_FACADE_M = (3.5, 6.0)  # a wall that goes on up here above the ground is a facade, not the wall of a room
+CAMERA_HEIGHT_M = (0.3, 2.6)  # above the floor it stands on: held low, on a pole
+CAMERA_REACH_M = 1.0  # the floor right under a 360 degree camera is often not reconstructed
+CAMERAS_ON_STOREY = 3
+CAMERAS_IN_CLOUD_SHARE = 0.5
+
+
+def _indoor_floor_peaks(
+    points: np.ndarray, classes: np.ndarray, floor_peaks: list[tuple[float, int, float]], cameras: np.ndarray | None,
+    settings: LevelsConfig,
+) -> list[tuple[float, int, float]]:
+    """``floor_peaks`` without the ground outdoors that was only seen from a storey (through a window, from a balcony).
+
+    One sign of an interior keeps a floor: somebody stood on it with the camera, something lies over it (a ceiling or the
+    floor of another storey), or walls of room height run along most of its edge. Without cameras in the frame of the cloud
+    it is unknown where somebody stood, and every floor is kept."""
+    if cameras is None or not floor_peaks:
+        return floor_peaks
+    centres = np.asarray(cameras, dtype=np.float64).reshape(-1, 3)
+    centres = np.unique(np.round(centres[np.isfinite(centres).all(axis=1)], 2), axis=0)  # the views of one panorama are one place
+    low, high = points.min(axis=0), points.max(axis=0)
+    if not len(centres) or float(((centres >= low) & (centres <= high)).all(axis=1).mean()) < CAMERAS_IN_CLOUD_SHARE:
+        return floor_peaks
+
+    from scipy.ndimage import binary_dilation, binary_fill_holes
+    from scipy.spatial import cKDTree
+
+    z = points[:, 2]
+    cells = np.floor((points[:, :2] - low[:2]) / GROUND_CELL_M).astype(np.int64) + 1
+    shape = tuple(cells.max(axis=0) + 2)
+
+    def raster(mask: np.ndarray) -> np.ndarray:
+        grid = np.zeros(shape, dtype=bool)
+        grid[cells[mask, 0], cells[mask, 1]] = True
+        return grid
+
+    band = max(settings.floor_point_tolerance, settings.bin_size) * 2.0
+    floors = [raster((classes == 102) & (np.abs(z - peak[0]) <= band)) for peak in floor_peaks]
+
+    # every camera stands on the highest floor under it
+    standing = np.full(len(centres), -1)
+    for index in np.argsort([peak[0] for peak in floor_peaks]):
+        places = (np.argwhere(floors[index]) - 0.5) * GROUND_CELL_M + low[:2]
+        height = centres[:, 2] - floor_peaks[index][0]
+        near = (height >= CAMERA_HEIGHT_M[0]) & (height <= CAMERA_HEIGHT_M[1])
+        if len(places) and near.any():
+            near[near] = cKDTree(places).query(centres[near, :2])[0] <= CAMERA_REACH_M
+            standing[near] = index
+
+    def interior(index: int) -> bool:
+        if int((standing == index).sum()) >= CAMERAS_ON_STOREY:
+            return True
+        floor, height = floors[index], z - floor_peaks[index][0]
+        covered = raster(np.isin(classes, NO_GEOMETRIC_FLOOR_CLASSES) & (height > settings.min_floor_to_ceiling))
+        if float(covered[floor].mean()) >= GROUND_COVERED_SHARE:
+            return True
+        body = binary_fill_holes(binary_dilation(floor, np.ones((3, 3))))
+        edge = body & binary_dilation(~body, np.ones((3, 3)))
+        walls = classes == WALL_CLASS
+        room = raster(walls & (height > 0.3) & (height < settings.min_floor_to_ceiling))
+        room &= ~binary_dilation(raster(walls & (height > GROUND_FACADE_M[0]) & (height < GROUND_FACADE_M[1])))
+        return float(binary_dilation(room, np.ones((3, 3)))[edge].mean()) >= GROUND_ENCLOSED_SHARE
+
+    return [peak for index, peak in enumerate(floor_peaks) if not floors[index].any() or interior(index)]
 
 
 def _high_room(points: np.ndarray, classes: np.ndarray, floor: float, above: float, ceiling: float, settings: LevelsConfig) -> bool:
@@ -191,6 +270,7 @@ def _stairs_reach(stairs_z: np.ndarray, floor_z: float, target_z: float, bin_siz
     return float((counts > 0).mean()) >= 0.5
 
 
+WALL_CLASS = 100  # LAS code of the wall class (config/classes.json)
 STAIRS_CLASS = 105  # LAS code of the stairs class (config/classes.json)
 NO_GEOMETRIC_FLOOR_CLASSES = (101, 102)  # ceilings are no floors; floor-class peaks are storeys already
 SURFACE_CELL_M = 0.5  # plan cells of the large-surface test; a storey floor spans many, a shelf or table top few
