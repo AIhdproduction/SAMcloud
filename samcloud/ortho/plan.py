@@ -1679,6 +1679,7 @@ def _generate_indoor_clean_plan(
     room_count = _add_room_labels(
         output_layers["A-ANNO"], section, grid, plan_settings.label_min_area_indoor * units_per_metre**2,
         units_per_metre=units_per_metre, tagged_points=tagged_points, name_settings=plan_settings.indoor_room_names,
+        labelled=[polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep],
     )
     output_layers["A-EINB"], einb_tidy = tidy_builtins(output_layers["A-EINB"], output_layers["A-ANNO"], units_per_metre)
     footprint_metrics["einb_before_tidy"] = einb_tidy["before"]
@@ -3365,8 +3366,9 @@ def _add_room_labels(
     units_per_metre: float = 1.0,
     tagged_points: list[tuple[tuple[float, float], str]] | None = None,
     name_settings: RoomNameSettings = RoomNameSettings(),
+    labelled: list[Polygon] | None = None,
 ) -> int:
-    """Label enclosed rooms of a wall mask.
+    """Label enclosed rooms of a wall mask, except those in ``labelled`` rooms, which have their text already.
 
     With ``tagged_points`` (fixture and furniture tags with positions) each room
     is named from the fixtures inside it, e.g. ``Küche  12.4 m²``; without them
@@ -3395,6 +3397,8 @@ def _add_room_labels(
     ordered = sorted(rooms, key=lambda item: item[0].centroid.x)
     decisions = name_rooms([polygon for polygon, _area in ordered], tagged_points, units_per_metre, name_settings) if tagged_points is not None else None
     for index, (polygon, area) in enumerate(ordered, start=1):
+        if any(room.contains(polygon.representative_point()) for room in labelled or ()):
+            continue
         decision = None if decisions is None else decisions[index - 1]
         if decision is not None and decision.name:
             text = room_label_text(decision.name, decision.area_m2)
