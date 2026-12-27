@@ -343,7 +343,11 @@ def run_levels(
 
         state.levels = detect_scan_levels(project_dir, state, xyz, cls, progress=progress, cancel=cancel)
     else:
-        state.levels = _detect_state_levels(state, xyz, cls, progress=progress, cancel=cancel)
+        state.levels = _detect_state_levels(state, xyz, cls, cameras=_local_cameras(project_dir, state), progress=progress, cancel=cancel)
+    from samcloud.dxf.storey_files import keep_storey_ids, set_storeys_aside
+
+    if not is_scan_project(project_dir):  # a scan run sorts the files of its storeys itself
+        state.levels = keep_storey_ids(before, state.levels) or state.levels
     mark_levels_detected(state, las_path)
     from samcloud.assistant.storeys import save_storeys
 
@@ -352,19 +356,34 @@ def run_levels(
                        "they are kept in products/assistant/deleted.")
         state.levels_meta["set_aside"] = aside  # the page tells the user
         save_state(project_dir, state)
+    if not is_scan_project(project_dir):
+        try:
+            set_storeys_aside(project_dir, before, state.levels)
+        except OSError as error:  # a file is open in another program: it is known to be left over and hidden
+            logger.warning(f"Files of a storey that is gone could not be put aside: {error}")
     logger.info(f"Detected {len(state.levels)} levels.")
 
 
+def _local_cameras(project_dir: Path, state: DxfProjectState) -> np.ndarray | None:
+    """Camera centres in the frame of the preview points (before the alignment), None when the project has no camera model."""
+    from samcloud.core.scale_estimate import camera_centres
+
+    centres = camera_centres(project_dir)
+    origin = resolve_frame_origin(state, project_dir, None) if len(centres) else None
+    return None if origin is None else (centres - origin) * float(state.scale.get("factor", 1.0))
+
+
 def _detect_state_levels(
-    state: DxfProjectState, xyz: np.ndarray, cls: np.ndarray, *, config: LevelsConfig | None = None,
+    state: DxfProjectState, xyz: np.ndarray, cls: np.ndarray, *, config: LevelsConfig | None = None, cameras: np.ndarray | None = None,
     progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
 ) -> list[dict[str, Any]]:
     """Detect storeys in the aligned project frame and return their persisted representation."""
     if state.alignment and "rotation" in state.alignment:
         rot = np.asarray(state.alignment["rotation"], dtype=np.float64)
         xyz = xyz @ rot.T
+        cameras = None if cameras is None else cameras @ rot.T
 
-    detected = detect_levels(xyz, cls, config=config, progress=progress, cancel=cancel)
+    detected = detect_levels(xyz, cls, config=config, cameras=cameras, progress=progress, cancel=cancel)
     return [
         {
             "id": lvl.id,
@@ -930,7 +949,7 @@ def _log_missing_legacy_levels(project_dir: Path, state: DxfProjectState) -> Non
     try:
         xyz, cls = _read_analysis_preview(project_dir / "products" / "dxf" / "preview.npz", float(state.scale.get("factor", 1.0)),
                                           logging.getLogger(__name__))
-        found = len(_detect_state_levels(state, xyz, cls))
+        found = len(_detect_state_levels(state, xyz, cls, cameras=_local_cameras(project_dir, state)))
     except (OSError, EOFError, BadZipFile, KeyError, IndexError, TypeError, ValueError, RuntimeError):
         return
     if found > len(state.levels):
@@ -977,7 +996,8 @@ def _detection_only_adds_levels(project_dir: Path, las_path: Path, state: DxfPro
         alignment = estimate_alignment(xyz, cls).to_dict()
         if not np.allclose((state.alignment or {}).get("rotation", np.eye(3)), alignment["rotation"], atol=1e-4):
             return False
-        found = {level["id"]: level for level in _detect_state_levels(replace(state, alignment=alignment), xyz, cls)}
+        found = {level["id"]: level for level in _detect_state_levels(
+            replace(state, alignment=alignment), xyz, cls, cameras=_local_cameras(project_dir, state))}
         return len(found) > len(state.levels) and all(
             level["id"] in found and all(_same_height(level.get(key), found[level["id"]][key]) for key in ("floor_z", "ceiling_z"))
             for level in state.levels
