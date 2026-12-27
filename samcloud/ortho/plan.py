@@ -1125,7 +1125,7 @@ def _generate_indoor_clean_plan(
         if doors:
             openings = without_outdoor_doors(openings + doors, faces, outside, inside, grid, units_per_metre)
         shown = photo_openings(project, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, scan, openings, units_per_metre)
-        openings = settle_doors(scan, openings + shown, units_per_metre)
+        openings = settle_doors(scan, openings + shown, units_per_metre, measured_openings)
         openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the

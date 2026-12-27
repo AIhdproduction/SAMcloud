@@ -3,6 +3,7 @@
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1917,6 +1918,27 @@ def test_an_open_stretch_without_a_frame_is_a_passage():
     assert [item.kind for item in narrow] == ["passage"] and [item.kind for item in room_edges(narrow)] == ["DOOR"]
     assert settle_doors(ScanWalls([], [], rays=rays, frame_heads=frame), [door], 1.0) == [door]  # a frame runs across it
     assert settle_doors(ScanWalls([], [], rays=rays[along < 0.5]), [door], 1.0) == [door]  # something stands in it
+
+
+def test_a_passage_of_the_first_pass_parts_the_rooms_of_the_second_too():
+    from samcloud.scan_cad.walls import room_edges, settle_doors
+
+    height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
+    scan = ScanWalls([], [], rays=np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height)))
+    door, refined = _door(0, 0, 0.9), replace(_door(0.02, 0, 0.92, "3d:default"), kind="passage")
+    assert [item.kind for item in room_edges(settle_doors(scan, [refined], 1.0, [door]))] == ["DOOR"]
+    assert [item.kind for item in room_edges(settle_doors(scan, [refined], 1.0, [_door(3, 0, 0.9)]))] == ["passage"]  # the walls never took it for a door
+
+
+def test_the_open_leaf_of_a_door_is_no_door():
+    from samcloud.scan_cad.walls import without_doors_on_leaves
+
+    double = replace(_door(0, 0, 2.0), leaf_hinge=(-1.0, 0.0), leaf_free=(-1.05, 1.05))
+    leaf, stile = replace(_door(-1.03, 0.6, 0.7), axis_angle=np.pi / 2), _door(-1.28, 0.1, 0.6)
+    assert without_doors_on_leaves([double, leaf, stile], 1.0) == [double]
+    corner, beside = replace(_door(-1.3, 0.6, 0.8), axis_angle=np.pi / 2), _door(-1.5, 0, 0.8)  # a door in the next wall, one behind a post
+    longer = replace(_door(-1.03, 0.8, 1.2), axis_angle=np.pi / 2)  # reaches beyond the leaf
+    assert without_doors_on_leaves([double, corner, beside, longer], 1.0) == [double, corner, beside, longer]
 
 
 def test_one_way_has_one_door_and_openings_never_overlap():

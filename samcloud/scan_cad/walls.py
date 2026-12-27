@@ -13,7 +13,7 @@ import heapq
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -1280,6 +1280,8 @@ PARAPET_M = 0.60  # below it a window has its wall, a door its leaf or nothing
 ONE_WAY_M = 0.60  # between two door leaves there is room to stand
 REVEAL = "; in front of the door of this way"  # evidence of the wider of two such openings
 OPEN_DOOR_M = 1.20  # an open stretch no wider than a door parts two rooms like one: the way from a washroom to its toilets
+LEAF_NOISE_M = 0.10  # a leaf is found this close to its points
+SAME_DOOR_M = 0.10  # the refinement moves a door it keeps by no more
 OPEN_DOOR = "; as wide as a door, without a leaf"
 NO_LEAF = dict.fromkeys(("leaf_angle_deg", "leaf_direction_deg", "leaf_mode", "hinge_side", "swing_side", "leaf_detected", "leaf_hinge", "leaf_free"))
 
@@ -1318,8 +1320,35 @@ def room_edges(openings: list[Any]) -> list[Any]:
     return [replace(opening, kind="DOOR") if opening.evidence.endswith((REVEAL, OPEN_DOOR)) else opening for opening in openings]
 
 
-def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
+def without_doors_on_leaves(openings: list[Any], upm: float) -> list[Any]:
+    """``openings`` without the doors that are the measured open leaf of another one: the leaf covers the whole door, or the other door
+    of the same wall hangs in it."""
+    leaves = [(opening, np.asarray(opening.leaf_hinge, dtype=float) / upm, np.asarray(opening.leaf_free, dtype=float) / upm)
+              for opening in openings if opening.kind == "DOOR" and opening.leaf_hinge is not None and opening.leaf_free is not None]
+
+    def is_leaf(door: Any) -> bool:
+        centre, half = np.asarray(door.center, dtype=float) / upm, float(door.width) / upm / 2
+        axis = np.array([math.cos(door.axis_angle), math.sin(door.axis_angle)])
+        for other, hinge, free in leaves:
+            if other is door or other.width <= door.width:
+                continue
+            length = float(np.linalg.norm(free - hinge))
+            leaf = (free - hinge) / max(length, 1e-6)
+            along, across = float((centre - hinge) @ leaf), abs(float((centre - hinge) @ (-leaf[1], leaf[0])))
+            if abs(float(axis @ leaf)) > 0.95 and across <= LEAF_NOISE_M and half - LEAF_NOISE_M <= along <= length - half + LEAF_NOISE_M:
+                return True
+            apart = abs(float((np.asarray(other.center, dtype=float) / upm - centre) @ (-axis[1], axis[0])))
+            if abs(math.cos(other.axis_angle - door.axis_angle)) > 0.95 and apart <= float(door.wall_thickness) / upm and abs(float((hinge - centre) @ axis)) < half:
+                return True
+        return False
+
+    return [opening for opening in openings if opening.kind != "DOOR" or not is_leaf(opening)]
+
+
+def settle_doors(scan: ScanWalls, openings: list[Any], upm: float, measured: Sequence[Any] = ()) -> list[Any]:
     """The final doors and passages: an open stretch without a frame is a passage, one way has one door, no two openings overlap.
+    ``measured``: the openings of the walls before their 3D refinement, which hands on the passages of the first pass; they are judged
+    like the doors they were there, or a room of the first pass would be lost.
 
     Of two doors closer behind each other than a person stands, the wider one is the reveal or the mouth of the niche in front of the
     other.  Where two of them share a stretch of one wall, the wider one ends at the narrower one."""
@@ -1337,6 +1366,10 @@ def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
 
     from samcloud.scan_cad.photo_openings import PHOTO_DOOR
 
+    doors = [opening for opening in measured if opening.kind == "DOOR"]
+    openings = without_doors_on_leaves([replace(opening, kind="DOOR") if opening.kind == "passage" and any(
+        math.dist(opening.center, door.center) <= SAME_DOOR_M * upm and abs(opening.width - door.width) <= SAME_DOOR_M * upm for door in doors) else opening
+        for opening in openings], upm)
     result: dict[int, Any] = {index: opening for index, opening in enumerate(openings) if opening.kind == "WINDOW"}
     settled: list[Any] = []
     ways = [index for index in range(len(openings)) if index not in result]
