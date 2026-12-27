@@ -87,6 +87,23 @@ class Translator:
         text = _catalogue(self.language, "settings").get(key) or _catalogue(FALLBACK, "settings").get(key) or ""
         return text.format(**{name: report.get(name, 0) for name in ("inside", "outside", "samples")})
 
+    def tag_warning(self, raw: Any) -> str:
+        """A warning of reports/apriltag_report.json (stored in German) in the report language; unknown text as it is."""
+        import re
+
+        from samcloud.control_points.apriltags import WARNING_GEOREF_UNAVAILABLE, WARNING_NO_CONTROL, WARNING_NO_TAGS
+
+        text = str(raw)
+        known = {re.escape(WARNING_NO_TAGS): "no_tags", re.escape(WARNING_GEOREF_UNAVAILABLE): "georef_unavailable",
+                 re.escape(WARNING_NO_CONTROL).replace(re.escape("{n}"), r"(?P<count>\d+)"): "no_control",
+                 r"AprilTag-Ausreißer ignoriert: (?P<ids>.*)": "outliers_ignored"}
+        for pattern, name in known.items():
+            if match := re.fullmatch(pattern, text):
+                key = f"apriltags.warning_{name}"
+                found = _catalogue(self.language, "control_points").get(key) or _catalogue(FALLBACK, "control_points").get(key)
+                return found.format(**match.groupdict()) if found else text
+        return text
+
     def has(self, key: str) -> bool:
         return key in _catalogue(self.language, "protocol") or key in _catalogue(FALLBACK, "protocol")
 

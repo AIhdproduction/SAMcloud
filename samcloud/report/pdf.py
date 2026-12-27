@@ -29,7 +29,7 @@ from reportlab.platypus import (BaseDocTemplate, Frame, Image, NextPageTemplate,
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from samcloud.colmap.capture_sources import messages
-from samcloud.report.charts import CHART_FILES
+from samcloud.report.charts import CHART_FILES, OVERVIEW_HEIGHT_CM
 from samcloud.report.config import load_protocol_config
 from samcloud.report.i18n_text import Translator, fmt_duration, fmt_int, fmt_num
 from samcloud.report.textutil import scrub, short_name, summarize_value
@@ -604,17 +604,18 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
         for tag in _l(april.get("tags")):
             tag = _d(tag)
             deviation = _num(tag.get("deviation_pct"))
-            level = ctx.level_upper("apriltag_deviation_pct", abs(deviation) if deviation is not None else None)
-            rows.append([str(tag.get("id", "")), ctx.i(_num(tag.get("images"))), ctx.n(_num(tag.get("size_mm_before")), 1),
+            ignored = tag.get("status") == "outlier"
+            level = None if ignored else ctx.level_upper("apriltag_deviation_pct", abs(deviation) if deviation is not None else None)
+            rows.append([f"{tag.get('id', '')} ({tr('cp.tag_ignored')})" if ignored else str(tag.get("id", "")), ctx.i(_num(tag.get("images"))), ctx.n(_num(tag.get("size_mm_before")), 1),
                          ctx.n(_num(tag.get("size_mm_after")), 1), ctx.lit(ctx.n(deviation, 2), level)])
             if level:
                 lights[(len(rows) - 1, 4)] = level
         if rows:
             out += [Spacer(1, 4), ctx.table([tr("cp.tag_id"), tr("cp.tag_images"), tr("cp.tag_before"), tr("cp.tag_after"), tr("cp.tag_dev")],
-                                            rows, [1.2, 1.5, 2.2, 2.2, 2], "lrrrr", lights)]
+                                            rows, [1.6, 1.4, 2.3, 2.3, 1.5], "lrrrr", lights)]
         warnings = [str(w) for w in _l(april.get("warnings"))]
         if warnings:
-            out += [ctx.h2(tr("cp.tag_warnings")), *[ctx.small(w) for w in warnings[:20]]]
+            out += [ctx.h2(tr("cp.tag_warnings")), *[ctx.small(tr.tag_warning(w)) for w in warnings[:20]]]
         return out
 
     def excluded() -> list[Any]:
@@ -766,7 +767,7 @@ def sec_refinement(ctx: _Ctx, sec: Any) -> list[Any]:
     story: list[Any] = []
     if rows:
         story.append(ctx.table([tr("ref.stage"), tr("ref.before"), tr("ref.after"), tr("ref.removed"), tr("ref.added"),
-                                tr("ref.seconds"), tr("ref.note")], rows[:MAX_TABLE_ROWS], [3.5, 1.5, 1.5, 1.5, 1.9, 1.2, 3.1], "lrrrrrl"))
+                                tr("ref.seconds"), tr("ref.note")], rows[:MAX_TABLE_ROWS], [3.4, 1.5, 1.5, 1.5, 1.8, 1.5, 3.0], "lrrrrrl"))
     if _num(data.get("final_points")) is not None:
         story += [Spacer(1, 4), ctx.kv([(tr("ref.final"), ctx.i(_num(data.get("final_points"))), None)])]
     story += ctx.titled_chart(tr("ref.chart"), "refinement", 120)
@@ -912,7 +913,7 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
         if sec is None or status in ("no_data", "error") or status not in ("ok", "not_run"):
             body.append(ctx.no_data())
         else:
-            if status == "not_run":
+            if status == "not_run" and not (key == "control_points" and _d(sec.data).get("apriltag")):
                 body.append(ctx.p(tr("status.not_needed_scan" if scan else "status.not_run")))
             if status == "ok" or key in NOT_RUN_WITH_BODY and not scan:
                 body += BODIES[key](ctx, sec)
@@ -929,6 +930,17 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
     except Exception as error:  # noqa: BLE001 - the PDF is always produced
         LOGGER.warning("protocol section %s could not be rendered: %s", key, error, exc_info=True)
         return [heading, ctx.no_data()]
+
+
+def _tag_scale_row(ctx: _Ctx) -> list[tuple[str, str, str | None]]:
+    """"Scale: from AprilTags": a project without control points can still be true to scale."""
+    april = _d(_d(getattr(ctx.sections.get("control_points"), "data", None)).get("apriltag"))
+    factor = _num(april.get("scale_applied"))
+    if factor is None:
+        return []
+    tags = [_d(tag) for tag in _l(april.get("tags"))]
+    used = sum(1 for tag in tags if tag.get("status") != "outlier")
+    return [(ctx.tr("title.scale"), ctx.tr("title.scale_tags", factor=ctx.n(factor, 4), used=used, total=len(tags)), None)]
 
 
 def _title_page(ctx: _Ctx) -> list[Any]:
@@ -951,11 +963,12 @@ def _title_page(ctx: _Ctx) -> list[Any]:
             (tr("title.crs"), tr("title.crs_local") if str(crs).upper() == "LOCAL" else str(crs or ctx.missing(data, "crs")), None),
             (tr("title.control_mode"), tr("title.mode_with") if data.get("control_points_mode") == "with" else tr("title.mode_without")
              if data.get("control_points_mode") == "without" else "–", None),
+            *_tag_scale_row(ctx),
         ]
         story.append(ctx.kv(rows))
     except Exception as error:  # noqa: BLE001
         LOGGER.warning("title table failed: %s", error)
-    image = ctx.chart("overview", 105)
+    image = ctx.chart("overview", 10 * OVERVIEW_HEIGHT_CM)
     if image is not None:
         story += [Spacer(1, 8 * mm), ctx.h2(tr("title.overview")), image]
     return story
