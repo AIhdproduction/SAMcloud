@@ -665,6 +665,17 @@ def save_mirror_raster(labels_dir, image_name, mirror_mask):
         raise RuntimeError(f"Could not write mirror raster {path}")
 
 
+def blank_old_rasters(labels_dir, image_names):
+    """Empty the rasters an interrupted run left: a view without points gets no new ones, its old classes must not count."""
+    import cv2
+
+    for name in image_names:
+        for path in (label_raster_path(labels_dir, name), Path(labels_dir).parent / "sam_mirror" / f"{name}.png"):
+            old = cv2.imread(str(path), cv2.IMREAD_UNCHANGED) if path.is_file() else None
+            if old is not None and old.any() and not cv2.imwrite(str(path), np.zeros_like(old)):
+                raise RuntimeError(f"Could not empty the old raster {path}")
+
+
 def parse_threshold_sweep(value):
     """Parse a comma-separated background-threshold list."""
     if not value:
@@ -1204,6 +1215,8 @@ def main():
         for img_id, point_indices in img_to_points.items()
         if img_id in images and (Path(args.images_dir) / images[img_id].name).exists()
     ]
+    if args.labels_dir:
+        blank_old_rasters(args.labels_dir, [image.name for image in images.values()])
     if args.mode == "segearth_ov3" or args.engine == "flurseg":
         run_segearth_ov3(
             args, xyz, rgb, cameras, images, image_items, class_names, unknown_id, progress_path,

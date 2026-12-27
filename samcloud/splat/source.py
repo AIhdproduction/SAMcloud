@@ -164,6 +164,8 @@ def needs_no_undistortion(project_dir: Path, folder: Path, cameras: Cameras) -> 
 def cloud_file(project_dir: Path) -> Path:
     """The dense cloud: as fused, else as classified."""
     products = Path(project_dir) / "products"
+    if (products / "dense" / "cloud_outdated.txt").is_file():
+        raise SplatError("splat.error.no_dense", "The dense cloud belongs to an older alignment than the cameras")
     for path in (products / "dense" / "fused.ply", products / "dense" / "fused.ply.gz", products / "classified" / "classified.ply"):
         if path.is_file():
             return path

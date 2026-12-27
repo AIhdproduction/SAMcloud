@@ -355,6 +355,15 @@ def _detection_key(detector_key: str, settings: dict) -> str:
     return f"{detector_key}_{digest}"
 
 
+def _segments_current(cached: Path, view: View) -> bool:
+    """Whether the cached segments were found in this picture: undistorted again, it can have another size and lens."""
+    if not cached.is_file():
+        return False
+    if view.image_path is None or not Path(view.image_path).is_file():
+        return True  # the pictures were removed to save space
+    return cached.stat().st_mtime_ns >= Path(view.image_path).stat().st_mtime_ns
+
+
 def detect_all(
     views: list[View],
     settings: dict,
@@ -375,7 +384,7 @@ def detect_all(
             if folder is not None
             else None
         )
-        if target is not None and target.is_file():
+        if target is not None and _segments_current(target, view):
             result.append(np.load(target).astype(np.float32))
             continue
         segments = detect_image(detector, read_gray(view), settings)

@@ -311,3 +311,199 @@ def test_clear_stereo_cache_recreates_image_subfolders(tmp_path: Path) -> None:
     assert (dense / "stereo" / "depth_maps" / "flight_b").is_dir()
     assert (dense / "stereo" / "normal_maps" / "flight_a").is_dir()
     assert (dense / "stereo" / "normal_maps" / "flight_b").is_dir()
+
+
+def _restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, run=None) -> tuple[Path, list[list[str]]]:
+    images = tmp_path / "images"; images.mkdir(exist_ok=True); (images / "image.jpg").write_bytes(b"image")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(pipeline, "run", run or _fake_run(commands))
+    monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _: "colmap")
+    products = tmp_path / "products"
+    monkeypatch.setattr(sys, "argv", ["pipeline", "--capture-type", "camera", "--images", str(images), "--outdir", str(products),
+                                      "--geometry-refinement", "0", "--skip-export", *extra])
+    pipeline.main()
+    return products, commands
+
+
+def _old_maps(products: Path) -> list[Path]:
+    old = [products / "dense" / "stereo" / kind / "stale.bin" for kind in ("depth_maps", "normal_maps", "consistency_graphs")]
+    for path in old:
+        path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b"old alignment")
+    return old
+
+
+def test_a_restart_computes_every_depth_map_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old, states = _old_maps(tmp_path / "products"), []
+    products, _ = _restart(tmp_path, monkeypatch, "--control-points-mode", "none", run=_fake_run([], states))
+    assert states and all(states) and not any(path.exists() for path in old)
+    assert not (products / "dense" / pipeline.CLOUD_OUTDATED).exists()
+
+
+def test_a_restart_takes_nothing_from_the_older_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    products, reports = tmp_path / "products", tmp_path / "reports"
+    sparse, dense = products / "sparse", products / "dense"
+    for name in ("1", "gcp_adjusted", "pre_gcp"):  # part 1 is larger than the new model
+        write_usable_sparse_model(sparse / name, point_count=5_000)
+    for folder in (dense / "sparse_pre_gcp", dense / "sparse_txt_pre_gcp"):
+        folder.mkdir(parents=True); (folder / "old").write_text("old", encoding="utf-8")
+    (sparse / "final_model.txt").write_text("gcp_adjusted", encoding="utf-8")
+    reports.mkdir()
+    (products / "georeference.json").write_text(json.dumps({"method": "gcp_bundle_adjustment"}), encoding="utf-8")
+    (reports / "control_points_report.json").write_text("{}", encoding="utf-8")
+    (dense / "stereo").mkdir()
+    (dense / "stereo" / "max_image_size.txt").write_text("7", encoding="utf-8")
+    _restart(tmp_path, monkeypatch, "--control-points-mode", "after_alignment")
+
+    from samcloud.core.sparse_model import resolve_sparse_model
+
+    assert not any((sparse / name).exists() for name in ("1", "gcp_adjusted", "pre_gcp"))
+    assert resolve_sparse_model(sparse).parent == sparse and pipeline._model_point_count(sparse / "0") == 2_000
+    assert not (products / "georeference.json").exists() and not (reports / "control_points_report.json").exists()
+    assert not (dense / "sparse_pre_gcp").exists() and not (dense / "sparse_txt_pre_gcp").exists()
+    assert (dense / "stereo" / "max_image_size.txt").read_text(encoding="utf-8").strip() != "7"
+    (kept,) = sparse.glob("previous_*")  # set aside, not deleted
+    assert (kept / "gcp_adjusted" / "points3D.bin").is_file() and (kept / "dense" / "sparse_pre_gcp" / "old").is_file()
+
+
+def test_an_older_cloud_is_not_used_with_the_new_cameras(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.app.processing import reclassification_available
+    from samcloud.engine.processing_cache import MANIFEST, cache_directory, stale_cache_reason
+    from samcloud.splat.source import SplatError, cloud_file
+
+    dense = tmp_path / "products" / "dense"
+    dense.mkdir(parents=True)
+    for name in ("fused.ply", "fused.ply.vis"):
+        (dense / name).write_bytes(b"old")
+    cache = cache_directory(tmp_path); cache.mkdir(parents=True); (cache / MANIFEST).write_text("{}", encoding="utf-8")
+    products, _ = _restart(tmp_path, monkeypatch, "--control-points-mode", "after_alignment")  # ends before the new cloud
+    assert not reclassification_available(tmp_path) and "computed again" in stale_cache_reason(tmp_path)
+    with pytest.raises(SplatError, match="older alignment"):
+        cloud_file(tmp_path)
+    with pytest.raises(SystemExit, match="older alignment"):
+        pipeline._resume_classification(_resume_args(tmp_path), products, tmp_path / "reports", RunSummary(products, {}), None, {}, 10, 1, 0, products / "classified.ply")
+    with pytest.raises(SystemExit, match="older alignment"):
+        pipeline._reclassify_project(_resume_args(tmp_path), products, tmp_path / "reports", RunSummary(products, {}), None, products / "classified.ply")
+    assert (dense / "fused.ply").read_bytes() == b"old"
+
+
+def _junction(link: Path, target: Path) -> None:
+    if sys.platform != "win32":
+        link.symlink_to(target, target_is_directory=True); return
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_clearing_the_maps_never_reaches_through_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    other = tmp_path / "other"; (other / "sub").mkdir(parents=True)
+    foreign = [other / "map.bin", other / "sub" / "map.bin"]
+    for path in foreign:
+        path.write_bytes(b"foreign")
+    dense = tmp_path / "products" / "dense"
+    (dense / "stereo" / "normal_maps").mkdir(parents=True)
+    _junction(dense / "stereo" / "depth_maps", other)  # the folder itself
+    _junction(dense / "stereo" / "normal_maps" / "linked", other)  # a folder inside
+    pipeline._clear_stereo_cache(dense)
+    assert all(path.read_bytes() == b"foreign" for path in foreign)
+    assert not any((dense / "stereo" / "depth_maps").iterdir()) and not any((dense / "stereo" / "normal_maps").iterdir())
+
+    foreign_stereo = other / "stereo" / "depth_maps" / "map.bin"
+    foreign_stereo.parent.mkdir(parents=True); foreign_stereo.write_bytes(b"foreign")
+    linked = tmp_path / "linked" / "products"; linked.mkdir(parents=True)
+    _junction(linked / "dense", other)
+    with pytest.raises(SystemExit, match="points to another place"):
+        pipeline._clear_stereo_cache(linked / "dense")
+    assert foreign_stereo.read_bytes() == b"foreign" and not (other / pipeline.CLOUD_OUTDATED).exists()
+    commands: list[list[str]] = []
+    with pytest.raises(SystemExit, match="points to another place"):  # before any work, not after the matching
+        _restart(tmp_path / "linked", monkeypatch, "--control-points-mode", "none", run=_fake_run(commands))
+    assert commands == []
+
+
+def test_resuming_the_depth_maps_keeps_the_finished_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    products = tmp_path / "products"; dense = products / "dense"
+    (dense / "images").mkdir(parents=True); _write_text_model(dense / "sparse")
+    old = _old_maps(products)
+    for name in ("patch-match.cfg", "fusion.cfg"):
+        (dense / "stereo" / name).write_text("", encoding="utf-8")
+    (dense / pipeline.CLOUD_OUTDATED).write_text("x", encoding="utf-8")
+    seen: list[str] = []
+    monkeypatch.setattr(pipeline, "run", _fake_run([])); monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _: "colmap")
+    monkeypatch.setattr(pipeline, "_run_dense_stereo", lambda *_a, **_k: seen.append("stereo") or [])
+    monkeypatch.setattr(pipeline, "_fuse_dense", lambda *_a, **_k: seen.append("fusion"))
+    monkeypatch.setattr(pipeline, "_classify_and_finish", lambda *_a, **_k: seen.append("classify"))
+    args = _resume_args(tmp_path)
+    pipeline._resume_dense_stereo(args, products, tmp_path / "reports", RunSummary(products, {}), None, {}, 10, 1, 0, products / "classified.ply")
+    assert seen == ["stereo", "fusion", "classify"] and all(path.is_file() for path in old)
+
+
+def test_scores_and_fine_terms_of_an_earlier_run_are_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.engine.fine_terms import SOURCE_NAME
+
+    products = tmp_path / "products"; products.mkdir()
+    (products / "classified_scores.npz").write_bytes(b"old scores"); (products / SOURCE_NAME).write_bytes(b"old terms")
+    used: list[bool] = []
+    monkeypatch.setattr(pipeline, "_refine_after_classification", lambda _a, _d, _raw, scores, *_r, **_k: used.append(Path(scores).is_file()))
+    _restart(tmp_path, monkeypatch, "--control-points-mode", "none", "--classification-mode", "legacy", "--classified-output", str(products / "classified.ply"))
+    assert used == [False]
+    args = argparse.Namespace(fine_terms_current=False, classes_json="", class_set="outdoor")
+    called: list[int] = []
+    monkeypatch.setattr(pipeline, "attach_fine_terms", lambda *_a, **_k: called.append(1) or {})
+    (products / "classified.ply").write_bytes(b"ply")
+    pipeline._attach_fine_terms(args, products / "classified_scores.npz", products / "classified.ply", RunSummary(products, {}))
+    assert called == []
+
+
+def test_old_label_rasters_of_an_interrupted_run_are_emptied(tmp_path: Path) -> None:
+    import cv2
+
+    from samcloud.engine import classify
+
+    labels = tmp_path / "sam_labels"
+    classify.save_label_raster(labels, "a/x.jpg", np.full((4, 6), 3)); classify.save_mirror_raster(labels, "a/x.jpg", np.ones((4, 6), bool))
+    classify.blank_old_rasters(labels, ["a/x.jpg", "a/never.jpg"])
+    for path in (classify.label_raster_path(labels, "a/x.jpg"), tmp_path / "sam_mirror" / "a" / "x.jpg.png"):
+        raster = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        assert raster.shape == (4, 6) and not raster.any()
+    assert not classify.label_raster_path(labels, "a/never.jpg").exists()
+
+
+def test_line_segments_are_found_again_in_a_new_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from samcloud.lines3d import run as lines
+
+    picture = tmp_path / "x.png"; picture.write_bytes(b"1")
+    view, calls = SimpleNamespace(name="x.png", image_path=picture), []
+    monkeypatch.setattr(lines, "make_detector", lambda *_a: (SimpleNamespace(name="d", key=lambda: "d"), []))
+    monkeypatch.setattr(lines, "read_gray", lambda _v: None)
+    monkeypatch.setattr(lines, "detect_image", lambda *_a: calls.append(1) or np.zeros((1, 4)))
+    detect = lambda: lines.detect_all([view], {}, tmp_path / "cache", None)  # noqa: E731
+    detect(); detect()
+    assert len(calls) == 1
+    later = picture.stat().st_mtime + 60
+    os.utime(picture, (later, later)); detect()
+    assert len(calls) == 2
+    picture.unlink()  # removed to save space: the cache is all there is
+    detect()
+    assert len(calls) == 2
+
+
+def test_the_old_maps_do_not_make_a_restart_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from PIL import Image
+
+    images = tmp_path / "images"; images.mkdir(); Image.new("L", (4000, 8)).save(images / "image.jpg")
+    products = tmp_path / "products"
+    for path in _old_maps(products):
+        path.write_bytes(b"0" * 50_000_000)
+    monkeypatch.setattr(pipeline.shutil, "disk_usage", lambda _path: SimpleNamespace(free=100_000_000))
+    (products / "image_list.txt").write_text("image.jpg\n", encoding="utf-8")
+    config = {"max_image_size": "auto"}
+    assert pipeline._dense_size_from_inputs(config, products, images)[0] < 2200  # what the disk holds with the old maps on it
+    assert pipeline._dense_size_from_inputs(config, products, images, clears_maps=True)[0] == 2200
+    (tmp_path / "cache").mkdir()
+    for path in _old_maps(products):  # shared with the processing cache: deleting them frees nothing
+        path.unlink(); path.write_bytes(b"0" * 50_000_000); os.link(path, tmp_path / "cache" / path.parent.name)
+    assert pipeline._old_maps_bytes(products / "dense") == 0

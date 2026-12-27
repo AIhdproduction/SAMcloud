@@ -115,20 +115,20 @@ def save_depth_priors(project_directory: Path, dense_dir: Path) -> int:
     return count
 
 
-def mark_reclassified(project_directory: Path) -> bool:
-    """Note beside the cached SAM result that a later classification replaced it.  Nothing in the cache is touched;
-    the next full run replaces the cache and with it the note.  False without a cache.
+def mark_reclassified(project_directory: Path, reason: str = "reclassified_at") -> bool:
+    """Note beside the cached SAM result that a later classification (or alignment, ``realigned_at``) replaced it.
+    Nothing in the cache is touched; the next full run replaces the cache and with it the note.  False without a cache.
     """
     cache = cache_directory(project_directory)
     if not (cache / MANIFEST).is_file():
         return False
-    note = {"reclassified_at": datetime.now(timezone.utc).isoformat()}
+    note = {reason: datetime.now(timezone.utc).isoformat()}
     try:
         (cache / RECLASSIFIED).write_text(json.dumps(note, indent=2), encoding="utf-8")
     except OSError as error:
         print(
             f"WARNING: The processing cache could not be marked as outdated ({error}); "
-            "recomputing step 6 from it would bring the previous classes back."
+            "recomputing step 6 from it would bring the previous result back."
         )
         return False
     return True
@@ -140,7 +140,12 @@ def stale_cache_reason(project_directory: Path) -> str | None:
     if not path.is_file():
         return None
     try:
-        when = str(json.loads(path.read_text(encoding="utf-8")).get("reclassified_at") or "later")
+        note = json.loads(path.read_text(encoding="utf-8"))
+        if note.get("realigned_at"):
+            return (f"The cameras of the project were computed again ({note['realigned_at']}) after this processing cache was saved. "
+                    "Recomputing step 6 from the cache would bring the old point cloud back, so nothing was changed. "
+                    "Process the project once to save a new cache.")
+        when = str(note.get("reclassified_at") or "later")
     except (OSError, ValueError, AttributeError):
         when = "later"
     return (

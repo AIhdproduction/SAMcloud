@@ -713,7 +713,8 @@ def reclassification_available(project_directory: Path) -> bool:
     def kept(name: str) -> bool:
         return (dense / name).is_file() or (dense / f"{name}.gz").is_file()
 
-    return kept("fused.ply") and kept("fused.ply.vis") and (dense / "sparse").is_dir()
+    return (kept("fused.ply") and kept("fused.ply.vis") and (dense / "sparse").is_dir()
+            and not (dense / "cloud_outdated.txt").is_file())  # the cameras are newer than the cloud: a new run did not finish
 
 
 # Progress texts persisted by this module (project JSON / progress.json stay English); translated only for display.
