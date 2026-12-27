@@ -14,7 +14,7 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from samcloud.buildings.canopies import roof_footprint
-from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, inner_corners, out_to_roof_edge, settle_roof_strips, up_to_walls
+from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, inner_corners, out_to_roof_edge, own_chimneys, settle_roof_strips, up_to_walls, without_spikes
 from samcloud.drone.contracts import BuildingInstance, LocalFrame, PointSet, load_drone_config
 from samcloud.drone.semantics import segment_buildings
 
@@ -289,3 +289,114 @@ def test_no_wedge_along_a_wall_that_runs_away():
     low = box(0, -4, 8, 0)
     grown = up_to_walls(low, _seam(box(-1, -0.5, 7, 3), walls), lambda xy: np.full(len(xy), 3.0))
     assert grown.symmetric_difference(low).area < 0.02  # not the 0.3 m wedge beside the wall
+
+
+@pytest.mark.parametrize("width, length", [(1.8, 8.0), (2.5, 8.0), (1.8, 5.0)])
+def test_a_narrow_annex_beside_the_overhang_stays(tmp_path, width, length):
+    """The rest beside the neighbour's overhang is narrower than a building may be and (1.8 x 5) has less than ``min_rest_m2``."""
+    annex = box(14, 1, 14 + width, 1 + length)
+    _result, bodies = _step(tmp_path, [GABLE, (annex, annex, K.flat(2.8))])
+    low = [body for body in bodies if body.top < 4.0]
+    assert len(bodies) == 2 and len(low) == 1
+    high = next(body for body in bodies if body is not low[0])
+    assert low[0].ground.intersection(annex).area > 0.95 * annex.area and low[0].ground.area < 1.1 * annex.area
+    assert low[0].ground.intersection(high.ground).area < 0.01 * annex.area
+    assert low[0].top == pytest.approx(2.8, abs=0.1)
+
+
+def test_only_a_rest_that_continues_the_roof_is_joined():
+    annex = box(14, 1, 15.8, 6)  # 9 m2 of flat roof 3 m below the eaves: another roof, its own building
+    cloud, dsm = _scene([GABLE, (annex, annex, K.flat(2.8))])
+    settled, report = settle_roof_strips(_instances(cloud), cloud.xyz, dsm)
+    assert len(settled) == 2 and not any(row.get("joined") for row in report)
+    assert any(row.get("moved") and row["slope_change"] < 0.1 for row in report)
+
+
+def test_a_strip_at_the_eaves_height_with_another_slope_is_not_the_roof():
+    canopy = box(0, -2.0, 14, 0)  # a flat canopy that meets the 31 degree roof at its eaves
+    roof = lambda xy: np.where(xy[:, 1] < 0, 6.0, 6.0 + 0.6 * xy[:, 1])  # noqa: E731
+    cloud, dsm = _scene([(HOUSE, unary_union([HOUSE, canopy]), roof)])
+    ids = np.where((cloud.classes == 144) & (cloud.xyz[:, 1] < 0), 2, 1)
+    items = [BuildingInstance(number, np.flatnonzero(ids == number), shape) for number, shape in ((1, HOUSE), (2, canopy))]
+    _settled, report = settle_roof_strips(items, cloud.xyz, dsm)
+    assert report and report[0]["slope_change"] == pytest.approx(0.6, abs=0.1) and not report[0]["moved"]
+
+
+def test_a_roof_that_meets_the_overhang_at_its_height_ends_there():
+    """The upper roof has a sloping soffit: 0.6 m of room at one end, the same height at the other."""
+    lower, walls, roof = box(0, 0, 5, 4), box(5.7, 0, 12, 4), box(5, 0, 12, 4)
+    corners = np.array([(5, 0, 6.0), (12, 0, 6.0), (12, 4, 6.0), (5, 4, 6.0)], float)
+    seam = Seam(roof, walls, corners[[[0, 1, 2], [0, 2, 3]]], 2.0)
+    dsm = np.array([(x, y, 6.0) for x in np.arange(0.05, 12, 0.1) for y in np.arange(0.05, 4, 0.1)])
+    clear = up_to_walls(lower, seam, lambda xy: np.full(len(xy), 5.4), dsm)
+    assert clear.area == pytest.approx(5.7 * 4, abs=0.1)
+    tilted = up_to_walls(lower, seam, lambda xy: 5.4 + 0.15 * xy[:, 1], dsm)  # runs into the overhang at its far end
+    assert tilted.intersection(roof).area < 0.05
+
+
+def _box_model(shape, status="ok", top=6.0):
+    from samcloud.buildings.extrude import extrude_lod1
+    from samcloud.drone.contracts import BuildingModel
+
+    return BuildingModel(1, "2.2", *extrude_lod1(shape, top, 0.0), status, "", heights={})
+
+
+def test_walls_beside_the_measured_facade_fall_back_to_the_ones_before(monkeypatch):
+    from samcloud.buildings import reconstruct, wall_choice
+
+    points, normals = _wall_points(HOUSE, K.flat(6.0), np.random.default_rng(1))
+    cloud = PointSet(points, np.full(len(points), 6, np.uint16), normals=normals)
+    item = BuildingInstance(1, np.arange(len(points)), HOUSE)
+    strips = [{"strip_of": 2, "roof_of": 1, "moved": True}]
+    monkeypatch.setattr(reconstruct, "_openings_of_first", lambda first, second, *_rest: ([], []))
+
+    def choose(separated):
+        def build(_item, config, _seam, before=False):
+            kept = (config["buildings"].get("separation") or {}).get("walls")
+            return _box_model(HOUSE if before else separated if kept is None else kept)
+
+        return wall_choice.build_settled(build, item, item, {"buildings": {}}, [*strips], None if separated is None else _seam(box(30, 0, 31, 1), box(30, 0, 31, 1)),
+                                         points=cloud, context=cloud, sampler=None, dsm=np.empty((0, 3)))
+
+    off = choose(box(0, -1.0, 15.0, 10))  # south and east wall 1 m in front of the facade
+    assert off.heights["wall_choice"]["chosen"] == "walls_before"
+    assert ground_footprint(off).symmetric_difference(HOUSE).area < 0.05
+    assert choose(box(0, 0, 14.05, 10)).heights["wall_choice"]["chosen"] == "separated"
+    monkeypatch.setattr(reconstruct, "_openings_of_first", lambda first, second, *_rest: (
+        [{"middle": [14.0, 5.0, 2.0]}], [{"middle": [14.0, 5.0, 2.0]}] if ground_footprint(second).area > 140.3 else []))
+    lost = choose(box(0, 0, 14.05, 10))  # as good on the facade, but a measured window has no wall any more
+    assert lost.heights["wall_choice"]["chosen"] == "walls_before"
+
+
+def test_a_wall_has_no_spike_beyond_the_facade():
+    spiky = Polygon([(77.31, 127.44), (76.45, 125.05), (77.52, 124.85), (81.84, 113.78), (78.3, 114.6), (73.07, 116.93)])
+    blunt = without_spikes(spiky)
+    assert blunt.bounds[3] < 125.3 and blunt.area > 0.99 * spiky.area
+    for shape in (HOUSE, Polygon([(0, 0), (10, 0), (0, 6)])):
+        assert without_spikes(shape) is shape
+
+
+def test_a_roof_step_beside_the_border_is_no_chimney():
+    xs, ys = np.meshgrid(np.arange(0.05, 12, 0.1), np.arange(0.05, 4, 0.1))
+    dsm = np.column_stack((xs.ravel(), ys.ravel(), np.where(xs.ravel() < 6, 3.0, 6.0)))
+    seam = _seam(box(6, 0, 12, 4), box(6.5, 0, 12, 4))
+    real = {"center": [2.0, 2.0], "top_z": 4.2, "support": 0.9}
+    high = {"center": [5.5, 2.0], "top_z": 7.0, "support": 0.9}
+    pipe = {"center": [0.0, 2.0], "top_z": 4.5, "source": "facade_pipe"}
+    step = {"center": [5.6, 2.0], "top_z": 5.9, "support": 0.6}
+    empty = {"center": [2.0, 1.0], "top_z": 4.2}
+    wall = {"center": [5.0, 1.0], "top_z": 6.2, "source": "facade_pipe"}
+    assert own_chimneys([real, step, high, empty, pipe, wall], dsm, seam) == [real, high, pipe]
+
+
+def test_a_roof_mostly_below_the_overhang_keeps_its_plane(tmp_path):
+    """Only 3 m2 of a flat canopy roof are seen beside the overhang; clutter on it does not tilt the roof."""
+    def canopy(xy):
+        return np.where((np.abs(xy[:, 1] - 4.0) > 1.0) & (xy[:, 0] < 15.6), 2.8 + 0.6 * np.clip(15.6 - xy[:, 0], 0, 1.6), 2.8)
+
+    annex = box(14, 2.4, 16.4, 5.6)
+    _result, bodies = _step(tmp_path, [GABLE, (annex, annex, canopy)])
+    low = min(bodies, key=lambda body: body.top)
+    assert len(bodies) == 2
+    faces = low.vertices[low.faces[low.face_roles == 2]]
+    assert faces[:, :, 2].max() - faces[:, :, 2].min() < 0.25

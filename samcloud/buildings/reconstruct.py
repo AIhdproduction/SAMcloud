@@ -25,7 +25,7 @@ from samcloud.buildings.overhang import (
 from samcloud.buildings.partition import Partition, partition_footprint, partition_from_raster, plane_lines
 from samcloud.buildings.straighten import UNREPAIRABLE, _cell_membership, _residuals, local_rises
 from samcloud.buildings.roof_closure import roof_closure_settings
-from samcloud.buildings.separation import OVERHANG_REACH_M, beside, on_seam, out_to_roof_edge, up_to_walls
+from samcloud.buildings.separation import OVERHANG_REACH_M, beside, bridged, largest_part, on_seam, own_chimneys, out_to_roof_edge, up_to_walls, without_spikes
 from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings, remove_notches
 from samcloud.buildings.regularize import regularize_footprint, regularize_roof_planes, regularize_settings
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
@@ -807,6 +807,16 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
         priority = np.array([float(edge.get("points", 0)) for edge in edges])
         facade, strips, reason, used = facade_polygon(footprint, offsets, settings, priority)
         report["used_edges"] = int((np.abs(used).max(axis=1) > 0).sum())
+        fixed, used_area = settings.get("walls"), float(facade.area) if facade is not None else 0.0
+        if fixed is not None and not fixed.is_empty:
+            facade, strips = _facade_without_slivers(Polygon(fixed.exterior), footprint)
+            reason, squared, outline_cfg = "walls as before the separation", True, {**(outline_cfg or {}), "enabled": False}
+            report["fixed_walls"] = True
+        elif facade is not None and settings.get("every_edge"):  # facades moved far in at a sharp corner leave a spike beyond it
+            blunt = without_spikes(facade)
+            if blunt is not facade:
+                facade, strips = _facade_without_slivers(blunt, footprint)
+                report["spikes_removed_m2"] = round(float(used_area - facade.area), 2)
         if facade is None:
             report["reason"] = reason
             if eaves_cfg is not None and eaves_cfg["enabled"] and eaves_cfg["parapet_mode"] == "element":
@@ -1911,6 +1921,7 @@ def _reconstruct_building(
         if footprint.is_empty or footprint.area <= 0.1:
             return _failed(building_id, "no usable footprint", timings)
         # Roof measured where no facade was seen (processing boundary, occlusion): the outline follows the roof
+        dsm_window = dsm_roof_points
         if seam is not None and dsm_roof_points is not None and len(dsm_roof_points):
             dsm_roof_points = np.asarray(dsm_roof_points, dtype=float)
             dsm_roof_points = dsm_roof_points[~shapely_contains(seam.roof.buffer(0.1), dsm_roof_points[:, 0], dsm_roof_points[:, 1])]
@@ -1927,6 +1938,12 @@ def _reconstruct_building(
             before = footprint.area
             footprint = out_to_roof_edge(footprint, dsm_all, exclude_footprints)
             extension_report["overhang_m2"] = round(float(footprint.area - before), 2)
+        former = (settings.get("separation") or {}).get("walls")
+        if former is not None and not former.is_empty:  # walls kept from before the separation: the roof reaches at least to them
+            others = [item for item in (seam.roof if seam is not None else None, exclude_footprints) if item is not None and not item.is_empty]
+            reach = former.difference(unary_union(others).buffer(0.05)) if others else former
+            joined = largest_part(unary_union([footprint, reach]).buffer(0.1, join_style=2).buffer(-0.1, join_style=2))
+            footprint = Polygon(joined.exterior) if joined.is_valid and joined.area >= footprint.area else footprint
         if cut_footprint is not None and not cut_footprint.is_empty:  # The parts open underneath are no building
             rest = footprint.difference(cut_footprint.buffer(0.05, join_style=2))
             rest = max(getattr(rest, "geoms", [rest]), key=lambda part: part.area) if not rest.is_empty else rest
@@ -1982,6 +1999,10 @@ def _reconstruct_building(
             pipes, pipe_report = detect_facade_pipes(pipe_source.xyz, pipe_source.classes, footprint, dtm_sampler, raster_xyz,
                                                      chimney_settings(settings.get("chimneys")))
             chimneys = chimneys + pipes
+            if seam is not None or (settings.get("separation") or {}).get("to_roof_edge"):  # new outline edges run along roof steps
+                found = len(chimneys)
+                chimneys = own_chimneys(chimneys, dsm_window, seam, float(chimney_settings(settings.get("chimneys"))["pipe_above_roof_m"]))
+                chimney_report["beside_step_dropped"] = found - len(chimneys)
             chimney_report["facade_pipes"] = pipe_report
             if (settings.get("roof") or {}).get("line_plan"):  # modelled as chimneys, no roof boxes as well
                 settings = {**settings, "roof": {**settings["roof"], "own_bodies": [item["center"] for item in chimneys]}}
@@ -2025,10 +2046,13 @@ def _reconstruct_building(
             timings["total"] = time.perf_counter() - started
             return BuildingModel(building_id, "1.2", np.empty((0, 3)), np.empty((0, 3), dtype=int), np.empty(0, dtype=np.uint8), "failed", f"plausibility rejected: {plausibility['reason']}", heights={"timings": timings, "plausibility": plausibility})
         region = settings["region_growing"]
+        # Beside a higher neighbour part of the roof lies hidden below its overhang: a plane over half of what is seen counts
+        visible = 0.5 * len(raster_xyz) * float(dsm_cell_area_m2) if seam is not None else math.inf
+        smallest_plane = min(float(roof_cfg["min_plane_area_m2"]), max(1.0, visible))
         stage = time.perf_counter()
         planes = detect_raster_roof_planes(
             raster_xyz,
-            min_plane_area_m2=float(roof_cfg["min_plane_area_m2"]),
+            min_plane_area_m2=smallest_plane,
             inlier_tolerance_m=float(roof_cfg["inlier_tolerance_m"]),
             cell_area_m2=float(dsm_cell_area_m2),
             max_planes=int(roof_cfg.get("max_planes", 40)),
@@ -2044,7 +2068,7 @@ def _reconstruct_building(
             # Roof not measured (terrestrial 360 capture outside, roof hidden): a closed flat roof at the measured wall
             # top (eave) is assumed instead of a failed / open building; marked roof_evidence = assumed
             return _assumed_roof(building_id, footprint, xyz, ground, ground_fn, max_edge_m, timings, started)
-        minimum_plane = float(plausibility_cfg.get("min_plane_area_m2", 4.0))
+        minimum_plane = min(float(plausibility_cfg.get("min_plane_area_m2", 4.0)), smallest_plane if seam is not None else math.inf)
         if raster_res is not None:
             largest = max(len(plane.inliers) for plane in planes) * float(dsm_cell_area_m2)
             if largest < minimum_plane:
@@ -2185,6 +2209,11 @@ def _reconstruct_building(
             inset_cfg["max_inset_m"] = min(float(inset_cfg["max_inset_m"]), EAVES_MAX_M)  # eaves = facade + measured overhang, capped
             if (settings.get("separation") or {}).get("to_roof_edge"):  # both sides of this overhang are measured: the strip beside the wall
                 inset_cfg.update(max_inset_m=OVERHANG_REACH_M, every_edge=True)
+            fixed = (settings.get("separation") or {}).get("walls")  # the walls stay where they were (samcloud.buildings.wall_choice)
+            if fixed is not None:
+                if seam is not None:
+                    fixed = bridged(fixed, seam.walls, seam.gap_m)
+                inset_cfg["walls"] = largest_part(fixed.intersection(selected_footprint))
             if inset_cfg["enabled"]:
                 stage = time.perf_counter()
                 inset_labels, frame_report = parapet_frame_labels(partition, labels.labels, label_planes, selected_footprint,

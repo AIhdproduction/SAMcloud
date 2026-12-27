@@ -601,9 +601,11 @@ def _step_buildings(project, out, cfg, cache):
         merge_report = [{"error": f"{type(exc).__name__}: {exc}"}]
     separation_cfg = (cfg.get("buildings") or {}).get("separation")
     separation_report: dict = {}
+    originals = list(instances)
     order, higher = list(range(len(instances))), {}
     try:  # every roof to one building: overhang strips back to their house, the lower of two touching houses is built after the higher
-        from samcloud.buildings.separation import build_order, far_below, in_order, seam_of, settle_roof_strips, with_overhang
+        from samcloud.buildings.separation import build_order, far_below, in_order, seam_of, settle_roof_strips
+        from samcloud.buildings.wall_choice import build_settled
         instances, separation_report["strips"] = settle_roof_strips(instances, ps.xyz, dsm_points, separation_cfg)
         higher = build_order(instances, ps.xyz, dsm_points, separation_cfg)
         order = in_order(len(instances), higher)
@@ -634,40 +636,49 @@ def _step_buildings(project, out, cfg, cache):
         ortho_builder = FacadeOrthoBuilder(project, _frame, ortho_cfg, out_dir=out / "facades")
         if (ortho_cfg.get("windows") or {}).get("enabled", True):
             ortho_windows = ortho_windows_for(ortho_cfg.get("windows"), photo_detector)  # One SAM3 copy on the GPU
+
+    def roof_window(footprint):
+        """The DSM points around a source footprint."""
+        if footprint is None or footprint.is_empty or not len(dsm_points):
+            return np.empty((0, 3), dtype=float)
+        min_x, min_y, max_x, max_y = footprint.bounds
+        return dsm_points[(dsm_points[:, 0] >= min_x - 1.0) & (dsm_points[:, 0] <= max_x + 1.0) & (dsm_points[:, 1] >= min_y - 1.0) & (dsm_points[:, 1] <= max_y + 1.0)]
+
+    separated = bool(separation_report.get("strips") or higher)
     for number in order:
         inst = instances[number]
         bid = int(getattr(inst, "building_id", -1))
         building_points = ps.subset(inst.point_indices)
         source_footprint = getattr(inst, "footprint", None)
-        if source_footprint is not None and not source_footprint.is_empty and len(dsm_points):
-            min_x, min_y, max_x, max_y = source_footprint.bounds
-            dsm_mask = (dsm_points[:, 0] >= min_x - 1.0) & (dsm_points[:, 0] <= max_x + 1.0) & (dsm_points[:, 1] >= min_y - 1.0) & (dsm_points[:, 1] <= max_y + 1.0)
-            building_dsm = dsm_points[dsm_mask]
-        else:
-            building_dsm = np.empty((0, 3), dtype=float)
-        boundary_contacts = 0
-        if source_footprint is not None and boundary is not None:
-            ring = list(source_footprint.exterior.coords)[:-1]
-            boundary_contacts = sum(boundary.boundary.distance(Point(x, y)) <= dsm_resolution * 1.5 for x, y in ring)
-            cut_by_boundary = bool(ring and boundary_contacts / len(ring) >= 0.45)
-        else:
-            cut_by_boundary = False
-        try:
-            seam = seam_of([built.get(other) for other in higher[number]], source_footprint, separation_cfg) if number in higher and source_footprint is not None else None
-            model = reconstruct_building(
-                building_points,
-                bid,
+        building_dsm = roof_window(source_footprint)
+
+        def build(item, config, seam, before=False, number=number):
+            footprint = getattr(item, "footprint", None)
+            cut = False
+            if footprint is not None and boundary is not None:
+                ring = list(footprint.exterior.coords)[:-1]
+                cut = bool(ring and sum(boundary.boundary.distance(Point(x, y)) <= dsm_resolution * 1.5 for x, y in ring) / len(ring) >= 0.45)
+            return reconstruct_building(
+                ps.subset(item.point_indices),
+                int(getattr(item, "building_id", -1)),
                 dtm_sampler=sample,
                 base_sampler=base_sampler,
-                config=with_overhang(cfg, separation_report["strips"], bid, inst.footprint) if separation_report.get("strips") else cfg,
-                dsm_roof_points=building_dsm,
+                config=config,
+                dsm_roof_points=roof_window(footprint),
                 dsm_cell_area_m2=dsm_resolution * dsm_resolution,
-                cut_by_boundary=cut_by_boundary,
+                cut_by_boundary=cut,
                 context_points=ps,  # facade points of buildings.facade_inset (facade points may lie outside the instance)
                 corner_photos=corner_photos,
-                exclude_footprints=_other_footprints(instances, inst, far_below(number, higher) if higher else ()),  # the roof extension never enters another building
+                # the roof extension never enters another building
+                exclude_footprints=_other_footprints(originals, item) if before else _other_footprints(instances, item, far_below(number, higher) if higher else ()),
                 **({"seam": seam} if seam is not None else {}),
             )
+
+        try:
+            seam = seam_of([built.get(other) for other in higher[number]], source_footprint, separation_cfg) if number in higher and source_footprint is not None else None
+            original = next((item for item in originals if getattr(item, "building_id", None) == bid), None) if separated else None
+            model = build_settled(build, inst, original, cfg, separation_report["strips"], seam, points=building_points, context=ps, sampler=sample,
+                                  dsm=building_dsm) if separated else build(inst, cfg, None)
             if model.status == "failed":
                 if model.reason.startswith("plausibility rejected:"):
                     plausibility = model.heights.get("plausibility", {})
@@ -720,6 +731,7 @@ def _step_buildings(project, out, cfg, cache):
                 "regularization": model.heights.get("regularization", {}),
                 "roof_choice": model.heights.get("roof_choice"),
                 "seam": model.heights.get("seam"),
+                "wall_choice": model.heights.get("wall_choice"),
                 "straighten": {key: value for key, value in (model.heights.get("straighten") or {}).items() if key != "directions_deg"},
             }
             if plausibility.get("cut_by_boundary"):

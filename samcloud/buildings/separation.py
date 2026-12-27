@@ -23,7 +23,7 @@ import numpy as np
 import shapely
 from scipy import ndimage
 from scipy.spatial import cKDTree
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 DEFAULT_SEPARATION: dict[str, object] = {
@@ -34,11 +34,14 @@ DEFAULT_SEPARATION: dict[str, object] = {
     "min_border_share": 0.3,       # ... and this share of its cells lies beside the other roof (an end that only touches it does not)
     "max_step_m": 0.35,            # the roof plane of one side, continued to the other side, meets it within this ...
     "min_continuous_share": 0.75,  # ... at this share of the samples along the border
-    "min_rest_m2": 10.0,           # an instance with less roof of its own left is part of the building it gave the strip to
+    "max_slope_change": 0.25,      # ... and its slope (rise per metre) differs by at most this: a flat annex below the eaves is none
+    "min_rest_m2": 10.0,           # an instance with less roof of its own left, none of it another roof, is part of the building it gave the strip to
     "seam_gap_m": 2.0,             # touching buildings: the lower one is drawn on to the wall of the higher one over at most this distance
 }
 
 MIN_STRAIGHT_SHARE = 0.6  # of the outline of a completely measured roof
+MIN_ANNEX_M2 = 4.0  # a smaller rest of another roof is no building of its own
+CLEAR_BELOW_M = 0.25  # a lower roof runs on below an overhang with this much room under its top (the slab is 0.2 m thick)
 OVERHANG_REACH_M = 1.5  # a roof running on further than this beyond the wall is no overhang
 
 
@@ -136,16 +139,17 @@ def _is_strip(mask: np.ndarray, cell: float, width: float) -> bool:
     return float(wide.sum()) <= 0.2 * float(mask.sum())
 
 
-def _continues(grid: RoofCells, tree: cKDTree, strip: np.ndarray, roof: np.ndarray, max_step: float, reach: float = 0.8) -> tuple[float, float, int]:
+def _continues(grid: RoofCells, tree: cKDTree, strip: np.ndarray, roof: np.ndarray, max_step: float, reach: float = 0.8) -> tuple[float, float, int, float]:
     """Two sets of cell centres: (share of the strip beside the roof, share of the border samples where the plane of one
-    side, continued, meets the other side, number of samples)."""
+    side, continued, meets the other side, number of samples, change of slope across the border; nan = strip too narrow)."""
     strip_tree, roof_tree = cKDTree(strip), cKDTree(roof)
     distance, nearest = roof_tree.query(strip, distance_upper_bound=reach)
     beside = np.isfinite(distance)
     if beside.sum() < 4:
-        return 0.0, 0.0, 0
+        return 0.0, 0.0, 0, float("nan")
     middles = (strip[beside] + roof[nearest[beside]]) / 2.0
     good = samples = 0
+    slopes = []
     for middle in middles[::max(1, len(middles) // 200)]:
         near = grid.dsm[tree.query_ball_point(middle, 1.0)]
         if len(near) < 16:
@@ -161,7 +165,26 @@ def _continues(grid: RoofCells, tree: cKDTree, strip: np.ndarray, roof: np.ndarr
             steps.append(abs(float(np.median(other[:, 2] - np.column_stack((other[:, :2] - middle, np.ones(len(other)))) @ plane))))
         samples += 1
         good += min(steps) <= max_step
-    return float(beside.mean()), good / samples if samples else 0.0, samples
+        slopes.append(_slope_change(grid.dsm[tree.query_ball_point(middle, 1.5)], middle, strip_tree, roof_tree))
+    slopes = [value for value in slopes if np.isfinite(value)]
+    return float(beside.mean()), good / samples if samples else 0.0, samples, float(np.median(slopes)) if len(slopes) >= 3 else float("nan")
+
+
+def _slope_change(near: np.ndarray, middle: np.ndarray, strip_tree: cKDTree, roof_tree: cKDTree) -> float:
+    """How fast (m per m) the strip leaves the plane of the roof beside it.  A strip is too narrow for a plane of its own."""
+    to_strip, to_roof = strip_tree.query(near[:, :2])[0], roof_tree.query(near[:, :2])[0]
+    own, strip, away = near[(to_roof < to_strip) & (to_roof < 0.18)], near[(to_strip < to_roof) & (to_strip < 0.18)], to_roof[(to_strip < to_roof) & (to_strip < 0.18)]
+    if min(len(own), len(strip)) < 8:
+        return float("nan")
+    design, use = np.column_stack((own[:, :2] - middle, np.ones(len(own)))), np.ones(len(own), dtype=bool)
+    for _ in range(4):
+        plane = np.linalg.lstsq(design[use], own[use, 2], rcond=1e-2)[0]
+        error = np.abs(own[:, 2] - design @ plane)
+        use = error <= max(0.03, 1.5 * float(np.median(error)))
+    left = strip[:, 2] - np.column_stack((strip[:, :2] - middle, np.ones(len(strip)))) @ plane
+    first, second = np.random.default_rng(0).integers(0, len(strip), (2, 400))
+    apart = np.abs(away[first] - away[second]) > 0.25
+    return float(abs(np.median((left[first] - left[second])[apart] / (away[first] - away[second])[apart]))) if apart.sum() >= 20 else float("nan")
 
 
 def _area(grid: RoofCells, mask: np.ndarray, closing_m: float = 0.5) -> Polygon:
@@ -203,11 +226,12 @@ def settle_roof_strips(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, se
         for host, roof in roofs:
             if host == number or not (around & roof).any():
                 continue
-            share, continuous, samples = _continues(grid, tree, centres, grid.centres(np.argwhere(roof & around)), float(cfg["max_step_m"]))
+            share, continuous, samples, slope = _continues(grid, tree, centres, grid.centres(np.argwhere(roof & around)), float(cfg["max_step_m"]))
             row = {"strip_of": int(items[number].building_id), "roof_of": int(items[host].building_id), "area_m2": round(float(mask.sum()) * cell_m2, 2),
-                   "border_share": round(share, 3), "continuous_share": round(continuous, 3), "samples": samples, "moved": False}
+                   "border_share": round(share, 3), "continuous_share": round(continuous, 3), "samples": samples,
+                   "slope_change": round(slope, 3) if np.isfinite(slope) else None, "moved": False}
             report.append(row)
-            fits = samples >= 3 and share >= float(cfg["min_border_share"]) and continuous >= float(cfg["min_continuous_share"])
+            fits = samples >= 3 and share >= float(cfg["min_border_share"]) and continuous >= float(cfg["min_continuous_share"]) and not slope > float(cfg["max_slope_change"])
             if fits and (best is None or share * continuous > best[0]):
                 best = (share * continuous, host, row)
         if best is not None:
@@ -227,7 +251,21 @@ def settle_roof_strips(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, se
         rest = (grid.owner == number) & (taken < 0)
         labels, count = _surfaces(grid, rest)
         sizes = np.bincount(labels.ravel(), minlength=count + 1)[1:] * cell_m2
-        if float(sizes[sizes >= 0.5].sum()) < float(cfg["min_rest_m2"]):
+
+        def other_roof(label: int) -> bool:  # an annex: at another height or slope than every house that took a strip
+            mask = labels == label
+            around = ndimage.binary_dilation(mask, iterations=int(np.ceil(1.0 / grid.cell)))
+            for host in hosts:
+                beside = around & ((grid.owner == host) | (taken == host))
+                if not beside.any():
+                    continue
+                _share, continuous, samples, slope = _continues(grid, tree, grid.centres(np.argwhere(mask)), grid.centres(np.argwhere(beside)), float(cfg["max_step_m"]))
+                if samples >= 3 and continuous >= float(cfg["min_continuous_share"]) and not slope > float(cfg["max_slope_change"]):
+                    return False
+            return True
+
+        annex = any(other_roof(int(label) + 1) for label in np.flatnonzero(sizes >= MIN_ANNEX_M2))
+        if not annex and float(sizes[sizes >= 0.5].sum()) < float(cfg["min_rest_m2"]):
             joined[number] = int(hosts[np.argmax(areas)])
             continue
         # every point goes with the nearest visible surface of its instance (the wall below an overhang with the overhang)
@@ -284,7 +322,7 @@ def inner_corners(cells: Polygon | None, convex_share: float = 0.9, jog_m: float
     if cells is None or cells.is_empty or cells.area > convex_share * cells.convex_hull.area:
         return None
     straight = cells.simplify(0.35)  # first the raster steps, so that the corners stay sharp
-    smooth = _largest(straight.buffer(jog_m, join_style=2).buffer(-2.0 * jog_m, join_style=2).buffer(jog_m, join_style=2)).simplify(0.4)
+    smooth = largest_part(straight.buffer(jog_m, join_style=2).buffer(-2.0 * jog_m, join_style=2).buffer(jog_m, join_style=2)).simplify(0.4)
     if smooth.is_empty or not smooth.is_valid or abs(smooth.area - cells.area) >= 0.1 * cells.area:
         return None
     lengths = np.linalg.norm(np.diff(np.asarray(smooth.exterior.coords)[:, :2], axis=0), axis=1)
@@ -325,7 +363,11 @@ def out_to_roof_edge(footprint: Polygon, dsm_xyz: np.ndarray, exclude=None, reac
         return footprint
     lengths = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
     moved, *_rest = facade_polygon(outline, offsets, {"max_outset_m": 2.0 * reach_m, "min_area_ratio": 0.9, "min_edge_m": 1.0, "fold_short_edges": True}, priority=lengths)
-    return moved if moved is not None and moved.is_valid and moved.area > footprint.area else footprint
+    if moved is None or not moved.is_valid:
+        return footprint
+    # two edges moved out at a sharp corner meet far beyond the roof: the corner ends about as far out as its edges
+    blunt = largest_part(moved.intersection(outline.buffer(float(-offsets.min()) + 0.1, join_style=2, mitre_limit=1.6)))
+    return Polygon(blunt.exterior) if blunt.is_valid and blunt.area > footprint.area else footprint
 
 
 def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings: Mapping[str, object] | None = None) -> dict[int, dict[int, float]]:
@@ -398,6 +440,7 @@ class Seam:
     walls: object
     triangles: np.ndarray
     gap_m: float
+    models: tuple = ()
 
     def underside(self, xy: np.ndarray) -> np.ndarray:
         """Lowest roof face of the neighbours above each position (nan = none): the soffit of the overhang."""
@@ -420,7 +463,7 @@ def seam_of(models: list, footprint, settings: Mapping[str, object] | None = Non
     from samcloud.buildings.canopies import roof_footprint
 
     gap = float(separation_settings(settings)["seam_gap_m"])
-    roofs, walls, triangles = [], [], []
+    roofs, walls, triangles, near = [], [], [], []
     for model in models:
         if model is None or model.status == "failed" or not len(model.faces):
             continue
@@ -428,25 +471,70 @@ def seam_of(models: list, footprint, settings: Mapping[str, object] | None = Non
         if roof.is_empty or footprint.distance(roof) > gap:
             continue
         roofs.append(roof)
+        near.append(model)
         walls.append(ground_footprint(model))
         triangles.append(np.asarray(model.vertices, float)[np.asarray(model.faces, int)[np.asarray(model.face_roles) == 2]])
-    return Seam(unary_union(roofs), unary_union(walls), np.concatenate(triangles), gap) if roofs else None
+    return Seam(unary_union(roofs), unary_union(walls), np.concatenate(triangles), gap, tuple(near)) if roofs else None
 
 
 def _polygons(shape) -> list[Polygon]:
     return [part for part in getattr(shape, "geoms", [shape]) if isinstance(part, Polygon) and not part.is_empty]
 
 
-def _largest(shape) -> Polygon:
+def largest_part(shape) -> Polygon:
     parts = _polygons(shape)
     return max(parts, key=lambda part: part.area) if parts else Polygon()
+
+
+def own_chimneys(chimneys: list[dict], dsm_xyz: np.ndarray, seam=None, pipe_above_m: float = 1.0) -> list[dict]:
+    """``chimneys`` without the ones a roof step feigns along the border of a separated building: a body no cloud point
+    carries, one that does not rise above the neighbour's roof beside it, and a facade pipe that does not rise above
+    every roof around it (its own roof ends there, the step up is the neighbour or the next roof)."""
+    dsm = np.asarray(dsm_xyz, dtype=float).reshape(-1, 3)
+    kept = []
+    for item in chimneys:
+        centre, top = np.asarray(item["center"][:2], dtype=float), float(item["top_z"])
+        if item.get("source") == "facade_pipe":
+            around = dsm[(np.abs(dsm[:, :2] - centre) <= 2.0).all(axis=1), 2]
+            if len(around) >= 10 and top - float(np.percentile(around, 90)) < pipe_above_m:
+                continue
+        elif "support" not in item:
+            continue
+        if seam is not None and seam.roof.distance(Point(centre)) < 1.0:
+            near = dsm[(np.hypot(*(dsm[:, :2] - centre).T) <= 2.0) & shapely.contains_xy(seam.roof, dsm[:, 0], dsm[:, 1]), 2]
+            if len(near) >= 10 and top < float(np.percentile(near, 90)) + 0.3:
+                continue
+        kept.append(item)
+    return kept
+
+
+def without_spikes(shape: Polygon, width_m: float = 0.5) -> Polygon:
+    """``shape`` without parts narrower than ``width_m`` that end in the open (corners sharper than about 25 degrees);
+    the same object when there are none."""
+    half = width_m / 2.0
+    opened = largest_part(shape.buffer(-half, join_style=2, mitre_limit=5.0).buffer(half, join_style=2, mitre_limit=5.0).intersection(shape))
+    if opened.is_empty or opened.area < 0.8 * shape.area:
+        return shape
+    spikes = [part for part in _polygons(shape.difference(opened)) if part.hausdorff_distance(opened) > width_m]
+    if not spikes:
+        return shape
+    rest = largest_part(shape.difference(unary_union(spikes).buffer(0.01, join_style=2)))
+    rest = Polygon(rest.exterior).simplify(0.03)
+    return rest if rest.is_valid and not rest.is_empty else shape
+
+
+def bridged(shape, walls, gap_m: float):
+    """``shape`` continued to parallel ``walls`` across a gap of at most ``gap_m`` (the walls themselves stay out)."""
+    joined = unary_union([shape, walls])
+    closed = joined.buffer(gap_m / 2.0 + 0.01, join_style=2).buffer(-gap_m / 2.0 - 0.01, join_style=2)
+    return unary_union([shape, closed.difference(walls).intersection(shape.buffer(gap_m + 0.02, join_style=2))]).difference(walls)
 
 
 def beside(footprint: Polygon, seam: Seam) -> Polygon:
     """The part of an outline the higher neighbours leave free (their roofs hide the rest)."""
     if footprint.intersection(seam.roof).area < 1e-3:
         return footprint
-    return Polygon(_largest(footprint.difference(seam.roof).buffer(-0.1, join_style=2).buffer(0.1, join_style=2).intersection(footprint)
+    return Polygon(largest_part(footprint.difference(seam.roof).buffer(-0.1, join_style=2).buffer(0.1, join_style=2).intersection(footprint)
                             .difference(seam.roof)).exterior)
 
 
@@ -481,9 +569,15 @@ def up_to_walls(footprint: Polygon, seam: Seam, roof_height, dsm_xyz: np.ndarray
                     continue
                 here = np.array([(1 - t) * (first + along * low) + t * (first + along * high) - 0.05 * outward for t in (0.1, 0.5, 0.9)])
                 roof = float(np.nanmedian(roof_height(here))) if np.isfinite(roof_height(here)).any() else np.nan
-                ends = np.array([point for point in part.exterior.coords])[:, :2]
-                under = seam.underside(np.vstack((ends + 1e-3 * (np.array(part.centroid.coords[0]) - ends), [part.representative_point().coords[0]])))
-                if not np.isfinite(roof) or (np.isfinite(under).any() and roof > np.nanmin(under) - 0.05):
+                if not np.isfinite(roof):
+                    continue
+                # clear of the soffit everywhere: a roof that meets the overhang at its height ends there, or it would be drawn twice
+                x0, y0, x1, y1 = part.bounds
+                gx, gy = np.meshgrid(np.linspace(x0, x1, 12), np.linspace(y0, y1, 12))
+                spots = np.vstack((np.column_stack((gx.ravel(), gy.ravel())), [part.representative_point().coords[0]]))
+                spots = spots[shapely.contains_xy(part, spots[:, 0], spots[:, 1])]
+                under, own = seam.underside(spots), roof_height(spots)
+                if (np.isfinite(under) & np.isfinite(own)).any() and np.nanmin(under - own) < CLEAR_BELOW_M:
                     continue
                 open_part = part.difference(seam.roof.buffer(0.15))
                 if open_part.area > 0.05 * part.area:  # not hidden by the overhang: the DSM must show this roof there
@@ -494,11 +588,11 @@ def up_to_walls(footprint: Polygon, seam: Seam, roof_height, dsm_xyz: np.ndarray
     if not added:
         return footprint
     # a millimetre of overlap joins the strips to the edges they were drawn from; it is taken off again at the walls
-    joined = _largest(unary_union([footprint, *(part.buffer(0.002, join_style=2) for part in added)]))
-    trimmed = _largest(Polygon(joined.exterior).simplify(0.005).difference(seam.walls))
+    joined = largest_part(unary_union([footprint, *(part.buffer(0.002, join_style=2) for part in added)]))
+    trimmed = largest_part(Polygon(joined.exterior).simplify(0.005).difference(seam.walls))
     # a wedge left between an edge and a wall that runs away from it is no roof: only what is half a metre wide stays
     broad = trimmed.buffer(-0.25, join_style=2).buffer(0.25, join_style=2).intersection(trimmed)
-    trimmed = _largest(unary_union([footprint.difference(seam.walls), broad.buffer(0.002, join_style=2).intersection(trimmed)]).simplify(0.005))
+    trimmed = largest_part(unary_union([footprint.difference(seam.walls), broad.buffer(0.002, join_style=2).intersection(trimmed)]).simplify(0.005))
     return Polygon(trimmed.exterior) if not trimmed.is_empty and trimmed.is_valid else footprint
 
 
