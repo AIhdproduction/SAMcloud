@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -329,24 +330,83 @@ def test_licence_status_of_a_scan_ignores_the_photo_steps(tmp_path) -> None:
     assert licence_status(tmp_path, project) == {"commercial": True, "reasons": []}
 
 
+def _sidebar_route() -> None:
+    from samcloud.app import layout
+
+    layout.render_page("Page", lambda: None, current_path="/targets")
+
+
+def _home_route() -> None:
+    from samcloud.app.pages import home
+
+    home.render()
+
+
+_sidebar_route.__module__ = _home_route.__module__ = "tests.licence_sidebar_route"
+
+
+def _licence_lines(user) -> list:
+    return [element for element in user.client.elements.values() if "licence-status" in element._markers]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("language, text", [
-    ("de", "Lizenz der Kette: nicht kommerziell nutzbar – SiftGPU"), ("en", "Licence of the chain: no commercial use – SiftGPU")])
-async def test_project_page_names_the_reason(tmp_path, monkeypatch, language: str, text: str) -> None:
+@pytest.mark.parametrize("language, allowed, short, full", [
+    ("de", False, "Nicht kommerziell nutzbar", "Lizenz der Kette: nicht kommerziell nutzbar – SiftGPU"),
+    ("en", False, "No commercial use", "Licence of the chain: no commercial use – SiftGPU"),
+    ("de", True, "Kommerziell nutzbar", "Lizenz der Kette: kommerziell nutzbar"),
+    ("en", True, "Commercial use allowed", "Licence of the chain: commercial use allowed")])
+async def test_the_sidebar_states_the_licence_and_its_reason(tmp_path, monkeypatch, language, allowed, short, full) -> None:
+    from nicegui import ui
+    from nicegui.testing.user_simulation import user_simulation
+
+    from samcloud.app import layout
+    from samcloud.app.state import state
+
+    def project(engine: str) -> dict:
+        return {"project": {"name": "P"}, "settings": {"workflow": {"feature_engine": engine}, "classification": {"class_set": "outdoor"}}}
+
+    current = [project("commercial" if allowed else "siftgpu")]
+    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
+    monkeypatch.setattr(layout, "_LICENCE_SECONDS", .2, raising=False)
+    monkeypatch.setattr(state, "active_project_directory", tmp_path)
+    monkeypatch.setattr(state, "active_project", lambda: current[0])
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/targets")(_sidebar_route)
+        await user.open("/targets")
+        line, = _licence_lines(user)
+        await user.should_see(short)
+        assert line.props["aria-label"].startswith(full) and line.props["tabindex"] == "0"
+        assert ("sam-licence-warning" in line.classes) is not allowed
+        assert any(type(child).__name__ == "Tooltip" and child.text.startswith(full) for child in line.default_slot.children)
+        current[0] = project("siftgpu" if allowed else "commercial")  # another project, or a run with other settings
+        await asyncio.sleep(.7)
+        line, = _licence_lines(user)
+        assert ("sam-licence-warning" in line.classes) is allowed
+        current[0] = None  # closed
+        await asyncio.sleep(.7)
+        assert _licence_lines(user) == []
+
+
+@pytest.mark.anyio
+async def test_the_overview_shows_the_licence_once_and_none_without_a_project(tmp_path, monkeypatch) -> None:
     from nicegui import ui
     from nicegui.testing.user_simulation import user_simulation
 
     from samcloud.app.pages import home
+    from samcloud.app.state import state
 
-    monkeypatch.setattr("samcloud.app.i18n.current_language", lambda: language)
-
-    def page() -> None:
-        home._render_licence_status(tmp_path, {"settings": {"workflow": {"feature_engine": "siftgpu"},
-                                                            "classification": {"class_set": "outdoor"}}})
-
-    async with user_simulation(root=page) as user:
-        await user.open("/")
-        await user.should_see(text)
+    monkeypatch.setattr(home, "_render_recent_projects", lambda: None)
+    project = {"project": {"name": "P"}, "workflow": {}, "acquisition": {"type": "camera"}, "settings": {}}
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/")(_home_route)
+        for directory, lines in ((tmp_path, 1), (None, 0)):
+            monkeypatch.setattr(state, "active_project_directory", directory)
+            monkeypatch.setattr(state, "active_project", lambda: project if state.active_project_directory else None)
+            await user.open("/")
+            found = _licence_lines(user)
+            assert len(found) == lines
+            assert all("sam-sidebar-end" in line.parent_slot.parent.parent_slot.parent.classes for line in found)
+            await user.should_see(marker="sidebar-tech")
 
 
 @pytest.mark.parametrize("language", ["de", "en"])

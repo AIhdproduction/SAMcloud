@@ -8,6 +8,7 @@ from nicegui import ui
 
 from samcloud.acquisition.scan import is_scan
 from samcloud.app.i18n import t
+from samcloud.core.licence_status import licence_status
 
 
 # (translation key, path, icon); labels are translated when the page is rendered.
@@ -36,6 +37,7 @@ _PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/splat", "/dxf"}
 # Pages a laser scan does not need: it is measured and registered already.
 _NOT_FOR_SCANS = {"/sparse", "/control-points"}
 _REDIRECT_SECONDS = 5.0
+_LICENCE_SECONDS = 3.0  # between two looks at the licence status of the open project
 
 _TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "MoGe-2")
 
@@ -65,6 +67,53 @@ def _tech_footer_html() -> str:
     """Technology names for the sidebar footer (proper names, never translated)."""
     separator = '<span class="sam-tech-sep">|</span>'
     return separator.join(f'<span class="sam-tech">{name}</span>' for name in _TECHNOLOGIES)
+
+
+def _open_licence_status() -> dict | None:
+    """Licence status of the project that is open now, None without one."""
+    from samcloud.app.state import state
+
+    try:
+        project = state.active_project()
+        return None if project is None else licence_status(state.active_project_directory, project)
+    except Exception:  # noqa: BLE001 - an unreadable or just deleted project must not break the page frame
+        return None
+
+
+def _render_licence() -> None:
+    """Small line above the technologies: may the results of the open project be used commercially. The tooltip and the
+    accessible name hold the full reason; a narrow sidebar shows only the symbol. Follows the project and its runs."""
+    shown = _open_licence_status()
+
+    @ui.refreshable
+    def line() -> None:
+        if shown is None:
+            return
+        allowed = shown["commercial"]
+        if allowed:
+            full = f"{t('home.licence.commercial')}. {t('home.licence.commercial_hint')}"
+        else:
+            reasons = "; ".join(t(f"home.licence.reason.{reason}") for reason in shown["reasons"])
+            full = f"{t('home.licence.not_commercial')} – {reasons}"
+        with ui.element("div").classes("sam-licence" if allowed else "sam-licence sam-licence-warning").props(
+                "tabindex=0 role=note").mark("licence-status") as element:
+            element.props["aria-label"] = full
+            ui.icon("check" if allowed else "warning").props("aria-hidden=true")
+            ui.label(t("home.licence.commercial_short" if allowed else "home.licence.not_commercial_short")).classes(
+                "sam-licence-text").props("aria-hidden=true")
+            tip = ui.tooltip(full).props('anchor="top middle" self="bottom middle" max-width=280px')
+        element.on("focus", lambda: tip.run_method("show"))
+        element.on("blur", lambda: tip.run_method("hide"))
+
+    def follow() -> None:
+        nonlocal shown
+        current = _open_licence_status()
+        if current != shown:
+            shown = current
+            line.refresh()
+
+    line()
+    ui.timer(_LICENCE_SECONDS, follow)
 
 
 def _navigation_disabled_reason(path: str, project_directory: Path | None) -> str | None:
@@ -126,7 +175,8 @@ body { background:var(--sam-bg)!important; color:var(--sam-text); }
 .sam-nav-active { color:#effbff!important; background:rgba(36,150,207,.22); border-left:3px solid var(--sam-accent); border-radius:0 8px 8px 0; padding-left:11px; }.sam-nav-active .q-icon { color:var(--sam-accent); }
 .sam-nav-folder-active, .sam-nav-folder-active .q-icon { color:var(--sam-accent)!important; }.sam-nav-folder .on-right { margin:0 0 0 8px; }.sam-nav-children { width:100%; }.sam-nav-child { min-height:44px; padding-left:34px; }.sam-nav-child.sam-nav-active { padding-left:31px; }
 .sam-nav-slot { width:100%; }.sam-nav-disabled { opacity:.42!important; cursor:not-allowed!important; }.sam-nav-disabled:hover { background:transparent; }
-.sam-sidebar-footer { margin:auto 11px 0; padding-top:24px; color:#7890a5; font-size:10px; letter-spacing:1.5px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; line-height:1.5; }.sam-tech { white-space:nowrap; }.sam-tech-sep { opacity:.55; }
+.sam-sidebar-end { width:100%; margin-top:auto; padding-top:24px; }.sam-licence { display:flex; align-items:flex-start; gap:5px; width:fit-content; max-width:calc(100% - 22px); margin:0 11px 8px; border-radius:3px; color:#7890a5; font-size:10px; letter-spacing:.5px; line-height:1.5; }.sam-licence .q-icon { flex:none; font-size:13px; line-height:15px; }.sam-licence-text { min-width:0; overflow-wrap:anywhere; }.sam-licence-warning { color:#f2c037; }.sam-licence:focus-visible { outline:2px solid var(--sam-accent); outline-offset:3px; }
+.sam-sidebar-footer { margin:0 11px; color:#7890a5; font-size:10px; letter-spacing:1.5px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; line-height:1.5; }.sam-tech { white-space:nowrap; }.sam-tech-sep { opacity:.55; }
 .sam-main { min-width:0; flex:1 1 auto; }.sam-topbar { height:32px; border-bottom:1px solid var(--sam-line-soft); }.sam-page { width:min(1220px,100%); margin:0 auto; padding:46px clamp(22px,4vw,58px) 64px; }
 .sam-page-wide { width:100%; max-width:none; padding:18px clamp(12px,1.6vw,26px) 24px; }.sam-page-wide .sam-page-title { margin:0 0 10px; font-size:clamp(24px,2.2vw,32px); }
 .sam-page-title { margin:0 0 31px; font-size:clamp(30px,3vw,42px); font-weight:650; letter-spacing:-.8px; line-height:1.12; color:var(--sam-text); }.sam-section-title { color:var(--sam-text); font-size:20px; font-weight:600; letter-spacing:-.2px; }.sam-muted { color:var(--sam-muted); }
@@ -138,7 +188,7 @@ body { background:var(--sam-bg)!important; color:var(--sam-text); }
 .sam-step-label { display:block; font-size:15px; }.sam-step-status { display:block; margin-top:3px; color:var(--sam-muted); font-size:12px; text-transform:capitalize; }
 .sam-recent { margin-top:22px; padding:20px 22px 10px; }.sam-recent-head { padding-bottom:16px; border-bottom:1px solid var(--sam-line); }.sam-project-row { padding:16px 2px; border-bottom:1px solid var(--sam-line-soft); }.sam-project-row:last-child { border-bottom:0; }.sam-project-name { max-width:100%; color:var(--sam-text); font-weight:600; overflow-wrap:anywhere; }.sam-project-path { max-width:100%; color:var(--sam-muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.sam-empty-row { padding:22px 2px; color:var(--sam-muted); }
 .q-field__label,.q-field__native,.q-field__input,.q-select__dropdown-icon,.q-select .q-field__native span,.q-menu .q-item { color:var(--sam-text)!important; }.q-menu { background:var(--sam-panel)!important; color:var(--sam-text)!important; }.q-field--outlined .q-field__control:before { border-color:#456176!important; }.q-field--outlined .q-field__control:hover:before { border-color:var(--sam-accent)!important; }.q-toggle__label,.q-checkbox__label,.q-radio__label { color:var(--sam-text); }.q-btn { text-transform:none; letter-spacing:0; }
-@media (max-width:820px) { .sam-sidebar { width:58px; min-width:58px; padding:24px 5px; }.sam-wordmark { margin:0 0 32px; justify-content:center; }.sam-wordmark-text { display:none; }.sam-nav { min-width:48px; padding:0; justify-content:center; font-size:0; }.sam-nav .q-btn__content { font-size:0; }.sam-nav .q-icon { margin:0; font-size:21px!important; }.sam-nav-active,.sam-nav-child,.sam-nav-child.sam-nav-active { padding-left:0; }.sam-nav-active { border-left-width:2px; }.sam-nav-folder .on-right { display:none; }.sam-sidebar-footer { display:none; }.sam-page { padding:30px 18px 48px; }.sam-page-title { font-size:29px; }.sam-dropzone { min-height:320px; } }
+@media (max-width:820px) { .sam-sidebar { width:58px; min-width:58px; padding:24px 5px; }.sam-wordmark { margin:0 0 32px; justify-content:center; }.sam-wordmark-text { display:none; }.sam-nav { min-width:48px; padding:0; justify-content:center; font-size:0; }.sam-nav .q-btn__content { font-size:0; }.sam-nav .q-icon { margin:0; font-size:21px!important; }.sam-nav-active,.sam-nav-child,.sam-nav-child.sam-nav-active { padding-left:0; }.sam-nav-active { border-left-width:2px; }.sam-nav-folder .on-right { display:none; }.sam-sidebar-footer,.sam-licence-text { display:none; }.sam-licence { justify-content:center; width:auto; max-width:none; margin:0; padding:6px 0; }.sam-licence .q-icon { font-size:18px; line-height:18px; }.sam-page { padding:30px 18px 48px; }.sam-page-title { font-size:29px; }.sam-dropzone { min-height:320px; } }
 @media (max-width:600px) { .sam-project-row { flex-wrap:wrap!important; row-gap:6px; }.sam-project-row > .sam-project-text { flex:1 1 calc(100% - 48px)!important; }.sam-project-path { white-space:normal; overflow-wrap:anywhere; }.sam-project-row > .sam-project-date { margin-left:46px; }.sam-project-row > .q-btn { margin-left:auto; } }
 </style>
 """
@@ -178,8 +228,10 @@ def render_page(
                 with ui.element("div").classes("sam-nav-slot") as slot:
                     ui.button(label, icon=icon).props("flat no-caps disable").classes("sam-nav sam-nav-disabled").mark(_nav_marker(path))
                 slot.tooltip(reason)
-            # The html element itself is the footer div, so the spans are direct flex items.
-            ui.html(_tech_footer_html(), tag="div").classes("sam-sidebar-footer").mark("sidebar-tech")
+            with ui.element("div").classes("sam-sidebar-end"):
+                _render_licence()
+                # The html element itself is the footer div, so the spans are direct flex items.
+                ui.html(_tech_footer_html(), tag="div").classes("sam-sidebar-footer").mark("sidebar-tech")
         with ui.element("main").classes("sam-main"):
             ui.element("div").classes("sam-topbar")
             with ui.element("section").classes("sam-page sam-page-wide" if wide else "sam-page"):

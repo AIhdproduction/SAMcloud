@@ -9,6 +9,8 @@
   "licence": {
     "commercial": "Licence of the chain: commercial use allowed",
     "not_commercial": "Licence of the chain: no commercial use",
+    "commercial_short": "Commercial use allowed",
+    "not_commercial_short": "No commercial use",
     "commercial_hint": "All programs and models used allow commercial use (see docs/licences.md for the duties).",
     "reason": {
       "siftgpu": "SiftGPU for the alignment (education and research only)",

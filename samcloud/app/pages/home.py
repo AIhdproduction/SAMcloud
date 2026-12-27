@@ -40,7 +40,7 @@ from samcloud.app.workflow_results import (
     shown_workflow,
 )
 from samcloud.colmap.loops import unsolved_places
-from samcloud.core.licence_status import depth_model_failure, licence_status
+from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.splat.settings import splat_settings
 from samcloud.share.ui import render_project_share_button
@@ -340,19 +340,6 @@ def _render_wrong_places(project_directory: Path) -> None:
             ui.label(t("home.wrong_places", count=count)).classes("text-sm text-amber-4")
 
 
-def _render_licence_status(project_directory: Path, project: dict) -> None:
-    """One line: may the results be used commercially, and what stands against it."""
-    status = licence_status(project_directory, project)
-    with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("licence-status"):
-        if status["commercial"]:
-            ui.icon("verified").classes("sam-muted text-sm")
-            ui.label(t("home.licence.commercial")).classes("sam-muted text-sm").tooltip(t("home.licence.commercial_hint"))
-        else:
-            ui.icon("info").classes("text-amber-4 text-sm")
-            reasons = "; ".join(t(f"home.licence.reason.{reason}") for reason in status["reasons"])
-            ui.label(f"{t('home.licence.not_commercial')} – {reasons}").classes("text-sm text-amber-4")
-
-
 def _render_project_workspace(project: dict | None) -> None:
     """Render the useful entry action for either an empty or active workspace."""
     with ui.element("div").classes("sam-dropzone column items-center justify-center text-center"):
@@ -383,7 +370,6 @@ def _render_project_workspace(project: dict | None) -> None:
         if is_combined(project) and state.active_project_directory:
             render_recordings_report(state.active_project_directory)
         if state.active_project_directory:
-            _render_licence_status(state.active_project_directory, project)
             _render_depth_model_failure(state.active_project_directory)
             _render_wrong_places(state.active_project_directory)
         workflow = _live_workflow(project)
