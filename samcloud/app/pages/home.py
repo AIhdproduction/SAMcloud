@@ -31,6 +31,13 @@ from samcloud.app.processing import (
     settings_use_flurseg,
 )
 from samcloud.app.state import state
+from samcloud.app.workflow_results import (
+    PHASE_ORDER as _PHASE_ORDER,
+    PHASE_STAGES as _PHASE_STAGES,
+    drawings_older_than_cloud,
+    run_alive,
+    shown_workflow,
+)
 from samcloud.colmap.loops import unsolved_places
 from samcloud.core.licence_status import depth_model_failure, licence_status
 from samcloud.core.project_manager import apriltags_enabled
@@ -66,20 +73,6 @@ _PHASE_RANGES = {
     "classification": (87.0, 93.0),
     "refinement": (93.0, 98.0),
 }
-
-_PHASE_STAGES = {
-    "acquisition": ("prepare_images", "scan_import"),
-    "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
-    "control_points": ("control_points",),
-    "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
-    "splat": ("splat",),
-    "classification": ("classification",),
-    "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
-                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
-}
-
-# Order of the processing phases; the live status follows the estimator's running stage.
-_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
 
 _TIME_GROUPS = (
     ("Bilder vorbereiten", ("Preparing images",)),
@@ -246,7 +239,7 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
         return {"status": "failed", "percent": 0.0}
     has_dxf = any((project_directory / "products" / "dxf" / "export").glob("*_clean.dxf"))
     has_ifc = any((project_directory / "products" / "bim").glob("*/*.ifc"))
-    if has_dxf and has_ifc:
+    if has_dxf and has_ifc and not drawings_older_than_cloud(project_directory):
         return {"status": "completed", "percent": 100.0}
     return {"status": "ready", "percent": 0.0}
 
@@ -402,6 +395,8 @@ def _render_project_workspace(project: dict | None) -> None:
             sparse_button.set_enabled(sparse_ready)
             sparse_button.set_visibility(not is_scan(project))
         processing_active = state.processing.is_running(state.active_project_directory) if state.active_project_directory else False
+        if state.active_project_directory and run_alive(state.active_project_directory) is not None:
+            processing_active = True  # started from the command line
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
             ui.label(t("home.workspace.processing_running")).classes("sam-muted text-sm q-mt-md")
@@ -636,7 +631,7 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
     """Overlay live pipeline progress onto persisted workflow statuses."""
     if project is None:
         return {}
-    statuses = dict(project.get("workflow", {}))
+    statuses = shown_workflow(project, state.active_project_directory)
     if not _workflow_is_active(statuses):
         return statuses
     if snapshot is None:
@@ -1065,7 +1060,7 @@ def _render_workflow(project: dict | None) -> None:
                 phase_bars[key] = phase_bar
                 phase_labels[key] = phase_label
 
-    if project is not None and project.get("workflow", {}).get("classification") == "completed":
+    if shown_workflow(project, state.active_project_directory).get("classification") == "completed":
         timing = _processing_time_summary(state.active_project_directory)
         if timing is not None:
             with ui.element("div").classes("sam-processing-time"):

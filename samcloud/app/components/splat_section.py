@@ -299,7 +299,7 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
                     ui.label(detail[-3000:]).classes("sam-muted text-xs whitespace-pre-wrap break-all")
     elif state == "cancelled":
         ui.label(t("splat.cancelled")).classes("sam-muted text-sm").mark("splat-cancelled")
-    ready = splat_jobs.cloud_ready(project)
+    ready = splat_jobs.cloud_ready(project, project_dir)
     if not ready:
         ui.label(t("splat.error.no_dense")).classes("text-sm").mark("splat-not-ready")
 
