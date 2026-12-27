@@ -123,3 +123,21 @@ def test_the_processing_cache_keeps_its_maps(tmp_path, only_window_filter) -> No
 def test_both_ends_of_the_run_hand_over_their_workspace() -> None:
     for function in (pipeline._finish_classification, pipeline.main):
         assert "summary, report_dir, outdir, dense_dir)" in inspect.getsource(function).split("_window_filter_stage(", 1)[1].split("\n")[0]
+
+
+def test_point_counts_per_step_are_recorded_without_extra_files(tmp_path) -> None:
+    dense, scene = _project(tmp_path)
+    cloud, summary = tmp_path / "products" / "classified" / "classified.ply", SimpleNamespace(settings={})
+    files = sorted(tmp_path.rglob("*"))
+    pipeline._count_points(summary, "surface_fusion", cloud)
+    pipeline._count_points(summary, "missing", cloud.with_name("missing.ply"))  # a counter never stops the run
+    (entry,) = summary.settings["point_counts"]
+    values, counts = np.unique(scene["labels"], return_counts=True)
+    assert entry["step"] == "surface_fusion" and entry["points"] == len(scene["labels"])
+    assert entry["per_class"] == {str(value): int(count) for value, count in zip(values, counts)}
+    assert sorted(tmp_path.rglob("*")) == files
+    for function, steps in ((pipeline._refine_after_classification, ("classification", "depth_fill", "surface_fusion")),
+                            (pipeline._finish_classification, ("indoor_cleanup", "level_fill", "window_filter", "class_refine")),
+                            (pipeline.main, ("indoor_cleanup", "level_fill", "window_filter", "class_refine"))):
+        source = inspect.getsource(function)
+        assert all(f'_count_points(summary, "{step}"' in source for step in steps)

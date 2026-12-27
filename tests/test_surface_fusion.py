@@ -1081,3 +1081,17 @@ def test_outer_clip_removes_reflections_below_a_plinth_level() -> None:
     assert outer[:740].all() and not outer[740:].any()
     with pytest.raises(ValueError):
         levels_mask(points, report, {**DEFAULTS, "clip_to_levels_mode": "lowest"})
+
+
+def test_point_counts_of_every_stage_are_always_reported(tmp_path: Path) -> None:
+    views = _views()
+    dense, ply, priors = _workspace(tmp_path, views, lambda depth, bias, _view: depth * (1 + bias))
+    report = consolidate_classified_cloud(dense, ply, views, priors.get, {**SETTINGS, "plane_classes": ["floor"]},
+                                          class_names=["clutter", "wall", "ceiling", "floor"])
+    stages = report["stage_counts"]
+    names = [stage["stage"] for stage in stages]
+    assert names[0] == "input" and names[-1] == "haze" and {"planes", "visibility_pass2"} <= set(names)
+    assert stages[0]["points"] == report["original_points"] and stages[-1]["points"] == report["final_points"]
+    assert all(sum(stage["per_class"].values()) == stage["points"] for stage in stages)
+    assert json.loads((dense / "surface_fusion.json").read_text(encoding="utf-8"))["stage_counts"] == stages
+    assert not (dense / "surface_fusion_stages.npz").exists()  # counts only, no per-point file

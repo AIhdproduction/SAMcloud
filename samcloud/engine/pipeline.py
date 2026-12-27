@@ -3391,6 +3391,7 @@ def _refine_after_classification(
                 summary.record_stage("Mirror detection", time.perf_counter() - started_at)
         if fill_settings is not None:
             fill_settings = {**fill_settings, "depth_edge_filter": active_fusion.get("depth_edge_filter", {})}
+    _count_points(summary, "classification", classified_raw)
     if fill_settings is not None and views is not None and priors is not None:
         from samcloud.colmap.depth_fill import fill_classified_from_prior
 
@@ -3410,6 +3411,7 @@ def _refine_after_classification(
             summary.record_stage("Depth fill", time.perf_counter() - started_at)
             print(f"Depth-Anything fill added {report.get('added_points', 0):,} points confirmed by several views.")
         summary.settings["depth_fill"] = report
+        _count_points(summary, "depth_fill", classified_raw)
     cleaning = _cleaning_settings(args)
     if cleaning is not None and views is not None:
         if progress:
@@ -3425,6 +3427,7 @@ def _refine_after_classification(
             summary.record_stage("Point cleaning", time.perf_counter() - started_at)
             print(f"Point cleaning removed {report.get('removed_points', 0):,} floating points.")
         summary.settings["point_cleaning"] = report
+        _count_points(summary, "point_cleaning", classified_raw)
     if fusion is not None and views is not None:
         from samcloud.colmap.surface_fusion import consolidate_classified_cloud
 
@@ -3446,6 +3449,7 @@ def _refine_after_classification(
             print(f"Surface fusion moved {report.get('snapped', 0):,} points onto the fused surface, "
                   f"{report.get('final_points', 0):,} points remain.")
         summary.settings["surface_fusion"] = report
+        _count_points(summary, "surface_fusion", classified_raw)
     settings = _plane_fill_settings(args)
     if settings is not None and views is not None:
         if progress:
@@ -3464,6 +3468,7 @@ def _refine_after_classification(
             summary.record_stage("Plane filling", time.perf_counter() - started_at)
             print(f"Plane filling added {report.get('added_points', 0):,} points (SAM + plane + free space).")
         summary.settings["plane_fill"] = report
+        _count_points(summary, "plane_fill", classified_raw)
     layers = _layer_cleanup_settings(args)
     if layers is not None and Path(classified_raw).is_file():
         from samcloud.colmap.layer_cleanup import clean_layers_classified_cloud
@@ -3487,6 +3492,7 @@ def _refine_after_classification(
             summary.record_stage("Ghost-layer cleanup", time.perf_counter() - started_at)
             print(f"Ghost-layer cleanup removed {report.get('removed_points', 0):,} points of weak stacked layers.")
         summary.settings["layer_cleanup"] = report
+        _count_points(summary, "layer_cleanup", classified_raw)
     superpoint = _superpoint_vote_settings(args)
     profile_units = _profile_units_per_metre(fusion, fill_settings)
     _class_profiles_stage(args, "before_superpoint", classified_raw, scores_path, summary, report_dir,
@@ -3510,6 +3516,7 @@ def _refine_after_classification(
             summary.record_stage("Superpoint voting", time.perf_counter() - started_at)
             print(f"Superpoint voting changed {report.get('changed_points', {}).get('count', 0):,} points.")
         summary.settings["superpoint_vote"] = report
+        _count_points(summary, "superpoint_vote", classified_raw)
     _class_profiles_stage(args, "after_superpoint", classified_raw, scores_path, summary, report_dir,
                           profile_units, superpoint)
     # The depth maps and SAM rasters are released immediately below.  Preserve
@@ -3722,6 +3729,20 @@ def _lines3d_stage(args, outdir: Path, summary: RunSummary, report_dir: Path | N
     summary.record_stage("3D lines", time.perf_counter() - started_at)
     summary.settings["lines3d"] = {"lines": meta.get("counts", {}).get("final"),
                                    "detector": meta.get("detector", {}).get("detector"), "frame_kind": meta.get("frame_kind")}
+
+
+def _count_points(summary: RunSummary, step: str, cloud: Path) -> None:
+    """Points in total and per class after one step of step 6 (``settings.point_counts`` of run_metrics.json): shows in
+    which step points vanish without keeping any cloud. A failure never matters."""
+    try:
+        from samcloud.engine.ply_io import read_vertex_array
+
+        labels = np.asarray(read_vertex_array(cloud)["scalar_class"]).astype(np.int64)
+        counts = np.bincount(labels, minlength=1)
+        summary.settings.setdefault("point_counts", []).append({
+            "step": step, "points": int(len(labels)), "per_class": {str(k): int(counts[k]) for k in np.flatnonzero(counts)}})
+    except Exception as error:  # noqa: BLE001 - a counter only
+        print(f"Point count after {step} not recorded: {error}")
 
 
 def _level_fill_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
@@ -4328,10 +4349,15 @@ def _finish_classification(
         shutil.copy2(classified_raw, classified_output)
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
+    _count_points(summary, "geometric_refinement", classified_output)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _count_points(summary, "indoor_cleanup", classified_output)
     _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
+    _count_points(summary, "level_fill", classified_output)
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
+    _count_points(summary, "window_filter", classified_output)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
+    _count_points(summary, "class_refine", classified_output)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
@@ -5279,10 +5305,15 @@ def main():
 
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
+    _count_points(summary, "geometric_refinement", classified_output)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _count_points(summary, "indoor_cleanup", classified_output)
     _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
+    _count_points(summary, "level_fill", classified_output)
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
+    _count_points(summary, "window_filter", classified_output)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
+    _count_points(summary, "class_refine", classified_output)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
