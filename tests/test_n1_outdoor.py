@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """N1 outdoor: facade window hosts, wall settling, roof choice."""
+from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,9 +9,15 @@ from scipy.spatial import Delaunay
 from shapely.geometry import LineString, Point, box
 
 from samcloud.buildings import roof_choice
+from samcloud.bim.core.model import CurbElement, CurbParams
 from samcloud.drone import contracts as c
+from samcloud.drone.run_environment import _clip_elements
 from samcloud.buildings.facades import facade_surfaces
+from samcloud.environment.curbs import measured_curb_levels
+from samcloud.outdoor_model.civil import build_civil_elements
 from samcloud.outdoor_model.terrain import settle_terrain_at_site_walls
+from samcloud.terrain.steps import detect_steps
+from samcloud.terrain.tin import build_labeled_tin, tin_sampler
 
 
 def _walls(*segments, z=6.0):
@@ -102,3 +109,86 @@ def test_wall_settling_keeps_an_outside_stair_beside_its_flank_wall():
     inside = np.abs(v[:, 1]) < 0.9
     assert (free - v)[inside, 2].max() > 1.0
     assert (held - v)[inside, 2].max() <= 0.1 + 1e-9
+
+
+def _street(rise_at, length=12.0, sides=(c.ROAD, c.SIDEWALK), gap=None, seed=3):
+    """Cloud: road at z = 0 (y < 0), kerb stone y 0..0.12, sidewalk behind it at ``rise_at(x)``; no points for x in ``gap``."""
+    rng = np.random.default_rng(seed)
+    parts = []
+    for n, y0, y1, level, cls in ((9000, -1.5, 0.0, lambda x: 0 * x, sides[0]), (2000, 0.0, 0.12, rise_at, c.CURB), (9000, 0.12, 1.5, rise_at, sides[1])):
+        x, y = rng.uniform(0, length, n), rng.uniform(y0, y1, n)
+        parts.append((np.column_stack([x, y, level(x) + rng.normal(0, 0.004, n)]), np.full(n, cls, np.uint16)))
+    xyz, classes = np.vstack([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
+    keep = np.ones(len(xyz), bool) if gap is None else ~((xyz[:, 0] > gap[0]) & (xyz[:, 0] < gap[1]))
+    return c.PointSet(xyz=xyz[keep], classes=classes[keep])
+
+
+def _curb(top=0.22, foot=0.05):
+    """A detected axis whose own heights are wrong (class points on moss and in the gutter)."""
+    x = np.linspace(0.0, 12.0, 25)
+    return c.CurbAxis(4, np.column_stack([x, 0 * x, 0 * x + top]), foot_z=0 * x + foot, road_side=-1)
+
+
+_REGIONS = {"road": [box(0, -1.5, 12, 0)], "sidewalk": [box(0, 0, 12, 1.5)]}
+
+
+def _at(run, x):
+    order = np.argsort(run.xy[:, 0])
+    return np.interp(x, run.xy[order, 0], run.z_top[order]), np.interp(x, run.xy[order, 0], run.z_bottom[order])
+
+
+def test_curb_step_takes_top_and_gutter_from_one_profile_and_main_heights_without_one():
+    ps, curb = _street(lambda x: 0 * x + 0.10, gap=(7.0, 12.0)), _curb()
+    levels = measured_curb_levels(ps, [curb])
+    runs = detect_steps(_REGIONS, lambda xy: 0.1 * (np.asarray(xy)[:, 1] > 0), curbs=[curb], curb_levels=levels)
+    (run,) = [r for r in runs if r.source == "curb"]
+    top, foot = _at(run, [1.0, 3.0, 6.0])
+    assert np.abs(top - 0.10).max() < 0.01 and np.abs(foot).max() < 0.01
+    top, foot = _at(run, [9.0, 11.0])  # not measured there: the axis heights as before
+    assert np.allclose(top, 0.22) and np.allclose(foot, 0.05)
+
+
+def test_no_curb_profile_beside_a_wall_or_with_one_side_only():
+    curb = _curb()
+    _, left, right = measured_curb_levels(_street(lambda x: 0 * x + 0.8), [curb])[4]
+    assert not np.isfinite(left).any() and not np.isfinite(right).any()
+    ps = _street(lambda x: 0 * x + 0.1, sides=(c.ROAD, c.SIDEWALK))
+    one_sided = c.PointSet(xyz=ps.xyz[ps.classes == c.ROAD], classes=ps.classes[ps.classes == c.ROAD])
+    assert not np.isfinite(measured_curb_levels(one_sided, [curb])[4][1]).any()
+
+
+def test_a_bank_behind_the_stone_is_not_the_curb_top():
+    _, left, _ = measured_curb_levels(_street(lambda x: 0 * x + 0.30), [_curb(top=0.08, foot=0.0)])[4]
+    assert not np.isfinite(left).any()
+
+
+def test_a_lowered_crossing_reaches_the_curb_element_and_its_gutter_lies_on_the_road():
+    ramp = lambda x: np.interp(x, [0, 4, 5, 7, 8, 12], [0.14, 0.14, 0.0, 0.0, 0.14, 0.14])  # noqa: E731
+    ps, curb = _street(ramp), _curb(top=0.12)
+    sampler = lambda xy: np.where(np.asarray(xy)[:, 1] > 0, ramp(np.asarray(xy)[:, 0]), 0.0)  # noqa: E731
+    runs = detect_steps(_REGIONS, sampler, curbs=[curb], curb_levels=measured_curb_levels(ps, [curb]))
+    assert len([r for r in runs if r.source == "curb"]) == 2  # no step on the flush crossing
+    x, y = np.meshgrid(np.arange(0.1, 12, 0.5), np.r_[-1.4:0:0.35, 0.2:1.5:0.35])
+    xy = np.column_stack([x.ravel(), y.ravel()])
+    tin = build_labeled_tin(np.column_stack([xy, sampler(xy)]), regions=_REGIONS, dtm_sampler=sampler, steps=runs)
+    surface = tin_sampler(tin)
+    outline = LineString([(0, 0), (12, 0)])
+    elements, _ = build_civil_elements([curb], [], [], config=c.load_drone_config(), surface=surface, pavement=box(0, -1.5, 12, 1.5), outline=outline)
+    (element,) = elements
+    axis, foot = np.asarray(element.params.axis), np.asarray(element.params.foot_z)
+    reveal = np.interp([2.0, 6.0, 10.0], axis[:, 0], axis[:, 2] - foot)
+    assert np.abs(reveal - [0.14, 0.0, 0.14]).max() < 0.02
+    gutter = np.asarray(element.params.gutter_axis)
+    assert np.abs(gutter[:, 2] - surface(gutter[:, :2] + [0.0, -0.1])).max() < 0.01
+
+
+def test_a_curb_on_the_processing_boundary_is_not_cut_into_pieces():
+    x = np.linspace(0.0, 12.0, 49)
+    axis = [(float(a), float(0.004 * (-1) ** i), 0.1) for i, a in enumerate(x)]  # on the boundary y = 0 up to rounding
+    curb = CurbElement(id="curb-1", params=CurbParams(axis=axis, foot_z=[0.0] * len(axis), road_side=-1, width=0.12, height=0.25,
+                                                      gutter_width=0.3, gutter_axis=[(a, 0.0, 0.0) for a, _, _ in axis]))
+    counts = Counter()
+    (kept,) = _clip_elements([curb], box(-1, -5, 13, 0), counts)
+    assert kept.params.gutter_axis is not None and not counts
+    (cut,) = _clip_elements([curb], box(-1, -5, 6, 1), counts)
+    assert max(p[0] for p in cut.params.axis) <= 6.0 + 1e-9 and counts["curbs_clipped"] == 1

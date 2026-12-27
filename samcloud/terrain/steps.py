@@ -32,6 +32,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_LABEL = TIN_LABELS["step"]
 _EPS = 1e-9
 _ON_LINE_M = 1.2e-2         # TIN vertices within this distance of a step line belong to it
+_MEASURED_MIN_JUMP_M = 0.03  # a curb step proven by a measured cross-section may be this low
 _MIN_AREA_M2 = 1e-8        # triangles below this XY area are degenerate
 DEFAULTS: dict = {
     "enabled": True, "min_slope_deg": 60.0, "min_length_m": 1.0, "probe_m": 0.15, "min_jump_m": 0.04,
@@ -354,12 +355,14 @@ def _curb_runs(curbs: Iterable, sampler: Callable, cfg: Mapping, boundary=None, 
     return runs
 
 
-def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: Callable, cfg: Mapping) -> list[StepRun]:
+def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: Callable, cfg: Mapping, levels: Mapping | None = None) -> list[StepRun]:
     """Curb steps on the pavement outlines themselves (so the step lies exactly on the TIN constraints).
 
     Every sample of an outline within ``curb_snap_m`` of a curb axis takes the curb data of the nearest axis position:
     top = curb top (axis z), bottom = ``foot_z`` (or the lower probe), lower side = ``road_side`` (turned into the walking
-    direction of the outline), else the lower probe side.
+    direction of the outline), else the lower probe side. Where ``levels`` (``{curb_id: (arc, left, right)}``, see
+    :func:`samcloud.environment.curbs.measured_curb_levels`) has a measured cross-section, top, bottom and lower side all
+    come from that one profile.
     """
     probe, spacing, snap = float(cfg["probe_m"]), max(float(cfg["sample_m"]), 0.05), float(cfg["curb_snap_m"])
     axes = []
@@ -387,6 +390,7 @@ def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: C
         foot = np.full(len(pts), np.nan)
         lower = np.zeros(len(pts), dtype=int)
         near = np.zeros(len(pts), dtype=bool)
+        measured = np.zeros(len(pts), dtype=bool)
         for k, (point, index) in enumerate(zip(points, nearest)):
             curb, xyz, axis = axes[index]
             if axis.distance(point) > snap:
@@ -399,6 +403,13 @@ def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: C
             if at is not None:
                 foot[k] = float(at[0])
             side = int(getattr(curb, "road_side", 0) or 0)
+            stations, left, right = (levels or {}).get(getattr(curb, "curb_id", None), (np.empty(0),) * 3)
+            if len(stations):
+                i = int(np.abs(stations - arc).argmin())
+                if np.isfinite(left[i]):
+                    top[k], foot[k] = max(left[i], right[i]), min(left[i], right[i])
+                    side = 1 if left[i] < right[i] else -1
+                    measured[k] = True
             if side:
                 ahead = np.asarray(axis.interpolate(min(arc + 0.1, axis.length)).coords[0][:2]) - np.asarray(axis.interpolate(max(arc - 0.1, 0.0)).coords[0][:2])
                 mine = np.array([normals[k][1], -normals[k][0]])        # walking direction of the outline (normal turned back)
@@ -415,7 +426,8 @@ def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: C
         bottom = np.where(np.isfinite(foot), foot, probe_low)
         bottom = np.where(np.isfinite(bottom), bottom, probe_low)
         jump = _median3(top - bottom, closed)
-        ok = near & (jump >= float(cfg["min_jump_m"])) & (jump <= float(cfg["curb_max_jump_m"]))
+        least = np.where(measured, min(float(cfg["min_jump_m"]), _MEASURED_MIN_JUMP_M), float(cfg["min_jump_m"]))
+        ok = near & (jump >= least) & (jump <= float(cfg["curb_max_jump_m"]))
         sign = np.where(ok, lower, 0).astype(int)
         for idx in _stretches(sign, closed):
             whole = closed and len(idx) == len(pts)
@@ -424,6 +436,9 @@ def _curb_runs_on_lines(lines: Iterable[LineString], curbs: Iterable, sampler: C
             if not whole and float(np.linalg.norm(np.diff(pts[idx], axis=0), axis=1).sum()) < float(cfg["min_run_m"]):
                 continue
             xy, z_top, z_bottom = pts[idx], _median3(top[idx], False), _median3(bottom[idx], False)
+            for end in () if whole else (0, -1):
+                if measured[idx[end]]:  # the TIN closes a step in one vertex: halfway up, so neither side gets the full lip
+                    z_top[end] = 0.5 * (z_top[end] + z_bottom[end])
             if whole:
                 xy, z_top, z_bottom = np.vstack((xy, xy[:1])), np.r_[z_top, z_top[:1]], np.r_[z_bottom, z_bottom[:1]]
             runs.append(StepRun(xy=xy, z_top=z_top, z_bottom=z_bottom, lower_side=int(sign[idx[0]]), closed=whole, source="curb"))
@@ -440,6 +455,7 @@ def detect_steps(
     dtm_bounds: tuple[float, float, float, float] | None = None,
     dtm_resolution: float | None = None,
     config: Mapping | None = None,
+    curb_levels: Mapping | None = None,
 ) -> list[StepRun]:
     """Step runs, only where a real vertical object is: curb axes and clearly evidenced walls.
 
@@ -458,7 +474,7 @@ def detect_steps(
     curbs = list(curbs)
     probe = float(cfg["probe_m"])
     outlines = _region_lines({k: v for k, v in regions.items()}) if regions else []
-    runs: list[StepRun] = _curb_runs_on_lines(outlines, curbs, dtm_sampler, cfg) if outlines else _curb_runs(curbs, dtm_sampler, cfg)
+    runs: list[StepRun] = _curb_runs_on_lines(outlines, curbs, dtm_sampler, cfg, curb_levels) if outlines else _curb_runs(curbs, dtm_sampler, cfg)
     if outlines and float(cfg["curb_free_clear_m"]) > 0:  # a measured curb away from every outline keeps its step too
         runs.extend(_curb_runs(curbs, dtm_sampler, cfg, boundary=unary_union(outlines), free_clear=float(cfg["curb_free_clear_m"])))
     if regions:   # a clear height jump between two pavements (a curb the curb detection missed) is a step too
@@ -556,10 +572,9 @@ def _base_ids(array: np.ndarray, original: Mapping[int, int]) -> np.ndarray:
     """Vertex ids with duplicates mapped back to their original vertex."""
     if not original:
         return array
-    out = array.copy()
-    for new, old in original.items():
-        out[array == new] = old
-    return out
+    table = np.arange(max(int(array.max(initial=0)), max(original)) + 1)
+    table[list(original)] = list(original.values())
+    return table[array]
 
 
 def apply_steps(tin, runs: Iterable[StepRun], config: Mapping | None = None):
