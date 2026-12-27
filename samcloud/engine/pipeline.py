@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import Collection, NamedTuple, NoReturn
 
 import numpy as np
 
@@ -169,17 +169,21 @@ _ACTIVE_PROGRESS: ProgressTracker | None = None
 
 def run(
     cmd, *, summary: RunSummary | None = None, stage: str | None = None,
-    allow_failure: bool = False, **kwargs,
+    allow_failure: bool = False, on_line=None, **kwargs,
 ):
+    """Run a command; ``on_line`` sees every line of its output."""
     print("\n>>>", " ".join(str(c) for c in cmd))
     started_at = time.perf_counter()
-    if _ACTIVE_PROGRESS is not None and not ({"capture_output", "stdout", "stderr"} & set(kwargs)):
+    if (_ACTIVE_PROGRESS is not None or on_line is not None) and not ({"capture_output", "stdout", "stderr"} & set(kwargs)):
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace", bufsize=1, **kwargs)
         assert process.stdout is not None
         for line in process.stdout:
             sys.stdout.write(line)
-            _ACTIVE_PROGRESS.feed_line(line)
+            if _ACTIVE_PROGRESS is not None:
+                _ACTIVE_PROGRESS.feed_line(line)
+            if on_line is not None:
+                on_line(line)
         sys.stdout.flush()
         result = subprocess.CompletedProcess(cmd, process.wait())
     else:
@@ -187,8 +191,12 @@ def run(
     if summary and stage:
         summary.record_stage(stage, time.perf_counter() - started_at)
     if result.returncode != 0 and not allow_failure:
-        sys.exit(f"Command failed with exit code {result.returncode}: {' '.join(str(c) for c in cmd)}")
+        _command_failed(cmd, result.returncode)
     return result
+
+
+def _command_failed(cmd, code: int) -> NoReturn:
+    sys.exit(f"Command failed with exit code {code}: {' '.join(str(c) for c in cmd)}")
 
 
 def _splat_requested(args) -> bool:
@@ -2433,8 +2441,8 @@ def _filter_fusion_config(
     )
 
 
-def _filter_stereo_workspace(dense_dir: Path) -> list[str]:
-    """Remove unusable stereo references and sources from COLMAP configurations."""
+def _filter_stereo_workspace(dense_dir: Path, without: Collection[str] = ()) -> list[str]:
+    """Remove unusable stereo references and sources, and the images ``without`` depth maps, from COLMAP configurations."""
     sparse_model = dense_dir / "sparse"
     patch_config = dense_dir / "stereo" / "patch-match.cfg"
     fusion_config = dense_dir / "stereo" / "fusion.cfg"
@@ -2458,6 +2466,8 @@ def _filter_stereo_workspace(dense_dir: Path) -> list[str]:
         raise ValueError(f"Invalid COLMAP patch-match configuration: {patch_config}")
     entries = list(zip(nonempty_lines[::2], nonempty_lines[1::2]))
     sparse_names, usable_names, ranked_sources = _stereo_workspace_image_data(sparse_model)
+    unusable_names = sparse_names - usable_names
+    usable_names = usable_names - set(without)
     excluded = sorted(sparse_names - usable_names)
     retained = [(name, sources) for name, sources in entries if name in usable_names]
     if not retained:
@@ -2493,10 +2503,10 @@ def _filter_stereo_workspace(dense_dir: Path) -> list[str]:
     _filter_fusion_config(
         fusion_config, retained_names, ranked_sources, convert_automatic,
     )
-    if excluded:
+    if unusable_names:
         print(
             "Dense stereo excluded images without a usable sparse depth range: "
-            + ", ".join(excluded)
+            + ", ".join(sorted(unusable_names))
         )
     if dropped_references:
         print(
@@ -2506,21 +2516,100 @@ def _filter_stereo_workspace(dense_dir: Path) -> list[str]:
     return excluded
 
 
+STEREO_RETRIES = 3
+STEREO_RETRY_PAUSE_S = 30.0
+STEREO_MAX_MISSING_SHARE = 0.005  # so few views without a depth map do not cost the run
+# How COLMAP ends after an error it did not catch (Windows, MSVC abort, POSIX); a stopped process ends with another code.
+COLMAP_CRASH_CODES = frozenset({0xC0000409, 0xC0000409 - 2**32, 3, 134, -6})
+
+
+def _stereo_map_complete(path: Path) -> bool:
+    """Whether a COLMAP map holds exactly the values its header (``width&height&channels&``) announces."""
+    try:
+        with open(path, "rb") as handle:
+            header = re.match(rb"(\d+)&(\d+)&(\d+)&", handle.read(64))
+            size = os.fstat(handle.fileno()).st_size
+    except FileNotFoundError:
+        return False
+    if header is None:
+        return False
+    width, height, channels = (int(value) for value in header.groups())
+    return size == header.end() + 4 * width * height * channels
+
+
+def _open_stereo_maps(dense_dir: Path, kinds: tuple[str, ...]) -> tuple[list[tuple[str, str]], int]:
+    """``(view, kind)`` of every depth or normal map still to compute, and the number of views.
+
+    COLMAP takes any existing file for a finished map, so a file cut short is deleted here. Only call while COLMAP is not running.
+    """
+    config = dense_dir / "stereo" / "patch-match.cfg"
+    if not config.is_file():
+        return [], 0
+    lines = [line.strip() for line in config.read_text(encoding="utf-8").splitlines()]
+    views = [line for line in lines if line and not line.startswith("#")][::2]
+    todo = []
+    for view in views:
+        for kind in kinds:
+            for folder in ("depth_maps", "normal_maps"):
+                path = dense_dir / "stereo" / folder / f"{view}.{kind}.bin"
+                if _stereo_map_complete(path):
+                    continue
+                if path.is_file():
+                    print(f"WARNING: Incomplete map is computed again: {path}")
+                    path.unlink()
+                todo.append((view, kind))
+    return todo, len(views)
+
+
 def _run_dense_stereo(
     colmap: str, dense_dir: Path, dense_config: dict, dense_gpu_index: int,
     dense_num_iterations: int, dense_max_image_size: int, summary: RunSummary,
     *, capture_type: str | None = None,
 ) -> list[str]:
-    """Run COLMAP PatchMatch after excluding reference images with no depth range."""
+    """Run COLMAP PatchMatch after excluding reference images with no depth range.
+
+    When the GPU memory is full for a moment, COLMAP leaves out that view, computes all others and fails at the very end.
+    The same command then computes only what is missing, so it is started again.
+    """
     excluded = _filter_stereo_workspace(dense_dir)
     patch_match = dense_profile(dense_config, capture_type)["patch_match"]
     summary.settings["dense_patch_match"] = dict(patch_match)
-    run([colmap, "patch_match_stereo", "--workspace_path", str(dense_dir),
-         "--PatchMatchStereo.geom_consistency", "1" if dense_config.get("use_geometric_consistency", True) else "0",
-         "--PatchMatchStereo.gpu_index", str(dense_gpu_index),
-         "--PatchMatchStereo.num_iterations", str(dense_num_iterations),
-         "--PatchMatchStereo.max_image_size", str(dense_max_image_size),
-         *patch_match_arguments(patch_match)], summary=summary, stage="Dense stereo")
+    geometric = bool(dense_config.get("use_geometric_consistency", True))
+    command = [colmap, "patch_match_stereo", "--workspace_path", str(dense_dir),
+               "--PatchMatchStereo.geom_consistency", "1" if geometric else "0",
+               "--PatchMatchStereo.gpu_index", str(dense_gpu_index),
+               "--PatchMatchStereo.num_iterations", str(dense_num_iterations),
+               "--PatchMatchStereo.max_image_size", str(dense_max_image_size),
+               *patch_match_arguments(patch_match)]
+    kinds = ("photometric", "geometric") if geometric else ("photometric",)
+    todo, views = _open_stereo_maps(dense_dir, kinds)
+    at_start = len(todo)
+    for attempt in range(STEREO_RETRIES + 1):
+        memory_errors: list[str] = []
+        result = run(command, summary=summary, stage="Dense stereo", allow_failure=True,
+                     on_line=lambda line: memory_errors.append(line) if "out of memory" in line.lower() else None)
+        code = 0 if result is None else result.returncode
+        todo, _ = _open_stereo_maps(dense_dir, kinds)
+        # only a memory error COLMAP itself ended with, after new maps: a stopped run or another error is not repeated
+        repeatable = code in COLMAP_CRASH_CODES and bool(memory_errors) and len(todo) < at_start
+        if not (repeatable and todo) or attempt == STEREO_RETRIES:
+            break
+        print(f"WARNING: The GPU memory was full for a moment: {len(todo)} depth and normal maps of "
+              f"{len({view for view, _ in todo})} views are missing. Computing only these again in "
+              f"{STEREO_RETRY_PAUSE_S:.0f} s (retry {attempt + 1} of {STEREO_RETRIES}).", flush=True)
+        if _ACTIVE_PROGRESS is not None and _ACTIVE_PROGRESS.estimator is not None:
+            _ACTIVE_PROGRESS.estimator.repeat_stereo(second_pass=geometric and all(kind == "geometric" for _, kind in todo))
+        time.sleep(STEREO_RETRY_PAUSE_S)
+    missing = sorted({view for view, kind in todo if kind == kinds[-1]})
+    few = len(missing) <= STEREO_MAX_MISSING_SHARE * views
+    if code != 0 and not (repeatable and few):
+        _command_failed(command, code)
+    if missing and few:
+        print(f"WARNING: {len(missing)} of {views} views have no depth map and are left out of the dense cloud: "
+              + ", ".join(missing), flush=True)
+        excluded = _filter_stereo_workspace(dense_dir, missing)
+    elif missing:
+        print(f"WARNING: {len(missing)} of {views} views have no depth map.", flush=True)
     return excluded
 
 

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Dense stereo workspace safety tests."""
 
+import json
+import os
 import sys
 from types import SimpleNamespace
 from pathlib import Path
@@ -8,7 +10,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from samcloud.colmap.plane_fill import write_colmap_array
 from samcloud.engine import pipeline
+from samcloud.engine.eta import ProgressEstimator, RateStore
 
 
 class _Pose:
@@ -175,3 +179,198 @@ def test_resume_classification_flag_is_mutually_exclusive(
     with pytest.raises(SystemExit) as exit_info:
         pipeline.main()
     assert exit_info.value.code == 2
+
+
+# --- a full GPU memory for one view must not cost the run ---------------------------------------------------------------
+
+_FAKE_COLMAP = """
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).parent
+plan = json.loads((here / "plan.json").read_text())
+calls = here / "calls.txt"
+number = len(calls.read_text().splitlines()) if calls.exists() else 0
+with calls.open("a") as handle:
+    handle.write(" ".join(sys.argv[1:]) + chr(10))
+step = plan[min(number, len(plan) - 1)]
+stereo = Path(sys.argv[sys.argv.index("--workspace_path") + 1]) / "stereo"
+views = (stereo / "patch-match.cfg").read_text().splitlines()[::2]
+failed = False
+for kind in ("photometric", "geometric"):
+    for index, view in enumerate(views, 1):
+        maps = [stereo / folder / f"{view}.{kind}.bin" for folder in ("depth_maps", "normal_maps")]
+        if all(path.exists() for path in maps):
+            continue
+        print(f"=== Processing view {index} / {len(views)} for {view} ===", flush=True)
+        if kind == "geometric" and view in step.get("oom", []):
+            print("CUDA error at gpu_mat.h:186 - out of memory", flush=True)
+            failed = True
+            continue
+        if kind == "geometric" and view in step.get("silent", []):
+            continue
+        for path, channels in zip(maps, (1, 3)):
+            path.write_bytes(b"2&2&%d&" % channels + bytes(16 * channels))
+        if kind == "geometric" and view in step.get("half", []):
+            maps[0].write_bytes(b"2&2&1&" + bytes(7))
+            failed = True
+if step.get("message"):
+    print(step["message"], flush=True)
+os._exit(step.get("code", -1073740791 if failed else 0))
+"""
+
+
+class _StereoRun:
+    """A dense workspace of ``count`` views and a COLMAP whose calls behave as listed in ``plan``."""
+
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch, plan: list[dict], count: int = 400) -> None:
+        self.folder, self.dense = folder, folder / "dense"
+        self.views = [f"v{index:03d}.jpg" for index in range(count)]
+        self.stereo = self.dense / "stereo"
+        for name in ("depth_maps", "normal_maps"):
+            (self.stereo / name).mkdir(parents=True)
+        (self.dense / "sparse").mkdir()
+        (self.stereo / "patch-match.cfg").write_text("".join(f"{name}\n__auto__, 20\n" for name in self.views), encoding="utf-8")
+        (self.stereo / "fusion.cfg").write_text("".join(f"{name}\n" for name in self.views), encoding="utf-8")
+        (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        (folder / "fake.py").write_text(_FAKE_COLMAP, encoding="utf-8")
+        if os.name == "nt":  # like the real COLMAP.bat
+            self.colmap = folder / "COLMAP.bat"
+            self.colmap.write_text(f'@echo off\n"{sys.executable}" "{folder / "fake.py"}" %*\n', encoding="utf-8")
+        else:
+            self.colmap = folder / "colmap"
+            self.colmap.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{folder / "fake.py"}" "$@"\n', encoding="utf-8")
+            self.colmap.chmod(0o755)
+        ranked = {name: [other for other in self.views[:30] if other != name] for name in self.views}
+        monkeypatch.setattr(pipeline, "_stereo_workspace_image_data", lambda _: (set(self.views), set(self.views), ranked))
+        self.pauses: list[float] = []
+        monkeypatch.setattr(pipeline.time, "sleep", self.pauses.append)
+
+    def start(self) -> list[str]:
+        return pipeline._run_dense_stereo(str(self.colmap), self.dense, {}, 0, 3, 1000, pipeline.RunSummary(self.folder / "products", {}))
+
+    @property
+    def calls(self) -> list[str]:
+        return (self.folder / "calls.txt").read_text(encoding="utf-8").splitlines()
+
+    def fused_views(self) -> list[str]:
+        return (self.stereo / "fusion.cfg").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_full_gpu_memory_is_repeated_with_the_same_command(tmp_path: Path, monkeypatch, capsys) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"oom": ["v003.jpg"]}, {}])
+    finished = run.stereo / "depth_maps" / "v000.jpg.geometric.bin"
+    assert run.start() == []
+    assert len(run.calls) == 2 and run.calls[0] == run.calls[1]
+    assert run.pauses == [pipeline.STEREO_RETRY_PAUSE_S]
+    assert "2 depth and normal maps of 1 views are missing" in capsys.readouterr().out
+    assert finished.is_file() and run.fused_views() == run.views
+
+
+def test_a_view_that_never_fits_is_left_out_after_three_retries(tmp_path: Path, monkeypatch, capsys) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"oom": ["v003.jpg", "v200.jpg"]}])  # 2 of 400: exactly 0.5 %
+    assert run.start() == ["v003.jpg", "v200.jpg"]
+    assert len(run.calls) == 1 + pipeline.STEREO_RETRIES
+    assert run.fused_views() == [name for name in run.views if name not in ("v003.jpg", "v200.jpg")]
+    assert "v003.jpg" not in (run.stereo / "patch-match.cfg").read_text(encoding="utf-8")
+    assert "2 of 400 views have no depth map and are left out" in capsys.readouterr().out
+
+
+def test_too_many_missing_views_still_fail(tmp_path: Path, monkeypatch) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"oom": ["v003.jpg", "v200.jpg", "v201.jpg"]}])
+    with pytest.raises(SystemExit, match="Command failed with exit code"):
+        run.start()
+    assert len(run.calls) == 1 + pipeline.STEREO_RETRIES and run.fused_views() == run.views
+
+
+@pytest.mark.parametrize("step", [
+    {"oom": ["v003.jpg"], "code": 1},  # stopped by the user after a memory error: taskkill
+    {"oom": ["v003.jpg"], "code": 15},  # ... or psutil
+    {"silent": ["v003.jpg"], "code": 1},
+    {"silent": ["v003.jpg"], "code": -1073740791, "message": "Check failed: file.is_open()"},  # another error
+    {"oom": [f"v{index:03d}.jpg" for index in range(400)]},  # finished maps exist, no new one
+], ids=["killed-after-oom", "terminated-after-oom", "killed", "other-error", "no-progress"])
+def test_a_stopped_run_or_another_error_fails_at_once(tmp_path: Path, monkeypatch, step: dict) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [step])
+    if len(step.get("oom", [])) == 400:
+        for name in run.views:
+            write_colmap_array(run.stereo / "depth_maps" / f"{name}.photometric.bin", np.ones((2, 2)))
+            write_colmap_array(run.stereo / "normal_maps" / f"{name}.photometric.bin", np.ones((2, 2, 3)))
+    with pytest.raises(SystemExit, match="Command failed with exit code"):
+        run.start()
+    assert len(run.calls) == 1 and not run.pauses and run.fused_views() == run.views
+
+
+def test_ctrl_c_is_not_repeated(tmp_path: Path, monkeypatch) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{}])
+    calls = []
+
+    def interrupted(command, **_kwargs):
+        calls.append(command)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run.start()
+    assert len(calls) == 1
+
+
+def test_a_half_written_map_is_computed_again_and_finished_maps_stay(tmp_path: Path, monkeypatch) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"half": ["v005.jpg"], "message": "out of memory"}, {}])
+    ready, cut = (run.stereo / "depth_maps" / f"{name}.geometric.bin" for name in ("v000.jpg", "v001.jpg"))
+    write_colmap_array(ready, np.full((2, 2), 7.0))  # from an earlier run
+    write_colmap_array(run.stereo / "normal_maps" / "v000.jpg.geometric.bin", np.ones((2, 2, 3)))
+    cut.write_bytes(ready.read_bytes()[:-1])
+    before = ready.read_bytes()
+    assert run.start() == [] and len(run.calls) == 2
+    assert ready.read_bytes() == before
+    for name in ("v001.jpg", "v005.jpg"):
+        assert pipeline._stereo_map_complete(run.stereo / "depth_maps" / f"{name}.geometric.bin")
+
+
+def test_views_missing_without_an_error_are_left_out(tmp_path: Path, monkeypatch, capsys) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"silent": ["v007.jpg"]}])
+    assert run.start() == ["v007.jpg"] and len(run.calls) == 1
+    assert "v007.jpg" not in run.fused_views() and len(run.fused_views()) == 399
+    assert "WARNING: 1 of 400 views have no depth map" in capsys.readouterr().out
+
+
+def test_progress_and_remaining_time_do_not_jump_on_a_retry(tmp_path: Path, monkeypatch) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{"oom": ["v003.jpg"]}, {}])
+    clock = [0.0]
+
+    def now() -> float:
+        clock[0] += 1.0
+        return clock[0]
+
+    estimator = ProgressEstimator(plan=[("dense_stereo", 800.0), ("dense_fusion", 400.0)], rates=RateStore(path=None), clock=now)
+    estimator.start_stage("dense_stereo")
+    seen: list[tuple[float, float]] = []
+
+    class Tracker:
+        def __init__(self) -> None:
+            self.estimator = estimator
+
+        def feed_line(self, line: str) -> None:
+            if estimator.parse_line(line):
+                snapshot = estimator.snapshot()
+                seen.append((snapshot["stage_percent"], snapshot["stage_eta_seconds"]))
+
+    monkeypatch.setattr(pipeline, "_ACTIVE_PROGRESS", Tracker())
+    run.start()
+    assert len(seen) == 801  # both passes and the one view again
+    percents = [percent for percent, _ in seen]
+    assert percents == sorted(percents) and percents[-1] > 99.0
+    assert seen[-1][1] <= seen[-2][1] + 1.0
+
+
+def test_a_retry_in_the_first_pass_goes_on_where_it_was() -> None:
+    estimator = ProgressEstimator(plan=[("dense_stereo", 200.0)], rates=RateStore(path=None))
+    estimator.start_stage("dense_stereo")
+    for view in [*range(1, 101), *range(1, 21)]:
+        estimator.parse_line(f"Processing view {view} / 100")
+    assert estimator.current.done_fraction == pytest.approx(0.595)
+    estimator.repeat_stereo(second_pass=False)
+    for view in [50, *range(21, 41)]:  # one photometric map, then the rest of the second pass
+        estimator.parse_line(f"Processing view {view} / 100")
+    assert estimator.current.done_fraction == pytest.approx(0.695)

@@ -248,6 +248,10 @@ class ProgressEstimator:
         if name == "dense_stereo":
             self._stereo_pass, self._stereo_last_view = 0, 0
 
+    def repeat_stereo(self, *, second_pass: bool) -> None:
+        """COLMAP starts again for the missing maps only: count its views in the pass they belong to, not in a third one."""
+        self._stereo_pass, self._stereo_last_view = (2 if second_pass else 1), 0
+
     def update(self, done: float, total: float) -> None:
         stage = self.current
         if stage is not None and total > 0:
