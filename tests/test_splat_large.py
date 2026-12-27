@@ -17,6 +17,7 @@ import yaml
 from torch.overrides import TorchFunctionMode
 
 from samcloud.splat import depth_points, meta, plan, run, scene, source, trainer, views
+from stairwell import WALK, treads
 from test_splat_staging import _facts, _keep_work, fake_run  # noqa: F401 - fixture
 
 
@@ -674,6 +675,26 @@ def test_the_floor_is_even_without_a_classification_too():
     flat = np.isin(truth, (0.0, 2.8))
     assert np.abs(found[flat] - truth[flat]).max() < 0.02 and len(np.unique(found[flat])) == 2
     assert np.abs(found - truth).max() < 0.45
+
+
+@pytest.mark.parametrize("known", ["classes", "cloud", "gaps"])
+def test_the_floor_in_a_stairwell_is_the_one_right_below(known):
+    cloud = treads()
+    if known == "gaps":  # two landings nobody saw, the lowest floor below them is there
+        for place in WALK[[len(WALK) // 3, 2 * len(WALK) // 3]]:
+            cloud = cloud[(np.linalg.norm(cloud - place[[0, 1, 3]], axis=1) > 0.7) | (cloud[:, 2] < 0.05)]
+    classes = (cloud, cloud[cloud[:, 2] > 0.05]) if known == "classes" else (None, None)
+    error = np.abs(views.walk_floor(WALK[:, :3], cloud, 1.0, True, *classes) - WALK[:, 3])
+    rising = np.gradient(WALK[:, 3])
+    assert (WALK[:, 2] - WALK[:, 3] + error).max() < 3
+    assert max(np.median(error[rising > 0.02]), np.median(error[rising < -0.02])) < 0.1 and error.max() < 0.6
+
+
+def test_a_lifted_camera_is_no_second_storey():
+    room = np.r_[_plate((0, 0), (8, 5), 0.0), _plate((3, 1), (5, 2), 0.75)]
+    stations = _grid((0.5, 0.5), (7.5, 4.5), 0.9)
+    stations[len(stations) // 2:, 2] = 3.6  # on a long pole through a high hall
+    assert np.ptp(views.walk_floor(stations, room, 1.0, True)) == 0
 
 
 def test_slopes_outside_are_followed():

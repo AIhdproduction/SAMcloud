@@ -23,6 +23,8 @@ AERIAL_M = 3.0       # captured from higher above the ground than this: drone
 PLACES = 8
 SAME_FLOOR_M = 0.12  # indoors, closer floors are one: carpets, thresholds, a balcony a step of 5 cm lower
 STOREY_M = 1.8       # floors further apart than this are two storeys
+REACH_M = 2.6        # captures further apart in height than one can lift a camera: the building has stairs
+LAYER_M, CARRY = 0.05, np.arange(2, 81)  # heights of a camera above the floor that are tried: 0.1 to 4 m
 _POINTS = 1_500_000
 FREE_M = 1.5         # nothing in the middle of the picture closer than this
 NEAR_M = 1.2         # closer things may only fill a small part of the picture
@@ -60,10 +62,10 @@ def floor_below(centres: np.ndarray, cloud: np.ndarray, unit: float = 1.0) -> np
     return np.median(found[known][near], axis=1)
 
 
-def _levels(heights: np.ndarray, places: np.ndarray, points: np.ndarray, unit: float, classified: bool) -> list[float]:
+def _levels(heights: np.ndarray, places: np.ndarray, points: np.ndarray, unit: float, classified: bool, table: float = 1.3) -> list[float]:
     """Even floors: heights that many captures share, over at least 2 square metres. The most common one always counts, a few
-    centimetres beside it are a carpet, a threshold or noise. What is as high as a sofa or a table above a larger floor counts
-    only when it is ``classified`` as floor."""
+    centimetres beside it are a carpet, a threshold or noise. What is as high as a sofa or a table (less than ``table`` metres)
+    above a larger floor counts only when it is ``classified`` as floor."""
     found: list[float] = []
     cells = np.unique(np.floor(places[:, :2] / (0.5 * unit)).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
     left = np.ones(len(heights), bool)
@@ -75,10 +77,138 @@ def _levels(heights: np.ndarray, places: np.ndarray, points: np.ndarray, unit: f
         area = len(np.unique(np.floor(ground / (0.25 * unit)).astype(np.int64), axis=0)) / 16
         if found and sizes.max() < 8:
             break
-        if not found or (area >= 2 and (classified or not any(0 < level - other < 1.3 * unit for other in found))):
+        if not found or (area >= 2 and (classified or not any(0 < level - other < table * unit for other in found))):
             found.append(level)
         left &= np.abs(heights - level) > SAME_FLOOR_M * unit
     return found
+
+
+def _treads(points: np.ndarray, unit: float) -> np.ndarray:
+    """What one can stand on, as cells of 10 x 10 x 5 cm: level all around, with air above. Walls, railings and people are not."""
+    size = np.array([0.1, 0.1, LAYER_M]) * unit
+    cells = np.floor(points / size).astype(np.int64)
+    low = cells.min(0) - 8  # room for the neighbours looked up below
+    _, ny, nz = cells.max(0) - low + 9
+    x, y, z = (cells - low).T
+    filled = np.unique((x * ny + y) * nz + z)
+
+    def has(right: int, back: int, up: int) -> np.ndarray:
+        wanted = filled + (right * ny + back) * nz + up
+        return filled[np.minimum(np.searchsorted(filled, wanted), len(filled) - 1)] == wanted
+
+    covered = np.any([has(0, 0, up) for up in range(2, 8)], axis=0)
+    around = np.sum([np.any([has(i, j, up) for up in (-1, 0, 1)], axis=0) for i in (-1, 0, 1) for j in (-1, 0, 1)], axis=0)
+    filled = filled[~covered & (around >= 6)]
+    return (np.stack([filled // nz // ny, filled // nz % ny, filled % nz], 1) + low + 0.5) * size
+
+
+def _footing(way: np.ndarray, treads: np.ndarray, unit: float) -> tuple[np.ndarray, np.ndarray]:
+    """For every capture and CARRY height above the floor, 0..1: is there something to stand on, and another such surface above it?"""
+    treads = treads[np.argsort(treads[:, 0])]
+    deep = CARRY[-1] + 3
+    there, between = np.empty((2, len(way), len(CARRY)))
+    for i, (x, y, z) in enumerate(way):
+        a, b = np.searchsorted(treads[:, 0], [x - unit, x + unit])
+        q = treads[a:b]
+        q = q[(q[:, 2] < z) & (q[:, 2] > z - (deep - 1) * LAYER_M * unit)]
+        apart, layer = np.hypot(q[:, 0] - x, q[:, 1] - y), ((z - q[:, 2]) / (LAYER_M * unit)).round().astype(int)
+        close, near = (np.bincount(layer[apart < radius * unit], minlength=deep) / (100 * np.pi * radius**2) for radius in (0.35, 1.0))
+        under, around = (np.minimum(np.convolve(share, np.ones(3), "same")[CARRY] / 0.3, 1) for share in (close, near))
+        there[i] = np.maximum(under, 0.5 * around)
+        between[i] = np.minimum(np.cumsum(np.minimum(close / 0.5, 1))[np.maximum(CARRY - 5, 0)], 1)
+    return there, between
+
+
+def _carried(way: np.ndarray, cost: np.ndarray, unit: float) -> np.ndarray:
+    """Height of the camera above the floor at every capture of one walk: the cheapest course through ``cost`` (capture x CARRY).
+
+    The camera is carried at about the same height, and the floor rises no steeper than one can walk: where it rises more,
+    the camera was lifted. Without a surface below, the height of the captures before and after goes on."""
+    change = (CARRY[:, None] - CARRY[None]) * LAYER_M  # to, from
+    total, origins = cost[0], []
+    for i in range(1, len(way)):
+        step = (way[i] - way[i - 1]) / unit
+        rise = np.abs(step[2] - change)
+        whole = total + 1.5 * np.abs(change) + rise + 12 * np.maximum(rise - 0.9 * np.hypot(*step[:2]) - 0.08, 0)
+        origins.append(whole.argmin(1))
+        total = whole.min(1) + cost[i]
+    best = [int(total.argmin())]
+    for origin in reversed(origins):
+        best.append(int(origin[best[-1]]))
+    return CARRY[best[::-1]] * LAYER_M
+
+
+def _climbed_floor(stations: np.ndarray, cloud: np.ndarray, unit: float, classified: np.ndarray | None) -> np.ndarray | None:
+    """:func:`walk_floor` for a building with stairs: storeys and landings are even, the captures between them follow the stairs.
+
+    None when no second storey was walked: the camera was only lifted."""
+    kept: list[int] = []
+    same = np.empty(len(stations), int)
+    for i, station in enumerate(stations):  # the pictures of one 360 degree capture differ by a few centimetres
+        away = np.linalg.norm(stations[kept] - station, axis=1) if kept else np.array([np.inf])
+        if away.min() >= 0.1 * unit:
+            kept.append(i)
+        same[i] = away.argmin() if away.min() < 0.1 * unit else len(kept) - 1
+    way = stations[kept]
+    low, high = way.min(0) - [2 * unit, 2 * unit, 5 * unit], way.max(0) + [2 * unit, 2 * unit, unit]  # without what is far outside
+    cloud = cloud[((cloud > low) & (cloud < high)).all(1)]
+    if len(cloud) < 100:
+        return None
+    there, between = _footing(way, _treads(cloud, unit), unit)
+    if classified is not None:  # the rest of the cloud counts half: a landing can be missing among the classified points
+        surely, above = _footing(way, _treads(classified, unit), unit)
+        there, between = np.maximum(surely, 0.5 * there), np.maximum(above, 0.5 * between)
+    cost = 1 - there + 0.7 * between + 0.3 * np.maximum(CARRY * LAYER_M - 2.4, 0)
+    walks = np.split(np.arange(len(way)), np.flatnonzero(np.linalg.norm(np.diff(way, axis=0), axis=1) > 2 * unit) + 1)
+    walks.sort(key=len, reverse=True)
+    carried, done = np.empty(len(way)), np.empty(0, int)
+    for walk in walks:
+        if len(done) and len(walk) < 10:  # too short to tell by itself: rather carried as at the closest captures
+            closest = done[cKDTree(way[done]).query(way[walk])[1]]
+            cost[walk] += np.minimum(1.5 * np.abs(CARRY * LAYER_M - carried[closest][:, None]), 0.6)
+        carried[walk] = _carried(way[walk], cost[walk], unit)
+        done = np.r_[done, walk]
+    exact = way[:, 2] - carried * unit
+    if np.subtract(*np.percentile(exact, [97, 3])) < 2 * unit:
+        return None
+    seen, wide = np.zeros(len(way), bool), np.zeros(len(way), bool)
+    for name, points in (("cloud", cloud), ("classes", classified)):  # the classes last: they decide where there are some
+        if points is None:
+            continue
+        points = points[np.argsort(points[:, 0])]
+        for i, (x, y, _) in enumerate(way):
+            a, b = np.searchsorted(points[:, 0], [x - unit, x + unit])
+            q = points[a:b]
+            q = q[np.abs(q[:, 2] - exact[i]) < 0.25 * unit]
+            apart = np.hypot(q[:, 0] - x, q[:, 1] - y)
+            q, around = q[apart < 0.35 * unit, 2], q[apart < unit]
+            if len(q) < 20:
+                continue
+            level = np.abs(q - exact[i]) < 0.08 * unit
+            exact[i] = np.median(q[level]) if level.mean() > 0.7 else np.median(q)  # steps: the middle of them
+            around = around[np.abs(around[:, 2] - exact[i]) < 0.06 * unit]
+            wide[i] = len(np.unique(np.floor(around[:, :2] / (0.1 * unit)), axis=0)) > 80
+            seen[i] = name == "classes"
+    levels = np.array(_levels(exact, way, cloud if classified is None else classified, unit, classified is not None, table=1.2))
+    nearest = np.abs(exact[:, None] - levels).argmin(1)
+    even = np.abs(exact - levels[nearest]) <= SAME_FLOOR_M * unit
+    floor = np.where(even, levels[nearest], exact)
+    for walk in walks:
+        for part in np.split(walk, np.flatnonzero(np.diff(even[walk])) + 1):
+            if even[part[0]] or seen[part].any():
+                continue
+            ends = {levels[nearest[i]] for i in (part[0] - 1, part[-1] + 1) if walk[0] <= i <= walk[-1]}
+            height = np.median(exact[part])
+            below = levels[(levels < height) & (levels > height - 1.2 * unit)]
+            # wide, no higher than a table above a floor and not on the way to another one: a bed or a table
+            if len(below) and wide[part].mean() > 0.5 and ends <= {below.max()}:
+                floor[part] = below.max()
+        # where nobody saw the floor a step can be left: spread over the captures around it, no steeper than one can walk
+        step = np.diff(way[walk], axis=0)
+        along = np.r_[0, np.cumsum(0.9 * np.hypot(step[:, 0], step[:, 1]) + 0.08 * unit)]
+        allowed = np.abs(along[:, None] - along)
+        floor[walk] = ((floor[walk] + allowed).min(1) + (floor[walk] - allowed).max(1)) / 2
+    return floor[same]
 
 
 def walk_floor(stations: np.ndarray, cloud: np.ndarray, unit: float = 1.0, indoor: bool = False,
@@ -86,7 +216,8 @@ def walk_floor(stations: np.ndarray, cloud: np.ndarray, unit: float = 1.0, indoo
     """Height of the floor a visitor walks on under each capture.
 
     ``floor`` and ``stairs`` are the points classified so (``floor`` with the stairs); without them the whole cloud has to do.
-    Indoors everything but stairs lies on one of the even floors: a bed or a table under the camera is no floor."""
+    Indoors everything but stairs lies on one of the even floors: a bed or a table under the camera is no floor. The captures
+    are given in the order they were made: in a building with stairs the way tells which floor belongs to them."""
     points = floor if floor is not None and len(floor) >= 100 else cloud
     try:
         strongest = floor_below(stations, points, unit)
@@ -97,6 +228,10 @@ def walk_floor(stations: np.ndarray, cloud: np.ndarray, unit: float = 1.0, indoo
     if not indoor:
         return strongest
     points_are_floor = points is not cloud
+    if np.subtract(*np.percentile(stations[:, 2], [99, 1])) > REACH_M * unit:
+        climbed = _climbed_floor(stations, cloud, unit, points if points_are_floor else None)
+        if climbed is not None:
+            return climbed
     points, lowest = points[np.argsort(points[:, 0])], strongest.copy()
     for i, (x, y, z) in enumerate(stations):
         a, b = np.searchsorted(points[:, 0], [x - unit, x + unit])
@@ -322,7 +457,9 @@ def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, uni
     cloud = np.asarray(cloud, float)
     _, first, back = np.unique(np.round(centres / (0.05 * unit)).astype(np.int64), axis=0, return_index=True, return_inverse=True)
     stations, looks = centres[first], [forward[back.ravel() == i] for i in range(len(first))]
-    floors = walk_floor(stations, cloud, unit, indoor, floor, stairs)
+    walked = np.argsort(first)  # as they were made, not sorted by place
+    floors = np.empty(len(stations))
+    floors[walked] = walk_floor(stations[walked], cloud, unit, indoor, floor, stairs)
     height = stations[:, 2] - floors
     aerial = bool(np.median(height) > AERIAL_M * unit)
     eyes = stations.copy()

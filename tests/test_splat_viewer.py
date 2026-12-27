@@ -12,6 +12,7 @@ import pytest
 
 from samcloud.splat.export import write_spz
 from share_browser import CHROME, browse
+from stairwell import WALK
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWER = ROOT / "samcloud" / "viewer" / "splat_viewer"
@@ -218,6 +219,19 @@ def test_eye_level_is_steady_on_a_floor_and_smooth_on_stairs(site: Path, tmp_pat
         assert up[-1] == pytest.approx(4.4, abs=0.01) and np.abs(np.diff(up)).max() < 0.05  # 2.3 cm per frame forward
         down = walk([(7, 5), (5.2, 5.4), (1.0, 5.2), (1.5, 1)])
         assert down[-1] == pytest.approx(1.6, abs=0.01) and np.abs(np.diff(down)).max() < 0.05
+
+        meta["ground"] = WALK.tolist()  # a real stairwell, up and down again
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        page.open("viewer/index.html?base=../data&lang=en&again=1", 1000, 700)
+        page.wait("document.body?.dataset.ready === 'fine'")
+        page.js("splatPage.navigation.setMode('eye')")
+        heights = [WALK[0, 3] + 1.6]
+        for (x0, y0, *_), (x1, y1, *_) in zip(WALK, WALK[1:]):
+            frames = walk([(x0, y0), (x1, y1)], heights[-1])
+            assert not len(frames) or np.abs(np.diff(np.r_[heights[-1], frames])).max() < 0.06
+            heights.append(frames[-1] if len(frames) else heights[-1])
+        late, rising = np.abs(np.array(heights) - 1.6 - WALK[:, 3]), np.gradient(WALK[:, 3])
+        assert max(np.median(late[rising > 0.02]), np.median(late[rising < -0.02])) < 0.12 and late.max() < 0.8
         assert not page.errors
 
 
