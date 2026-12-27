@@ -463,8 +463,8 @@ def build_civil_elements(
         road_side = int(axis.road_side) if foot is not None else 0
         snapped = snap_curb_to_surface(pts, road_side, gutter_w, cc, surface, pavement, outline, cfg.get("terrain", {}).get("step", {})) if surface is not None else None
         if snapped is not None:
-            pts = np.column_stack([pts[:, :2], snapped["top"]])
-            foot, measured_foot, road_side = [float(v) for v in snapped["foot"]], True, int(snapped["side"])
+            pts = snapped["axis"]  # vertices also where the step height changes along a straight curb (the DXF line is thinned in plan)
+            foot, measured_foot, road_side = [float(v) for v in snapped["axis_foot"]], True, int(snapped["side"])
             gutter_w = (gutter_w if gutter_w > 0 else float(cc.get("gutter_width_m", 0.30))) if snapped["gutter"] else 0.0
             notes_in = {**notes_in, "reveal_m": round(snapped["reveal"], 3), "foot": "measured",
                         "gutter": ("measured" if axis.gutter_measured else "assumed") if gutter_w > 0 else
@@ -579,8 +579,12 @@ def category_counts(elements: Iterable) -> dict[str, int]:
 # ---------------------------------------------------------------------------------- DXF
 
 
-def thin_collinear_indices(points: np.ndarray, tolerance: float) -> np.ndarray:
-    """Indices of the vertices kept by :func:`thin_collinear_xy` (ascending, end points always kept)."""
+def thin_collinear_indices(points: np.ndarray, tolerance: float, z_tolerance: float | None = None) -> np.ndarray:
+    """Indices of the vertices kept by :func:`thin_collinear_xy` (ascending, end points always kept).
+
+    With ``z_tolerance`` the columns from the third on are heights (top, foot): a vertex further than that off the chord
+    height of its neighbours stays although it is collinear in plan (lowered curb, end of a step).
+    """
     pts = np.asarray(points, dtype=np.float64)
     idx = np.arange(len(pts))
     limit = tolerance * 1.001 + 1e-9
@@ -591,6 +595,10 @@ def thin_collinear_indices(points: np.ndarray, tolerance: float) -> np.ndarray:
         rel = b - a
         cross = np.abs(chord[:, 0] * rel[:, 1] - chord[:, 1] * rel[:, 0])
         dist = np.where(norm < 1e-12, np.hypot(rel[:, 0], rel[:, 1]), cross / np.maximum(norm, 1e-12))
+        if z_tolerance is not None:
+            t = np.clip(np.einsum("ij,ij->i", rel, chord) / np.maximum(norm ** 2, 1e-24), 0.0, 1.0)[:, None]
+            rise = np.abs(pts[1:-1, 2:] - pts[:-2, 2:] - t * (pts[2:, 2:] - pts[:-2, 2:])).max(axis=1)
+            dist = np.maximum(dist, rise * tolerance / z_tolerance)
         k = int(np.argmin(dist))
         if dist[k] > limit:
             break
@@ -608,6 +616,47 @@ def thin_collinear_xy(points: np.ndarray, tolerance: float) -> np.ndarray:
     """
     pts = np.asarray(points, dtype=np.float64)
     return pts[thin_collinear_indices(pts, tolerance)]
+
+
+DXF_HEIGHT_KNEE_M = 0.004  # a curb line bends in height where the axis is further than this off the straight line (IFC body: 5 mm, qa_cad rule 17)
+DXF_KNEE_SPACING_M = 0.05  # and never closer than this to another vertex (qa_cad rule 5)
+
+
+def with_height_knees(points: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """``line`` (vertices of ``points`` kept by a thinning in plan) with extra vertices where the height of ``points`` bends.
+
+    The extra vertices lie exactly on the segments of ``line``: the plan course stays the same, only the height follows
+    the axis (lowered crossing, end of a step), as the IFC body does. Each is more than ``DXF_HEIGHT_KNEE_M`` off the
+    height between its neighbours and at least ``DXF_KNEE_SPACING_M`` away from them.
+    """
+    pts, line = np.asarray(points, dtype=np.float64), np.asarray(line, dtype=np.float64)
+    out, start = [line[:1]], 0
+    for a, b in zip(line[:-1], line[1:]):
+        same = np.flatnonzero((pts[start + 1:, :2] == b[:2]).all(axis=1))
+        if not len(same):  # not a vertex of ``points``: nothing known about the heights in between
+            out.append(b[None])
+            continue
+        end = start + 1 + int(same[0])
+        chord = b[:2] - a[:2]
+        length = float(np.hypot(*chord))
+        if length > 2 * DXF_KNEE_SPACING_M:
+            s = (pts[start + 1:end, :2] - a[:2]) @ chord / length
+            z = pts[start + 1:end, 2]
+            ok = (s >= DXF_KNEE_SPACING_M) & (s <= length - DXF_KNEE_SPACING_M)
+            ok &= s > np.r_[-np.inf, np.maximum.accumulate(s)[:-1]]  # only forward along the segment
+            s, z = np.r_[0.0, s[ok], length], np.r_[a[2], z[ok], b[2]]
+            while len(s) > 2:
+                off = np.abs(z[1:-1] - z[:-2] - (z[2:] - z[:-2]) * (s[1:-1] - s[:-2]) / (s[2:] - s[:-2]))
+                gap = np.minimum(np.diff(s)[:-1], np.diff(s)[1:])
+                weak = (off <= DXF_HEIGHT_KNEE_M * 1.001 + 1e-9) | (gap < DXF_KNEE_SPACING_M)
+                if not weak.any():
+                    break
+                k = int(np.argmin(np.where(weak, off, np.inf))) + 1
+                s, z = np.delete(s, k), np.delete(z, k)
+            out.append(np.column_stack([a[:2] + (s[1:-1] / length)[:, None] * chord, z[1:-1]]))
+        out.append(b[None])
+        start = end
+    return np.vstack(out)
 
 
 def curbs_off_the_fit(elements: Iterable, fitted: Iterable, config: dict | None = None) -> tuple[set[int], list[CurbElement]]:
@@ -695,7 +744,8 @@ def snap_curb_to_surface(
     (upper side at a step) exactly on that step line (the outline point nearest to the axis, else the axis); the road
     side is the lower side. The gutter strip is sampled per station at its curb-side edge (just beyond the step) and at
     its outer edge, so its top coincides with the TIN everywhere. A gutter exists only where W1's step exists, the road
-    side really is pavement (road/sidewalk polygon on the strip) and the curb is not flush.
+    side really is pavement (road/sidewalk polygon on the strip) and the curb is not flush. Where the surface drops by more
+    than ``max_reveal_m`` (a wall or a bank beside the curb) the curb gets no step.
     Returns ``None`` when the surface does not cover the curb.
     """
     steps = steps or {}
@@ -715,6 +765,15 @@ def snap_curb_to_surface(
         if near.any():
             seg = shapely.get_coordinates(shapely.shortest_line(shapely.points(sxy[near]), outline))
             line_xy[near] = seg[1::2]  # the step line: the outline point nearest to the curb axis
+    # curb, foot and gutter follow the step line itself: every vertex added for a height lies on the TIN step
+    at = stations
+    keep = np.r_[True, np.hypot(*np.diff(line_xy, axis=0).T) > 0.02]
+    if keep.sum() >= 2:
+        sxy = line_xy = line_xy[keep]
+        at, near = stations[keep], near[keep]
+        stations = np.r_[0.0, np.cumsum(np.hypot(*np.diff(sxy, axis=0).T))]
+        base = LineString(sxy)
+        snrm = _station_normals(sxy)
     probe = float(cc.get("surface_probe_m", 0.06))
     zl, zr = surface(sxy + snrm * (hw + probe)), surface(sxy - snrm * (hw + probe))
     if not (np.isfinite(zl).any() or np.isfinite(zr).any()):
@@ -728,7 +787,7 @@ def snap_curb_to_surface(
     else:
         side = 1
     z_axis = surface(line_xy)  # on a step line the sampler returns the upper side; elsewhere the plain surface under the curb line
-    top_d = np.where(np.isfinite(z_axis), z_axis, np.interp(stations, cum, pts[:, 2]))
+    top_d = np.where(np.isfinite(z_axis), z_axis, np.interp(at, cum, pts[:, 2]))
     gw = gutter_w if gutter_w > 0 else float(cc.get("gutter_width_m", 0.30))
     # curb-side edge of the gutter: beyond the curb face AND beyond the step line (which may lie up to snap off the axis)
     shift = np.einsum("ij,ij->i", line_xy - sxy, side * snrm)
@@ -752,14 +811,20 @@ def snap_curb_to_surface(
             hit |= shapely.distance(shapely.points(sxy + side * snrm * (hw + offset)), pavement) <= 0.02
         on_pavement = float(np.mean(hit)) >= 0.5
     plausible = float(np.median(reveal_d)) <= float(cc.get("max_reveal_m", 0.35))
-    at_vertices = lambda z: np.interp(cum, stations, z)  # noqa: E731
+    too_high = reveal_d > float(cc.get("max_reveal_m", 0.35))  # the TIN drops at a wall or a bank there: no curb face, no gutter
+    raw_in = np.where(too_high, np.nan, raw_in)
+    foot_d = np.where(too_high, top_d, z_in)
+    at_vertices = lambda z: np.interp(cum, at, z)  # noqa: E731
     # a gutter stone is only built on a calm road surface: where the TIN across / along the strip is not (nearly) planar
     # (ramps, stair-like steps, manhole rings) no flat-topped draped slab can lie on it, so those stretches get none
     run = None
     if on_pavement and plausible and not flush and step_built:
         run = _calm_gutter_run(surface, sxy, snrm, stations, line_xy, top_d, raw_in, raw_out, inner_off, side, hw, gw, base, cc)
     gutter_axis = None if run is None else np.column_stack([sxy[run[0]:run[1] + 1], z_in[run[0]:run[1] + 1]])
-    return {"top": at_vertices(top_d), "foot": at_vertices(z_in), "side": side, "flush": flush,
+    table = np.column_stack([sxy, top_d, foot_d])
+    table = table[thin_collinear_indices(table, float(cc.get("dp_tolerance_m", 0.015)), z_tolerance=0.01)]
+    # top / foot per input vertex (callers that keep the vertex count); axis / axis_foot also where the heights bend
+    return {"top": at_vertices(top_d), "foot": at_vertices(foot_d), "axis": table[:, :3], "axis_foot": table[:, 3], "side": side, "flush": flush,
             "gutter": run is not None, "on_pavement": bool(on_pavement), "step_built": step_built,
             "calm": run is not None, "reveal": float(np.median(reveal_d)),
             "gutter_axis": gutter_axis, "gutter_z_outer": None if run is None else z_out[run[0]:run[1] + 1]}
@@ -868,7 +933,7 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
     """DXF entities per layer in LV95: ``S-CURB`` / ``S-MARK`` polyline3d and ``S-MANH`` MANHOLE inserts.
 
     The curb polyline is the axis re-thinned in plan with ``curb.dp_tolerance_m`` (qa_cad rule 5: no
-    collinear vertices). Manhole inserts carry ``Z_DECKEL`` (absolute LN02 height, 2 decimals) and ``TYP``
+    collinear vertices) plus vertices where the curb height bends (:func:`with_height_knees`). Manhole inserts carry ``Z_DECKEL`` (absolute LN02 height, 2 decimals) and ``TYP``
     and are scaled to the measured diameter.
     """
     cfg = config if config is not None else c.load_drone_config()
@@ -876,7 +941,7 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
     out: dict[str, list[dict]] = {}
     for e in elements:
         if isinstance(e, CurbElement):
-            pts = thin_collinear_xy(np.asarray(e.params.axis, dtype=np.float64), tol)
+            pts = with_height_knees(e.params.axis, thin_collinear_xy(np.asarray(e.params.axis, dtype=np.float64), tol))
             out.setdefault(CURB_LAYER, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": False}, e))
             edge = gutter_outer_edge(e, tol)
             if edge is not None:  # the Wasserstein is its own IFC product (id <curb id>-gutter)

@@ -463,7 +463,9 @@ def _step_tin(project, out, cfg, cache):
     from samcloud.terrain import steps as terrain_steps
     terrain_cfg = cfg.get("terrain", {})
     manholes = [(float(m.center[0]), float(m.center[1]), float(m.center[2]), float(m.diameter)) for m in manhole_detections(_ps) if m.status == "ok"]
-    step_runs = terrain_steps.detect_steps(regions, sample, curbs=pave.get("curbs", ()), dtm=terrain["dtm"], dtm_bounds=terrain["bounds"], dtm_resolution=terrain["resolution"], config=cfg)
+    from samcloud.environment.curbs import measured_curb_levels
+    step_runs = terrain_steps.detect_steps(regions, sample, curbs=pave.get("curbs", ()), dtm=terrain["dtm"], dtm_bounds=terrain["bounds"], dtm_resolution=terrain["resolution"], config=cfg,
+                                           curb_levels=measured_curb_levels(_ps, pave.get("curbs", ()), cfg.get("curb")))
     from samcloud.terrain.flush import plan_flush
     flush_plan = plan_flush(regions, sample, step_runs, config=cfg)   # pavement edges are flush with the terrain (no lip)
     started = time.perf_counter()
@@ -1367,8 +1369,9 @@ def _clip_elements(elements, poly, counts):
     """Clip/drop outdoor scene elements: trees, manholes (point rule), walls, fences, curbs, open markings
     (line clipping, split into parts), shrubs, vegetation areas, closed markings (outline clipping)."""
     from shapely import contains_xy
-    from shapely.geometry import Polygon
+    from shapely.geometry import LineString, Polygon
     out = []
+    on_edge = poly.buffer(0.02)  # a curb on a pavement outline that ends at the boundary lies on it: not cut into pieces
     for el in elements:
         p = el.params; kind = type(el).__name__.replace("Element", "").lower()
         def renamed(k, pts, attr, _el=el):
@@ -1381,7 +1384,9 @@ def _clip_elements(elements, poly, counts):
             continue
         line_attr = "axis" if getattr(p, "axis", None) is not None else ("points" if getattr(p, "points", None) is not None and not getattr(p, "closed", False) else None)
         if line_attr:
-            pts = np.asarray(getattr(p, line_attr), float); parts = _clip_polyline(pts, poly)
+            pts = np.asarray(getattr(p, line_attr), float)
+            if len(pts) >= 2 and on_edge.covers(LineString(pts[:, :2])): out.append(el); continue
+            parts = _clip_polyline(pts, poly)
             if not parts: counts[f"{kind}s_dropped"] += 1
             elif _is_unchanged(parts, pts): out.append(el)
             else:

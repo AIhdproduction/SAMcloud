@@ -45,6 +45,7 @@ CONTOUR_LABEL_REACH_M = 0.5   # a label belongs to a contour when its anchor lie
 CURB_LAYER = "S-CURB"
 MESH_TYPES = ("3DFACE", "MESH")
 CURB_MIN_SEGMENT_M = 0.05
+CURB_HEIGHT_KNEE_M = 0.004  # a curb vertex further than this off the chord in height is no collinear vertex
 LV95_E = (2_480_000.0, 2_840_000.0)
 LV95_N = (1_070_000.0, 1_300_000.0)
 MAX_PLACEMENT_DISTANCE_M = 10_000.0
@@ -264,11 +265,13 @@ def _rule_contour_labels(msp, cfg: Mapping[str, Any]) -> dict[str, Any]:
                    f"every major contour longer than {spacing:g} m has a label", offenders)
 
 
-def _curb_polylines(msp) -> list[tuple[str, np.ndarray]]:
+def _curb_polylines(msp) -> list[tuple[str, np.ndarray, np.ndarray | None]]:
+    """``(label, xy, z)`` of every curb line; ``z`` None for an LWPOLYLINE (one height)."""
     out = []
     for entity in msp.query(f'*[layer=="{CURB_LAYER}"]'):
         if entity.dxftype() in ("LWPOLYLINE", "POLYLINE") and not _is_polyface(entity):
-            out.append((_label(entity), _polyline_xy(entity)))
+            z = np.array([float(v.dxf.location.z) for v in entity.vertices]) if entity.dxftype() == "POLYLINE" else None
+            out.append((_label(entity), _polyline_xy(entity), z))
     return out
 
 
@@ -285,19 +288,50 @@ def _collinear_triples(xy: np.ndarray, tol: float) -> list[tuple[int, float, flo
     return found
 
 
+def _without_height_knees(xy: np.ndarray, z: np.ndarray | None, tol: float) -> tuple[np.ndarray, list[tuple[int, float]]]:
+    """The line without the vertices it needs only for a bend in height, and these: ``(xy, [(index, shorter segment)])``.
+
+    A vertex is one when it lies on the chord of its neighbours in plan (``tol``) but more than ``CURB_HEIGHT_KNEE_M`` off
+    it in height. A line without such a bend (every LWPOLYLINE) comes back unchanged.
+    """
+    if z is None or len(xy) < 3:
+        return xy, []
+    before, after = np.hypot(*(xy[1:-1] - xy[:-2]).T), np.hypot(*(xy[2:] - xy[1:-1]).T)
+    share = before / np.maximum(before + after, 1e-12)
+    bends = set((np.flatnonzero(np.abs(z[1:-1] - z[:-2] - share * (z[2:] - z[:-2])) > CURB_HEIGHT_KNEE_M) + 1).tolist())
+    left, knees = list(range(len(xy))), []
+    while bends:  # the best aligned first, so that a real corner between two of them is judged on the plan course alone
+        best = None
+        for k in range(1, len(left) - 1):
+            if left[k] in bends:
+                found = _collinear_triples(xy[left[k - 1:k + 2]], tol)
+                if found:
+                    a, b, cc = xy[left[k - 1:k + 2]]
+                    dev = abs((cc - a)[0] * (b - a)[1] - (cc - a)[1] * (b - a)[0]) / max(float(np.hypot(*(cc - a))), 1e-12)
+                    if best is None or dev < best[0]:
+                        best = (dev, k)
+        if best is None:
+            break
+        i = left.pop(best[1])
+        bends.discard(i)
+        knees.append((i, float(min(before[i - 1], after[i - 1]))))
+    return xy[left], knees
+
+
 def _rules_curb(msp, cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
     tol = float(cfg.get("curb", {}).get("dp_tolerance_m", 0.015))
     triples = 0
     collinear = 0
     off_col: list[str] = []
     off_dense: list[str] = []
-    for label, xy in _curb_polylines(msp):
+    for label, full, z in _curb_polylines(msp):
+        xy, knees = _without_height_knees(full, z, tol)  # a vertex is superfluous only when it lies on the chord in height too
         found = _collinear_triples(xy, tol)
-        triples += max(len(xy) - 2, 0)
+        triples += max(len(full) - 2, 0)
         collinear += len(found)
         if found:
             off_col.append(f"{label}: {len(found)} collinear vertices")
-        short = [f for f in found if min(f[1], f[2]) < CURB_MIN_SEGMENT_M]
+        short = [f for f in found if min(f[1], f[2]) < CURB_MIN_SEGMENT_M] + [k for k in knees if k[1] < CURB_MIN_SEGMENT_M]
         if short:
             off_dense.append(f"{label}: {len(short)} segments < {CURB_MIN_SEGMENT_M} m")
     share = collinear / triples if triples else 0.0

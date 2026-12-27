@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from samcloud.bim.core.model.elements import (
     DoorElement,
@@ -18,6 +18,7 @@ from samcloud.bim.core.model.elements import (
     Real,
     WallJoinElement,
     WindowElement,
+    _Strict,
     new_id,
 )
 from samcloud.bim.core.model.enums import (
@@ -32,10 +33,6 @@ from samcloud.bim.core.model.enums import (
 
 SCHEMA_VERSION = 1
 """Version of the scene JSON layout. Increase when the layout changes."""
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class CrsInfo(_Strict):

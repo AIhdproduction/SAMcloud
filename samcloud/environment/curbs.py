@@ -710,6 +710,58 @@ def analyse_curb_sections(
     return out
 
 
+_TOP_LEVEL_M = 0.15  # the upper ground belongs to the curb only this close to the detected stone top (else a bank behind it)
+
+
+def measured_curb_levels(ps: c.PointSet, curbs: Iterable[c.CurbAxis], cfg: dict | None = None) -> dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Ground level left and right of every curb axis from one cross-section: ``{curb_id: (arc, left, right)}``.
+
+    Per station both levels are the median of the surface and curb points right beside the stone; a station counts only
+    when both sides are measured, the step between them is one a curb can have (``max_reveal_m``) and the upper side lies
+    at the stone top of the axis, else both are NaN.
+    The gutter, the curb foot and the curb top of the TIN step come from this one profile.
+    """
+    cfg = cfg or {}
+    step = float(cfg.get("section_step_m", 0.25))
+    near, clear = 0.42, float(cfg.get("section_width_m", 0.12)) / 2.0 + 0.03
+    max_reveal = float(cfg.get("max_reveal_m", 0.35))
+    use = np.isin(np.asarray(ps.classes), (*_SURFACE_CLASSES, c.CURB, c.ROAD_MARKING, c.MANHOLE))
+    pts = np.asarray(ps.xyz, dtype=np.float64)[use]
+    out: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    if not len(pts):
+        return out
+    tree = cKDTree(pts[:, :2])
+    for curb in curbs:
+        axis = np.asarray(curb.points, dtype=np.float64)
+        if len(axis) < 2 or _xy_length(axis) < 1e-6:
+            continue
+        arc, cum = _station_arclengths(axis, step)
+        line = LineString(axis[:, :2])
+        at = shapely.get_coordinates(shapely.line_interpolate_point(line, arc))
+        along = _directions(line, arc)
+        levels = np.full((len(arc), 2), np.nan)
+        for i, nb in enumerate(tree.query_ball_point(at, near + 0.1)):
+            rel = pts[nb, :2] - at[i]
+            slab = np.abs(rel @ along[i]) <= step / 2.0 + 0.03
+            off, z = (rel @ np.array([-along[i][1], along[i][0]]))[slab], pts[nb, 2][slab]
+            left, right = z[(off >= clear) & (off <= near)], z[(off <= -clear) & (off >= -near)]
+            if min(len(left), len(right)) >= 5:
+                levels[i] = np.median(left), np.median(right)
+        proven = np.abs(levels[:, 0] - levels[:, 1]) <= max_reveal  # a wall, stair or hedge beside it is no curb profile
+        proven &= np.abs(levels.max(axis=1) - np.interp(arc, cum, axis[:, 2])) <= _TOP_LEVEL_M
+        levels[~proven] = np.nan
+        smooth = levels.copy()
+        for i in np.flatnonzero(np.isfinite(levels[:, 0])):  # one outlier station does not make a bump
+            window = levels[max(i - 2, 0) : i + 3]
+            smooth[i] = np.median(window[np.isfinite(window[:, 0])], axis=0)
+        known = np.flatnonzero(np.isfinite(smooth[:, 0]))
+        for a, b in zip(known[:-1], known[1:]):  # a short hole between two measured stations does not interrupt the step
+            if 1 < b - a <= 4:
+                smooth[a + 1 : b] = smooth[a] + np.arange(1, b - a)[:, None] / (b - a) * (smooth[b] - smooth[a])
+        out[curb.curb_id] = (arc, smooth[:, 0], smooth[:, 1])
+    return out
+
+
 def transfer_curb_section(old: c.CurbAxis, new_points: np.ndarray) -> c.CurbAxis:
     """``old`` with the geometry replaced by ``new_points`` (e.g. the line/arc fit), section data carried over.
 
