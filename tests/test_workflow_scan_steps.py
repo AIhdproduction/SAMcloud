@@ -91,8 +91,9 @@ async def test_photo_projects_keep_their_steps(panel: Path, monkeypatch) -> None
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("scan, number", [(True, "3"), (False, "6")])
-async def test_hints_name_the_step_number_that_is_shown(tmp_path: Path, monkeypatch, scan: bool, number: str) -> None:
+@pytest.mark.parametrize("scan, name, german", [(True, "Prepare point cloud & images", "Punktwolke & Bilder aufbereiten"),
+                                                (False, "Improve & filter", "Verbessern & filtern")])
+async def test_hints_name_the_step_that_is_shown(tmp_path: Path, monkeypatch, scan: bool, name: str, german: str) -> None:
     directory, document = (_scan if scan else _project)(tmp_path, {"classification": "not_started"})
 
     def page() -> None:
@@ -104,21 +105,21 @@ async def test_hints_name_the_step_number_that_is_shown(tmp_path: Path, monkeypa
         ui.page("/hints")(page)
         await user.open("/hints")
         texts = [e.text for e in user.client.elements.values() if isinstance(e, ui.tooltip)]
-        assert len(texts) == 2 and all(f"step {number}" in text.lower() for text in texts)
+        assert len(texts) == 2 and all(f'"{name}"' in text for text in texts)
 
     assert ShareJob(directory, config={}, provider=SimpleNamespace(max_file_bytes=1)).run() is None
-    assert f"Schritt {number}" in read_progress(directory)["error"]
+    assert f"„{german}“" in read_progress(directory)["error"]
 
 
-@pytest.mark.parametrize("reason, title", [("scan", "Improve and filter"), (None, "Improve and filter (step 6)")])
-def test_protocol_heading_of_a_scan_has_no_photo_step_number(monkeypatch, reason, title: str) -> None:
+@pytest.mark.parametrize("reason", ["scan", None])
+def test_protocol_heading_has_no_step_number(monkeypatch, reason) -> None:
     seen: list[str] = []
     monkeypatch.setattr(pdf, "Paragraph", lambda text, _style: seen.append(text) or SimpleNamespace())
     section = SimpleNamespace(status="not_run" if reason else "no_data", source=None, warnings=[], data={"reason": reason})
     context = SimpleNamespace(tr=pdf.Translator("en"), sections={"refinement": section}, styles={"h1": None},
                               p=lambda _text: SimpleNamespace(), no_data=lambda: SimpleNamespace())
     pdf._render_section(context, "refinement", 9)
-    assert seen == [f"9&nbsp;&nbsp;{title}"]
+    assert seen == [f"9&nbsp;&nbsp;Improve and filter"]
 
 
 def test_the_unused_text_is_gone() -> None:

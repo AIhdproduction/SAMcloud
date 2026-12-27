@@ -903,8 +903,7 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
     tr = ctx.tr
     sec = ctx.sections.get(key)
     scan = _d(getattr(sec, "data", None)).get("reason") == "scan"
-    title = tr("section.refinement_scan" if scan and key == "refinement" else f"section.{key}")
-    heading = Paragraph(f"{number}&nbsp;&nbsp;{escape(title)}", ctx.styles["h1"])
+    heading = Paragraph(f"{number}&nbsp;&nbsp;{escape(tr(f'section.{key}'))}", ctx.styles["h1"])
     try:
         status = getattr(sec, "status", None)
         source = getattr(sec, "source", None)

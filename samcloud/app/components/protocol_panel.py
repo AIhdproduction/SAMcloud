@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Card "Protokoll" on the control-points page: create the processing report PDF and download earlier ones."""
+"""Card "Protokoll" on the control-points page, for a laser scan on the overview: create the processing report PDF and download earlier ones."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def render_protocol_panel(project_dir: Path, project: dict[str, Any] | None = No
 
     @ui.refreshable
     def panel() -> None:
-        availability = protocol_availability(project_dir, project)
+        availability = protocol_availability(project_dir)
         status = protocol_manager.status(project_dir)
         state = status.get("state", "idle")
         running = state == "running"
@@ -62,7 +62,7 @@ def render_protocol_panel(project_dir: Path, project: dict[str, Any] | None = No
         with ui.card().classes("w-full q-mt-lg").mark("protocol-card"):
             ui.label(t("control_points.protocol.title")).classes("text-lg font-medium")
             ui.label(t("control_points.protocol.description")).classes("sam-muted text-sm")
-            if availability.without_control_points:
+            if availability.without_control_points and not is_scan(project):
                 ui.label(t("control_points.protocol.without_control_points")).classes("text-sm q-mt-sm").mark("protocol-hint")
             ui.checkbox(t("control_points.protocol.class_details"), value=options["class_details"],
                         on_change=lambda e: options.__setitem__("class_details", bool(e.value))).mark("protocol-class-details")
@@ -124,6 +124,10 @@ def render_protocol_panel(project_dir: Path, project: dict[str, Any] | None = No
         if state == "running":
             panel.refresh()  # progress bar and phase label change continuously
             return
+        if not ctx["shown"][2]:  # the point cloud is still being made
+            if not protocol_availability(project_dir).enabled:
+                return
+            panel.refresh()
         poll.deactivate()
         key = (state, str(status.get("result_path")))
         if state in ("done", "error", "cancelled") and ctx["notified"] != key:
@@ -134,4 +138,4 @@ def render_protocol_panel(project_dir: Path, project: dict[str, Any] | None = No
             panel.refresh()
 
     panel()
-    poll = ui.timer(1.0, tick, active=protocol_manager.is_running(project_dir))
+    poll = ui.timer(1.0, tick, active=protocol_manager.is_running(project_dir) or not ctx["shown"][2])

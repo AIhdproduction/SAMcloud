@@ -82,7 +82,7 @@
     "geometry_refinement": "Geometric refinement (height & flatness check)"
   },
   "refinement": {
-    "title": "Improve & filter (step 6)",
+    "title": "Improve & filter",
     "hint": "For indoor scenes, the depth model estimates distances on surfaces where COLMAP finds little texture, such as white walls.",
     "depth_usage": "Usage",
     "non_commercial": "Non-commercial only (Depth Anything V2 Large, CC-BY-NC-4.0)",

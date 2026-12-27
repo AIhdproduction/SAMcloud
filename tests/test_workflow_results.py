@@ -58,7 +58,7 @@ def _iso(at: float) -> str:
     return datetime.fromtimestamp(at, tz=timezone.utc).isoformat()
 
 
-def _progress(directory: Path, percent: float, stage: str = "Complete", key: str | None = None, at: float = RUN_END) -> None:
+def _progress(directory: Path, percent: float, stage: str = "Complete", key: str | None = None, at: float = RUN_END + 1) -> None:
     _write_json(directory / "reports" / "progress.json", {
         "percent": percent, "stage": stage, "stage_key": key, "started_at": BASE, "updated_at": at, "stages": []})
 

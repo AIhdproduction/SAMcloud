@@ -196,6 +196,10 @@ never distort the drone estimate.
 
 ### Improve & filter (step 6)
 
+The step numbers in this document are those of a project without a Gaussian splat.
+With the splat switched on, it is step 5, and every later step has one number more:
+Improve & filter is step 7. The app itself names the step instead of its number.
+
 COLMAP's depth maps (and indoors the selected model's depth estimates) are kept until
 this step has finished. The stages run in this order
 (`_refine_after_classification` in `samcloud/engine/pipeline.py`); the
@@ -922,10 +926,10 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 
 | Page | Purpose |
 |---|---|
-| Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3; a laser scan shows only the five steps it needs), manual LAS export, **Share project** by QR code |
+| Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3; a laser scan shows only the five steps it needs), manual LAS export, **Share project** by QR code; for a laser scan also the processing protocol |
 | Projects | create, reopen, or delete projects; select images, videos (camera, DJI drone video with `.SRT`), 360 degree sources or laser scans (E57); image count and storage check before creation |
-| Sparse cloud | inspect the aligned sparse model (cleaned for display only, `viewer.sparse_cleaning`), cameras, and the control point review workspace (marker table, photo strip, pixel viewer, **Optimize**, **Continue processing**) |
-| Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
+| Sparse cloud | (not for scan projects) inspect the aligned sparse model (cleaned for display only, `viewer.sparse_cleaning`), cameras, and the control point review workspace (marker table, photo strip, pixel viewer, **Optimize**, **Continue processing**) |
+| Control points | (not for scan projects) import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
 | Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
@@ -983,7 +987,7 @@ SAMcloud can publish a read-only web view and show a QR code and a link for it:
 
 | Button | Where | Available when | Content |
 |---|---|---|---|
-| **Share (QR)** | Dense cloud | step 6 is finished | classified point cloud |
+| **Share (QR)** | Dense cloud | Improve & filter is finished | classified point cloud |
 | **Share project** | Overview | classified cloud, a clean DXF export and an IFC model exist | one link with plan (DXF, top view), point cloud and IFC model, with all exported levels, and optionally the pixelated photos and the splat |
 | **Share (QR)** in the splat section | Overview | the splat is finished | the splat alone |
 

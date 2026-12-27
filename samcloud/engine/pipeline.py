@@ -3778,7 +3778,7 @@ def _refine_from_cache(
     project_directory = outdir.parent
     manifest = load_manifest(project_directory)
     if manifest is None:
-        sys.exit("No usable processing cache: enable 'Schritt 6 schnell neu rechnen' and process the project once.")
+        sys.exit("No usable processing cache: enable 'Allow fast re-runs of improve & filter later' and process the project once.")
     if manifest.get("class_set") != args.class_set:
         sys.exit(f"The processing cache was made with class set {manifest.get('class_set')}, not {args.class_set}.")
     stale = stale_cache_reason(project_directory)

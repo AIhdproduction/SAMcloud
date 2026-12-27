@@ -78,7 +78,8 @@ files contain the same name, the file name is added to it.
 Start the processing on the home page. Its workflow has five steps: import the
 scan, classify, prepare point cloud & images, export LAS / PLY, and DXF/IFC
 export. Alignment, control points and dense cloud do not appear, because a scan
-does not need them. An interrupted run continues at the first
+does not need them; the sidebar has no pages for them either. The button for the
+processing protocol is on the home page. An interrupted run continues at the first
 unfinished step.
 
 The project then contains:

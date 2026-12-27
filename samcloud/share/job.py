@@ -269,10 +269,10 @@ class ShareJob:
             if not self.kind.available(self.project_dir, None):
                 if self.kind.name == SPLAT.name:
                     raise RuntimeError(splat_share.unavailable_text(self.project_dir))
-                step = 3 if is_scan(export._load_project(self.project_dir)) else 6
+                step = "Punktwolke & Bilder aufbereiten" if is_scan(export._load_project(self.project_dir)) else "Verbessern & filtern"
                 raise RuntimeError(
                     project_share._text("share.project.unavailable_error", "Verfügbar nach dem DXF/IFC-Export: Punktwolke, DXF und IFC-Modell müssen vorhanden sein.")
-                    if self.kind.name == PROJECT.name else f"Verfügbar nach Schritt {step}: die klassifizierte Punktwolke fehlt.")
+                    if self.kind.name == PROJECT.name else f"Verfügbar nach „{step}“: die klassifizierte Punktwolke fehlt.")
             provider = provider or get_provider(self.config, self.project_dir)
             self._drop_previous_share()
             for stale in (package_dir, work_dir):

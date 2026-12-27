@@ -33,7 +33,7 @@
     "start_after_alignment": "Ausrichtung starten und auf Passpunkte warten",
     "start_automatic": "Automatische Verarbeitung starten",
     "export_las": "LAS manuell exportieren",
-    "refine_from_cache": "Schritt 6 neu rechnen (aus Zwischenstand)",
+    "refine_from_cache": "Verbessern & filtern neu rechnen (aus Zwischenstand)",
     "refine_from_cache_tooltip": "Verbessern & filtern mit den aktuellen Einstellungen wiederholen – ohne COLMAP und SAM neu zu rechnen",
     "reclassify": "Klassifizierung neu rechnen ({engine})",
     "reclassify_tooltip": "Dieselbe Dense-Wolke mit dem in den Einstellungen gewählten Modell neu klassifizieren (SAM3 oder FlurSeg) – ohne Ausrichtung und Dense-Rekonstruktion neu zu rechnen"
@@ -131,12 +131,14 @@
     "processing_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während COLMAP und die Klassifizierung laufen.",
     "control_points_started": "Passpunkt-Georeferenzierung und Verarbeitung gestartet.",
     "reclassify_started": "Klassifizierung wird neu gerechnet.",
-    "refine_started": "Schritt 6 wird aus dem Zwischenstand neu gerechnet.",
+    "refine_started": "Verbessern & filtern wird aus dem Zwischenstand neu gerechnet.",
     "las_export_started": "LAS-Export gestartet. Das Ergebnis wird unter products/classified gespeichert.",
     "scan_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während der Scan importiert und klassifiziert wird.",
     "full_export_started": "Export in voller Auflösung gestartet."
   },
   "scan": {
+    "not_needed_page": "Diese Seite braucht es bei Laserscans nicht: Der Scan ist bereits vermessen und ausgerichtet. Das Protokoll findest du in der Übersicht. Du wirst gleich dorthin weitergeleitet.",
+    "to_overview": "Zur Übersicht",
     "export_full": "LAS in voller Auflösung exportieren",
     "export_full_tooltip": "Überträgt die Klassen auf alle Punkte der E57-Dateien, eine LAZ-Datei pro Scan. Nach einem Abbruch geht es dort weiter.",
     "full_ready": "LAZ in voller Auflösung: {folder}",

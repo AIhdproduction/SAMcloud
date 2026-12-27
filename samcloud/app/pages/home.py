@@ -14,6 +14,7 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.splat_section import render_splat_step
 from samcloud.app.components.workflow_display import (
@@ -312,6 +313,8 @@ def render() -> None:
                 _render_project_workspace(project)
             with ui.element("aside").classes("sam-surface sam-workflow").style("width: min(100%, 310px)"):
                 _render_workflow(project)
+        if is_scan(project) and state.active_project_directory:  # a scan has no control-point page
+            render_protocol_panel(state.active_project_directory, project)
         _render_recent_projects()
 
     render_page(title, content, current_path="/")
@@ -1239,12 +1242,12 @@ def _render_recent_projects() -> None:
             project = state.projects.load(project_directory)
             with ui.row().classes("sam-project-row w-full items-center no-wrap"):
                 ui.icon("folder").classes("text-cyan-4 q-mr-md")
-                with ui.column().classes("gap-0 flex-1").style("min-width: 0"):
+                with ui.column().classes("sam-project-text gap-0 flex-1").style("min-width: 0"):
                     ui.label(project["project"]["name"]).classes("sam-project-name")
                     ui.label(str(project_directory)).classes("sam-project-path")
                 created_text = format_created(project, project_directory, current_language())
                 if created_text:
-                    ui.label(created_text).classes("text-xs text-slate-500 whitespace-nowrap")
+                    ui.label(created_text).classes("sam-project-date text-xs text-slate-500 whitespace-nowrap")
                 ui.button(t("common.open"), on_click=lambda path=project_directory: _open_project(path)).props("flat no-caps").classes("text-cyan-4")
 
 
