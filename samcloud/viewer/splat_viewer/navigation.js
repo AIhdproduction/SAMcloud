@@ -141,12 +141,15 @@ export function createNavigation(canvas, camera, scene, pick) {
     else view.position.copy(to);
   };
   /* Eye level only: to `to`, or along the edge of what the photos show. From a place outside, every step towards the closest capture
-     position is allowed, so it is always left again. The height follows the floor with the distance walked. */
+     position is allowed, so it is always left again. The height follows the floor with the distance walked: softly on a floor and in the
+     garden, and on stairs never more than 4 cm late, unless they are steeper than one can walk. */
   let turnFirst = 1;
   const walk = to => {
     const from = view.position.clone(), step = to.clone().sub(from).setZ(0);
     const stand = p => {
-      p.z = from.z + (eyeHeight(p.setZ(from.z)) - from.z) * (1 - Math.exp(-Math.hypot(p.x - from.x, p.y - from.y) / (0.5 * scene.unit)));
+      const rise = eyeHeight(p.setZ(from.z)) - from.z, walked = Math.hypot(p.x - from.x, p.y - from.y);
+      const soft = Math.abs(rise) * (1 - Math.exp(-walked / (0.5 * scene.unit)));
+      p.z = from.z + Math.sign(rise) * Math.max(soft, Math.min(Math.abs(rise) - 0.04 * scene.unit, 1.2 * walked));
       return p;
     };
     stand(to);

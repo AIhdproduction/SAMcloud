@@ -13,7 +13,8 @@ python -m samcloud.splat.run --project <project folder> --start-views   # only f
 ```
 
 Eye level is 1.6 m above the floor under the capture positions. Indoors that floor is even: beds, tables and carpets do not
-lift it, stairs are followed. Without a classification it comes from the whole cloud; the pipeline finds it again from the
+lift it. In a building with stairs the way the camera was carried tells which floor belongs to a capture: always the one
+right below it; storeys and landings are even, stairs are followed. Without a classification it comes from the whole cloud; the pipeline finds it again from the
 classes floor and stairs once the cloud is classified. For a finished splat `--start-views` does the same.
 
 A failed or missing splat never stops the processing of the project. A stopped run goes on after its last finished
