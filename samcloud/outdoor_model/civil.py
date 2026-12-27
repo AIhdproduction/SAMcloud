@@ -733,6 +733,22 @@ def _station_normals(xy: np.ndarray) -> np.ndarray:
     return np.column_stack([-tang[:, 1], tang[:, 0]])
 
 
+def _too_high_for_a_curb(reveal: np.ndarray, cc: dict, max_jump: float) -> np.ndarray:
+    """Stations where the ground drops by more than a curb can have.
+
+    A drop above ``max_jump`` (the TIN builds no curb step there) always is. Near ``max_reveal_m`` neighbouring stations
+    are decided together by their median, so that noise around the limit makes no sawtooth; ``flush_max_m`` is the
+    height difference that counts as nothing.
+    """
+    limit, tol = float(cc.get("max_reveal_m", 0.35)), float(cc.get("flush_max_m", 0.03))
+    out = reveal > max(max_jump, limit + tol)
+    near = np.flatnonzero((reveal > limit - tol) & ~out)
+    for section in np.split(near, np.flatnonzero(np.diff(near) > 1) + 1):
+        if len(section):
+            out[section] = np.median(reveal[section]) > limit + tol
+    return out
+
+
 def snap_curb_to_surface(
     pts: np.ndarray, road_side: int, gutter_w: float, cc: dict, surface: Callable[[np.ndarray], np.ndarray],
     pavement: object | None = None, outline: object | None = None, steps: dict | None = None,
@@ -745,7 +761,8 @@ def snap_curb_to_surface(
     side is the lower side. The gutter strip is sampled per station at its curb-side edge (just beyond the step) and at
     its outer edge, so its top coincides with the TIN everywhere. A gutter exists only where W1's step exists, the road
     side really is pavement (road/sidewalk polygon on the strip) and the curb is not flush. Where the surface drops by more
-    than ``max_reveal_m`` (a wall or a bank beside the curb) the curb gets no step.
+    than ``max_reveal_m`` (a wall or a bank beside the curb) the curb gets no step, see :func:`_too_high_for_a_curb`.
+    ``reveal`` and ``flush`` describe the resulting curb.
     Returns ``None`` when the surface does not cover the curb.
     """
     steps = steps or {}
@@ -800,7 +817,10 @@ def snap_curb_to_surface(
     base_low = np.where(np.isfinite(z_low), z_low, top_d - float(cc.get("default_reveal_m", 0.12)))
     z_in, z_out = fill(z_in, base_low), fill(z_out, fill(z_in, base_low))
     z_in, z_out = np.minimum(z_in, top_d), np.minimum(z_out, top_d)
-    reveal_d = top_d - z_in
+    too_high = _too_high_for_a_curb(top_d - z_in, cc, max_jump)  # a wall or a bank there: no curb face, no gutter
+    raw_in = np.where(too_high, np.nan, raw_in)
+    foot_d = np.where(too_high, top_d, z_in)
+    reveal_d = top_d - foot_d
     flush = float(np.median(reveal_d)) < float(cc.get("flush_max_m", 0.03))
     step_built = bool(near.any() and float(np.mean(near)) >= 0.5 and float(np.mean((reveal_d >= min_jump) & (reveal_d <= max_jump))) >= 0.5) if outline is not None else True
     on_pavement = True
@@ -810,15 +830,11 @@ def snap_curb_to_surface(
         for offset in (0.05, reach / 2.0, reach):
             hit |= shapely.distance(shapely.points(sxy + side * snrm * (hw + offset)), pavement) <= 0.02
         on_pavement = float(np.mean(hit)) >= 0.5
-    plausible = float(np.median(reveal_d)) <= float(cc.get("max_reveal_m", 0.35))
-    too_high = reveal_d > float(cc.get("max_reveal_m", 0.35))  # the TIN drops at a wall or a bank there: no curb face, no gutter
-    raw_in = np.where(too_high, np.nan, raw_in)
-    foot_d = np.where(too_high, top_d, z_in)
     at_vertices = lambda z: np.interp(cum, at, z)  # noqa: E731
     # a gutter stone is only built on a calm road surface: where the TIN across / along the strip is not (nearly) planar
     # (ramps, stair-like steps, manhole rings) no flat-topped draped slab can lie on it, so those stretches get none
     run = None
-    if on_pavement and plausible and not flush and step_built:
+    if on_pavement and not flush and step_built:
         run = _calm_gutter_run(surface, sxy, snrm, stations, line_xy, top_d, raw_in, raw_out, inner_off, side, hw, gw, base, cc)
     gutter_axis = None if run is None else np.column_stack([sxy[run[0]:run[1] + 1], z_in[run[0]:run[1] + 1]])
     table = np.column_stack([sxy, top_d, foot_d])

@@ -297,3 +297,45 @@ def test_a_drop_no_curb_can_have_is_no_curb_step():
     step = out["axis"][:, 2] - out["axis_foot"]
     assert step.max() == pytest.approx(0.12) and step[out["axis"][:, 0] > 5.3].max() == 0.0
     assert out["gutter_axis"] is None or out["gutter_axis"][:, 0].max() <= 5.3
+
+
+def _snapped(drop, length=8.0):
+    """A curb at y = 0 on a surface that falls by ``drop(x)`` on its road side."""
+    from samcloud.outdoor_model.civil import snap_curb_to_surface
+
+    axis = np.array([(0.0, 0.0, 0.5), (length, 0.0, 0.5)])
+    cfg = c.load_drone_config()
+    out = snap_curb_to_surface(axis, -1, 0.3, cfg["curb"], lambda xy: np.where(xy[:, 1] >= 0.0, 0.5, 0.5 - drop(xy[:, 0])),
+                               None, LineString(axis[:, :2]), cfg["terrain"]["step"])
+    return out, lambda x: np.interp(x, out["axis"][:, 0], out["axis"][:, 2] - out["axis_foot"])
+
+
+def test_an_even_edge_just_above_the_curb_limit_keeps_its_step():
+    out, step = _snapped(lambda x: 0 * x + 0.36)
+    assert np.allclose(step(np.linspace(0, 8, 33)), 0.36) and out["reveal"] == pytest.approx(0.36) and not out["flush"]
+
+
+@pytest.mark.parametrize("height", [0.33, 0.35, 0.37, 0.38, 0.39, 0.42, 0.48, 0.50, 0.52])
+def test_noise_around_the_curb_limit_makes_no_sawtooth(height):
+    for seed in range(10):
+        noise = np.random.default_rng(seed).uniform(-0.02, 0.02, 33)
+        out, step = _snapped(lambda x: height + np.interp(x, np.linspace(0, 8, 33), noise))
+        steps = step(np.linspace(0, 8, 33))
+        assert (steps > 0.3).all() or (steps == 0.0).all(), (seed, steps)
+        assert out["flush"] == (steps == 0.0).all() and out["reveal"] == pytest.approx(np.median(steps), abs=0.015)
+
+
+def test_reveal_and_flush_describe_the_curb_that_is_built():
+    out, step = _snapped(lambda x: 0 * x + 1.1)
+    assert step(4.0) == 0.0 and out["reveal"] == 0.0 and out["flush"] and not out["gutter"]
+    curb = c.CurbAxis(4, np.array([(0.0, 0.0, 0.5), (8.0, 0.0, 0.5)]), foot_z=np.array([-0.6, -0.6]), road_side=-1)
+    (element,), _ = build_civil_elements([curb], [], [], config=c.load_drone_config(), outline=LineString([(0, 0), (8, 0)]),
+                                         surface=lambda xy: np.where(xy[:, 1] >= 0.0, 0.5, -0.6))
+    assert element.evidence["reveal_m"] == 0.0 and element.evidence["flush"] is True
+
+
+def test_one_deep_station_and_a_wall_beside_a_curb_get_no_face():
+    _, step = _snapped(lambda x: np.where(np.abs(x - 4.0) < 0.1, 0.45, 0.12))
+    assert step(4.0) == 0.0 and step(3.0) == pytest.approx(0.12) and step(5.0) == pytest.approx(0.12)
+    out, step = _snapped(lambda x: np.where(x > 5.0, 0.84, 0.36))
+    assert step(3.0) == pytest.approx(0.36) and step(7.0) == 0.0 and out["reveal"] == pytest.approx(0.36)
