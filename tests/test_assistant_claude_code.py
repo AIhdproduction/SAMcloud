@@ -224,7 +224,8 @@ def test_ready_check_and_get_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ai_settings.is_configured(settings, {"claude_oauth_token": TOKEN}) is False
     provider = get_provider("claude_code", settings, {"claude_oauth_token": TOKEN})
     assert isinstance(provider, claude_code.ClaudeCodeProvider) and provider.agentic and provider.auth_kind == "token"
-    assert [info.id for info in provider.list_models()] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert [info.id for info in provider.list_models()] == [
+        "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
     assert provider.model_info("claude-opus-5-5").supports_tools and provider.model_info("claude-opus-5-5").supports_images
 
 
@@ -411,3 +412,54 @@ def test_cli_opus_alias_variants(monkeypatch, rows, expected) -> None:
     monkeypatch.setattr(provider._sdk().ClaudeSDKClient, "get_server_info", server_info, raising=False)
     models = provider.list_models()
     assert [model.id for model in models if model.alias == "opus"] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(("own", "installed", "expected"), [
+    ("claude-opus-5-5", "claude-opus-6-1", "claude-opus-6-1"),  # the CLI bundled with the SDK is behind
+    ("claude-opus-6-1", "claude-opus-5-5", "claude-opus-6-1"),
+    ("claude-opus-6-1", None, "claude-opus-6-1"),  # the installed CLI does not start
+    ("claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-6"),  # both behind: the shipped newest model
+])
+def test_newest_opus_of_the_bundled_and_the_installed_cli(monkeypatch, own, installed, expected) -> None:
+    provider, record = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path=None: "bundled")
+    monkeypatch.setattr(claude_code, "_installed_cli", lambda: "installed")
+
+    async def alias(cli=None):
+        if cli and installed is None:
+            raise OSError("broken CLI")
+        return installed if cli else own
+
+    monkeypatch.setattr(provider, "_opus_alias", alias)
+    models = provider.list_models()
+    assert ai_settings.newest_opus("claude_code", models) == expected
+    assert "prompts" not in record
+
+
+def test_an_explicit_cli_path_is_the_only_one_asked(monkeypatch) -> None:
+    provider, _record = _provider(monkeypatch, [])
+    provider.cli_path = "mine"
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path=None: path)
+    monkeypatch.setattr(claude_code, "_installed_cli", lambda: pytest.fail("another CLI was looked up"))
+    asked = []
+
+    async def alias(cli=None):
+        asked.append(cli)
+        return "claude-opus-6-1"
+
+    monkeypatch.setattr(provider, "_opus_alias", alias)
+    provider.list_models()
+    assert asked == [None]
+
+
+def test_installed_cli_behind_the_npm_shim(monkeypatch, tmp_path) -> None:
+    exe = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    monkeypatch.setattr(claude_code.os, "name", "nt")
+    monkeypatch.setattr(claude_code.shutil, "which",
+                        lambda name: str(tmp_path / "claude.CMD") if name == "claude" else None)
+    assert claude_code._installed_cli() is None
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    assert claude_code._installed_cli() == str(exe)

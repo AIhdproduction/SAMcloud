@@ -144,17 +144,6 @@ def _text(key: str) -> str:
 # ------------------------------------------------------------------------------------------------- availability
 
 
-def _older_opus(model: str, previous: str) -> bool:
-    """Reject a stale CLI alias when a newer Opus version is already known."""
-    import re
-
-    def version(value: str) -> tuple[int, int]:
-        match = re.match(r"claude-opus-(\d+)(?:-(\d{1,3})(?:-|$))?", value)
-        return (int(match[1]), int(match[2] or 0)) if match else (0, 0)
-
-    return version(model) < version(previous)
-
-
 def sdk_available() -> bool:
     """True when the claude-agent-sdk can be imported (checked without importing it)."""
     try:
@@ -241,6 +230,20 @@ def find_cli(cli_path: str | None = None) -> str | None:
         found = shutil.which("claude.exe")
         return found if found and found.lower().endswith(".exe") else None
     return shutil.which("claude")
+
+
+def _installed_cli() -> str | None:
+    """The ``claude`` installed on this machine; on Windows the ``claude.exe`` behind the npm ``claude.cmd`` shim."""
+    if os.name != "nt":
+        return shutil.which("claude")
+    found = shutil.which("claude.exe")
+    if found:
+        return found
+    shim = shutil.which("claude")
+    if not shim:
+        return None
+    path = Path(shim).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    return str(path) if path.is_file() else None
 
 
 def claude_code_ready(
@@ -769,12 +772,14 @@ class ClaudeCodeProvider(BaseProvider):
         return AUTH_LABELS[self.auth_kind]
 
     # -------------------------------------------------------------------------------- models
-    async def _opus_alias(self) -> str:
-        """Read the CLI's canonical wire ID at initialization, without sending a prompt."""
+    async def _opus_alias(self, cli: str | None = None) -> str:
+        """Read the canonical wire ID of ``cli`` (default: the CLI of the runs) at initialization, without a prompt."""
         from samcloud.assistant.settings import is_opus
 
         sdk = self._sdk()
         options = self._options(sdk, system="", model="opus", max_turns=1)
+        if cli:
+            options.cli_path = cli
         async with sdk.ClaudeSDKClient(options=options) as client:
             info = await client.get_server_info()
             for alias in ("opus", "opus[1m]", "default"):
@@ -785,15 +790,32 @@ class ClaudeCodeProvider(BaseProvider):
                             return model
         return ""
 
+    async def _newest_alias(self, timeout: float) -> str:
+        """The newest Opus the CLIs name.  Each CLI knows only the models of its release and the one bundled with the
+        SDK is pinned, so an installed ``claude`` (updated by the user) is asked too; an explicit path stands alone."""
+        from samcloud.assistant.settings import opus_version
+
+        clis: list[str | None] = [None]
+        if not self.cli_path:
+            installed = _installed_cli()
+            if installed and installed != find_cli(None):
+                clis.append(installed)
+        answers = await asyncio.gather(
+            *(asyncio.wait_for(self._opus_alias(cli), timeout) for cli in clis), return_exceptions=True)
+        for answer in answers:
+            if isinstance(answer, BaseException):
+                LOGGER.info("Claude CLI model discovery failed (%s)", type(answer).__name__)
+        return max((answer for answer in answers if isinstance(answer, str)), key=opus_version, default="")
+
     def list_models(self) -> list[ModelInfo]:
-        from samcloud.assistant.settings import CLAUDE_MODELS, newest_opus
+        from samcloud.assistant.settings import CLAUDE_MODELS, newest_opus, opus_version
 
         fixed = {model_id: self.model_info(model_id) for model_id, _label in CLAUDE_MODELS}
         timeout = min(self.timeout, 5.0)
         try:
             if sdk_available() and find_cli(self.cli_path):
-                model = _run_coroutine(lambda: asyncio.wait_for(self._opus_alias(), timeout), timeout)
-                if model and not _older_opus(model, newest_opus(self.name)):
+                model = _run_coroutine(lambda: self._newest_alias(timeout), timeout)
+                if model and opus_version(model) >= opus_version(newest_opus(self.name)):
                     info = fixed.setdefault(model, self.model_info(model))
                     info.alias = "opus"
                     return list(fixed.values())
