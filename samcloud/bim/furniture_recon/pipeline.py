@@ -507,7 +507,7 @@ def reconstruct_from_project_files(
     if cloud is None:
         return None
     from samcloud.bim.furniture_recon.discover import (
-        canonical_semantic_labels, discover_missing_items, load_instance_confidences, load_instance_labels, merge_split_appliances, relabel_storage_items,
+        canonical_semantic_labels, discover_missing_items, drop_doubles, load_instance_confidences, load_instance_labels, merge_split_appliances, relabel_storage_items,
     )
 
     relabelled = canonical_semantic_labels(items)
@@ -531,11 +531,13 @@ def reconstruct_from_project_files(
         from .photo_check import check_furniture
 
         check_furniture(items, ply.parent.parent.parent, frame, units_per_metre)
+    doubles = drop_doubles(items, units_per_metre)
     for item in added:  # keep the discovery provenance next to the fit metrics
         item.fit = {**(item.fit or {}), "added": "instance"}
     report["added_from_instances"] = [{"id": item.id, "label": item.semantic_label, "instance_id": item.instance_id} for item in added]
     report["semantic_labels_canonical"] = relabelled
     report["appliances_merged"] = merged
+    report["doubles_dropped"] = doubles
     report["relabelled_storage"] = storage_relabelled
     done = {entry["id"]: entry for entry in storage_relabelled}
     for item in items:
