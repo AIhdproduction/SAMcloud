@@ -259,22 +259,16 @@ def claude_controls(provider: Any, select: Any, text: Any, settings: AssistantSe
         ui.label(t("assistant.model_picker.fixed_claude")).classes("text-sm")
         ui.button(t("assistant.model_picker.switch_auto"), on_click=switch).props("outline no-caps").mark("switch-auto-opus")
     warning = ui.label("").classes("text-sm text-warning").mark("claude-model-warning")
-    stale_cli = False
 
-    def update(models: list[ModelInfo] | None = None) -> str:
-        nonlocal stale_cli
+    def update() -> str:
         name = provider.value
         model = str(text.value or "").strip() or select.value
         auto = name in CLAUDE_PROVIDERS and model == AUTO_OPUS
         fixed.set_visibility(name in CLAUDE_PROVIDERS and bool(model) and not auto)
-        if models is not None and name == CLAUDE_CODE:
-            stale_cli = not any(getattr(info, "alias", None) == "opus" for info in models)
         resolved = newest_opus(name) if auto else model
         message = ""
         if name == "anthropic" and resolved and price_for(resolved, replace(settings, provider=name)) is None:
             message = t("assistant.model_picker.unknown_cost")
-        elif name == CLAUDE_CODE and auto and stale_cli:
-            message = t("assistant.model_picker.update_cli")
         warning.set_text(message)
         warning.set_visibility(bool(message))
         return resolved
@@ -296,7 +290,7 @@ def claude_controls(provider: Any, select: Any, text: Any, settings: AssistantSe
         choices = choice_options(name, replace(candidate, model=select.value or ""), stored, models)
         if choices:
             select.set_options(choices[0], value=select.value)
-            update(models)
+            update()
             refresh()
 
     select.on("popup-show", discover)
@@ -1097,7 +1091,7 @@ def render_assistant_settings_card(project_dir: Path | str | None = None) -> Non
                 return
             if current_provider() != name:
                 return
-            update_claude(models)
+            update_claude()
             recommended = None
             hidden = 0
             fetched = list(models)

@@ -61,6 +61,7 @@ from samcloud.assistant.providers.base import (
     Unreachable,
     Usage,
     claude_context_length,
+    claude_max_output,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ _STDERR_ALERTS = ("error", "exceeded", "too large", "413", "429", "overloaded", 
 # environment variables blanked for the CLI subprocess: they would switch the billing from the subscription to the API
 BLANKED_ENV: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+MAX_OUTPUT_ENV = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
 AUTH_TOKEN = "token"
 AUTH_CLI = "cli_login"
 AUTH_LABELS = {AUTH_TOKEN: "Abo-Token", AUTH_CLI: "claude-Login"}
@@ -344,11 +346,16 @@ with a warning (``warn``) when that did not help.  Never raises; kept for five m
     return problem
 
 
-def subprocess_env(token: str) -> dict[str, str]:
-    """Environment overrides of the CLI subprocess: API keys blanked, the subscription token when one is stored."""
+def subprocess_env(token: str, model: str = "") -> dict[str, str]:
+    """Environment overrides of the CLI subprocess: API keys blanked, the subscription token when one is stored, and
+    the output limit of ``model``.  A CLI older than the model does not know it and would allow only 32000 tokens; a
+    limit the user set in the environment is inherited unchanged."""
     env = {name: "" for name in BLANKED_ENV}
     if token:
         env[TOKEN_ENV] = token
+    limit = claude_max_output(model)
+    if limit and not os.environ.get(MAX_OUTPUT_ENV, "").strip():
+        env[MAX_OUTPUT_ENV] = str(limit)
     return env
 
 
@@ -821,7 +828,7 @@ class ClaudeCodeProvider(BaseProvider):
                     return list(fixed.values())
         except Exception as error:  # The cached model remains usable if initialization fails.
             LOGGER.info("Claude CLI model discovery failed (%s)", type(error).__name__)
-        LOGGER.warning("Update the Claude CLI to resolve the latest Opus model")
+        LOGGER.info("The Claude CLI names no newer Opus; using %s", newest_opus(self.name))
         return list(fixed.values())
 
     def model_info(self, model: str) -> ModelInfo:
@@ -872,7 +879,7 @@ class ClaudeCodeProvider(BaseProvider):
             "mcp_servers": dict(servers or {}),
             "strict_mcp_config": True,
             "max_turns": max(1, int(max_turns)),
-            "env": subprocess_env(self._token),
+            "env": subprocess_env(self._token, model),
             "stderr": self._on_stderr,
         }
         cli = self.cli_path or None

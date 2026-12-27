@@ -476,7 +476,6 @@
     "auto_opus": "Automatisch – neustes Opus ({model})",
     "fixed_claude": "Ein festes Claude-Modell ist ausgewählt. Neue Opus-Versionen werden nicht automatisch verwendet.",
     "switch_auto": "Auf automatisch umstellen",
-    "update_cli": "Claude-CLI aktualisieren, damit das neuste Opus erkannt wird.",
     "unknown_cost": "Preis unbekannt. Die Kostengrenze greift für dieses Modell nicht.",
     "model_unknown": "Kein Modell bekannt – bitte „Modelle laden“ oder eine Modell-ID eintragen.",
     "failed": "Modelle konnten nicht geladen werden: {detail}",

@@ -644,3 +644,18 @@ def test_fixed_model_switch_and_unknown_cost_warning(tmp_path, monkeypatch) -> N
     assert _shown(warning) and "cost limit does not apply" in warning.text
     assert element("assistant-price").text == "Price unknown"
     assert ai_settings.load_settings().model == settings.model
+
+
+def test_no_cli_warning_while_the_newest_opus_is_used(tmp_path, monkeypatch) -> None:
+    """The CLI bundled with the SDK names an older Opus; the runs use the shipped newest one all the same."""
+    from nicegui import Client, ui
+
+    _config_home(tmp_path, monkeypatch)
+    settings = ai_settings.AssistantSettings(provider="claude_code", model=ai_settings.AUTO_OPUS)
+    with Client(ui.page("/_claude_controls")).content as form:
+        provider = ui.select(["claude_code"], value="claude_code")
+        select = ui.select([ai_settings.AUTO_OPUS], value=ai_settings.AUTO_OPUS)
+        update = card.claude_controls(provider, select, ui.input(), settings, dict, lambda: None)
+    warning = next(item for item in form.descendants() if "claude-model-warning" in item._markers)
+    assert update() == ai_settings.CLAUDE_MODELS[0][0]
+    assert not _shown(warning) and warning.text == ""
