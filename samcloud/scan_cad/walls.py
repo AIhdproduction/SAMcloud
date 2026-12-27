@@ -1279,6 +1279,8 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
 PARAPET_M = 0.60  # below it a window has its wall, a door its leaf or nothing
 ONE_WAY_M = 0.60  # between two door leaves there is room to stand
 REVEAL = "; in front of the door of this way"  # evidence of the wider of two such openings
+OPEN_DOOR_M = 1.20  # an open stretch no wider than a door parts two rooms like one: the way from a washroom to its toilets
+OPEN_DOOR = "; as wide as a door, without a leaf"
 NO_LEAF = dict.fromkeys(("leaf_angle_deg", "leaf_direction_deg", "leaf_mode", "hinge_side", "swing_side", "leaf_detected", "leaf_hinge", "leaf_free"))
 
 
@@ -1312,8 +1314,8 @@ def without_doors_above_parapets(scan: ScanWalls, openings: list[Any], upm: floa
 
 
 def room_edges(openings: list[Any]) -> list[Any]:
-    """``openings`` as they part rooms: the reveal in front of a door parts them like the door, or a room would run into the next one."""
-    return [replace(opening, kind="DOOR") if opening.evidence.endswith(REVEAL) else opening for opening in openings]
+    """``openings`` as they part rooms: the reveal in front of a door and an open door parts them like a door, or a room would run into the next one."""
+    return [replace(opening, kind="DOOR") if opening.evidence.endswith((REVEAL, OPEN_DOOR)) else opening for opening in openings]
 
 
 def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
@@ -1341,7 +1343,7 @@ def settle_doors(scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
     for index in sorted(ways, key=lambda index: (openings[index].evidence == PHOTO_DOOR, openings[index].width)):  # a photo tells no depth
         opening = openings[index]
         if opening.kind == "DOOR" and len(scan.rays) and open_way(opening):
-            opening = replace(opening, kind="passage", **NO_LEAF)
+            opening = replace(opening, kind="passage", evidence=opening.evidence + (OPEN_DOOR if float(opening.width) / upm <= OPEN_DOOR_M else ""), **NO_LEAF)
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
         centre, first, last = np.asarray(opening.center, dtype=float) / upm, -float(opening.width) / upm / 2, float(opening.width) / upm / 2
         for other in settled:  # better known or narrower than this one

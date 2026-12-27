@@ -1892,7 +1892,7 @@ def test_a_window_above_its_parapet_is_no_door():
 
 
 def test_an_open_stretch_without_a_frame_is_a_passage():
-    from samcloud.scan_cad.walls import settle_doors
+    from samcloud.scan_cad.walls import room_edges, settle_doors
 
     height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
     rays = np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height))
@@ -1900,6 +1900,9 @@ def test_an_open_stretch_without_a_frame_is_a_passage():
     door = _door(0, 0, 2.3)
     (passage,) = settle_doors(ScanWalls([], [], rays=rays), [door], 1.0)
     assert (passage.kind, passage.width, passage.hinge_side) == ("passage", 2.3, None)
+    assert [item.kind for item in room_edges([passage])] == ["passage"]
+    narrow = settle_doors(ScanWalls([], [], rays=rays), [_door(0, 0, 0.9)], 1.0)  # no leaf, but the washroom stays a room of its own
+    assert [item.kind for item in narrow] == ["passage"] and [item.kind for item in room_edges(narrow)] == ["DOOR"]
     assert settle_doors(ScanWalls([], [], rays=rays, frame_heads=frame), [door], 1.0) == [door]  # a frame runs across it
     assert settle_doors(ScanWalls([], [], rays=rays[along < 0.5]), [door], 1.0) == [door]  # something stands in it
 
