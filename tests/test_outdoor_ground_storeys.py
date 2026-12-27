@@ -182,3 +182,107 @@ def test_a_new_detection_puts_the_files_of_a_dropped_storey_aside(tmp_path: Path
     assert "[AI review] one" not in (reports / "run_summary.txt").read_text(encoding="utf-8")
     aside, = (products / "outdated_storeys").iterdir()
     assert (aside / "products" / "bim" / "level_1" / "own.json").is_file() and (aside / "products" / "dxf" / "export" / "flat_1_clean.dxf").read_text() == "level_1"
+
+
+def _finished_project(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Both storeys calculated, the upper one with an accepted AI edit; export steps that only leave their files."""
+    import hashlib
+
+    from samcloud.dxf import jobs
+    from samcloud.dxf.state import load_state, save_state
+
+    project = _project(root)
+    products = project / "products"
+    parts = [*FLAT, *GARDEN]
+    xyz, classes = np.vstack([points for points, _ in parts]), np.concatenate([np.full(len(points), code, dtype=np.uint8) for points, code in parts])
+    monkeypatch.setattr("samcloud.core.scale_estimate.camera_centres", lambda _project: IN_FLAT)
+    state = load_state(project)
+    state.mode_override = "indoor"
+    state.levels = [{**level, "floor_z": found["floor_z"], "ceiling_z": found["ceiling_z"]} for level, found in zip(state.levels, jobs._detect_state_levels(state, xyz, classes))]
+    save_state(project, state)
+    np.savez(products / "dxf" / "preview.npz", xyz=xyz, cls=classes, origin=np.zeros(3), scale_factor=1.0)
+    cloud = products / "classified" / "classified.ply"
+    (products / "dxf" / "las_info.json").write_text(json.dumps({"las_path": str(cloud.resolve())}), encoding="utf-8")
+    cache, assistant = products / "dxf" / "level_2" / "ortho", products / "assistant" / "level_2"
+    for path in (cache / "plan_model.json", cache / "result.json", assistant / "plan_model.base.json"):
+        path.write_text('{"level_id":"level_2","level_name":"2","walls":[1.10]}', encoding="utf-8")
+    digest = hashlib.sha256((cache / "plan_model.json").read_bytes()).hexdigest()
+    (assistant / "state.json").write_text(json.dumps({"plan_model_sha256": digest}), encoding="utf-8")
+    (project / "reports" / "ai_review_stamp.json").write_text(json.dumps({"level_1": {}, "level_2": {"plan_sha256": digest}}), encoding="utf-8")
+    (project / "reports" / "protocol_1.pdf").write_bytes(b"with both storeys")
+
+    def export(folder: Path, _las: Path, level: str, *_args: Any, **_kwargs: Any) -> None:
+        name = next(item["name"] for item in load_state(folder).levels if item["id"] == level)
+        (folder / "products" / "dxf" / "export" / f"flat_{name}_clean.dxf").write_text(f"new {level}", encoding="utf-8")
+
+    def export_ifc(folder: Path, _las: Path, level: str, *_args: Any, **_kwargs: Any) -> None:
+        building = folder / "products" / "bim" / "building"
+        building.mkdir(exist_ok=True)
+        (building / "building.json").write_text(json.dumps({"levels": [level]}), encoding="utf-8")
+
+    monkeypatch.setattr(jobs, "run_export", export)
+    monkeypatch.setattr(jobs, "run_export_ifc", export_ifc)
+    monkeypatch.setattr("samcloud.report.generate.generate_protocol", lambda folder: folder / "reports" / "protocol_2.pdf")
+    return project
+
+
+def _content(project: Path) -> dict[str, bytes]:
+    return {path.relative_to(project).as_posix(): path.read_bytes() for path in project.rglob("*") if path.is_file() and "outdated_storeys" not in path.parts}
+
+
+def test_the_command_keeps_the_finished_storey_with_its_edits_and_can_be_undone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+
+    from samcloud.dxf.state import load_state
+    from samcloud.dxf.storey_files import drop_storeys, undo
+
+    project = _finished_project(tmp_path, monkeypatch)
+    products, before = project / "products", _content(project)
+    assert drop_storeys(project, dry_run=True)["status"] == "planned" and _content(project) == before
+    result = drop_storeys(project)
+    assert result["status"] == "done" and [item["id"] for item in result["dropped"]] == ["level_1"]
+    assert [(level["id"], level["name"]) for level in load_state(project).levels] == [("level_2", "1")]
+    plan = products / "dxf" / "level_2" / "ortho" / "plan_model.json"
+    assert plan.read_text(encoding="utf-8") == '{"level_id":"level_2","level_name":"1","walls":[1.10]}'  # nothing but the name
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    assert json.loads((products / "assistant" / "level_2" / "state.json").read_text(encoding="utf-8"))["plan_model_sha256"] == digest
+    assert json.loads((project / "reports" / "ai_review_stamp.json").read_text(encoding="utf-8")) == {"level_2": {"plan_sha256": digest}}
+    assert sorted(path.name for path in (products / "dxf" / "export").glob("*.dxf")) == ["flat_1_clean.dxf"]
+    assert (products / "dxf" / "export" / "flat_1_clean.dxf").read_text(encoding="utf-8") == "new level_2"
+    assert not (project / "reports" / "protocol_1.pdf").exists()
+    assert drop_storeys(project)["status"] == "nothing to do"
+    undo(project, result["backup"])
+    assert _content(project) == before
+
+
+def test_the_command_puts_the_project_back_after_an_error_and_refuses_a_running_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+
+    from samcloud.dxf import jobs
+    from samcloud.dxf.state import load_state, mark_levels_edited, save_state
+    from samcloud.dxf.storey_files import NotPossible, drop_storeys
+
+    project = _finished_project(tmp_path, monkeypatch)
+    before = _content(project)
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(jobs, "run_export_ifc", broken)
+    with pytest.raises(OSError, match="disk full"):
+        drop_storeys(project)
+    assert _content(project) == before
+    progress = project / "reports" / "progress.json"
+    progress.write_text(json.dumps({"stage": "DXF/IFC export", "updated_at": time.time()}), encoding="utf-8")
+    with pytest.raises(NotPossible, match="being calculated"):
+        drop_storeys(project)
+    progress.write_text(json.dumps({"stage": "Complete"}), encoding="utf-8")
+    os.utime(project / "products/dxf/preview.npz", ns=(0, 0))
+    with pytest.raises(NotPossible, match="point cloud changed"):
+        drop_storeys(project)
+    state = load_state(project)
+    mark_levels_edited(state)
+    save_state(project, state)
+    with pytest.raises(NotPossible, match="by hand"):
+        drop_storeys(project)
