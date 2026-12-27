@@ -315,6 +315,7 @@ SIGNATURE_AMBIGUITY_MARGIN_M = 0.05
 SIGNATURE_ROOM_OVERLAP = 0.60
 SIGNATURE_ROOM_SAME = 0.80  # ... and this share when an edit also changes its outline
 SIGNATURE_LOOSE_SIZE = 0.50  # an element whose size was measured anew, for edits that do not touch its geometry
+FOUND_KEY = "assistant.edit.furniture_found"  # an added piece the plan has already
 LOOSE_OPS = frozenset({"rename_room", "rename_rooms_bulk", "rename_element", "set_room_heights", "set_wall_height", "set_furniture_class"})
 
 
@@ -1181,6 +1182,18 @@ def _manual_item(ctx: _Context, box: dict[str, Any], spec: FurnitureKind, size: 
     return item
 
 
+def check_not_there(ctx: _Context, op: EditOp, item: PlanFurniture) -> None:
+    """A stored addition is refused where the new computation has found the same piece itself.  One that was accepted beside such a
+    piece (``_beside``) stays."""
+    from samcloud.bim.furniture_recon.discover import same_piece
+
+    found = next((other for other in ctx.plan.furniture if same_piece(item, other, ctx.upm)), None)
+    if not isinstance(op.params.get("_item"), dict):
+        ctx.resolved["_beside"] = found is not None
+    elif found is not None and not op.params.get("_beside"):
+        raise EditError(f"The plan already has this piece: {found.id} ({found.label}).", key=FOUND_KEY, params={"id": found.id})
+
+
 def _op_add_furniture(ctx: _Context, op: EditOp) -> list[Change]:
     from samcloud.assistant.pointcloud import parse_box
 
@@ -1212,6 +1225,7 @@ def _op_add_furniture(ctx: _Context, op: EditOp) -> list[Change]:
             raise EditError(f"No evidence for a {spec.label_en.lower()} in the point cloud: {evidence.reason}.", key="assistant.edit.no_evidence",
                             params={"kind": spec.key, "points": evidence.points, "reason": evidence.reason})
         ctx.resolved["_item"] = {key: value for key, value in item.to_dict().items() if key != "id"}
+    check_not_there(ctx, op, item)
     plan.furniture.append(item)
     note = "manual, no point-cloud evidence" if (item.fit or {}).get("evidence") == "manual" else "measured in the point cloud"
     return [Change(item.id, "furniture", "added", None, snapshot(plan, "furniture", item), note)]

@@ -138,6 +138,8 @@
     "invalid_value": "{name} {value} is outside the allowed range {min} to {max}.",
     "bad_params": "Missing or invalid value: {param}.",
     "visible": "{id} is visible in the scan ({points} points, {cover} % covered) and does not disappear: change its class or name or fit its shape to the points.",
+    "furniture_found": "The plan already has this piece: {id}.",
+    "replacement_refused": "{id} stays because its replacement in this edit no longer applies.",
     "stair_found": "The new computation found the whole stair {id} here; this edit had only added a part of it.",
     "visible_ground": "{id} lies flush with the ground, the points cannot show that it is wrong: only duplicates are removed automatically. You can ask for it in the chat.",
     "stair_higher": "The new computation found stair {id} here itself, and it rises higher than the stair of this change.",

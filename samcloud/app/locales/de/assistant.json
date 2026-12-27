@@ -138,6 +138,8 @@
     "invalid_value": "{name} {value} liegt ausserhalb des erlaubten Bereichs {min} bis {max}.",
     "bad_params": "Fehlender oder ungültiger Wert: {param}.",
     "visible": "{id} ist im Scan sichtbar ({points} Punkte, {cover} % Abdeckung) und verschwindet nicht: bitte umklassieren, umbenennen oder die Form an die Punkte anpassen.",
+    "furniture_found": "Dieses Stück steht schon im Plan: {id}.",
+    "replacement_refused": "{id} bleibt, weil sein Ersatz aus dieser Änderung nicht mehr passt.",
     "stair_found": "Die neue Berechnung hat hier die ganze Treppe {id} erkannt; diese Änderung hatte nur einen Teil davon ergänzt.",
     "visible_ground": "{id} liegt bündig am Boden, die Punkte können nicht zeigen, dass es falsch ist: automatisch werden nur Duplikate entfernt. Im Chat geht es auf deinen Wunsch.",
     "stair_higher": "Die neue Berechnung hat die Treppe {id} hier selbst gefunden, und sie reicht höher als die Treppe dieser Änderung.",
