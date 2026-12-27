@@ -265,13 +265,25 @@ def settle_roof_strips(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, se
     return result, report
 
 
-def with_overhang(config: dict, report: list[dict], building_id: int) -> dict:
+def with_overhang(config: dict, report: list[dict], building_id: int, outline: Polygon | None = None) -> dict:
     """The configuration for a building that got strips back: its outline runs out to the measured roof edge
-    (:func:`out_to_roof_edge`), walls found on the facades would cut the strip off again."""
+    (:func:`out_to_roof_edge`), walls found on the facades would cut the strip off again.  ``outline``: the area of its
+    roof cells, which keeps the inner corners a hull of its points would cut off."""
     if not any(row.get("moved") and row["roof_of"] == building_id or row.get("into") == building_id for row in report):
         return config
     buildings = dict(config.get("buildings") or {})
-    return {**config, "buildings": {**buildings, "separation": {**dict(buildings.get("separation") or {}), "to_roof_edge": True}}}
+    return {**config, "buildings": {**buildings, "separation": {
+        **dict(buildings.get("separation") or {}), "to_roof_edge": True, "roof_outline": inner_corners(outline)}}}
+
+
+def inner_corners(cells: Polygon | None, convex_share: float = 0.9, jog_m: float = 0.5) -> Polygon | None:
+    """The outline of an area of roof cells without its raster steps; None for an area that is nearly convex: there the
+    hull of the points is as good and straighter."""
+    if cells is None or cells.is_empty or cells.area > convex_share * cells.convex_hull.area:
+        return None
+    straight = cells.simplify(0.35)  # first the raster steps, so that the corners stay sharp
+    smooth = _largest(straight.buffer(jog_m, join_style=2).buffer(-2.0 * jog_m, join_style=2).buffer(jog_m, join_style=2)).simplify(0.4)
+    return Polygon(smooth.exterior) if smooth.is_valid and abs(smooth.area - cells.area) < 0.1 * cells.area else None
 
 
 def out_to_roof_edge(footprint: Polygon, dsm_xyz: np.ndarray, exclude=None, reach_m: float = OVERHANG_REACH_M, min_m: float = 0.15) -> Polygon:
@@ -479,6 +491,9 @@ def up_to_walls(footprint: Polygon, seam: Seam, roof_height, dsm_xyz: np.ndarray
     # a millimetre of overlap joins the strips to the edges they were drawn from; it is taken off again at the walls
     joined = _largest(unary_union([footprint, *(part.buffer(0.002, join_style=2) for part in added)]))
     trimmed = _largest(Polygon(joined.exterior).simplify(0.005).difference(seam.walls))
+    # a wedge left between an edge and a wall that runs away from it is no roof: only what is half a metre wide stays
+    broad = trimmed.buffer(-0.25, join_style=2).buffer(0.25, join_style=2).intersection(trimmed)
+    trimmed = _largest(unary_union([footprint.difference(seam.walls), broad.buffer(0.002, join_style=2).intersection(trimmed)]).simplify(0.005))
     return Polygon(trimmed.exterior) if not trimmed.is_empty and trimmed.is_valid else footprint
 
 

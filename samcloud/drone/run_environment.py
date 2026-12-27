@@ -659,7 +659,7 @@ def _step_buildings(project, out, cfg, cache):
                 bid,
                 dtm_sampler=sample,
                 base_sampler=base_sampler,
-                config=with_overhang(cfg, separation_report["strips"], bid) if separation_report.get("strips") else cfg,
+                config=with_overhang(cfg, separation_report["strips"], bid, inst.footprint) if separation_report.get("strips") else cfg,
                 dsm_roof_points=building_dsm,
                 dsm_cell_area_m2=dsm_resolution * dsm_resolution,
                 cut_by_boundary=cut_by_boundary,

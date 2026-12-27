@@ -888,6 +888,8 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
             attempts = [(facade, strips), unsquared] + [item for item in attempts if item[0] is not facade and item[0] is not unsquared[0]]
         if len(shared):  # a cleaned facade may not leave the common border
             attempts = [item for item in attempts if _keeps_border(item[0], shared)] or [(raw_facade, raw_strips)]
+        if seam is not None:
+            attempts = [_off_walls(*item, seam.walls, footprint) for item in attempts]
         failure = ""
         tries = [(cells, top, footprint, *item) for item in attempts]
         aligned = edges_on_walls(cells, attempts[0][0]) if (partition.straighten or {}).get("method") == "line_plan" else None
@@ -935,6 +937,15 @@ def _keeps_border(facade: Polygon, shared: np.ndarray, tolerance: float = 0.005)
             if not band.covers(LineString((first + step, second - step))):
                 return False
     return True
+
+
+def _off_walls(facade: Polygon, strips: list, walls, footprint: Polygon) -> tuple:
+    """``(facade, strips)`` ending at the ``walls`` of a neighbour where a facade beside the common border runs into them."""
+    if facade.intersection(walls).area < 1e-3:
+        return facade, strips
+    left = facade.difference(walls)
+    parts = [part for part in getattr(left, "geoms", [left]) if isinstance(part, Polygon) and not part.is_empty]
+    return _facade_without_slivers(Polygon(max(parts, key=lambda part: part.area).exterior), footprint) if parts else (facade, strips)
 
 
 def _onto_seam(partition: Partition, labels, planes: list[RoofPlane], footprint: Polygon, seam, ground, max_edge_m, ridge_weld_m: float,
@@ -1473,7 +1484,7 @@ def _reconstruct_closed(
     cfg = config or load_drone_config()
     settings = cfg.get("buildings", {})
     if model.status != "ok" and (settings.get("separation") or {}).get("to_roof_edge"):  # never lose a building to its roof edge
-        settings = {**settings, "separation": {**settings["separation"], "to_roof_edge": False}}
+        settings = {**settings, "separation": {**settings["separation"], "to_roof_edge": False, "roof_outline": None}}
         cfg = {**cfg, "buildings": settings}
         kwargs["config"] = cfg
         model = _reconstruct_building(instance_points, building_id, **kwargs)
@@ -1874,6 +1885,9 @@ def _reconstruct_building(
         cfg = config or load_drone_config()
         settings = cfg["buildings"]
         xyz = np.asarray(instance_points.xyz, dtype=float)
+        if seam is not None and len(xyz):  # roof points on the higher neighbour's roof (its eaves) are the neighbour's
+            own = ~(np.isin(np.asarray(instance_points.classes), (ROOF_FLAT, ROOF_INCLINED)) & shapely_contains(seam.roof.buffer(0.1), xyz[:, 0], xyz[:, 1]))
+            instance_points, xyz = instance_points.subset(np.flatnonzero(own)), xyz[own]
         if len(xyz) < 12:
             return _failed(building_id, "not enough points", timings)
         stage = time.perf_counter()
@@ -1890,7 +1904,8 @@ def _reconstruct_building(
                 footprint = _choose_footprint(footprint, instance_points, settings, outline_report, dtm_sampler)
         if footprint.is_empty:
             facades = detect_facade_planes(instance_points, distance=float(settings["ransac_distance_m"]), min_points=max(20, min(100, len(xyz) // 8)), max_planes=16)
-            footprint, _source = footprint_from_facades(facades, xyz[:, :2])
+            cells = (settings.get("separation") or {}).get("roof_outline")  # its overhang was given back: no hull over inner corners
+            footprint, _source = footprint_from_facades(facades, xyz[:, :2] if cells is None else cells)
             outline_report["fallback"] = _source
         timings["footprint"] = time.perf_counter() - stage
         if footprint.is_empty or footprint.area <= 0.1:
@@ -2169,7 +2184,7 @@ def _reconstruct_building(
             inset_cfg = facade_inset_settings(settings.get("facade_inset"))
             inset_cfg["max_inset_m"] = min(float(inset_cfg["max_inset_m"]), EAVES_MAX_M)  # eaves = facade + measured overhang, capped
             if (settings.get("separation") or {}).get("to_roof_edge"):  # both sides of this overhang are measured: the strip beside the wall
-                inset_cfg["max_inset_m"] = OVERHANG_REACH_M
+                inset_cfg.update(max_inset_m=OVERHANG_REACH_M, every_edge=True)
             if inset_cfg["enabled"]:
                 stage = time.perf_counter()
                 inset_labels, frame_report = parapet_frame_labels(partition, labels.labels, label_planes, selected_footprint,

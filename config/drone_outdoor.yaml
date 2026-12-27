@@ -242,6 +242,8 @@ buildings:
     axis_snap_deg: 5.0       # roof parts this close to the building axis are snapped parallel to it (each part: faces exactly opposite / square)
     symmetry_deg: 5.0        # opposite faces this close in pitch share one pitch
     fit_tolerance_m: 0.02    # the form roof is kept only when roof RMSE and p90 against the points are at most this much worse
+  separation:                # every roof belongs to one building: overhang strips go back to their house, touching houses share one border
+    enabled: true            # off = the instances as they were cut; thresholds: samcloud/buildings/separation.py
   roof_choice:               # difficult roofs (zigzag edges, far off the DSM) are built a second time drawn with straight lines and arcs, the measurably better one is kept
     enabled: true            # off = one build; thresholds and the second build's settings: samcloud/buildings/roof_choice.py
   dxf:

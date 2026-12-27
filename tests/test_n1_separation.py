@@ -8,12 +8,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import shapely
+import shapely.affinity
 import trimesh
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from samcloud.buildings.canopies import roof_footprint
-from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, out_to_roof_edge, settle_roof_strips, up_to_walls
+from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, inner_corners, out_to_roof_edge, settle_roof_strips, up_to_walls
 from samcloud.drone.contracts import BuildingInstance, LocalFrame, PointSet, load_drone_config
 from samcloud.drone.semantics import segment_buildings
 
@@ -245,3 +246,44 @@ def test_outline_runs_out_to_the_measured_roof_edge_and_no_further():
     beyond = np.where(shapely.contains_xy(box(14, -1, 23, 11), xy[:, 0], xy[:, 1]), 6.0, dsm[:, 2])
     grown = out_to_roof_edge(HOUSE, np.column_stack((xy, beyond)))
     assert grown.bounds[2] == pytest.approx(14.0, abs=0.01) and grown.bounds[0] == pytest.approx(-0.7, abs=0.1)  # a roof that goes on is no overhang
+
+
+def test_a_cut_corner_between_two_long_walls_does_not_hold_them_back():
+    from samcloud.buildings.overhang import DEFAULT_FACADE_INSET, ccw_ring, facade_polygon
+
+    outline = Polygon([(0, 0), (14, 0), (14, 9.6), (13.7, 10), (0, 10)])  # one corner cut off by the raster
+    offsets = np.where(np.arange(5)[:, None] == 2, 0.0, 1.0) * np.ones((5, 2))  # every wall 1 m inside, the cut not measured
+    settings = {**DEFAULT_FACADE_INSET, "max_inset_m": 1.5}
+    assert np.allclose(ccw_ring(outline)[0], (0, 0))
+    before, _strips, reason, _used = facade_polygon(outline, offsets, settings)
+    assert "partial" in reason and before.area > 100
+    facade, strips, reason, _used = facade_polygon(outline, offsets, {**settings, "every_edge": True})
+    assert reason == "" and facade.symmetric_difference(box(1, 1, 13, 9)).area < 1e-6
+    assert unary_union([facade, *(strip for strip in strips if strip is not None)]).area == pytest.approx(outline.area, abs=0.01)
+
+
+def test_a_facade_beside_the_common_border_ends_at_the_neighbour():
+    from samcloud.buildings.reconstruct import _off_walls
+
+    footprint, neighbour = box(0, 0, 8, 6), box(8, -3, 14, 9)
+    free = box(0.5, 0.5, 8, 5.5)
+    assert _off_walls(free, [], neighbour, footprint)[0] is free
+    facade, _strips = _off_walls(box(0.5, 0.5, 8.3, 5.5), [], neighbour, footprint)
+    assert facade.intersection(neighbour).area < 1e-3 and facade.symmetric_difference(free).area < 0.01
+
+
+def test_the_outline_keeps_inner_corners_and_loses_raster_steps():
+    cross = shapely.affinity.rotate(unary_union([box(0, 0, 20, 6), box(7, -7, 13, 13)]), 27)
+    xs, ys = np.meshgrid(np.arange(-15, 35, 0.25), np.arange(-15, 35, 0.25))
+    inside = shapely.contains_xy(cross, xs + 0.125, ys + 0.125)
+    cells = unary_union([box(x, y, x + 0.25, y + 0.25) for x, y in zip(xs[inside], ys[inside])])
+    outline = inner_corners(cells)
+    assert outline.symmetric_difference(cross).area < 0.06 * cross.area and len(outline.exterior.coords) - 1 <= 16  # 12 corners
+    assert inner_corners(box(0, 0, 14, 10)) is None  # nearly convex: the hull of the points as before
+
+
+def test_no_wedge_along_a_wall_that_runs_away():
+    walls = Polygon([(0, 0), (6, 0), (6.5, 2.5), (0, 2.5)])
+    low = box(0, -4, 8, 0)
+    grown = up_to_walls(low, _seam(box(-1, -0.5, 7, 3), walls), lambda xy: np.full(len(xy), 3.0))
+    assert grown.symmetric_difference(low).area < 0.02  # not the 0.3 m wedge beside the wall

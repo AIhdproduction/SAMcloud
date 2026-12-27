@@ -251,12 +251,17 @@ def measure_facade_offsets(
 
 
 def offset_ring(ring: np.ndarray, offsets: np.ndarray, parallel_deg: float = 15.0) -> np.ndarray:
-    """Move every edge of the CCW ``ring`` inward (offsets (N,) or start/end offsets (N, 2)); vertices at the new lines' intersections."""
+    """Move every edge of the CCW ``ring`` inward (offsets (N,) or start/end offsets (N, 2)); vertices at the new lines' intersections.
+
+    An edge with nan offsets is closed: its neighbours meet in one corner."""
     ring = np.asarray(ring, dtype=float)
     count = len(ring)
     offsets = np.asarray(offsets, dtype=float)
     if offsets.ndim == 1:
         offsets = np.column_stack((offsets, offsets))
+    closed = np.flatnonzero(np.isnan(offsets).any(axis=1))
+    corners = {int(index): _corner_beyond(ring, offsets, int(index)) for index in closed}
+    offsets = np.nan_to_num(offsets)
     starts, ends = [], []
     for index in range(count):
         first, second = ring[index], ring[(index + 1) % count]
@@ -278,6 +283,9 @@ def offset_ring(ring: np.ndarray, offsets: np.ndarray, parallel_deg: float = 15.
         else:
             factor = float((b0 - a0)[0] * db[1] - (b0 - a0)[1] * db[0]) / cross
             result[index] = a0 + factor * da
+    for index, corner in corners.items():
+        if corner is not None:
+            result[index] = result[(index + 1) % count] = corner
     return result
 
 
@@ -327,12 +335,48 @@ def _try_polygon(outline: Polygon, ring: np.ndarray, offsets: np.ndarray, settin
     return polygon, strips, ""
 
 
+def _closed_corners(ring: np.ndarray, offsets: np.ndarray, measured: np.ndarray, short_m: float) -> np.ndarray:
+    """``offsets`` with every short unmeasured edge that cuts a corner marked closed (nan) where its neighbours meet.
+
+    Two walls moved inward meet in front of the cut corner left between them, and the ring crosses itself there."""
+    result = np.array(offsets, dtype=float)
+    count = len(ring)
+    for index in range(count):
+        edge = ring[(index + 1) % count] - ring[index]
+        length = float(np.linalg.norm(edge))
+        if measured[index] or not 1e-9 < length < short_m or np.isnan(result[[index - 1, (index + 1) % count]]).any():
+            continue
+        meet = _corner_beyond(ring, result, index)
+        if meet is not None and float((meet - ring[index]) @ np.array((-edge[1], edge[0]))) > 0:
+            result[index] = np.nan
+    return result
+
+
+def _corner_beyond(ring: np.ndarray, offsets: np.ndarray, index: int) -> np.ndarray | None:
+    """Where the moved neighbours of edge ``index`` meet; None unless they form an outer corner of 30 deg or more."""
+    count = len(ring)
+    lines = []
+    for edge in ((index - 1) % count, (index + 1) % count):
+        start, end = ring[edge], ring[(edge + 1) % count]
+        along = (end - start) / max(float(np.linalg.norm(end - start)), 1e-12)
+        inward = np.array((-along[1], along[0]))
+        lines.append((start + inward * offsets[edge, 0], end + inward * offsets[edge, 1]))
+    (a0, a1), (b0, b1) = lines
+    da, db = a1 - a0, b1 - b0
+    cross = float(da[0] * db[1] - da[1] * db[0])
+    if not cross > 0.5 * float(np.linalg.norm(da)) * float(np.linalg.norm(db)):
+        return None
+    return a0 + da * float((b0 - a0)[0] * db[1] - (b0 - a0)[1] * db[0]) / cross
+
+
 def facade_polygon(outline: Polygon, offsets: np.ndarray, settings: Mapping[str, object], priority: np.ndarray | None = None,
                    ) -> tuple[Polygon | None, list[Polygon | None], str, np.ndarray]:
     """Facade polygon of ``outline`` (CCW ring order of ``offsets``), its edge strips, a reason and the offsets used.
 
     All measured edges are tried first; when they do not give a simple facade polygon the edges are added one by one
     (highest ``priority`` first, e.g. measured points) and an edge is kept only while the polygon stays valid.
+    With ``every_edge`` in the settings short cut corners close with the walls beside them and an edge that did not fit is
+    tried again after the others.
     """
     ring = ccw_ring(outline)
     offsets = np.asarray(offsets, dtype=float)
@@ -347,15 +391,25 @@ def facade_polygon(outline: Polygon, offsets: np.ndarray, settings: Mapping[str,
     order = measured[np.argsort(-(np.asarray(priority, dtype=float)[measured] if priority is not None else np.abs(offsets[measured]).max(axis=1)), kind="stable")]
     used = np.zeros_like(offsets)
     best: tuple[Polygon, list[Polygon | None]] | None = None
-    for index in order:
-        trial = used.copy()
-        trial[index] = offsets[index]
-        candidate, candidate_strips, _reason = _try_polygon(outline, ring, trial, settings)
-        if candidate is not None:
-            used, best = trial, (candidate, candidate_strips)
+    every_edge = bool(settings.get("every_edge", False))
+    is_measured = np.isin(np.arange(len(ring)), measured)
+    chosen, waiting, added = np.zeros_like(offsets), list(order), True
+    while waiting and added:
+        added = False
+        for index in list(waiting):
+            trial = chosen.copy()
+            trial[index] = offsets[index]
+            moved = _closed_corners(ring, trial, is_measured, float(settings.get("min_edge_m", 1.0))) if every_edge else trial
+            candidate, candidate_strips, _reason = _try_polygon(outline, ring, moved, settings)
+            if candidate is not None:
+                chosen, used, best = trial, moved, (candidate, candidate_strips)
+                waiting.remove(index)
+                added = every_edge
     if best is None:
         return None, [], reason, np.zeros_like(offsets)
-    return best[0], best[1], f"partial: {int((np.abs(used).max(axis=1) > 0).sum())} of {len(measured)} edges ({reason})", used
+    if every_edge and not waiting:
+        return best[0], best[1], "", used
+    return best[0], best[1], f"partial: {int((np.abs(chosen).max(axis=1) > 0).sum())} of {len(measured)} edges ({reason})", used
 
 
 def _without_spikes(ring: np.ndarray, tolerance: float = 1e-6) -> np.ndarray:
