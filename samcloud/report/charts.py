@@ -210,7 +210,7 @@ def overview_chart(title: dict[str, Any], alignment: dict[str, Any], project_dir
             from samcloud.report.overview import overview_image
 
             image = overview_image(Path(project_dir), _d(title).get("class_set"), lambda name: tr("chart.level", name=name),
-                                   tr("chart.surroundings"), WIDTH_CM / OVERVIEW_HEIGHT_CM)
+                                   tr("chart.surroundings"), WIDTH_CM / OVERVIEW_HEIGHT_CM, tr("chart.other_scale"))
             if image is not None:
                 target = Path(out_dir) / CHART_FILES["overview"]
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -34,6 +34,10 @@ DETECT_POINTS = 1_000_000
 MIN_STOREY_M = 2.0       # two floors closer than this are one storey (tables, landings)
 MIN_FLOOR_SHARE = 0.25   # a storey with less floor than this share of the largest one is none
 CELL_M = 0.25
+MAX_CELLS = 4000          # cells per side of the storey grids; a larger place gets coarser cells
+FAR_M = 1000.0           # a sample reaching further than this is searched for points far away from the place
+FAR_BIN_M = 20.0
+FAR_GAP_M = 100.0        # an empty stretch this long separates the place from points far away
 CUT_ABOVE_FLOOR_M = 2.2
 CEILING_CODE, FLOOR_CODE = 101, 102
 
@@ -289,11 +293,35 @@ def _raster(xyz: np.ndarray, rgb: np.ndarray, low: np.ndarray, high: np.ndarray,
     return Picture(image, mask.astype(bool), pixel_m=pixel)
 
 
+def _near(xyz: np.ndarray) -> np.ndarray:
+    """Mask of the captured place without points far away from it (stray points kilometres off): along every axis the
+    stretch with the most points, up to the next empty gap. A sample within FAR_M is returned whole."""
+    near = np.ones(len(xyz), bool)
+    for axis in (0, 1, 2):
+        values = xyz[near, axis]
+        if not len(values) or np.ptp(values) <= FAR_M:
+            continue
+        bins, counts = np.unique(np.floor(values / FAR_BIN_M).astype(np.int64), return_counts=True)
+        dense = counts >= max(2.0, 0.001 * counts.max())  # points scattered over kilometres fill no bin
+        bins, counts = bins[dense], counts[dense]
+        if not len(bins):
+            continue
+        run = np.concatenate([[0], np.cumsum(np.diff(bins) * FAR_BIN_M > FAR_GAP_M)])
+        kept = bins[run == np.argmax(np.bincount(run, weights=counts))]
+        near &= (xyz[:, axis] >= kept[0] * FAR_BIN_M) & (xyz[:, axis] < (kept[-1] + 1) * FAR_BIN_M)
+    return near
+
+
+def _cell_size(low: np.ndarray, high: np.ndarray) -> float:
+    return max(CELL_M, float((high - low).max()) / MAX_CELLS)
+
+
 def _cells(xy: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    """Occupied CELL_M cells of a top view (row = y, column = x)."""
-    shape = np.ceil((high - low) / CELL_M).astype(int) + 1
+    """Occupied cells of a top view (row = y, column = x)."""
+    cell = _cell_size(low, high)
+    shape = np.ceil((high - low) / cell).astype(int) + 1
     grid = np.zeros((shape[1], shape[0]), np.uint8)
-    index = np.floor((xy - low) / CELL_M).astype(np.int64)
+    index = np.floor((xy - low) / cell).astype(np.int64)
     index = index[((index >= 0) & (index < shape)).all(axis=1)]
     grid[index[:, 1], index[:, 0]] = 1
     return grid
@@ -324,7 +352,7 @@ def _storeys(xyz: np.ndarray, codes: np.ndarray, low: np.ndarray, high: np.ndarr
         inside = np.isin(codes, (CEILING_CODE, FLOOR_CODE)) & (xyz[:, 2] >= level.floor_z - 0.3) & (xyz[:, 2] <= roof + 0.3)
         if inside.any():
             near = cv2.dilate(_cells(xyz[inside, :2], low, high), np.ones((5, 5), np.uint8)).astype(bool)
-            index = np.floor((xyz[:, :2] - low) / CELL_M).astype(np.int64)
+            index = np.floor((xyz[:, :2] - low) / _cell_size(low, high)).astype(np.int64)
             on_grid = ((index >= 0) & (index < near.shape[::-1])).all(axis=1)
             part &= on_grid
             part[part] = near[index[part, 1], index[part, 0]]
@@ -352,6 +380,9 @@ def render_cloud(project_dir: Path, class_set: str | None, *, levels: bool = Tru
     if path is None:
         return []
     xyz, rgb, codes = _sample_cloud(path)
+    near = _near(xyz)
+    if not near.all():
+        xyz, rgb, codes = xyz[near], rgb[near], codes[near]
     low, high = _box(xyz[:, :2], 0.2)
     pictures: list[Picture] = []
     if class_set != "outdoor" and levels:
@@ -421,8 +452,9 @@ def _cut(picture: Picture, turn: float) -> np.ndarray | None:
     return (values * 255.0).round().astype(np.uint8)
 
 
-def compose(pictures: list[Picture], labels: list[str], box_ratio: float, title_px: int = 34) -> Any:
-    """One PIL image of all pictures, each as large as the box (width / height) allows, with its label above."""
+def compose(pictures: list[Picture], labels: list[str], box_ratio: float, title_px: int = 34, other_scale: str = "") -> Any:
+    """One PIL image of all pictures with their labels above. The storeys have one common scale, as large as the box
+    (width / height) allows; a picture with another scale (surroundings, unknown pixel size) says so (``other_scale``)."""
     from PIL import Image, ImageDraw
 
     levels = [picture for picture in pictures if picture.kind == "level"]
@@ -432,8 +464,16 @@ def compose(pictures: list[Picture], labels: list[str], box_ratio: float, title_
         largest = max(levels, key=lambda p: p.area)
         x0, y0, x1, y1 = largest.box
         turn = wall_angle(largest.mask[y0:y1, x0:x1])
-    cuts = [(cut, label) for picture, label in zip(pictures, labels)
-            if (cut := _cut(picture, turn if picture.kind == "level" else 0.0)) is not None]
+    same_scale = all(picture.pixel_m for picture in levels)
+    finest = min((picture.pixel_m for picture in levels), default=1.0) if same_scale else 1.0
+    cuts, zoom = [], []  # zoom: size of a pixel in units of the finest storey, None: a scale of its own
+    for picture, label in zip(pictures, labels):
+        level = picture.kind == "level"
+        if (cut := _cut(picture, turn if level else 0.0)) is None:
+            continue
+        own = not (level and same_scale)
+        cuts.append((cut, f"{label} {other_scale}".strip() if own and len(levels) else label))
+        zoom.append(None if own else picture.pixel_m / finest)
     if not cuts:
         return None
     if len(cuts) == 1:
@@ -443,7 +483,11 @@ def compose(pictures: list[Picture], labels: list[str], box_ratio: float, title_
     def scales(columns: int) -> list[float]:
         rows = math.ceil(len(cuts) / columns)
         cell = ((width - gap * (columns - 1)) / columns, (height - gap * (rows - 1)) / rows - title_px - 10)
-        return [min(cell[0] / cut.shape[1], cell[1] / cut.shape[0]) for cut, _ in cuts] if cell[1] > 0 else [0.0]
+        if cell[1] <= 0:
+            return [0.0] * len(cuts)
+        fits = [min(cell[0] / cut.shape[1], cell[1] / cut.shape[0]) for cut, _ in cuts]
+        common = min((fit / z for fit, z in zip(fits, zoom) if z), default=0.0)
+        return [common * z if z else fit for fit, z in zip(fits, zoom)]
 
     columns = max(range(1, len(cuts) + 1),
                   key=lambda n: sum(s * s * cut.shape[0] * cut.shape[1] for s, (cut, _) in zip(scales(n), cuts)))
@@ -479,10 +523,15 @@ def _font(size: int) -> Any:
         return ImageFont.load_default(size)
 
 
-def overview_image(project_dir: Path, class_set: str | None, level_label: Any, site_label: str, box_ratio: float) -> Any:
+def overview_image(project_dir: Path, class_set: str | None, level_label: Any, site_label: str, box_ratio: float,
+                   other_scale: str = "") -> Any:
     """The finished overview (PIL image) or None when the project has neither an ortho nor a classified cloud with content."""
-    scene = captured_scene(project_dir, class_set)
-    pictures = select_pictures(project_dir, scene)
+    scene, pictures = class_set, []
+    try:
+        scene = captured_scene(project_dir, class_set)
+        pictures = select_pictures(project_dir, scene)
+    except Exception as error:  # noqa: BLE001 - the cloud is the fallback of the orthophotos
+        LOGGER.warning("overview: orthophotos not usable, drawing the cloud: %s", error)
     has_levels = any(picture.kind == "level" for picture in pictures)
     has_site = any(picture.kind == "site" for picture in pictures)
     if not pictures or scene == "both" and not (has_levels and has_site):
@@ -498,4 +547,5 @@ def overview_image(project_dir: Path, class_set: str | None, level_label: Any, s
         pictures = [p for p in pictures if p.kind != "level" or any(p is q for q in largest)]
     if not pictures:
         return None
-    return compose(pictures, [level_label(p.name) if p.kind == "level" else site_label for p in pictures], box_ratio)
+    return compose(pictures, [level_label(p.name) if p.kind == "level" else site_label for p in pictures],
+                   box_ratio, other_scale=other_scale)

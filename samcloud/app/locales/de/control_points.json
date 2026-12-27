@@ -50,6 +50,7 @@
     "warning_no_tags": "Keine AprilTags gefunden – Modell bleibt unskaliert",
     "warning_no_control": "Nur {count} AprilTag(s) gefunden – keine Kontrolle möglich",
     "warning_georef_unavailable": "Weniger als 3 eingemessene AprilTags – nur Massstab",
+    "warning_georef_failed": "AprilTag-Georeferenzierung: Qualitätsprüfung nicht bestanden, bitte die Passpunkte prüfen",
     "warning_outliers_ignored": "AprilTag-Ausreisser ignoriert: {ids}"
   },
   "role": {

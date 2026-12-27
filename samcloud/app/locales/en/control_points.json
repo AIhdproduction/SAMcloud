@@ -50,6 +50,7 @@
     "warning_no_tags": "No AprilTags found – the model stays unscaled",
     "warning_no_control": "Only {count} AprilTag(s) found – no check possible",
     "warning_georef_unavailable": "Fewer than 3 surveyed AprilTags – scale only",
+    "warning_georef_failed": "AprilTag georeferencing: the quality check did not pass, please review the control points",
     "warning_outliers_ignored": "AprilTag outliers ignored: {ids}"
   },
   "role": {
