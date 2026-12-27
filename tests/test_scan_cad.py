@@ -1693,6 +1693,18 @@ def test_a_strip_cut_off_a_pane_of_a_row_is_no_window_of_its_own():
     assert len(panes_of_band(np.vstack((_glazed_front(), middle)), band, 3.5)) == 6
 
 
+def test_the_field_between_two_rows_keeps_the_window_a_curtain_half_hides():
+    from samcloud.scan_cad.glazing import panes_of_band
+    from samcloud.scan_cad.walls import ScanFace
+
+    band, front = ScanFace(np.array([0, 0.1]), np.array([7.5, 0.1]), np.array([0, 1.0])), _glazed_front()
+    row = panes_of_band(front, band, 3.5)[2]
+    field = ScanFace(np.array([2.95, 0.1]), np.array([4.55, 0.1]), np.array([0, 1.0]))
+    curtain = _panel(0, 0.1, 3.85, 4.5, 0.0, 3.4, 100)
+    for hidden, between, widths in ((curtain, True, [0.8]), (curtain, False, []), (_panel(0, 0.1, 3.5, 4.5, 0.0, 3.4, 100), True, [])):
+        assert [pane.width for pane in panes_of_band(np.vstack((front, hidden)), field, 3.5, None, row, between)] == pytest.approx(widths, abs=0.1)
+
+
 def test_post_separates_two_windows():
     wide = _window((1.0, 1.1), (3.9, 4.0))
     two = [pytest.approx((1.75, 1.3), abs=0.12), pytest.approx((3.25, 1.3), abs=0.12)]

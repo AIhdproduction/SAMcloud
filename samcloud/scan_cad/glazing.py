@@ -153,9 +153,11 @@ def _narrow(mask: np.ndarray) -> np.ndarray:
     return np.isin(labels, [index for index in range(1, count + 1) if (labels == index).sum() * CELL_M <= MAX_POST_M])
 
 
-def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None, like: Pane | None = None) -> list[Pane]:
+def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None, like: Pane | None = None,
+                  last_field: bool = False) -> list[Pane]:
     """Panes between the posts of ``band``; ``points``: x, y, height, class of everything near the plane.  ``like``: the median pane of
-    the row ``band`` goes on; then a pane is one like it with a whole frame, whatever class the frame was given."""
+    the row ``band`` goes on; then a pane is one like it with a whole frame, whatever class the frame was given.  ``last_field``: other
+    glazing stands at both ends of ``band``, which holds one field of the row; a curtain may hide up to half of its pane."""
     relative = points[:, :2] - band.start
     along = relative @ band.direction
     near = (np.abs(relative @ band.facing) <= DEPTH_M) & (along >= -0.3) & (along <= band.length + 0.3) & (points[:, 2] >= 0) & (points[:, 2] < top_m)
@@ -267,7 +269,8 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
         other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
     if like is not None:
-        return [replace(pane, sill=like.sill, head=like.head) for pane in panes if pane.frame >= WHOLE_FRAME and abs(pane.width - like.width) <= 0.25 * like.width
+        narrowest = 0.5 if last_field else 0.75
+        return [replace(pane, sill=like.sill, head=like.head) for pane in panes if pane.frame >= WHOLE_FRAME and narrowest * like.width <= pane.width <= 1.25 * like.width
                 and abs(pane.sill - like.sill) <= SAME_HEIGHT_M and abs(pane.head - like.head) <= SAME_HEIGHT_M]
     if len(panes) < ROW_OF_PANES:
         return [pane for pane in panes if pane.window_frame >= MIN_WINDOW_FRAME]
@@ -412,7 +415,7 @@ def _next_panes(found: list[tuple[ScanFace, list[Pane]]], index: int, line: Scan
         piece = replace(piece, start=piece.start + forward * first, end=piece.start + forward * last)
     if piece.length < row.width:
         return None
-    added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row)
+    added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row, joined is not None and piece.length <= row.width + 2 * MAX_POST_M)
              if not any(_crosses(pane, band) or _same_window(pane, [other for other in others if not any(other is part for part in cut)]) for band, others in found if others)]
     panes[:] = [pane for pane in panes if not (any(pane is part for part in cut) and _same_window(pane, added))]
     panes += added
