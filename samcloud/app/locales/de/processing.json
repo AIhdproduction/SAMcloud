@@ -6,6 +6,7 @@
     "detections_missing": "Automatische Passpunkt-Erkennungen sind nicht verfügbar",
     "invalid_control_point_mode": "Ungültiger Passpunkt-Modus in den Projekteinstellungen",
     "classified_missing": "Die klassifizierte PLY ist noch nicht verfügbar",
+    "classified_outdated": "Die Punktwolke gehört zu einer älteren Ausrichtung der Kameras. Schliesse zuerst die Verarbeitung ab",
     "no_cache": "Kein Zwischenstand vorhanden: in den Einstellungen aktivieren und das Projekt einmal verarbeiten",
     "dense_not_kept": "Die dichte Punktwolke wurde für dieses Projekt nicht aufbewahrt; bitte von Anfang an neu verarbeiten",
     "control_points_not_waiting": "Die Passpunkte warten nicht auf eine Fortsetzung",

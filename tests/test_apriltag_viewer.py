@@ -102,6 +102,8 @@ def test_dense_page_passes_apriltag_marker_endpoint(tmp_path: Path, monkeypatch)
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(dense_cloud, "render_pointcloud_viewer", lambda kind, **kwargs: calls.append((kind, kwargs)))
     monkeypatch.setattr(dense_cloud, "ui", MagicMock())
+    for name in ("render_share_button", "render_splat_switch"):  # draw with their own ui, which needs a page
+        monkeypatch.setattr(dense_cloud, name, MagicMock())
     monkeypatch.setattr(dense_cloud, "render_page", lambda title, content, **kwargs: content())
     monkeypatch.setattr(state, "active_project_directory", tmp_path)
     monkeypatch.setattr(state, "active_project", lambda: {"settings": {"classification": {"class_set": "outdoor"}}})

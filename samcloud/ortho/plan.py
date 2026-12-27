@@ -400,8 +400,10 @@ def _wall_pipeline_code_fingerprint() -> str:
 def _object_products_fingerprint(project: Path) -> str | None:
     """Identity of the products the room objects always read, independent of ``depth_evidence.use_in_plan``."""
     products = Path(project) / "products"
+    from samcloud.core.outdated import is_outdated
+
     paths = (
-        products / "depth" / "depth_points.npz",
+        *(() if is_outdated(products, "depth") else (products / "depth" / "depth_points.npz",)),
         products / "classified" / "screen_masks.json.gz",
         products / "dense" / "surface_fusion.json",
     )

@@ -103,8 +103,8 @@ def _signature(project_dir: Path, project: dict[str, Any], own: bool) -> list[An
     from samcloud.splat import depth_points
 
     clouds = []
-    for path in (source.cloud_file(project_dir), project_dir / "products" / "depth" / "depth_points.npz"):
-        if path.is_file() and not (own and path.name == "depth_points.npz"):
+    for path in (source.cloud_file(project_dir), source.depth_points_file(project_dir)):
+        if path is not None and path.is_file() and not (own and path.name == "depth_points.npz"):
             state = path.stat()
             clouds.append(_checksum(str(path.resolve()), state.st_mtime_ns, state.st_size))
     scale = metric_scale_decision(project_dir, with_estimate=True)

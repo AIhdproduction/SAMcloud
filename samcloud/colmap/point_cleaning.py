@@ -127,6 +127,10 @@ def clean_dense_workspace(
         return {"enabled": True, "removed_points": 0, "reason": "fused.ply or fused.ply.vis missing"}
     if not (stereo_dir / "depth_maps").is_dir():
         return {"enabled": True, "removed_points": 0, "reason": "depth maps missing"}
+    from samcloud.core.storage import unshare
+
+    unshare(ply_path, keep_content=True)
+    unshare(vis_path, keep_content=True)
     # No memory-mapping: the same file is rewritten below (Windows Errno 22).
     vertex = read_vertex_array(ply_path)
     points = np.column_stack((vertex["x"], vertex["y"], vertex["z"])).astype(np.float64)

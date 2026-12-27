@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from samcloud.acquisition.scan import is_scan
+from samcloud.core.outdated import is_outdated
 from samcloud.core.configuration import load_yaml
 from samcloud.core.project_manager import PROJECT_FILENAME
 from samcloud.core.sparse_model import resolve_sparse_model
@@ -164,6 +165,8 @@ def needs_no_undistortion(project_dir: Path, folder: Path, cameras: Cameras) -> 
 def cloud_file(project_dir: Path) -> Path:
     """The dense cloud: as fused, else as classified."""
     products = Path(project_dir) / "products"
+    if is_outdated(products, "dense"):
+        raise SplatError("splat.error.no_dense", "The dense cloud belongs to an older alignment than the cameras")
     for path in (products / "dense" / "fused.ply", products / "dense" / "fused.ply.gz", products / "classified" / "classified.ply"):
         if path.is_file():
             return path
@@ -183,6 +186,13 @@ def read_xyz(path: Path) -> np.ndarray:
     return np.stack([vertex[k] for k in "xyz"], 1).astype(np.float32)
 
 
+def depth_points_file(project_dir: Path | str) -> Path | None:
+    """The depth points of the project, unless they were made with the cameras of an older alignment."""
+    products = Path(project_dir) / "products"
+    path = products / "depth" / "depth_points.npz"
+    return path if path.is_file() and not is_outdated(products, "depth") else None
+
+
 def depth_model(project_dir: Path | str) -> str:
     """Model behind the depth points of the project: ``large`` (not for commercial use), ``small``, ``moge2``, ``unknown`` or
     "" when only COLMAP's stereo depth was used."""
@@ -193,7 +203,7 @@ def depth_model(project_dir: Path | str) -> str:
             return "moge2"
         return "small" if made.get("model") == "small" else "large"
     except (OSError, ValueError, AttributeError):
-        return "unknown" if any((products / name).is_file() for name in ("depth/depth_points.npz", "dense/depth_fill.json")) else ""
+        return "unknown" if depth_points_file(project_dir) or (products / "dense" / "depth_fill.json").is_file() else ""
 
 
 def own_depth(project_dir: Path | str, trainer: str) -> bool:
@@ -210,8 +220,8 @@ def read_stereo_points(project_dir: Path, cameras: Cameras) -> np.ndarray:
 def read_dense_points(project_dir: Path) -> np.ndarray:
     """The dense cloud plus, where the project has them, the points of its depth maps seen by three or more photos."""
     parts = [read_xyz(cloud_file(project_dir))]
-    depth = Path(project_dir) / "products" / "depth" / "depth_points.npz"
-    if depth.is_file():
+    depth = depth_points_file(project_dir)
+    if depth:
         with np.load(depth) as stored:
             if {"xyz", "n_views"} <= set(stored.files):
                 parts.append(stored["xyz"][stored["n_views"] >= 3].astype(np.float32))

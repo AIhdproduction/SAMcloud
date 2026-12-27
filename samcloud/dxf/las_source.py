@@ -200,10 +200,13 @@ class ClassifiedPlySource:
     def transformer(self) -> Callable[[np.ndarray], np.ndarray]:
         """Return the LAS export's coordinate transform (CRS transform or ENU georeference) for PLY coordinates."""
         from samcloud.engine.export_las import _create_transformer, _load_georeference_for_export, _transform_xyz
+        from samcloud.core.outdated import is_outdated
         from samcloud.pointcloud.georeference import ensure_project_georeference, export_target_crs, require_export_grids
 
         output_crs = export_target_crs(self.target_crs)
         require_export_grids(self.target_crs)
+        if self.needs_georeference and is_outdated(Path(self.project_directory) / "products", "classified"):
+            raise ValueError("The classified cloud belongs to an older camera alignment. Finish the processing first.")
         georeference_path = ensure_project_georeference(self.project_directory) if self.needs_georeference else None
         georeference = _load_georeference_for_export(self.source_crs, self.target_crs, georeference_path)
         transformer = _create_transformer(self.source_crs, output_crs, georeference is not None)

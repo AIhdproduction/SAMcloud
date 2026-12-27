@@ -23,7 +23,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
-from samcloud.bim.depth_evidence.core import DepthEvidence, _product_dir
+from samcloud.bim.depth_evidence.core import DepthEvidence, _product_dir, current_product
 
 DEFAULTS: dict[str, Any] = {
     "use_in_plan": True,
@@ -78,7 +78,7 @@ def plan_depth_fingerprint(project_dir: Path | str, overrides: dict[str, Any] | 
         return None
     product = _product_dir(Path(project_dir))
     points, free = product / "depth_points.npz", product / "free_space.npz"
-    if not (points.is_file() and free.is_file()):
+    if not current_product(project_dir):
         return None
     digest = hashlib.sha256()
     for key in sorted(settings):
@@ -210,7 +210,7 @@ def open_plan_depth(project_dir: Path | str, frame: Any, floor_z: float, units_p
     project = Path(project_dir)
     product = _product_dir(project)
     points, free = product / "depth_points.npz", product / "free_space.npz"
-    if not (points.is_file() and free.is_file()):
+    if not current_product(project_dir):
         return None
     key = (
         str(project.resolve()), points.stat().st_mtime_ns, free.stat().st_mtime_ns, tuple(np.asarray(frame.origin, float).round(6)),

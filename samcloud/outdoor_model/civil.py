@@ -820,7 +820,8 @@ def snap_curb_to_surface(
     too_high = _too_high_for_a_curb(top_d - z_in, cc, max_jump)  # a wall or a bank there: no curb face, no gutter
     raw_in = np.where(too_high, np.nan, raw_in)
     foot_d = np.where(too_high, top_d, z_in)
-    reveal_d = top_d - foot_d
+    # a wall beside the curb says nothing about the curb itself: only the stations that keep their step count
+    reveal_d = (top_d - foot_d)[~too_high] if not too_high.all() else top_d - foot_d
     flush = float(np.median(reveal_d)) < float(cc.get("flush_max_m", 0.03))
     step_built = bool(near.any() and float(np.mean(near)) >= 0.5 and float(np.mean((reveal_d >= min_jump) & (reveal_d <= max_jump))) >= 0.5) if outline is not None else True
     on_pavement = True

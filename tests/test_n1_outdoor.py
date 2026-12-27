@@ -339,3 +339,10 @@ def test_one_deep_station_and_a_wall_beside_a_curb_get_no_face():
     assert step(4.0) == 0.0 and step(3.0) == pytest.approx(0.12) and step(5.0) == pytest.approx(0.12)
     out, step = _snapped(lambda x: np.where(x > 5.0, 0.84, 0.36))
     assert step(3.0) == pytest.approx(0.36) and step(7.0) == 0.0 and out["reveal"] == pytest.approx(0.36)
+
+
+@pytest.mark.parametrize("wall_from", [3.0, 5.0])
+def test_a_wall_beside_a_real_edge_does_not_make_the_curb_flush(wall_from):
+    out, step = _snapped(lambda x: np.where(x > wall_from, 1.1, 0.12))
+    assert step(1.0) == pytest.approx(0.12) and step(7.0) == 0.0
+    assert not out["flush"] and out["reveal"] == pytest.approx(0.12)

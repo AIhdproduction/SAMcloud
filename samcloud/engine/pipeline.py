@@ -4,6 +4,7 @@ import contextlib
 import copy
 import dataclasses
 import functools
+import hashlib
 import json
 import math
 import os
@@ -56,7 +57,8 @@ from samcloud.colmap.plane_fill import fill_classified_cloud
 from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager
-from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings
+from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
+from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings, unshare
 from samcloud.engine.run_summary import RunSummary
 from samcloud.engine.fine_terms import LABELS_NAME, SOURCE_NAME, attach_fine_terms, snapshot_fine_terms
 from samcloud.engine.instances import SOURCE_NAME as INSTANCES_SOURCE_NAME, attach_instances, snapshot_instances
@@ -76,11 +78,13 @@ from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
     georeference_is_control_point_based, load_georeference, save_georeference,
 )
+from samcloud.engine import alignment_switch
 from samcloud.engine.eta import ProgressEstimator, RateStore, stage_units
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+STEREO_MAP_FOLDERS = ("depth_maps", "normal_maps", "consistency_graphs")
 
 
 class ProgressTracker:
@@ -172,6 +176,7 @@ def run(
     allow_failure: bool = False, on_line=None, **kwargs,
 ):
     """Run a command; ``on_line`` sees every line of its output."""
+    _unshare_outputs(cmd)
     print("\n>>>", " ".join(str(c) for c in cmd))
     started_at = time.perf_counter()
     if (_ACTIVE_PROGRESS is not None or on_line is not None) and not ({"capture_output", "stdout", "stderr"} & set(kwargs)):
@@ -193,6 +198,23 @@ def run(
     if result.returncode != 0 and not allow_failure:
         _command_failed(cmd, result.returncode)
     return result
+
+
+def _unshare_outputs(cmd) -> None:
+    """COLMAP writes into existing files; those the processing cache shares (hard links) get a new name entry first."""
+    action = str(cmd[1]) if len(cmd) > 1 else ""
+    if action not in ("image_undistorter", "model_converter", "stereo_fusion") or "--output_path" not in cmd:
+        return
+    output = Path(cmd[list(cmd).index("--output_path") + 1])
+    if action == "stereo_fusion":
+        paths = [output, output.with_name(output.name + ".vis")]
+    elif action == "model_converter":
+        paths = [path for path in output.glob("*") if path.is_file()]
+    else:
+        paths = [Path(root) / name for folder in ("images", "sparse") for root, _folders, names in os.walk(output / folder) for name in names]
+        paths += [path for path in (output / "stereo").glob("*") if path.is_file()]
+    for path in paths:
+        unshare(path)
 
 
 def _command_failed(cmd, code: int) -> NoReturn:
@@ -499,12 +521,27 @@ def _initial_estimator(args, colmap_config: dict, outdir: Path, fallback_dense_s
     )
 
 
+def _old_maps_bytes(dense_dir: Path) -> int:
+    """Disk space that comes free when a new alignment clears the maps (not of files the processing cache shares)."""
+    total = 0
+    for name in STEREO_MAP_FOLDERS:
+        folder = dense_dir / "stereo" / name
+        if folder.is_symlink() or folder.is_junction():
+            continue
+        for root, _folders, files in os.walk(folder):
+            for file in files:
+                state = os.stat(os.path.join(root, file), follow_symlinks=False)
+                total += state.st_size if state.st_nlink == 1 else 0
+    return total
+
+
 def _dense_size_from_inputs(
-    dense_config: dict, outdir: Path, images_dir: Path, capture_type: str | None = None,
+    dense_config: dict, outdir: Path, images_dir: Path, capture_type: str | None = None, *, clears_maps: bool = False,
 ) -> tuple[int, str | None]:
     """Resolve numeric or automatic dense resolution from the first project image.
 
-    ``capture_type`` applies an optional ``capture_profiles.<type>.dense_size`` override.
+    ``capture_type`` applies an optional ``capture_profiles.<type>.dense_size`` override. ``clears_maps``: the run
+    deletes the maps of the older alignment first, so their space counts as free.
     """
     from samcloud.colmap.alignment import dense_size_settings
 
@@ -518,13 +555,14 @@ def _dense_size_from_inputs(
     if not names:
         raise ValueError("Cannot choose automatic dense resolution without images")
     options = dense_config.get("auto", {})
+    free = shutil.disk_usage(outdir).free + (_old_maps_bytes(outdir / "dense") if clears_maps else 0)
     manifest = load_manifest(outdir)
     if manifest is not None:
         # the largest recording decides, so photos are never reduced to video size; smaller images keep their own size
         sides = [max(image["width"], image["height"]) for source in manifest["sources"] for image in source["images"]]
         longest = max(sides)
         return adaptive_dense_size(
-            longest, math.ceil(sum((side / longest) ** 2 for side in sides)), shutil.disk_usage(outdir).free,
+            longest, math.ceil(sum((side / longest) ** 2 for side in sides)), free,
             ratio=float(options.get("ratio", 0.55)),
             minimum=int(options.get("minimum", 2000)),
             maximum=int(options.get("maximum", 3200)),
@@ -547,7 +585,7 @@ def _dense_size_from_inputs(
             maximum = int(dense_config.get("auto", {}).get("maximum", 3200))
             return maximum, f"Dense size {maximum}px because the first image header could not be read."
     size, reason = adaptive_dense_size(
-        max(width, height), len(names), shutil.disk_usage(outdir).free,
+        max(width, height), len(names), free,
         ratio=float(options.get("ratio", 0.55)),
         minimum=int(options.get("minimum", 2000)),
         maximum=int(options.get("maximum", 3200)),
@@ -588,7 +626,7 @@ def _release_fusion_cache(dense_dir: Path, summary: RunSummary) -> None:
 
 def _release_sparse_intermediates(sparse_dir: Path, model0: Path) -> None:
     """Discard superseded sparse filtering models once their successor is selected."""
-    products = sparse_dir.parent
+    products = alignment_switch.products_of(sparse_dir)
     if not (products.parent / "project.samcloud.yml").is_file():
         return
     repaired = (sparse_dir / "0_repaired" / "images.bin").is_file()
@@ -1533,7 +1571,7 @@ def _resume_automatic_control_points(
         if progress:
             progress.finish()
         sys.exit("Control-point quality gate did not pass. Review the control points and optimise again.")
-    dense_dir.mkdir(parents=True, exist_ok=True)
+    _clear_stereo_cache(dense_dir)  # before the undistortion: an interrupted one must not leave old maps beside new images
     if progress:
         progress.begin("undistortion")
     run([colmap, "image_undistorter",
@@ -1543,10 +1581,10 @@ def _resume_automatic_control_points(
          "--output_path", str(dense_dir),
          "--output_type", "COLMAP",
          "--max_image_size", str(dense_max_image_size)], summary=summary, stage="Preparing dense reconstruction")
+    cameras_replaced(outdir)
     _prepare_detections_for_resume(
         control_points_dir / "detections.json", control_points_dir / "observations.json", adjusted_model, dense_dir / "sparse",
     )
-    _clear_stereo_cache(dense_dir)
     if progress:
         progress.begin("dense_stereo")
         progress.update(62, "Building dense cloud")
@@ -1581,6 +1619,7 @@ def _resume_dense_stereo(
     missing = [str(path) for path, valid in required if not valid]
     if missing:
         raise ValueError("Cannot resume dense stereo; workspace files are missing: " + ", ".join(missing))
+    _require_replaced_cameras(dense_dir)
     if progress and progress.estimator is None:
         image_list_path = outdir / "image_list.txt"
         num_images = len([line for line in image_list_path.read_text(encoding="utf-8").splitlines() if line.strip()]) if image_list_path.is_file() else 0
@@ -1647,6 +1686,7 @@ def _resume_classification(
     missing = [str(path) for path, valid in required if not valid]
     if missing:
         raise ValueError("Cannot resume classification; workspace files are missing: " + ", ".join(missing))
+    _require_current_cloud(dense_dir)
     if progress and progress.estimator is None:
         image_list_path = outdir / "image_list.txt"
         num_images = len([line for line in image_list_path.read_text(encoding="utf-8").splitlines() if line.strip()]) if image_list_path.is_file() else 0
@@ -1723,6 +1763,7 @@ def _resume_after_control_points(
         pristine_sparse_txt, control_points_dir / "control_points.csv", control_points_dir / "observations.json",
         args.control_points_crs, settings, gps_residuals=gps_residuals,
     )
+    _clear_stereo_cache(dense_dir)
     save_georeference(outdir / "georeference.json", georeference)
     save_control_point_report(report_dir / "control_points_report.json", report)
     transformed_txt = dense_dir / "sparse_txt_gcp"
@@ -1733,10 +1774,11 @@ def _resume_after_control_points(
     run([colmap, "model_converter", "--input_path", str(transformed_txt), "--output_path", str(transformed_sparse), "--output_type", "BIN"], summary=summary, stage="Applying control points")
     for path in transformed_sparse.iterdir():
         if path.is_file():
+            unshare(dense_sparse / path.name)
             shutil.copy2(path, dense_sparse / path.name)
+    cameras_replaced(outdir)
     shutil.rmtree(transformed_sparse)
     shutil.rmtree(transformed_txt)
-    _clear_stereo_cache(dense_dir)
     if progress:
         progress.begin("dense_stereo")
         progress.update(62, "Building dense cloud")
@@ -1790,6 +1832,7 @@ def _create_pristine_gcp_backups(
 ) -> None:
     """Capture Phase-A model inputs once so revised clicks never double-transform them."""
     if not pristine_sparse.exists():
+        _require_replaced_cameras(sparse.parent)
         shutil.copytree(sparse, pristine_sparse)
     if not pristine_sparse_txt.exists():
         shutil.copytree(sparse_txt, pristine_sparse_txt)
@@ -2137,7 +2180,7 @@ def _finish_control_point_adjustment(
     reconstruction = pycolmap.Reconstruction(model_path)
     before = camera_intrinsics(reconstruction)
     pose_priors = None
-    database_path = model_path.parents[1] / "database.db"
+    database_path = alignment_switch.products_of(model_path.parent) / "database.db"
     if use_pose_priors:
         try:
             ensure_available(database_path)
@@ -2280,7 +2323,7 @@ def _finish_control_point_adjustment(
         return None
     if local_frame:
         # The model already is in the target frame; LOCAL -> LOCAL export needs no georeference.json.
-        products = model_path.parents[1]
+        products = alignment_switch.products_of(model_path.parent)
         if (products.parent / "project.samcloud.yml").is_file():
             for path in model_path.parent.glob("gcp_adjusted_raw*"):
                 if path != local_model:
@@ -2290,7 +2333,7 @@ def _finish_control_point_adjustment(
         model_path.parents[1] / "georeference.json",
         gcp_georeference_from_ecef(ecef, control_points_crs, residuals),
     )
-    products = model_path.parents[1]
+    products = alignment_switch.products_of(model_path.parent)
     if (products.parent / "project.samcloud.yml").is_file():
         for path in model_path.parent.glob("gcp_adjusted_raw*"):
             if path != local_model:
@@ -2298,23 +2341,58 @@ def _finish_control_point_adjustment(
     return local_model
 
 
+def _require_own_folder(folder: Path) -> None:
+    """Stop when a folder of the products is a link: a new alignment replaces its content and never does so elsewhere."""
+    if folder.exists() and Path(os.path.realpath(folder)) != Path(os.path.realpath(folder.parent)) / folder.name:
+        sys.exit(f"Der Ordner {folder} zeigt an einen anderen Ort. Alte Zwischenergebnisse dort werden nicht ersetzt; bitte die Verknüpfung entfernen.\n"
+                 f"The folder {folder} points to another place. Old intermediate results there are not replaced; please remove the link.")
+
+
 def _clear_stereo_cache(dense_dir: Path) -> None:
-    """Discard depths/normals because COLMAP may otherwise reuse old geometry.
+    """Discard depths/normals because COLMAP may otherwise reuse old geometry, and mark what was made from them as outdated.
 
     COLMAP does not create sub-folders for images stored in sub-directories, so the
     empty cache folders are recreated with the same structure as ``dense/images``.
+    A linked folder is only unlinked: nothing outside of this workspace is touched.
     """
+    _require_own_folder(dense_dir)
+    _require_own_folder(dense_dir / "stereo")
+    dense_dir.mkdir(parents=True, exist_ok=True)
     stereo = dense_dir / "stereo"
+    mark_outdated(dense_dir.parent)  # until cameras_replaced: no step may continue with this workspace
+    from samcloud.engine.processing_cache import mark_reclassified
+
+    mark_reclassified(dense_dir.parent.parent, "realigned_at")
     images = dense_dir / "images"
-    for name in ("depth_maps", "normal_maps"):
+    for name in STEREO_MAP_FOLDERS:
         cache = stereo / name
-        if cache.exists():
-            shutil.rmtree(cache)
+        if cache.is_symlink():
+            cache.unlink()
+        elif cache.is_junction():
+            cache.rmdir()  # removes the junction, not its target
+        elif cache.exists():
+            shutil.rmtree(cache)  # does not follow links either
         cache.mkdir(parents=True, exist_ok=True)
         if images.is_dir():
             for folder in images.rglob("*"):
                 if folder.is_dir():
                     (cache / folder.relative_to(images)).mkdir(parents=True, exist_ok=True)
+
+
+def _require_current_cloud(dense_dir: Path) -> None:
+    """Stop before the old dense cloud is classified with the cameras of a newer alignment."""
+    if is_outdated(dense_dir.parent, "dense"):
+        sys.exit("Die dichte Punktwolke gehört zu einer älteren Ausrichtung. Bitte zuerst die Tiefenkarten fertig rechnen "
+                 "(--resume-dense-stereo) oder die Verarbeitung neu starten.\n"
+                 "The dense cloud belongs to an older alignment. Please finish the depth maps first "
+                 "(--resume-dense-stereo) or start the processing again.")
+
+
+def _require_replaced_cameras(dense_dir: Path) -> None:
+    """Stop when a run was interrupted while it replaced the undistorted images and cameras: they are neither old nor new."""
+    if cameras_unfinished(dense_dir.parent):
+        raise ValueError("Die entzerrten Bilder und Kameras wurden nicht fertig ersetzt. Bitte die Verarbeitung neu starten. "
+                         "The undistorted images and cameras were not replaced completely. Please start the processing again.")
 
 
 def _stereo_workspace_image_data(sparse_model: Path) -> tuple[set[str], set[str], dict[str, list[str]]]:
@@ -2496,6 +2574,8 @@ def _filter_stereo_workspace(dense_dir: Path, without: Collection[str] = ()) -> 
     if not filtered_entries:
         raise ValueError("Cannot run dense stereo because no image has usable source images")
 
+    for config in (patch_config, fusion_config):
+        unshare(config)
     patch_config.write_text(
         "".join(f"{name}\n{sources}\n" for name, sources in filtered_entries), encoding="utf-8",
     )
@@ -2912,6 +2992,8 @@ def _drop_recordings(outdir: Path, names: set[str]) -> None:
     from samcloud.core.sparse_model import resolve_sparse_model
 
     dense_dir = outdir / "dense"
+    for path in (dense_dir / "sparse").glob("*"):
+        unshare(path, keep_content=True)
     capture_sources.keep_images(dense_dir / "sparse", dense_dir / "sparse", names)
     final = resolve_sparse_model(outdir / "sparse")
     if final is not None:
@@ -3109,8 +3191,9 @@ def _refine_after_classification(
     if progress:
         progress.update(93, "Improving and filtering")
     try:  # step 6 keeps the score file row-aligned; the fine terms wait in a snapshot (see fine_terms.py)
-        snapshot_fine_terms(classified_raw, scores_path)
+        args.fine_terms_current = snapshot_fine_terms(classified_raw, scores_path)
     except Exception as error:  # noqa: BLE001 - the classification itself stays valid without fine terms
+        args.fine_terms_current = False
         print(f"WARNING: Fine terms could not be set aside for step 6: {error}")
     # full runs and --refine-from-cache already hold the step-5 snapshot; re-snapshotting here would pair the
     # step-5 IDs with whatever instances.json lies next to the cloud (the renumbered final one of an earlier run)
@@ -3353,6 +3436,8 @@ def _attach_fine_terms(args, classified_scores: Path, classified_output: Path, s
     source = Path(classified_scores).with_name(SOURCE_NAME)
     if not source.is_file() or not Path(classified_output).is_file():
         return
+    if not getattr(args, "fine_terms_current", True):
+        return  # left by an earlier run, this classification has no fine terms
     try:
         report = attach_fine_terms(source, classified_output, Path(args.classes_json), args.class_set)
     except Exception as error:  # noqa: BLE001 - the classified cloud stays valid without fine terms
@@ -3788,8 +3873,13 @@ def _reclassify_project(
 
     dense_dir = outdir / "dense"
     cache_dense = outdir.parent / "processing_cache" / "dense"
+    _require_current_cloud(dense_dir)
     staged = not (dense_dir / "fused.ply").exists() and (cache_dense / "fused.ply").is_file()
     if staged:
+        from samcloud.engine.processing_cache import cache_realigned, stale_cache_reason
+
+        if cache_realigned(outdir.parent):
+            sys.exit(stale_cache_reason(outdir.parent))
         dense_dir = _stage_reclassify_cache(cache_dense)
         copy_features_record(cache_dense, dense_dir)
         print(f"Reclassifying from the processing cache; staging folder: {dense_dir.parent}")
@@ -3903,6 +3993,7 @@ def _classify_and_finish(
     *, cache_after_sam: bool = True, keep_caches: bool = False,
 ) -> None:
     """Run the unchanged classification, refinement, and optional export tail."""
+    clear_outdated(outdir, "dense")  # cloud and text cameras are both there now
     _plan_geometry_refinement(progress, georeferenced)
     classify_script = Path(__file__).resolve().parent / "classify.py"
     geometry_enabled = args.geometry_refinement == "1"
@@ -3930,6 +4021,8 @@ def _classify_and_finish(
     if args.progress_file:
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
+    if not _writes_scores(args) and classified_scores.is_file():  # of an earlier run, its rows are other points
+        os.replace(classified_scores, classified_scores.with_name("classified_scores_previous.npz"))
     run(classify_command, summary=summary, stage="SAM3 classification")
     _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
@@ -4068,6 +4161,7 @@ def _finish_classification(
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
+    clear_outdated(outdir, "classified")
     if args.skip_export:
         if progress:
             progress.finish()
@@ -4322,6 +4416,8 @@ def main():
         else outdir / "classified.ply"
     )
     report_dir = outdir.parent / "reports"
+    if alignment_switch.finish(outdir):
+        print("The exchange of the alignment that an earlier run began is complete now.")
     overlay_report = write_config_overlay_report(report_dir)
     if overlay_report is not None:
         print(f"Config overlay applied: {os.environ.get(CONFIG_OVERLAY_ENV)} (recorded in {overlay_report})")
@@ -4363,7 +4459,7 @@ def main():
         return
     if args.resume_after_control_points:
         resume_images = Path(args.images).resolve() if args.images else outdir / "dense" / "images"
-        dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, resume_images, getattr(args, "capture_type", None))
+        dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, resume_images, getattr(args, "capture_type", None), clears_maps=True)
         if dense_reason:
             print(dense_reason)
         summary.settings["dense_max_image_size"] = dense_max_image_size
@@ -4407,6 +4503,8 @@ def main():
     db_path = outdir / "database.db"
     sparse_dir = outdir / "sparse"
     dense_dir = outdir / "dense"
+    for folder in (sparse_dir, dense_dir, dense_dir / "stereo"):
+        _require_own_folder(folder)  # now, not after hours of matching
     sparse_dir.mkdir(parents=True, exist_ok=True)
     dense_dir.mkdir(parents=True, exist_ok=True)
     image_list_path = outdir / "image_list.txt"
@@ -4423,7 +4521,7 @@ def main():
             face_list_path = outdir / "image_list_faces.txt"
             faces = [name for name in names if name.split("/")[0] in panorama_face_roots]
             face_list_path.write_text("\n".join(faces) + "\n", encoding="utf-8")
-    dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, images_dir, getattr(args, "capture_type", None))
+    dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, images_dir, getattr(args, "capture_type", None), clears_maps=True)
     if dense_reason:
         print(dense_reason)
     summary.settings["dense_max_image_size"] = dense_max_image_size
@@ -4477,7 +4575,6 @@ def main():
     if progress:
         progress.begin("feature_extraction")
         progress.update(5, "Extracting features")
-    (sparse_dir / FEATURES_RECORD).unlink(missing_ok=True)  # until this alignment is complete, no licence is stated
     siftgpu = _siftgpu_chosen(args, features_config)
     if siftgpu:
         print("WARNING: SiftGPU was chosen. Its licence allows education, research and non-profit use only.")
@@ -4651,6 +4748,10 @@ def main():
         constant_cameras=constant_cameras,
         long_recording=long_recording,
     )
+    # The finished project stays usable until the new model is valid: everything up to the exchange below works beside it.
+    staging = alignment_switch.start(outdir)
+    final_sparse_dir, final_report_dir = sparse_dir, report_dir
+    sparse_dir, report_dir = staging / "sparse", staging / "reports"
     run(mapper(database=db_path, output=sparse_dir), summary=summary, stage="Sparse reconstruction")
     if progress:
         progress.update(52, "Aligning cameras")
@@ -4737,8 +4838,7 @@ def main():
         summary.settings["alignment_quality"]["tiepoint_filter"]["passes"].extend(tiepoint_statistics)
 
     # Preserve the distorted sparse model before target observations or GCP BA.
-    # Existing snapshots are deliberately retained so a review re-run starts
-    # from exactly the same Phase-A reconstruction.
+    # A review re-run starts from exactly this Phase-A reconstruction.
     automatic_model_used = False
     if args.control_points_mode == "automatic":
         pristine_distorted = sparse_dir / "pre_gcp"
@@ -4814,13 +4914,16 @@ def main():
         has_coordinates=georeferenced or tag_gate_failed or args.control_points_mode != "none",
     )
     _write_final_model(sparse_dir, model0)
+    alignment_switch.publish(outdir)
+    sparse_dir, report_dir = final_sparse_dir, final_report_dir
+    model0 = sparse_dir / model0.name
 
     # 4) Undistort for dense stereo, this also writes a PINHOLE sparse model
     #    we can read as plain text for the camera poses.
     if progress:
         progress.begin("undistortion")
         progress.update(57, "Preparing dense reconstruction")
-    dense_dir.mkdir(parents=True, exist_ok=True)
+    _clear_stereo_cache(dense_dir)
     run([colmap, "image_undistorter",
          "--image_path", str(images_dir),
          "--image_list_path", str(image_list_path),
@@ -4828,6 +4931,9 @@ def main():
          "--output_path", str(dense_dir),
          "--output_type", "COLMAP",
          "--max_image_size", str(dense_max_image_size)], summary=summary, stage="Preparing dense reconstruction")
+    # a record of an earlier run would make --resume-dense-stereo compute the maps at that size
+    (dense_dir / "stereo" / STEREO_SIZE_RECORD).write_text(f"{dense_max_image_size}\n", encoding="utf-8")
+    cameras_replaced(outdir)
     # after the undistortion: the dense workspace now belongs to this alignment too
     (sparse_dir / FEATURES_RECORD).write_text(json.dumps(features, indent=2), encoding="utf-8")
     if args.control_points_mode == "automatic":
@@ -4911,6 +5017,7 @@ def main():
     if progress:
         progress.update(87, "Preparing classification")
 
+    clear_outdated(outdir, "dense")  # cloud and text cameras are both there now
     # 8) SAM3 classification + multi-view voting
     classify_script = Path(__file__).resolve().parent / "classify.py"
     geometry_enabled = args.geometry_refinement == "1"
@@ -4946,6 +5053,8 @@ def main():
     if args.progress_file:
         classify_command.extend(["--progress-file", str(Path(args.progress_file).with_name("classification_progress.json"))])
     _discard_stale_instances(classified_raw)
+    if not _writes_scores(args) and classified_scores.is_file():  # of an earlier run, its rows are other points
+        os.replace(classified_scores, classified_scores.with_name("classified_scores_previous.npz"))
     run(classify_command, summary=summary, stage="SAM3 classification")
     _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
@@ -4996,6 +5105,7 @@ def main():
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
+    clear_outdated(outdir, "classified")
     if args.skip_export:
         if progress:
             progress.finish()
@@ -5044,7 +5154,6 @@ def _request_auto_dxf(args) -> None:
         "started": time.time(),
         "capture_type": getattr(args, "capture_type", ""),
         "class_set": getattr(args, "class_set", ""),
-        "rerun_environment": bool(getattr(args, "refine_from_cache", False) or getattr(args, "reclassify", False)),
         "ai_review": {"SAMCLOUD_AI_REVIEW": getattr(args, "ai_review", None), "SAMCLOUD_AI_PROVIDER": getattr(args, "ai_provider", None),
                       "SAMCLOUD_AI_MODEL": getattr(args, "ai_model", None)},
     }
@@ -5129,6 +5238,21 @@ def _record_environment_stage(project_dir: Path, progress_file, result: dict | N
             pass
 
 
+def _environment_inputs(project_dir: Path) -> tuple[str, Path]:
+    """Digest of what the environment model is made from, and where the digest of its last complete run is kept."""
+    from samcloud.drone.project_settings import apply_overrides
+    from samcloud.drone.contracts import load_drone_config
+
+    products = Path(project_dir) / "products"
+    digest = hashlib.sha256(json.dumps(apply_overrides(load_drone_config(), project_dir), sort_keys=True, default=str).encode())
+    for path in (products / "classified" / "classified.ply", products / "georeference.json"):
+        digest.update(path.name.encode())
+        if path.is_file():
+            with path.open("rb") as file:
+                digest.update(hashlib.file_digest(file, "sha256").digest())
+    return digest.hexdigest(), products / "environment" / "made_from.txt"
+
+
 def run_auto_dxf_stage() -> None:
     """Final stage after ``main()``: DXF/IFC or outdoor environment export, when requested and completed.
 
@@ -5152,10 +5276,12 @@ def run_auto_dxf_stage() -> None:
             if not pipeline_run_completed(request["project_dir"], request["started"]):
                 return
             from samcloud.drone.run_environment import run_environment
-            if request.get("rerun_environment"):
-                result = run_environment(request["project_dir"], steps=None, resume=False)
-            else:
-                result = run_environment(request["project_dir"], resume=True)
+            # finished steps count only for the same cloud, coordinates and settings (the AI review costs quota)
+            inputs, record = _environment_inputs(request["project_dir"])
+            same = record.is_file() and record.read_text(encoding="utf-8").strip() == inputs
+            result = run_environment(request["project_dir"], steps=None, resume=same)
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(inputs, encoding="utf-8")
         except Exception as caught:  # noqa: BLE001 - the classified cloud remains a valid successful result
             error = caught
             print(f"WARNING: Umgebungsmodell konnte nicht erstellt werden: {caught}", flush=True)

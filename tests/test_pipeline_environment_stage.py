@@ -53,7 +53,7 @@ def test_outdoor_stage_runs_environment_and_records_steps(tmp_path: Path, monkey
 
     pipeline.run_auto_dxf_stage()
 
-    assert calls == [(project, {"resume": True})]
+    assert calls == [(project, {"steps": None, "resume": False})]  # finished steps belong to an older cloud
     metrics = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
     assert metrics["stage_seconds"]["Umgebungsmodell"] >= 0
     assert metrics["settings"]["environment_model"]["steps"] == {"terrain": "done", "export": "done"}

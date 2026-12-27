@@ -26,7 +26,6 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import cv2
 import numpy as np
-import psutil
 from PIL import ExifTags, Image
 from PIL.TiffImagePlugin import IFDRational
 
@@ -415,6 +414,8 @@ def scan_video(
             done += 1
             if on_frame is not None:
                 on_frame(done)
+
+    import psutil  # here, so that the app opens without it
 
     count_parts = scan_parts(pixels, frames, psutil.virtual_memory().available)
     if count_parts > 1:

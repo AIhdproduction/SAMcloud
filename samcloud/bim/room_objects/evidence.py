@@ -19,6 +19,8 @@ from typing import Any
 
 import numpy as np
 
+from samcloud.core.outdated import is_outdated
+
 _LOGGER = logging.getLogger(__name__)
 
 # ``scalar_class`` indices of the indoor class set (own classes of a project are appended, these never move)
@@ -216,7 +218,7 @@ def _instance_labels(path: Path) -> dict[int, str]:
 
 def _depth_voxels(products: Path, frame: Any, min_views: int, low: float, high: float) -> tuple[np.ndarray | None, np.ndarray | None]:
     path = products / "depth" / "depth_points.npz"
-    if not path.is_file():
+    if not path.is_file() or is_outdated(products, "depth"):
         return None, None
     try:
         with np.load(path, allow_pickle=False) as data:

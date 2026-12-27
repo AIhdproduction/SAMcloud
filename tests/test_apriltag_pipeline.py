@@ -222,7 +222,7 @@ def _run_panorama_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag_resu
     gravity_calls: list[Path] = []
     _stub_colmap(monkeypatch)
     monkeypatch.setattr(pipeline, "resolve_input_images", lambda *_args: (cubemap, True, 256))
-    monkeypatch.setattr(pipeline, "_apriltag_step", lambda model0, *_a, **_k: tag_result_factory(model0))
+    monkeypatch.setattr(pipeline, "_apriltag_step", lambda model0, _sparse, _images, _control, report_dir, **_k: tag_result_factory(model0, report_dir))
     monkeypatch.setattr(
         pipeline, "_align_panorama_gravity",
         lambda sparse_dir, model0, report_dir: gravity_calls.append(model0) or (
@@ -239,13 +239,13 @@ def _run_panorama_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag_resu
 
 
 def test_successful_tag_georeference_skips_panorama_gravity_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    georeferenced = lambda model0: pipeline.TagStepResult(model0, {"mode": "georef"}, True, False)  # noqa: E731
+    georeferenced = lambda model0, _report_dir: pipeline.TagStepResult(model0, {"mode": "georef"}, True, False)  # noqa: E731
 
     assert _run_panorama_main(tmp_path, monkeypatch, georeferenced) == []
 
 
 def test_scale_only_tag_result_keeps_panorama_gravity_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    scaled = lambda model0: pipeline.TagStepResult(model0, {"mode": "scale"}, False, False)  # noqa: E731
+    scaled = lambda model0, _report_dir: pipeline.TagStepResult(model0, {"mode": "scale"}, False, False)  # noqa: E731
 
     assert len(_run_panorama_main(tmp_path, monkeypatch, scaled)) == 1
 
@@ -258,8 +258,8 @@ def _scale_report(mode: str) -> dict:
 
 
 def _tag_step_writing_report(tmp_path: Path, mode: str, georeferenced: bool):
-    def factory(model0: Path):
-        pipeline.save_tag_report(tmp_path / "reports" / "apriltag_report.json", _scale_report(mode))
+    def factory(model0: Path, report_dir: Path):
+        pipeline.save_tag_report(report_dir / "apriltag_report.json", _scale_report(mode))
         return pipeline.TagStepResult(model0, {"mode": mode}, georeferenced, False)
     return factory
 
@@ -355,7 +355,7 @@ def test_apriltag_step_with_local_csv_georeferences_without_georeference_file(tm
 
 
 def test_local_tag_georeference_skips_panorama_gravity_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    local = lambda model0: pipeline.TagStepResult(model0, {"mode": "georef"}, True, False)  # noqa: E731
+    local = lambda model0, _report_dir: pipeline.TagStepResult(model0, {"mode": "georef"}, True, False)  # noqa: E731
 
     assert _run_panorama_main(tmp_path, monkeypatch, local) == []
     assert not (tmp_path / "products" / "georeference.json").exists()
