@@ -864,6 +864,15 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
     return progress
 
 
+def _remaining_seconds(snapshot: dict, now: float) -> float | None:
+    """Remaining time of the run. DXF/IFC and AI review have no share to measure, only an expected end; once that has
+    passed there is no number (-1) instead of a wrong one."""
+    if not snapshot.get("export_until"):
+        return snapshot.get("eta_seconds")
+    left = float(snapshot["export_until"]) - now
+    return left if left > 0 else -1.0
+
+
 def _format_span(seconds: float | None) -> str:
     """Duration as "1h 05m" / "2m 05s" (or the "calculating" text when unknown)."""
     if seconds is None or seconds < 0:
@@ -916,7 +925,7 @@ def _render_processing_progress(project: dict) -> None:
                 elapsed = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(started_at)).total_seconds())
             except ValueError:
                 pass
-        eta = snapshot.get("eta_seconds")
+        eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp())
         if eta is None:
             eta = elapsed * (100.0 - percent) / percent if elapsed and percent > 0 else None
         progress_bar.set_value(percent / 100.0)

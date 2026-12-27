@@ -88,6 +88,10 @@ def _write_progress(progress_file: Path | None, stage: str, detail: str = "") ->
     payload = _read_json(progress_file)
     payload.update({"percent": 100.0, "stage": stage, "detail": detail, "stage_key": None, "updated_at": time.time()})
     payload.setdefault("started_at", time.time())
+    if stage != STAGE_TEXT:
+        payload.update(export_until=None, eta_seconds=0.0)
+    elif not payload.get("export_until") and payload.get("export_seconds"):  # expected end, planned with the run
+        payload["export_until"] = time.time() + sum(payload["export_seconds"].values())
     try:
         progress_file.parent.mkdir(parents=True, exist_ok=True)
         progress_file.write_text(json.dumps(payload), encoding="utf-8")

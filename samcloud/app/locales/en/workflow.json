@@ -49,6 +49,7 @@
     "superpoint_vote": "Superpoint voting",
     "geometry_refinement": "Geometric refinement",
     "dxf_ifc": "DXF/IFC export",
+    "ai_review": "AI review",
     "scan_import": "Importing the scan",
     "scan_cloud": "Writing the point cloud",
     "scan_images": "Preparing the scan images",

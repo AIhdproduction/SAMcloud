@@ -159,7 +159,8 @@ def test_every_planned_stage_maps_to_exactly_one_phase() -> None:
     for rates in CAPTURE_DEFAULT_RATES.values():
         keys |= set(rates)
     assert "superpoint_vote" in keys
-    for key in sorted(keys):
+    export = {"dxf_ifc", "ai_review"}  # after the run, without a phase of the run
+    for key in sorted(keys - export):
         phases = [phase for phase, members in home._PHASE_STAGES.items() if key in members]
         assert len(phases) == 1, f"{key} belongs to {phases}"
     assert _planned_keys() <= set(DEFAULT_RATES)  # a planned stage without a rate would plan 1 s per unit

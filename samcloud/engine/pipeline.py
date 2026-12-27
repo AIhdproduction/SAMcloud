@@ -80,7 +80,7 @@ from samcloud.pointcloud.georeference import (
     georeference_is_control_point_based, load_georeference, save_georeference,
 )
 from samcloud.engine import alignment_switch
-from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, stage_units
+from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, stage_units, stereo_units, time_range
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
 
@@ -222,7 +222,9 @@ def _command_failed(cmd, code: int) -> NoReturn:
 
 
 def _splat_requested(args) -> bool:
-    """The optional splat step (project setting ``splat.enabled``)."""
+    """The optional splat step (project setting ``splat.enabled``; ``args.splat`` before there is a project)."""
+    if getattr(args, "splat", None) is not None:
+        return bool(args.splat)
     from samcloud.core.project_manager import PROJECT_FILENAME
     from samcloud.splat.settings import read_splat_settings
 
@@ -257,6 +259,7 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
         if progress:
             progress.begin("splat")
             progress.update(84, "Creating splat")
+        started = time.perf_counter()
         result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(Path(args.outdir).resolve().parent)],
                      summary=summary, stage="Splat", allow_failure=True, cwd=PROJECT_ROOT)
         ok = result.returncode == 0
@@ -265,10 +268,21 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
             print("WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).")
             if progress and progress.estimator is not None:
                 progress.estimator.fail_stage()
+        elif progress and progress.estimator is not None and time.perf_counter() - started < .8 * _splat_seconds(args):
+            progress.estimator.set_units("splat", 0)  # finished steps were taken over: this time teaches nothing
     except Exception as error:  # noqa: BLE001 - optional step
         print(f"WARNING: The splat step could not run: {error}")
         if isinstance(getattr(summary, "settings", None), dict):
             summary.settings["splat"] = "failed"
+
+
+def _splat_seconds(args) -> float:
+    """Computing time of the finished splat, 0 when unknown."""
+    try:
+        path = Path(args.outdir).resolve() / "splat" / "splat_meta.json"
+        return float(json.loads(path.read_text(encoding="utf-8"))["total_s"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return 0.0
 
 
 def _siftgpu_chosen(args, features_config: dict) -> bool:
@@ -278,16 +292,52 @@ def _siftgpu_chosen(args, features_config: dict) -> bool:
 
 
 def _dense_fusion_units(images: int, size: int, capture_type: str) -> float:
-    """Images, more for large cube faces and when the maps must be read from disk (one thread, measured 1.8 x)."""
+    """Images by the size of their maps, more when the maps must be read from disk (one thread, measured 1.8 x)."""
     import psutil
 
     from samcloud.acquisition.preflight import PANORAMA_FACE_MAP_FRACTION
     from samcloud.colmap.alignment import fusion_fits_memory
 
     panorama = capture_type == "panorama_360"
-    units = images * (size / 1232) ** 2 if panorama else float(images)  # 360 times were learned with 1232 px faces
+    units = images * (size / (1232 if panorama else 2900)) ** 2  # the sizes most times were learned with
     pixels = images * size**2 * (PANORAMA_FACE_MAP_FRACTION if panorama else 0.75)  # photos are 4:3
     return units if fusion_fits_memory(pixels, psutil.virtual_memory().available) else units * 1.8
+
+
+def _export_plan(args, num_images: int, capture_type: str) -> list[tuple[str, float]]:
+    """DXF/IFC and AI review after the run, as far as they are switched on (``auto_dxf_time``: before there is a project)."""
+    request = _AUTO_DXF_REQUEST or {}
+    if not getattr(args, "auto_dxf_time", request.get("enabled", False)):
+        return []
+    plan = [("dxf_ifc", float(num_images))]
+    try:
+        from samcloud.dxf.ai_review import check_active, resolve_settings, run_override
+
+        chosen, project = getattr(args, "ai_review", None), request.get("project_dir")
+        override = run_override(None if chosen is None else chosen == "1", project)
+        if check_active(override, resolve_settings(ai_review=override, project_dir=project))[0]:
+            plan.append(("ai_review", 1.0))
+    except Exception as error:  # noqa: BLE001 - only an estimate
+        print(f"WARNING: The time of the AI review is not planned: {error}")
+    return plan
+
+
+def expected_run_time(
+    capture_type: str, image_count: int, size: int, *, class_set: str = "auto", splat: bool = False, auto_dxf: bool = True,
+    engine: str = "sam3", **sources,
+) -> tuple[float, float]:
+    """Shortest and longest expected seconds of a new project, with the same plan and learned rates as its run.
+    ``sources``: ``images``/``video``/``recording`` and ``frame_interval`` as on the command line."""
+    if class_set == "auto":
+        class_set = "outdoor" if capture_type == "drone_gps" else "indoor"
+    args = argparse.Namespace(
+        capture_type=capture_type, class_set="indoor" if class_set == "both" else class_set, combined=class_set == "both",
+        control_points_mode="none", stop_after_alignment=False, geometry_refinement="1" if capture_type == "drone_gps" else "0",
+        splat=splat, auto_dxf_time=auto_dxf and engine != "flurseg",
+        **{"images": None, "video": None, "recording": None, "panorama_images": None, "panorama_video": None, **sources})
+    estimator = _build_estimator(args, image_count, load_global_config("colmap.yml"), resume=False, dense_max_image_size=size,
+                                 prepare_units=_estimate_prepare_work(args)[0])
+    return time_range([*estimator.plan, *estimator.export], estimator.rates)
 
 
 def _build_estimator(
@@ -320,6 +370,7 @@ def _build_estimator(
         matching = "exhaustive" if strategy == "exhaustive" or (strategy == "auto" and num_images <= 300) else "spatial"
         overlap = 60
     automatic = args.control_points_mode == "automatic"
+    combined = bool(getattr(args, "combined", False))
     plan: list[tuple[str, float]] = []
     if not resume:
         if prepare_units is not None:
@@ -335,12 +386,13 @@ def _build_estimator(
         plan.append(("control_points", num_images))
     plan.append(("undistortion", num_images))
     if not args.stop_after_alignment:
-        plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
-                                              num_iterations=iterations, geometric_consistency=geometric)),
+        plan += [("dense_stereo", stereo_units(num_images, size, capture_type, num_iterations=iterations,
+                                               geometric_consistency=geometric)),
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
-        plan.append(("classification", classification_units(num_images, size, capture_type, getattr(args, "class_set", None),
+        plan.append(("classification", classification_units(num_images, size, capture_type,
+                                                            "both" if combined else getattr(args, "class_set", None),
                                                             int(getattr(args, "sam_tile_size", 1008)),
                                                             float(getattr(args, "sam_tile_min_overlap", 0.2)))))
         if _depth_prior_settings(args) is not None:
@@ -360,8 +412,11 @@ def _build_estimator(
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
                         feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
-                        depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
-        photos=num_images,
+                        depth_provider=(_depth_prior_settings(args) or {}).get("provider"),
+                        video=bool(getattr(args, "video", None)) or any(
+                            item["type"] == "video" for item in getattr(args, "recording", None) or [])),
+        photos=num_images, passes=2 if combined else 1,
+        export=[] if args.stop_after_alignment else _export_plan(args, num_images, capture_type),
     )
 
 
@@ -1644,6 +1699,7 @@ def _resume_dense_stereo(
         dense_max_image_size, summary, capture_type=getattr(args, "capture_type", None),
     )
     if progress:
+        progress.estimator.set_units("dense_stereo", 0)  # only the missing maps were computed: this time teaches nothing
         progress.begin("dense_fusion")
         progress.update(78, "Fusing dense cloud")
     _fuse_dense(colmap, dense_dir, dense_config, getattr(args, "capture_type", None), summary,
@@ -4560,9 +4616,9 @@ def main():
                                          if is_panorama else sum(source["count"] for source in manifest["sources"])
                                          if manifest is not None else num_images)
             progress.finish()
-            progress.estimator.replan(_build_estimator(
-                args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
-            ).plan, num_images)
+            real = _build_estimator(args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size)
+            progress.estimator.replan(real.plan, num_images)
+            progress.estimator.export, progress.estimator.passes = real.export, real.passes
         else:
             progress.estimator = _build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
@@ -5253,12 +5309,21 @@ def _record_environment_stage(project_dir: Path, progress_file, result: dict | N
                 payload = {}
             payload.update({
                 "percent": 100.0, "stage": "Umgebungsmodell", "detail": status,
-                "stage_key": None, "updated_at": time.time(), "environment_model": stage,
+                "stage_key": None, "updated_at": time.time(), "environment_model": stage, "export_until": None, "eta_seconds": 0.0,
             })
             progress_path.parent.mkdir(parents=True, exist_ok=True)
             progress_path.write_text(json.dumps(payload), encoding="utf-8")
         except (OSError, ValueError, TypeError):
             pass
+
+
+def _learn_export(total: float, reviews: list[dict]) -> None:
+    """Keep the times of the finished DXF/IFC and of its complete AI reviews for the next estimate."""
+    if _ACTIVE_PROGRESS is None or _ACTIVE_PROGRESS.estimator is None:
+        return
+    seconds = sum(float(review.get("seconds") or 0) for review in reviews)
+    complete = all(review.get("status") in ("ok", "no_changes") for review in reviews)
+    _ACTIVE_PROGRESS.estimator.learn_export({"dxf_ifc": total - seconds, "ai_review": seconds if complete else 0.0})
 
 
 def _environment_inputs(project_dir: Path) -> tuple[str, Path]:
@@ -5295,16 +5360,22 @@ def run_auto_dxf_stage() -> None:
         result = None
         error = None
         try:
-            from samcloud.engine.auto_dxf import pipeline_run_completed
+            from samcloud.engine.auto_dxf import STAGE_TEXT, _write_progress, pipeline_run_completed
             if not pipeline_run_completed(request["project_dir"], request["started"]):
                 return
             from samcloud.drone.run_environment import run_environment
             # finished steps count only for the same cloud, coordinates and settings (the AI review costs quota)
             inputs, record = _environment_inputs(request["project_dir"])
+            _write_progress(request["progress_file"] and Path(request["progress_file"]), STAGE_TEXT)
             same = record.is_file() and record.read_text(encoding="utf-8").strip() == inputs
             result = run_environment(request["project_dir"], steps=None, resume=same)
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(inputs, encoding="utf-8")
+            if not same:
+                steps = result.get("steps") or {}
+                if all(step.get("status") != "failed" for step in steps.values()):
+                    review = steps.get("ai_review") or {}
+                    _learn_export(time.perf_counter() - started, [{**(review.get("outputs") or {}), "seconds": review.get("seconds")}])
         except Exception as caught:  # noqa: BLE001 - the classified cloud remains a valid successful result
             error = caught
             print(f"WARNING: Umgebungsmodell konnte nicht erstellt werden: {caught}", flush=True)
@@ -5316,7 +5387,9 @@ def run_auto_dxf_stage() -> None:
         return
     try:
         from samcloud.engine.auto_dxf import run_after_pipeline
-        run_after_pipeline(request["project_dir"], progress_file=request["progress_file"], not_before=request["started"])
+        result = run_after_pipeline(request["project_dir"], progress_file=request["progress_file"], not_before=request["started"])
+        if result and result["status"] == "completed":
+            _learn_export(result["total_seconds"], result.get("ai_review") or [])
     except Exception as error:
         print(f"DXF/IFC export (automatic) could not run: {error}", flush=True)
 

@@ -49,6 +49,7 @@
     "superpoint_vote": "Superpoint-Abstimmung",
     "geometry_refinement": "Geometrische Verfeinerung",
     "dxf_ifc": "DXF/IFC-Export",
+    "ai_review": "KI-Prüfung",
     "scan_import": "Scan importieren",
     "scan_cloud": "Punktwolke schreiben",
     "scan_images": "Scan-Bilder vorbereiten",

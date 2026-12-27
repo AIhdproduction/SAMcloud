@@ -12,8 +12,7 @@ from typing import Callable
 
 from samcloud.engine.tiles import effective_tile_size, iter_tiles, whole_image_limit
 
-# Seconds per unit measured on the Gruettistrasse test project
-# (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
+# Seconds per unit, for runs without a capture type. Learned rates override all starting rates in this file.
 DEFAULT_RATES: dict[str, float] = {
     "prepare_images": 0.002,       # per image (listing/loading; 360: see PANORAMA_RATES)
     "feature_extraction": 2.5,     # per image (CPU SIFT, 12 MP; SiftGPU took 0.2)
@@ -35,44 +34,78 @@ DEFAULT_RATES: dict[str, float] = {
     "geometry_refinement": 0.47,   # per image
 }
 
+# The starting rates per capture type are medians over finished projects (RTX 4090, 2026-11/12), every project counted
+# once, a fifth of them held back to check the result; where the check was worse, the earlier rate stayed. The last step of a run includes what follows without a step of its
+# own (depth evidence, clean-up, class rules, 3D lines).
+PHOTO_RATES: dict[str, float] = {
+    **DEFAULT_RATES,
+    "dense_stereo": 18.5,
+    "dense_fusion": 1.4,           # per image of 2900 px
+    "splat": 2.8,
+    "classification": 37.0,        # per photo of 12 SAM tiles (3.1 s per tile)
+    "point_cleaning": 1.6,
+    "depth_fill": 0.7,
+    "superpoint_vote": 0.75,
+    "geometry_refinement": 3.2,
+    "dxf_ifc": 5.0,                # per image: outdoor model, DXF and IFC
+    "ai_review": 13000.0,          # per project
+}
+
 # Separate starting rates and separately learned rates per capture type: a
 # 360 run (1024 px cubemap faces, exhaustive rig matching, ~160 indoor SAM
 # prompts) must never overwrite the drone rates or vice versa.
-# panorama_360 measured on test_home (1350 faces, RTX 4090, 2026-11-06/07).
 PANORAMA_RATES: dict[str, float] = {
     **DEFAULT_RATES,
     "prepare_images": 1.0,         # per second expected by samcloud.acquisition.panorama.panorama_prepare_seconds
-    "feature_extraction": 0.4,       # CPU SIFT, 1232 px faces
+    "feature_extraction": 0.2,     # CPU SIFT, one run with 1920 px faces
     "matching": 0.006,             # per verified pair (exhaustive minus same-panorama pairs), own matcher
-    "mapping": 0.2,
+    "mapping": 0.2,                # 0.07 to 1, more in large buildings
     "tiepoint_filtering": 0.135,
     "undistortion": 0.004,
-    "dense_stereo": 38.0,          # per unit; small faces have a high per-view overhead
-    "dense_fusion": 0.17,
-    "classification": 3.5,         # per SAM tile, indoor classes; a face up to 2016 px is one tile
+    "dense_stereo": 13.0,          # per unit, see stereo_units
+    "dense_fusion": 0.31,          # per face of 1232 px
+    "splat": 2.8,                  # one run
+    "classification": 2.4,         # per SAM tile; a face up to 2016 px is one tile
     "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
-    "point_cleaning": 0.1,
+    "point_cleaning": 0.7,         # outdoors, with the ghost-layer clean-up
     "plane_fill": 0.05,
     "depth_fill": 0.4,
-    "surface_fusion": 0.15,
+    "surface_fusion": 0.1,
+    "superpoint_vote": 0.75,
+    "geometry_refinement": 0.8,
+    "dxf_ifc": 0.5,                # per face
+    "ai_review": 7000.0,           # per project
 }
 # Laser scans: measured on parts of two buildings (RTX 4090, 2026-12); panorama = six cube faces of 3-4k pixels.
 SCAN_RATES: dict[str, float] = {
-    "scan_import": 2.0,            # per million points in the files
+    "scan_import": 1.1,            # see scan_plan
     "classification": 2.6,         # per SAM tile (samcloud.scan.classify.tile_count), votes and rules included
-    "scan_cloud": 0.5,             # per million points in the files
+    "scan_cloud": 0.15,            # per million points in the files
     "scan_images": 20.0,           # per panorama (privacy masks and 3D lines)
-    "scan_full": 0.7,              # per million points in the files
+    "scan_full": 0.6,              # per million points in the files
+    "dxf_ifc": 5.0,                # per panorama
+    "ai_review": 290.0,            # per panorama (all storeys and the surroundings)
 }
+VIDEO_PREPARE_RATE = 0.9  # per frame taken from a normal video; photos need no preparation
 # Stages whose speed depends on the feature engine. Their plain keys in the file hold SiftGPU times, which are
 # up to 45 times shorter; every other engine learns under "<stage>@<engine>".
 ENGINE_STAGES = ("feature_extraction", "matching")
 
 CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
     "scan_tiles": SCAN_RATES,  # not "scan": rates stored under that name are per panorama
-    "drone_gps": {**DEFAULT_RATES, "classification": 30.0},  # Nomivox outdoor prompts on ~20 tiles per photo
-    "camera": {**DEFAULT_RATES, "classification": 30.0},
+    "drone_gps": {**PHOTO_RATES, "mapping": 4.0, "tiepoint_filtering": 1.3},
+    "camera": {**PHOTO_RATES, "mapping": 0.75, "tiepoint_filtering": 0.1, "undistortion": 0.01, "dense_fusion": 1.0,
+               "dxf_ifc": 0.5, "ai_review": 7000.0},  # two phone videos
     "panorama_360": PANORAMA_RATES,
+}
+
+# The time of these depends on the picture content or on another program, so it says nothing about the speed of the PC.
+UNSTEADY = frozenset({"mapping", "tiepoint_filtering", "control_points", "splat"})
+# How far the projects lie from the estimate (four of five within this factor), 1.5 where nothing is listed.
+SPREAD: dict[str, float] = {
+    "dense_stereo": 1.35, "classification": 1.35, "matching": 1.8, "mapping": 4.0, "tiepoint_filtering": 2.5, "dense_fusion": 1.7,
+    "splat": 1.8, "point_cleaning": 2.0, "surface_fusion": 2.5, "superpoint_vote": 2.0, "scan_import": 2.0, "scan_images": 2.5,
+    "dxf_ifc": 5.0, "ai_review": 2.5,
 }
 
 STAGE_LABELS: dict[str, str] = {
@@ -98,6 +131,8 @@ STAGE_LABELS: dict[str, str] = {
     "scan_cloud": "Punktwolke schreiben",
     "scan_images": "Scan-Bilder vorbereiten",
     "scan_full": "Punktwolke in voller Auflösung",
+    "dxf_ifc": "DXF/IFC-Export",
+    "ai_review": "KI-Prüfung",
 }
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
@@ -144,15 +179,46 @@ def stage_units(
     return float(images)
 
 
+def stereo_units(images: int, size: int, capture_type: str | None, **options) -> float:
+    """``stage_units`` of the depth maps. A cube face needs a fixed part of its time whatever its size: 1920 px take 1.9
+    times as long as 1232 px, not 2.4 times. Units of 1232 px stay the same, so learned rates stay valid."""
+    if capture_type != "panorama_360":
+        return stage_units("dense_stereo", images=images, max_image_size=size, **options)
+    return stage_units("dense_stereo", images=images, max_image_size=1232, **options) * (0.4 + 0.6 * (size / 1232) ** 2)
+
+
+def scan_plan(points: float, panoramas: int, tiles: float) -> list[tuple[str, float]]:
+    """Stages of a laser scan with ``points`` in millions. The import also reads every panorama, as long as 6.5 million points."""
+    return [("scan_import", points + 6.5 * panoramas), ("classification", tiles), ("scan_cloud", points),
+            ("scan_images", panoramas), ("scan_full", points)]
+
+
+def scan_time_range(points: int, panoramas: int, rates_path, *, auto_dxf: bool = True) -> tuple[float, float]:
+    """Expected seconds of a scan project from its file headers. The SAM tiles per panorama are only known during the
+    run: 18 to 95 in the finished projects, so the range is wide."""
+    plan = scan_plan(points / 1e6, panoramas, 36.0 * panoramas)
+    if auto_dxf:
+        plan += [("dxf_ifc", panoramas), ("ai_review", panoramas)]
+    return time_range(plan, RateStore(rates_path, profile="scan_tiles"), {"classification": 2.5})
+
+
+def time_range(work: list[tuple[str, float]], rates: "RateStore", spread: dict[str, float] | None = None) -> tuple[float, float]:
+    """Shortest and longest expected seconds. A slow run is slow in most stages (the scene, other work on the PC), so the
+    errors add up; with 15 % more at the top, four of five finished runs lie within."""
+    expected = [(rates.rate(name) * units, {**SPREAD, **(spread or {})}.get(name, 1.5)) for name, units in work]
+    return sum(seconds / factor for seconds, factor in expected), 1.15 * sum(seconds * factor for seconds, factor in expected)
+
+
 def classification_units(images: int, size: int, capture_type: str | None, class_set: str | None = None,
                          tile_size: int = 1008, overlap: float = 0.2) -> float:
-    """360 faces of ``size`` px: SAM tiles. Other photos: images, as their learned rates count them; one that is small
-    enough for a single tile takes the time of a tile instead of that of a large photo (~20 tiles)."""
+    """360 faces of ``size`` px: SAM tiles. Other photos (4:3): images of 12 tiles, about what their learned rates count.
+    With ``both`` the photos are classified twice, for inside and for outside."""
+    if class_set == "both":
+        return sum(classification_units(images, size, capture_type, side, tile_size, overlap) for side in ("indoor", "outdoor"))
     tile = effective_tile_size(size, size, tile_size, whole_image_limit(capture_type, class_set))
-    if capture_type == "panorama_360":
-        return float(images * len(list(iter_tiles(size, size, tile, overlap))))
-    rates = CAPTURE_DEFAULT_RATES.get(capture_type or "", {})
-    return images * (PANORAMA_RATES["classification"] / rates["classification"] if tile >= size and rates else 1.0)
+    square = capture_type == "panorama_360"
+    tiles = len(list(iter_tiles(size, size if square else round(size * .75), tile, overlap)))
+    return images * tiles / (1 if square else 12)
 
 
 class RateStore:
@@ -164,7 +230,7 @@ class RateStore:
     """
 
     def __init__(self, path: Path | None, alpha: float = 0.4, profile: str | None = None,
-                 feature_engine: str = "commercial", depth_provider: str | None = None) -> None:
+                 feature_engine: str = "commercial", depth_provider: str | None = None, video: bool = False) -> None:
         self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
                             for stage in ENGINE_STAGES}
         if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
@@ -172,11 +238,15 @@ class RateStore:
         if profile == "panorama_360":  # its plain key holds times per panorama, whatever the length of the video
             self._stored_key["prepare_images"] = "prepare_images@size"
             self._stored_key["classification"] = "classification@tile"  # plain key: per face, also of faces cut into 9 tiles
+        elif profile in ("drone_gps", "camera"):  # the plain key mixes photos (nothing to do) and frames of videos
+            self._stored_key["prepare_images"] = f"prepare_images@{'video' if video else 'photos'}"
         self.path = path
         self.alpha = alpha
         self.profile = profile
         defaults = CAPTURE_DEFAULT_RATES.get(profile, DEFAULT_RATES) if profile else DEFAULT_RATES
         self.rates: dict[str, float] = dict(defaults)
+        if video and profile in ("drone_gps", "camera"):
+            self.rates["prepare_images"] = VIDEO_PREPARE_RATE
         if path is not None and path.is_file():
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
@@ -233,10 +303,13 @@ class ProgressEstimator:
     clock: Callable[[], float] = time.monotonic
     own_speed: frozenset[str] = frozenset()  # stages whose speed says nothing about the others (GPU, not CPU)
     photos: int | None = None  # images of the run; the units of a stage can be tiles or time
+    export: list[tuple[str, float]] = field(default_factory=list)  # DXF/IFC and AI review, after the stages of the run
+    passes: int = 1  # of the classification: 2 with inside and outside
     stages: list[_Stage] = field(init=False)
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
     _loops: bool = field(init=False, default=False)
+    _classified: tuple[int, int] = field(init=False, default=(1, 0))  # pass and photo
 
     def __post_init__(self) -> None:
         self.stages = [_Stage(name, float(units)) for name, units in self.plan]
@@ -257,6 +330,10 @@ class ProgressEstimator:
         if stage is None:
             stage = _Stage(name, float(units or 1.0))
             self.stages.append(stage)
+        else:  # the stages run in the order of the plan: what a continued run left out is not to come
+            for earlier in self.stages[:self.stages.index(stage)]:
+                if earlier.status == "pending":
+                    earlier.status = "skipped"
         if units is not None:
             stage.units = float(units)
         stage.status, stage.started_at, stage.done_fraction = "running", self.clock(), 0.0
@@ -351,7 +428,12 @@ class ProgressEstimator:
             self.update(int(match.group(1)), int(match.group(2)))
             return True
         if stage.name == "classification" and (match := _PATTERNS["classification"].search(line)):
-            self.update(int(match.group(1)), int(match.group(2)))
+            number, photo = self._classified
+            done, total = int(match.group(1)), int(match.group(2))
+            if done < photo and number < self.passes:
+                number += 1
+            self._classified = number, done
+            self.update((number - 1) * total + done, self.passes * total)
             return True
         return False
 
@@ -361,7 +443,7 @@ class ProgressEstimator:
     def _speed_factor(self) -> float:
         predicted = actual = 0.0
         for stage in self.stages:
-            if stage.name not in self.own_speed and stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
+            if stage.name not in self.own_speed | UNSTEADY and stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
                 expected = self._expected(stage)
                 if expected >= 30.0:
                     predicted += expected
@@ -372,6 +454,18 @@ class ProgressEstimator:
 
     def _scaled(self, stage: _Stage, factor: float) -> float:
         return self._expected(stage) * (1.0 if stage.name in self.own_speed else factor)
+
+    def export_seconds(self) -> dict[str, float]:
+        return {name: round(self.rates.rate(name) * units, 1) for name, units in self.export}
+
+    def learn_export(self, seconds: dict[str, float]) -> None:
+        """Learn from the finished DXF/IFC and AI review; what did not run (0 s) teaches nothing."""
+        for name, units in self.export:
+            self.rates.update(name, seconds.get(name, 0.0), units)
+        try:
+            self.rates.save()
+        except OSError:  # only the learned rates of this run are lost
+            pass
 
     def snapshot(self) -> dict:
         """Return a JSON-serialisable progress snapshot for the dashboard."""
@@ -390,7 +484,8 @@ class ProgressEstimator:
             else:
                 stage_eta = max(prior_remaining - elapsed, prior_total * 0.05)
         pending = sum(self._scaled(item, factor) for item in self.stages if item.status == "pending")
-        eta = (stage_eta or 0.0) + pending
+        export = self.export_seconds()
+        eta = (stage_eta or 0.0) + pending + sum(export.values())
         done_seconds = now - self._run_started
         total = done_seconds + eta
         return {
@@ -401,6 +496,7 @@ class ProgressEstimator:
             "eta_seconds": round(eta, 1),
             "percent": round(100.0 * done_seconds / total, 1) if total > 0 else 100.0,
             "speed_factor": round(factor, 3),
+            "export_seconds": export,
             "stages": [
                 {
                     "key": item.name,
