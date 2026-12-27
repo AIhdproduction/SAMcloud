@@ -9,6 +9,8 @@
   "licence": {
     "commercial": "Lizenz der Kette: kommerziell nutzbar",
     "not_commercial": "Lizenz der Kette: nicht kommerziell nutzbar",
+    "commercial_short": "Kommerziell nutzbar",
+    "not_commercial_short": "Nicht kommerziell nutzbar",
     "commercial_hint": "Alle verwendeten Programme und Modelle erlauben die kommerzielle Nutzung (Pflichten siehe docs/licences.md).",
     "reason": {
       "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",

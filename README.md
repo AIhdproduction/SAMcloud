@@ -1436,7 +1436,7 @@ Additional attribution terms under AGPL-3.0 sections 7(b) and 7(c) apply; see [A
 - **Network use:** anyone who lets other people use a modified version over a
   network must offer them its source code (AGPL section 13).
 - **Commercial use:** the default chain contains no part for non-commercial use only; see
-  [docs/licences.md](docs/licences.md). The project page shows the status per project.
+  [docs/licences.md](docs/licences.md). The sidebar shows the status of the open project.
 - **Third-party components:** COLMAP, Ultralytics, the SAM 3 model weights,
   the FlurSeg/DINOv3 weights, Depth-Anything-V2 (Apache-2.0 code and Small
   weights, CC-BY-NC-4.0 Large weights), MoGe-2 (MIT), Potree and PotreeConverter,
