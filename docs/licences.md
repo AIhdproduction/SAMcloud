@@ -82,8 +82,8 @@ would also lose the CUDA dense reconstruction.
 
 ## Status of a project
 
-The project page and the processing report show whether the chain of this project allows commercial use, and what
-stands against it (`samcloud/core/licence_status.py`). The status comes from what the run recorded:
+The sidebar (above the names of the models; the reason is its tooltip) and the processing report show whether the
+chain of the open project allows commercial use, and what stands against it (`samcloud/core/licence_status.py`). The status comes from what the run recorded:
 
 | Record | Written by | Reason shown |
 |---|---|---|

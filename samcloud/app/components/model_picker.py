@@ -494,7 +494,7 @@ def _build_dialog(
         if name != current_provider():
             return
         models = list(models or [])
-        update_claude(models)
+        update_claude()
         infos = {info.id: info for info in models if getattr(info, "id", "")}
         state["infos"] = infos
         choices = choice_options(name, form_settings(), state["creds"], models)

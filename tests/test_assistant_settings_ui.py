@@ -347,14 +347,16 @@ async def test_claude_subscription_has_token_field_instead_of_api_key(
         assert "No token stored" in _element(user, "assistant-oauth-status").text
         assert not _element(user, "assistant-oauth-clear").enabled
         select = _element(user, "assistant-model-select")
-        assert list(select.options)[:4] == [
+        assert list(select.options)[:6] == [
             "auto-opus",
+            "claude-opus-5-6",
             "claude-opus-5-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
         ]
         assert (
-            select.options["auto-opus"] == "Automatic – newest Opus (claude-opus-5-5)"
+            select.options["auto-opus"] == "Automatic – newest Opus (claude-opus-5-6)"
             and select.value == "auto-opus"
         )
         _set(user, "assistant-oauth-token", token)
@@ -642,3 +644,31 @@ def test_fixed_model_switch_and_unknown_cost_warning(tmp_path, monkeypatch) -> N
     assert _shown(warning) and "cost limit does not apply" in warning.text
     assert element("assistant-price").text == "Price unknown"
     assert ai_settings.load_settings().model == settings.model
+
+
+def test_no_cli_warning_while_the_newest_opus_is_used(tmp_path, monkeypatch) -> None:
+    """The CLI bundled with the SDK names an older Opus; the runs use the shipped newest one all the same."""
+    from types import SimpleNamespace
+
+    from nicegui import Client, ui
+
+    _config_home(tmp_path, monkeypatch)
+    models = [ModelInfo(model_id) for model_id, _label in ai_settings.CLAUDE_MODELS]  # no alias found
+    monkeypatch.setattr(card, "get_provider", lambda *_: SimpleNamespace(list_models=lambda: models))
+
+    async def direct(call):
+        return call()
+
+    monkeypatch.setattr(card.run, "io_bound", direct)
+    settings = ai_settings.AssistantSettings(provider="claude_code", model=ai_settings.AUTO_OPUS)
+    refreshed = []
+    with Client(ui.page("/_claude_controls")).content as form:
+        provider = ui.select(["claude_code"], value="claude_code")
+        select = ui.select([ai_settings.AUTO_OPUS], value=ai_settings.AUTO_OPUS)
+        card.claude_controls(provider, select, ui.input(), settings, dict, lambda: refreshed.append(True))
+    warning = next(item for item in form.descendants() if "claude-model-warning" in item._markers)
+    discover = next(item.handler for item in select._event_listeners.values()
+                    if getattr(item.handler, "__name__", "") == "discover")
+    asyncio.run(discover())
+    assert refreshed and ai_settings.CLAUDE_MODELS[0][0] in select.options[ai_settings.AUTO_OPUS]
+    assert not _shown(warning) and warning.text == ""

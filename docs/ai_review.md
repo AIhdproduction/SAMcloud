@@ -355,7 +355,7 @@ values: `realism` (point cloud + photos) and `hygiene` (formal checks). Auto app
 compare both.
 
 **Shared review profile.** Every provider uses `review_provider_profiles.default`: 24 images per turn,
-four per call, a 1568 px long side, parallel tools, high effort (extra high for Opus 5.5), 32,000 output
+four per call, a 1568 px long side, parallel tools, high effort (extra high for Opus), 32,000 output
 tokens and a 600-second request timeout. Small context windows reduce these budgets. The review log and
 the report's `profile_reductions` list show the effective window and the reduced values.
 
@@ -685,8 +685,8 @@ keys, tokens or images in `products/assistant/<level>/review_session.json` (fiel
 
 Photos are only sent to models that can see images. SAMcloud checks this per provider: the Ollama capability "vision", the OpenRouter input modalities, known OpenAI vision families, and Claude always. Other models review with the point cloud only; the model list marks them "(no images)" and the report says so.
 
-Recommended models are listed first and marked "(recommended)". For Claude this is Opus 5.5; Sonnet 5.5 and Haiku 5.5
-can be chosen.
+Recommended models are listed first and marked "(recommended)". For Claude this is the newest Opus
+(currently Opus 5.6); Opus 5.5, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 can be chosen.
 
 Before a local Ollama review starts, SAMcloud checks the free GPU memory. If the model does not fit (for example while
 another GPU job runs), it uses a smaller installed vision model or reviews without photos, and logs it.
@@ -779,7 +779,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 |---|---|---|
 | `enabled` | `true` | AI assistant and review on / off |
 | `provider` | `claude_code` | `claude_code` (subscription), `ollama` (local), `anthropic` (API key), `openai`, `openrouter`, `other` |
-| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus. A stored provider never changes on its own: whoever still has the former default (Ollama) is asked once, in the project form and in the settings, whether to switch |
+| `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus: the API model list, or for the subscription the newest `opus` alias of the bundled and the installed Claude CLI, never older than the newest model SAMcloud ships with. A stored provider never changes on its own: whoever still has the former default (Ollama) is asked once, in the project form and in the settings, whether to switch |
 | `text_only` | `auto` | `auto` = photos for every model that sees images (chat and review), none for a text model; `true` with `text_only_set_by_user: true` = never send images (photos are always blurred) |
 | `auto_review` | `true` | automatic review during DXF / IFC generation |
 | `apply_mode` | `""` | project-level apply mode of a QA-passed chat proposal: `""` = legacy tier, `yes` = apply directly, `no` = keep pending, `auto` = only when measurably better |
@@ -838,7 +838,7 @@ Marked places, photos and focus are data for the model: they never extend what i
 | `other_api_kind` | `openai` | provider `other`: `openai` or `anthropic` |
 | `other_model` | `""` | provider `other`: model id of the endpoint |
 | `other_context_window` | `0` | provider `other`: context window in tokens; `0` = detect from the endpoint (`/props`, then `/v1/models`, fallback 32,768) |
-| `review_provider_profiles.default` | (shared) | shared review profile of all providers: `images_per_turn` 24, `images_per_call` 4, `image_long_side` 1568, `parallel_tool_calls` true, `review_effort` high, `max_output_tokens` 32000, `request_timeout_s` 600, `caching` true, `compact` false; per-model overrides under `models` (`claude-opus-5-5`: `xhigh`) |
+| `review_provider_profiles.default` | (shared) | shared review profile of all providers: `images_per_turn` 24, `images_per_call` 4, `image_long_side` 1568, `parallel_tool_calls` true, `review_effort` high, `max_output_tokens` 32000, `request_timeout_s` 600, `caching` true, `compact` false; per-model overrides under `models` (`claude-opus-5-6`, `claude-opus-5-5`: `xhigh`) |
 | `local_max_tool_calls_per_batch` | `0` | explicit cap of tool calls per review batch for all providers (legacy name); `0` = off, otherwise the model is asked to finalise its edits |
 | `recut_rooms_after_wall_edit` | `true` | re-cut adjacent room outlines (and so their floor and ceiling) to the edited wall faces after a wall move, turn or extension |
 | `dossier_canopy_candidates` | `false` | expose unproven outdoor canopy candidates as optional AI dossiers |

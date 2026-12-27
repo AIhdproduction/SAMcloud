@@ -83,9 +83,11 @@ def test_repo_defaults_file_matches_dataclass_defaults() -> None:
     assert data["auto_review"] is True and data["model"] == "auto-opus"
     assert data["ollama_url_default"] == "http://localhost:11434"
     assert set(data["base_urls"]) == {"anthropic", "openai", "openrouter"}
-    # only the published Claude 5.5 list prices (USD per million tokens), nothing invented
+    # only the published Claude 5.5 / 5.6 list prices (USD per million tokens), nothing invented
     prices = data.get("prices_usd_per_mtok") or {}
-    assert set(prices) == {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+    assert set(prices) == {"claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"}
+    assert prices["claude-opus-5-6"] == {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0}
+    assert prices["claude-sonnet-5-6"] == {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5}
     assert (
         prices["claude-opus-5-5"]["input"],
         prices["claude-opus-5-5"]["output"],

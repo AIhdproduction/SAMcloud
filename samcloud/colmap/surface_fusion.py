@@ -1597,13 +1597,21 @@ STAGE_MASKS_NAME = "surface_fusion_stages.npz"
 
 
 class _StageRecorder:
-    """Debug aid (off by default): surviving source indices + labels after every internal stage."""
+    """Point counts (total and per class) after every internal stage; with ``enabled`` (debug aid, off by default) also
+    the surviving source indices + labels."""
 
     def __init__(self, enabled: bool):
         self.enabled = enabled
         self.stages: list[tuple[str, np.ndarray, np.ndarray]] = []
+        self.counts: list[dict[str, Any]] = []
+
+    def count(self, name: str, labels: np.ndarray) -> None:
+        per_class = np.bincount(np.asarray(labels, dtype=np.uint8), minlength=1)
+        self.counts.append({"stage": name, "points": int(len(labels)),
+                            "per_class": {str(k): int(per_class[k]) for k in np.flatnonzero(per_class)}})
 
     def record(self, name: str, indices: np.ndarray, labels: np.ndarray) -> None:
+        self.count(name, labels)
         if self.enabled:
             self.stages.append((name, np.asarray(indices, dtype=np.int64).copy(),
                                 np.asarray(labels, dtype=np.uint8).copy()))
@@ -1722,6 +1730,8 @@ def consolidate_classified_cloud(
                 removed_by_mirror &= ~spared
             keep = ~removed_by_mirror
             vertex, points, source_indices = vertex[keep], points[keep], source_indices[keep]
+    stages.count("input", vertex["scalar_class"] if "scalar_class" in vertex.dtype.names
+                 else np.zeros(len(vertex), np.uint8))
     if stages.enabled:
         stages.record("phantom", source_indices, vertex["scalar_class"] if "scalar_class" in vertex.dtype.names
                       else np.zeros(len(source_indices), np.uint8))
@@ -1990,6 +2000,7 @@ def consolidate_classified_cloud(
     del vertex
     PlyData([PlyElement.describe(result, "vertex")], text=False).write(str(classified_ply))
     report["final_points"] = int(len(result))
+    report["stage_counts"] = stages.counts
     report["per_class"] = {str(int(k)): int(c) for k, c in zip(*np.unique(lab, return_counts=True))}
     if scores_path is not None and Path(scores_path).is_file():
         if mode == "extract":

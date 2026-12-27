@@ -41,9 +41,11 @@ PROVIDER_LABELS: dict[str, str] = {
 }
 # Stored selection only. Providers must receive a concrete model ID.
 AUTO_OPUS = "auto-opus"
-# The first fixed model is also the offline fallback for a first run.
+# The first fixed model is also the offline fallback and the oldest Opus the automatic choice falls back to.
 CLAUDE_MODELS: tuple[tuple[str, str], ...] = (
+    ("claude-opus-5-6", "Claude Opus 5.6"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
     ("claude-haiku-5-5", "Claude Haiku 5.5"),
 )
@@ -60,12 +62,14 @@ PREFERRED_MODELS: dict[str, tuple[str, ...]] = {
         "gpt-4.1",
         "gpt-4o",
     ),
-    "openrouter": (
-        "anthropic/claude-opus-5-5",
-        "anthropic/claude-sonnet-5-5",
+    "openrouter": (  # OpenRouter writes the version with a dot
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-sonnet-5.6",
+        "anthropic/claude-opus-5.5",
+        "anthropic/claude-sonnet-5.5",
         "openai/gpt-5.5",
         "openai/gpt-5",
-        "anthropic/claude-haiku-5-5",
+        "anthropic/claude-haiku-5.5",
     ),
 }
 # Ollama: the recommended local models, best first (all call tools and fit a 24 GB GPU). smtek/Qwen3.8-27B:Q3_K_XL is
@@ -760,12 +764,20 @@ def is_opus(model: str) -> bool:
     return bool(re.fullmatch(r"claude-(?:opus-[a-z0-9.-]+|[0-9.-]+-opus(?:-[0-9]+)?)", model))
 
 
+def opus_version(model: str) -> tuple[int, int]:
+    """``(major, minor)`` of ``claude-opus-<major>[-<minor>][-<date>]``; ``(0, 0)`` for any other id."""
+    match = re.match(r"claude-opus-(\d+)(?:-(\d{1,3})(?:-|$))?", model)
+    return (int(match[1]), int(match[2] or 0)) if match else (0, 0)
+
+
 def automatic_opus(provider: str, model: str) -> bool:
     return provider in CLAUDE_PROVIDERS and model in ("", AUTO_OPUS)
 
 
 def newest_opus(provider: str, models: list[Any] | None = None) -> str:
-    """Use the CLI alias or API release date, keeping the last successful ID across restarts."""
+    """Use the CLI alias or API release date, keeping the last successful ID across restarts.
+
+    Without a live answer the remembered ID counts only while it is not older than the newest shipped model."""
     if provider not in CLAUDE_PROVIDERS:
         raise ValueError("Expected a Claude provider")
     candidates = [m for m in models or [] if is_opus(str(getattr(m, "id", "")))]
@@ -781,7 +793,7 @@ def newest_opus(provider: str, models: list[Any] | None = None) -> str:
             path.write_text(latest.id, encoding="ascii")
         else:
             cached = path.read_text(encoding="ascii").strip()
-            if is_opus(cached):
+            if is_opus(cached) and opus_version(cached) >= opus_version(CLAUDE_MODELS[0][0]):
                 return cached
     except (OSError, UnicodeError):
         pass  # Missing or read-only cache must never block a run.

@@ -265,6 +265,7 @@ dense_reconstruction:
     class_majority_share: 0.5
     # Debug: save surviving source indices + labels after every fusion stage to
     # dense/surface_fusion_stages.npz (where do points vanish, e.g. mirrors). Off by default.
+    # The point counts per stage and class are always in surface_fusion.json (stage_counts).
     debug_stage_masks: false
   # Final indoor-only semantic cleanup. Geometry and RGB form superpoints;
   # broad classes vote inside them while fine classes remain protected.

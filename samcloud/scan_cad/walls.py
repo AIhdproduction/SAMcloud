@@ -812,6 +812,21 @@ def _gaps(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
     return found
 
 
+def _under_flat_ceiling(scan: ScanWalls, middle: np.ndarray, axis: np.ndarray, width: float, thickness: float, below: float = math.inf) -> bool:
+    """The ceiling (one lower than ``below``) passes over the gap without a step: no lintel is there."""
+    low = scan.ceiling[(scan.ceiling[:, 2] >= FRAME_HEAD_M[0]) & (scan.ceiling[:, 2] <= below)]
+    if len(low) == 0:
+        return False
+    tree, along = cKDTree(low[:, :2]), np.arange(-width / 2 + 0.05, width / 2 - 0.04, 0.05)[:, None] * axis
+    heights = []
+    for off in (-1, 0, 1):
+        far, at = tree.query(middle + along + off * (thickness / 2 + 0.30) * np.asarray((-axis[1], axis[0])), distance_upper_bound=0.08)
+        if float(np.mean(far < np.inf)) < 0.8:
+            return False
+        heights.append(float(np.median(low[at[far < np.inf], 2])))
+    return max(heights) - min(heights) <= 0.05
+
+
 def _corner_gaps(scan: ScanWalls) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
     """Free stretches (as :func:`_gaps`) between the end of a wall and the crossing wall ahead of it: a door front in a corner."""
     bands = [wall_band(scan.faces[wall.face], wall) for wall in scan.walls]
@@ -1177,8 +1192,8 @@ def scan_openings(scan: ScanWalls, known: list[Any], floor: np.ndarray, door: np
     heads = cKDTree(scan.frame_heads) if len(scan.frame_heads) else None
 
     def framed(middle: np.ndarray, axis: np.ndarray, width: float, thickness: float) -> bool:
-        """The head of a frame runs across the gap."""
-        if heads is None:
+        """The head of a frame runs across the gap.  A low ceiling that goes on at one height in front, across and behind is none."""
+        if heads is None or _under_flat_ceiling(scan, middle, axis, width, thickness, FRAME_HEAD_M[1]):
             return False
         stations = middle + np.arange(-width / 2 + 0.05, width / 2 - 0.04, 0.05)[:, None] * axis
         return float(np.mean(heads.query(stations, distance_upper_bound=thickness / 2 + 0.05)[0] < np.inf)) >= 0.8
@@ -1346,7 +1361,8 @@ def without_doors_on_leaves(openings: list[Any], upm: float) -> list[Any]:
 
 
 def settle_doors(scan: ScanWalls, openings: list[Any], upm: float, measured: Sequence[Any] = ()) -> list[Any]:
-    """The final doors and passages: an open stretch without a frame is a passage, one way has one door, no two openings overlap.
+    """The final doors and passages: an open stretch without a frame is a passage (a wide one
+    needs a lintel), one way has one door, no two openings overlap.
     ``measured``: the openings of the walls before their 3D refinement, which hands on the passages of the first pass; they are judged
     like the doors they were there, or a room of the first pass would be lost.
 
@@ -1376,6 +1392,9 @@ def settle_doors(scan: ScanWalls, openings: list[Any], upm: float, measured: Seq
     for index in sorted(ways, key=lambda index: (openings[index].evidence == PHOTO_DOOR, openings[index].width)):  # a photo tells no depth
         opening = openings[index]
         if opening.kind == "DOOR" and len(scan.rays) and open_way(opening):
+            if float(opening.width) / upm > OPEN_DOOR_M and _under_flat_ceiling(scan, np.asarray(opening.center, dtype=float) / upm, np.array(
+                    [math.cos(opening.axis_angle), math.sin(opening.axis_angle)]), float(opening.width) / upm, float(opening.wall_thickness) / upm):
+                continue  # floor and ceiling run on: a corridor opens into a room there, nothing stands in it
             opening = replace(opening, kind="passage", evidence=opening.evidence + (OPEN_DOOR if float(opening.width) / upm <= OPEN_DOOR_M else ""), **NO_LEAF)
         axis = np.array([math.cos(opening.axis_angle), math.sin(opening.axis_angle)])
         centre, first, last = np.asarray(opening.center, dtype=float) / upm, -float(opening.width) / upm / 2, float(opening.width) / upm / 2

@@ -459,6 +459,10 @@ def refinement_stages(run_metrics: Mapping[str, Any], warnings: Iterable[str] | 
     rows.append(entry)
     evidence = block("depth_evidence")
     rows.append(row("depth_evidence", evidence, "Depth evidence", added=evidence.get("points") if evidence else None))
+    levels = block("level_fill")
+    if levels is not None:  # runs since this stage exists
+        rows.append(row("level_fill", levels, "Level fill", before=levels.get("points"),
+                        after=levels.get("final_points"), added=levels.get("added_points")))
     marker = {"depth_fill": "Depth-Anything fill was skipped", "point_cleaning": "Point cleaning was skipped",
               "surface_fusion": "Surface fusion was skipped", "plane_fill": "Plane filling was skipped",
               "superpoint_vote": "Superpoint voting was skipped"}

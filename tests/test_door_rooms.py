@@ -297,6 +297,18 @@ def test_a_measured_room_joined_to_the_next_one_only_by_a_slit_is_kept(upm: floa
 
 
 @pytest.mark.parametrize("upm", UPMS)
+def test_floor_seen_through_a_slit_without_walls_of_its_own_is_no_room(upm: float) -> None:
+    grid = _grid(upm)
+    walls, (_hall, bath) = _two_measured_rooms(upm, 0.1)
+    bath = bath.intersection(_s(box(4.6, 0.0, 7.0, 6.0), upm))
+    walls.append(_s(box(7.0, 0.0, 9.0, 6.0), upm))
+    seen = _s(box(3.0, 2.0, 4.4, 4.0), upm)  # a part of the floor beyond, its sides end nowhere
+    cell = unary_union([seen, bath, _s(box(4.3, 2.94, 4.7, 3.06), upm)])
+    rooms, _ = door_bounded_rooms([cell], walls, [_opening("DOOR", (5.8, -0.1), 0.0, 0.9, 0.2, upm)], _floor([box(4.6, 0, 7, 6)], [], upm, grid), grid, upm)
+    assert _areas(rooms, upm) == pytest.approx([2.4 * 6.0], rel=0.02)
+
+
+@pytest.mark.parametrize("upm", UPMS)
 def test_unmeasured_ground_outside_the_wall_line_never_becomes_room_floor(upm: float) -> None:
     walls, openings, cores = _flat_with_hall("DOOR", upm)
     gap = _s(box(3.2, 5.9, 5.8, 6.3), upm)  # north wall above the hall not measured

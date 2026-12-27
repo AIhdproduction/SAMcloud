@@ -125,6 +125,25 @@ def test_options_isolate_the_cli_and_pass_the_token_without_api_key(monkeypatch:
     assert run.text == "OK" and record["closed"]
 
 
+@pytest.mark.parametrize(("model", "own", "expected"), [
+    ("claude-opus-5-6", None, "128000"),  # unknown to the bundled CLI, which would send 32000
+    ("claude-sonnet-5-6", None, "128000"),
+    ("claude-opus-5-5-20260101", None, "128000"),
+    ("claude-opus-6-1", None, "128000"),  # a newer Opus inherits the limit of the newest shipped one
+    ("some-other-model", None, None),  # no documented limit: the CLI decides
+    ("claude-opus-5-6", "", "128000"),
+    ("claude-opus-5-6", "64000", None),  # set by the user: inherited from the process, never overridden
+])
+def test_the_cli_gets_the_output_limit_of_the_model(monkeypatch, model, own, expected) -> None:
+    if own is None:
+        monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", own)
+    provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}])
+    provider.run_agent("s", "q", [], None, model=model, timeout=30)
+    assert record["options"]["env"].get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") == expected
+
+
 def test_without_token_the_cli_login_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, record = _provider(monkeypatch, [{"text": "OK", "result": ResultMessage(result="OK")}], token="")
     provider.run_agent("s", "q", [], None, model="claude-opus-5-5", timeout=30)
@@ -224,7 +243,8 @@ def test_ready_check_and_get_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ai_settings.is_configured(settings, {"claude_oauth_token": TOKEN}) is False
     provider = get_provider("claude_code", settings, {"claude_oauth_token": TOKEN})
     assert isinstance(provider, claude_code.ClaudeCodeProvider) and provider.agentic and provider.auth_kind == "token"
-    assert [info.id for info in provider.list_models()] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert [info.id for info in provider.list_models()] == [
+        "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
     assert provider.model_info("claude-opus-5-5").supports_tools and provider.model_info("claude-opus-5-5").supports_images
 
 
@@ -372,7 +392,7 @@ def test_question_images_go_as_one_user_message(monkeypatch: pytest.MonkeyPatch)
     assert image["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "/9j/LWpwZWc="}
 
 
-def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch, caplog) -> None:
+def test_cli_alias_is_resolved_without_a_prompt_and_a_stale_cli_changes_nothing(monkeypatch, caplog) -> None:
     provider, record = _provider(monkeypatch, [])
     monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
     monkeypatch.setattr(claude_code, "find_cli", lambda path: "fake-cli")
@@ -389,7 +409,7 @@ def test_cli_alias_is_resolved_without_a_prompt_and_stale_cli_warns(monkeypatch,
     assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
     alias.pop("resolvedModel")
     assert ai_settings.newest_opus("claude_code", provider.list_models()) == "claude-opus-6-1"
-    assert "Update the Claude CLI" in caplog.text
+    assert not [entry for entry in caplog.records if entry.levelname == "WARNING"]
 
 
 @pytest.mark.parametrize(("rows", "expected"), [
@@ -411,3 +431,54 @@ def test_cli_opus_alias_variants(monkeypatch, rows, expected) -> None:
     monkeypatch.setattr(provider._sdk().ClaudeSDKClient, "get_server_info", server_info, raising=False)
     models = provider.list_models()
     assert [model.id for model in models if model.alias == "opus"] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(("own", "installed", "expected"), [
+    ("claude-opus-5-5", "claude-opus-6-1", "claude-opus-6-1"),  # the CLI bundled with the SDK is behind
+    ("claude-opus-6-1", "claude-opus-5-5", "claude-opus-6-1"),
+    ("claude-opus-6-1", None, "claude-opus-6-1"),  # the installed CLI does not start
+    ("claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-6"),  # both behind: the shipped newest model
+])
+def test_newest_opus_of_the_bundled_and_the_installed_cli(monkeypatch, own, installed, expected) -> None:
+    provider, record = _provider(monkeypatch, [])
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path=None: "bundled")
+    monkeypatch.setattr(claude_code, "_installed_cli", lambda: "installed")
+
+    async def alias(cli=None):
+        if cli and installed is None:
+            raise OSError("broken CLI")
+        return installed if cli else own
+
+    monkeypatch.setattr(provider, "_opus_alias", alias)
+    models = provider.list_models()
+    assert ai_settings.newest_opus("claude_code", models) == expected
+    assert "prompts" not in record
+
+
+def test_an_explicit_cli_path_is_the_only_one_asked(monkeypatch) -> None:
+    provider, _record = _provider(monkeypatch, [])
+    provider.cli_path = "mine"
+    monkeypatch.setattr(claude_code, "sdk_available", lambda: True)
+    monkeypatch.setattr(claude_code, "find_cli", lambda path=None: path)
+    monkeypatch.setattr(claude_code, "_installed_cli", lambda: pytest.fail("another CLI was looked up"))
+    asked = []
+
+    async def alias(cli=None):
+        asked.append(cli)
+        return "claude-opus-6-1"
+
+    monkeypatch.setattr(provider, "_opus_alias", alias)
+    provider.list_models()
+    assert asked == [None]
+
+
+def test_installed_cli_behind_the_npm_shim(monkeypatch, tmp_path) -> None:
+    exe = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    monkeypatch.setattr(claude_code.os, "name", "nt")
+    monkeypatch.setattr(claude_code.shutil, "which",
+                        lambda name: str(tmp_path / "claude.CMD") if name == "claude" else None)
+    assert claude_code._installed_cli() is None
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    assert claude_code._installed_cli() == str(exe)

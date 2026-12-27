@@ -420,6 +420,7 @@ def test_compact_mode_and_fewer_images_follow_only_the_context_window(
 # ------------------------------------------------------------------------------------------------- profiles
 def test_profiles_per_provider_and_model() -> None:
     settings = ai_settings.load_settings()
+    assert review_profiles.profile_for(settings, "anthropic", "claude-opus-5-6").review_effort == "xhigh"
     claude = review_profiles.profile_for(settings, "anthropic", "claude-opus-5-5")
     assert (
         claude.review_effort == "xhigh"

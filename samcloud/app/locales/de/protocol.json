@@ -419,6 +419,7 @@
   "plane_fill": "Ebenen-Auffüllung",
   "surface_fusion": "Oberflächenfusion",
   "superpoint_voting": "Superpunkt-Abstimmung",
+  "level_fill": "Löcher in Boden und Decke schliessen",
   "superpoint_vote": "Superpunkt-Abstimmung",
   "depth_evidence": "Tiefenhinweise",
   "build_orthophoto": "Orthofoto erstellen",

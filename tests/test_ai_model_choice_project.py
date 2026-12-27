@@ -569,7 +569,7 @@ def test_claude_defaults_in_project_forms(tmp_path, monkeypatch) -> None:
         select = element(marker)
         assert select.visible and select.value == ai_settings.AUTO_OPUS
         assert list(select.options)[0] == ai_settings.AUTO_OPUS
-        assert "claude-opus-5-5" in select.options[select.value]
+        assert "claude-opus-5-6" in select.options[select.value]
     effort = element("create-ai-effort")
     assert effort.value == "high"
     select = element("create-claude-model")

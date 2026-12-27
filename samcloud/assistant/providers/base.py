@@ -44,30 +44,45 @@ OLLAMA_THINK_LEVELS: tuple[str, ...] = ("off", "on")
 
 # Context windows of the Claude models (shared by the API-key and the subscription adapter).
 CLAUDE_CONTEXT_TOKENS: dict[str, int] = {
+    "claude-opus-5-6": 1_000_000,
     "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000,
     "claude-sonnet-5-5": 1_000_000,
     "claude-haiku-5-5": 1_000_000,
 }
 DEFAULT_CLAUDE_CONTEXT_TOKENS = 200_000
+# Most output tokens of one request (thinking included), from the models overview of the Anthropic documentation.
+CLAUDE_MAX_OUTPUT_TOKENS: dict[str, int] = {
+    "claude-opus-5-6": 128_000,
+    "claude-opus-5-5": 128_000,
+    "claude-sonnet-5-6": 128_000,
+    "claude-sonnet-5-5": 128_000,
+    "claude-haiku-5-5": 128_000,
+}
 
 
-def claude_context_length(model: str) -> int:
-    """Context window of ``model``: longest matching prefix of :data:`CLAUDE_CONTEXT_TOKENS`, else the default.
-
-    Longest-prefix matching makes dated ids such as ``claude-opus-5-5-20260101`` resolve to their family."""
+def _claude_limit(table: dict[str, int], model: str) -> int | None:
+    """Entry of the longest matching prefix, so dated ids such as ``claude-opus-5-5-20260101`` resolve to their family;
+    an unknown Opus inherits from the newest shipped one.  ``None`` for any other model."""
     from samcloud.assistant.settings import CLAUDE_MODELS, is_opus
 
     name = str(model or "")
     best = max(
-        (prefix for prefix in CLAUDE_CONTEXT_TOKENS if name.startswith(prefix)),
+        (prefix for prefix in table if name.startswith(prefix)),
         key=len,
         default=CLAUDE_MODELS[0][0] if is_opus(name) else None,
     )
-    return (
-        CLAUDE_CONTEXT_TOKENS[best]
-        if best is not None
-        else DEFAULT_CLAUDE_CONTEXT_TOKENS
-    )
+    return table[best] if best is not None else None
+
+
+def claude_context_length(model: str) -> int:
+    """Context window of ``model`` (:data:`CLAUDE_CONTEXT_TOKENS`), else the default."""
+    return _claude_limit(CLAUDE_CONTEXT_TOKENS, model) or DEFAULT_CLAUDE_CONTEXT_TOKENS
+
+
+def claude_max_output(model: str) -> int | None:
+    """Output limit of ``model`` (:data:`CLAUDE_MAX_OUTPUT_TOKENS`); ``None`` when it is not documented here."""
+    return _claude_limit(CLAUDE_MAX_OUTPUT_TOKENS, model)
 
 
 @dataclass

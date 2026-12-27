@@ -103,6 +103,7 @@ review_provider_profiles:
     caching: true
     compact: false
     models:
+      claude-opus-5-6: {review_effort: xhigh}
       claude-opus-5-5: {review_effort: xhigh}
 review_max_turns: 4           # kept for old settings files (the batches replace the turn limit)
 claude_cli_path: ""           # optional path of claude.exe for the Claude subscription ("" = bundled with the SDK / PATH)
@@ -161,17 +162,27 @@ base_urls:
 # the provider's live list wins over this fallback.
 default_models:
   openai: ""          # e.g. "gpt-5.5" (must be an id your OpenAI account can use)
-  openrouter: ""      # e.g. "anthropic/claude-opus-5-5" (OpenRouter id)
+  openrouter: ""      # e.g. "anthropic/claude-opus-5.6" (OpenRouter id)
 # Prices in USD per million tokens, keyed by model-id prefix (the longest matching prefix wins); optional cache_read /
 # cache_write (default 0.1x / 1.25x of input). OpenRouter prices are read live from its /models endpoint.
 # 0 = no limit. A model without a known price is never blocked; its cost is logged as unknown.
 # The Claude subscription (claude_code) is not billed per token; its runs show the API-equivalent cost the CLI reports.
 prices_usd_per_mtok:
+  claude-opus-5-6:
+    input: 4.00
+    output: 20.00
+    cache_read: 0.20
+    cache_write: 5.00
   claude-opus-5-5:
     input: 4.00
     output: 20.00
     cache_read: 0.20
     cache_write: 5.00
+  claude-sonnet-5-6:
+    input: 2.00
+    output: 10.00
+    cache_read: 0.10
+    cache_write: 2.50
   claude-sonnet-5-5:
     input: 2.00
     output: 10.00

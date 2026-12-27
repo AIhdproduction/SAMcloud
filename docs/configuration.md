@@ -369,14 +369,17 @@ copy without touching the project.
 ## `class_profiles.yml`
 
 Per-class plausibility profiles and the indoor cleanup chain (`samcloud/engine/profiles`,
-`samcloud/engine/indoor_cleanup`). It has four parts:
+`samcloud/engine/indoor_cleanup`). It has five parts:
 
 | Part | Default | Content |
 |---|---|---|
 | `indoor`, `outdoor` | `enabled: false` | Generic class profiles (`checks`, `on_fail`, `conflicts` per class). Every class is listed as a neutral placeholder without checks, so the output is identical to a run without this section. `mode: audit` only reports. Validate with `python -m samcloud.engine.profiles validate --profiles <file>`. |
 | `indoor_cleanup` | `enabled: true`, `mode: apply` | Chain at the end of step 6, after the instance ids are attached; indoor runs only. A failing stage is reported and never stops the run; the report is `indoor_cleanup.json`. The step order is fixed in code; every step has `enabled` and `params`. |
 | `indoor_cleanup.guards` | `curtain` on, `pillar` on, `recipients` on, `mirror` off | Protection of curtain surfaces, real pillars (compact column clusters at least 1.2 m tall that reach the ceiling) and the class lists a step may reassign to; the mirror guard (frozen mirror planes) is off. |
-| `window_filter` | `enabled: true`, `mode: apply` | Removes points seen through windows to the outside (`samcloud/colmap/window_filter.py`): a point more than `margin_m` (0.25) behind a window plane is removed when at least `through_share` (0.8) of the cameras that confirm it by depth see it through an opening; points inside the floor / ceiling footprint never go. It runs after the cleanup chain and needs the dense workspace (skipped without it). |
+| `level_fill` | `enabled: true`, `mode: apply` | Closes holes of the floor and ceiling levels with the depth evidence in `products/depth` (`samcloud/engine/level_fill.py`), after the cleanup chain and before the window filter. Points are added only on a level the cloud already has, where at least `min_views` (2) views measured it, no camera looks through the place (`max_through`) and a camera sees it without a `blockers` class in between; a floor is only filled below a measured ceiling (`ceiling_reach_m`). Existing points stay as they are. Without a readable `free_space.npz` nothing is filled and the run says so. Cloud, scores and report change together: a failure restores the old files, after a crash the next start does. Finished project: `python -m samcloud.engine.level_fill --project <project>` (keeps the previous cloud in `products/classified/before_level_fill`, `--mode audit` only reports). The report is `level_fill.json`. |
+| `window_filter` | `enabled: true`, `mode: apply` | Removes points seen through windows to the outside (`samcloud/colmap/window_filter.py`): a point more than `margin_m` (0.25) behind a window plane is removed when at least `through_share` (0.8) of the cameras that confirm it by depth see it through an opening; points inside the floor / ceiling footprint never go. It runs after the cleanup chain and the level fill. Step 6 keeps the geometric depth maps for it (everything else of the stereo cache is freed before) and frees them right after it; without depth maps it is skipped. |
+
+Points in total and per class after every step are always in `reports/run_metrics.json` (`settings.point_counts`), those of the stages inside the surface fusion in `products/dense/surface_fusion.json` (`stage_counts`).
 
 The outdoor class `road marking` is a neutral placeholder in the outdoor profile like every other class. In the `levels` step `floor_secondary_min_share` (0.25) lets heights count from the own storey floor, the main floor plus further real floor levels.
 

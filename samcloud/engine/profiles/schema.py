@@ -75,7 +75,7 @@ ACTIONS: dict[str, dict[str, Any]] = {
 }
 STAGE_FLAGS = {"indoor": ("before_superpoint", "after_superpoint"), "outdoor": ("before_majority", "after_majority")}
 EXTRA_STAGE_FLAGS = {"indoor": ("after_instances",), "outdoor": ()}  # off unless switched on
-OTHER_SECTIONS = ("indoor_cleanup", "window_filter")  # top-level sections owned by other modules (not parsed here)
+OTHER_SECTIONS = ("indoor_cleanup", "level_fill", "window_filter")  # top-level sections owned by other modules (not parsed here)
 SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
     "indoor": {"component_voxel_m": 0.05, "neighbour_voxel_m": 0.05},
     "outdoor": {"component_voxel_m": 0.5, "neighbour_voxel_m": 0.5},
