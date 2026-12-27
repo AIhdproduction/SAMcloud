@@ -1289,7 +1289,8 @@ def _lintel_host(
     Used when hosting would need a wall that crosses another wall, when no wall is near the opening, or
     when the existing pieces are too short.  The segment follows the direction of ``reference`` (the wall
     the opening sits on) or the opening axis, has the wall thickness and ends at the faces of walls it
-    would otherwise cross; the opening shrinks to the free span in that case.
+    would otherwise cross; the opening shrinks to the free span in that case.  A free span inside
+    ``reference`` needs no wall of its own: the opening is cut into ``reference``.
     """
     ocfg = cfg["openings"]
     min_angle = cfg["walls"]["join"]["min_angle_deg"]
@@ -1393,7 +1394,9 @@ def _lintel_host(
     )
     measured = [(w.height, w.height_source) for w in neighbours if w.height]
     lintel_height, lintel_source = max(measured) if measured else (None, "storey")
-    wall = _Wall(
+    start = reference.along(c) if reference is not None else 0.0
+    inside = reference is not None and start + lo >= -0.02 and start + hi <= reference.length + 0.02
+    wall = reference if inside else _Wall(
         f"L_{opening.id}",
         c + d * lo,
         c + d * hi,
@@ -1418,6 +1421,8 @@ def _lintel_host(
         report.warnings.append(
             f"opening {opening.id}: lintel host clipped at crossing walls, width {opening.width_m:.2f} -> {hi - lo:.2f} m"
         )
+    if inside:  # shortened to the wall it sits in: a second wall there would leave the first one uncut in front of the opening
+        return wall, new_opening
     report.openings_lintel += 1
     why = (
         "axis inconsistent"
@@ -1624,7 +1629,8 @@ def _resolve_openings(
                 )
                 continue
             host, opening = made
-            walls.append(host)
+            if all(host is not wall for wall in walls):
+                walls.append(host)
         hosted[opening.id] = (host, opening)
     # a later bridge may have merged the host of an earlier opening into another wall
     for key, (wall, opening) in list(hosted.items()):
