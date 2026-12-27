@@ -318,8 +318,8 @@ def test_classification_time_follows_the_sam_tiles(tmp_path) -> None:
 
     from samcloud.engine.pipeline import _build_estimator
 
-    def seconds(capture, size, images=100):
-        args = Namespace(capture_type=capture, class_set="indoor", control_points_mode="none", stop_after_alignment=False, geometry_refinement="0",
+    def seconds(capture, size, class_set="indoor", images=100):
+        args = Namespace(capture_type=capture, class_set=class_set, control_points_mode="none", stop_after_alignment=False, geometry_refinement="0",
                          sam_tile_size=1008, sam_tile_min_overlap=0.2, depth_model="large")
         units = dict(_build_estimator(args, images, {}, resume=True, dense_max_image_size=size).plan)["classification"]
         return units * RateStore(None, profile=capture).rate("classification")
@@ -335,4 +335,24 @@ def test_classification_time_follows_the_sam_tiles(tmp_path) -> None:
     assert seconds("panorama_360", 1232) == seconds("panorama_360", 1920) == pytest.approx(350)
     assert seconds("panorama_360", 2048) == pytest.approx(9 * 350)
     assert seconds("drone_gps", 3200) == pytest.approx(3000)  # large photos as before
-    assert seconds("camera", 1920) == pytest.approx(350)      # a video frame is one tile
+    assert seconds("camera", 1920) == pytest.approx(350)      # one tile indoors
+    assert seconds("camera", 1920, "outdoor") == pytest.approx(3000) and seconds("camera", 1500, "outdoor") == pytest.approx(350)
+
+
+@pytest.mark.parametrize("capture, class_set, size", [("panorama_360", "indoor", 2048), ("drone_gps", "outdoor", 1400), ("camera", "indoor", 2000)])
+def test_photo_counter_shows_photos_not_units(tmp_path, capture, class_set, size) -> None:
+    from argparse import Namespace
+
+    from samcloud.engine.pipeline import ProgressTracker, _build_estimator
+
+    args = Namespace(capture_type=capture, class_set=class_set, control_points_mode="none", stop_after_alignment=False, geometry_refinement="0",
+                     sam_tile_size=1008, sam_tile_min_overlap=0.2, depth_model="large")
+    progress = ProgressTracker(tmp_path / "progress.json")
+    progress.estimator = _build_estimator(args, 7, {}, resume=True, dense_max_image_size=size)
+    real = _build_estimator(args, 1000, {}, resume=True, dense_max_image_size=size)
+    progress.estimator.replan(real.plan, 1000)
+    progress.begin("classification")
+    progress.estimator.update(500, 1000)
+    progress.write(force=True)
+    shown = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    assert (shown["photo_processed"], shown["photo_total"], shown["photo_percent"]) == (500, 1000, 50.0)

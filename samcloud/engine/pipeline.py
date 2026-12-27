@@ -152,9 +152,8 @@ class ProgressTracker:
             if snapshot.get("stage_key") is None:
                 payload["stage"] = self._stage
             current = next((item for item in snapshot["stages"] if item["status"] == "running"), None)
-            if current is not None and current["key"] == "classification":
-                stage_obj = self.estimator.current
-                total = int(round(stage_obj.units)) if stage_obj is not None else 0
+            if current is not None and current["key"] == "classification" and self.estimator.photos:
+                total = self.estimator.photos
                 payload["photo_total"] = total
                 payload["photo_processed"] = int(round(total * current["percent"] / 100.0))
                 payload["photo_percent"] = current["percent"]
@@ -341,7 +340,8 @@ def _build_estimator(
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
-        plan.append(("classification", classification_units(num_images, size, capture_type, int(getattr(args, "sam_tile_size", 1008)),
+        plan.append(("classification", classification_units(num_images, size, capture_type, getattr(args, "class_set", None),
+                                                            int(getattr(args, "sam_tile_size", 1008)),
                                                             float(getattr(args, "sam_tile_min_overlap", 0.2)))))
         if _depth_prior_settings(args) is not None:
             plan.append(("depth_prior", num_images))
@@ -361,6 +361,7 @@ def _build_estimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
                         feature_engine="siftgpu" if _siftgpu_chosen(args, colmap_config.get("features", {})) else "commercial",
                         depth_provider=(_depth_prior_settings(args) or {}).get("provider")),
+        photos=num_images,
     )
 
 
@@ -3053,6 +3054,11 @@ def _labels_arguments(args, dense_dir: Path) -> list[str]:
     return ["--labels-dir", str(dense_dir / "sam_labels")] if needed else []
 
 
+def _capture_arguments(args) -> list[str]:
+    """How the photos were taken decides up to which size they are classified in one piece."""
+    return ["--capture-type", str(getattr(args, "capture_type", None) or "")]
+
+
 def _depth_check_arguments(args) -> list[str]:
     """Normal-aware SAM label refinement for classify.py; nothing is passed while it is off (default)."""
     if str(getattr(args, "depth_check_normals", "0")) != "1":
@@ -4025,7 +4031,7 @@ def _classify_and_finish(
         "--engine", _classification_engine(args),
         "--background-threshold", str(args.background_threshold), "--query-threshold", str(args.query_threshold),
         "--summary-file", str(report_dir / "classification_summary.json"), "--out", str(classified_raw),
-        *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args)]
+        *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args), *_capture_arguments(args)]
     if args.threshold_sweep:
         classify_command.extend(["--threshold-sweep", args.threshold_sweep])
     if _writes_scores(args):
@@ -4106,7 +4112,7 @@ def _classify_outside(args, dense_dir: Path, sparse: Path, classified_output: Pa
          "--class-set", "outdoor", "--min-votes", str(args.min_votes), "--tile-size", str(args.sam_tile_size),
          "--tile-min-overlap", str(args.sam_tile_min_overlap), "--mode", args.classification_mode, "--engine", "sam3",
          "--background-threshold", str(args.background_threshold), "--query-threshold", str(args.query_threshold),
-         "--out", str(classified_output.with_name(OUTSIDE_CLOUD)), *_depth_check_arguments(args)],
+         "--out", str(classified_output.with_name(OUTSIDE_CLOUD)), *_depth_check_arguments(args), *_capture_arguments(args)],
         summary=summary, stage="SAM3 classification (outside)")
 
 
@@ -4551,7 +4557,7 @@ def main():
             progress.finish()
             progress.estimator.replan(_build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
-            ).plan)
+            ).plan, num_images)
         else:
             progress.estimator = _build_estimator(
                 args, num_images, colmap_config, resume=False, dense_max_image_size=dense_max_image_size,
@@ -5057,7 +5063,7 @@ def main():
          "--query-threshold", str(args.query_threshold),
          "--summary-file", str(report_dir / "classification_summary.json"),
          "--out", str(classified_raw),
-         *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args)]
+         *_labels_arguments(args, dense_dir), *_instance_arguments(args), *_depth_check_arguments(args), *_capture_arguments(args)]
     if args.threshold_sweep:
         classify_command.extend(["--threshold-sweep", args.threshold_sweep])
     if _writes_scores(args):

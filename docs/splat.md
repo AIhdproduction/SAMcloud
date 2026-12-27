@@ -35,7 +35,8 @@ Windows file; it then compiles its CUDA part on first use (not tested by us). Wi
 and finished splats can still be viewed and shared.
 
 Every run starts with the same test picture, before the hours of the masks. The app does it once per state of the environment
-and remembers the result (`projects/.samcloud_splat_check.json`). If gsplat cannot draw, run `setup_gsplat.bat` again.
+and remembers the result (`projects/.samcloud_splat_check.json`), but of the failures only a broken installation. Then run
+`setup_gsplat.bat` again and press "Check again" on the splat page.
 
 **PERF-GS** is set up as its own documentation says, with its environment in `.venv`. SAMcloud never changes that folder.
 It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks, photos read from disk instead of kept in

@@ -284,6 +284,7 @@ def test_gsplat_needs_its_python_the_known_version_and_a_graphics_card(tmp_path,
     python.write_text("x", encoding="utf-8")
     assert trainer.availability()["ok"]
     cards.reverse()
+    trainer._card_answers.clear()  # kept for some seconds
     assert trainer.availability()["reason_key"] == "splat.trainer.no_gpu"
     package.rename(package.with_name("gsplat-2.0.0.dist-info"))
     assert trainer.availability()["reason_key"] == "splat.trainer.gsplat_version"

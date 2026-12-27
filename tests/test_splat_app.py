@@ -551,3 +551,20 @@ def test_dead_job_whose_pid_was_given_away_does_not_block_the_splat(
     finally:
         other.kill()
         other.wait()
+
+
+@pytest.mark.anyio
+async def test_broken_trainer_can_be_checked_again_on_the_page(tmp_path, monkeypatch) -> None:
+    wanted, state = [], {"ok": False, "done": 0}
+    monkeypatch.setattr(trainer, "usable", lambda kind="gsplat": {"ok": state["ok"], "reason_key": "" if state["ok"] else trainer.CANNOT_DRAW, "path": ""})
+    monkeypatch.setattr(splat_jobs, "want_check", lambda kind, now=False: wanted.append(now))
+    monkeypatch.setattr(splat_jobs, "checks_done", lambda: state["done"], raising=False)
+    async with _page("/splat", _splat_route, _project(tmp_path), monkeypatch) as user:
+        await user.should_see("setup_gsplat.bat")
+        assert not _element(user, "splat-start").enabled
+        user.find(marker="splat-check-again").click()
+        await user.should_see("as soon as the graphics card is free")
+        assert wanted[-1] is True
+        state.update(ok=True, done=1)
+        await user.should_not_see(marker="splat-no-trainer", retries=30)
+        assert _element(user, "splat-start").enabled

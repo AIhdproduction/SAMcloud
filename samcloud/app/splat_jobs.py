@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock, Thread
@@ -34,8 +35,11 @@ _lock = RLock()
 _processes: dict[Path, subprocess.Popen] = {}
 _waiting: list[Path] = []  # shortcut: kept in memory only, a restart of the app forgets a run that has not started yet
 _start_errors: dict[Path, str] = {}
-_checked: list[Any] = []  # environments of gsplat this app has tested; after a restart a failed one gets another chance
+CHECK_AGAIN_S = 600.0  # a failed test drawing is repeated by itself when a page is opened, at most this often
+_checked: dict[str, float] = {}  # environments of gsplat this app has tested, and when
 _check_wanted = False
+_check_thread: Thread | None = None
+_checks_done = 0
 
 
 def _manager() -> Any:
@@ -150,35 +154,47 @@ def request(project_dir: Path | str, quality: str | None = None) -> None:
     tick()
 
 
-def want_check(kind: str) -> None:
-    """A page shows whether gsplat is there: test once per environment that it can also draw, see :func:`tick`."""
+def want_check(kind: str, *, now: bool = False) -> None:
+    """A page shows whether gsplat is there: test that it can also draw, see :func:`tick`.
+
+    Once per state of the environment, a failed one again after a while or at once with ``now``."""
     global _check_wanted
     if kind != "gsplat" or os.environ.get("SAMCLOUD_SPLAT_CHECK") == "0":
         return
-    now = trainer.environment()
-    known = trainer.last_check(now)
-    if now not in _checked and (known is None or known["error"]):
-        _checked.append(now)
+    environment = trainer.environment()
+    known, tested = trainer.last_check(environment), _checked.get(str(environment))
+    if now or ((known is None or known["error"]) and (tested is None or time.monotonic() - tested > CHECK_AGAIN_S)):
+        _checked[str(environment)] = time.monotonic()
         _check_wanted = True
 
 
+def checks_done() -> int:
+    """Rises with every finished test drawing, so that an open page can show its result."""
+    return _checks_done
+
+
 def _check_trainer() -> None:
+    global _checks_done
     try:
         trainer.check_drawing(trainer.CHECK_FILE.with_suffix(".log"), cwd=PROJECT_ROOT)
     except Exception as error:  # noqa: BLE001 - the page shows it, a run tests again itself
         LOGGER.warning("splat trainer check: %s", error)
+    finally:
+        _checks_done += 1
 
 
 def tick() -> None:
     """Every second for the whole app: start the next waiting run when nothing else uses the graphics card."""
-    global _check_wanted
+    global _check_wanted, _check_thread
     if not _waiting and not _check_wanted:
         return
     if busy():
         return
     if not _waiting:
-        _check_wanted = False
-        Thread(target=_check_trainer, name="splat-trainer-check", daemon=True).start()
+        if _check_thread is None or not _check_thread.is_alive():
+            _check_wanted = False
+            _check_thread = Thread(target=_check_trainer, name="splat-trainer-check", daemon=True)
+            _check_thread.start()
         return
     with _lock:
         project_dir = _waiting.pop(0)

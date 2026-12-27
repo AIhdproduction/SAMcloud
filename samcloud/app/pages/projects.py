@@ -510,7 +510,7 @@ def render() -> None:
                     @ui.refreshable
                     def splat_notes() -> None:
                         licence_note(licence_status(None, splat_trainer.value))
-                        trainer_note(splat_trainer.value)
+                        trainer_note(splat_trainer.value, splat_notes.refresh)
 
                     splat_trainer = ui.select(
                         trainer_options(), label=t("splat.trainer.label"), value=DEFAULT_TRAINER, on_change=splat_notes.refresh

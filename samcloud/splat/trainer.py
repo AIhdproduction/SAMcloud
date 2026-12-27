@@ -40,6 +40,12 @@ MIN_FREE_GPU_GB = 3.0
 MIN_FREE_RAM_GB = 8.0
 CHECK_FILE = PROJECT_ROOT / "projects" / ".samcloud_splat_check.json"  # last test drawing of gsplat
 CANNOT_DRAW = "splat.trainer.gsplat_broken"
+CHECK_FAILED = "splat.trainer.gsplat_check_failed"  # this time; says nothing about the installation
+_BROKEN = re.compile(r"No module named|cannot import name|DLL load failed|WinError (?:126|127|193)\b|undefined symbol"
+                     r"|not compiled with CUDA|no kernel image|driver on your system is too old", re.IGNORECASE)
+_PASSING = re.compile(r"WinError 1455|paging file|Auslagerungsdatei", re.IGNORECASE)  # too little memory to load a DLL
+CARD_SECONDS = 30.0  # the pages ask on every build, a query takes 65 ms and up to 8 s when the driver hangs
+_card_answers: dict[Any, tuple[float, Any]] = {}
 CUDA_OWN_GB = 0.8  # what CUDA itself takes beside the memory PyTorch counts
 
 _SSIM, _L1 = "shaders/losses/ssim_loss.slang", "shaders/losses/l1_l2_loss.slang"
@@ -157,7 +163,7 @@ def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
         version = _gsplat_version(root) if _python(root).is_file() else None
         if version != VERSIONS["gsplat"][1]:
             return answer("splat.trainer.gsplat_version" if version else "splat.trainer.gsplat_missing")
-        return answer("" if nvidia_smi("memory.total") else "splat.trainer.no_gpu")
+        return answer("" if _card("memory.total") else "splat.trainer.no_gpu")
     if not (root / "src" / "trainer").is_dir():
         return answer("splat.trainer.missing")
     if not _python(root).is_file():
@@ -168,15 +174,35 @@ def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
         same = False
     if not same:
         return answer("splat.trainer.wrong_version")
-    return answer("" if nvidia_smi("memory.total") else "splat.trainer.no_gpu")
+    return answer("" if _card("memory.total") else "splat.trainer.no_gpu")
+
+
+def _card(field: str) -> list[list[float]] | None:
+    """A fact of the graphics card that hardly changes, asked at most every ``CARD_SECONDS``."""
+    asked, answer = _card_answers.get((nvidia_smi, field), (0.0, None))
+    if not asked or time.monotonic() - asked > CARD_SECONDS:
+        answer = nvidia_smi(field)
+        _card_answers[nvidia_smi, field] = time.monotonic(), answer
+    return answer
+
+
+def _contents(folder: Path) -> list[Any]:
+    """Names in a folder, of files and installed packages with their time; not of other folders, Python fills them while it runs."""
+    try:
+        with os.scandir(folder) as entries:
+            return sorted([entry.name, *((entry.stat().st_size, entry.stat().st_mtime_ns) if entry.is_file() else (entry.stat().st_mtime_ns,) if entry.name.endswith(".dist-info") else ())]
+                          for entry in entries if entry.name != "__pycache__")
+    except OSError:
+        return []
 
 
 def environment(root: Path | None = None) -> list[Any]:
-    """What a test drawing of gsplat depends on: the folder, its installed packages and the graphics driver."""
+    """What a test drawing of gsplat depends on: the folder, what is installed in it and the graphics driver."""
     root = root or trainer_directory("gsplat")
     places = ("Lib/site-packages", "lib/python3*/site-packages")  # Windows, Linux
-    packages = sorted({folder.name for place in places for folder in (root / ".venv").glob(f"{place}/*.dist-info")})
-    return [str(root), packages, nvidia_smi("driver_version")]
+    packages = [folder for place in places for folder in sorted((root / ".venv").glob(place))]
+    contents = [_contents(folder / name) for folder in packages for name in (".", "gsplat", "torch/lib")]
+    return [str(root), hashlib.sha256(json.dumps(contents).encode("utf-8")).hexdigest()[:16], _card("driver_version")]
 
 
 def last_check(now: list[Any] | None = None) -> dict[str, Any] | None:
@@ -196,7 +222,7 @@ def usable(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
 def check_drawing(log: Path, *, cwd: Path) -> None:
     """Let gsplat draw a small picture (some seconds); the result is kept for :func:`usable`.
 
-    Raises :class:`SplatError`. Too little free memory is not kept: that says nothing about the installation."""
+    Raises :class:`SplatError`. Only a broken installation is kept: too little memory, a busy or hidden card pass."""
     tested, error = environment(), None
     try:
         run_worker(["check"], log, cwd=cwd, timeout_s=900, trainer="gsplat")
@@ -205,6 +231,8 @@ def check_drawing(log: Path, *, cwd: Path) -> None:
             raise
         if "out of memory" in str(failed).lower():
             raise SplatError("splat.error.gpu_memory", str(failed)) from failed
+        if not _BROKEN.search(str(failed)) or _PASSING.search(str(failed)):
+            raise SplatError(CHECK_FAILED, f"gsplat could not draw a test picture. {failed}") from failed
         error = failed
     try:
         write_json(CHECK_FILE, {"environment": tested, "error": str(error or "")})
@@ -259,7 +287,7 @@ def _cause(log: Path) -> str:
             place = (own or [place for _, place in places] or [""])[-1]
             found.append(line[:400] + (f" ({place})" if place else ""))
             break
-    return " | ".join(found or lines[-4:])
+    return " | ".join(found or lines[-4:]) or "it wrote no message, something outside ended it or it could not start"
 
 
 def run_worker(arguments: list[str], log: Path, *, cwd: Path, environment: dict[str, str] | None = None,

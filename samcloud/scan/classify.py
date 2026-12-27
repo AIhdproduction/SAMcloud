@@ -115,10 +115,10 @@ MOVERS = Vocabulary("movers", ["person", "vehicle"], [["person", "pedestrian", "
 # --------------------------------------------------------------------------- views and tiles
 
 def _tile_plan(view: View, plan: str) -> list[tuple[int, int, int, int]]:
-    from samcloud.engine.tiles import WHOLE_RASTER, effective_tile_size, iter_tiles
+    from samcloud.engine.tiles import effective_tile_size, iter_tiles
 
     if plan == "native":
-        return list(iter_tiles(view.size, view.size, effective_tile_size(view.size, view.size, TILE, WHOLE_RASTER), .2))
+        return list(iter_tiles(view.size, view.size, effective_tile_size(view.size, view.size, TILE), .2))
     if plan == "movers":
         return [(0, 0, view.size, view.size)]
     size = TILE if view.id == "pinhole" else round(view.size * TILE / COARSE_SIZE)

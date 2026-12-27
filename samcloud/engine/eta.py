@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from samcloud.engine.tiles import effective_tile_size, iter_tiles
+from samcloud.engine.tiles import effective_tile_size, iter_tiles, whole_image_limit
 
 # Seconds per unit measured on the Gruettistrasse test project
 # (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
@@ -144,10 +144,11 @@ def stage_units(
     return float(images)
 
 
-def classification_units(images: int, size: int, capture_type: str | None, tile_size: int = 1008, overlap: float = 0.2) -> float:
+def classification_units(images: int, size: int, capture_type: str | None, class_set: str | None = None,
+                         tile_size: int = 1008, overlap: float = 0.2) -> float:
     """360 faces of ``size`` px: SAM tiles. Other photos: images, as their learned rates count them; one that is small
     enough for a single tile takes the time of a tile instead of that of a large photo (~20 tiles)."""
-    tile = effective_tile_size(size, size, tile_size)
+    tile = effective_tile_size(size, size, tile_size, whole_image_limit(capture_type, class_set))
     if capture_type == "panorama_360":
         return float(images * len(list(iter_tiles(size, size, tile, overlap))))
     rates = CAPTURE_DEFAULT_RATES.get(capture_type or "", {})
@@ -231,6 +232,7 @@ class ProgressEstimator:
     rates: RateStore
     clock: Callable[[], float] = time.monotonic
     own_speed: frozenset[str] = frozenset()  # stages whose speed says nothing about the others (GPU, not CPU)
+    photos: int | None = None  # images of the run; the units of a stage can be tiles or time
     stages: list[_Stage] = field(init=False)
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
@@ -290,15 +292,15 @@ class ProgressEstimator:
         if stage is not None and stage.status in {"pending", "running"}:
             stage.units = float(units)
 
-    def replan(self, plan: list[tuple[str, float]]) -> None:
-        """Replace the pending stages by ``plan`` (e.g. with real image counts).
+    def replan(self, plan: list[tuple[str, float]], photos: int | None = None) -> None:
+        """Replace the pending stages by ``plan`` (e.g. with real image counts, then ``photos`` too).
 
         Stages that are running, done or skipped (such as a finished image
         preparation) are kept, so elapsed time and their share stay intact.
         """
         kept = [stage for stage in self.stages if stage.status != "pending"]
         names = {stage.name for stage in kept}
-        self.plan = list(plan)
+        self.plan, self.photos = list(plan), photos or self.photos
         self.stages = kept + [_Stage(name, float(units)) for name, units in plan if name not in names]
 
     def skip_stage(self, name: str) -> None:

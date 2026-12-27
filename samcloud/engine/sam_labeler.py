@@ -35,7 +35,7 @@ from ultralytics.models.sam import SAM3SemanticPredictor
 
 from samcloud.dxf.cancel import CancelToken, check_cancel
 from samcloud.core.images import read_stored
-from samcloud.engine.tiles import WHOLE_RASTER, compute_tile_starts, effective_tile_size, iter_tiles  # noqa: F401 - also imported from here
+from samcloud.engine.tiles import WHOLE_IMAGE, compute_tile_starts, effective_tile_size, iter_tiles  # noqa: F401 - also imported from here
 
 
 def aggregate_instances(inst_probs, conf_scores, query_threshold):
@@ -444,7 +444,7 @@ class SemanticLabeler:
         height, width = img.shape[:2]
         raster = np.zeros((height, width), dtype=np.uint8)
         best_conf = np.zeros((height, width), dtype=np.float32)
-        tiles = list(iter_tiles(width, height, effective_tile_size(width, height, self.tile_size, WHOLE_RASTER), self.min_overlap_frac))
+        tiles = list(iter_tiles(width, height, effective_tile_size(width, height, self.tile_size), self.min_overlap_frac))
         for index, (x0, y0, x1, y1) in enumerate(tiles, start=1):
             check_cancel(cancel)
             tile_raster, tile_conf = self._label_tile(img[y0:y1, x0:x1])
@@ -491,6 +491,8 @@ class SemanticLabeler:
 
 class HeadFusionLabeler:
     """Score projected points using SegEarth-OV3 SAM3 head fusion."""
+
+    whole_image = WHOLE_IMAGE  # tile lengths up to which an image stays in one piece, see tiles.whole_image_limit
 
     def __init__(self, class_names, unknown_id=0,
                  model_path=Path(__file__).resolve().parents[2] / "models" / "sam3.pt", conf=0.4,
@@ -647,7 +649,7 @@ class HeadFusionLabeler:
         stats = {"points": int(u.size), "tiles": 0, "masks": 0, "masks_used": 0, "capped_tiles": 0,
                  "instance_seconds": 0.0}
         self.last_score_stats = stats
-        for x0, y0, x1, y1 in iter_tiles(width, height, effective_tile_size(width, height, self.tile_size), self.min_overlap_frac):
+        for x0, y0, x1, y1 in iter_tiles(width, height, effective_tile_size(width, height, self.tile_size, self.whole_image), self.min_overlap_frac):
             selected = (u >= x0) & (u < x1) & (v >= y0) & (v < y1)
             if not np.any(selected):
                 continue

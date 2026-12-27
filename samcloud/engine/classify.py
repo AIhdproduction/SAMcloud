@@ -16,6 +16,7 @@ if not __package__:  # run as a plain script by pipeline.py
 from samcloud.core.storage import unshare
 from samcloud.classification.custom import upgrade_classes_config
 from samcloud.classification.profiles import NEVER_CLASSIFIED_ID
+from samcloud.engine.tiles import whole_image_limit
 
 if __package__:
     from .colmap_model import load_model
@@ -712,7 +713,7 @@ def make_point_labeler(args, class_names, unknown_id, prompts=None, fine_vocabul
             from flurseg_labeler import FlurSegLabeler
         print("      Engine: FlurSeg (own EoMT-DINOv3 model, config/flurseg.yml)")
         return FlurSegLabeler(class_names, unknown_id=unknown_id)
-    return HeadFusionLabeler(
+    labeler = HeadFusionLabeler(
         class_names,
         unknown_id=unknown_id,
         tile_size=args.tile_size,
@@ -723,6 +724,8 @@ def make_point_labeler(args, class_names, unknown_id, prompts=None, fine_vocabul
         instance_classes=instance_classes,
         instance_params=instance_params,
     )
+    labeler.whole_image = whole_image_limit(getattr(args, "capture_type", None), getattr(args, "class_set", None))
+    return labeler
 
 
 def save_screen_masks(path: Path, views: list[dict], xyz, error: Exception | None) -> None:
@@ -1111,6 +1114,7 @@ def main():
     ap.add_argument("--classes-json", required=True)
     ap.add_argument("--class-set", choices=("outdoor", "indoor"), default="outdoor",
                     help="semantic class set used for SAM3 prompts")
+    ap.add_argument("--capture-type", default="", help="how the photos were taken (panorama_360, drone_gps, camera)")
     ap.add_argument("--min-votes", type=int, default=1,
                     help="minimum agreeing images before a class is assigned; default 1 keeps single-view classifications")
     ap.add_argument("--tile-size", type=int, default=1008, help="tile size in pixels, should match SAM3's native input size")

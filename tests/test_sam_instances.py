@@ -180,7 +180,7 @@ def test_score_points_two_instance_masks_and_competition() -> None:
     assert meta[1]["pixel_count"] == 36
 
 
-def test_score_points_handles_two_tiles_and_offset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_score_points_handles_two_tiles_and_offset() -> None:
     """When an image requires two tiles, tile offsets must be correctly mapped to each tile's masks."""
     labeler = HeadFusionLabeler.__new__(HeadFusionLabeler)
     labeler.class_names = ["clutter", "furniture"]
@@ -198,7 +198,6 @@ def test_score_points_handles_two_tiles_and_offset(monkeypatch: pytest.MonkeyPat
     }
     labeler.last_instances = None
 
-    monkeypatch.setattr("samcloud.engine.sam_labeler.effective_tile_size", lambda *size: 100)  # so small an image stays whole otherwise
     # Image 160 x 100 with tile size 100 produces 2 tiles: (0, 0, 100, 100) and (60, 0, 160, 100).
     # Tile 0 has instance 0 at local tile x in [10, 30], y in [40, 60] -> mask cell x in [2, 6], y in [8, 12].
     # Tile 1 has instance 1 at local tile x in [60, 80], y in [40, 60] -> mask cell x in [12, 16], y in [8, 12].

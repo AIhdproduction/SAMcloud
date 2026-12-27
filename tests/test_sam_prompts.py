@@ -215,8 +215,9 @@ def test_images_up_to_two_tiles_are_classified_in_one_piece() -> None:
     def count(width, height, *whole):
         return len(list(sam_labeler.iter_tiles(width, height, sam_labeler.effective_tile_size(width, height, 1008, *whole), 0.2)))
 
-    assert count(1920, 1920) == count(1920, 1080) == count(2016, 2016) == 1
-    assert count(2017, 2017) == 9 and count(4000, 3000) == 20 and count(3000, 2250) == 12  # drones as before
+    assert count(1920, 1920, 2.0) == count(1920, 1080, 2.0) == count(2016, 2016, 2.0) == 1 and count(2017, 2017, 2.0) == 9
+    assert count(1920, 1080) == count(2000, 1125) == 6 and count(1512, 1512) == 1  # not measured outdoors: as before
+    assert count(4000, 3000) == 20 and count(3000, 2250) == 12  # drones as before
 
 
 def test_person_masks_keep_their_tiles(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,7 +235,7 @@ def test_person_masks_keep_their_tiles(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_classification_scores_a_1920_face_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     labeler = object.__new__(sam_labeler.HeadFusionLabeler)
     labeler.class_names, labeler.tile_size, labeler.min_overlap_frac = ["wall"], 1008, 0.2
-    labeler.last_instances, labeler.fine_queries = None, None
+    labeler.last_instances, labeler.fine_queries, labeler.whole_image = None, None, 2.0
     seen = []
 
     def score(tile):
@@ -253,3 +254,16 @@ def test_scan_views_keep_their_tiles() -> None:
 
     view = SimpleNamespace(size=1920, id="front")
     assert len(_tile_plan(view, "native")) == 9  # part of the identity of stored results
+
+
+@pytest.mark.parametrize("capture, class_set, limit", [
+    ("panorama_360", "outdoor", 2.0), ("panorama_360", "indoor", 2.0), ("camera", "indoor", 2.0), ("drone_gps", "outdoor", 1.5), ("camera", "outdoor", 1.5), ("", "outdoor", 1.5)])
+def test_only_360_and_indoor_photos_use_the_larger_piece(monkeypatch: pytest.MonkeyPatch, capture, class_set, limit) -> None:
+    from argparse import Namespace
+
+    from samcloud.engine import classify, pipeline
+
+    monkeypatch.setattr(classify, "HeadFusionLabeler", lambda *args, **options: Namespace())
+    args = Namespace(engine="sam3", class_set=class_set, capture_type=capture, tile_size=1008, tile_min_overlap=0.2, query_threshold=0.4)
+    assert classify.make_point_labeler(args, ["wall"], 0).whole_image == limit
+    assert pipeline._capture_arguments(args) == ["--capture-type", capture]

@@ -209,23 +209,23 @@ def test_masks_and_points_are_kept_after_a_failed_reference(fake_run, monkeypatc
 
 
 def test_time_of_the_masks_follows_the_photo_size(fake_run, monkeypatch):  # noqa: F811
-    assert 2550 * plan.mask_seconds(1232 * 1232) == pytest.approx(776, rel=0.03)  # measured
-    assert 4560 * plan.mask_seconds(1920 * 1920) == pytest.approx(7391, rel=0.03)
-    times = [plan.mask_seconds(size) for size in (64 * 48, 1e6, 2e6, 3e6, 4e6, 21e6)]
-    assert times == sorted(times) and times[0] > 0
+    assert 2550 * plan.mask_seconds(1232, 1232) == pytest.approx(776, rel=0.03)  # measured, one tile
+    assert 4560 * plan.mask_seconds(1920, 1920) == pytest.approx(7391, rel=0.03)  # nine tiles
+    assert plan.mask_seconds(1500, 1000) == 0.3 and plan.mask_seconds(1920, 1080) == pytest.approx(6 * 0.18)  # tiles, not area
+    assert plan.mask_seconds(4000, 3000) == pytest.approx(20 * 0.18)
 
     def minutes(side):
         facts = _facts(4560, width=side, height=side)
         return plan.minutes_for(facts, {"compact": plan.Size(0.03, 1, 1, 1)}, "compact")
 
-    assert minutes(1920) - minutes(1232) == pytest.approx(4560 * (1.62 - 0.304) / 60, rel=0.05)
+    assert minutes(1920) - minutes(1232) == pytest.approx(4560 * (1.62 - 0.3) / 60, rel=0.05)
     project, state = fake_run
     seen, step = [], run.Run.step
     monkeypatch.setattr(run.Run, "step", lambda self, name, *args, **options: (seen.append((name, self.weights.get("masks"))),
                                                                                step(self, name, *args, **options))[1])
     state["stop"] = "reference"
     run.run_splat(project, "fine")
-    assert dict(seen)["masks"] == pytest.approx(48 * plan.mask_seconds(64 * 48))
+    assert dict(seen)["masks"] == pytest.approx(48 * plan.mask_seconds(64, 48))
 
 
 # ---- can the trainer draw? ----
@@ -332,9 +332,10 @@ def test_app_checks_once_in_the_background_and_only_when_the_card_is_free(tmp_pa
     _environment(tmp_path, monkeypatch, _NO_PACKAGING, 1)
     monkeypatch.setattr(trainer, "_python", lambda root: tmp_path / "check_worker.py")  # a file that exists
     started, state = [], {"busy": True}
-    monkeypatch.setattr(splat_jobs, "Thread", lambda target, **options: SimpleNamespace(start=lambda: started.append(target)))
+    monkeypatch.setattr(splat_jobs, "Thread", lambda target, **options: SimpleNamespace(start=lambda: started.append(target), is_alive=lambda: False))
     monkeypatch.setattr(splat_jobs, "busy", lambda: state["busy"])
-    monkeypatch.setattr(splat_jobs, "_checked", [])
+    monkeypatch.setattr(splat_jobs, "_checked", {})
+    monkeypatch.setattr(splat_jobs, "_check_thread", None, raising=False)
     monkeypatch.setattr(splat_jobs, "_check_wanted", False)
     splat_jobs.want_check("gsplat")
     splat_jobs.tick()
@@ -352,3 +353,82 @@ def test_app_checks_once_in_the_background_and_only_when_the_card_is_free(tmp_pa
     for language in ("de", "en"):
         text = json.loads((splat_jobs.PROJECT_ROOT / f"samcloud/app/locales/{language}/splat.json").read_text(encoding="utf-8"))
         assert "setup_gsplat.bat" in text["trainer"]["gsplat_broken"]
+
+
+@pytest.mark.parametrize("message", [
+    "RuntimeError: CUDA error: GPU busy or unavailable", "RuntimeError: No CUDA GPUs are available",
+    "OSError: [WinError 1455] Die Auslagerungsdatei ist zu klein. Error loading torch_cpu.dll", "RuntimeError: cuDNN error: CUDNN_STATUS_ALLOC_FAILED",
+    "ImportError: DLL load failed while importing csrc: Die Auslagerungsdatei ist zu klein", ""])
+def test_passing_trouble_is_not_remembered(tmp_path, monkeypatch, message):
+    _environment(tmp_path, monkeypatch, message, 1)
+    with pytest.raises(source.SplatError) as error:
+        trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    assert error.value.key == "splat.trainer.gsplat_check_failed" and trainer.usable()["ok"] and not trainer.CHECK_FILE.exists()
+
+
+@pytest.mark.parametrize("message", ["OSError: [WinError 126] module not found. Error loading c10.dll", "ImportError: DLL load failed while importing csrc: not found",
+                                     "AssertionError: Torch not compiled with CUDA enabled"])
+def test_broken_installation_is_remembered_until_its_files_change(tmp_path, monkeypatch, message):
+    packages = _environment(tmp_path, monkeypatch, message, 1)
+    with pytest.raises(source.SplatError):
+        trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    assert trainer.usable()["reason_key"] == trainer.CANNOT_DRAW
+    (packages / "__pycache__").mkdir()
+    assert not trainer.usable()["ok"]  # Python itself made that
+    (packages / "torch/lib").mkdir(parents=True)
+    (packages / "torch/lib/c10.dll").write_bytes(b"repaired")
+    assert trainer.usable()["ok"]
+
+
+def test_trainer_without_a_message_gets_a_readable_one(tmp_path, monkeypatch):
+    _environment(tmp_path, monkeypatch, "", 3)
+    with pytest.raises(source.SplatError, match="code 3: it wrote no message, something outside ended it"):
+        trainer.run_worker(["check"], tmp_path / "check.log", cwd=tmp_path)
+
+
+def test_pages_do_not_ask_the_graphics_card_every_time(tmp_path, monkeypatch):
+    _environment(tmp_path, monkeypatch, "", 0)
+    asked, now = [], [100.0]
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: (asked.append(query), [[1.0]])[1])
+    monkeypatch.setattr(trainer.time, "monotonic", lambda: now[0])
+    for _ in range(5):
+        assert trainer.usable()["ok"]
+        trainer.environment()
+    assert sorted(asked) == ["driver_version", "memory.total"]
+    now[0] += 60
+    trainer.usable()
+    assert len(asked) == 3
+
+
+def test_app_tests_a_broken_trainer_again_without_a_restart(tmp_path, monkeypatch):
+    from samcloud.app import splat_jobs
+
+    _environment(tmp_path, monkeypatch, _NO_PACKAGING, 1)
+    with pytest.raises(source.SplatError):
+        trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    monkeypatch.delenv("SAMCLOUD_SPLAT_CHECK", raising=False)
+    now = [1000.0]
+    monkeypatch.setattr(splat_jobs.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(splat_jobs, "Thread", lambda target, **options: SimpleNamespace(start=target, is_alive=lambda: False))
+    monkeypatch.setattr(splat_jobs, "busy", lambda: False)
+    monkeypatch.setattr(splat_jobs, "_checked", {})
+    monkeypatch.setattr(splat_jobs, "_check_thread", None)
+
+    def checks(**options):
+        before = splat_jobs.checks_done()
+        splat_jobs.want_check("gsplat", **options)
+        splat_jobs.tick()
+        return splat_jobs.checks_done() - before
+
+    assert checks() == 1 and checks() == 0 and not trainer.usable()["ok"]  # after a start of the app, then not on every page
+    now[0] += splat_jobs.CHECK_AGAIN_S + 1
+    assert checks() == 1
+    trainer.WORKER.write_text("print('Drawing works')\n", encoding="utf-8")  # repaired outside the folder
+    assert checks() == 0 and checks(now=True) == 1 and trainer.usable()["ok"]
+
+
+def test_setup_forgets_the_last_check():
+    from samcloud.core.paths import PROJECT_ROOT
+
+    setup = (PROJECT_ROOT / "setup_gsplat.bat").read_text(encoding="utf-8")
+    assert setup.index("pip install") < setup.index(f'del /q "projects\\{trainer.PROJECT_ROOT and ".samcloud_splat_check.json"}"') < setup.index("import check")

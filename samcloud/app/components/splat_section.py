@@ -52,17 +52,30 @@ def trainer_options() -> dict[str, str]:
     return {trainer_key: t(f"splat.trainer.option_{trainer_key}") for trainer_key in TRAINERS}
 
 
-def trainer_note(chosen: str) -> bool:
-    """Whether the training program is there; explains in the page what is missing when it is not."""
+def trainer_note(chosen: str, redraw: Callable[[], Any]) -> bool:
+    """Whether the training program is there; explains in the page what is missing when it is not.
+
+    ``redraw`` builds this part of the page again after a test drawing."""
+    done = splat_jobs.checks_done()
     available = trainer.usable(chosen)
     if available["ok"] or available["reason_key"] == trainer.CANNOT_DRAW:
         splat_jobs.want_check(chosen)
+        ui.timer(1.0, lambda: redraw() if splat_jobs.checks_done() != done else None)
+
+    def check_again() -> None:
+        splat_jobs.want_check(chosen, now=True)
+        button.disable()
+        ui.notify(t("splat.trainer.check_waiting"))
+
     if not available["ok"]:
         with ui.row().classes("items-start gap-3 no-wrap w-full").mark("splat-no-trainer"):
             ui.icon("info", color="warning").classes("text-xl")
             with ui.column().classes("gap-1"):
                 ui.label(t("splat.trainer.unavailable")).classes("text-sm")
                 ui.label(splat_jobs.reason_text(available.get("reason_key"))).classes("sam-muted text-sm")
+                if available["reason_key"] == trainer.CANNOT_DRAW:
+                    button = ui.button(t("splat.trainer.check_again"), icon="refresh", on_click=check_again).props(
+                        "outline dense no-caps").mark("splat-check-again")
     return available["ok"]
 
 
@@ -310,7 +323,7 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
     program = ui.select(trainer_options(), label=t("splat.trainer.label"), value=settings["trainer"]).classes(
         "w-full max-w-md").mark("splat-trainer")
     licence_note(licence_status(project_dir, settings["trainer"]))
-    has_trainer = trainer_note(settings["trainer"])
+    has_trainer = trainer_note(settings["trainer"], redraw)
     explanation = ui.label().classes("sam-muted text-sm max-w-[52rem]")
     figures = ui.label().classes("text-sm").mark("splat-estimate")
     advice = ui.label().classes("text-sm text-amber-4 max-w-[52rem]").mark("splat-advice")

@@ -3,8 +3,13 @@
 
 import math
 
-WHOLE_IMAGE = 2.0   # images up to so many tile lengths are classified in one piece
-WHOLE_RASTER = 1.5  # the same for finished masks (persons, facades, orthophotos) and laser scans: larger was not measured there
+WHOLE_IMAGE = 1.5     # images up to so many tile lengths stay in one piece
+WHOLE_MEASURED = 2.0  # the same for the classification of 360 faces and indoor photos
+
+
+def whole_image_limit(capture_type, class_set):
+    """Outdoor photos of a drone or camera, finished masks and laser scans were not measured in larger pieces."""
+    return WHOLE_MEASURED if capture_type == "panorama_360" or class_set == "indoor" else WHOLE_IMAGE
 
 
 def compute_tile_starts(dim, tile, min_overlap_frac=0.2):
@@ -54,7 +59,7 @@ def iter_tiles(width, height, tile_size, min_overlap_frac=0.2):
 
 
 def effective_tile_size(width, height, tile_size, whole=WHOLE_IMAGE):
-    """Use one tile for images up to ``whole`` times a tile (2016 px at 1008: all common 360 cube faces, HD video).
+    """Use one tile for images up to ``whole`` times a tile (1.5: 1512 px at 1008; 2.0: 2016 px, see whole_image_limit).
 
     SAM3 runs at a 644 px canvas anyway. Measured on 8 indoor cube faces of 1920 px (RTX 4090, 2026-12-27): one piece
     takes 3.6 s, nine tiles take 32 s and cut doors and cupboards at the tile edges. Larger photos (drones) keep their

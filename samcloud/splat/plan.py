@@ -21,6 +21,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from samcloud.core.gpu_memory import nvidia_smi
+from samcloud.engine.tiles import effective_tile_size, iter_tiles
 from samcloud.splat import source
 from samcloud.splat.meta import current_source, read_json, splat_directory, write_json
 from samcloud.splat.settings import DEFAULT_TRAINER, QUALITIES, read_splat_settings
@@ -38,7 +39,7 @@ MAX_PIXELS = 4_000_000     # training resolution of one photo
 RESERVE_GB = 3.0           # always left free on the card for other programs
 VRAM_GB = {"gsplat": (2.5, 1.0), "perf_gs": (4.9, 0.67)}  # fixed, per million splats; measured
 STEP_MS = {"gsplat": (10.0, 2.0, 3.7), "perf_gs": (2.2, 1.15, 1.6)}  # fixed, per million splats, per megapixel; measured
-MASK_S = ((1232**2, 0.20), (1920**2, 0.44))  # pixels of a photo, seconds per megapixel; measured (the second with other jobs running)
+MASK_S = (0.3, 0.18)          # at least, per SAM tile; measured with 1 tile (1232 px) and 9 (1920 px, other jobs running)
 OWN_DEPTH_S = (60.0, 0.25)  # fixed, per photo; measured
 OWN_DEPTH = 1               # raise when depth_points.py gives other points
 SPZ_BYTES = 16.0           # per splat, measured
@@ -222,10 +223,10 @@ def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ra
     return result
 
 
-def mask_seconds(pixels: float) -> float:
-    """Finding persons in one photo; SAM works in tiles, so outside the measured sizes the time follows the area."""
-    sizes, rates = zip(*MASK_S)
-    return pixels / 1e6 * float(np.interp(pixels, sizes, rates))
+def mask_seconds(width: float, height: float) -> float:
+    """Finding persons in one photo; SAM works in tiles, a picture of any size costs one pass per tile."""
+    tiles = list(iter_tiles(int(width), int(height), effective_tile_size(width, height, 1008)))
+    return max(MASK_S[0], MASK_S[1] * len(tiles))
 
 
 def training_seconds(splats: float, pixels: float, steps: int, trainer: str = DEFAULT_TRAINER) -> float:
@@ -240,7 +241,7 @@ def minutes_for(facts: dict[str, Any], sizes: dict[str, Any], quality: str, trai
     def seconds(size: Size) -> float:
         return training_seconds(size.splats, pixels / size.downsample**2, size.steps, trainer)
 
-    total = (mask_seconds(pixels) + 0.1) * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
+    total = (mask_seconds(facts["width"], facts["height"]) + 0.1) * photos + 90 + 2 * seconds(sizes["compact"]) + 0.12 * photos  # masks, start points, reference + compact, exposure + score
     if quality == "fine":
         total += seconds(sizes["fine"])
     elif quality == "rooms":
