@@ -25,6 +25,7 @@ from samcloud.buildings.overhang import (
 from samcloud.buildings.partition import Partition, partition_footprint, partition_from_raster, plane_lines
 from samcloud.buildings.straighten import UNREPAIRABLE, _cell_membership, _residuals, local_rises
 from samcloud.buildings.roof_closure import roof_closure_settings
+from samcloud.buildings.separation import beside, on_seam, up_to_walls
 from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings, remove_notches
 from samcloud.buildings.regularize import regularize_footprint, regularize_roof_planes, regularize_settings
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
@@ -759,7 +760,7 @@ def _facade_points(context: PointSet | None, footprint: Polygon, settings: dict)
 
 def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[RoofPlane], footprint: Polygon, mesh: tuple,
                   *, dtm_sampler, ground_z, max_edge_m: float | None, ridge_weld_m: float, settings: dict, check_xyz: np.ndarray,
-                  eaves_cfg: dict | None = None, outline_cfg: dict | None = None, photo_fn=None, squared: bool = False) -> tuple:
+                  eaves_cfg: dict | None = None, outline_cfg: dict | None = None, photo_fn=None, squared: bool = False, seam=None) -> tuple:
     """Walls onto the measured facades, roof overhang as a slab (``buildings.facade_inset``); the input mesh on failure.
 
     A facade that IS a rectangle within the tolerance becomes that rectangle and the roof outline its parallel
@@ -792,6 +793,13 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
             ground_fn=(lambda xy: _ground_array(dtm_sampler, xy)) if dtm_sampler is not None else None,
             roof_fn=plane_roof_function(cells, heights), settings=settings,
         )
+        shared = np.empty((0, 2, 2))
+        if seam is not None:  # the wall towards a neighbour is the common border, no facade to look for
+            ring = ccw_ring(footprint)
+            border = on_seam(ring, seam)
+            offsets[border] = 0.0
+            shared = np.stack((ring, np.roll(ring, -1, axis=0)), axis=1)[border]
+            squared = squared or bool(border.any())
         inset = np.abs(offsets).max(axis=1)[np.abs(offsets).max(axis=1) > 0]
         report.update({"edges": len(offsets), "inset_edges": int(len(inset)),
                        "median_inset_m": round(float(np.median(inset)), 3) if len(inset) else 0.0,
@@ -842,7 +850,7 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
                         again[3]["rectangle"] = {"overhang_m": round(overhang, 3), "outline_area_m2": round(float(outline.area), 2)}
                         return again
                 report.setdefault("rectangle", {"reason": "squared outline not built" if moved is not None else "the roof cells do not fit"})
-        if outline_cfg is not None and outline_cfg.get("enabled", True):
+        if not len(shared) and outline_cfg is not None and outline_cfg.get("enabled", True):
             # On a rectangular roof outline the facade is the rectangle too (parallel overhang band, sharp corners)
             from samcloud.buildings.outline_clean import rectangle_of
 
@@ -878,6 +886,8 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
         attempts = first + [(facade, strips)] + extra[len(first):] + ([(raw_facade, raw_strips)] if facade is not raw_facade else [])
         if report.get("facade_rectangle"):  # the rectangle first, the measured facade as the fallback
             attempts = [(facade, strips), unsquared] + [item for item in attempts if item[0] is not facade and item[0] is not unsquared[0]]
+        if len(shared):  # a cleaned facade may not leave the common border
+            attempts = [item for item in attempts if _keeps_border(item[0], shared)] or [(raw_facade, raw_strips)]
         failure = ""
         tries = [(cells, top, footprint, *item) for item in attempts]
         aligned = edges_on_walls(cells, attempts[0][0]) if (partition.straighten or {}).get("method") == "line_plan" else None
@@ -913,6 +923,48 @@ def _facade_inset(points: PointSet, partition: Partition, labels, planes: list[R
     except Exception as exc:  # noqa: BLE001 - the roof-outline walls stay usable
         report["reason"] = f"facade inset failed: {type(exc).__name__}: {exc}"
         return (*mesh, report)
+
+
+def _keeps_border(facade: Polygon, shared: np.ndarray, tolerance: float = 0.005) -> bool:
+    """The facade still runs along the ``shared`` edges (K, 2, 2); their ends may move with the facades beside them."""
+    band = facade.boundary.buffer(tolerance)
+    for first, second in shared:
+        length = float(np.linalg.norm(second - first))
+        if length > 2.2:
+            step = (second - first) / length
+            if not band.covers(LineString((first + step, second - step))):
+                return False
+    return True
+
+
+def _onto_seam(partition: Partition, labels, planes: list[RoofPlane], footprint: Polygon, seam, ground, max_edge_m, ridge_weld_m: float,
+               check_xyz: np.ndarray) -> tuple:
+    """The roof cells continued to the walls of the higher neighbours: ``(partition, footprint, V, F, roles, info)`` or
+    ``(None, ..., info)`` when nothing is to be moved or the mesh would be invalid."""
+    cells, labels = list(partition.cells), np.asarray(labels, dtype=int)
+
+    def roof_height(xy: np.ndarray) -> np.ndarray:
+        result = np.full(len(xy), np.nan)
+        for index, point in enumerate(xy):
+            label = int(labels[int(np.argmin([cell.distance(Point(point)) for cell in cells]))])
+            if 0 < label <= len(planes):
+                plane = planes[label - 1]
+                result[index] = -(float(np.asarray(plane.normal[:2], dtype=float) @ point) + float(plane.d)) / float(plane.normal[2])
+        return result
+
+    nothing = (None, None, None, None, None)
+    outline = up_to_walls(footprint, seam, roof_height, check_xyz)
+    info = {"applied": False, "added_m2": round(float(outline.area - footprint.area), 2)}
+    if outline is footprint or footprint.symmetric_difference(outline).area < 1e-3:
+        return (*nothing, {**info, "reason": "ends at the neighbour already"})
+    moved = partition_onto(partition, outline)
+    if moved is None:
+        return (*nothing, {**info, "reason": "the roof cells do not fit"})
+    vertices, faces, roles = extrude_lod22(moved, labels, planes, outline, ground, max_edge_m, ridge_weld_m=ridge_weld_m)
+    check = validate_model(vertices, faces, check_xyz, outline)
+    if check["status"] != "ok":
+        return (*nothing, {**info, "reason": f"mesh invalid: {check['reason']}"})
+    return moved, outline, vertices, faces, roles, {**info, "applied": True, "reason": ""}
 
 
 PARAPET_FRAME_MAX_WIDTH_M = 1.5   # A roof cell along the outline at most this wide (mean) ...
@@ -1404,6 +1456,7 @@ def _reconstruct_closed(
     exclude_footprints=None,
     cut_footprint=None,
     roof_mesh=None,
+    seam=None,
 ) -> BuildingModel:
     """Reconstruct one building (see :func:`_reconstruct_building`).
 
@@ -1415,7 +1468,7 @@ def _reconstruct_closed(
     model is kept when its facade inset works: measured facades beat a cleaned roof outline."""
     kwargs = dict(dtm_sampler=dtm_sampler, base_sampler=base_sampler, config=config, dsm_roof_points=dsm_roof_points,
                   dsm_cell_area_m2=dsm_cell_area_m2, cut_by_boundary=cut_by_boundary, context_points=context_points,
-                  corner_photos=corner_photos, exclude_footprints=exclude_footprints, cut_footprint=cut_footprint, roof_mesh=roof_mesh)
+                  corner_photos=corner_photos, exclude_footprints=exclude_footprints, cut_footprint=cut_footprint, roof_mesh=roof_mesh, seam=seam)
     model = _reconstruct_building(instance_points, building_id, **kwargs)
     cfg = config or load_drone_config()
     settings = cfg.get("buildings", {})
@@ -1800,11 +1853,15 @@ def _reconstruct_building(
     exclude_footprints=None,
     cut_footprint=None,
     roof_mesh=None,
+    seam=None,
 ) -> BuildingModel:
     """Reconstruct one building, returning a failed model instead of raising on bad data.
 
     ``context_points`` (optional, e.g. the whole classified cloud) supply the facade points of
     ``buildings.facade_inset``; the instance points are used without them.
+
+    ``seam`` (:class:`samcloud.buildings.separation.Seam`): higher neighbours built before; their roof is no roof of this
+    building, which ends at their walls.
     """
     timings: dict[str, float] = {}
     started = time.perf_counter()
@@ -1834,6 +1891,9 @@ def _reconstruct_building(
         if footprint.is_empty or footprint.area <= 0.1:
             return _failed(building_id, "no usable footprint", timings)
         # Roof measured where no facade was seen (processing boundary, occlusion): the outline follows the roof
+        if seam is not None and dsm_roof_points is not None and len(dsm_roof_points):
+            dsm_roof_points = np.asarray(dsm_roof_points, dtype=float)
+            dsm_roof_points = dsm_roof_points[~shapely_contains(seam.roof.buffer(0.1), dsm_roof_points[:, 0], dsm_roof_points[:, 1])]
         dsm_all = np.asarray(dsm_roof_points, dtype=float) if dsm_roof_points is not None and len(dsm_roof_points) else None
         green_cfg = green_roof_settings(settings.get("green_roof"))
         extension_xyz = dsm_all
@@ -1866,6 +1926,10 @@ def _reconstruct_building(
         else:
             outline_clean_report = {"applied": False, "reason": "source outline kept"}
         footprint, outline_clean_report["notches"] = remove_notches(footprint, facade_xy)  # straight facades unless points back a jog
+        if seam is not None:
+            footprint = beside(footprint, seam)
+            if footprint.is_empty or footprint.area <= 0.1:
+                return _failed(building_id, "no footprint left beside the neighbours", timings)
         green = _green_roof_of(footprint, context_points, instance_points, dtm_sampler, green_cfg)  # Green roof = roof
         green_xyz = green[1][green[0]["mask"]] if green is not None else np.empty((0, 3), dtype=float)
         green_record = green_roof_record(green[0]) if green is not None else None
@@ -1978,6 +2042,8 @@ def _reconstruct_building(
             regular_footprint, footprint_report = regularize_footprint(footprint, reg_settings)
             if (settings.get("roof") or {}).get("line_plan") and cuts_deep(footprint, regular_footprint):
                 regular_footprint, footprint_report = footprint, {**footprint_report, "vertices_after": footprint_report["vertices_before"], "iou": 1.0, "reason": "regular outline cuts a strip off the roof"}
+        if seam is not None and regular_footprint is not footprint:
+            regular_footprint = beside(regular_footprint, seam)
         on_raster = raster_res is not None
         # DSM planes are already exact: ridges are intersections of fitted planes and
         # therefore horizontal.  Gradient snapping would only shift them off the DSM, so on
@@ -2085,6 +2151,12 @@ def _reconstruct_building(
             height_info["rectangle"] = squared[-1]
             if squared[0] is not None:  # A rectangular outline is the rectangle before any mesh is built on it
                 partition, selected_footprint, vertices, faces, roles, report = squared[:6]
+            if seam is not None:
+                moved = _onto_seam(partition, labels.labels, label_planes, selected_footprint, seam, ground if ground_fn is None else ground_fn,
+                                   max_edge_m, _ridge_weld(settings), check_xyz if on_raster else roof_xyz)
+                height_info["seam"] = moved[-1]
+                if moved[0] is not None:
+                    partition, selected_footprint, vertices, faces, roles = moved[:5]
             inset_cfg = facade_inset_settings(settings.get("facade_inset"))
             inset_cfg["max_inset_m"] = min(float(inset_cfg["max_inset_m"]), EAVES_MAX_M)  # eaves = facade + measured overhang, capped
             if inset_cfg["enabled"]:
@@ -2097,7 +2169,7 @@ def _reconstruct_building(
                     _facade_points(context_points, selected_footprint, inset_cfg) or instance_points, partition, inset_labels, label_planes, selected_footprint, (vertices, faces, roles),
                     dtm_sampler=dtm_sampler, ground_z=ground if ground_fn is None else ground_fn, max_edge_m=max_edge_m,
                     ridge_weld_m=_ridge_weld(settings), settings=inset_cfg, check_xyz=check_xyz if on_raster else roof_xyz,
-                    eaves_cfg=eaves_settings(settings.get("eaves")), outline_cfg=outline_cfg, photo_fn=photo_fn,
+                    eaves_cfg=eaves_settings(settings.get("eaves")), outline_cfg=outline_cfg, photo_fn=photo_fn, seam=seam,
                 )
                 height_info["facade_inset"] = {key: value for key, value in inset_report.items() if key != "parapets"}
                 edges = int(inset_report.get("edges") or 0)
