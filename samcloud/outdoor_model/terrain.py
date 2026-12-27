@@ -476,6 +476,9 @@ SITE_WALL_BAND_M = 1.5  # terrain within this of a site wall is re-levelled to t
 SITE_WALL_PROTECT_DROP_M = 0.05  # the settling lowers ``protect`` ground and raises the terrain at a wall edge at most this much above the measured ground
 SITE_WALL_GROUND_PROBE_M = 0.4  # the measured level beside a wall is read this far out, clear of the blended raster cells at its edge
 SITE_WALL_HOLD_RAISE_M = 0.1  # measured ground that is no wall edge (slope, stair) is raised at most this much
+SITE_WALL_SPIKE_M = 0.1  # a re-levelled vertex stands at most this far above / below all its neighbours
+SITE_WALL_SPIKE_GROUP = 4  # so do groups of up to this many vertices ...
+SITE_WALL_STEP_M = 0.3  # ... more than this above / below everything around them
 
 
 def site_wall_footprints(elements: Iterable) -> list:
@@ -511,7 +514,8 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
     (``(N,2) xy -> z`` of the measured DTM, NaN = not measured): a measured vertex is raised at most
     ``SITE_WALL_HOLD_RAISE_M`` (an outside stair beside its flank wall stood up to 1 m high), except where the ground
     ``SITE_WALL_GROUND_PROBE_M`` further out is a step higher: the raster at the edge of a retaining wall blends both
-    levels, there the ground behind the wall continues up to it."""
+    levels, there the ground behind the wall continues up to it. Measured and unmeasured vertices lie side by side, so the
+    result is evened out over the mesh: none is left standing alone (:func:`_without_spikes`)."""
     from shapely.geometry import LineString, Polygon
 
     v = np.asarray(vertices, dtype=float).copy()
@@ -587,13 +591,60 @@ def settle_terrain_at_site_walls(vertices: np.ndarray, triangles: np.ndarray, wa
         target[idx[ok]] = new[ok]
     if ground is not None:
         cap = np.where(np.isfinite(behind), behind + SITE_WALL_PROTECT_DROP_M, level + SITE_WALL_HOLD_RAISE_M)
-        target = np.where(np.isfinite(own), np.minimum(target, cap), target)
+        capped = np.where(np.isfinite(own), np.minimum(target, cap), target)
+        target = _without_spikes(v[:, 2], target, capped, triangles)
     change = np.isfinite(target) & (np.abs(target - v[:, 2]) > 1e-6)
     if change.any():
         delta = target[change] - v[change, 2]
         report.update(lowered=int((delta < 0).sum()), raised=int((delta > 0).sum()), max_change_m=round(float(np.abs(delta).max()), 3))
         v[change, 2] = target[change]
     return v, report
+
+
+def _without_spikes(before: np.ndarray, free: np.ndarray, target: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """``target`` (NaN = vertex not re-levelled) without lone peaks and pits: a vertex, or a connected group of up to
+    ``SITE_WALL_SPIKE_GROUP`` vertices a step apart from everything around it, further than ``SITE_WALL_SPIKE_M`` above
+    (below) all its mesh neighbours follows the highest (lowest) of them. Only re-levelled vertices move, and only between
+    their height ``before`` and the level ``free`` the wall alone would give them. A real step has neighbours on both
+    levels and stays."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(target)
+    moved = np.isfinite(target)
+    z = np.where(moved, target, before)
+    low, high = np.fmin(before, free), np.fmax(before, free)
+    t = np.asarray(triangles, dtype=np.int64)
+    a, b = np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]], t[:, [1, 0]], t[:, [2, 1]], t[:, [0, 2]]]).T
+    near = np.zeros(n, dtype=bool)  # the re-levelled vertices and what a small group with one of them can reach
+    near[moved] = True
+    for _ in range(SITE_WALL_SPIKE_GROUP):
+        near[a[near[b]]] = True
+    a, b = a[near[a]], b[near[a]]
+    for step in range(60):  # neighbouring spikes settle one after the other; first single vertices, then groups
+        if step % 2:
+            link = np.abs(z[a] - z[b]) <= SITE_WALL_STEP_M
+            _count, group = connected_components(coo_matrix((np.ones(int(link.sum())), (a[link], b[link])), shape=(n, n)), directed=False)
+            small = np.bincount(group)[group] <= SITE_WALL_SPIKE_GROUP
+        else:
+            group, small = np.arange(n), np.ones(n, dtype=bool)
+        outer = group[a] != group[b]
+        top, bottom = np.full(n, -np.inf), np.full(n, np.inf)
+        np.maximum.at(top, group[a[outer]], z[b[outer]])
+        np.minimum.at(bottom, group[a[outer]], z[b[outer]])
+        lowest, highest = np.full(n, np.inf), np.full(n, -np.inf)
+        np.minimum.at(lowest, group, z)
+        np.maximum.at(highest, group, z)
+        peak, pit = (lowest > top)[group], (highest < bottom)[group]
+        top, bottom = top[group] + SITE_WALL_SPIKE_M, bottom[group] - SITE_WALL_SPIKE_M
+        new = np.where(peak & (z > top), np.maximum(top, np.minimum(low, z)),
+                       np.where(pit & (z < bottom), np.minimum(bottom, np.maximum(high, z)), z))
+        new = np.where(moved & small & np.isfinite(top), new, z)
+        done = np.abs(new - z).max() < 1e-4
+        z = new
+        if done and step % 2:
+            break
+    return np.where(moved, z, np.nan)
 
 
 def _axis_values(evidence: dict | None, key: str, s: np.ndarray, cum: np.ndarray) -> np.ndarray:

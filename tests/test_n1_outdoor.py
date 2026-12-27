@@ -4,6 +4,7 @@ from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from scipy.spatial import Delaunay
 
 from shapely.geometry import LineString, Point, box
@@ -109,6 +110,36 @@ def test_wall_settling_keeps_an_outside_stair_beside_its_flank_wall():
     inside = np.abs(v[:, 1]) < 0.9
     assert (free - v)[inside, 2].max() > 1.0
     assert (held - v)[inside, 2].max() <= 0.1 + 1e-9
+
+
+def _lone(z, triangles):
+    """Largest height by which one vertex stands above or below all its neighbours."""
+    out = 0.0
+    for i in range(len(z)):
+        near = np.setdiff1d(triangles[(triangles == i).any(axis=1)], i)
+        out = max(out, z[i] - z[near].max(), z[near].min() - z[i])
+    return out
+
+
+def test_wall_settling_leaves_no_lone_vertex_between_measured_and_unmeasured_ground():
+    surface = lambda x, y: 1.4 + 0.5 * y + 0.7 * np.maximum(x, 0.0)
+    x, y = np.meshgrid(np.r_[-2.0:-0.01:0.25, -0.02, 0.02, 0.25:2.01:0.25], np.arange(-1.0, 1.01, 0.25))
+    v = np.column_stack((x.ravel(), y.ravel(), surface(x.ravel(), y.ravel())))
+    t = Delaunay(v[:, :2]).simplices
+    wall = SimpleNamespace(evidence={"ground_right_z": [2.9, 2.9]}, params=SimpleNamespace(
+        axis=[(0.0, -1.0), (0.0, 1.0)], footprint=[(-0.02, -1.0), (0.02, -1.0), (0.02, 1.0), (-0.02, 1.0)],
+        base_z=1.0, top_z=3.0, base_z_axis=None, top_z_axis=None))
+
+    def ground(xy):  # one raster hole on the stair at (0.25, 0)
+        hole = np.hypot(xy[:, 0] - 0.25, xy[:, 1]) < 0.05
+        return np.where(hole, np.nan, surface(xy[:, 0], xy[:, 1]))
+
+    out, _ = settle_terrain_at_site_walls(v, t, [wall], ground=ground)
+    hole = np.flatnonzero(np.hypot(v[:, 0] - 0.25, v[:, 1]) < 0.05)
+    assert len(hole) == 1 and settle_terrain_at_site_walls(v, t, [wall])[0][hole, 2] - v[hole, 2] > 0.5  # the wall alone lifts it
+    near = np.setdiff1d(t[(t == hole[0]).any(axis=1)], hole)
+    assert out[hole[0], 2] - out[near, 2].max() <= 0.1 + 1e-3
+    assert _lone(out[:, 2], t) < 0.3
 
 
 def _street(rise_at, length=12.0, sides=(c.ROAD, c.SIDEWALK), gap=None, seed=3):
