@@ -901,8 +901,10 @@ BODIES: dict[str, Callable[[_Ctx, Any], list[Any]]] = {
 
 def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
     tr = ctx.tr
-    heading = Paragraph(f"{number}&nbsp;&nbsp;{escape(tr(f'section.{key}'))}", ctx.styles["h1"])
     sec = ctx.sections.get(key)
+    scan = _d(getattr(sec, "data", None)).get("reason") == "scan"
+    title = tr("section.refinement_scan" if scan and key == "refinement" else f"section.{key}")
+    heading = Paragraph(f"{number}&nbsp;&nbsp;{escape(title)}", ctx.styles["h1"])
     try:
         status = getattr(sec, "status", None)
         source = getattr(sec, "source", None)
@@ -911,7 +913,6 @@ def _render_section(ctx: _Ctx, key: str, number: int) -> list[Any]:
         if sec is None or status in ("no_data", "error") or status not in ("ok", "not_run"):
             body.append(ctx.no_data())
         else:
-            scan = _d(getattr(sec, "data", None)).get("reason") == "scan"
             if status == "not_run":
                 body.append(ctx.p(tr("status.not_needed_scan" if scan else "status.not_run")))
             if status == "ok" or key in NOT_RUN_WITH_BODY and not scan:

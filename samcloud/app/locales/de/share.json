@@ -1,6 +1,7 @@
 {
   "button": "Teilen (QR)",
   "unavailable": "Verfügbar nach Schritt 6",
+  "unavailable_scan": "Verfügbar nach Schritt 3",
   "title": "Punktwolke per QR-Code teilen",
   "intro": "Die klassifizierte Punktwolke wird (höchstens {max_points} Punkte) als Webansicht exportiert und hochgeladen. Danach erhältst du einen QR-Code und einen Link.",
   "start": "Erzeugen",

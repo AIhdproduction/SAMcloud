@@ -451,7 +451,7 @@ async def test_home_shows_failed_stages_and_offers_the_full_resolution(tls: Path
 async def test_home_and_settings_of_a_scan(tls: Path, tmp_path: Path, forms, monkeypatch) -> None:
     manager, project = _create(tmp_path, [tls])
     async with _page_user("/", _home_route, project, monkeypatch) as user:
-        await user.should_see("Not needed (scan)")
+        await user.should_not_see("Align cameras")
         await user.should_see("Import the scan (E57)")
         await user.should_see("site.e57")
     data = manager.load(project)

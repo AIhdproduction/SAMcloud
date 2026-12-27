@@ -83,8 +83,7 @@
     "skipped": "Übersprungen",
     "skipped_no_control_points": "übersprungen (keine Passpunkte)",
     "waiting": "Wartet",
-    "ready": "Bereit",
-    "not_needed_scan": "Nicht nötig (Scan)"
+    "ready": "Bereit"
   },
   "count": {
     "cameras_one": "1 Kamera",

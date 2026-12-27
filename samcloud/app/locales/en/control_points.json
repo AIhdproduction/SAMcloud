@@ -91,6 +91,7 @@
     "create": "Create report (PDF)",
     "missing_control_points": "Control-point evaluation is missing",
     "missing_step6": "Step 6 (Refine & filter) is not finished",
+    "missing_step6_scan": "Step 3 (Prepare point cloud & images) is not finished",
     "phase_collect": "Collecting data",
     "phase_charts": "Creating charts",
     "phase_pdf": "Generating PDF",

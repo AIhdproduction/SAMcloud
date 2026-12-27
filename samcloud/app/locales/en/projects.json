@@ -32,6 +32,7 @@
     "flurseg_note": "FlurSeg is about 15× faster than SAM3, but its classes are fixed by training and cannot be customised: {summary}.",
     "title": "Customise classes (SAM3)",
     "hint": "Prompts are English terms separated by commas. The standard classes are kept (step 6 and the geometry rules use them); custom classes are appended and get LAS codes from 64.",
+    "hint_scan": "Prompts are English terms separated by commas. The standard classes are kept (the geometry rules use them); custom classes are appended and get LAS codes from 64.",
     "custom_classes": "Custom classes",
     "add": "Add class",
     "name": "Name (English)",

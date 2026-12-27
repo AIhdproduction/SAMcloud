@@ -9,12 +9,14 @@ from typing import Any
 
 from nicegui import ui
 
+from samcloud.acquisition.scan import is_scan
 from samcloud.app.i18n import current_language, t
 from samcloud.report.availability import protocol_availability
 from samcloud.report.job import protocol_manager
 
 _MISSING_KEYS = {"control_points": "control_points.protocol.missing_control_points",
-                 "step6": "control_points.protocol.missing_step6"}
+                 "step6": "control_points.protocol.missing_step6",
+                 "step6_scan": "control_points.protocol.missing_step6_scan"}
 _PHASE_KEYS = {"collect": "control_points.protocol.phase_collect", "charts": "control_points.protocol.phase_charts",
                "pdf": "control_points.protocol.phase_pdf"}
 
@@ -72,7 +74,8 @@ def render_protocol_panel(project_dir: Path, project: dict[str, Any] | None = No
             if not availability.enabled:
                 button.props("disable")
                 with button:
-                    ui.tooltip("; ".join(t(_MISSING_KEYS[key]) for key in availability.missing if key in _MISSING_KEYS))
+                    missing = ["step6_scan" if key == "step6" and is_scan(project) else key for key in availability.missing]
+                    ui.tooltip("; ".join(t(_MISSING_KEYS[key]) for key in missing if key in _MISSING_KEYS))
             elif running:
                 button.props("disable")
 

@@ -17,7 +17,7 @@ products exist and how long every step took. The code is in `samcloud/report/`.
 6. **Dense point cloud**: points, area, density, dense settings.
 7. **Geometry refinement**: executed or not, with metrics or the reason.
 8. **Classification**: model, class table, instances, SAM confidence.
-9. **Improve and filter (step 6)**: points removed or added per stage.
+9. **Improve and filter (step 6)**: points removed or added per stage (not needed for a laser scan).
 10. **Products**: files with size and CRS, DXF quality check.
 11. **Runtimes**: seconds per step, hardware.
 12. **Appendix**: warnings from the run log (including an AI review that ended incomplete, with its scope and reason, read from `reports/ai_review_*.json`), optional camera list per image.

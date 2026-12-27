@@ -199,7 +199,7 @@ async def test_scan_shows_stations_and_never_cameras(panel: Path, monkeypatch, l
     if mode:
         _write_json(directory / "scan_inspection.json", {"mode": mode, "stations": [{"index": i} for i in range(stations)]})
     _image_list(directory, _faces(9))  # virtual views of the scan
-    assert await _rendered(directory, monkeypatch) == (expected, i18n.t("home.status.not_needed_scan"))
+    assert await _rendered(directory, monkeypatch) == (expected, i18n.t("home.status.completed"))  # classification
 
 
 @pytest.mark.anyio

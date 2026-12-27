@@ -83,8 +83,7 @@
     "skipped": "skipped",
     "skipped_no_control_points": "skipped (no control points)",
     "waiting": "waiting",
-    "ready": "ready",
-    "not_needed_scan": "Not needed (scan)"
+    "ready": "ready"
   },
   "count": {
     "cameras_one": "1 camera",

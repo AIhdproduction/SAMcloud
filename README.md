@@ -922,7 +922,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 
 | Page | Purpose |
 |---|---|
-| Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3), manual LAS export, **Share project** by QR code |
+| Overview | project dashboard: start processing, progress per stage (live frame progress in step 1, AprilTag count in step 3; a laser scan shows only the five steps it needs), manual LAS export, **Share project** by QR code |
 | Projects | create, reopen, or delete projects; select images, videos (camera, DJI drone video with `.SRT`), 360 degree sources or laser scans (E57); image count and storage check before creation |
 | Sparse cloud | inspect the aligned sparse model (cleaned for display only, `viewer.sparse_cleaning`), cameras, and the control point review workspace (marker table, photo strip, pixel viewer, **Optimize**, **Continue processing**) |
 | Control points | import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |

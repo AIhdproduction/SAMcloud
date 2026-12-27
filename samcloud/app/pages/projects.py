@@ -156,7 +156,7 @@ class _ClassEditor:
             t("projects.class_editor.title"), icon="tune"
         ).classes("w-full")
         with self.expansion:
-            ui.label(t("projects.class_editor.hint")).classes("text-sm text-slate-400")
+            self.hint = ui.label(t("projects.class_editor.hint")).classes("text-sm text-slate-400")
             self.standard_column = ui.column().classes("w-full gap-1")
             ui.label(t("projects.class_editor.custom_classes")).classes(
                 "text-base font-medium q-mt-md"
@@ -860,6 +860,7 @@ def render() -> None:
                 classification_engine.set_visibility(not scan and class_set.value == "outdoor")
                 # The class lists differ indoors and outdoors: own classes need one scene for the whole scan.
                 class_box.set_visibility(scan_form.scene != "auto" if scan else class_set.value != "auto")
+                class_editor.hint.set_text(t("projects.class_editor.hint_scan" if scan else "projects.class_editor.hint"))
                 if scan and scan_form.scene != "auto":
                     class_set.value = scan_form.scene
                     classification_engine.value = "sam3"

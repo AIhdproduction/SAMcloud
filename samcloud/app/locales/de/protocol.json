@@ -16,6 +16,7 @@
   "refine": "Geometrie-Verfeinerung",
   "classification": "Klassifikation",
   "refinement": "Verbessern und Filtern (Schritt 6)",
+  "refinement_scan": "Verbessern und Filtern",
   "products": "Produkte",
   "runtimes": "Laufzeiten",
   "appendix": "Anhang"

@@ -470,10 +470,15 @@ def _dxf_unavailable_reason(project: dict | None) -> str | None:
 
 
 def _workflow_steps(project: dict | None) -> tuple[tuple[str, str], ...]:
-    """Workflow steps shown in the side panel; FlurSeg projects have no DXF/IFC step, the splat step exists only if switched on."""
+    """Workflow steps shown in the side panel, numbered in this order.
+
+    FlurSeg projects have no DXF/IFC step, the splat step exists only if switched on, and a laser scan is measured and
+    registered already. The stored workflow keeps the entries of all steps."""
     hidden = {"dxf"} if project is not None and settings_use_flurseg(project.get("settings", {})) else set()
     if not splat_settings(project)["enabled"]:
         hidden.add("splat")
+    if is_scan(project):
+        hidden.update(_SCAN_SKIPPED)
     return tuple(step for step in _WORKFLOW if step[1] not in hidden)
 
 
@@ -500,8 +505,6 @@ def _auto_without_control_points(project: dict | None, project_directory: Path |
 
 def _control_points_status_text(project: dict | None, status: str) -> str:
     """Status text of the control-point step; auto mode without control points reads 'skipped (no control points)'."""
-    if is_scan(project):
-        return t("home.status.not_needed_scan")
     if status in {"skipped", "not_started", "not started"} and _auto_without_control_points(project):
         return t("home.status.skipped_no_control_points")
     return _status_text(status)
@@ -616,11 +619,6 @@ def _scan_problem_text(project: dict | None, key: str | None) -> str:
     return "\n".join(lines)
 
 
-def _step_text(project: dict | None, key: str | None, status: str) -> str:
-    """Status text of a step; the photogrammetry steps of a scan read 'not needed (scan)'."""
-    return t("home.status.not_needed_scan") if key in _SCAN_SKIPPED and is_scan(project) else _status_text(status)
-
-
 def _set_step_text(label: ui.label, project: dict | None, key: str | None, status: str, text: str) -> None:
     """Show the status text of a step; steps 1 and 2 with the number of cameras when it is known."""
     counted = camera_step_display(project, state.active_project_directory, key or "", status, text)
@@ -665,6 +663,8 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
             statuses[running_phase] = "running"
             if running_phase == "acquisition" and statuses.get("alignment") == "running":
                 statuses["alignment"] = "queued"  # the highlight moves to step 2 once the images are prepared
+            if running_phase == "acquisition" and is_scan(project) and statuses.get("classification") == "running":
+                statuses["classification"] = "queued"  # step 2 of a scan
             return statuses
         if _prepare_pending(project, snapshot):
             statuses["acquisition"] = "running"
@@ -957,6 +957,14 @@ def _render_workflow(project: dict | None) -> None:
         ".sam-processing-total { font-size:15px; font-weight:600; color:var(--sam-text); margin-bottom:6px; }"
         "</style>"
     )
+    if is_scan(project):  # few steps of different height: one line from circle to circle, none below the last step
+        ui.add_head_html(
+            "<style>"
+            ".sam-workflow-step:not(:last-child)::before { height:auto; bottom:-7px; }"
+            ".sam-workflow-step.is-active:not(:last-child)::before { left:25px; }"
+            ".sam-workflow-step:not(:has(+ .sam-workflow-step))::before { display:none; }"
+            "</style>"
+        )
     ui.label(t("home.workflow.title")).classes("sam-workflow-title")
     progress = _read_progress(project, state.active_project_directory) if project else {}
     statuses = _live_workflow(project, progress)
@@ -1018,7 +1026,7 @@ def _render_workflow(project: dict | None) -> None:
                 status_text = (
                     control_points_text if key == "control_points"
                     else _dxf_status_display(dxf_step) if key == "dxf"
-                    else _step_text(project, key, status)
+                    else _status_text(status)
                 )
                 status_label = ui.label().classes("sam-step-status")
                 _set_step_text(status_label, project, key, status, status_text)
@@ -1041,7 +1049,7 @@ def _render_workflow(project: dict | None) -> None:
                     with ui.row().classes("items-center gap-2 w-full q-mt-xs") as dxf_bar_row:
                         dxf_bar = ui.linear_progress(value=dxf_step["percent"] / 100.0, show_value=False).classes("flex-1").mark("home-dxf-bar")
                     dxf_bar_row.set_visibility(dxf_step["status"] != "queued")
-            show_bar = key in _PHASE_RANGES and project is not None and not (key in _SCAN_SKIPPED and is_scan(project))
+            show_bar = key in _PHASE_RANGES and project is not None
             if key == "acquisition" and show_bar:
                 show_bar = _has_prepare_stage(progress) or _prepare_pending(project, progress)
             if show_bar:
@@ -1152,7 +1160,7 @@ def _render_workflow(project: dict | None) -> None:
                     if stage == "control_points":
                         text, kind = _control_points_display(current_project, value, current_progress)
                     else:
-                        text = _step_text(current_project, stage, value)
+                        text = _status_text(value)
                     _set_step_text(label, current_project, stage, value, text)
                     if stage in step_elements:
                         step_elements[stage].classes(

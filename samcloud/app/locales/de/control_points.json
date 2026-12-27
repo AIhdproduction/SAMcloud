@@ -91,6 +91,7 @@
     "create": "Protokoll erstellen (PDF)",
     "missing_control_points": "Passpunkt-Auswertung fehlt",
     "missing_step6": "Schritt 6 (Verbessern & Filtern) ist nicht fertig",
+    "missing_step6_scan": "Schritt 3 (Punktwolke & Bilder aufbereiten) ist nicht fertig",
     "phase_collect": "Daten sammeln",
     "phase_charts": "Diagramme erstellen",
     "phase_pdf": "PDF erzeugen",
