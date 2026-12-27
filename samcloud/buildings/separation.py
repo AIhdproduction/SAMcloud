@@ -38,7 +38,7 @@ DEFAULT_SEPARATION: dict[str, object] = {
     "seam_gap_m": 2.0,             # touching buildings: the lower one is drawn on to the wall of the higher one over at most this distance
 }
 
-STRIP_EXTEND_MIN_M = 0.4  # narrower measured roof edges stay outside the outline (two raster cells of the extension: noise)
+OVERHANG_REACH_M = 1.5  # a roof running on further than this beyond the wall is no overhang
 
 
 def separation_settings(value: Mapping[str, object] | None) -> dict[str, object]:
@@ -266,14 +266,49 @@ def settle_roof_strips(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, se
 
 
 def with_overhang(config: dict, report: list[dict], building_id: int) -> dict:
-    """The configuration for a building that got strips back: its outline is joined with the measured roof down to the width
-    of an overhang (``roof_closure.extend_*``), so walls found on the facades do not cut the strip off again."""
+    """The configuration for a building that got strips back: its outline runs out to the measured roof edge
+    (:func:`out_to_roof_edge`), walls found on the facades would cut the strip off again."""
     if not any(row.get("moved") and row["roof_of"] == building_id or row.get("into") == building_id for row in report):
         return config
     buildings = dict(config.get("buildings") or {})
-    closure = dict(buildings.get("roof_closure") or {})
-    closure.update(extend_min_width_m=STRIP_EXTEND_MIN_M, extend_min_area_m2=min(float(closure.get("extend_min_area_m2", 4.0)), 2.0))
-    return {**config, "buildings": {**buildings, "roof_closure": closure}}
+    return {**config, "buildings": {**buildings, "separation": {**dict(buildings.get("separation") or {}), "to_roof_edge": True}}}
+
+
+def out_to_roof_edge(footprint: Polygon, dsm_xyz: np.ndarray, exclude=None, reach_m: float = OVERHANG_REACH_M, min_m: float = 0.15) -> Polygon:
+    """Every outline edge moved out in parallel to where the roof just inside it ends (its surface steps down or is not
+    measured any more); an edge whose roof goes on beyond ``reach_m`` stays: that is more than an overhang."""
+    from samcloud.buildings.overhang import ccw_ring, facade_polygon
+
+    outline = footprint.simplify(0.05)
+    dsm = np.asarray(dsm_xyz, dtype=float)
+    x0, y0, x1, y1 = outline.buffer(reach_m + 0.5).bounds
+    dsm = dsm[(dsm[:, 0] >= x0) & (dsm[:, 0] <= x1) & (dsm[:, 1] >= y0) & (dsm[:, 1] <= y1)]
+    if exclude is not None and not exclude.is_empty and len(dsm):
+        dsm = dsm[~shapely.contains_xy(exclude, dsm[:, 0], dsm[:, 1])]
+    if not isinstance(outline, Polygon) or len(dsm) < 50:
+        return footprint
+    tree = cKDTree(dsm[:, :2])
+    ring = ccw_ring(outline)
+    offsets = np.zeros(len(ring))
+    distances = np.arange(-0.3, reach_m + 0.05, 0.1)
+    for index, (first, second) in enumerate(zip(ring, np.roll(ring, -1, axis=0))):
+        length = float(np.linalg.norm(second - first))
+        if length < 0.8:
+            continue
+        along = (second - first) / length
+        outward = np.array((along[1], -along[0]))
+        starts = first + np.outer(np.arange(0.2, length - 0.19, 0.2), along)
+        gap, nearest = tree.query((starts[:, None, :] + distances[None, :, None] * outward).reshape(-1, 2), distance_upper_bound=0.12)
+        z = np.where(np.isfinite(gap), dsm[np.minimum(nearest, len(dsm) - 1), 2], np.nan).reshape(len(starts), len(distances))
+        goes_on = np.cumprod(np.abs(np.diff(z, axis=1)) <= 0.25, axis=1).sum(axis=1)  # NaN ends it as well
+        out = float(np.median(distances[goes_on]))
+        if min_m <= out < reach_m - 0.1:
+            offsets[index] = -(out + 0.05)  # the edge lies behind the last roof cell
+    if not offsets.any():
+        return footprint
+    lengths = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
+    moved, *_rest = facade_polygon(outline, offsets, {"max_outset_m": 2.0 * reach_m, "min_area_ratio": 0.9, "min_edge_m": 1.0, "fold_short_edges": True}, priority=lengths)
+    return moved if moved is not None and moved.is_valid and moved.area > footprint.area else footprint
 
 
 def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings: Mapping[str, object] | None = None) -> dict[int, dict[int, float]]:

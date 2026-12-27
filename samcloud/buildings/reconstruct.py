@@ -25,7 +25,7 @@ from samcloud.buildings.overhang import (
 from samcloud.buildings.partition import Partition, partition_footprint, partition_from_raster, plane_lines
 from samcloud.buildings.straighten import UNREPAIRABLE, _cell_membership, _residuals, local_rises
 from samcloud.buildings.roof_closure import roof_closure_settings
-from samcloud.buildings.separation import beside, on_seam, up_to_walls
+from samcloud.buildings.separation import OVERHANG_REACH_M, beside, on_seam, out_to_roof_edge, up_to_walls
 from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings, remove_notches
 from samcloud.buildings.regularize import regularize_footprint, regularize_roof_planes, regularize_settings
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
@@ -1472,6 +1472,11 @@ def _reconstruct_closed(
     model = _reconstruct_building(instance_points, building_id, **kwargs)
     cfg = config or load_drone_config()
     settings = cfg.get("buildings", {})
+    if model.status != "ok" and (settings.get("separation") or {}).get("to_roof_edge"):  # never lose a building to its roof edge
+        settings = {**settings, "separation": {**settings["separation"], "to_roof_edge": False}}
+        cfg = {**cfg, "buildings": settings}
+        kwargs["config"] = cfg
+        model = _reconstruct_building(instance_points, building_id, **kwargs)
     if model.status == "ok" and (model.heights.get("outline_extension") or {}).get("applied"):
         # the roof extension must not cost outline quality: built once more without it, the cleaner outline wins
         plain_cfg = {**cfg, "buildings": {**settings, "roof_closure": {**dict(settings.get("roof_closure") or {}), "extend_to_roof": False}}}
@@ -1903,6 +1908,10 @@ def _reconstruct_building(
                 extension_xyz = np.vstack([xyz, green_pre[1][green_pre[0]["mask"]]])
         footprint, extension_report = _extend_to_measured_roof(footprint, instance_points, dtm_sampler, settings, dsm_xyz=extension_xyz,
                                                                exclude=exclude_footprints)
+        if dsm_all is not None and (settings.get("separation") or {}).get("to_roof_edge"):  # its overhang had been cut off as another building
+            before = footprint.area
+            footprint = out_to_roof_edge(footprint, dsm_all, exclude_footprints)
+            extension_report["overhang_m2"] = round(float(footprint.area - before), 2)
         if cut_footprint is not None and not cut_footprint.is_empty:  # The parts open underneath are no building
             rest = footprint.difference(cut_footprint.buffer(0.05, join_style=2))
             rest = max(getattr(rest, "geoms", [rest]), key=lambda part: part.area) if not rest.is_empty else rest
@@ -2159,6 +2168,8 @@ def _reconstruct_building(
                     partition, selected_footprint, vertices, faces, roles = moved[:5]
             inset_cfg = facade_inset_settings(settings.get("facade_inset"))
             inset_cfg["max_inset_m"] = min(float(inset_cfg["max_inset_m"]), EAVES_MAX_M)  # eaves = facade + measured overhang, capped
+            if (settings.get("separation") or {}).get("to_roof_edge"):  # both sides of this overhang are measured: the strip beside the wall
+                inset_cfg["max_inset_m"] = OVERHANG_REACH_M
             if inset_cfg["enabled"]:
                 stage = time.perf_counter()
                 inset_labels, frame_report = parapet_frame_labels(partition, labels.labels, label_planes, selected_footprint,

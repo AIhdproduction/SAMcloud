@@ -13,7 +13,7 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from samcloud.buildings.canopies import roof_footprint
-from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, settle_roof_strips, up_to_walls
+from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, out_to_roof_edge, settle_roof_strips, up_to_walls
 from samcloud.drone.contracts import BuildingInstance, LocalFrame, PointSet, load_drone_config
 from samcloud.drone.semantics import segment_buildings
 
@@ -233,3 +233,15 @@ def test_switched_off_nothing_changes():
     items = _instances(cloud)
     assert settle_roof_strips(items, cloud.xyz, dsm, {"enabled": False}) == (items, [])
     assert build_order(items, cloud.xyz, dsm, {"enabled": False}) == {}
+
+
+def test_outline_runs_out_to_the_measured_roof_edge_and_no_further():
+    xs, ys = np.meshgrid(np.arange(-4, 24, 0.1) + 0.05, np.arange(-4, 14, 0.1) + 0.05)
+    xy = np.column_stack((xs.ravel(), ys.ravel()))
+    roof = shapely.contains_xy(HOUSE.buffer(0.7, join_style=2), xy[:, 0], xy[:, 1])
+    dsm = np.column_stack((xy, np.where(roof, K.gable(0, 14, 6.0, 9.0)(xy), 0.0)))
+    assert out_to_roof_edge(HOUSE, dsm).symmetric_difference(HOUSE.buffer(0.7, join_style=2)).area < 3.0
+    assert out_to_roof_edge(HOUSE.buffer(0.7, join_style=2), dsm).area == pytest.approx(175.56, rel=0.01)
+    beyond = np.where(shapely.contains_xy(box(14, -1, 23, 11), xy[:, 0], xy[:, 1]), 6.0, dsm[:, 2])
+    grown = out_to_roof_edge(HOUSE, np.column_stack((xy, beyond)))
+    assert grown.bounds[2] == pytest.approx(14.0, abs=0.01) and grown.bounds[0] == pytest.approx(-0.7, abs=0.1)  # a roof that goes on is no overhang
