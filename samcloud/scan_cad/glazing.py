@@ -442,7 +442,8 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
     rooms = cKDTree(np.vstack((scan.ceiling[:, :2], scan.unscanned))) if len(scan.ceiling) else None
     directions = sorted({round(math.atan2(face.direction[1], face.direction[0]) % math.pi, 2) % round(math.pi, 2) for face in scan.faces if face.length >= 1.0} | {0.0, math.pi / 2})
     faces, walls, windows, fanlights = list(scan.faces), list(scan.walls), [], []
-    for band, panes in find_panes(points, top_m, directions, rooms):
+    glazing = find_panes(points, top_m, directions, rooms)
+    for band, panes in glazing:
         positions = [float((pane.center - band.start) @ band.direction) for pane in panes]
         first = min(at - pane.width / 2 for at, pane in zip(positions, panes)) - 0.10
         last = max(at + pane.width / 2 for at, pane in zip(positions, panes)) + 0.10
@@ -474,6 +475,14 @@ def glaze(scan: ScanWalls, points: np.ndarray, top_m: float) -> ScanWalls:
             thickness = _weighted_median(*map(list, zip(*(measured or [(walls[item[0]].thickness, weight) for item, weight in zip(beside, weights)]))))
         else:
             offset, thickness, evidence = 0.0, ScanWallSettings().default_thickness_m, "glazing-assumed"
+        if len(panes) < ROW_OF_PANES:  # in the axis of its wall a frame may stand in front of a row of the same wall: the row shows the window
+            rows = [pane for line, others in glazing if line is not band and len(others) >= ROW_OF_PANES for pane in others]
+            kept = [(at, pane) for at, pane in zip(positions, panes) if not _same_window(replace(pane, center=band.start + band.direction * at + band.facing * offset), rows)]
+            if not kept:
+                continue
+            positions, panes = [at for at, _ in kept], [pane for _, pane in kept]
+            first = min(at - pane.width / 2 for at, pane in kept) - 0.10
+            last = max(at + pane.width / 2 for at, pane in kept) + 0.10
         solid = np.ones(int(math.ceil((last - first) / ALONG_M)), dtype=bool)
         exterior = len(panes) >= ROW_OF_PANES or any(walls[item[0]].exterior for item in beside)
         for index, start, end, _ in beside:  # the new wall replaces the pieces in its stretch, their doors stay

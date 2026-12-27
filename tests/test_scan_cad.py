@@ -617,6 +617,18 @@ def test_glazed_front_becomes_one_window_per_field_in_the_wall_axis():
     assert len(window_openings(result, [door], 1.0)) == 4  # the fanlight belongs to the door
 
 
+@pytest.mark.parametrize("near, far, count", [(0.35, 0.65, 5), (0.60, 0.72, 6)])
+def test_frame_that_its_wall_brings_in_front_of_a_row_is_the_same_window(near, far, count):
+    from samcloud.scan_cad.glazing import glaze
+
+    inner = [_panel(0, 0.64, 1.6, 2.9, z, z + 0.06, 104) for z in (0.8, 2.94)] + [_panel(0, 0.64, x, x + 0.06, 0.8, 3.0, 104) for x in (1.6, 2.84)]
+    pier = _wall_surface(3.1, near, 4.0, near, (3.5, -3)), _wall_surface(3.1, far, 4.0, far, (3.5, 4), seed=1)  # the frame moves to its axis
+    result = glaze(_walls_of(*pier), np.vstack((_glazed_front(), *inner)), 3.5)
+    assert len(result.windows) == count
+    beside = [wall for wall in result.walls if wall_band(result.faces[wall.face], wall).centroid.y > 0.3]
+    assert len(beside) == (1 if count == 5 else 2)  # the pier stays as it was measured, a window further away has its wall
+
+
 def test_room_with_a_kitchen_unit_is_no_bathroom():
     from shapely.geometry import box
 
