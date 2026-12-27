@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Where a visitor of the splat starts: real capture positions with free space around them and a long free look.
+"""Where a visitor of the splat starts: real capture positions with free space around them and something to see.
+
+The cloud finds the floor and free places. What a visitor sees is measured in the splat itself: plain walls are often
+missing in the cloud, a view chosen with the cloud alone looked straight through one that filled the picture.
 
 Everything is in project coordinates; ``unit`` is the number of cloud units per metre (1 for a metric project).
 """
@@ -11,12 +14,25 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
+from samcloud.splat.export import SH_C0
+
 EYE_M = 1.6
 CLEAR_M = 0.8        # nothing of the cloud closer than this around the eye
+CLEAR_SEEN_M = 0.5   # the same when the splat tells what stands in front
 AERIAL_M = 3.0       # captured from higher above the ground than this: drone
 PLACES = 8
 STOREY_M = 1.8       # floors further apart than this are two storeys
 _POINTS = 1_500_000
+FREE_M = 1.5         # nothing in the middle of the picture closer than this
+NEAR_M = 1.2         # closer things may only fill a small part of the picture
+NEAR_SHARE = 0.12
+CONTENT = 0.025      # difference of neighbouring 5 degree cells (colours 0..1): blank walls stay below
+WORTH = 0.7          # share of the best score: rather two good places than three with a poor one
+PLACES_TRIED = 120   # about half a second each
+ROOM_M = 12.0        # farther away than this is outside of a flat
+_SPLATS = 1_000_000  # small ones looked at per place, the others count through them
+_CELL = np.pi / 36
+_AROUND, _HIGH = 72, 14  # cells of the look around: 360 x 70 degrees
 
 
 def floor_below(centres: np.ndarray, cloud: np.ndarray, unit: float = 1.0) -> np.ndarray:
@@ -63,6 +79,95 @@ def view_score(eye: np.ndarray, yaw: float, pitch: float, cloud: np.ndarray, uni
     return (len(seen) / image.size) ** 2 * distance * min(1.0, near / (1.5 * unit)), distance
 
 
+class Around:
+    """What a visitor sees of a splat in every direction, on the processor: distance and colour in cells of 5 degrees."""
+
+    def __init__(self, splat: dict[str, np.ndarray], unit: float = 1.0) -> None:
+        keep = np.flatnonzero((splat["opacity"] > 0.03) & np.isfinite(splat["xyz"]).all(1))
+        size = np.maximum(np.exp(splat["log_scale"][keep].astype(np.float32)), 1e-4 * unit)
+        turn = splat["rotation"][keep].astype(np.float32)
+        w, x, y, z = (turn / np.maximum(np.linalg.norm(turn, axis=1, keepdims=True), 1e-9)).T
+        axes = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
+                         2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
+                         2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], 1).reshape(-1, 3, 3)
+        self.unit, self.xyz, self.size = unit, splat["xyz"][keep].astype(np.float32), size.max(1)
+        self.inverse, self.volume = (axes / size[:, :, None]).astype(np.float32), 2 * np.pi * size.prod(1)
+        self.opacity = np.minimum(splat["opacity"][keep], 0.99).astype(np.float32)
+        self.colour = np.clip(0.5 + SH_C0 * splat["colour"][keep, 0], 0, 1).astype(np.float32)
+        around, high = (np.arange(_AROUND) + 0.5) * _CELL, (np.arange(_HIGH) - _HIGH / 2 + 0.5) * _CELL
+        self.rays = np.stack([np.outer(np.cos(high), np.cos(around)), np.outer(np.cos(high), np.sin(around)),
+                              np.repeat(np.sin(high)[:, None], _AROUND, 1)], -1).reshape(-1, 3).astype(np.float32)
+        self.cell_size = np.repeat(_CELL**2 * np.cos(high), _AROUND)
+        self.edges = np.geomspace(0.1, 60, 49) * unit
+        self.middles = np.r_[self.edges[0], np.sqrt(self.edges[1:] * self.edges[:-1]), self.edges[-1]] / unit
+
+    def __call__(self, eye: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(metres to where half of the light is gone, inf without a surface; colour) of every cell."""
+        bins = len(self.middles)
+        thick, tint = np.zeros(len(self.rays) * bins), np.zeros((3, len(self.rays) * bins))
+
+        def add(cell: np.ndarray, distance: np.ndarray, value: np.ndarray, colour: np.ndarray) -> None:
+            place = cell * bins + np.digitize(distance, self.edges)
+            thick[:] += np.bincount(place, value, len(thick))
+            for k in range(3):
+                tint[k] += np.bincount(place, value * colour[:, k], len(thick))
+
+        away = self.xyz - np.asarray(eye, np.float32)
+        far = np.sqrt((away * away).sum(1))
+        rows = np.flatnonzero((far > 0.05 * self.unit) & (np.abs(away[:, 2]) < np.sin(_HIGH / 2 * _CELL) * far + 2.5 * self.size))
+        wide = self.size[rows] > 0.06 * far[rows]
+        large, small = rows[wide], rows[~wide]
+        step = max(1, -(-len(small) // _SPLATS))
+        small = small[::step]
+        # small ones: their shadow, spread over the cell they lie in
+        ray = away[small] / far[small, None]
+        row = np.floor(np.arcsin(np.clip(ray[:, 2], -1, 1)) / _CELL + _HIGH / 2).astype(int)
+        inside = (row >= 0) & (row < _HIGH)
+        small, ray, row = small[inside], ray[inside], row[inside]
+        cell = row * _AROUND + np.minimum((np.arctan2(ray[:, 1], ray[:, 0]) % (2 * np.pi) / _CELL).astype(int), _AROUND - 1)
+        shadow = self.volume[small] * np.linalg.norm(np.einsum("nij,nj->ni", self.inverse[small], ray), axis=1)
+        add(cell, far[small], step * self.opacity[small] * shadow / (self.cell_size[cell] * far[small] ** 2), self.colour[small])
+        # large ones: exactly along the middle of every cell
+        for part in np.array_split(large, len(large) // 2_000 + 1):
+            start = -np.einsum("nij,nj->ni", self.inverse[part], away[part])
+            along = (self.inverse[part].reshape(-1, 3) @ self.rays.T).reshape(len(part), 3, len(self.rays))
+            length, meet = (along * along).sum(1), -(along * start[:, :, None]).sum(1)
+            distance = meet / length
+            beside = np.maximum((start * start).sum(1)[:, None] - meet * distance, 0)
+            i, cell = np.nonzero((beside < 9) & (distance > 0.05 * self.unit))
+            add(cell, distance[i, cell], -np.log(1 - self.opacity[part][i] * np.exp(-0.5 * beside[i, cell])), self.colour[part][i])
+        thick, tint = thick.reshape(-1, bins), tint.reshape(3, -1, bins) / np.maximum(thick.ravel(), 1e-12).reshape(-1, bins)
+        left = np.exp(-np.cumsum(thick, 1))
+        share = np.c_[np.ones(len(left)), left[:, :-1]] - left
+        solid = left[:, -1] < 0.5
+        distance = np.where(solid, self.middles[(left < 0.5).argmax(1)], np.inf)
+        shape = (_HIGH, _AROUND)
+        return distance.reshape(shape), np.moveaxis((tint * share).sum(2).reshape(3, *shape), 0, 2)
+
+
+def best_look(distance: np.ndarray, colour: np.ndarray, indoor: bool = False) -> tuple[float, bool, float, float]:
+    """(score, worth showing, yaw, metres of free sight) of the best 90 x 60 degree view of an :class:`Around` picture.
+
+    ``indoor``: what lies behind the windows does not count, a flat shall start with its rooms."""
+    found = []
+    for first in range(0, _AROUND, 3):
+        columns = (first + np.arange(18)) % _AROUND
+        metres, picture = np.minimum(distance[1:-1, columns], 1000.0), colour[1:-1, columns]  # open sky: no surface
+        middle = metres[3:9, 6:12]
+        ahead = float(min(np.median(middle), 30.0))
+        near = float((metres < NEAR_M).mean())
+        depths = float(np.log(np.clip(metres, 0.3, ROOM_M if indoor else 30.0)).std())
+        counts = metres < ROOM_M if indoor else np.ones_like(metres, bool)
+        down = np.abs(np.diff(picture, axis=0)).mean(2) * (counts[1:] & counts[:-1])
+        across = np.abs(np.diff(picture, axis=1)).mean(2) * (counts[:, 1:] & counts[:, :-1])
+        content = float(down.mean() + across.mean()) / 2
+        score = content * np.log1p(min(ahead, ROOM_M)) * (0.5 + min(depths, 1.0)) * (1 - near) * counts.mean() ** 3
+        good = float(np.percentile(middle, 10)) >= FREE_M and near <= NEAR_SHARE and content >= CONTENT
+        found.append((good, float(score), (first + 9) * _CELL, ahead))
+    good, score, yaw, ahead = max(found)
+    return score, good, yaw, ahead
+
+
 def storeys(floors: np.ndarray, unit: float = 1.0) -> list[float]:
     """Heights of the distinct floors the captures stand on, lowest first; stairs in between are left out."""
     left, levels = np.sort(floors), []
@@ -78,8 +183,10 @@ def storeys(floors: np.ndarray, unit: float = 1.0) -> list[float]:
 
 
 def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, unit: float = 1.0, indoor: bool = False,
-             limit: int = 300) -> dict[str, Any]:
-    """``start_views``, ``floors``, ``bounds``, ``eye_height_m`` and ``ground`` of the meta file."""
+             limit: int = 300, splat: dict[str, np.ndarray] | None = None) -> dict[str, Any]:
+    """``start_views``, ``floors``, ``bounds``, ``eye_height_m`` and ``ground`` of the meta file.
+
+    ``splat`` (see export.load) is what the visitor will see; from the air the cloud is enough."""
     rng = np.random.default_rng(0)
     if len(cloud) > _POINTS:
         cloud = cloud[rng.choice(len(cloud), _POINTS, replace=False)]
@@ -93,12 +200,18 @@ def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, uni
     if not aerial:
         eyes[:, 2] = floors + EYE_M * unit
     clear = cKDTree(cloud).query(eyes)[0]
-    pool = np.flatnonzero(clear >= CLEAR_M * unit)
+    pool = np.flatnonzero(clear >= (CLEAR_M if splat is None or aerial else CLEAR_SEEN_M) * unit)
     if not len(pool):  # narrow everywhere: the freest places
         pool = np.argsort(-clear)[:20]
+    around = Around(splat, unit) if splat is not None and not aerial else None
+    limit = min(limit, PLACES_TRIED) if around else limit
     pool = pool[np.unique(np.linspace(0, len(pool) - 1, min(limit, len(pool))).astype(int))]
     coarse, found = cloud[:: max(1, len(cloud) // 200_000)], []
     for i in pool:
+        if around:
+            score, good, yaw, ahead = best_look(*around(eyes[i]), indoor)
+            found.append((score, i, eyes[i] + ahead * unit * np.array([np.cos(yaw), np.sin(yaw), 0.0]), good))
+            continue
         if aerial:
             heading = looks[i].mean(axis=0)
             pitch = float(np.clip(np.arcsin(np.clip(heading[2] / max(np.linalg.norm(heading), 1e-9), -1, 1)), -1.2, -0.3))
@@ -107,12 +220,12 @@ def describe(centres: np.ndarray, forward: np.ndarray, cloud: np.ndarray, *, uni
             pitch, yaws = 0.0, np.arange(0, 360, 30) * np.pi / 180
         score, distance, yaw = max((*view_score(eyes[i], yaw, pitch, coarse, unit), float(yaw)) for yaw in yaws)
         look = eyes[i] + distance * np.array([np.cos(yaw) * np.cos(pitch), np.sin(yaw) * np.cos(pitch), np.sin(pitch)])
-        found.append((score, i, look))
-    found.sort(key=lambda item: -item[0])
+        found.append((score, i, look, True))
+    found.sort(key=lambda item: (not item[3], -item[0]))
     spacing = max(2.0 * unit, 0.12 * float(np.linalg.norm(np.ptp(stations[:, :2], axis=0))))
     chosen: list[tuple[int, np.ndarray]] = []
-    for score, i, look in found:
-        if chosen and (score < 0.3 * found[0][0] or len(chosen) == PLACES):
+    for score, i, look, good in found:
+        if chosen and (not good or score < (WORTH if around else 0.3) * found[0][0] or len(chosen) == PLACES):  # one view is always needed
             break
         if all(np.linalg.norm(eyes[i] - eyes[j]) > spacing for j, _ in chosen):
             chosen.append((i, look))

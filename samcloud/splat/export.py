@@ -104,6 +104,21 @@ def write_spz(source: Path, target: Path) -> dict:
     return {"bytes": target.stat().st_size, "splats": len(order), "sh_degree": SH_DEGREE if names else 0}
 
 
+def load(path: Path) -> dict[str, np.ndarray]:
+    """A trained PLY or a browser file, in the form of :func:`read_spz`."""
+    if str(path).endswith(".spz"):
+        return read_spz(Path(path))
+    rows = read_splats(Path(path))[1]
+    log_scales, opacity = bake_filter(rows)
+    xyz, turn = (np.stack([rows[key] for key in keys], 1) for keys in (("x", "y", "z"), ("rot_0", "rot_1", "rot_2", "rot_3")))
+    rest = sum(name.startswith("f_rest_") for name in rows.dtype.names)
+    colour = np.stack([rows[f"f_dc_{k}"] for k in range(3)], 1)[:, None]
+    if rest:
+        more = np.stack([rows[f"f_rest_{k}"] for k in range(rest)], 1).reshape(len(rows), 3, -1).transpose(0, 2, 1)
+        colour = np.concatenate([colour, more], 1)
+    return {"xyz": xyz, "log_scale": log_scales, "rotation": turn, "opacity": opacity, "colour": colour}
+
+
 def read_spz(path: Path) -> dict[str, np.ndarray]:
     """What :func:`write_spz` wrote: position, log sizes, rotation wxyz, opacity 0..1 and colour coefficients (n, k, 3)."""
     data = gzip.decompress(Path(path).read_bytes())

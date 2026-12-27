@@ -22,7 +22,7 @@ import torch
 import torch.nn.functional as F
 from gsplat import rasterization
 
-from samcloud.splat.export import SH_C0, bake_filter, read_splats, read_spz
+from samcloud.splat.export import SH_C0, load
 
 DEVICE = "cuda"
 STEP_PX = 0.36          # position step at the start, in pixels of the nearest photo
@@ -131,6 +131,15 @@ def in_view(xyz, reach, view, camera):
     front, wide, high = depth.clamp(min=0), max(cx, width - cx) / fx, max(cy, height - cy) / fy
     return ((depth + reach > 0) & (local[:, 0].abs() < front * wide + reach * (1 + wide * wide) ** 0.5)
             & (local[:, 1].abs() < front * high + reach * (1 + high * high) ** 0.5)).nonzero()[:, 0]
+
+
+def in_browser(rows, xyz, view, camera):
+    """The ``rows`` the browser draws: centre at most 1.4 pictures from the middle (clipXY of the viewer). Splats beside the
+    camera cover the whole picture with a veil otherwise, their flat projection grows without limit there."""
+    width, height, fx, fy, cx, cy = camera
+    local = xyz[rows] @ view[:3, :3].T + view[:3, 3]
+    x, y = local[:, 0] * fx + (cx - width / 2) * local[:, 2], local[:, 1] * fy + (cy - height / 2) * local[:, 2]
+    return rows[(local[:, 2] > 0) & (x.abs() < 0.7 * width * local[:, 2]) & (y.abs() < 0.7 * height * local[:, 2])]
 
 
 def nearest_surface(xyz, view, camera):
@@ -376,18 +385,8 @@ def _step(state, error, view, camera, real, valid, light, similarity, a, rates, 
 
 def load_splats(path, degree=None):
     """(position, rotation, sigma, opacity, colour [n, k, 3]) on the graphics card from a trained PLY or a browser file."""
-    if str(path).endswith(".spz"):
-        data = read_spz(Path(path))
-        xyz, turn, log_size, alpha, colour = (data[key] for key in ("xyz", "rotation", "log_scale", "opacity", "colour"))
-    else:
-        rows = read_splats(Path(path))[1]
-        log_size, alpha = bake_filter(rows)
-        xyz, turn = (np.stack([rows[key] for key in keys], 1) for keys in (("x", "y", "z"), ("rot_0", "rot_1", "rot_2", "rot_3")))
-        rest = sum(name.startswith("f_rest_") for name in rows.dtype.names)
-        colour = np.stack([rows[f"f_dc_{k}"] for k in range(3)], 1)[:, None]
-        if rest:
-            more = np.stack([rows[f"f_rest_{k}"] for k in range(rest)], 1).reshape(len(rows), 3, -1).transpose(0, 2, 1)
-            colour = np.concatenate([colour, more], 1)
+    data = load(path)
+    xyz, turn, log_size, alpha, colour = (data[key] for key in ("xyz", "rotation", "log_scale", "opacity", "colour"))
     if degree is not None:
         wanted = (degree + 1) ** 2
         colour = np.pad(colour[:, :wanted], ((0, 0), (0, max(0, wanted - colour.shape[1])), (0, 0)))
@@ -410,7 +409,8 @@ class Renderer:
         view[:3] = torch.tensor(photo["pose"], device=DEVICE)[:3]
         matrix = torch.tensor([[[fx * kx, 0, cx * kx], [0, fy * ky, cy * ky], [0, 0, 1]]], device=DEVICE, dtype=torch.float32)
         xyz, turn, size, alpha, colour = self.splats
-        rows = in_view(xyz, 3 * size.amax(1), view, (out_width, out_height, fx * kx, fy * ky, cx * kx, cy * ky))
+        camera = (out_width, out_height, fx * kx, fy * ky, cx * kx, cy * ky)
+        rows = in_browser(in_view(xyz, 3 * size.amax(1), view, camera), xyz, view, camera)
         if not len(rows):
             return np.zeros((out_height, out_width, 3), np.float32)
         image = rasterization(xyz[rows], turn[rows], size[rows], alpha[rows], colour[rows], view[None], matrix, out_width, out_height,

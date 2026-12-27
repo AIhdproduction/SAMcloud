@@ -432,3 +432,94 @@ def test_setup_forgets_the_last_check():
 
     setup = (PROJECT_ROOT / "setup_gsplat.bat").read_text(encoding="utf-8")
     assert setup.index("pip install") < setup.index(f'del /q "projects\\{trainer.PROJECT_ROOT and ".samcloud_splat_check.json"}"') < setup.index("import check")
+
+
+# ---- start views: what the visitor sees ----
+
+
+def _surface(rng, count, low, high, colour=None, size=0.05, opacity=0.9):
+    """Flat splats spread over a box face; ``colour`` None paints patches of half a metre."""
+    xyz = rng.uniform(low, high, (count, 3))
+    patches = np.floor(xyz * 2).astype(int) @ [7, 13, 29] % 5 / 5
+    rgb = np.repeat(patches[:, None], 3, 1) if colour is None else np.full((count, 3), colour)
+    flat = np.argmin(np.subtract(high, low))
+    log_scale = np.full((count, 3), np.log(size))
+    log_scale[:, flat] = np.log(0.005)
+    return {"xyz": xyz.astype(np.float32), "log_scale": log_scale, "rotation": np.tile([1.0, 0, 0, 0], (count, 1)),
+            "opacity": np.full(count, opacity), "colour": ((rgb - 0.5) / 0.28209479)[:, None]}
+
+
+def _flat(*, hidden_wall):
+    """Room of 8 x 6 m, painted; with a plain wall 1 m in front of the place at x = 6 that the cloud does not know."""
+    rng = np.random.default_rng(0)
+    faces = [((0, 0, 0), (8, 6, 0)), ((0, 0, 2.5), (8, 6, 2.5)), ((0, 0, 0), (0, 6, 2.5)), ((8, 0, 0), (8, 6, 2.5)),
+             ((0, 0, 0), (8, 0, 2.5)), ((0, 6, 0), (8, 6, 2.5))]
+    parts = [_surface(rng, 9000, low, high) for low, high in faces]
+    cloud = np.concatenate([part["xyz"] for part in parts])
+    if hidden_wall:  # a plain box around the second place, open nowhere
+        for low, high in (((5, 2, 0), (5, 4, 2.5)), ((7, 2, 0), (7, 4, 2.5)), ((5, 2, 0), (7, 2, 2.5)), ((5, 4, 0), (7, 4, 2.5))):
+            parts.append(_surface(rng, 6000, low, high, colour=0.8))
+    return cloud, {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+
+
+_PLACES = np.array([[2.0, 3.0, 1.5], [6.0, 3.0, 1.5]])
+
+
+def test_a_wall_the_cloud_does_not_know_is_no_start_view():
+    looks = np.tile([1.0, 0, 0], (2, 1))
+    cloud, splat = _flat(hidden_wall=True)
+    assert len(views.describe(_PLACES, looks, cloud, indoor=True)["start_views"]) == 2  # the cloud alone sees no wall
+    found = views.describe(_PLACES, looks, cloud, indoor=True, splat=splat)["start_views"]
+    assert [view["position"][0] for view in found] == [2.0]
+    assert np.linalg.norm(np.subtract(found[0]["look_at"], found[0]["position"])) > views.FREE_M
+    cloud, splat = _flat(hidden_wall=False)
+    assert len(views.describe(_PLACES, looks, cloud, indoor=True, splat=splat)["start_views"]) == 2
+
+
+def test_one_start_view_is_left_when_no_place_is_good():
+    cloud, splat = _flat(hidden_wall=True)
+    found = views.describe(_PLACES[1:], np.array([[1.0, 0, 0]]), cloud, indoor=True, splat=splat)["start_views"]
+    assert len(found) == 1 and np.isfinite(found[0]["look_at"]).all()
+
+
+def test_look_around_measures_distance_and_colour():
+    rng = np.random.default_rng(1)
+    for size, count in ((0.03, 60_000), (0.6, 400)):  # small splats by their shadow, large ones exactly
+        around = views.Around(_surface(rng, count, (3, -6, -4), (3, 6, 4), colour=(0.9, 0.5, 0.1), size=size))
+        distance, colour = around(np.zeros(3))
+        assert distance[7, 0] == pytest.approx(3, rel=0.15) and np.isinf(distance[:, 36]).all()
+        assert colour[7, 0] == pytest.approx([0.9, 0.5, 0.1], abs=0.08) and colour[7, 36].max() == 0
+
+
+def test_a_plain_wall_and_the_street_outside_score_low():
+    shape = (views._HIGH, views._AROUND)
+    pattern = np.repeat(np.indices(shape).sum(0)[..., None] % 2 * 0.5, 3, 2)
+    metres = np.full(shape, 4.0)
+    assert views.best_look(metres, pattern, True)[1] and not views.best_look(metres, np.full((*shape, 3), 0.8), True)[1]
+    assert not views.best_look(np.full(shape, 1.0), pattern, True)[1]
+    outside = np.where(np.arange(shape[1]) < 36, 60.0, 4.0) * np.ones(shape)
+    assert np.degrees(views.best_look(outside, pattern, True)[2]) > 180  # indoors: not out of the window
+    assert views.best_look(outside, pattern, False)[3] == 30
+    assert views.best_look(np.full(shape, np.inf), pattern, False)[1]  # open sky in the middle is free sight
+
+
+def test_pictures_leave_out_what_the_browser_leaves_out(gsplat_trainer):
+    view, camera = torch.eye(4), (640, 400, 320.0, 320.0, 320.0, 200.0)
+    xyz = torch.tensor([[0.0, 0, 2], [2.7, 0, 2], [2.9, 0, 2], [0.5, 0, 0.02], [0, 0, -1.0], [0, 1.7, 2], [0, 1.8, 2]])
+    assert gsplat_trainer.in_browser(torch.arange(7), xyz, view, camera).tolist() == [0, 1, 5]
+
+
+def test_start_views_can_be_chosen_again_without_a_training(fake_run, monkeypatch, capsys):  # noqa: F811
+    project, state = fake_run
+    assert run.renew_start_views(project) == 1 and "No splat" in capsys.readouterr().err
+    assert run.run_splat(project, "fine") == 0
+    path, trained = project / "products/splat/splat_meta.json", len(state["trained"])
+    before = json.loads(path.read_text(encoding="utf-8"))
+    new = [{"position": [1.0, 2.0, 3.0], "look_at": [2.0, 2.0, 3.0], "label_de": "Standort 1", "label_en": "Viewpoint 1"}]
+    seen = {}
+    monkeypatch.setattr(views, "describe", lambda *args, **options: seen.update(options) or {"start_views": new, "bounds": None})
+    monkeypatch.setattr("sys.argv", ["run", "--project", str(project), "--start-views"])
+    assert run.main() == 0 and len(state["trained"]) == trained and len(seen["splat"]["xyz"])
+    assert json.loads(path.read_text(encoding="utf-8")) == {**before, "start_views": new}
+    assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained  # an unchanged run keeps them
+    assert meta.load_splat_meta(project)["start_views"] == new
