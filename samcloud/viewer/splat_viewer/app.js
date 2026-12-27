@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 /* Gaussian splat viewer: a static page without a server part. Address parameters:
    base   folder with splat_meta.json, relative to this page (default "."), same origin only
-   lang   de | en     embed=1  without the header     file=fine|compact|rooms   the file to start with */
+   lang   de | en     embed=1  without the header     file=fine|compact|rooms   the file to start with
+   failed, view   set by the page itself when it starts again with the small file: the file that was too much, and where the visitor stood */
 import * as THREE from "three";
 import { SparkRenderer } from "@sparkjsdev/spark";
 import { loadSplat } from "./centres.js";
@@ -16,7 +17,10 @@ const t = SAMLanguage.texts({
     prepare: "Ansicht wird vorbereitet …", loading: "Gaussian Splat wird geladen", megabytes: "{done} von {total} MB", unpack: "Wird aufbereitet …",
     failed: "Der Gaussian Splat konnte nicht geladen werden", noMeta: "Zu diesem Projekt wurde kein Gaussian Splat gefunden.",
     http: "Die Datei ist nicht erreichbar (HTTP {status}).", partial: "Die Übertragung wurde unterbrochen.", network: "Keine Verbindung zum Server.",
-    damaged: "Die Datei ist beschädigt oder zu gross für dieses Gerät.", graphics: "3D-Ansicht nicht möglich",
+    damaged: "Die Datei ist beschädigt oder zu gross für dieses Gerät.", memory: "Der Speicher dieses Geräts reicht dafür nicht.",
+    fileFailed: "«{name}» konnte nicht geladen werden", nowShown: "{reason} Gezeigt wird «{shown}».",
+    ask: "«{name}» laden?", askSize: "Es werden {size} MB übertragen, am besten im WLAN. Reicht der Speicher dieses Geräts nicht, erscheint wieder die kleine Datei.",
+    askOnly: "Es werden {size} MB übertragen, am besten im WLAN. Eine kleinere Datei wurde nicht geteilt.", graphics: "3D-Ansicht nicht möglich",
     webgl: "Dieser Browser oder diese Grafikkarte unterstützt WebGL 2 nicht. Nutze einen aktuellen Browser und schalte die Hardwarebeschleunigung ein.",
     lost: "Die Grafikkarte hat die Ansicht beendet, vermutlich weil der Speicher voll ist. Wähle die Datei «Kompakt», falls vorhanden, oder lade die Seite neu.",
     helpEye: "Ziehen: umsehen · W A S D, Pfeile, Mausrad: gehen · Umschalt: schneller",
@@ -28,7 +32,10 @@ const t = SAMLanguage.texts({
     prepare: "Preparing the view …", loading: "Loading the Gaussian splat", megabytes: "{done} of {total} MB", unpack: "Unpacking …",
     failed: "The Gaussian splat could not be loaded", noMeta: "No Gaussian splat was found for this project.",
     http: "The file is not available (HTTP {status}).", partial: "The transfer was interrupted.", network: "No connection to the server.",
-    damaged: "The file is damaged or too large for this device.", graphics: "3D view not possible",
+    damaged: "The file is damaged or too large for this device.", memory: "This device does not have enough memory for it.",
+    fileFailed: "“{name}” could not be loaded", nowShown: "{reason} “{shown}” is shown instead.",
+    ask: "Load “{name}”?", askSize: "{size} MB will be transferred, preferably over Wi-Fi. If this device runs out of memory, the small file comes back.",
+    askOnly: "{size} MB will be transferred, preferably over Wi-Fi. No smaller file was shared.", graphics: "3D view not possible",
     webgl: "This browser or graphics card does not support WebGL 2. Use a current browser and turn on hardware acceleration.",
     lost: "The graphics card ended the view, probably because its memory is full. Choose the “Compact” file if there is one, or reload the page.",
     helpEye: "Drag: look around · W A S D, arrows, wheel: walk · Shift: faster",
@@ -46,17 +53,19 @@ class ViewerError extends Error {
 }
 
 /* ---------- message in the middle of the page: always a text, never only black ---------- */
+/* { title, text, values (or a function that gives them in the present language), fraction, error, retry, close, cancel, accept } */
 let notice = { title: "prepare" };
 function drawNotice() {
   $("notice").hidden = !notice;
   if (!notice) return;
   $("notice").classList.toggle("is-error", Boolean(notice.error));
   $("notice").setAttribute("role", notice.error ? "alert" : "status");
-  $("notice-title").textContent = t(notice.title);
-  $("notice-text").textContent = notice.text ? t(notice.text, notice.values) : "";
+  const values = typeof notice.values === "function" ? notice.values() : notice.values;
+  $("notice-title").textContent = t(notice.title, values);
+  $("notice-text").textContent = notice.text ? t(notice.text, values) : "";
   $("notice-bar").hidden = notice.fraction === undefined;
   $("notice-bar").value = notice.fraction ?? 0;
-  $("retry").hidden = !notice.retry;
+  for (const answer of ["retry", "close", "cancel", "accept"]) $(answer).hidden = !notice[answer];
 }
 const show = next => { notice = next; drawNotice(); };
 
@@ -123,7 +132,36 @@ function createStage(canvas) {
     const now = camera.matrixWorld.elements, then = display.viewToWorld.elements;
     return Math.hypot(now[12] - then[12], now[13] - then[13], now[14] - then[14]) < 0.011 && now[8] * then[8] + now[9] * then[9] + now[10] * then[10] > 0.95;
   };
-  const stage = { renderer, scene, camera, spark, resize, draw, settled, mesh: null, frames: 0 };
+  /* Take the file off the stage and give its memory back. Spark keeps up to five collections, each as large as the largest file
+     ever drawn: collect the empty scene until none of them holds the old size any more. */
+  let clearing = null;
+  const clear = () => (clearing = Promise.resolve(clearing).catch(() => {}).then(empty));  // one after the other
+  const empty = async () => {
+    if (!stage.mesh) return;
+    scene.remove(stage.mesh);
+    stage.mesh.dispose();
+    stage.mesh = null;
+    const least = 2048, large = collection => collection?.splats.maxSplats > least;  // splats: one row of a texture
+    for (let n = 0; n < 100 && !stage.failed; n++) {
+      spark.needsUpdate = true;
+      draw();
+      await new Promise(done => setTimeout(done, 20));
+      for (const collection of spark.freeAccumulators.filter(large)) {
+        collection.splats.dispose();
+        collection.ensureGenerate(least);
+      }
+      if (!view.sorting && !view.pending && !large(spark.active) && !large(view.display?.accumulator)) break;
+    }
+    if (view.sorting) return;  // still in use
+    view.orderingFreelist.items.length = 0;
+    view.readback16 = new Uint16Array(0);
+    view.constructor.dynos?.reader.dispose();  // the target the sorting reads from; made again on demand
+  };
+  const outOfMemory = () => {
+    for (let n = 0, error; n < 20 && (error = gl.getError()) !== gl.NO_ERROR; n++) if (error === gl.OUT_OF_MEMORY) return true;
+    return false;
+  };
+  const stage = { renderer, scene, camera, spark, resize, draw, settled, clear, outOfMemory, mesh: null, frames: 0 };
   return stage;
 }
 
@@ -230,7 +268,12 @@ async function main() {
   const navigation = createNavigation(canvas, stage.camera, scene, picker.pick);
 
   const touch = matchMedia("(pointer: coarse)").matches;
-  const state = { file: null, place: 0 };
+  // A phone has neither the memory nor the connection for the large file.
+  const phone = touch && Math.min(window.screen.width, window.screen.height) < 900, small = phone || (navigator.deviceMemory || 8) <= 4;
+  // file: chosen in the list; shown: on the screen (null while there is none)
+  const state = { file: null, shown: null, place: 0 };
+  // The file for phones and the one to come back to.
+  const smallest = meta.files.compact ? "compact" : Object.keys(meta.files).reduce((best, name) => ((meta.files[name].bytes || 0) < (meta.files[best].bytes || 0) ? name : best));
 
   const setMode = mode => {
     scene.speed = mode === "free" && meta.outdoor ? walkSpeed * Math.max(1, Math.min(10, extent / meta.unit / 30)) : walkSpeed;
@@ -251,6 +294,8 @@ async function main() {
   }
 
   const languageCode = () => SAMLanguage.current;
+  const fileName = name => t(name === "rooms" && meta.outdoor ? "areas" : name);
+  const fileSize = name => SAMLanguage.number(Math.round((meta.files[name].bytes || 0) / 1e6));
   function drawSelectors() {
     const place = $("place"), chosen = String(state.place);
     place.replaceChildren();
@@ -273,29 +318,55 @@ async function main() {
     place.hidden = meta.starts.length < 2;
 
     const file = $("file"), names = Object.keys(meta.files);
-    file.replaceChildren(...names.map(name => {
-      const megabytes = Math.round((meta.files[name].bytes || 0) / 1e6);
-      return new Option(t(name === "rooms" && meta.outdoor ? "areas" : name) + (megabytes ? ` · ${SAMLanguage.number(megabytes)} MB` : ""), name);
-    }));
+    file.replaceChildren(...names.map(name => new Option(fileName(name) + (meta.files[name].bytes >= 5e5 ? ` · ${fileSize(name)} MB` : ""), name)));
     file.value = state.file;
     file.hidden = names.length < 2;
   }
 
   let loading = null;
-  async function loadFile(name) {
+  const mark = name => { state.file = name; $("file").value = name; };
+  const failedNotice = (name, error) => ({ title: "fileFailed", text: "nowShown", error: true, close: true,
+    values: () => ({ name: fileName(name), shown: fileName(state.shown), reason: t(reasonOf(error), error.values) }) });
+
+  /* The list and the start: on a phone everything but the small file waits for a yes that knows the size. */
+  function choose(name) {
+    loading?.abort();
+    if (stage.failed) { restart(name); return; }
+    if (name === state.shown) { mark(name); show(null); return; }
+    if (!phone || name === "compact") { loadFile(name); return; }
+    mark(name);
+    const alone = Object.keys(meta.files).every(key => (meta.files[key].bytes || 0) >= (meta.files[name].bytes || 0));
+    show({ title: "ask", text: alone ? "askOnly" : "askSize", values: () => ({ name: fileName(name), size: fileSize(name) }),
+      accept: true, cancel: Boolean(state.shown) || name !== smallest });
+  }
+  /* A new page at the same place, after the graphics card gave up. */
+  function restart(name, failed = "") {
+    const { position, yaw, pitch } = navigation.view, address = new URL(location.href);
+    const next = { lang: SAMLanguage.current, file: name, failed, view: [...position.toArray(), yaw, pitch, navigation.mode].join(",") };
+    for (const [key, value] of Object.entries(next)) address.searchParams.set(key, value);
+    location.replace(address);
+  }
+  $("accept").addEventListener("click", () => loadFile(state.file));
+  $("cancel").addEventListener("click", () => choose(state.shown ?? smallest));
+  $("close").addEventListener("click", () => show(null));
+
+  /* The file on the screen stays until the new one has arrived: a broken connection costs nothing. Then it makes room first,
+     because two files do not fit into the memory of a phone. `before`: the notice about a file that failed before this one. */
+  async function loadFile(name, before = null) {
     loading?.abort();
     const { signal } = loading = new AbortController();
     const entry = meta.files[name];
-    state.file = name;
-    $("file").value = name;
-    stage.failed = false;
-    if (stage.mesh) { stage.scene.remove(stage.mesh); stage.mesh.dispose(); stage.mesh = null; wake(); }
-    const progress = (done, total) => show({ title: "loading", text: "megabytes", fraction: done / total,
-      values: { done: SAMLanguage.number(Math.round(done / 1e6)), total: SAMLanguage.number(Math.round(total / 1e6)) } });
+    mark(name);
+    const progress = (done, total) => show({ title: "loading", text: "megabytes", fraction: done / total, cancel: Boolean(state.shown),
+      values: () => ({ done: SAMLanguage.number(Math.round(done / 1e6)), total: SAMLanguage.number(Math.round(total / 1e6)) }) });
     try {
       progress(0, entry.bytes || 1);
       const fileBytes = await download(new URL(entry.path, base), entry.bytes, signal, progress);
       show({ title: "loading", text: "unpack" });
+      state.shown = null;
+      await stage.clear();
+      if (signal.aborted) return;
+      stage.outOfMemory();  // forget older errors
       // The trainer writes its screen filter (Mip-Splatting) into the header of a PLY.
       const blur = new TextDecoder("latin1").decode(fileBytes.subarray(0, 4096)).match(/mip_kernel_size_v1 ([\d.]+)/);
       let mesh;
@@ -303,7 +374,7 @@ async function main() {
         mesh = await loadSplat(fileBytes, entry.path, meta.unit, signal);
       } catch (error) {
         console.error(error);
-        throw new ViewerError("damaged");
+        throw new ViewerError(noMemory(error) ? "memory" : "damaged");
       }
       if (signal.aborted) { mesh?.dispose(); return; }
       stage.spark.blurAmount = blur ? Number(blur[1]) : BLUR;
@@ -318,12 +389,21 @@ async function main() {
         await new Promise(done => setTimeout(done, 50));
       }
       if (signal.aborted || stage.failed) return;
+      if (stage.outOfMemory()) throw new ViewerError("memory");
       wake();
-      show(null);
+      state.shown = name;
+      show(before);
       document.body.dataset.ready = name;
     } catch (error) {
       if (signal.aborted) return;
-      fail(error);
+      if (state.shown) {
+        console.error(error);
+        mark(state.shown);
+        show(failedNotice(name, error));
+      } else if (name !== smallest) {
+        console.error(error);
+        await loadFile(smallest, failedNotice(name, error));
+      } else fail(error);
     }
   }
 
@@ -344,6 +424,9 @@ async function main() {
   canvas.addEventListener("webglcontextlost", event => {
     event.preventDefault();
     stage.failed = true;
+    loading?.abort();
+    const heavy = [state.shown, state.file].find(name => name && name !== smallest);
+    if (heavy) { restart(smallest, heavy); return; }
     show({ title: "graphics", text: "lost", error: true, retry: true });
   });
   document.addEventListener("visibilitychange", wake);
@@ -365,7 +448,7 @@ async function main() {
     list.addEventListener("change", () => { if (byPointer) list.blur(); });
   }
   $("place").addEventListener("change", event => goTo(Number(event.target.value)));
-  $("file").addEventListener("change", event => loadFile(event.target.value));
+  $("file").addEventListener("change", event => choose(event.target.value));
 
   /* On-screen movement: hold a button like a key. */
   $("pad").hidden = !touch && navigator.maxTouchPoints < 1;
@@ -385,21 +468,27 @@ async function main() {
 
   $("full").hidden = !document.fullscreenEnabled;  // not on an iPhone
   goTo(0);
-  // A phone has neither the memory nor the connection for the large file.
-  const small = (touch && Math.min(window.screen.width, window.screen.height) < 900) || (navigator.deviceMemory || 8) <= 4;
-  const wanted = parameters.get("file");
-  state.file = meta.files[wanted] ? wanted : small && meta.files.compact ? "compact" : meta.defaultFile;
+  const returned = (parameters.get("view") || "").split(","), numbers = returned.slice(0, 5).map(Number);
+  if (returned.length === 6 && returned.slice(0, 5).every(Boolean) && numbers.every(Number.isFinite) && DETAILS[returned[5]]) {
+    setMode(returned[5]);
+    navigation.goTo({ position: new THREE.Vector3(...numbers), yaw: numbers[3], pitch: numbers[4] });
+  }
+  const wanted = parameters.get("file"), failed = parameters.get("failed");
+  state.file = meta.files[wanted] ? wanted : small ? smallest : meta.defaultFile;
   SAMLanguage.bind(() => { drawControls(); drawSelectors(); });
   $("toolbar").hidden = false;
   requestAnimationFrame(frame);
   window.splatPage = { stage, navigation, meta, state, picker };  // for the browser tests
-  await loadFile(state.file);
+  if (meta.files[wanted]) await loadFile(state.file, meta.files[failed] && failed !== wanted ? failedNotice(failed, new ViewerError("memory")) : null);
+  else choose(state.file);
 }
 
+const noMemory = error => error instanceof RangeError || /memory|allocat/i.test(error?.message);
+const reasonOf = error => (error instanceof ViewerError ? error.key : noMemory(error) ? "memory" : "damaged");
 function fail(error) {
   console.error(error);
-  const known = error instanceof ViewerError;
-  show({ title: known && error.key === "webgl" ? "graphics" : "failed", text: known ? error.key : "damaged", values: known ? error.values : undefined, error: true, retry: true });
+  const reason = reasonOf(error);
+  show({ title: reason === "webgl" ? "graphics" : "failed", text: reason, values: error?.values, error: true, retry: true });
 }
 
 window.splatFailed = null;  // the module runs: from here on it reports its own errors

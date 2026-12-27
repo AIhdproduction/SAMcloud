@@ -256,6 +256,118 @@ def test_phone_takes_the_compact_file_and_errors_are_readable(site: Path, tmp_pa
         assert "No Gaussian splat was found" in page.js("document.getElementById('notice').innerText")
 
 
+NOTICE = "(document.getElementById('notice').hidden ? '' : document.getElementById('notice').innerText)"
+SHOWN = "(button => !document.getElementById(button).hidden)"
+# Bytes of the textures on the graphics card, counted from the first call on.
+COUNT_TEXTURES = """(() => {
+  const gl = WebGL2RenderingContext.prototype, sizes = new Map(), bound = {}, texel = { [0x8D70]: 16, [0x8D8E]: 4, [0x823C]: 8, [0x881A]: 8 };
+  const wrap = (name, after) => { const real = gl[name]; gl[name] = function (...args) { const result = real.apply(this, args); after(...args); return result; }; };
+  let unit = 0;
+  wrap("activeTexture", value => { unit = value; });
+  wrap("bindTexture", (target, texture) => { bound[unit + ":" + target] = texture; });
+  wrap("texStorage3D", (target, levels, format, w, h, d) => sizes.set(bound[unit + ":" + target], w * h * d * (texel[format] ?? 4)));
+  wrap("texImage3D", (target, level, format, w, h, d) => sizes.set(bound[unit + ":" + target], w * h * d * (texel[format] ?? 4)));
+  wrap("deleteTexture", texture => sizes.delete(texture));
+  window.textureBytes = () => [...sizes.values()].reduce((sum, size) => sum + size, 0);
+})()"""
+
+
+def _large_and_small(site: Path) -> dict:
+    """The fine file gets 60 times the splats of the compact one."""
+    path, fine = site / "data/splat_meta.json", site / "data/web/fine.ply"
+    header, rows = fine.read_bytes().split(b"end_header\n", 1)
+    fine.write_bytes(header.replace(b"vertex 6000", b"vertex 360000") + b"end_header\n" + rows * 60)
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["files"]["fine"] |= {"bytes": fine.stat().st_size, "splats": 360000}
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    return meta
+
+
+def _choose(page, name: str) -> None:
+    page.js(f"(() => {{ const list = document.getElementById('file'); list.value = '{name}'; list.dispatchEvent(new Event('change')); }})()")
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_switching_keeps_the_place_and_gives_the_memory_back(site: Path, tmp_path: Path):
+    _large_and_small(site)
+    with browse(site, tmp_path / "profile") as page:
+        page.send("Page.enable")
+        page.send("Page.addScriptToEvaluateOnNewDocument", source=COUNT_TEXTURES)
+        page.open("viewer/index.html?base=../data&lang=en&file=compact", 700, 500)
+        page.wait("document.body?.dataset.ready === 'compact' && splatPage.stage.settled()")
+        page.js("document.querySelector('[data-mode=free]').click(); splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(3, 2, 1.4), yaw: 0.5, pitch: 0.1 })")
+        page.wait("splatPage.stage.settled() && splatPage.stage.camera.position.x === 3")
+        small = page.js("textureBytes()")
+        for round_trip in range(2):
+            _choose(page, "fine")
+            page.wait("document.body.dataset.ready === 'fine' && splatPage.stage.settled()")
+            page.js("splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(3.9, 2, 1.4), yaw: 0.5, pitch: 0.1 })")
+            page.wait("splatPage.stage.settled() && splatPage.stage.camera.position.x === 3.9")
+            large = page.js("textureBytes()")
+            page.js("splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(3, 2, 1.4), yaw: 0.5, pitch: 0.1 }); window.old = splatPage.stage.mesh; 0")
+            _choose(page, "compact")
+            page.wait("document.body.dataset.ready === 'compact' && splatPage.stage.settled()")
+            page.js("new Promise(done => setTimeout(done, 300))")
+            assert large > 10 * small and page.js("textureBytes()") < 2 * small, (small, large, page.js("textureBytes()"))
+            assert page.js("old.packedSplats.packedArray === null && splatPage.navigation.mode") == "free"
+            assert page.js(VIEW) == pytest.approx([3, 2, 1.4, 0.5, 0.1])
+        assert not page.errors
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_phone_asks_before_the_large_file_and_survives_a_broken_one(site: Path, tmp_path: Path):
+    meta = _large_and_small(site)
+    with browse(site, tmp_path / "profile") as page:
+        fetched = lambda name: [url for url in page.requests if url.endswith(f"{name}.ply")]  # noqa: E731
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'")
+        assert page.js("(() => { const f = document.getElementById('file'), c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(f).font; return f.clientWidth - 30 - c.measureText('By room · 129 MB').width; })()") > 0
+        _choose(page, "fine")
+        megabytes = round(meta["files"]["fine"]["bytes"] / 1e6)
+        assert f"{megabytes} MB" in page.js(NOTICE) and "Load “Fine”?" in page.js(NOTICE) and not fetched("fine")
+        page.tap("#cancel")
+        page.wait(f"{NOTICE} === '' && document.getElementById('file').value === 'compact'")
+        _choose(page, "fine")
+        (site / "data/web/fine.ply").write_bytes(b"cut off")  # arrives incomplete: the small one never leaves the screen
+        page.tap("#accept")
+        page.wait(f"{NOTICE}.includes('“Compact” is shown instead') && {SHOWN}('close')")
+        assert fetched("fine") and page.js("splatPage.stage.mesh.numSplats") == 6000 and page.js("document.getElementById('file').value") == "compact"
+        page.tap("#close")
+        page.wait(f"{NOTICE} === ''")
+
+        meta["files"]["fine"]["bytes"] = len(b"cut off")  # arrives, but cannot be unpacked: the small one is loaded again
+        (site / "data/splat_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        for phone in (True, False):
+            page.open(f"viewer/index.html?base=../data&lang=en&{phone}", 390, 844, phone=phone)
+            if phone:
+                page.wait("document.body?.dataset.ready === 'compact'")
+                _choose(page, "fine")
+                page.tap("#accept")
+            page.wait(f"window.splatPage && {NOTICE}.includes('“Fine” could not be loaded') && {NOTICE}.includes('“Compact” is shown instead')")
+            assert page.js("splatPage.state.shown") == "compact" and page.js("splatPage.stage.mesh.numSplats") == 6000
+
+        del meta["files"]["compact"]  # only the large one was shared: nothing is loaded without a yes
+        (site / "data/splat_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        page.requests.clear()
+        page.open("viewer/index.html?base=../data&lang=de&only", 390, 844, phone=True)
+        page.wait(f"window.splatPage && {SHOWN}('accept')")
+        assert "«Fein» laden?" in page.js(NOTICE) and not fetched("fine") and page.js("document.getElementById('file').hidden && document.getElementById('cancel').hidden")
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_a_graphics_card_that_gives_up_comes_back_with_the_small_file_at_the_same_place(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 700, 500)
+        page.wait("document.body?.dataset.ready === 'fine'")
+        page.js("document.querySelector('[data-mode=free]').click(); splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(3, 2, 1.4), yaw: 0.5, pitch: 0.1 })")
+        page.js("splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()")
+        page.wait("document.body?.dataset.ready === 'compact'")
+        assert page.js(VIEW) == pytest.approx([3, 2, 1.4, 0.5, 0.1]) and page.js("splatPage.navigation.mode") == "free"
+        assert "“Fine” could not be loaded" in page.js(NOTICE) and "not have enough memory" in page.js(NOTICE)
+        page.js("splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()")
+        page.wait(f"{SHOWN}('retry')")  # the small one too: no endless circle
+
+
 # Frames of a ride across whole metres whose textures do not belong to the collection whose origin places them.
 STALE = """new Promise(done => {
   const { stage, navigation } = splatPage, update = navigation.update, draw = stage.draw;
